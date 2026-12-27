@@ -13,6 +13,7 @@ export default function (pi: ExtensionAPI): void {
   estafetteInPi(pi, {
     piVersion: VERSION,
     environment: process.env,
+    processTree: process.platform === "linux" ? "/proc" : undefined,
     now: () => performance.now(),
     pause: (milliseconds) => pause(milliseconds),
     carried: (wholeProcess[CARRIED_BETWEEN_SESSIONS] ??= []),

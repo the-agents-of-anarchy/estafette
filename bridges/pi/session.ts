@@ -27,7 +27,7 @@ export class Session {
     this.delivery = new Delivery(pi, context);
     this.delivery.inherit(machine.carried.splice(0));
     this.#watch = new ServerWatch(
-      machine.environment,
+      machine,
       { frame: (frame) => this.#take(frame), unreadable: () => this.#leaveOut("unreadable", leftOutUnreadable) },
       this.#closing.signal,
     );

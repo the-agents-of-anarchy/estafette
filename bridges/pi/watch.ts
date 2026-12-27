@@ -1,6 +1,6 @@
 import { type Frame, followInbox, type InboxEvents } from "./inbox.ts";
 import type { Machine } from "./machine.ts";
-import { findServers } from "./servers.ts";
+import { lookForServers } from "./servers.ts";
 
 const NOT_TRIED = "not tried yet";
 
@@ -19,26 +19,25 @@ interface Followed {
 
 /** Follows every server this pi runs, each from the last number seen of that very process, since a new one numbers from one again. */
 export class ServerWatch {
-  readonly #environment: Machine["environment"];
+  readonly #machine: Pick<Machine, "environment" | "processTree">;
   readonly #events: Omit<InboxEvents, "closed">;
   readonly #session: AbortSignal;
   readonly #followed = new Map<number, Followed>();
 
-  constructor(environment: Machine["environment"], events: Omit<InboxEvents, "closed">, session: AbortSignal) {
-    this.#environment = environment;
+  constructor(machine: Pick<Machine, "environment" | "processTree">, events: Omit<InboxEvents, "closed">, session: AbortSignal) {
+    this.#machine = machine;
     this.#events = events;
     this.#session = session;
   }
 
-  /** Finds the servers that run now, lets go of those that ended and connects to each that is not connected. */
+  /** Looks for the servers, lets go of those seen to have ended and connects to each that runs and is not connected. */
   async look(): Promise<void> {
-    const servers = await findServers(this.#environment);
-    for (const [pid, { ended }] of this.#followed) {
-      if (servers.some((server) => server.pid === pid)) continue;
+    const { running, ended } = await lookForServers(this.#machine, this.#followed.keys());
+    for (const pid of ended) {
+      this.#followed.get(pid)?.ended.abort();
       this.#followed.delete(pid);
-      ended.abort();
     }
-    await Promise.all(servers.map(({ pid, socket }) => this.#connect(socket, this.#followedAs(pid))));
+    await Promise.all(running.map(({ pid, socket }) => this.#connect(socket, this.#followedAs(pid))));
   }
 
   /** Tells how the last look left the servers, naming one that is not connected before one that is. */

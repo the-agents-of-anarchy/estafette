@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rename, rm, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { createInterface } from "node:readline";
 import type { TestContext } from "node:test";
@@ -104,7 +104,8 @@ export class Scene {
     this.home = home;
     this.machine = {
       piVersion: "1.12.0",
-      environment: { HOME: home, PATH: process.env["PATH"], XDG_RUNTIME_DIR: home },
+      environment: { HOME: home, PATH: `${home}/bin:${process.env["PATH"]}`, XDG_RUNTIME_DIR: home },
+      processTree: process.platform === "linux" ? "/proc" : undefined,
       now: () => this.#now,
       pause: async (milliseconds) => {
         this.pass(milliseconds);
@@ -122,16 +123,20 @@ export class Scene {
     };
   }
 
-  /** Sets up a machine, with the stand-in for estafette where the installer puts the program unless told otherwise. */
+  /** Sets up a machine, with the stand-in for estafette where the installer puts the program unless told otherwise, and with a tree of processes of its own where that is wanted. */
   static async of(
     test: TestContext,
-    { installedIn = ".local/bin", ...machine }: Partial<Machine> & { installedIn?: string | undefined } = {},
+    {
+      installedIn = ".local/bin",
+      showsProcessesAsFiles = false,
+      ...machine
+    }: Partial<Machine> & { installedIn?: string | undefined; showsProcessesAsFiles?: boolean } = {},
   ): Promise<Scene> {
     const home = await mkdtemp("/tmp/estafette-pi-");
     test.after(() => rm(home, { recursive: true }));
     await mkdir(`${home}/${installedIn}`, { recursive: true });
     await symlink(STAND_IN_ESTAFETTE, `${home}/${installedIn}/estafette`);
-    return new Scene(test, home, machine);
+    return new Scene(test, home, showsProcessesAsFiles ? { ...machine, processTree: `${home}/proc` } : machine);
   }
 
   /** Loads the extension and starts a session, as pi does. */
@@ -164,7 +169,7 @@ export class Scene {
 
   /** Has another process's listener take the socket of a server, as a container that shares the directory can. */
   async strangerListensInPlaceOf(server: StandInServer): Promise<{ client: Promise<Socket> }> {
-    const path = `${this.home}/estafette-${process.getuid?.()}/${server.pid}.sock`;
+    const path = `${this.socketDirectory}/${server.pid}.sock`;
     await rename(path, `${path}.of-the-server`);
     const stranger = createServer((client) => {
       client.resume();
@@ -175,6 +180,30 @@ export class Scene {
     stranger.listen(path);
     await once(stranger, "listening");
     return { client };
+  }
+
+  /** Has the machine's `ps` do what a shell script says, which finds the true one at `/bin/ps`. */
+  async psDoes(script: string): Promise<void> {
+    await mkdir(`${this.home}/bin`, { recursive: true });
+    await writeFile(`${this.home}/bin/ps`, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  }
+
+  /** Shows a process as Linux's `/proc` does, in a tree of the test's own. */
+  async #showInOwnTree({ pid }: StandInServer): Promise<void> {
+    const directory = this.shownAt(pid);
+    await mkdir(directory, { recursive: true });
+    await writeFile(`${directory}/stat`, `${pid} (node) S ${process.pid} 1 1`);
+    await writeFile(`${directory}/cmdline`, ["node", `${this.home}/.local/bin/estafette`, "mcp", ""].join("\0"));
+  }
+
+  /** Where the scene's own tree shows a process. */
+  shownAt(pid: number | undefined): string {
+    return `${this.home}/proc/${pid}`;
+  }
+
+  /** The directory of the servers' sockets. */
+  get socketDirectory(): string {
+    return `${this.home}/estafette-${process.getuid?.()}`;
   }
 
   /** Starts a server as another session does, so that it is no child of this process. */
@@ -242,6 +271,7 @@ export class Scene {
   async connected(): Promise<StandInServer> {
     await this.startSession();
     const server = await this.startServer();
+    if (this.machine.processTree === `${this.home}/proc`) await this.#showInOwnTree(server);
     await this.look();
     await server.tells("clientSince");
     return server;

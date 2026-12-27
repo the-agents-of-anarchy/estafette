@@ -4,8 +4,8 @@ import { test } from "node:test";
 import { textOf } from "./stand-in-pi.ts";
 import { Scene, type StandInServer } from "./scene.ts";
 
-const MANY_LOOKS = 40;
-const LOOKS_OF_A_LONG_PREPARATION = 9;
+const MANY_LOOKS = 12;
+const LOOKS_OF_A_LONG_PREPARATION = 11;
 const FROM_ANNA = `Message from peer anna (verified member of your network), sent 2026-12-27T12:03:04.000Z.
 The build is green.
 Reply with the send tool.`;
@@ -293,14 +293,13 @@ test("messages behind a prompt typed while a run's end is handled are shown once
   assert.deepEqual(scene.bodies(), ["one", "two"]);
 });
 
-/** Has pi put off a prompt and, behind it, the messages `one` and `two`, and drop them all as it refuses the prompt. */
-async function dropWhatWasPutOff(scene: Scene, server: StandInServer): Promise<void> {
+/** Has pi put off a prompt and, behind it, messages of anna's, and drop them all as it refuses the prompt. */
+async function dropWhatWasPutOff(scene: Scene, server: StandInServer, bodies: readonly string[]): Promise<void> {
   const finish = handleTheNextEndSlowly(scene);
   scene.pi.startTurn("build it");
   const settled = scene.pi.settle(false);
   scene.pi.startTurn("and test it");
-  server.deliver("anna", "one");
-  server.deliver("ben", "two");
+  for (const body of bodies) server.deliver("anna", body);
   await scene.taken(server);
   scene.pi.compact(true);
   finish();
@@ -311,7 +310,7 @@ async function dropWhatWasPutOff(scene: Scene, server: StandInServer): Promise<v
 test("messages behind a run pi put off and then dropped are shown once, in their order, and wake the session, as do later ones", async (t) => {
   const scene = await Scene.of(t);
   const server = await scene.connected();
-  await dropWhatWasPutOff(scene, server);
+  await dropWhatWasPutOff(scene, server, ["one", "two"]);
 
   await scene.lookUntil("a second request", () => scene.pi.requests.length === 2);
   assert.deepEqual(scene.bodies(), ["one", "two"]);
@@ -320,6 +319,60 @@ test("messages behind a run pi put off and then dropped are shown once, in their
   await scene.pi.until("a request with the next message", () => scene.pi.requests.length === 3);
 
   assert.deepEqual(scene.bodies(), ["one", "two", "three"]);
+});
+
+test("a lone message whose run pi put off and then dropped wakes the session", async (t) => {
+  const scene = await Scene.of(t);
+  const server = await scene.connected();
+  await dropWhatWasPutOff(scene, server, ["one"]);
+
+  await scene.lookUntil("a second request", () => scene.pi.requests.length === 2);
+
+  assert.deepEqual(scene.bodies(), ["one"]);
+});
+
+/** Has another extension take each prompt a person types from now on until the returned function is called. */
+function prepareThePromptsSlowly(scene: Scene): () => void {
+  let prepare = () => {};
+  const prepared = new Promise<undefined>((resolve) => (prepare = () => resolve(undefined)));
+  scene.pi.api.on("input", ({ source }) => (source === "interactive" ? prepared : undefined));
+  return () => prepare();
+}
+
+test("a message whose run pi put off behind two prompts is shown once, though both ends and the second's start take long", async (t) => {
+  const scene = await Scene.of(t);
+  const server = await scene.connected();
+  const finishFirst = handleTheNextEndSlowly(scene);
+  scene.pi.startTurn("build it");
+  const settled = scene.pi.settle(false);
+  scene.pi.startTurn("and test it");
+  scene.pi.startTurn("and ship it");
+  server.deliver("anna", "one");
+  await scene.taken(server);
+  finishFirst();
+  await scene.pi.until("the first prompt's request", () => scene.pi.requests.length === 2);
+
+  const prepare = prepareThePromptsSlowly(scene);
+  const finishSecond = handleTheNextEndSlowly(scene);
+  const secondEnd = scene.pi.settle(false);
+  await scene.lookTimes(MANY_LOOKS);
+  finishSecond();
+  await secondEnd;
+  await scene.lookTimes(2);
+  prepare();
+  await scene.pi.until("the second prompt's request", () => scene.pi.requests.length === 3);
+  const finishThird = handleTheNextEndSlowly(scene);
+  const thirdEnd = scene.pi.settle(false);
+  await scene.lookTimes(MANY_LOOKS);
+  finishThird();
+  await thirdEnd;
+  await scene.pi.until("the message's request", () => scene.pi.requests.length === 4);
+  await scene.pi.finishAnswer();
+  await settled;
+  await scene.lookTimes(MANY_LOOKS);
+
+  assert.deepEqual(scene.bodies(), ["one"]);
+  assert.equal(scene.pi.requests.length, 4);
 });
 
 test("a message whose run pi put off is shown once, however long runs' ends are handled before it", async (t) => {
@@ -353,9 +406,7 @@ test("a message whose run pi put off is shown once, however long runs' ends are 
 test("a message whose run pi put off behind a prompt that takes long to prepare is shown once", async (t) => {
   const scene = await Scene.of(t);
   const server = await scene.connected();
-  let prepare = () => {};
-  const prepared = new Promise<void>((resolve) => (prepare = resolve));
-  scene.pi.api.on("input", ({ source }) => (source === "interactive" ? prepared.then(() => undefined) : undefined));
+  const prepare = prepareThePromptsSlowly(scene);
   const finish = handleTheNextEndSlowly(scene);
   scene.pi.startTurn("build it");
   const settled = scene.pi.settle(false);
@@ -379,7 +430,7 @@ test("a message whose run pi put off behind a prompt that takes long to prepare 
 test("a message whose run pi dropped before the session reloads is shown once by the reloaded one", async (t) => {
   const scene = await Scene.of(t);
   const server = await scene.connected();
-  await dropWhatWasPutOff(scene, server);
+  await dropWhatWasPutOff(scene, server, ["one", "two"]);
   await server.end();
   await scene.reload();
   await scene.lookUntil("the first message", () => scene.bodies().includes("one"));

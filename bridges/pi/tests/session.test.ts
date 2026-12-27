@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { mkdir, rename } from "node:fs/promises";
 import { test } from "node:test";
 
-import { Scene } from "./scene.ts";
+import { Scene, type StandInServer } from "./scene.ts";
+
+const LONGER_THAN_A_REPEATED_BODY_IS_HELD_MS = 30_001;
+const TRUE_PS = 'exec /bin/ps "$@"';
 
 test("the server is registered with every tool declared, from ~/.local/bin before PATH", async (t) => {
   const scene = await Scene.of(t);
@@ -108,4 +112,75 @@ test("a connection ends with its own server, whoever else listens on the socket 
   await once(client, "close", { signal: AbortSignal.timeout(10_000) });
 
   assert.deepEqual(scene.bodies(), []);
+});
+
+/** Has a look of the extension fail with one message shown, and wants the next message shown behind it and neither twice. */
+async function wantNothingShownTwice(scene: Scene, server: StandInServer, blind: () => Promise<void>, heal: () => Promise<void>): Promise<void> {
+  server.deliver("anna", "one");
+  await scene.pi.until("the first message", () => scene.pi.kept.length === 1);
+  await scene.pi.settle(false);
+  scene.pass(LONGER_THAN_A_REPEATED_BODY_IS_HELD_MS);
+
+  await blind();
+  await scene.look();
+  await heal();
+  await scene.look();
+  server.deliver("anna", "two");
+  assert.equal(await scene.taken(server), 2);
+
+  assert.deepEqual(scene.bodies(), ["one", "two"]);
+}
+
+for (const [failure, script] of [
+  ["cannot start", "exec /nonexistent/ps"],
+  ["fails without a word", "exit 1"],
+  ["is killed", "kill -KILL $$"],
+  ["ends well and prints nothing", "exit 0"],
+  ["prints what is no list", "echo 'ps: no list today'"],
+  ["prints a part of the list and fails", '/bin/ps -o pid=,ppid=,args= -p $PPID; exit 1'],
+  ["prints the server's line without its parent", "/bin/ps \"$@\" | sed 's/^ *\\([0-9]*\\) .* node .*/\\1/'"],
+  ["names the server without its command", "/bin/ps \"$@\" | sed 's/ [^ ]*node .*/ (node)/'"],
+]) {
+  test(`a server is followed on from its last message when ps ${failure}`, async (t) => {
+    const scene = await Scene.of(t, { processTree: undefined });
+    const server = await scene.connected();
+
+    await wantNothingShownTwice(scene, server, () => scene.psDoes(script!), () => scene.psDoes(TRUE_PS));
+  });
+}
+
+test("a server is followed on from its last message when its files among the processes cannot be read, and let go once they are gone", async (t) => {
+  const scene = await Scene.of(t, { showsProcessesAsFiles: true });
+  const server = await scene.connected();
+  const shown = scene.shownAt(server.pid);
+
+  await wantNothingShownTwice(
+    scene,
+    server,
+    async () => {
+      await rename(`${shown}/stat`, `${shown}/true-stat`);
+      await mkdir(`${shown}/stat`);
+    },
+    async () => {
+      await rename(`${shown}/stat`, `${shown}/unreadable-stat`);
+      await rename(`${shown}/true-stat`, `${shown}/stat`);
+    },
+  );
+
+  await rename(shown, `${shown}-ended`);
+  await scene.look();
+  await server.tells("clientLeft");
+});
+
+test("a server is followed on from its last message when the directory of its socket cannot be read", async (t) => {
+  const scene = await Scene.of(t);
+  const server = await scene.connected();
+  const directory = scene.socketDirectory;
+
+  await wantNothingShownTwice(
+    scene,
+    server,
+    () => rename(directory, `${directory}-away`),
+    () => rename(`${directory}-away`, directory),
+  );
 });

@@ -84,6 +84,18 @@ test("a server that is gone is told once as a warning, again after it was back, 
   assert.equal(scene.warnings().length, 3);
 });
 
+test("a server that ended and took its socket along is gone too", async (t) => {
+  const scene = await Scene.of(t);
+  const server = await scene.connected();
+
+  await server.end();
+  await rename(scene.socketDirectory, `${scene.socketDirectory}-away`);
+  await scene.look();
+  await scene.pi.type("estafette");
+
+  assert.match(scene.pi.notices[0]!.text, /^server: does not run$/m);
+});
+
 test("a server whose inbox refuses is told with the cause", async (t) => {
   const scene = await Scene.of(t);
   const server = await scene.connected();
