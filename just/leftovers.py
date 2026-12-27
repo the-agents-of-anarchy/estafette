@@ -20,16 +20,17 @@ NUMBERED_NAMES_TRIED = 100
 
 TAG = "[a-z0-9_-]+"
 MCP_TAGS = (
-    "bad-cards-dir before-init broadcast card-held claim-failed-once claimed-counters"
-    " create-card-claimed create-card-schema fifo-sidecar handshake-record host-relays init"
-    " init-and-probes init-with-host input-ends instructions invalid join-failed list-cards"
-    " list-cards-fifo list-unusable listing-task no-cards-dir non-object not-found not-started"
-    " one-ms-mints over-cap own-held path-both path-null path-relay peers port-stop result-form"
-    " second-init send-answered send-failed-answered server-name sighup sigint sigterm since"
-    " test-12 test-13 test-16 test-2 test-6 to-length tool-answered tool-list two-inits"
-    " two-reads unclaimed-counters unclaimed-on-clock unknown-tool"
+    "before-init broadcast broadcast-once claim-failed-once claimed-counters every-tool"
+    " fifo-sidecar handshake-record host-relays inbox-place input-ends instructions invalid"
+    " join join-failed join-new join-new-standing join-with-host last-none name-in-use"
+    " name-unknown no-name no-peer non-object not-started one-ms-mints one-peer over-cap"
+    " own-name path-both path-null path-relay peer-gone peers peers-attached port-stop"
+    " result-form second-description second-join send-answered send-attached"
+    " send-failed-answered send-left send-stopped send-unknown server-name sighup sigint"
+    " sigterm test-12 test-16 test-2 test-6 to-length tool-answered tool-list two-joins"
+    " unclaimed-counters unclaimed-on-clock unknown-tool"
 ).split()
-FIFO_TAGS = "bound-ran-out bound-starts-late claim doctor init list-cards test-send worker-panicked".split()
+FIFO_TAGS = "bound-ran-out bound-starts-late claim doctor init test-send worker-panicked".split()
 
 
 def one_of(words):
@@ -109,8 +110,8 @@ FORMS = tuple(
         ("u27-*", f"u27-{TAG}"),
         # core/src/cli/doctor.rs:747
         ("u28-*", f"u28-{TAG}"),
-        # core/src/mcp.rs:1433
-        ("mcp-*", "mcp-" + one_of(MCP_TAGS)),
+        # core/src/mcp.rs:1518
+        ("mcp-*", "mcp-(?:name-of-the-file-[0-9]+|" + one_of(MCP_TAGS) + ")"),
         # core/src/test_waits.rs:448
         ("fifo-*", "fifo-" + one_of(FIFO_TAGS)),
         # core/src/node/known_hosts.rs:546

@@ -104,7 +104,7 @@ estafette *arguments:
     umask 077 && mkdir -p {{ lab_root }}/run && chmod 0700 {{ lab_root }}
     env {{ lab_directories }} {{ mac_binary }} "$@"
 
-[doc("Serve the card as a lab member on this machine until SIGTERM, printing its init envelope, with the default debug trace in a data directory of its own under LAB_ROOT/data/members/<card> and the lab's cards; its run record goes to stderr")]
+[doc("Serve the card as a lab member on this machine until SIGTERM, printing its answer to `join`, with the default debug trace in a data directory of its own under LAB_ROOT/data/members/<card> and the lab's cards; its run record goes to stderr")]
 [group('lab')]
 member card:
     umask 077 && mkdir -p {{ lab_root }}/run {{ lab_members_data }} && chmod 0700 {{ lab_root }}
@@ -116,7 +116,7 @@ member card:
 call card tool arguments="{}":
     python3 -I just/remote/member.py call {{ lab_root }}/{{ card }}.control {{ tool }} '{{ arguments }}'
 
-[doc("Serve the card as a lab member on the server with its release binary, as a systemd unit run by lab, refusing when the server lacks the binary; its envelope and run record go to /home/lab/<card>.out and .err")]
+[doc("Serve the card as a lab member on the server with its release binary, as a systemd unit run by lab, refusing when the server lacks the binary; its answer to `join` and its run record go to /home/lab/<card>.out and .err")]
 [group('lab')]
 member-on-server card: lab-context-exists server-binary-built
     ssh {{ ssh_opts }} root@$({{ lab_hcloud }} server ip {{ server }}) systemd-run --collect --unit={{ member_unit_prefix }}{{ card }} --uid=lab --setenv=LAB_BINARY={{ server_binary }} --working-directory={{ remote_tree }} --property=StandardOutput=truncate:/home/lab/{{ card }}.out --property=StandardError=truncate:/home/lab/{{ card }}.err just remote::member {{ card }}
@@ -126,7 +126,7 @@ member-on-server card: lab-context-exists server-binary-built
 stop-member-on-server card: lab-context-exists
     ssh {{ ssh_opts }} root@$({{ lab_hcloud }} server ip {{ server }}) systemctl stop {{ member_unit_prefix }}{{ card }}
 
-[doc("Print each frame of the inbox socket at the path init returned, stamped with this machine's clock")]
+[doc("Print each frame of the inbox socket at the path, which is <process id>.sock in the member's runtime directory, stamped with this machine's clock")]
 [group('lab')]
 attach inbox_path:
     python3 -I just/remote/member.py attach {{ inbox_path }}
@@ -271,7 +271,7 @@ network-from-input:
 card-on-server name handle: lab-context-exists server-binary-built
     ssh {{ ssh_opts }} lab@$({{ lab_hcloud }} server ip {{ server }}) 'cd {{ remote_tree }} && LAB_BINARY={{ server_binary }} just remote::estafette create-card {{ lab_network }} {{ name }} {{ handle }}'
 
-[doc("Call one tool of the lab member serving the card on the server, its arguments as JSON on stdin; prints the envelope stamped with the server's clock")]
+[doc("Call one tool of the lab member serving the card on the server, its arguments as JSON on stdin; prints the answer stamped with the server's clock")]
 [group('lab')]
 call-on-server card tool: lab-context-exists
     ssh {{ ssh_opts }} lab@$({{ lab_hcloud }} server ip {{ server }}) 'cd {{ remote_tree }} && just remote::call {{ card }} {{ tool }} "$(cat)"'
