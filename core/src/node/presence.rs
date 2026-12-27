@@ -32,7 +32,7 @@ use super::peer_rows::PeerRows;
 use super::relay_loss::{RelayLossWatch, home_relays};
 use super::taken_messages::TakenMessages;
 use crate::card::{DescriptionOverCap, PublicMapping};
-use crate::clock::{MonotonicClock, MonotonicTime, deadline_reached, later_by};
+use crate::clock::{MonotonicClock, MonotonicTime, WorldInstant, deadline_reached, later_by};
 use crate::config::NetworkConfig;
 use crate::crypto::NetworkKeys;
 use crate::errors::DoctorCommand;
@@ -718,6 +718,7 @@ impl PresenceLoop {
         let seeded = seed_lookup_with_known_hosts(&endpoint, &hosts);
         let (router, gossip) = serve(&endpoint, &network.keys, &state);
         let subscribed = effects.monotonic.now();
+        let silent_since = effects.monotonic.world_now();
         let topic = NetworkTopic::join(
             &gossip,
             network.keys.clone(),
@@ -762,7 +763,7 @@ impl PresenceLoop {
             known_hosts: Arc::new(KnownHosts::new(network.config, network.config_path)),
             host_heard: HostHeard::default(),
             neighbors: GossipNeighbors::default(),
-            rebinding: Rebinding::new(subscribed, effects.probe_relay),
+            rebinding: Rebinding::new(silent_since, effects.probe_relay),
             registry_meeting,
             departure_hold: DepartureHold::Released,
             fill_probe_nonce: effects.fill_probe_nonce,
@@ -893,7 +894,7 @@ impl PresenceLoop {
                 self.perform(effects).await;
             }
             GossipEvent::Payload(payload) => {
-                self.rebinding.heard(&payload, self.monotonic.now());
+                self.rebinding.heard(&payload, self.monotonic.world_now());
                 self.take_payload(*payload, now_ms).await;
             }
         }
@@ -928,7 +929,7 @@ impl PresenceLoop {
     /// Assigns the handle against the table as it stands when the first join gains no neighbor, and has a join that gains none end in a rebind when this member may rebind then.
     async fn take_join_timeout(&mut self) {
         if self.may_rebind() {
-            self.rebinding.join_timed_out(self.monotonic.now());
+            self.rebinding.join_timed_out(self.monotonic.world_now());
         }
         self.advance_init(InitEvent::JoinTimedOut).await;
     }
@@ -1283,14 +1284,14 @@ pub fn record_counters(
     report(crate::event::StateEvent::Counters(snapshot).into());
 }
 
-/// Waits until the clock reads the instant the rebind is due and answers why, or forever when none is.
+/// Waits until the world's time is at the instant the rebind is due and answers why, or forever when none is.
 async fn rebind_cause_once_due(
     clock: &dyn MonotonicTime,
-    next_rebind: Option<(Instant, RebindCause)>,
+    next_rebind: Option<(WorldInstant, RebindCause)>,
 ) -> RebindCause {
     match next_rebind {
         Some((due, cause)) => {
-            clock.reached(due).await;
+            clock.world_reached(due).await;
             cause
         }
         None => std::future::pending().await,

@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::clock::{MonotonicClock, MonotonicTime, RuntimeClock, later_by};
+use crate::clock::{MonotonicClock, MonotonicTime, RuntimeClock, WorldInstant, later_by};
 use crate::test_waits::{
     BUILT_CLAIM_LOOK_INTERVAL, BUILT_LOCK_RETRY_INTERVAL, BUILT_LOOKS_THAT_TELL_A_CLAIM,
     BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW, OrFailTheTest, answered_within,
@@ -24,10 +24,11 @@ pub const CLAIM_PAUSE_WAITER: &str = "the claim's pause between lock tries";
 /// The waiter a test expects to ask a clock to wake it for a stopping process's next look at its card's lock.
 pub const CLAIM_LOOK_WAITER: &str = "a stopping process's next look at its card's lock";
 
-/// A monotonic clock standing at the instant the test last moved it to, keeping every deadline a waiter asked it to wake at and waking each waiter once it reads that waiter's deadline.
+/// A monotonic clock standing at the instant the test last moved it to, on a machine that has slept for as long as the test had it sleep, keeping every deadline a waiter asked it to wake at and waking each waiter once it reads that waiter's deadline.
 #[derive(Clone)]
 pub struct StandingClock {
     reading: Arc<tokio::sync::watch::Sender<tokio::time::Instant>>,
+    slept: Arc<tokio::sync::watch::Sender<Duration>>,
     asked_deadlines: Arc<tokio::sync::watch::Sender<BTreeSet<tokio::time::Instant>>>,
 }
 
@@ -36,6 +37,7 @@ impl StandingClock {
     pub fn standing_now() -> Self {
         Self {
             reading: Arc::new(tokio::sync::watch::Sender::new(tokio::time::Instant::now())),
+            slept: Arc::default(),
             asked_deadlines: Arc::new(tokio::sync::watch::Sender::new(BTreeSet::new())),
         }
     }
@@ -51,6 +53,12 @@ impl StandingClock {
     pub fn move_forward(&self, by: Duration) {
         self.reading
             .send_modify(|now| *now = now.checked_add(by).unwrap());
+    }
+
+    /// Has the machine sleep for the span: the world's time runs on and the clock's reading stands.
+    pub fn sleep_through(&self, span: Duration) {
+        self.slept
+            .send_modify(|slept| *slept = slept.checked_add(span).unwrap());
     }
 
     /// Moves the clock to a reading a few milliseconds past the deadline, so its waiter wakes at a reading later than the deadline it asked, and leaves a later reading where it stands.
@@ -135,6 +143,26 @@ impl MonotonicTime for StandingClock {
         Box::pin(async move {
             if moves.wait_for(|now| *now >= deadline).await.is_err() {
                 std::future::pending::<()>().await;
+            }
+        })
+    }
+
+    fn world_now(&self) -> WorldInstant {
+        WorldInstant::at(self.now(), *self.slept.borrow())
+    }
+
+    fn world_reached(&self, deadline: WorldInstant) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        let clock = self.clone();
+        let mut sleeps = self.slept.subscribe();
+        Box::pin(async move {
+            loop {
+                let slept = *sleeps.borrow_and_update();
+                tokio::select! {
+                    () = clock.reached(deadline.reading_after(slept)) => return,
+                    slept_again = sleeps.changed() => {
+                        slept_again.expect("the clock holds the sender of its sleeps");
+                    }
+                }
             }
         })
     }

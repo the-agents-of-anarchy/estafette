@@ -12,7 +12,7 @@ use iroh::{EndpointAddr, EndpointId, RelayUrl, TransportAddr};
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
-use crate::clock::{MonotonicTime, before_deadline, later_by, paused_for};
+use crate::clock::{MonotonicTime, WorldInstant, before_deadline, later_by, paused_for};
 use crate::event::{Event, GossipEvent, StateEvent, TransportEvent};
 use crate::net::direct::DirectHost;
 use crate::net::endpoint::{Binding, CounterSnapshot, NodeEndpoint, RebindCause, SnapshotMoment};
@@ -52,16 +52,16 @@ const PORT_RETRY_INTERVAL: Duration = Duration::from_millis(1000);
 /// The longest a rebind waits for the router of its old endpoint: past the 3 s an unanswered dial keeps one, after which the old ports are free again, and short of the 5 s a send may take to connect, so one called at a wake still finds time to dial.
 const OLD_ROUTER_WAIT: Duration = Duration::from_millis(3200);
 
-/// When this member is due to rebind: after the deaf timeout of silence or at a join that gained no neighbor, never sooner than the rebind interval after the last rebind (spec 3.8, D46).
+/// When this member is due to rebind, in the world's time, so that a silence the machine slept through counts: after the deaf timeout of silence or at a join that gained no neighbor, never sooner than the rebind interval after the last rebind (spec 3.8, D46).
 struct RebindSchedule {
-    silent_since: Instant,
-    unjoined_since: Option<Instant>,
-    last_rebind: Option<Instant>,
+    silent_since: WorldInstant,
+    unjoined_since: Option<WorldInstant>,
+    last_rebind: Option<WorldInstant>,
 }
 
 impl RebindSchedule {
     /// The schedule of a member that has heard nothing since it subscribed.
-    const fn new(subscribed: Instant) -> Self {
+    const fn new(subscribed: WorldInstant) -> Self {
         Self {
             silent_since: subscribed,
             unjoined_since: None,
@@ -70,12 +70,12 @@ impl RebindSchedule {
     }
 
     /// Notes a gossip payload heard.
-    const fn heard(&mut self, now: Instant) {
+    const fn heard(&mut self, now: WorldInstant) {
         self.silent_since = now;
     }
 
     /// Notes that the topic's join gained no neighbor within the join timeout.
-    const fn join_timed_out(&mut self, now: Instant) {
+    const fn join_timed_out(&mut self, now: WorldInstant) {
         self.unjoined_since = Some(now);
     }
 
@@ -85,20 +85,20 @@ impl RebindSchedule {
     }
 
     /// Notes a rebind, whose fresh topic has not joined yet.
-    const fn rebound(&mut self, now: Instant) {
+    const fn rebound(&mut self, now: WorldInstant) {
         self.last_rebind = Some(now);
         self.unjoined_since = None;
     }
 
     /// When the next rebind is due and why: after the deaf timeout of silence or at a join that gained no neighbor, never sooner than the rebind interval after the last rebind.
-    fn next_rebind(&self) -> (Instant, RebindCause) {
-        let deaf_at = later_by(self.silent_since, DEAF_TIMEOUT);
+    fn next_rebind(&self) -> (WorldInstant, RebindCause) {
+        let deaf_at = self.silent_since.later_by(DEAF_TIMEOUT);
         let (triggered_at, cause) = match self.unjoined_since {
             Some(unjoined) if unjoined < deaf_at => (unjoined, RebindCause::JoinGainedNoNeighbor),
             Some(_) | None => (deaf_at, RebindCause::Deaf),
         };
         let due = self.last_rebind.map_or(triggered_at, |last| {
-            triggered_at.max(later_by(last, REBIND_INTERVAL))
+            triggered_at.max(last.later_by(REBIND_INTERVAL))
         });
         (due, cause)
     }
@@ -151,13 +151,13 @@ type RelayAnswers = Vec<(RelayUrl, bool)>;
 
 /// A look at the relays under way beside the loop, its answers in a mutex nobody locks, since the loop is shared between threads and a question under way may not be.
 struct Look {
-    began_at: Instant,
+    began_at: WorldInstant,
     answers: Mutex<Pin<Box<dyn Future<Output = RelayAnswers> + Send>>>,
 }
 
 /// What a look that has ended found.
 pub(super) struct EndedLook {
-    began_at: Instant,
+    began_at: WorldInstant,
     answers: RelayAnswers,
 }
 
@@ -165,14 +165,14 @@ pub(super) struct EndedLook {
 pub(super) struct Rebinding {
     schedule: RebindSchedule,
     look: Option<Look>,
-    held_back_at: Option<Instant>,
+    held_back_at: Option<WorldInstant>,
     member_joins: MemberJoins,
     probe_relay: RelayCheck,
 }
 
 impl Rebinding {
     /// The rebind state of a member that has heard nothing since it subscribed.
-    pub(super) const fn new(subscribed: Instant, probe_relay: RelayCheck) -> Self {
+    pub(super) const fn new(subscribed: WorldInstant, probe_relay: RelayCheck) -> Self {
         Self {
             schedule: RebindSchedule::new(subscribed),
             look: None,
@@ -183,7 +183,7 @@ impl Rebinding {
     }
 
     /// Notes a gossip payload heard, after which the member is deaf no more and no rebind is held back, but for a report that a card is unreachable, which members cut off together tell each other as long as they send in vain.
-    pub(super) const fn heard(&mut self, payload: &OpenedPayload, now: Instant) {
+    pub(super) const fn heard(&mut self, payload: &OpenedPayload, now: WorldInstant) {
         match payload {
             OpenedPayload::Presence(_)
             | OpenedPayload::Departure(_)
@@ -197,7 +197,7 @@ impl Rebinding {
     }
 
     /// Notes that the look at `looked_at` held the rebind back.
-    const fn held_back(&mut self, looked_at: Instant) {
+    const fn held_back(&mut self, looked_at: WorldInstant) {
         self.held_back_at = Some(looked_at);
     }
 
@@ -207,9 +207,9 @@ impl Rebinding {
     }
 
     /// When a rebind held back is looked at again, if one is.
-    fn next_look(&self) -> Option<Instant> {
+    fn next_look(&self) -> Option<WorldInstant> {
         self.held_back_at
-            .map(|looked_at| later_by(looked_at, HELD_REBIND_LOOK_INTERVAL))
+            .map(|looked_at| looked_at.later_by(HELD_REBIND_LOOK_INTERVAL))
     }
 
     /// Waits for the look under way to end and takes what it found, or waits forever when none is.
@@ -235,12 +235,12 @@ impl Rebinding {
     }
 
     /// Notes that the topic's join gained no neighbor within the join timeout.
-    pub(super) const fn join_timed_out(&mut self, now: Instant) {
+    pub(super) const fn join_timed_out(&mut self, now: WorldInstant) {
         self.schedule.join_timed_out(now);
     }
 
     /// When the next rebind is due and why, for a member that may rebind.
-    pub(super) fn next_rebind(&self) -> (Instant, RebindCause) {
+    pub(super) fn next_rebind(&self) -> (WorldInstant, RebindCause) {
         self.schedule.next_rebind()
     }
 
@@ -250,7 +250,7 @@ impl Rebinding {
     }
 
     /// Notes a rebind: the next one waits the rebind interval, no look is under way, none is held back, and the fresh topic's join is awaited.
-    pub(super) fn rebound(&mut self, now: Instant) {
+    pub(super) fn rebound(&mut self, now: WorldInstant) {
         self.schedule.rebound(now);
         self.look = None;
         self.held_back_at = None;
@@ -277,7 +277,7 @@ impl PresenceLoop {
     }
 
     /// When this member next rebinds or looks at whether it may, and why: while another member is a gossip neighbor a rebind held back waits for its next look, and a look under way for its end; none for a member that may not rebind.
-    pub(super) fn next_rebind(&self) -> Option<(Instant, RebindCause)> {
+    pub(super) fn next_rebind(&self) -> Option<(WorldInstant, RebindCause)> {
         if !self.may_rebind() {
             return None;
         }
@@ -302,7 +302,7 @@ impl PresenceLoop {
         }
         if self.member_neighbors().is_some() {
             self.rebinding.look = Some(Look {
-                began_at: self.monotonic.now(),
+                began_at: self.monotonic.world_now(),
                 answers: Mutex::new(Box::pin(self.probe_known_relays())),
             });
             return ControlFlow::Continue(self);
@@ -325,7 +325,7 @@ impl PresenceLoop {
         EndedLook { began_at, answers }: EndedLook,
     ) -> ControlFlow<(), Box<Self>> {
         let (due, cause) = self.rebinding.next_rebind();
-        if !self.may_rebind() || self.monotonic.now() < due {
+        if !self.may_rebind() || self.monotonic.world_now() < due {
             return ControlFlow::Continue(self);
         }
         let a_relay_answered = answers.iter().any(|(_, answered)| *answered);
@@ -355,7 +355,7 @@ impl PresenceLoop {
         );
         self.record_skipped_known_hosts();
         self.record_state(SnapshotMoment::Rebind);
-        self.rebinding.rebound(self.monotonic.now());
+        self.rebinding.rebound(self.monotonic.world_now());
         self.neighbors = GossipNeighbors::default();
         self.client.begin_rebind();
         self.close_endpoint().await;
@@ -758,7 +758,9 @@ pub(super) mod tests {
     use tokio::time::{Instant, timeout};
 
     use super::{MemberJoins, PresenceLoop, RebindSchedule};
-    use crate::clock::{MILLIS_PER_SECOND, MonotonicClock, MonotonicTime, RuntimeClock, later_by};
+    use crate::clock::{
+        MILLIS_PER_SECOND, MonotonicClock, MonotonicTime, RuntimeClock, WorldInstant, later_by,
+    };
     use crate::config::{Host, HostOrigin};
     use crate::dirs::scratch::private_directory_creator_of_this_process;
     use crate::event::{Event, EventFields, RunRecord, TransportEvent};
@@ -2063,10 +2065,15 @@ pub(super) mod tests {
     }
 
     impl RebindSchedule {
-        /// When the next rebind is due, for a member that may rebind.
+        /// The reading at which the next rebind is due, for a member that may rebind and whose machine never slept.
         fn due(&self) -> Instant {
-            self.next_rebind().0
+            self.next_rebind().0.reading_after(Duration::ZERO)
         }
+    }
+
+    /// The world's instant at the reading on a machine that never slept.
+    fn awake_at(reading: Instant) -> WorldInstant {
+        WorldInstant::at(reading, Duration::ZERO)
     }
 
     /// How many rebinds the events hold.
@@ -3206,6 +3213,35 @@ pub(super) mod tests {
         }
         let second = pair.pop().unwrap();
         (pair.pop().unwrap(), second)
+    }
+
+    /// What a short sleep leaves of the deaf timeout.
+    const LEFT_AFTER_A_SHORT_SLEEP: Duration = Duration::from_millis(1300);
+    /// A sleep of the machine that ends short of the deaf timeout.
+    const SHORT_SLEEP: Duration = SPEC_DEAF_TIMEOUT.saturating_sub(LEFT_AFTER_A_SHORT_SLEEP);
+
+    #[tokio::test]
+    async fn d46_a_member_whose_machine_slept_less_than_the_deaf_timeout_waits_the_rest_and_one_whose_sleep_ran_past_it_rebinds()
+     {
+        let scratch = Scratch::new("machine-slept").await;
+        let (mut first, _second) =
+            two_members_whose_only_host_has_gone(&scratch, &answering_only(DEAD_RELAY)).await;
+        first
+            .waits_for("the deaf timeout of a machine awake", SPEC_DEAF_TIMEOUT)
+            .await;
+
+        first.clock.sleep_through(SHORT_SLEEP);
+        first
+            .waits_for(
+                "the rest of the deaf timeout at the first wake",
+                LEFT_AFTER_A_SHORT_SLEEP,
+            )
+            .await;
+        assert_eq!(first.partings_recorded(), Vec::new());
+        first.clock.sleep_through(LEFT_AFTER_A_SHORT_SLEEP);
+
+        first.rebinds_deaf().await;
+        drop(scratch);
     }
 
     /// The way the program asks a relay, trusting the certificates given.
@@ -4868,7 +4904,7 @@ pub(super) mod tests {
         })
         .await;
         let hearing = recorded_by_a_look_during_which("look-hearing", |presence_loop| {
-            let now = presence_loop.monotonic.now();
+            let now = presence_loop.monotonic.world_now();
             let asked_for_presence = OpenedPayload::PresenceRequest(PresenceRequest {
                 v: Version::CURRENT,
                 requester: card(PEER_SEED),
@@ -4957,14 +4993,14 @@ pub(super) mod tests {
         for case in 0..PROPERTY_CASES {
             let mut draws = Draws::seeded(case);
             let started = Instant::now();
-            let mut schedule = RebindSchedule::new(started);
+            let mut schedule = RebindSchedule::new(awake_at(started));
             schedule.joined();
             let mut now = started;
             while now.duration_since(started) < SPEC_TEST_24_RUN {
                 let next_payload =
                     now + Duration::from_millis(1 + draws.below(LONGEST_PAYLOAD_GAP_MS));
                 assert!(schedule.due() > next_payload, "case {case}");
-                schedule.heard(next_payload);
+                schedule.heard(awake_at(next_payload));
                 now = next_payload;
             }
         }
@@ -4975,18 +5011,18 @@ pub(super) mod tests {
         for case in 0..PROPERTY_CASES {
             let mut draws = Draws::seeded(case);
             let started = Instant::now();
-            let mut schedule = RebindSchedule::new(started);
+            let mut schedule = RebindSchedule::new(awake_at(started));
             let heard = started + Duration::from_millis(draws.below(LONGEST_DRAWN_MS));
-            schedule.heard(heard);
+            schedule.heard(awake_at(heard));
             assert_eq!(schedule.due(), heard + SPEC_DEAF_TIMEOUT, "case {case}");
 
             let rebound = heard + Duration::from_millis(draws.below(LONGEST_DRAWN_MS));
-            schedule.rebound(rebound);
+            schedule.rebound(awake_at(rebound));
             for _ in 0..STEPS_PER_CASE {
                 let at = rebound + Duration::from_millis(draws.below(LONGEST_DRAWN_MS));
                 match draws.below(SCHEDULE_EVENT_KINDS) {
-                    0 => schedule.heard(at),
-                    1 => schedule.join_timed_out(at),
+                    0 => schedule.heard(awake_at(at)),
+                    1 => schedule.join_timed_out(awake_at(at)),
                     _ => schedule.joined(),
                 }
                 assert!(
@@ -5003,18 +5039,18 @@ pub(super) mod tests {
         for case in 0..PROPERTY_CASES {
             let mut draws = Draws::seeded(case);
             let started = Instant::now();
-            let mut schedule = RebindSchedule::new(started);
+            let mut schedule = RebindSchedule::new(awake_at(started));
             let timed_out = started + Duration::from_millis(draws.below(LONGEST_DRAWN_MS));
-            schedule.join_timed_out(timed_out);
+            schedule.join_timed_out(awake_at(timed_out));
             assert_eq!(
                 schedule.due(),
                 timed_out.min(started + SPEC_DEAF_TIMEOUT),
                 "case {case}"
             );
 
-            schedule.rebound(timed_out);
+            schedule.rebound(awake_at(timed_out));
             let timed_out_again = timed_out + SPEC_JOIN_TIMEOUT;
-            schedule.join_timed_out(timed_out_again);
+            schedule.join_timed_out(awake_at(timed_out_again));
             assert_eq!(
                 schedule.due(),
                 timed_out + SPEC_REBIND_INTERVAL,
@@ -5040,9 +5076,9 @@ pub(super) mod tests {
                 deaf_timeout_ran_out,
                 a_millisecond_after,
             ] {
-                let mut schedule = RebindSchedule::new(started);
+                let mut schedule = RebindSchedule::new(awake_at(started));
                 assert_eq!(schedule.next_rebind().1, RebindCause::Deaf, "case {case}");
-                schedule.join_timed_out(timed_out);
+                schedule.join_timed_out(awake_at(timed_out));
                 let expected = if timed_out < deaf_timeout_ran_out {
                     RebindCause::JoinGainedNoNeighbor
                 } else {
@@ -5062,9 +5098,9 @@ pub(super) mod tests {
         for case in 0..PROPERTY_CASES {
             let mut draws = Draws::seeded(case);
             let started = Instant::now();
-            let mut schedule = RebindSchedule::new(started);
+            let mut schedule = RebindSchedule::new(awake_at(started));
             let timed_out = started + Duration::from_millis(draws.below(LONGEST_DRAWN_MS));
-            schedule.join_timed_out(timed_out);
+            schedule.join_timed_out(awake_at(timed_out));
             schedule.joined();
 
             assert_eq!(schedule.due(), started + SPEC_DEAF_TIMEOUT, "case {case}");

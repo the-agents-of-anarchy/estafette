@@ -8,6 +8,27 @@ use tokio::time::{Instant, sleep_until};
 /// Milliseconds in a second, the one conversion between the clocks' seconds and milliseconds.
 pub(crate) const MILLIS_PER_SECOND: u64 = 1000;
 
+/// An instant of the world's time, which runs on while the machine sleeps and which nobody can set, kept apart from the readings of a clock that a sleep stops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct WorldInstant(Instant);
+
+impl WorldInstant {
+    /// The world's instant at the reading of a clock that has missed the sleeps given.
+    pub(crate) fn at(reading: Instant, slept: Duration) -> Self {
+        Self(later_by(reading, slept))
+    }
+
+    /// The instant a span after this one, or this one past the clock's range.
+    pub(crate) fn later_by(self, span: Duration) -> Self {
+        Self(later_by(self.0, span))
+    }
+
+    /// What a clock that has missed the sleeps given reads at this instant, when the machine sleeps no more until then.
+    pub(crate) fn reading_after(self, slept: Duration) -> Instant {
+        self.0.checked_sub(slept).unwrap_or(self.0)
+    }
+}
+
 /// A monotonic clock, read for the instant now and waited on until it reads a deadline.
 pub trait MonotonicTime: Send + Sync {
     /// The instant the clock reads now.
@@ -15,6 +36,16 @@ pub trait MonotonicTime: Send + Sync {
 
     /// Waits until the clock reads the deadline or a later instant.
     fn reached(&self, deadline: Instant) -> Pin<Box<dyn Future<Output = ()> + Send>>;
+
+    /// The world's instant now, which is the reading itself on a clock that has missed no sleep.
+    fn world_now(&self) -> WorldInstant {
+        WorldInstant::at(self.now(), Duration::ZERO)
+    }
+
+    /// Waits until the world's time is at the deadline or later, which a clock that misses the machine's sleeps tells within a second of the wake.
+    fn world_reached(&self, deadline: WorldInstant) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        self.reached(deadline.reading_after(Duration::ZERO))
+    }
 }
 
 /// The runtime's own clock, read with the runtime's `Instant::now` and waited on with the runtime's timer.
