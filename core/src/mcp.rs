@@ -500,13 +500,10 @@ impl Server {
                     self.join_at_start.name_was_in_use();
                 }
                 taken => {
+                    let lock = taken?;
+                    let linked = self.card_of_the_start(name).await;
                     return self
-                        .joined_with(
-                            card,
-                            self.card_of_the_start(name).await,
-                            taken?,
-                            self.join_at_start.overruled(),
-                        )
+                        .joined_with(card, linked, lock, self.join_at_start.overruled())
                         .await;
                 }
             }
