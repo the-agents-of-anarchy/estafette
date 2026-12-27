@@ -1493,8 +1493,8 @@ pub(super) mod tests {
     use crate::node::peer_rows::ANY_DIRECT_ANSWER_WITHIN;
     use crate::peers::Status;
     use crate::seeded_draws::Draws;
-    use crate::shown_card::CardFault;
     use crate::shown_card::tests::{CardDirectory, test_zone, write_changed_at};
+    use crate::shown_card::{CardFault, CardOfAMember};
     use crate::test_clocks::{ShiftedClock, StandingClock};
     use crate::test_relays::every_relay_answers;
     use crate::test_vanished::Vanished;
@@ -6882,6 +6882,55 @@ pub(super) mod tests {
             shown_next(&mut showing.witness).await,
             public_of_a_card("Anna", 0)
         );
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_member_reads_the_card_of_one_that_is_here_and_of_one_that_left() {
+        let scratch = Scratch::new("card-read").await;
+        let card = ChangingCard::written("read", "# Anna\nsteel\n");
+        let mut members = start_members(
+            &scratch,
+            vec![
+                MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                    .with_hosts(&[SECOND_SEED])
+                    .linking(card.linked()),
+                MemberPlan::new(SECOND_SEED, SECOND_HANDLE, SECOND_PUBLIC)
+                    .with_hosts(&[FIRST_SEED]),
+            ],
+        )
+        .await;
+        let reader = members.pop().unwrap().node;
+        let shows_a_card = members.pop().unwrap().node;
+        let annas_card = CardOfAMember {
+            description: Some("Anna".to_owned()),
+            card: Some("steel\n".to_owned()),
+            written: Some("2026-12-27T00:39:49+02:00".to_owned()),
+        };
+
+        let here = found_within(PAYLOAD_WAIT, "the card of the member here", async || {
+            reader
+                .member_met(FIRST_HANDLE)
+                .filter(|met| met.card != CardOfAMember::default())
+        })
+        .await
+        .or_fail_the_test();
+        assert_eq!(here.status, Status::Online);
+        assert_eq!(here.card, annas_card);
+        assert_eq!(reader.members_away(), vec![]);
+
+        shows_a_card.start_stopping();
+
+        let away = found_within(PAYLOAD_WAIT, "the member that left", async || {
+            reader.members_away().pop()
+        })
+        .await
+        .or_fail_the_test();
+        assert_eq!(away.name.as_str(), FIRST_HANDLE);
+        assert_eq!(away.status.wire_word(), "gone");
+        assert_eq!(away.card, annas_card);
+        assert_eq!(reader.member_met(FIRST_HANDLE), Some(away));
+        assert_eq!(reader.member_met(THIRD_HANDLE), None);
         drop(scratch);
     }
 
