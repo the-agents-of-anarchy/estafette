@@ -4274,6 +4274,59 @@ pub(super) mod tests {
         drop(scratch);
     }
 
+    /// The probe of a relay that is up and answers a moment after it was asked, not in the same breath.
+    fn answering_a_moment_later() -> RelayCheck {
+        answered_by(|_relay| async {
+            tokio::task::yield_now().await;
+            true
+        })
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_relay_that_answers_while_the_old_router_waits_its_whole_bound_stays_in_the_members_addresses()
+     {
+        let scratch = Scratch::new("kept-beside").await;
+        let clock = StandingClock::standing_now();
+        let (record, mut events) = recorded_events();
+        let peer = QuietNode::answering(PEER_SEED, &[LIVE_RELAY]).await;
+        let (member_endpoint, starting) = spawn_member(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                .with_host_relays(&[(LIVE_HOST_SEED, LIVE_RELAY)])
+                .with_relay_probe(answering_a_moment_later())
+                .with_monotonic(clock.monotonic())
+                .with_report(record),
+        )
+        .await;
+        peer.introduce_to(&member_endpoint).await;
+        let slept = UnansweredDial::begun_over_a_sleep_from(&member_endpoint, SLEPT).await;
+        next_recorded(&mut events, STATE_COUNTERS)
+            .await
+            .or_fail_the_test();
+        clock.move_forward(SPEC_JOIN_TIMEOUT);
+        let member = starting.await.unwrap();
+
+        clock
+            .moved_by_the_span_a_waiter_waits(
+                "the end of the rebind's old router",
+                SPEC_OLD_ROUTER_WAIT,
+            )
+            .await;
+        recorded_until(
+            &mut events,
+            STATE_COUNTERS,
+            |fields| was_taken_at(fields, REBOUND_MOMENT),
+            SNAPSHOT_AT_THE_REBIND_WITHIN,
+        )
+        .await
+        .or_fail_the_test();
+        let held = lookup_entry_of(&member, PEER_SEED).await.unwrap();
+
+        assert_eq!(relays_of(&held), [LIVE_RELAY]);
+        drop(slept);
+        drop(scratch);
+    }
+
     #[cfg(feature = "relay")]
     #[tokio::test]
     async fn members_without_a_host_7_a_look_asks_every_known_relay_at_once_so_two_that_stall_cost_one_bound()
