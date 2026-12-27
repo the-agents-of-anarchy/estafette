@@ -5,7 +5,7 @@ const HOW_TO_INSTALL =
   "the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, and `/reload` must follow it.";
 const LOWEST_PI = { major: 1, minor: 2 };
 const START_ANEW =
-  "`/reload` starts a new server, which takes back the name this session had; `/mcp` shows why the last one ended.";
+  "`/reload` starts a new server, which takes back the name this session had, unless you registered the server yourself: then the agent has to join again. `/mcp` shows why the last one ended.";
 const NO_ANSWER_BEGAN = ". No answer began to the last: send any prompt and the model reads it.";
 const HOW_TO_BE_SEEN =
   "estafette finds its server by the system's list of processes and by its runtime directory: let pi read both, which a sandbox may refuse it, and messages are shown without a reload.";
