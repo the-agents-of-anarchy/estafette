@@ -39,6 +39,7 @@ mod secret_leak_forms;
 #[cfg(test)]
 mod seeded_draws;
 pub mod session_start;
+pub mod shown_card;
 pub mod sidecar;
 pub mod stream_items;
 #[cfg(test)]

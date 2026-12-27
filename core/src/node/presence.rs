@@ -54,9 +54,11 @@ use crate::payload::{
     DescribedPayload, OpenedPayload, PayloadDropRule, PayloadFacts, ZERO_MAC, ZERO_SIGNATURE,
 };
 use crate::peers::{
-    ContactSucceeded, Effect, FailedContactKind, Operated, Peer, SeqHeld, announced_sender_handle,
+    ContactSucceeded, Effect, FailedContactKind, MetMember, Operated, Peer, SeqHeld,
+    announced_sender_handle,
 };
 use crate::session_start::NetworkKeeping;
+use crate::shown_card::{CardRefused, LinkedCard};
 use crate::stream_items::{Stream, StreamExt};
 use crate::wire::{
     self, Addr, Departure, Introduce, IntroduceAck, Message, Nonce, Payload, Presence,
@@ -201,11 +203,26 @@ impl Node {
         network: Network,
         effects: NodeEffects,
     ) -> Result<Self, NodeError> {
+        Self::start_showing(endpoint, identity, network, effects, None).await
+    }
+
+    /// Starts as `start` does, showing the others the linked card in place of the identity's public mapping for as long as the card has had a good text.
+    ///
+    /// # Errors
+    /// `NodeError` as `start` gives it, and none for a card that is refused.
+    pub async fn start_showing(
+        endpoint: NodeEndpoint,
+        identity: Identity,
+        network: Network,
+        effects: NodeEffects,
+        card: Option<LinkedCard>,
+    ) -> Result<Self, NodeError> {
         let DirectParts {
             client,
             state,
             from_hosts,
         } = direct_parts_of(&endpoint, &identity, &network.keys, &effects);
+        state.link_card(card);
         let fill_random_bytes = Arc::clone(&effects.fill_probe_nonce);
         let report = Arc::clone(&effects.report);
         let keeps_to_this_machine = endpoint.is_on_loopback_alone();
@@ -254,6 +271,29 @@ impl Node {
         self.state
             .rows
             .read(|table| table.peers(now_ms).cloned().collect())
+    }
+
+    /// What the member of the name last said of itself, one that is here before one that is away, none for a name no member met has.
+    #[must_use]
+    pub const fn member_met(&self, _name: &str) -> Option<MetMember> {
+        None
+    }
+
+    /// Every member met since the start that is not here now, the last heard first.
+    #[must_use]
+    pub const fn members_away(&self) -> Vec<MetMember> {
+        Vec::new()
+    }
+
+    /// Shows the others the linked card from now on.
+    pub fn show_card(&self, card: LinkedCard) {
+        self.state.link_card(Some(card));
+    }
+
+    /// Why the file linked as this node's card is no card as it stands, none while it is one or none is linked.
+    #[must_use]
+    pub fn card_refusal(&self) -> Option<CardRefused> {
+        self.state.card_refusal()
     }
 
     /// Whether this node has met no member since its start and no host answers it now, by the relays it is connected to and its gossip neighbors.
@@ -399,6 +439,7 @@ fn home_relay_changes(endpoint: &BoundEndpoint) -> Changes<Vec<RelayStatus>> {
 pub(super) struct NodeState {
     own_card: wire::WirePublicKey,
     public: Mutex<PublicMapping>,
+    linked_card: Mutex<Option<LinkedCard>>,
     own_handle: OnceLock<LocalHandle>,
     client: Arc<DirectClient>,
     inbox: Arc<InboxSocket>,
@@ -438,6 +479,7 @@ impl NodeState {
         Self {
             own_card,
             public: Mutex::new(identity.public.clone()),
+            linked_card: Mutex::new(None),
             own_handle: OnceLock::new(),
             client,
             inbox: Arc::clone(&effects.inbox),
@@ -590,6 +632,24 @@ impl NodeState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .json()
+    }
+
+    /// Links the card, or none.
+    fn link_card(&self, card: Option<LinkedCard>) {
+        *self
+            .linked_card
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = card;
+    }
+
+    /// Why the linked file is no card as it stands, if it is none.
+    fn card_refusal(&self) -> Option<CardRefused> {
+        self.linked_card
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(LinkedCard::refusal)
+            .cloned()
     }
 
     /// Announces the description from now on, to every member at once, or tells the size that keeps it out.

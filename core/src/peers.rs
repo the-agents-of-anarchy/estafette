@@ -3,6 +3,7 @@
 use crate::card::is_card_public;
 use crate::handle::{AnnouncedHandle, LocalHandle};
 use crate::payload::PayloadDropRule;
+use crate::shown_card::CardOfAMember;
 use crate::wire::{
     Addr, Departure, Introduce, IntroduceAck, Message, Presence, Unreachable, WirePublicKey,
 };
@@ -115,6 +116,18 @@ pub struct Peer {
     /// When the last Presence or Message whose `attached` the entry took was sent, by its sender's clock; an Introduce or `IntroduceAck` sets `attached` too and leaves this, since it carries no time.
     attached_told_at: Option<u64>,
     last_direct_contact_ms: Option<u64>,
+}
+
+/// A member this node met since it started, by what it last said of itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetMember {
+    /// The name this node knows it by, or last knew it by.
+    pub name: LocalHandle,
+    /// Where it stands, Gone for one no longer listed.
+    pub status: Status,
+    /// When it last gave a sign of life, by this node's clock.
+    pub last_heard: u64,
+    pub card: CardOfAMember,
 }
 
 /// A network action an operation calls for, performed by the node, never by the table.
