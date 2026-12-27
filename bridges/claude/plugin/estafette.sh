@@ -148,7 +148,7 @@ what_a_session_is_told() {
   [ -z "$(missing_programs)" ] || return 0
   [ "$1" = start ] || ! estafette_is_older_than_this_plugin || return 0
   case "$1 $(state_beside_the_session "$2" "$3")" in
-  'start no-socket'* | 'clear no-socket') print_as_one_line "$why_no_message_appears_by_itself" ;;
+  'start no-socket' | 'clear no-socket') print_as_one_line "$why_no_message_appears_by_itself" ;;
   'clear no-socket-joined') print_as_one_line "$why_no_message_appears_by_itself" "$how_a_message_inbox_gives_is_answered" ;;
   'join no-socket'*) print_as_one_line "$how_a_message_inbox_gives_is_answered" ;;
   'compaction no-socket-joined') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" ;;
@@ -192,14 +192,14 @@ keep-the-name-of-a-join)
   input=$(cat)
   name=$(card_name_of_a_successful_join "$input")
   if [ -n "$name" ]; then
-    session=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
-    server=$(name_of_the_server_of_claude_code "$2")
-    if [ "$name" != "$server" ]; then
+    name_of_the_session=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
+    name_of_the_server=$(name_of_the_server_of_claude_code "$2")
+    if [ "$name" != "$name_of_the_server" ]; then
       keep_name_of_this_session "$name"
       keep_name_of_the_server_of_claude_code "$2" "$name"
-      session=$name server=$name
+      name_of_the_session=$name name_of_the_server=$name
     fi
-    tell_beside_an_answered_join "$session" "$server"
+    tell_beside_an_answered_join "$name_of_the_session" "$name_of_the_server"
   fi
   forget_sessions_claude_code_has_deleted "$input" "$CLAUDE_CODE_SESSION_ID"
   ;;
@@ -210,7 +210,7 @@ enter-a-session)
   left=$(take_the_session_left_by_claude_code "$2")
   [ -n "$left" ] || exit 0
   input=$(cat)
-  moment=switch
+  moment=entry
   if session_starts_after_a_clear "$input"; then
     moment=clear
     keep_name_of_this_session "$(kept_name_of "$left")"
