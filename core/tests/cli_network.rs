@@ -2818,20 +2818,63 @@ mod network_commands {
         Some(owner.unwrap_or_default().to_owned())
     }
 
-    /// Settles the network of a session that names none, and makes it where the machine has none.
+    /// Settles the network of a session that names none, and makes it where the machine has none, giving the words it is refused in.
+    fn network_made_by_a_session(
+        directories: &Directories,
+        filesystem: &TurnTaking<'_>,
+    ) -> Result<(), String> {
+        network_to_serve(told_nothing(), directories, filesystem, &|_created| {})
+            .and_then(|settled| {
+                settled.made_where_new(
+                    directories,
+                    filesystem,
+                    |bytes| bytes.fill(SESSION_FILL),
+                    &|_created| {},
+                )
+            })
+            .map(drop)
+            .map_err(|refusal| refusal.to_string())
+    }
+
+    /// Has a session that names no network start, whatever comes of it.
     fn start_session_on(directories: &Directories, filesystem: &TurnTaking<'_>) {
-        drop(
-            network_to_serve(told_nothing(), directories, filesystem, &|_created| {}).and_then(
-                |settled| {
-                    settled.made_where_new(
-                        directories,
-                        filesystem,
-                        |bytes| bytes.fill(SESSION_FILL),
-                        &|_created| {},
-                    )
-                },
-            ),
+        drop(network_made_by_a_session(directories, filesystem));
+    }
+
+    #[test]
+    fn network_on_one_machine_decision_9_a_session_that_cannot_write_the_networks_file_is_refused_and_leaves_the_owner_key_to_the_next()
+     {
+        let machine = Machine::fresh("session-config-unwritable");
+        let directories = directories_of(&machine);
+        let network: estafette::handle::Handle = LOCAL.parse().unwrap();
+        let config_file = directories.network_config_file(&network);
+        let files = Files::default();
+        let made = Mutex::new(Ok(()));
+
+        play(
+            &files,
+            [
+                (
+                    &|filesystem| {
+                        *made.lock().unwrap() = network_made_by_a_session(&directories, filesystem);
+                    },
+                    Some(config_file.clone()),
+                ),
+                (&|_filesystem| {}, None),
+            ],
+            &[],
         );
+
+        assert_eq!(
+            made.into_inner().unwrap(),
+            Err(format!(
+                "{}: {}",
+                config_file.display(),
+                io::Error::from(io::ErrorKind::StorageFull)
+            ))
+        );
+        assert_eq!(files.text(&config_file), None);
+        assert!(files.text(&directories.owner_key_file(&network)).is_some());
     }
 
     /// Runs one network command as a person does.

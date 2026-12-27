@@ -342,12 +342,15 @@ mod tests {
     use super::*;
     use crate::cli::cards::CardRegistryReader;
     use crate::crypto::{KEY_LEN, NetworkSecret};
-    use crate::dirs::scratch::scratch_environment;
-    use crate::dirs::{CardsDirectoryOverride, DirectoryFilesystem, FileTextReader};
+    use crate::dirs::scratch::{scratch_directory, scratch_environment};
+    use crate::dirs::{
+        CardsDirectoryOverride, DirectoryFilesystem, FileTextReader, OperatingSystemFilesystem,
+    };
     use crate::invite::render_invitation;
     use crate::keys::render_network_secret;
     use crate::secret_leak_forms::{SECRET_DEBUG_CASES, text_forms_of};
     use crate::seeded_draws::Draws;
+    use crate::session_start::{NetworkKeeping, SessionNetwork};
     use crate::wire::{HostAddr, Invitation, Version, WirePublicKey, WireRelayUrl};
 
     /// The operating system's number for a write on a file system mounted read-only.
@@ -410,9 +413,13 @@ mod tests {
     }
 
     fn directories() -> Directories {
+        directories_in(Path::new("/scratch"), &MountedReadOnly)
+    }
+
+    fn directories_in(root: &Path, filesystem: &impl DirectoryFilesystem) -> Directories {
         Directories::establish(
-            scratch_environment(Path::new("/scratch")),
-            &MountedReadOnly,
+            scratch_environment(root),
+            filesystem,
             CardsDirectoryOverride::NotOffered,
         )
         .unwrap()
@@ -444,6 +451,16 @@ mod tests {
         text: &str,
         named: Option<&str>,
     ) -> (Result<NetworkToServe, NetworkToServeError>, Vec<String>) {
+        settled_on(&directories(), &MountedReadOnly, Some(text), named)
+    }
+
+    /// Settles the network of a session handed the text, where there is one, on the disk, with every line it told.
+    fn settled_on(
+        directories: &Directories,
+        filesystem: &(impl NetworkFilesystem + CardRegistryReader),
+        text: Option<&str>,
+        named: Option<&str>,
+    ) -> (Result<NetworkToServe, NetworkToServeError>, Vec<String>) {
         let told = Mutex::new(Vec::new());
         let record: &dyn Fn(Event) = &|event| {
             told.lock().unwrap().extend(event.run_record_line());
@@ -453,20 +470,16 @@ mod tests {
                 command: ServingCommand::Mcp,
                 named: named.map(|name| name.parse().unwrap()),
                 handed: HandedInvitation::in_environment(|variable| {
-                    (variable == INVITATION_VARIABLE).then(|| text.into())
+                    text.filter(|_| variable == INVITATION_VARIABLE)
+                        .map(Into::into)
                 }),
             },
-            &directories(),
-            &MountedReadOnly,
+            directories,
+            filesystem,
             record,
         )
         .and_then(|settled| {
-            settled.made_where_new(
-                &directories(),
-                &MountedReadOnly,
-                |bytes| bytes.fill(9),
-                record,
-            )
+            settled.made_where_new(directories, filesystem, |bytes| bytes.fill(9), record)
         });
         (settled, told.into_inner().unwrap())
     }
@@ -480,11 +493,11 @@ mod tests {
         let (settled, told) = settled_read_only(&text, None);
 
         let settled = settled.unwrap();
-        let config = settled
-            .configuration(&directories(), &MountedReadOnly)
+        let SessionNetwork { config, keeping } = settled
+            .session_network(&directories(), &MountedReadOnly)
             .unwrap();
         assert_eq!(settled.network().as_str(), INVITED);
-        assert_eq!(settled.config_file(&directories()), None);
+        assert_eq!(keeping, NetworkKeeping::InThisProcessAlone);
         assert!(
             config.secret == render_network_secret(&NetworkSecret::from_bytes(secret)),
             "the network in memory has another secret"
@@ -503,6 +516,33 @@ mod tests {
                 "network handed is held in memory alone, since its file cannot be written: /scratch/c/estafette/networks/handed.toml: Read-only file system (os error 30); each start reads the invitation again, and a disk that can be written there keeps the network"
             ]
         );
+    }
+
+    #[test]
+    fn session_from_what_it_is_handed_decision_2_a_disk_that_can_be_written_keeps_the_network_in_its_file_for_the_session_handed_it_and_for_one_that_names_it()
+     {
+        let root = scratch_directory("handed-invitation", "kept-in-its-file");
+        let filesystem = OperatingSystemFilesystem::of_this_process().unwrap();
+        let directories = directories_in(&root, &filesystem);
+        let secret = drawn_secret(0);
+        let text = render_invitation(&invitation_with(secret)).unwrap();
+
+        for (handed, named) in [(Some(text.as_str()), None), (None, Some(INVITED))] {
+            let settled = settled_on(&directories, &filesystem, handed, named)
+                .0
+                .unwrap();
+
+            let SessionNetwork { config, keeping } =
+                settled.session_network(&directories, &filesystem).unwrap();
+            assert_eq!(
+                keeping,
+                NetworkKeeping::InFile(root.join("c/estafette/networks/handed.toml"))
+            );
+            assert!(
+                config.secret == render_network_secret(&NetworkSecret::from_bytes(secret)),
+                "the network in the file has another secret"
+            );
+        }
     }
 
     #[test]

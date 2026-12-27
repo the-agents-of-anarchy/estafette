@@ -510,6 +510,26 @@ fn is_refused_where_its_network_name_is_taken_and_nothing_is_written_decision_2(
 }
 
 #[test]
+fn is_refused_where_the_network_file_that_stands_is_damaged_and_leaves_it_decision_2() {
+    let home = Home::empty("damaged");
+    let line = line_of(&invitation());
+    let joined = home.run(&["network", "join", &line]);
+    assert!(joined.status.success(), "{joined:?}");
+    let damaged = "hosts =";
+    fs::write(home.network_file(INVITED), damaged).unwrap();
+    let home = home.handed(&line);
+
+    let refused = home.run(&["mcp", NO_DEBUG]);
+
+    assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
+    assert!(
+        told_by(&refused).starts_with(&home.network_file(INVITED).display().to_string()),
+        "{refused:?}"
+    );
+    assert_eq!(home.network_text(INVITED), damaged);
+}
+
+#[test]
 fn that_starts_together_with_another_on_an_empty_home_serves_the_same_whole_file_decision_2() {
     let line = line_of(&invitation());
     for round in 0..STARTS_TOGETHER {

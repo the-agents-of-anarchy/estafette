@@ -707,6 +707,26 @@ mod a_session_that_names_no_network {
     }
 
     #[test]
+    fn whose_network_names_an_owner_that_is_no_key_is_refused_with_the_field_at_fault() {
+        let home = Home::empty("owner-no-key");
+        home.create_network_told_by_its_card(LOCAL);
+        let mut config: toml::Table = fs::read_to_string(home.network_file(LOCAL))
+            .unwrap()
+            .parse()
+            .unwrap();
+        config["owner"] = NO_PUBLIC_KEY.into();
+        fs::write(home.network_file(LOCAL), config.to_string()).unwrap();
+
+        let refused = home.run(&["mcp", NO_DEBUG]);
+
+        assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
+        assert_eq!(
+            String::from_utf8(refused.stderr).unwrap(),
+            "the network configuration's owner is refused: the 32 bytes are not an Ed25519 public key\n"
+        );
+    }
+
+    #[test]
     fn reads_in_the_help_of_mcp_which_network_it_gets_decision_8() {
         let home = Home::empty("help");
 
