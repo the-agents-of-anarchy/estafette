@@ -1872,7 +1872,8 @@ impl ClaudeCode {
 struct PluginMachine {
     fixture: Fixture,
     claude_code: ClaudeCode,
-    data_directory_told: bool,
+    /// What `CLAUDE_PLUGIN_DATA` holds, where Claude Code sets it.
+    data_directory_told: Option<PathBuf>,
 }
 
 impl PluginMachine {
@@ -1887,14 +1888,19 @@ impl PluginMachine {
         install_program(&fixture, "uname", ClaudeCode::TELL_THE_HOST_NAME)?;
         install_program(&fixture, "readlink", ClaudeCode::TELL_THE_PROCESS_NAMESPACE)?;
         Ok(Self {
+            data_directory_told: Some(Self::plugin_data_under(&fixture.root)),
             fixture,
             claude_code: ClaudeCode::ThisProcess,
-            data_directory_told: true,
         })
     }
 
+    /// The data directory of the plugin on a machine whose files stand under the root.
+    fn plugin_data_under(root: &Path) -> PathBuf {
+        root.join("plugin-data")
+    }
+
     fn plugin_data(&self) -> PathBuf {
-        self.fixture.root.join("plugin-data")
+        Self::plugin_data_under(&self.fixture.root)
     }
 
     /// The variables by which Claude Code tells what it starts for the session of that session and of the plugin's data directory.
@@ -1902,7 +1908,8 @@ impl PluginMachine {
         std::iter::once((SESSION_ID, session.into()))
             .chain(
                 self.data_directory_told
-                    .then(|| (PLUGIN_DATA, self.plugin_data().into_os_string())),
+                    .iter()
+                    .map(|told| (PLUGIN_DATA, told.into())),
             )
             .collect()
     }
@@ -2210,24 +2217,65 @@ fn one_plugin_a_harness_19_a_joined_session_alone_is_told_after_a_compaction_how
 #[test]
 fn one_plugin_a_harness_18_a_session_whose_plugin_data_cannot_be_written_goes_on_unnamed_with_nothing_told()
  {
-    for data_directory_told in [true, false] {
+    let machine = PluginMachine::new().unwrap();
+    fs::write(machine.plugin_data(), "").unwrap();
+
+    let told = [
+        machine.joined_as(SESSION, "anna"),
+        machine.switched((SESSION, "clear"), (CLEARED_SESSION, "clear")),
+        machine.told_at_the_start_of(CLEARED_SESSION, "compact"),
+    ]
+    .map(Result::unwrap);
+
+    assert_eq!(told, ["", "", ""]);
+    assert_eq!(
+        machine.arguments_of_the_server_of(SESSION).unwrap(),
+        "mcp\n"
+    );
+}
+
+const FILES_ASKED_FOR: &str = "files-asked-for";
+/// Every program by which the plugin's script reaches a file.
+const PROGRAMS_THAT_REACH_FILES: [&str; 5] = ["cat", "find", "mkdir", "mv", "rm"];
+/// Reaches no file, tells which it was asked for, and passes on what it was given to read where it was asked for none.
+const PROGRAM_THAT_REACHES_NO_FILE: &str = r#"#!/bin/sh
+[ $# -eq 0 ] && exec /bin/cat
+printf '%s %s\n' "${0##*/}" "$*" >>"$HOME/files-asked-for"
+exit 1
+"#;
+
+#[test]
+fn one_plugin_a_harness_18_without_a_data_directory_the_plugin_reaches_for_no_file_and_the_session_goes_on()
+ {
+    for told in [None, Some(PathBuf::new())] {
         let mut machine = PluginMachine::new().unwrap();
-        machine.data_directory_told = data_directory_told;
-        fs::write(machine.plugin_data(), "").unwrap();
+        machine.write_transcript_of(SESSION).unwrap();
+        machine.data_directory_told.clone_from(&told);
+        for program in PROGRAMS_THAT_REACH_FILES {
+            install_program(&machine.fixture, program, PROGRAM_THAT_REACHES_NO_FILE).unwrap();
+        }
+        install_program(&machine.fixture, BRIDGE_PROGRAM, "#!/bin/sh\n").unwrap();
 
-        let told = [
-            machine.joined_as(SESSION, "anna"),
-            machine.switched((SESSION, "clear"), (CLEARED_SESSION, "clear")),
-            machine.told_at_the_start_of(CLEARED_SESSION, "compact"),
-        ]
-        .map(Result::unwrap);
+        let mut said = vec![machine.joined_as(SESSION, "anna").unwrap()];
+        for reason in ["clear", "resume"] {
+            said.push(machine.told_at_the_end_of(SESSION, reason).unwrap());
+        }
+        for (start, _) in BRIDGES_OF_EACH_START {
+            said.push(machine.told_at_the_start_of(SESSION, start).unwrap());
+        }
+        let arguments = machine.arguments_of_the_server_of(SESSION).unwrap();
 
-        assert_eq!(told, ["", "", ""], "{data_directory_told}");
-        assert_eq!(
-            machine.arguments_of_the_server_of(SESSION).unwrap(),
-            "mcp\n",
-            "{data_directory_told}"
-        );
+        let asked_for = fs::read_to_string(
+            machine
+                .fixture
+                .root
+                .join(common::HOME_DIRECTORY)
+                .join(FILES_ASKED_FOR),
+        )
+        .unwrap_or_default();
+        assert_eq!(asked_for, "", "{told:?}");
+        assert_eq!(said.concat(), "", "{told:?}");
+        assert_eq!(arguments, "mcp\n", "{told:?}");
     }
 }
 

@@ -35,7 +35,7 @@ kept_name_of() {
 }
 
 keep_whole_or_not_at_all() (
-  [ -n "${CLAUDE_PLUGIN_DATA:-}" ] && [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || exit 0
+  [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || exit 0
   umask 077
   mkdir -p "${1%/*}" && printf '%s\n' "$2" >"$1.$$" && mv -f "$1.$$" "$1" || rm -f "$1.$$" || :
 ) 2>/dev/null
@@ -110,6 +110,14 @@ tell_a_session_under_whose_name_it_speaks() {
 tell_a_named_session_to_join_as() {
   printf 'Other agents reach this session as `%s` once you call the estafette tool `join` with the name `%s`.\n' "$1" "$1"
 }
+
+if [ -z "${CLAUDE_PLUGIN_DATA:-}" ]; then
+  case "$1" in
+  server) exec estafette mcp ;;
+  bridge | tell-of-an-older-estafette) ;;
+  *) exit 0 ;;
+  esac
+fi
 
 case "$1" in
 server)
