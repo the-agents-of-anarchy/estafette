@@ -121,9 +121,13 @@ tell_a_named_session_to_join_as() {
   printf 'Other agents reach this session as `%s` once you call the estafette tool `join` with the name `%s`.\n' "$1" "$1"
 }
 
+start_the_server() {
+  exec estafette mcp ${1:+--name "$1"}
+}
+
 if [ -z "${CLAUDE_PLUGIN_DATA:-}" ]; then
   case "$1" in
-  server) exec estafette mcp ;;
+  server) start_the_server ;;
   bridge | tell-of-an-older-estafette) ;;
   *) exit 0 ;;
   esac
@@ -134,7 +138,7 @@ server)
   name=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
   keep_name_of_the_server_of_claude_code "$PPID" "$name"
   forget_claude_codes_that_are_gone
-  exec estafette mcp ${name:+--name "$name"}
+  start_the_server "$name"
   ;;
 keep-the-name-of-a-join)
   input=$(cat)
