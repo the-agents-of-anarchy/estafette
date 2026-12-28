@@ -1951,6 +1951,33 @@ mod tests {
     }
 
     #[test]
+    fn doubled_key_decision_11_a_departure_of_a_higher_seq_outlasts_the_departure_of_a_later_session()
+     {
+        let word_of_the_earlier = session_presence(Some(JOINED_FIRST), NOW_MS - 3);
+        let mut table = PeerTable::new(OWN_CARD);
+
+        accept_presence(&mut table, &word_of_the_earlier, NOW_MS);
+        table
+            .admit_departure(&departure(PEER_CARD, NOW_MS - 2), NOW_MS)
+            .admitted();
+        accept_presence(
+            &mut table,
+            &session_presence(Some(JOINED_LATER), NOW_MS - 6),
+            NOW_MS,
+        );
+        table
+            .admit_departure(&departure(PEER_CARD, NOW_MS - 5), NOW_MS)
+            .admitted();
+
+        assert_eq!(
+            table
+                .admit_presence(&word_of_the_earlier, NOW_MS)
+                .dropped_by(),
+            PayloadDropRule::NotNewerThanDeparture
+        );
+    }
+
+    #[test]
     fn doubled_key_decision_11_the_departure_of_a_later_session_stands_before_the_word_of_an_earlier_one_when_a_third_is_unreachable()
      {
         let mut table = PeerTable::new(OWN_CARD);
