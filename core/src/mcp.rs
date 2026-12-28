@@ -1761,7 +1761,6 @@ mod tests {
     const PEER_LISTED_WITHIN: Duration = Duration::from_millis(3000);
     const PATH_LISTED_WITHIN: Duration = Duration::from_secs(5);
     const PAST_THE_HOUR_A_MEMBER_STAYS_LISTED_MS: u64 = 3_600_001;
-    const REQUEST_SENT_EVENT: &str = "direct.request_sent";
     const AMY_SEED: u8 = 51;
     const BOB_SEED: u8 = 52;
     const ZED_SEED: u8 = 53;
@@ -5365,13 +5364,16 @@ mod tests {
         Arc::new(move || wall_clock_ms().saturating_add(ahead_ms.load(Ordering::SeqCst)))
     }
 
-    /// Amy, who met bob and was told that he left, with what she was told and how far ahead of the system's clock she reads the time.
-    async fn amy_told_that_bob_left(machine: &Machine) -> (Client, Value, Arc<AtomicU64>) {
-        let ahead_ms = Arc::new(AtomicU64::new(0));
+    /// Amy, who met bob, was told that he left and reads a clock the test moves ahead, with what she was told, once bob's server is over and can be heard no more.
+    async fn amy_told_that_bob_left(
+        machine: &Machine,
+        amy_record: RunRecord,
+        ahead_ms: &Arc<AtomicU64>,
+    ) -> (Client, Value) {
         let (mut amy, mut bob) = claimed_pair_with_amy_recording_to_on_clock(
             machine,
-            record_dropping_every_event(),
-            clock_ahead_by(&ahead_ms),
+            amy_record,
+            clock_ahead_by(ahead_ms),
         )
         .await;
         bob.to_server.shutdown().await.unwrap();
@@ -5380,7 +5382,11 @@ mod tests {
                 bob["status"] == json!("gone")
             })
             .await;
-        (amy, told, ahead_ms)
+        answered_within(RESPONSE_WAIT, "exit of bob's server", bob.exit)
+            .await
+            .or_fail_the_test()
+            .unwrap();
+        (amy, told)
     }
 
     #[tokio::test]
@@ -5388,7 +5394,9 @@ mod tests {
      {
         let _slot = node_slot().await;
         let machine = Machine::new("peer-long-gone");
-        let (mut amy, listed, ahead_ms) = amy_told_that_bob_left(&machine).await;
+        let ahead_ms = Arc::new(AtomicU64::new(0));
+        let (mut amy, listed) =
+            amy_told_that_bob_left(&machine, record_dropping_every_event(), &ahead_ms).await;
 
         ahead_ms.store(PAST_THE_HOUR_A_MEMBER_STAYS_LISTED_MS, Ordering::SeqCst);
         let told = amy.answer("peers", json!({ "name": "bob" })).await;
@@ -5401,7 +5409,9 @@ mod tests {
      {
         let _slot = node_slot().await;
         let machine = Machine::new("send-long-gone");
-        let (mut amy, listed, ahead_ms) = amy_told_that_bob_left(&machine).await;
+        let ahead_ms = Arc::new(AtomicU64::new(0));
+        let (mut amy, listed) =
+            amy_told_that_bob_left(&machine, record_dropping_every_event(), &ahead_ms).await;
         ahead_ms.store(PAST_THE_HOUR_A_MEMBER_STAYS_LISTED_MS, Ordering::SeqCst);
 
         let sent = amy
@@ -5442,7 +5452,9 @@ mod tests {
      {
         let _slot = node_slot().await;
         let machine = Machine::new("send-too-large");
-        let (mut amy, _listed, ahead_ms) = amy_told_that_bob_left(&machine).await;
+        let ahead_ms = Arc::new(AtomicU64::new(0));
+        let (mut amy, _listed) =
+            amy_told_that_bob_left(&machine, record_dropping_every_event(), &ahead_ms).await;
         let over_the_limit = "b".repeat(crate::wire::MESSAGE_BODY_LIMIT_BYTES + 1);
         let to_bob = json!({ "to": "bob", "message": over_the_limit });
         let to_bob_among = json!({ "to": ["bob"], "message": over_the_limit });
@@ -5528,22 +5540,12 @@ mod tests {
                 let ahead_ms = Arc::clone(&ahead_ms);
                 let armed = Arc::clone(&hour_runs_out_at_the_next_request);
                 Arc::new(move |event: Event| {
-                    if event.name() == REQUEST_SENT_EVENT && armed.load(Ordering::SeqCst) {
+                    if event.name() == REQUEST_SENT && armed.load(Ordering::SeqCst) {
                         ahead_ms.store(PAST_THE_HOUR_A_MEMBER_STAYS_LISTED_MS, Ordering::SeqCst);
                     }
                 })
             };
-            let (mut amy, mut bob) = claimed_pair_with_amy_recording_to_on_clock(
-                &machine,
-                record,
-                clock_ahead_by(&ahead_ms),
-            )
-            .await;
-            bob.to_server.shutdown().await.unwrap();
-            amy.peer_meeting("bob", PEER_LISTED_WITHIN, |bob| {
-                bob["status"] == json!("gone")
-            })
-            .await;
+            let (mut amy, _listed) = amy_told_that_bob_left(&machine, record, &ahead_ms).await;
             hour_runs_out_at_the_next_request.store(true, Ordering::SeqCst);
 
             let answer = amy
