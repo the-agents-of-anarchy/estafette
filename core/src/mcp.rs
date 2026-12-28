@@ -5447,13 +5447,35 @@ mod tests {
         let (mut amy, _listed, ahead_ms) = amy_told_that_bob_left(&machine).await;
         let over_the_limit = "b".repeat(crate::wire::MESSAGE_BODY_LIMIT_BYTES + 1);
         let to_bob = json!({ "to": "bob", "message": over_the_limit });
+        let to_bob_among = json!({ "to": ["bob"], "message": over_the_limit });
 
         let just_left = amy.answer("send", to_bob.clone()).await;
+        let broadcast_just_left = amy.answer("broadcast", to_bob_among.clone()).await;
         ahead_ms.store(PAST_THE_HOUR_A_MEMBER_STAYS_LISTED_MS, Ordering::SeqCst);
         let long_gone = amy.answer("send", to_bob).await;
+        let broadcast_long_gone = amy.answer("broadcast", to_bob_among).await;
+        let nobody = amy
+            .answer("send", json!({ "to": "carol", "message": over_the_limit }))
+            .await;
+        let broadcast_to_nobody = amy
+            .answer(
+                "broadcast",
+                json!({ "to": ["carol"], "message": over_the_limit }),
+            )
+            .await;
 
         assert_eq!(just_left["code"], json!("too_large"), "{just_left}");
         assert_eq!(long_gone, just_left);
+        assert_eq!(
+            broadcast_just_left,
+            json!({ "not_delivered": [told_for(&["bob"], just_left)] })
+        );
+        assert_eq!(broadcast_long_gone, broadcast_just_left);
+        assert_eq!(nobody, told_of_a_name_nobody_has());
+        assert_eq!(
+            broadcast_to_nobody,
+            json!({ "not_delivered": [told_for(&["carol"], told_of_a_name_nobody_has())] })
+        );
     }
 
     #[tokio::test]
@@ -5471,13 +5493,21 @@ mod tests {
         let sent = amy
             .answer("send", json!({ "to": "zed", "message": MESSAGE_BODY }))
             .await;
+        let broadcast = amy
+            .answer(
+                "broadcast",
+                json!({ "to": ["zed"], "message": MESSAGE_BODY }),
+            )
+            .await;
 
+        let not_reached = json!({
+            "code": "unreachable",
+            "message": "Could not reach that member, so it does not have the message, and nothing waits for it. Send it again once `peers` tells that it is here."
+        });
+        assert_eq!(sent, not_reached);
         assert_eq!(
-            sent,
-            json!({
-                "code": "unreachable",
-                "message": "Could not reach that member, so it does not have the message, and nothing waits for it. Send it again once `peers` tells that it is here."
-            })
+            broadcast,
+            json!({ "not_delivered": [told_for(&["zed"], not_reached)] })
         );
     }
 
