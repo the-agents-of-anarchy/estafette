@@ -39,7 +39,9 @@ use bounded_command::{
     COMMAND_ENDS_WITHIN, OutputWithinBound, SIGNAL_COMMAND, reaped_within, wait_with_output_within,
 };
 use common::this_process_directory;
-use core_limit::{CORE_LIMIT_WITHOUT_A_DUMP, RAISED_CORE_LIMIT, under_core_limit};
+use core_limit::{
+    CORE_LIMIT_WITHOUT_A_DUMP, RAISED_CORE_LIMIT, UNRAISABLE_CORE_LIMIT, under_core_limit,
+};
 use member_events::{COUNTERS_EVENT, MemberEvents};
 use node_start::{NODE_START_MOMENT, is_counters_snapshot_of_moment};
 use since_every_frame::SPEC_SINCE_EVERY_FRAME;
@@ -841,6 +843,23 @@ fn binary_mcp_runs_under_a_core_limit_with_which_a_crash_writes_none_of_its_memo
     assert_eq!(served.status.code(), Some(0), "{served:?}");
     let told = std::fs::read_to_string(root.join(CORE_LIMIT_TOLD_FILE)).unwrap();
     assert_eq!(told.trim_end(), CORE_LIMIT_WITHOUT_A_DUMP);
+}
+
+#[test]
+fn binary_a_core_limit_it_may_not_raise_ends_no_command_and_adds_no_line() {
+    let mut version = Command::new(BINARY);
+    version.env_clear().arg("--version");
+
+    let told = under_core_limit(UNRAISABLE_CORE_LIMIT, &version)
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+
+    assert_eq!(told.status.code(), Some(0), "{told:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&told.stdout),
+        format!("estafette {}\n", env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(String::from_utf8_lossy(&told.stderr), "");
 }
 
 #[test]

@@ -4,6 +4,8 @@ use std::process::Command;
 pub const CORE_LIMIT_WITHOUT_A_DUMP: &str = "1 1";
 /// The core limit that lets a crash write all of a process's memory.
 pub const RAISED_CORE_LIMIT: &str = "unlimited";
+/// A core limit of nothing, hard as well as soft, which a process without privilege may not raise.
+pub const UNRAISABLE_CORE_LIMIT: &str = "0";
 
 /// A shell that sets both core limits to the text after its script, then becomes the program the rest names, under the same process id.
 const RUN_UNDER_CORE_LIMIT: &str = "ulimit -c \"$0\" && exec \"$@\"";

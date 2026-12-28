@@ -17,7 +17,9 @@ use common::{
     BRIDGE, BRIDGE_ALIVE_EVENT, Fixture, bridge_alive_line_stamped_from, bridge_events_lines,
     events_lines_of, watch_each_file_in,
 };
-use core_limit::{CORE_LIMIT_WITHOUT_A_DUMP, RAISED_CORE_LIMIT, under_core_limit};
+use core_limit::{
+    CORE_LIMIT_WITHOUT_A_DUMP, RAISED_CORE_LIMIT, UNRAISABLE_CORE_LIMIT, under_core_limit,
+};
 use estafette_bridge_claude::discover::Pid;
 use estafette_bridge_claude::doctor::dropped_frames_path;
 use estafette_private_entry::{OWNER_ONLY_FILE_MODE, create_unique_temporary_file};
@@ -287,6 +289,23 @@ fn a_crash_of_the_bridge_writes_none_of_its_memory_whatever_core_limit_it_was_st
     let core_limit = core_limit_of_a_started_bridge(&fixture).unwrap();
 
     assert_eq!(core_limit, CORE_LIMIT_WITHOUT_A_DUMP);
+}
+
+#[test]
+fn a_core_limit_the_bridge_may_not_raise_ends_no_command_and_adds_no_line() {
+    let mut version = Command::new(BRIDGE);
+    version.env_clear().arg("--version");
+
+    let told = under_core_limit(UNRAISABLE_CORE_LIMIT, &version)
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+
+    assert_eq!(told.status.code(), Some(0), "{told:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&told.stdout),
+        format!("estafette-bridge-claude {}\n", env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(String::from_utf8_lossy(&told.stderr), "");
 }
 
 const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
