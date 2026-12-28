@@ -17,7 +17,6 @@ use crate::events_lines::{
 };
 use crate::full_card::full_card;
 use crate::local_network::CAROL;
-use crate::mcp_server::PEERS_TOOL;
 use crate::member::Member;
 use crate::payload_placeholders::{UNSET_MAC, UNSIGNED, wall_clock_ms};
 use crate::scratch_machine::Card;
@@ -183,7 +182,7 @@ fn a_key_is_handed_in_points_8_and_11_of_two_sessions_with_a_full_card_each_the_
     );
 
     fs::write(&file_of_the_earlier, full_card("anna, too late")).unwrap();
-    earlier.server_mut().call(PEERS_TOOL, &json!({}));
+    earlier.inbox_bodies();
     let changed_card_of_the_later = full_card("anna, moved to another server");
     fs::write(&file_of_the_later, &changed_card_of_the_later).unwrap();
     anna.is_shown_to(&mut carol, &changed_card_of_the_later);
