@@ -236,6 +236,29 @@ impl Server {
         }
     }
 
+    /// The result of the call, refused before the tool looks at anything where this session is superseded.
+    async fn answer_unless_superseded(
+        &self,
+        tool: Option<ToolName>,
+        request: CallToolRequestParams,
+    ) -> Result<ToolResult, ErrorCode> {
+        self.refuse_once_superseded(tool)?;
+        self.session.look_at_card().await;
+        self.answer(request).await
+    }
+
+    /// Refuses every tool but `inbox` in a session that has left the network to a later one of its key.
+    fn refuse_once_superseded(&self, tool: Option<ToolName>) -> Result<(), ErrorCode> {
+        match tool {
+            Some(ToolName::Join | ToolName::Peers | ToolName::Send | ToolName::Broadcast)
+                if self.session.node().is_ok_and(|node| node.is_superseded()) =>
+            {
+                Err(ErrorCode::Superseded)
+            }
+            Some(_) | None => Ok(()),
+        }
+    }
+
     /// The result of the tool called with the arguments, or the error code it fails with, `bad_request` for a name no tool has.
     async fn answer(&self, request: CallToolRequestParams) -> Result<ToolResult, ErrorCode> {
         let tool = ToolName::named(&request.name).ok_or_else(|| no_such_tool(&request.name))?;
@@ -692,8 +715,7 @@ impl ServerHandler for Server {
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let tool = ToolName::named(&request.name);
-        self.session.look_at_card().await;
-        let outcome = self.answer(request).await;
+        let outcome = self.answer_unless_superseded(tool, request).await;
         let failure = match &outcome {
             Ok(result) => result.failure(),
             Err(failure) => Some(failure),
@@ -1701,6 +1723,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use crate::net::endpoint::NodeEndpoint;
+    use iroh_gossip::ALPN as GOSSIP_ALPN;
     use serde_json::{Value, json};
     use tokio::io::{
         AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, SimplexStream, WriteHalf,
@@ -1726,10 +1749,11 @@ mod tests {
         INTERVAL_MOMENT, MOMENT, REQUEST_SENT, SPEC_STATE_SNAPSHOT_INTERVAL,
         counters_snapshot_one_interval_on, was_taken_at,
     };
-    use crate::net::endpoint::DIRECT_ALPN;
+    use crate::net::endpoint::{DIRECT_ALPN, StartedRouter};
     use crate::net::gossip::tests::SPEC_JOIN_TIMEOUT;
+    use crate::net::gossip::{GossipEvent, NetworkTopic};
     use crate::net::placement::{ChosenPlacement, EndpointPlacement};
-    use crate::payload::{ZERO_MAC, open_request, seal_request, seal_response};
+    use crate::payload::{ZERO_MAC, ZERO_SIGNATURE, open_request, seal_request, seal_response};
     use crate::port_for_one_test::port_for_one_test;
     use crate::seeded_draws::Draws;
     use crate::session_keys::tests::handed_key;
@@ -1742,7 +1766,7 @@ mod tests {
         record_dropping_every_event, recorded_events, recorded_until, wall_clock_ms,
     };
     use crate::trace::Clock;
-    use crate::wire::{self, Request, Response, WIRE_LIMIT_BYTES};
+    use crate::wire::{self, Payload, Request, Response, WIRE_LIMIT_BYTES};
 
     const NETWORK: &str = "acme";
     const NETWORK_SECRET_BYTE: u8 = 44;
@@ -2184,6 +2208,17 @@ mod tests {
                 addresses: std::sync::Mutex::new(Vec::new()),
                 everyone_bound: tokio::sync::Barrier::new(members),
             })
+        }
+
+        /// The address of the endpoint bound under the seed's key.
+        fn address_of(&self, seed: u8) -> iroh::EndpointAddr {
+            let id = SecretKey::from_bytes(&[seed; KEY_BYTES]).public();
+            let addresses = self.addresses.lock().unwrap();
+            addresses
+                .iter()
+                .find(|address| address.id == id)
+                .unwrap()
+                .clone()
         }
     }
 
@@ -6700,6 +6735,205 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    const VOICE_SEED: u8 = 54;
+    const SPEC_OBSERVER_WAIT: Duration = Duration::from_millis(3000);
+    /// The span between two words of a later session that shows an earlier one that it lives.
+    const SPEC_HEARD_OVER: Duration = Duration::from_millis(2000);
+    const SUPERSEDED: &str = "process.superseded";
+    const SPEC_SUPERSEDED: &str = "This key is in use by a session that joined after this one, so this one has left the network. If that session is not you, tell the person who runs you.";
+    const ADDRESS_OF_THE_LATER_SESSION: &str = "203.0.113.20:4433";
+    /// How long after the earlier session the later one joined, as it tells: chosen, longer than a test takes to have the earlier one join.
+    const JOINED_LATER_BY_MS: u64 = 60_000;
+
+    /// What every tool but `inbox` answers in a session that has left to a later one of its key.
+    fn told_of_a_superseded_session() -> Value {
+        json!({ "code": "superseded", "message": SPEC_SUPERSEDED })
+    }
+
+    /// A node on the topic beside amy, which says there what a later session of amy's key says.
+    struct VoiceOfALaterSession {
+        topic: NetworkTopic,
+        _router: StartedRouter,
+        joined_ms: u64,
+        next_seq: u64,
+    }
+
+    impl VoiceOfALaterSession {
+        async fn beside(amy: iroh::EndpointAddr) -> Self {
+            let endpoint = bind_alone()(
+                SecretKey::from_bytes(&[VOICE_SEED; KEY_BYTES]),
+                *network_keys().gate_key(),
+                Vec::new(),
+                Arc::new(RuntimeClock),
+            )
+            .await
+            .unwrap();
+            let through = amy.id;
+            endpoint.replace_address(amy);
+            let gossip = endpoint.endpoint().spawn_gossip();
+            let router = endpoint
+                .endpoint()
+                .start_router(|protocols| protocols.accept(GOSSIP_ALPN, gossip.clone()));
+            let mut topic = NetworkTopic::join(
+                &gossip,
+                network_keys(),
+                SecretKey::from_bytes(&[OWNER_SEED; KEY_BYTES]).public(),
+                vec![through],
+                Arc::new(RuntimeClock),
+            )
+            .await
+            .unwrap();
+            answered_within(RESPONSE_WAIT, "the join of the voice beside amy", async {
+                while topic.next_event().await.unwrap().unwrap() != GossipEvent::Joined {}
+            })
+            .await
+            .or_fail_the_test();
+            let now_ms = wall_clock_ms();
+            Self {
+                topic,
+                _router: router,
+                joined_ms: now_ms.checked_add(JOINED_LATER_BY_MS).unwrap(),
+                next_seq: now_ms,
+            }
+        }
+
+        /// Says the next Presence of the later session.
+        async fn says_that_it_is_here(&mut self) {
+            let amys_key = SecretKey::from_bytes(&[AMY_SEED; KEY_BYTES]);
+            let seq = self.next_seq;
+            self.next_seq = seq.checked_add(1).unwrap();
+            let presence = Payload::Presence(wire::Presence {
+                v: wire::Version::CURRENT,
+                card: amys_key.public().into(),
+                handle: "amy".to_owned(),
+                public: PublicMapping::default().json_of_a_session(self.joined_ms),
+                attached: false,
+                addr: wire::Addr::from_endpoint_report(
+                    [],
+                    [ADDRESS_OF_THE_LATER_SESSION.parse().unwrap()],
+                ),
+                seq,
+                mac: ZERO_MAC,
+                sig: ZERO_SIGNATURE,
+            });
+            self.topic.broadcast(&amys_key, presence).await.unwrap();
+        }
+    }
+
+    /// A session of amy's key on a clock that the test moves, with bob beside it and the voice of a later session of that key.
+    struct BesideALaterSession {
+        amy: Client,
+        _bob: Client,
+        voice: VoiceOfALaterSession,
+        clock: StandingClock,
+        events: mpsc::UnboundedReceiver<RecordedEvent>,
+    }
+
+    impl BesideALaterSession {
+        async fn joined(tag: &str) -> Self {
+            let machine = Machine::new(tag);
+            let meeting = Meeting::of(2);
+            let clock = StandingClock::standing_an_hour_ahead();
+            let (record, mut events) = recorded_events();
+            let mut amy = start_server(
+                &machine,
+                ServerPlan {
+                    handed_key_seed: Some(AMY_SEED),
+                    monotonic: clock.monotonic(),
+                    report: record,
+                    ..ServerPlan::meeting(FIRST_PROCESS_ID, BOB_SEED, &meeting)
+                },
+            );
+            let mut bob = start_server(
+                &machine,
+                ServerPlan {
+                    handed_key_seed: Some(BOB_SEED),
+                    ..ServerPlan::meeting(SECOND_PROCESS_ID, AMY_SEED, &meeting)
+                },
+            );
+            amy.initialize().await;
+            bob.initialize().await;
+            let (amy_joined, bob_joined, ()) = tokio::join!(
+                amy.answer("join", json!({ "name": "amy" })),
+                bob.answer("join", json!({ "name": "bob" })),
+                async {
+                    recorded_until(&mut events, ENTRY_CREATED, |_fields| true, RESPONSE_WAIT)
+                        .await
+                        .or_fail_the_test();
+                    clock.move_forward(SPEC_OBSERVER_WAIT);
+                }
+            );
+            assert_eq!(amy_joined, json!({ "joined": "amy" }));
+            assert_eq!(bob_joined, json!({ "joined": "bob" }));
+            amy.peer_listed_within("bob", PEER_LISTED_WITHIN).await;
+            bob.peer_listed_within("amy", PEER_LISTED_WITHIN).await;
+            let voice = VoiceOfALaterSession::beside(meeting.address_of(AMY_SEED)).await;
+            Self {
+                amy,
+                _bob: bob,
+                voice,
+                clock,
+                events,
+            }
+        }
+
+        /// Has the later session say twice, as far apart as shows that it lives, that it is here, and returns once amy has left the network to it.
+        async fn amy_is_superseded(&mut self) {
+            self.voice.says_that_it_is_here().await;
+            recorded_until(
+                &mut self.events,
+                "gossip.payload_dropped",
+                |fields| fields.contains(&("rule", json!("from_own_card"))),
+                RESPONSE_WAIT,
+            )
+            .await
+            .or_fail_the_test();
+            self.clock.move_forward(SPEC_HEARD_OVER);
+            self.voice.says_that_it_is_here().await;
+            recorded_until(&mut self.events, SUPERSEDED, |_fields| true, RESPONSE_WAIT)
+                .await
+                .or_fail_the_test();
+        }
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_8_a_superseded_session_refuses_every_tool_but_inbox_whatever_it_is_asked()
+     {
+        let _slot = node_slot().await;
+        let mut doubled = BesideALaterSession::joined("superseded").await;
+        doubled.amy_is_superseded().await;
+
+        for (tool, arguments) in [
+            ("join", json!({ "name": "amy" })),
+            ("join", json!({ "name": "dan", "new": true })),
+            ("join", json!({ "name": "No Name" })),
+            ("join", json!({ "name": "amy", "card": "/nowhere/card.md" })),
+            ("join", json!({})),
+            ("peers", json!({})),
+            ("peers", json!({ "name": "bob" })),
+            ("peers", json!({ "name": "amy" })),
+            ("peers", json!({ "away": true })),
+            ("peers", json!({ "name": "bob", "away": true })),
+            ("send", json!({ "to": "bob", "message": MESSAGE_BODY })),
+            ("send", json!({ "to": "amy", "message": MESSAGE_BODY })),
+            ("send", json!({ "to": "bob", "body": MESSAGE_BODY })),
+            (
+                "broadcast",
+                json!({ "to": ["bob", "carol"], "message": MESSAGE_BODY }),
+            ),
+            ("broadcast", json!({ "to": [], "message": MESSAGE_BODY })),
+        ] {
+            let refused = doubled.amy.call(tool, arguments.clone()).await;
+
+            assert_eq!(refused["isError"], json!(true), "{tool} {arguments}");
+            assert_eq!(
+                json_of(&refused),
+                told_of_a_superseded_session(),
+                "{tool} {arguments}"
+            );
+        }
     }
 
     #[tokio::test]

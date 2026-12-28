@@ -184,6 +184,8 @@ pub enum ErrorCode {
     CardNotReplaced(CardRefused),
     /// This session was handed the key of its member, beside which it makes no new one.
     KeyWasHanded,
+    /// This session has left the network for good to one that joined after it under its key.
+    Superseded,
     ArgumentNotAName {
         argument: &'static str,
         value: String,
@@ -287,6 +289,7 @@ impl ErrorCode {
             | Self::SendEndedByTheStop
             | Self::AnswerUnreadable => "refused",
             Self::TooLarge => "too_large",
+            Self::Superseded => "superseded",
             Self::CardRefused(_) | Self::CardNotReplaced(_) => "card_refused",
             Self::BadRequest { .. }
             | Self::OwnName
@@ -393,6 +396,9 @@ impl ErrorCode {
             Self::CardRefused(refusal) => Cow::Owned(format!("{refusal} {NOTHING_JOINED}")),
             Self::CardNotReplaced(refusal) => Cow::Owned(format!("{refusal} {NOTHING_CHANGED}")),
             Self::KeyWasHanded => Cow::Borrowed(JOIN_BY_THE_HANDED_KEY),
+            Self::Superseded => Cow::Borrowed(
+                "This key is in use by a session that joined after this one, so this one has left the network. If that session is not you, tell the person who runs you.",
+            ),
             Self::OwnPortHeld { network, held } => Cow::Owned(format!(
                 "{} If your own session on it just ended, call `join` again, without `new`, in {} seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`.",
                 not_joined_over(network, held),
@@ -657,6 +663,15 @@ pub mod tests {
     }
 
     #[test]
+    fn doubled_key_decision_8_a_session_that_left_to_a_later_one_is_told_so_and_whom_to_tell() {
+        assert_renders(
+            &ErrorCode::Superseded,
+            "superseded",
+            "This key is in use by a session that joined after this one, so this one has left the network. If that session is not you, tell the person who runs you.",
+        );
+    }
+
+    #[test]
     fn a_member_shows_a_card_decision_1_a_refused_card_has_one_code_and_its_own_sentence_with_what_was_not_done()
      {
         let refusal = CardRefused {
@@ -707,6 +722,7 @@ pub mod tests {
             ErrorCode::TooLarge,
             ErrorCode::Unreachable,
             ErrorCode::Refused,
+            ErrorCode::Superseded,
         ] {
             assert!(!certain.may_follow_an_arrival(), "{certain:?}");
         }
