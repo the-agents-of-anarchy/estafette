@@ -177,7 +177,7 @@ const fn only_card(matches: &[wire::WirePublicKey]) -> Result<wire::WirePublicKe
 }
 
 /// `too_large` when the body is over the message body limit.
-const fn refuse_oversized(body: &str) -> Result<(), ErrorCode> {
+pub const fn refuse_oversized(body: &str) -> Result<(), ErrorCode> {
     if body.len() > MESSAGE_BODY_LIMIT_BYTES {
         Err(ErrorCode::TooLarge)
     } else {

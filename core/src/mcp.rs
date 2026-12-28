@@ -44,7 +44,7 @@ use crate::net::endpoint::{
 use crate::net::placement::{EndpointNotBound, HeldPort};
 use crate::node::{
     BroadcastResult, DEPARTURE_WAIT, Delivery, Exit, Identity, Network, Node, NodeEffects, Session,
-    ShutdownSignal, Undelivered, forward_standard_input, snapshot_due_after,
+    ShutdownSignal, Undelivered, forward_standard_input, refuse_oversized, snapshot_due_after,
 };
 use crate::peers::{MetMember, Peer, Status};
 use crate::session_start::{SessionNetwork, SessionStart};
@@ -297,7 +297,7 @@ impl Server {
         let MemberName(to) = input.to;
         refuse_to_send_to_oneself(&node, &to)?;
         let delivery = node.send(&to, &input.message).await;
-        match self.ending_of(&node, &to, delivery) {
+        match self.ending_of(&node, &to, &input.message, delivery) {
             SendEnding::Arrived { attached } => Ok(ToolResult::Arrived {
                 delivered: true,
                 unattached: Unattached::of(if attached { Vec::new() } else { vec![to] }),
@@ -309,15 +309,16 @@ impl Server {
         }
     }
 
-    /// How one send to the name ended, recorded with the cause its sender is told.
+    /// How one send of the body to the name ended, recorded with the cause its sender is told.
     fn ending_of(
         &self,
         node: &Node,
         to: &str,
+        body: &str,
         delivery: Result<Delivery, Undelivered>,
     ) -> SendEnding {
         let told = delivery.map_err(|undelivered| {
-            undelivered.told_as(|code| self.why_not_arrived(node, to, code))
+            undelivered.told_as(|code| self.why_not_arrived(node, to, body, code))
         });
         (self.effects.node.report)(InboxEvent::send_answered(to, &told).into());
         match told.map_err(ErrorCode::from) {
@@ -329,12 +330,14 @@ impl Server {
         }
     }
 
-    /// The cause of a message that did not arrive as its sender is told it: that no host answers, where that is why nobody of the name is known, that this session is ending, where its stop ended the dial, or that the member has left, where it has.
-    fn why_not_arrived(&self, node: &Node, to: &str, code: ErrorCode) -> ErrorCode {
+    /// The cause of a message that did not arrive as its sender is told it: that no host answers, where that is why nobody of the name is known, that this session is ending, where its stop ended the dial, that a member listed no more is sent a body over the limit, or that the member has left, where it has.
+    fn why_not_arrived(&self, node: &Node, to: &str, body: &str, code: ErrorCode) -> ErrorCode {
         match code {
             ErrorCode::NameUnknown => match self.no_host_answers(node) {
                 Some(no_host_answers) => ErrorCode::NoHostAnswers(no_host_answers),
-                None if has_left(node, to) => ErrorCode::MemberLeft,
+                None if has_left(node, to) => refuse_oversized(body)
+                    .err()
+                    .unwrap_or(ErrorCode::MemberLeft),
                 None => ErrorCode::NameUnknown,
             },
             ErrorCode::Unreachable if self.session.node().is_err() => ErrorCode::SendEndedByTheStop,
@@ -369,7 +372,7 @@ impl Server {
         let results = node.broadcast(&names, &input.message).await;
         Ok(ToolResult::Broadcast(BroadcastEnding::of(
             results.into_iter().map(|BroadcastResult { to, outcome }| {
-                let ending = self.ending_of(&node, &to, outcome);
+                let ending = self.ending_of(&node, &to, &input.message, outcome);
                 (to, ending)
             }),
         )))
@@ -5434,6 +5437,23 @@ mod tests {
             json!({ "away": [{ "name": "bob", "description": BOB_DESCRIPTION }] })
         );
         assert_eq!(json_of(&nobody), told_of_a_name_nobody_has());
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_10_a_message_over_the_limit_is_refused_alike_to_a_member_that_just_left_and_one_that_left_over_an_hour_ago()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("send-too-large");
+        let (mut amy, _listed, ahead_ms) = amy_told_that_bob_left(&machine).await;
+        let over_the_limit = "b".repeat(crate::wire::MESSAGE_BODY_LIMIT_BYTES + 1);
+        let to_bob = json!({ "to": "bob", "message": over_the_limit });
+
+        let just_left = amy.answer("send", to_bob.clone()).await;
+        ahead_ms.store(PAST_THE_HOUR_A_MEMBER_STAYS_LISTED_MS, Ordering::SeqCst);
+        let long_gone = amy.answer("send", to_bob).await;
+
+        assert_eq!(just_left["code"], json!("too_large"), "{just_left}");
+        assert_eq!(long_gone, just_left);
     }
 
     #[tokio::test]

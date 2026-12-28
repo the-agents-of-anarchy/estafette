@@ -40,4 +40,5 @@ pub(crate) use presence::{
     record_counters, serve, snapshot_due_after,
 };
 pub use presence::{Identity, Network, Node, NodeEffects, ReadRegistryKeys};
+pub(crate) use send::refuse_oversized;
 pub use send::{BroadcastResult, Delivery, Undelivered};
