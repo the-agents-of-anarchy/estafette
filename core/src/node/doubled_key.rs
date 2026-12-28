@@ -720,7 +720,8 @@ mod tests {
         let earlier = |seq| presence_of_a_session(Some(FROZEN_CLOCK_MS - 1), OTHER_ADDRESS, seq);
         doubled.announces_itself().await;
 
-        let right_after_its_last = doubled.hears(earlier).await;
+        doubled.hears(earlier).await;
+        let after_the_first_word = doubled.hears(earlier).await;
         doubled
             .clock
             .moved_by_the_span_a_waiter_waits(
@@ -734,7 +735,7 @@ mod tests {
         doubled.announces_itself().await;
 
         assert_eq!(
-            broadcasts_of(&right_after_its_last, PRESENCE_KIND),
+            broadcasts_of(&after_the_first_word, PRESENCE_KIND),
             Vec::<crate::event::EventFields>::new()
         );
         drop(scratch);
