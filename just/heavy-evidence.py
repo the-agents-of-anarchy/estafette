@@ -27,9 +27,9 @@ AUDIT_COMMAND = ('just', 'gate::audit')
 CLEAN_WORKTREE_WORD = 'clean'
 WORKTREE_STATUS_LABEL = 'worktree status:'
 NO_ENTRIES_WORD = 'none'
-TEST_BINARY_LINE_PATTERN = re.compile(r'^\s*(Running|Doc-tests)\s')
-TEST_RESULT_LINE_PATTERN = re.compile(r'^test result:')
-IGNORED_TEST_LINE_PATTERN = re.compile(r'^test (.+?) \.\.\. ignored')
+SUMMARY_LINE_PATTERN = re.compile(r'^ {5}Summary \[')
+SKIPPED_TEST_LINE_PATTERN = re.compile(r'^ {8}SKIP \[[^\]]*\] \([^)]*\) (?P<name>.+)$')
+FAILED_TEST_LINE_PATTERN = re.compile(r'^ *(?P<status>\S.*?) \[[^\]]*\] \([^)]*\) (?P<name>.+)$')
 
 
 class HeadIdentity(NamedTuple):
@@ -42,11 +42,6 @@ class CommandRun(NamedTuple):
     command: Sequence[str]
     exit_code: int
     lines: Sequence[str]
-
-
-class TestResult(NamedTuple):
-    binary_line: str
-    result_line: str
 
 
 def run_git(arguments: Sequence[str]) -> str:
@@ -74,22 +69,22 @@ def run_command_into_log(command: Sequence[str], log: IO[str]) -> CommandRun:
     return CommandRun(command, process.returncode, lines)
 
 
-def find_test_results(lines: Sequence[str]) -> Sequence[TestResult]:
-    """Pair each test result line with the line that names the test binary it came from."""
-    results = []
-    binary_line = ''
-    for line in lines:
-        if TEST_BINARY_LINE_PATTERN.match(line):
-            binary_line = line.strip()
-        elif TEST_RESULT_LINE_PATTERN.match(line):
-            results.append(TestResult(binary_line, line))
-    return results
-
-
 def find_ignored_tests(lines: Sequence[str]) -> Sequence[str]:
-    """Return the name of every test the run printed as ignored."""
-    matches = (IGNORED_TEST_LINE_PATTERN.match(line) for line in lines)
-    return [match.group(1) for match in matches if match]
+    """Return the name of every test the run skipped as ignored."""
+    matches = (SKIPPED_TEST_LINE_PATTERN.match(line) for line in lines)
+    return [match['name'] for match in matches if match]
+
+
+def find_closing_lines(lines: Sequence[str]) -> Sequence[str]:
+    """Return the lines from the summary of the run to its end, or none for a run that printed no summary."""
+    summaries = [number for number, line in enumerate(lines) if SUMMARY_LINE_PATTERN.match(line)]
+    return lines[summaries[-1]:] if summaries else []
+
+
+def find_failed_tests(closing_lines: Sequence[str]) -> Sequence[str]:
+    """Return the status and the name of every failed test the run listed at its end."""
+    matches = (FAILED_TEST_LINE_PATTERN.match(line) for line in closing_lines)
+    return [f'{match["status"]} {match["name"]}' for match in matches if match]
 
 
 def render_worktree_status(status: str) -> str:
@@ -140,8 +135,7 @@ def hold_exclusive_lock(lock_path: Path, render_record: Callable[[], str]) -> It
 
 def render_evidence(identity: HeadIdentity, seconds_waited: int, started: datetime, ended: datetime, test_run: CommandRun, audit_run: CommandRun, log_path: Path) -> str:
     """Render the evidence file of one heavy run."""
-    results = find_test_results(test_run.lines)
-    result_entries = [f'{result.binary_line}\n    {result.result_line}' for result in results]
+    closing_lines = find_closing_lines(test_run.lines)
     return '\n'.join([
         f'commit: {identity.commit}',
         f'tree: {identity.tree}',
@@ -153,7 +147,9 @@ def render_evidence(identity: HeadIdentity, seconds_waited: int, started: dateti
         f'exit code of {" ".join(audit_run.command)}: {audit_run.exit_code}',
         f'log: {log_path}',
         'test results:',
-        render_entries(result_entries),
+        render_entries([line.strip() for line in closing_lines[:1]]),
+        'failed tests:',
+        render_entries(find_failed_tests(closing_lines)),
         'ignored tests:',
         render_entries(find_ignored_tests(test_run.lines)),
         '',

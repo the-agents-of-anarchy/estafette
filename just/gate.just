@@ -6,6 +6,7 @@ no_test_sleeps_script := source_directory() + '/no-test-sleeps.py'
 test_parts_script := source_directory() + '/test-parts.py'
 every_test := "--workspace --features estafette/relay"
 tests_at_once_in_a_part := "8"
+tests_at_once_in_the_whole_run := "num-cpus"
 audit_pin := "0.22.2"
 nextest_pin := "0.9.154"
 uv_pin := "0.12.23"
@@ -36,7 +37,7 @@ check-pi program=env("ESTAFETTE_PROGRAM", "estafette"):
     bridges/pi/node_modules/.bin/tsc --project bridges/pi
     ESTAFETTE_PROGRAM="$(command -v {{ quote(program) }})" node --test 'bridges/pi/tests/*.test.ts'
 
-[doc("The heavy gate, run once at a head: takes the machine-wide heavy gate lock first, printing the holder and waiting while another heavy gate holds it, then every test of the workspace, then the pinned advisory audit, both always run; writes one evidence file (commit, tree, worktree status, seconds waited for the lock, times, each exit code, every test result line with its binary, ignored tests, the full log's path) under target/heavy-evidence/ or at evidence_path, whatever the outcome, prints its absolute path as the last line of standard output and exits nonzero when either command failed")]
+[doc("The heavy gate, run once at a head: takes the machine-wide heavy gate lock first, printing the holder and waiting while another heavy gate holds it, then every test of the workspace, then the pinned advisory audit, both always run; writes one evidence file (commit, tree, worktree status, seconds waited for the lock, times, each exit code, the line in which cargo-nextest counts the tests, each failed test, each ignored test, the full log's path) under target/heavy-evidence/ or at evidence_path, whatever the outcome, prints its absolute path as the last line of standard output and exits nonzero when either command failed")]
 [group('verify')]
 check-heavy evidence_path="":
     python3 -I {{ quote(heavy_evidence_script) }} {{ quote(evidence_path) }}
@@ -117,17 +118,17 @@ nextest-pin-held:
 install-nextest:
     cargo binstall --no-confirm cargo-nextest@{{ nextest_pin }}
 
-[doc("Run every test of the workspace with the relay feature on")]
+[doc("Run every test of the workspace with the relay feature on, each in a process of its own by cargo-nextest, as many at once as the machine has cores, none tried twice, every failure and every ignored test told; cargo-nextest runs no documentation test, and `test-parts-hold-every-test` fails on one")]
 [group('verify')]
-test:
-    cargo test {{ every_test }}
+test: nextest-pin-held
+    cargo nextest run {{ every_test }} --test-threads {{ tests_at_once_in_the_whole_run }} --no-fail-fast --status-level skip --final-status-level fail
 
 [doc("Run one part of the tests that `test` runs, cut into so many parts by cargo-nextest, which deals the tests out in turn and so leaves no new one over, each test in a process of its own, none tried twice, every failure told: just gate::test-part 2 4 runs the second of four; CI runs each part in a job of its own")]
 [group('verify')]
 test-part part parts: nextest-pin-held
     cargo nextest run {{ every_test }} --partition slice:{{ part }}/{{ parts }} --test-threads {{ tests_at_once_in_a_part }} --no-fail-fast
 
-[doc("Fail, naming each, on a test that `test` runs and that stands in no part or in more than one when `test-part` cuts them into so many parts, and on one that stands in a part and that `test` does not run; prints how many stand in each part; runs no test")]
+[doc("Fail, naming each, on a test that `cargo test` lists for what `test` selects, documentation tests included, and that stands in no part or in more than one when `test-part` cuts them into so many parts, and on one that stands in a part and that `cargo test` does not list; prints how many stand in each part; runs no test")]
 [group('verify')]
 test-parts-hold-every-test parts: nextest-pin-held
     python3 -I {{ quote(test_parts_script) }} {{ parts }} {{ every_test }}

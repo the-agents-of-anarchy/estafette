@@ -63,7 +63,7 @@ def main() -> int:
     of_each_part = [tests_of_part(selection, part, parts) for part in range(1, parts + 1)]
     parts_holding = Counter(test for of_part in of_each_part for test in of_part)
     misplaced = [
-        f'stands in {parts_holding[test]} parts, {"run" if test in whole else "not run"} by the whole gate: {test.binary} {test.name}'
+        f'stands in {parts_holding[test]} parts, {"listed" if test in whole else "not listed"} by cargo test: {test.binary} {test.name}'
         for test in sorted(whole | parts_holding.keys())
         if parts_holding[test] != 1 or test not in whole
     ]

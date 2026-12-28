@@ -682,7 +682,7 @@ For a host, build its `estafette` over that one:
 cargo build --release --locked -p estafette --features relay
 ```
 
-`cargo test --workspace --features estafette/relay` runs the tests. `just check` and `just records` run every check that CI runs on a change. They need `just`, `uv`, and Python 3; `just gate::install-audit` installs the needed version of `cargo-audit`, and itself needs `cargo-binstall`.
+`just gate::test` runs the tests, each in a process of its own. `just check` and `just records` run every check that CI runs on a change. They need `just`, `uv`, and Python 3; `just gate::install-audit` and `just gate::install-nextest` install the needed versions of `cargo-audit` and `cargo-nextest`, and themselves need `cargo-binstall`.
 
 ## Read the specification
 
