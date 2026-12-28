@@ -84,8 +84,9 @@ impl Node {
     pub async fn send(&self, to: &str, body: &str) -> Result<Delivery, Undelivered> {
         let recipient = self.recipient_named(to).map_err(Undelivered::BeforeMint)?;
         refuse_oversized(body).map_err(Undelivered::BeforeMint)?;
-        let Recipient::Listed(recipient) = recipient else {
-            return Err(Undelivered::BeforeMint(ErrorCode::MemberLeft));
+        let recipient = match recipient {
+            Recipient::Listed(card) => card,
+            Recipient::Left => return Err(Undelivered::BeforeMint(ErrorCode::MemberLeft)),
         };
         let message = self.message_for(recipient, body);
         let id = message.id;
