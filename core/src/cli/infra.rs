@@ -1145,7 +1145,7 @@ mod tests {
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, PAYLOAD_ACCEPTED, SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS,
         counters_snapshot_one_interval_on, deadline_of_the_gossip_join_timeout,
-        every_connection_reads_as_gone, test_salt, was_taken_at,
+        every_connection_reads_as_gone, register_recording_to, test_salt, was_taken_at,
     };
     use crate::net::direct::{
         ClientTimeouts, DirectClient, HEARING_SAMPLE_INTERVAL, HeldConnections,
@@ -1168,9 +1168,10 @@ mod tests {
     use crate::test_relays::{LOOPBACK_NAME, every_relay_answers, web_server_certified_for};
     use crate::test_vanished::Vanished;
     use crate::test_waits::{
-        KeptEvent, OrFailTheTest, PROBE_NONCE, RecordedEvent, TOPIC_FAILED, TOPIC_JOINED,
-        WaitMissed, answered_within, events_kept, found_within, gossip_events_recorded_until,
-        next_recorded_meeting, recorded_events, recorded_until, secret_key, short_id_field,
+        EventsOfEachEnd, KeptEvent, OrFailTheTest, PROBE_NONCE, RecordedEvent, TOPIC_FAILED,
+        TOPIC_JOINED, WaitMissed, answered_within, events_kept, found_within,
+        gossip_events_recorded_until, next_recorded_meeting, record_dropping_every_event,
+        recorded_events, recorded_until, secret_key, short_id_field,
     };
     use crate::wire::{HostAddr, Version};
     use estafette_trace::Variable;
@@ -1195,6 +1196,8 @@ mod tests {
     const FROZEN_CLOCK_SECONDS: u64 = FROZEN_CLOCK_MS / MILLIS_PER_SECOND;
     const SCRATCH_PREFIX: &str = "estafette-infra";
     const PEER_SEED: u8 = 125;
+    const HOST_END: &str = "host";
+    const MEMBER_END: &str = "member";
     const SECOND_PEER_SEED: u8 = 126;
     const BIND_WAIT: Duration = Duration::from_secs(5);
     const KIND_FIELD: &str = "kind";
@@ -1568,11 +1571,20 @@ mod tests {
         topic: NetworkTopic,
         _gossip: Gossip,
         _router: StartedRouter,
+        report: RunRecord,
     }
 
     impl Peer {
         async fn joined_through(seed: u8, host: &BoundEndpoint) -> Self {
-            let mut peer = Self::subscribed_through(seed, host).await;
+            Self::joined_through_reporting(seed, host, record_dropping_every_event()).await
+        }
+
+        async fn joined_through_reporting(
+            seed: u8,
+            host: &BoundEndpoint,
+            report: RunRecord,
+        ) -> Self {
+            let mut peer = Self::subscribed_through_reporting(seed, host, report).await;
             assert!(peer.joined_within(PEER_JOIN_WAIT).await);
             peer
         }
@@ -1581,20 +1593,28 @@ mod tests {
         #[must_use]
         async fn joined_within(&mut self, within: Duration) -> bool {
             tokio::time::timeout(within, async {
-                while self.topic.next_event().await.unwrap().unwrap() != GossipEvent::Joined {}
+                while self.next_reported_event().await.unwrap().unwrap() != GossipEvent::Joined {}
             })
             .await
             .is_ok()
         }
 
         async fn subscribed_through(seed: u8, host: &BoundEndpoint) -> Self {
+            Self::subscribed_through_reporting(seed, host, record_dropping_every_event()).await
+        }
+
+        async fn subscribed_through_reporting(
+            seed: u8,
+            host: &BoundEndpoint,
+            report: RunRecord,
+        ) -> Self {
             let endpoint = NodeEndpoint::bind(
                 secret_key(seed),
                 *network_keys().gate_key(),
                 WayOut::default(),
                 move |nonce: &mut [u8; KEY_LEN]| *nonce = [seed; KEY_LEN],
                 |_ignored| {},
-                crate::net::direct::tests::unrecorded_register(),
+                register_recording_to(Arc::clone(&report)),
                 crate::net::placement::EndpointPlacement::default(),
             )
             .await
@@ -1618,7 +1638,17 @@ mod tests {
                 topic,
                 _gossip: gossip,
                 _router: router,
+                report,
             }
+        }
+
+        /// The next event of the peer's topic, reported as a member records it: the join, each neighbor up and down and each payload dropped or taken.
+        async fn next_reported_event(&mut self) -> Option<Result<GossipEvent, GossipError>> {
+            let event = next_recorded_gossip_event(&mut self.topic, None, &*self.report).await;
+            if let Some(Ok(GossipEvent::Payload(payload))) = &event {
+                (self.report)(taken_without_a_row_record(payload.facts(), None));
+            }
+            event
         }
 
         /// The payloads the peer hears before the next host record, and that record unless the wait runs out first.
@@ -1628,7 +1658,8 @@ mod tests {
         ) -> (Vec<Payload>, Result<Infrastructure, WaitMissed>) {
             let mut heard_before = Vec::new();
             let next_record = found_within(within, "host record heard at the peer", async || {
-                let Some(Ok(GossipEvent::Payload(payload))) = self.topic.next_event().await else {
+                let Some(Ok(GossipEvent::Payload(payload))) = self.next_reported_event().await
+                else {
                     return None;
                 };
                 match Payload::from(*payload) {
@@ -2622,9 +2653,19 @@ mod tests {
         let seen = Seen::default();
         let (stop, stopped) = stopped_on_signal();
         let clock = StandingClock::standing_now();
+        let events = EventsOfEachEnd::told_on_failure(Arc::new(RuntimeClock), |told| {
+            eprintln!(
+                "events since the member's second start, a gossip line of the member timed when the test read it:\n{told}"
+            );
+        });
         let plan = Plan {
             stopped,
             monotonic: clock.monotonic(),
+            report: events.record_of(HOST_END),
+            transport: crate::net::endpoint::TransportRecord::new(
+                events.record_of(HOST_END),
+                test_salt(),
+            ),
             ..Plan::new(HOST_SEED)
         };
 
@@ -2635,7 +2676,10 @@ mod tests {
                 let register = bound_host(&seen, 0).await.register;
                 moved_until_the_host_reads_the_card_as_gone(&clock, &register, PEER_SEED).await;
                 record_broadcast_at_the_clocks_reading(&clock).await;
-                let mut restarted = Peer::joined_through(PEER_SEED, &host).await;
+                events.keep_from_now();
+                let mut restarted =
+                    Peer::joined_through_reporting(PEER_SEED, &host, events.record_of(MEMBER_END))
+                        .await;
                 moved_until_the_host_reads_the_card_as_heard(
                     &clock,
                     &register,
@@ -2648,7 +2692,7 @@ mod tests {
                     restarted.endpoint.endpoint().clone(),
                     network_keys(),
                     ClientTimeouts::SPEC,
-                    crate::net::direct::tests::unrecorded_register(),
+                    register_recording_to(events.record_of(MEMBER_END)),
                 )
                 .introduce(host.id(), introduction_from_peer())
                 .await;

@@ -3093,9 +3093,17 @@ pub(crate) mod tests {
         TransportRecord::new(record_dropping_every_event(), test_salt())
     }
 
+    /// A register on the runtime's monotonic clock that hands each event to the record, hashing under the test salt.
+    pub fn register_recording_to(record: crate::event::RunRecord) -> HeldConnections {
+        HeldConnections::new(
+            Arc::new(RuntimeClock),
+            TransportRecord::new(record, test_salt()),
+        )
+    }
+
     /// A register on the runtime's monotonic clock whose record drops every event.
     pub fn unrecorded_register() -> HeldConnections {
-        HeldConnections::new(Arc::new(RuntimeClock), dropping_transport())
+        register_recording_to(record_dropping_every_event())
     }
 
     /// The value of the field of the name among the fields.
