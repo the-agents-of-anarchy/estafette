@@ -610,10 +610,14 @@ impl Server {
         in_one_note(renamed.into_iter().chain(self.reach_of(node)))
     }
 
-    /// What the join at the start notes now, for the first answer that can tell the agent.
+    /// What the join at the start notes now, for the first answer that can tell the agent, nothing in a superseded session, which none of it is true of.
     fn note_of_the_join_at_start(&self) -> Option<String> {
         let joined = self.session.claimed_card()?;
-        let node = self.session.node().ok()?;
+        let node = self
+            .session
+            .node()
+            .ok()
+            .filter(|node| !node.is_superseded())?;
         self.join_at_start
             .is_to_tell_its_notes()
             .then(|| self.note_of_a_join(&joined.card, &node))
@@ -6936,6 +6940,11 @@ mod tests {
 
     impl AmyAndBob {
         async fn started(tag: &str) -> Self {
+            Self::started_with(tag, None).await
+        }
+
+        /// The servers, amy's joining at its start under the name where one is given.
+        async fn started_with(tag: &str, name: Option<&'static str>) -> Self {
             let machine = Machine::new(tag);
             let meeting = Meeting::of(2);
             let clock = StandingClock::standing_an_hour_ahead();
@@ -6947,6 +6956,7 @@ mod tests {
                     monotonic: clock.monotonic(),
                     report: Arc::clone(&record),
                     bind_endpoint: bind_meeting(&meeting, record),
+                    name,
                     ..ServerPlan::meeting(FIRST_PROCESS_ID, BOB_SEED, &meeting)
                 },
             );
@@ -7205,6 +7215,121 @@ mod tests {
         assert_eq!(
             [json_of(&joined), joined_again],
             [(); 2].map(|()| told_of_a_superseded_session())
+        );
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_8_calls_that_await_the_join_at_the_start_of_a_session_superseded_meanwhile_say_so_and_nothing_of_that_join()
+     {
+        let _slot = node_slot().await;
+        let AmyAndBob {
+            mut amy,
+            mut bob,
+            meeting,
+            clock,
+            events,
+        } = AmyAndBob::started_with("superseded-start", Some("amy")).await;
+
+        let calls = [
+            ("peers", json!({})),
+            ("send", json!({ "to": "amy-2", "message": MESSAGE_BODY })),
+            ("send", json!({ "to": "amy", "message": MESSAGE_BODY })),
+            ("broadcast", json!({ "to": [], "message": MESSAGE_BODY })),
+            ("inbox", json!({})),
+        ];
+
+        let (answers, bob_joined, ()) = tokio::join!(
+            amy.answers_of_calls_at_once(&calls),
+            bob.answer("join", json!({ "name": "amy" })),
+            async {
+                LaterSession::beside(&meeting, clock, events)
+                    .await
+                    .takes_over()
+                    .await;
+            }
+        );
+
+        assert_eq!(bob_joined, json!({ "joined": "amy" }));
+        let superseded = told_of_a_superseded_session();
+        assert_eq!(
+            answers,
+            [
+                superseded.clone(),
+                superseded.clone(),
+                superseded.clone(),
+                superseded,
+                json!({ "messages": [], "note": SPEC_SUPERSEDED })
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_8_a_send_whose_dial_ends_as_the_session_is_superseded_says_and_records_that_it_is()
+     {
+        let _slot = node_slot().await;
+        let BesideALaterSession {
+            mut amy,
+            amys_address,
+            bob: _bob,
+            mut later,
+        } = BesideALaterSession::joined("superseded-dial").await;
+        let endpoint = played_endpoint().bind().await.unwrap();
+        let zed = PlayedMember::introduced_to(endpoint, amys_address).await;
+        let held = zed.answer(zed.dialed_by_amy().await).await;
+        amy.path_listed_as(json!("direct")).await;
+        held.close(0_u32.into(), b"done");
+        amy.path_listed_as(json!("none yet")).await;
+
+        let (sent, _dial_of_the_send) = tokio::join!(
+            amy.call("send", json!({ "to": "zed", "message": MESSAGE_BODY })),
+            async {
+                let dial = zed.dialed_by_amy().await;
+                later.takes_over().await;
+                dial
+            }
+        );
+        let (_before, recorded) = recorded_until(
+            &mut later.events,
+            "tool.send_answered",
+            |_fields| true,
+            RESPONSE_WAIT,
+        )
+        .await
+        .or_fail_the_test();
+
+        assert_eq!(sent["isError"], json!(true));
+        assert_eq!(json_of(&sent), told_of_a_superseded_session());
+        assert_eq!(field_text(&recorded, "code"), Some("superseded"));
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_8_a_send_that_went_out_and_has_no_word_back_as_the_session_is_superseded_says_that_nobody_can_know()
+     {
+        let _slot = node_slot().await;
+        let BesideALaterSession {
+            mut amy,
+            amys_address,
+            bob: _bob,
+            mut later,
+        } = BesideALaterSession::joined("superseded-unknown").await;
+        let endpoint = played_endpoint().bind().await.unwrap();
+        let zed = PlayedMember::introduced_to(endpoint, amys_address).await;
+        let held = zed.answer(zed.dialed_by_amy().await).await;
+        amy.path_listed_as(json!("direct")).await;
+
+        let (sent, _unanswered) = tokio::join!(
+            amy.call("send", json!({ "to": "zed", "message": MESSAGE_BODY })),
+            async {
+                let unanswered = zed.takes_a_message(&held).await;
+                later.takes_over().await;
+                unanswered
+            }
+        );
+
+        assert_eq!(sent["isError"], json!(false));
+        assert_eq!(
+            json_of(&sent),
+            json!({ "unknown": "zed may or may not have it. Ask before you send it again." })
         );
     }
 
