@@ -207,7 +207,7 @@ Keep `XDG_RUNTIME_DIR` inside each container: on a directory of the Mac no sessi
 
 The key and the invitation bring back who the member is, and nothing else:
 
-- What `inbox` held. Messages live in the session's memory and end with it. A message sent while no container of the member runs fails, and its sender is told.
+- What `inbox` held. Messages live in the session's memory and end with it. A message sent while no container of the member runs is not kept: its sender is told that it failed or, just after the container stopped, that the member may or may not have it.
 - A card the member [showed](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#show-the-others-a-card). It is a file: give its path to `join` again.
 
 Run one container with a key at a time: **end the old one before you start the new one**. Two living containers with one key are one member. The one that joined first, by its machine's clock, leaves the network: it gets no more messages and sends none. Where no other member is there, both may stay, and each message reaches one of them.
