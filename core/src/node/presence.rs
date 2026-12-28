@@ -6698,14 +6698,7 @@ pub(super) mod tests {
 
     /// What the next Presence of the first member that reaches the witness shows of it.
     async fn shown_next(witness: &mut Witness) -> String {
-        match witness
-            .payload_where(PAYLOAD_WAIT, presence_from(FIRST_SEED))
-            .await
-            .or_fail_the_test()
-        {
-            Payload::Presence(presence) => String::from_utf8(presence.public).unwrap(),
-            other => panic!("the witness picked {other:?} for a Presence"),
-        }
+        String::from_utf8(next_presence_heard(witness).await.public).unwrap()
     }
 
     #[tokio::test]
@@ -7052,14 +7045,8 @@ pub(super) mod tests {
                 ))],
             });
             let at_once = shown_next(&mut showing.witness).await;
-            showing
-                .clock
-                .moved_by_the_span_a_waiter_waits(
-                    "the Presence owed since the Introduce ended",
-                    SPEC_REANNOUNCE_INTERVAL,
-                )
-                .await;
-            let after_the_introduce = shown_next(&mut showing.witness).await;
+            let after_the_introduce = showing.presence_owed_since_the_introduce_ended().await;
+            let after_the_introduce = String::from_utf8(after_the_introduce.public).unwrap();
 
             assert_eq!(
                 [at_once, after_the_introduce],
@@ -7068,6 +7055,151 @@ pub(super) mod tests {
             );
             drop(scratch);
         }
+    }
+
+    /// A card whose session takes one Introduce, says nothing to it, and ends its connection when the test says so.
+    struct SilentPeer {
+        node_endpoint: NodeEndpoint,
+        _router: StartedRouter,
+        silence: Silence,
+    }
+
+    /// What a silent peer tells of the Introduce it took, and waits for before it ends the connection.
+    #[derive(Debug, Clone, Default)]
+    struct Silence {
+        begun: Arc<Notify>,
+        over: Arc<Notify>,
+    }
+
+    impl iroh::protocol::ProtocolHandler for Silence {
+        async fn accept(
+            &self,
+            connection: iroh::endpoint::Connection,
+        ) -> Result<(), iroh::protocol::AcceptError> {
+            let (_answer, mut request) = connection.accept_bi().await?;
+            request
+                .read_to_end(wire::WIRE_LIMIT_BYTES)
+                .await
+                .map_err(iroh::protocol::AcceptError::from_err)?;
+            self.begun.notify_one();
+            self.over.notified().await;
+            connection.close(0_u32.into(), &[]);
+            Ok(())
+        }
+    }
+
+    impl SilentPeer {
+        /// The peer holding the card of the third seed.
+        async fn listening() -> Self {
+            let node_endpoint = bind(THIRD_SEED).await;
+            let silence = Silence::default();
+            let router = node_endpoint
+                .endpoint()
+                .start_router(|protocols| protocols.accept(DIRECT_ALPN, silence.clone()));
+            Self {
+                node_endpoint,
+                _router: router,
+                silence,
+            }
+        }
+
+        /// Has the member introduce itself to this peer, and waits until the peer took that Introduce.
+        async fn takes_an_introduce_of(&self, member: &Member) {
+            member.node.state.hand_to_loop(LoopEvent::Effects {
+                effects: vec![
+                    Effect::ReplaceLookupEntry {
+                        card: card(THIRD_SEED),
+                        addr: self.node_endpoint.endpoint().wire_addr(),
+                    },
+                    Effect::SendIntroduce(card(THIRD_SEED)),
+                ],
+            });
+            answered_within(
+                INTRODUCED_WAIT,
+                "Introduce taken by the silent peer",
+                self.silence.begun.notified(),
+            )
+            .await
+            .or_fail_the_test();
+        }
+
+        /// Ends the connection of the Introduce, so that it fails at the member.
+        async fn fails_the_introduce_of(&self, member: &Member) {
+            self.silence.over.notify_one();
+            let rows = member.node.rows();
+            rows.settled_direct_answers(card(THIRD_SEED), DirectContact::Introduce)
+                .await;
+            assert_eq!(
+                rows.exchanges_with(card(THIRD_SEED), DirectContact::Introduce)
+                    .1,
+                [DirectOutcome::Failed]
+            );
+        }
+    }
+
+    impl ShowingACard {
+        /// The next Presence of the member that reaches the witness once the pause between two of them is over.
+        async fn presence_owed_since_the_introduce_ended(&mut self) -> Presence {
+            self.clock
+                .moved_by_the_span_a_waiter_waits(
+                    "the Presence owed since the Introduce ended",
+                    SPEC_REANNOUNCE_INTERVAL,
+                )
+                .await;
+            next_presence_heard(&mut self.witness).await
+        }
+    }
+
+    /// The next Presence of the first member that reaches the witness.
+    async fn next_presence_heard(witness: &mut Witness) -> Presence {
+        match witness
+            .payload_where(PAYLOAD_WAIT, presence_from(FIRST_SEED))
+            .await
+            .or_fail_the_test()
+        {
+            Payload::Presence(presence) => presence,
+            other => panic!("the witness picked {other:?} for a Presence"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_card_linked_while_an_introduce_is_under_way_that_fails_goes_out_again_after_it() {
+        let scratch = Scratch::new("card-crossed-failed").await;
+        let mut showing = ShowingACard::started(&scratch, None).await;
+        showing.clock.move_forward(SPEC_CARD_INTERVAL);
+        let peer = SilentPeer::listening().await;
+        let card = ChangingCard::written("crossed-failed", "Anna");
+
+        peer.takes_an_introduce_of(&showing.member).await;
+        showing.member.node.show_card(card.linked().await);
+        let at_once = shown_next(&mut showing.witness).await;
+        peer.fails_the_introduce_of(&showing.member).await;
+        let after_the_introduce = showing.presence_owed_since_the_introduce_ended().await;
+
+        let annas_card = public_of_a_card("Anna", 0);
+        assert_eq!(at_once, annas_card);
+        assert_eq!(after_the_introduce.public, annas_card.as_bytes());
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_client_that_attaches_while_an_introduce_is_under_way_is_told_of_again_after_it() {
+        let scratch = Scratch::new("attached-crossed").await;
+        let mut showing = ShowingACard::started(&scratch, None).await;
+        showing.clock.move_forward(SPEC_REANNOUNCE_INTERVAL);
+        let peer = SilentPeer::listening().await;
+
+        peer.takes_an_introduce_of(&showing.member).await;
+        let _client = attached_client(&showing.member).await;
+        let at_once = next_presence_heard(&mut showing.witness).await;
+        peer.fails_the_introduce_of(&showing.member).await;
+        let after_the_introduce = showing.presence_owed_since_the_introduce_ended().await;
+
+        assert_eq!(
+            [at_once.attached, after_the_introduce.attached],
+            [true, true]
+        );
+        drop(scratch);
     }
 
     #[tokio::test]
@@ -7086,14 +7218,7 @@ pub(super) mod tests {
             effects: vec![Effect::SendIntroduce(card(WITNESS_SEED))],
         });
 
-        let announced = showing
-            .witness
-            .payload_where(PAYLOAD_WAIT, presence_from(FIRST_SEED))
-            .await
-            .or_fail_the_test();
-        let Payload::Presence(announced) = announced else {
-            panic!("the witness picks a Presence alone");
-        };
+        let announced = next_presence_heard(&mut showing.witness).await;
         assert_ne!(announced.addr, showing.member.endpoint.wire_addr());
         assert_eq!(announced.addr, showing.member.node.state.own_addr());
         drop(scratch);
