@@ -2655,7 +2655,7 @@ mod tests {
         let clock = StandingClock::standing_now();
         let events = EventsOfEachEnd::told_on_failure(Arc::new(RuntimeClock), |told| {
             eprintln!(
-                "events since the member's second start, a gossip line of the member timed when the test read it:\n{told}"
+                "events since the member's second start; a gossip line of the member is timed when the test read it, and closes after the last wait come from the test ending:\n{told}"
             );
         });
         let plan = Plan {
