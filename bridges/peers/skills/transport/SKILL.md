@@ -10,11 +10,13 @@ Take `session`, `skill`, `plugin`, `member`, `society`, `member id`, `card` (the
 </take-the-terms>
 
 <open-it>
-Run the script `scripts/link-card` in this skill's folder, which you learn by loading the skill, on your member card each time you join the society, which makes your identity once and changes nothing after; never make an identity by hand, nor by the tool `join` with `new: true`.
+Call the tool `join` with your member id as the name, before anything else here; never join under another name.
+
+Where `join` answers `name_unknown`, run the script `scripts/link-card` in this skill's folder, which you learn by loading the skill, on your member card, which makes your identity, and call `join` again; never make an identity by hand, nor by the tool `join` with `new: true`, though that answer offers it.
+
+Where `join` took the name, your identity stands, kept by estafette or handed to your session; never run the script then, since beside a handed key it would make a second one.
 
 Pass `--adopt` when the estafette card of your member id is your own; never pass it for one you did not make.
-
-Call the tool `join` with your member id as the name after that; never join under another name.
 </open-it>
 
 <show-your-calling-card>
