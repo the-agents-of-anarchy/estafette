@@ -51,15 +51,19 @@ struct SaidUnderTheKey {
     standing: Option<Standing>,
 }
 
-/// One word of another session of the key.
+/// What a payload of another session of the key tells this one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Word {
     /// A Presence of a session that gives way to this one.
     GivingWay,
     /// A Presence, by its stamp, of a session this one gives way to, by when that one joined.
     Successor { joined_ms: u64, stamp: u64 },
-    /// A payload that does not tell when its session joined, by its stamp.
+    /// A request for presence, by its stamp, which does not tell when its session joined.
     Untold { stamp: u64 },
+    /// A Departure.
+    Departed,
+    /// What no later session can have said, or no session says at all.
+    OfNoLaterOne,
 }
 
 /// What this session has heard of others that hold its key.
@@ -129,7 +133,15 @@ impl OtherSessions {
                 stamp,
                 has_asked: true,
             },
+            (
+                Self::Unheard | Self::GivingWay | Self::Untold { .. } | Self::Successor { .. },
+                Word::Departed,
+            ) => Self::Unheard,
             (Self::Successor { .. }, Word::GivingWay)
+            | (
+                Self::Unheard | Self::GivingWay | Self::Untold { .. } | Self::Successor { .. },
+                Word::OfNoLaterOne,
+            )
             | (
                 Self::GivingWay
                 | Self::Untold {
@@ -224,23 +236,24 @@ impl DoubledKey {
         if facts.signer != self.own_card {
             return HeardOfAnother::Nothing;
         }
-        let standing = match payload {
-            OpenedPayload::Presence(presence) => Some(Standing::told_by_presence(presence)),
-            OpenedPayload::Departure(_)
-            | OpenedPayload::Unreachable(_)
-            | OpenedPayload::Infrastructure(_)
-            | OpenedPayload::PresenceRequest(_) => None,
+        let (PayloadStamp::Seq(stamp) | PayloadStamp::Ts(stamp)) = facts.stamp;
+        let (standing, word) = match payload {
+            OpenedPayload::Presence(presence) => {
+                let standing = Standing::told_by_presence(presence);
+                let word = self.word_of(&standing, stamp);
+                (Some(standing), word)
+            }
+            OpenedPayload::PresenceRequest(_) => (None, self.word_of_a_request(stamp)),
+            OpenedPayload::Departure(_) => (None, Word::Departed),
+            OpenedPayload::Unreachable(_) | OpenedPayload::Infrastructure(_) => {
+                (None, Word::OfNoLaterOne)
+            }
         };
-        let word = self.word_of(standing.as_ref(), facts.stamp);
         let said = SaidUnderTheKey { facts, standing };
         if self.known.iter().any(|(_, known)| *known == said) {
             return HeardOfAnother::Nothing;
         }
         self.remembers(said, now);
-        if matches!(payload, OpenedPayload::Departure(_)) {
-            self.others = OtherSessions::Unheard;
-            return HeardOfAnother::Nothing;
-        }
         self.others = self.others.after(word, now);
         match word {
             Word::Successor { .. } => self
@@ -248,19 +261,29 @@ impl DoubledKey {
                 .living_successor(now)
                 .map_or(HeardOfAnother::ItsWord, HeardOfAnother::ThatItLives),
             Word::GivingWay => HeardOfAnother::AnEarlierOne,
-            Word::Untold { .. } => HeardOfAnother::Nothing,
+            Word::Untold { .. } | Word::Departed | Word::OfNoLaterOne => HeardOfAnother::Nothing,
         }
     }
 
-    /// The word a payload with the stamp is beside this session, of a session of the standing when it tells one: a successor's when that stands above this one's and tells when it joined.
-    fn word_of(&self, other: Option<&Standing>, stamp: PayloadStamp) -> Word {
-        let (PayloadStamp::Seq(stamp) | PayloadStamp::Ts(stamp)) = stamp;
-        other.map_or(Word::Untold { stamp }, |standing| {
-            match standing.joined_ms {
-                Some(joined_ms) if *standing > self.own => Word::Successor { joined_ms, stamp },
-                Some(_) | None => Word::GivingWay,
-            }
-        })
+    /// The word a Presence with the stamp is beside this session: a successor's when its session stands above this one and tells when it joined.
+    fn word_of(&self, other: &Standing, stamp: u64) -> Word {
+        match other.joined_ms {
+            Some(joined_ms) if *other > self.own => Word::Successor { joined_ms, stamp },
+            Some(_) | None => Word::GivingWay,
+        }
+    }
+
+    /// The word a request for presence with the stamp is, which does not tell its session: of no later one when it was stamped before this session joined.
+    fn word_of_a_request(&self, stamp: u64) -> Word {
+        if self
+            .own
+            .joined_ms
+            .is_some_and(|joined_ms| stamp < joined_ms)
+        {
+            Word::OfNoLaterOne
+        } else {
+            Word::Untold { stamp }
+        }
     }
 
     /// When every member is due to be asked for a Presence, once, because no further word showed yet that the session heard lives.
@@ -287,7 +310,7 @@ impl DoubledKey {
         }
     }
 
-    /// Whether the card stays in the network without this session, as far as it can tell: a later session was heard and has not departed, or one asked for presence and did not show itself as earlier, as a session does that starts.
+    /// Whether the card stays in the network without this session, as far as it can tell: a later session was heard and has not departed, or one asked for presence since this one joined and did not show itself as earlier.
     pub(super) const fn has_heard_a_later_one(&self) -> bool {
         match self.others {
             OtherSessions::Successor { .. } | OtherSessions::Untold { .. } => true,
@@ -326,12 +349,13 @@ mod tests {
         HOST_SEED, KIND, MARKER_HANDLE, MARKER_PUBLIC, MARKER_SEED, Member, MemberOnItsOwnRuntime,
         MemberPlan, PAYLOAD_BROADCAST, PAYLOAD_DROPPED, PAYLOAD_WAIT, PRESENCE_DEFERRED,
         PRESENCE_KIND, PRESENCE_REQUEST_KIND, SECOND_HANDLE, SECOND_HOST_SEED, SECOND_PUBLIC,
-        SECOND_SEED, SEQ, SPEC_OBSERVER_WAIT, SPEC_REANNOUNCE_INTERVAL, Scratch, WITNESS_SEED,
-        Witness, attached_client, broadcasts_of, card, client_asking_for_every_frame,
-        client_of_the_card_reaching, departure_of, entry_meeting_within, frozen_clock,
-        inbox_frames, joined_and_asked_for_presence, listed_within, member_reaching_all,
-        message_to, names_payload, next_presence_of, presence_request_from, settable_clock,
-        spawn_member, start_witnessed,
+        SECOND_SEED, SEQ, SPEC_OBSERVER_WAIT, SPEC_REANNOUNCE_INTERVAL, Scratch, TS,
+        UNREACHABLE_KIND, WITNESS_SEED, Witness, attached_client, broadcasts_of, card,
+        client_asking_for_every_frame, client_of_the_card_reaching, departure_of,
+        entry_meeting_within, frozen_clock, inbox_frames, infrastructure_of,
+        joined_and_asked_for_presence, listed_within, member_reaching_all, message_to,
+        names_payload, next_presence_of, presence_request_from, settable_clock, spawn_member,
+        start_witnessed, unreachable_about,
     };
     use crate::node::{DEPARTURE_WAIT, Exit, Node, Session};
     use crate::payload::{ZERO_MAC, ZERO_SIGNATURE};
@@ -346,6 +370,7 @@ mod tests {
     use crate::wire::Version;
 
     const HOUR_MS: u64 = 3_600_000;
+    const INFRASTRUCTURE_KIND: &str = "infrastructure";
     const SUPERSEDED: &str = "process.superseded";
     const DEPARTURE_WAIT_OVER: &str = "process.departure_wait_over";
     const BROADCAST_FAILED: &str = "gossip.broadcast_failed";
@@ -456,15 +481,17 @@ mod tests {
                 Payload::Presence(_) => (PAYLOAD_DROPPED, PRESENCE_KIND),
                 Payload::Departure(_) => (PAYLOAD_DROPPED, DEPARTURE_KIND),
                 Payload::PresenceRequest(_) => (PAYLOAD_ACCEPTED, PRESENCE_REQUEST_KIND),
-                other @ (Payload::Unreachable(_) | Payload::Infrastructure(_)) => {
-                    panic!("no test has the other session say {other:?}")
-                }
+                Payload::Unreachable(_) => (PAYLOAD_DROPPED, UNREACHABLE_KIND),
+                Payload::Infrastructure(_) => (PAYLOAD_ACCEPTED, INFRASTRUCTURE_KIND),
             };
             self.witness.broadcast_as(FIRST_SEED, payload).await;
             recorded_until(
                 &mut self.events,
                 judged,
-                |fields| names_payload(fields, kind, FIRST_SEED, seq),
+                |fields| {
+                    names_payload(fields, kind, FIRST_SEED, seq)
+                        || fields.contains(&(TS, serde_json::Value::from(seq)))
+                },
                 PAYLOAD_WAIT,
             )
             .await
@@ -1048,66 +1075,175 @@ mod tests {
         drop(scratch);
     }
 
-    #[tokio::test]
-    async fn doubled_key_decision_11_a_session_told_to_stop_that_heard_a_later_one_sends_no_departure_and_exits_at_once()
-     {
-        let the_later_shows_itself = |seq| presence_of_a_session(JOINED_LATER, OTHER_ADDRESS, seq);
-        let ways_to_hear_it: [&dyn Fn(u64) -> Payload; 2] =
-            [&the_later_shows_itself, &request_of_a_session];
-        for (tag, heard) in ["stop-shown", "stop-asked"]
-            .into_iter()
-            .zip(ways_to_hear_it)
-        {
-            let scratch = Scratch::new(tag).await;
-            let mut doubled = BesideAnotherSession::started(&scratch).await;
-
-            doubled.hears(heard).await;
-            Stopping::begun(&scratch, doubled.member.node)
-                .await
-                .exits_at_once()
-                .await;
-
-            let since: Vec<RecordedEvent> =
-                std::iter::from_fn(|| doubled.events.try_recv().ok()).collect();
-            assert_eq!(
-                broadcasts_of(&since, DEPARTURE_KIND),
-                Vec::<crate::event::EventFields>::new(),
-                "{tag}"
-            );
-            drop(scratch);
+    /// Whether the member, told to stop, broadcasts a Departure, where one that does not exits at once.
+    async fn departs_when_told_to_stop(scratch: &Scratch, doubled: BesideAnotherSession) -> bool {
+        let BesideAnotherSession {
+            member,
+            witness: _witness,
+            mut events,
+            ..
+        } = doubled;
+        let stopping = Stopping::begun(scratch, member.node).await;
+        let departs = next_recorded_meeting(
+            &mut events,
+            PAYLOAD_BROADCAST,
+            |fields| fields.contains(&(KIND, serde_json::Value::from(DEPARTURE_KIND))),
+            PAYLOAD_WAIT,
+        )
+        .await
+        .is_ok();
+        if !departs {
+            stopping.exits_at_once().await;
         }
+        departs
     }
 
+    /// Something another session of the member's key says under the stamp.
+    type Says = fn(u64) -> Payload;
+
+    /// What a member heard of its key, by the stamps, and whether it departs when it is told to stop then.
+    struct HeardBeforeAStop {
+        named: &'static str,
+        words: &'static [(u64, Says)],
+        departs: bool,
+    }
+
+    /// Everything another session of the key may say to a member that joined at `FROZEN_CLOCK_MS`.
+    const HEARD_BEFORE_A_STOP: [HeardBeforeAStop; 13] = {
+        const BEFORE: u64 = FROZEN_CLOCK_MS - 1;
+        const AFTER: u64 = FROZEN_CLOCK_MS + 1;
+        const LATER_ON: u64 = FROZEN_CLOCK_MS + 2;
+        const AFTER_IN_SECONDS: u64 = FROZEN_CLOCK_MS / 1000 + 1;
+        const REQUEST: Says = request_of_a_session;
+        const HOST_RECORD: Says = |stamp| infrastructure_of(FIRST_SEED, HOST_RELAY, stamp);
+        const REPORT: Says = |stamp| unreachable_about(MARKER_SEED, FIRST_SEED, stamp);
+        const DEPARTURE: Says = |stamp| departure_of(FIRST_SEED, stamp);
+        const EARLIER: Says =
+            |stamp| presence_of_a_session(Some(FROZEN_CLOCK_MS - 1), OTHER_ADDRESS, stamp);
+        const LATER: Says = |stamp| presence_of_a_session(JOINED_LATER, OTHER_ADDRESS, stamp);
+        const UNTOLD: Says = |stamp| presence_of_a_session(None, OTHER_ADDRESS, stamp);
+        const EQUAL_ABOVE: Says = |stamp| {
+            moved_to(
+                presence_of_a_session(Some(FROZEN_CLOCK_MS), OTHER_ADDRESS, stamp),
+                above_every_direct_address(),
+            )
+        };
+        const EQUAL_BELOW: Says = |stamp| {
+            moved_to(
+                presence_of_a_session(Some(FROZEN_CLOCK_MS), OTHER_ADDRESS, stamp),
+                below_every_address(),
+            )
+        };
+        [
+            HeardBeforeAStop {
+                named: "nothing",
+                words: &[],
+                departs: true,
+            },
+            HeardBeforeAStop {
+                named: "request before the join",
+                words: &[(BEFORE, REQUEST)],
+                departs: true,
+            },
+            HeardBeforeAStop {
+                named: "request after the join",
+                words: &[(AFTER, REQUEST)],
+                departs: false,
+            },
+            HeardBeforeAStop {
+                named: "host record",
+                words: &[(AFTER_IN_SECONDS, HOST_RECORD)],
+                departs: true,
+            },
+            HeardBeforeAStop {
+                named: "report about another card",
+                words: &[(AFTER, REPORT)],
+                departs: true,
+            },
+            HeardBeforeAStop {
+                named: "departure",
+                words: &[(AFTER, DEPARTURE)],
+                departs: true,
+            },
+            HeardBeforeAStop {
+                named: "presence, joined earlier",
+                words: &[(AFTER, EARLIER)],
+                departs: true,
+            },
+            HeardBeforeAStop {
+                named: "presence, joined later",
+                words: &[(AFTER, LATER)],
+                departs: false,
+            },
+            HeardBeforeAStop {
+                named: "presence, joined at once, above",
+                words: &[(AFTER, EQUAL_ABOVE)],
+                departs: false,
+            },
+            HeardBeforeAStop {
+                named: "presence, joined at once, below",
+                words: &[(AFTER, EQUAL_BELOW)],
+                departs: true,
+            },
+            HeardBeforeAStop {
+                named: "presence, join untold",
+                words: &[(AFTER, UNTOLD)],
+                departs: true,
+            },
+            HeardBeforeAStop {
+                named: "later one that departed",
+                words: &[(AFTER, LATER), (LATER_ON, DEPARTURE)],
+                departs: true,
+            },
+            HeardBeforeAStop {
+                named: "earlier one that asked",
+                words: &[(AFTER, EARLIER), (LATER_ON, REQUEST)],
+                departs: true,
+            },
+        ]
+    };
+
     #[tokio::test]
-    async fn doubled_key_decision_11_a_session_told_to_stop_whose_later_one_departed_or_that_heard_an_earlier_one_departs()
+    async fn doubled_key_decision_11_after_each_word_another_session_may_say_a_stop_departs_unless_a_later_one_was_heard()
      {
-        let later = |seq| presence_of_a_session(JOINED_LATER, OTHER_ADDRESS, seq);
-        let departs = |seq| departure_of(FIRST_SEED, seq);
-        let earlier = |seq| presence_of_a_session(Some(FROZEN_CLOCK_MS - 1), OTHER_ADDRESS, seq);
-        let the_later_came_and_went: [&dyn Fn(u64) -> Payload; 2] = [&later, &departs];
-        let the_earlier_showed_itself_and_asked: [&dyn Fn(u64) -> Payload; 2] =
-            [&earlier, &request_of_a_session];
-        for (tag, words) in [
-            ("stop-later-gone", the_later_came_and_went),
-            ("stop-earlier", the_earlier_showed_itself_and_asked),
-        ] {
-            let scratch = Scratch::new(tag).await;
+        let mut departed = Vec::new();
+        for (index, heard) in HEARD_BEFORE_A_STOP.iter().enumerate() {
+            let scratch = Scratch::new(&format!("stop-{index}")).await;
             let mut doubled = BesideAnotherSession::started(&scratch).await;
 
-            for word in words {
-                doubled.hears(word).await;
+            for (stamp, says) in heard.words {
+                doubled.next_seq = *stamp;
+                doubled.hears(says).await;
             }
-            let _stopping = Stopping::begun(&scratch, doubled.member.node).await;
 
-            next_recorded_meeting(
-                &mut doubled.events,
-                PAYLOAD_BROADCAST,
-                |fields| fields.contains(&(KIND, serde_json::Value::from(DEPARTURE_KIND))),
-                PAYLOAD_WAIT,
-            )
-            .await
-            .or_fail_the_test();
+            departed.push((
+                heard.named,
+                departs_when_told_to_stop(&scratch, doubled).await,
+            ));
             drop(scratch);
+        }
+
+        assert_eq!(
+            departed,
+            HEARD_BEFORE_A_STOP.map(|heard| (heard.named, heard.departs))
+        );
+    }
+
+    #[test]
+    fn doubled_key_decision_11_a_request_tells_of_a_later_session_from_the_millisecond_of_the_join_on()
+     {
+        let now = Instant::now();
+        for (stamp, tells) in [(FROZEN_CLOCK_MS - 1, false), (FROZEN_CLOCK_MS, true)] {
+            let mut session = DoubledKey::unheard_of(
+                card(FIRST_SEED),
+                &PublicMapping::of(FIRST_PUBLIC).json_of_a_session(FROZEN_CLOCK_MS),
+                &below_every_address(),
+            );
+
+            session.hears(&opened(request_of_a_session(stamp)), now);
+
+            assert_eq!(session.has_heard_a_later_one(), tells, "{stamp}");
+            assert_eq!(session.ask_due().is_some(), tells, "{stamp}");
         }
     }
 
