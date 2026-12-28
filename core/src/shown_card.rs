@@ -538,6 +538,7 @@ impl CardOfAMember {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     use jiff::tz::Offset;
@@ -1037,45 +1038,46 @@ pub(crate) mod tests {
         }
     }
 
-    /// A disk whose looks the test holds at their first step, and counts.
-    pub struct HeldDisk {
+    /// A disk whose looks the test holds at their first step, and counts, failing the test that does not let one go in time.
+    pub struct HeldDisk(Arc<HeldLooks>);
+
+    /// What the test that holds the looks shares with them, and whether one of them waited out the bound.
+    struct HeldLooks {
         is_held: Mutex<bool>,
         let_go: std::sync::Condvar,
+        ran_out: AtomicBool,
         looks_begun: tokio::sync::watch::Sender<usize>,
     }
 
     impl HeldDisk {
         /// A disk that holds the looks from the first on, or none until it is told to.
-        pub fn holding(is_held: bool) -> Arc<Self> {
-            Arc::new(Self {
+        pub fn holding(is_held: bool) -> Self {
+            Self(Arc::new(HeldLooks {
                 is_held: Mutex::new(is_held),
                 let_go: std::sync::Condvar::new(),
+                ran_out: AtomicBool::new(false),
                 looks_begun: tokio::sync::watch::Sender::new(0),
-            })
+            }))
+        }
+
+        /// The disk as the looks reach it.
+        pub fn reached_by_looks(&self) -> Arc<dyn CardDisk> {
+            self.0.clone()
         }
 
         /// Holds every look from now on, or lets each go.
         pub fn hold(&self, is_held: bool) {
-            *self.is_held.lock().unwrap() = is_held;
-            self.let_go.notify_all();
-        }
-
-        /// Waits on this thread until no look is held.
-        fn wait_until_let_go(&self) {
-            let (is_held, waited) = self
-                .let_go
-                .wait_timeout_while(self.is_held.lock().unwrap(), HELD_AT_MOST, |held| *held)
-                .unwrap();
-            drop(is_held);
             assert!(
-                !waited.timed_out(),
+                !self.0.ran_out.load(Ordering::SeqCst),
                 "no release of the held look within {HELD_AT_MOST:?}"
             );
+            *self.0.is_held.lock().unwrap() = is_held;
+            self.0.let_go.notify_all();
         }
 
         /// How many looks have begun.
         pub fn looks_begun(&self) -> usize {
-            *self.looks_begun.borrow()
+            *self.0.looks_begun.borrow()
         }
 
         /// Waits until as many looks have begun.
@@ -1083,7 +1085,8 @@ pub(crate) mod tests {
             answered_within(
                 HELD_AT_MOST,
                 &format!("begin of look {looks} at the card"),
-                self.looks_begun
+                self.0
+                    .looks_begun
                     .subscribe()
                     .wait_for(|begun| *begun >= looks),
             )
@@ -1107,7 +1110,35 @@ pub(crate) mod tests {
         }
     }
 
-    impl CardDisk for HeldDisk {
+    impl Drop for HeldDisk {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                return;
+            }
+            let is_still_held = *self.0.is_held.lock().unwrap();
+            self.hold(false);
+            assert!(
+                !is_still_held,
+                "no release of the held look before the end of its test"
+            );
+        }
+    }
+
+    impl HeldLooks {
+        /// Waits on this thread until no look is held, and notes it when the bound runs out first.
+        fn wait_until_let_go(&self) {
+            let (is_held, waited) = self
+                .let_go
+                .wait_timeout_while(self.is_held.lock().unwrap(), HELD_AT_MOST, |held| *held)
+                .unwrap();
+            drop(is_held);
+            if waited.timed_out() {
+                self.ran_out.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    impl CardDisk for HeldLooks {
         fn resolve(&self, path: &Path) -> io::Result<PathBuf> {
             self.looks_begun
                 .send_modify(|begun| *begun = begun.saturating_add(1));
@@ -1225,7 +1256,12 @@ pub(crate) mod tests {
         let clock = StandingClock::standing_an_hour_ahead();
 
         let (linked, ()) = tokio::join!(
-            LinkedCard::whatever_the_disk_holds_at(path.clone(), test_zone(), disk.clone(), &clock),
+            LinkedCard::whatever_the_disk_holds_at(
+                path.clone(),
+                test_zone(),
+                disk.reached_by_looks(),
+                &clock
+            ),
             clock.moved_by_the_span_a_waiter_waits("the first look", SPEC_LOOK_ENDS_WITHIN),
         );
         assert_eq!(

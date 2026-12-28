@@ -6679,11 +6679,11 @@ pub(super) mod tests {
         }
 
         /// The card as a member links it, reached by the disk.
-        async fn linked_on(&self, disk: &Arc<HeldDisk>) -> LinkedCard {
+        async fn linked_on(&self, disk: &HeldDisk) -> LinkedCard {
             LinkedCard::whatever_the_disk_holds_at(
                 self.path.clone(),
                 test_zone(),
-                disk.clone(),
+                disk.reached_by_looks(),
                 &RuntimeClock,
             )
             .await
@@ -6917,7 +6917,7 @@ pub(super) mod tests {
             LinkedCard::whatever_the_disk_holds_at(
                 card.path.clone(),
                 test_zone(),
-                disk.clone(),
+                disk.reached_by_looks(),
                 &clock
             ),
             clock.moved_by_the_span_a_waiter_waits("the first look", SPEC_LOOK_ENDS_WITHIN),
