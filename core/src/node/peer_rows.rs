@@ -227,30 +227,40 @@ impl PeerRows {
         match answer {
             DirectAnswer::Introduce {
                 card,
-                left,
+                words_taken_at_send,
                 told: _,
                 answer: Ok(ack),
-            } => sparing_the_answering_connection(
-                self.change(|table| table.receive_introduce_ack(card, &ack, left, now_ms)),
-            ),
+            } => sparing_the_answering_connection(self.change(|table| {
+                table.receive_introduce_ack(card, &ack, words_taken_at_send, now_ms)
+            })),
             DirectAnswer::Introduce {
                 card,
-                left,
+                words_taken_at_send,
                 told: _,
                 answer: Err(_),
             } => self.change(|table| {
-                table.direct_contact_failed(card, now_ms, FailedContactKind::Introduce, left)
+                table.direct_contact_failed(
+                    card,
+                    now_ms,
+                    FailedContactKind::Introduce,
+                    words_taken_at_send,
+                )
             }),
             DirectAnswer::Probe {
                 card,
-                left,
+                words_taken_at_send,
                 answer: Err(_),
             } => self.change(|table| {
-                table.direct_contact_failed(card, now_ms, FailedContactKind::Probe, left)
+                table.direct_contact_failed(
+                    card,
+                    now_ms,
+                    FailedContactKind::Probe,
+                    words_taken_at_send,
+                )
             }),
             DirectAnswer::Probe {
                 card,
-                left: _,
+                words_taken_at_send: _,
                 answer: Ok(()),
             } => {
                 self.change(|table| {

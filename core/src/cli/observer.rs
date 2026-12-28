@@ -4670,8 +4670,13 @@ pub(crate) mod tests {
                 LINE_CLOCK_MS,
             ));
         }
-        let left = table.words_taken();
-        drop(table.direct_contact_failed(card_of(2), LINE_CLOCK_MS, FailedContactKind::Send, left));
+        let words_taken_at_send = table.words_taken();
+        drop(table.direct_contact_failed(
+            card_of(2),
+            LINE_CLOCK_MS,
+            FailedContactKind::Send,
+            words_taken_at_send,
+        ));
         table
             .admit_departure(
                 &wire::Departure {

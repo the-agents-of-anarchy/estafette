@@ -261,8 +261,8 @@ impl WordsTaken {
     }
 
     /// Whether what was told last with this many words taken stands against the outcome of a request that left with so many taken, since it is the newer of the two.
-    fn stands_against_the_outcome_of(self, request_left: Self) -> bool {
-        self > request_left
+    fn stands_against_the_outcome_of(self, words_taken_at_send: Self) -> bool {
+        self > words_taken_at_send
     }
 }
 
@@ -671,12 +671,12 @@ impl PeerTable {
         card: WirePublicKey,
         now_ms: u64,
         failed: FailedContactKind,
-        request_left: WordsTaken,
+        words_taken_at_send: WordsTaken,
     ) -> Operated<Vec<Effect>> {
         self.operate_after_forgetting_expired(now_ms, |table, changes| {
             table
                 .change_present_entry(changes, card, now_ms, &failed, |peer| {
-                    peer.take_failed_contact(failed, request_left)
+                    peer.take_failed_contact(failed, words_taken_at_send)
                 })
                 .unwrap_or_default()
                 .then_some(Effect::BroadcastUnreachable(card))
@@ -728,14 +728,14 @@ impl PeerTable {
         &mut self,
         card: WirePublicKey,
         ack: &IntroduceAck,
-        introduce_left: WordsTaken,
+        words_taken_at_send: WordsTaken,
         now_ms: u64,
     ) -> Operated<Vec<Effect>> {
         self.receive_introduction(card, ack, now_ms, |table, changes, handle| {
             let has_told_its_card_since = table.peers.get(&card, now_ms).is_some_and(|held| {
                 held.last_told
                     .card
-                    .stands_against_the_outcome_of(introduce_left)
+                    .stands_against_the_outcome_of(words_taken_at_send)
             });
             if has_told_its_card_since {
                 let word = table.words_taken();
@@ -744,7 +744,7 @@ impl PeerTable {
                 });
                 return Vec::new();
             }
-            table.take_whole(changes, card, handle, ack, introduce_left, now_ms)
+            table.take_whole(changes, card, handle, ack, words_taken_at_send, now_ms)
         })
     }
 
@@ -1387,19 +1387,23 @@ impl Peer {
     }
 
     /// Records a request that failed, returning whether it sets the entry Unreachable, which it does unless the card told since the request left that it is here; no answer is awaited any more once the Introduce that asked for it has failed.
-    fn take_failed_contact(&mut self, failed: FailedContactKind, request_left: WordsTaken) -> bool {
+    fn take_failed_contact(
+        &mut self,
+        failed: FailedContactKind,
+        words_taken_at_send: WordsTaken,
+    ) -> bool {
         if failed == FailedContactKind::Introduce
             && !self
                 .last_told
                 .card
-                .stands_against_the_outcome_of(request_left)
+                .stands_against_the_outcome_of(words_taken_at_send)
         {
             self.awaits_answer = false;
         }
         let was_here_since = self
             .last_told
             .here
-            .stands_against_the_outcome_of(request_left);
+            .stands_against_the_outcome_of(words_taken_at_send);
         if !was_here_since {
             self.status = Status::Unreachable;
         }

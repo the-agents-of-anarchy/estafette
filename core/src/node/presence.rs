@@ -532,11 +532,15 @@ impl NodeState {
         self.rows.words_taken()
     }
 
-    /// Sets the peer Unreachable after a send to it failed, unless a word of it was taken since the send left, and hands the announcement of that to the presence loop.
-    pub(super) fn contact_failed(&self, card: wire::WirePublicKey, left: WordsTaken) {
+    /// Sets the peer Unreachable after a send to it failed, unless a word of it was taken since the send began, and hands the announcement of that to the presence loop.
+    pub(super) fn contact_failed(
+        &self,
+        card: wire::WirePublicKey,
+        words_taken_at_send: WordsTaken,
+    ) {
         let now_ms = self.now_ms();
         let effects = self.rows.change(|table| {
-            table.direct_contact_failed(card, now_ms, FailedContactKind::Send, left)
+            table.direct_contact_failed(card, now_ms, FailedContactKind::Send, words_taken_at_send)
         });
         self.hand_to_loop(LoopEvent::Effects { effects });
     }

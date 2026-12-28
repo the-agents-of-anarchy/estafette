@@ -697,14 +697,14 @@ fn event_without_relays(
             answer:
                 DirectAnswer::Introduce {
                     card,
-                    left,
+                    words_taken_at_send,
                     told,
                     answer: Ok(ack),
                 },
         } if ack.handle.is_some() || is_listed(&card) => LoopEvent::Answered {
             answer: DirectAnswer::Introduce {
                 card,
-                left,
+                words_taken_at_send,
                 told,
                 answer: Ok(IntroduceAck {
                     addr: carried_address_without_relays(&ack.addr, down),
@@ -4200,7 +4200,7 @@ pub(super) mod tests {
         presence_loop.state.hand_to_loop(LoopEvent::Answered {
             answer: DirectAnswer::Introduce {
                 card: card(PEER_SEED),
-                left: presence_loop.state.rows.words_taken(),
+                words_taken_at_send: presence_loop.state.rows.words_taken(),
                 told: None,
                 answer: Ok(IntroduceAck::from(peer_introduction(
                     Addr::from_endpoint_report(both_relays, [direct_address]),
@@ -4261,7 +4261,7 @@ pub(super) mod tests {
             QueuedIn::IntroduceAck => presence_loop.state.hand_to_loop(LoopEvent::Answered {
                 answer: DirectAnswer::Introduce {
                     card: card(seed),
-                    left: presence_loop.state.rows.words_taken(),
+                    words_taken_at_send: presence_loop.state.rows.words_taken(),
                     told: None,
                     answer: Ok(IntroduceAck::from(introduction)),
                 },
@@ -5350,7 +5350,7 @@ pub(super) mod tests {
             .hand_to_loop(LoopEvent::Answered {
                 answer: DirectAnswer::Probe {
                     card: card(PEER_SEED),
-                    left: words_taken,
+                    words_taken_at_send: words_taken,
                     answer: Err(DirectError::Unreachable),
                 },
             });

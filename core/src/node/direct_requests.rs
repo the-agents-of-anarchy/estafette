@@ -76,17 +76,17 @@ impl DirectRequest {
     }
 }
 
-/// The answer to a direct request a node sent, for the loop that sent it to apply; each holds how many words of its cards the node had taken as the request left, and that of an Introduce what it told of this node, none where it never left.
+/// The answer to a direct request a node sent, for the loop that sent it to apply; each holds how many words of its cards the node had taken at the send of its request, and that of an Introduce what it told of this node, none where it never left.
 pub enum DirectAnswer {
     Introduce {
         card: wire::WirePublicKey,
-        left: WordsTaken,
+        words_taken_at_send: WordsTaken,
         told: Option<Box<Introduce>>,
         answer: Result<IntroduceAck, DirectError>,
     },
     Probe {
         card: wire::WirePublicKey,
-        left: WordsTaken,
+        words_taken_at_send: WordsTaken,
         answer: Result<(), DirectError>,
     },
 }
@@ -214,7 +214,7 @@ async fn introduced(
     client: &DirectClient,
     card: wire::WirePublicKey,
 ) -> DirectAnswer {
-    let left = requester.words_taken();
+    let words_taken_at_send = requester.words_taken();
     let mut told = None;
     let answer = match endpoint_id(&card) {
         Some(id) => {
@@ -230,7 +230,7 @@ async fn introduced(
     };
     DirectAnswer::Introduce {
         card,
-        left,
+        words_taken_at_send,
         told,
         answer,
     }
@@ -243,10 +243,14 @@ async fn probed(
     card: wire::WirePublicKey,
     nonce: Nonce,
 ) -> DirectAnswer {
-    let left = requester.words_taken();
+    let words_taken_at_send = requester.words_taken();
     let answer = match endpoint_id(&card) {
         Some(id) => client.probe(id, nonce).await.map(|_acknowledged| ()),
         None => Err(DirectError::Unreachable),
     };
-    DirectAnswer::Probe { card, left, answer }
+    DirectAnswer::Probe {
+        card,
+        words_taken_at_send,
+        answer,
+    }
 }
