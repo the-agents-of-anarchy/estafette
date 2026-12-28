@@ -8,10 +8,11 @@ use iroh::{PublicKey, SecretKey};
 
 use crate::card::PublicMapping;
 use crate::card_files::CardFiles;
+use crate::cli::handed::handed_text;
 use crate::clock::MonotonicTime;
 use crate::errors::ErrorCode;
 use crate::handle::Handle;
-use crate::keys::{HEX_CHARS_PER_KEY, decode_key_bytes, render_key_bytes};
+use crate::keys::{HEX_CHARS_PER_KEY, parse_secret_key, render_key_bytes};
 use crate::sidecar::HeldSidecar;
 
 /// What `join` notes to a session with card files in a network that names no host, in the words of spec/network-on-one-machine.md decision 15.
@@ -84,24 +85,18 @@ impl HandedKey {
     /// The key that the text hands over, none where it is any other text.
     fn in_text(text: &str) -> Option<Self> {
         let digits = text.strip_prefix(MEMBER_KEY_PREFIX)?;
-        let bytes = decode_key_bytes(digits).ok()?;
-        Some(Self(SecretKey::from_bytes(&bytes)))
+        parse_secret_key(digits).ok().map(Self)
     }
 
-    /// The key in the environment's variable for it, none where that is unset or empty.
+    /// The key in the environment's variable for it, none where that is unset or holds blanks alone.
     ///
     /// # Errors
-    /// `HandedKeyInvalid` where the variable holds anything but the text of a key.
+    /// `HandedKeyInvalid` where the variable holds anything but the text of a key between blanks.
     pub fn in_environment(
         environment: impl Fn(Variable) -> Option<OsString>,
     ) -> Result<Option<Self>, HandedKeyInvalid> {
-        environment(KEY_VARIABLE)
-            .filter(|text| !text.is_empty())
-            .map(|text| {
-                text.to_str()
-                    .and_then(Self::in_text)
-                    .ok_or(HandedKeyInvalid)
-            })
+        handed_text(environment, KEY_VARIABLE)
+            .map(|text| Self::in_text(&text).ok_or(HandedKeyInvalid))
             .transpose()
     }
 
@@ -191,42 +186,9 @@ impl TakenKey {
 pub(crate) mod tests {
     use super::*;
     use crate::crypto::KEY_LEN;
-    use crate::keys::render_public_key;
 
     /// The key of the seed as a session is handed it.
     pub fn handed_key(seed: u8) -> HandedKey {
         HandedKey::of(SecretKey::from_bytes(&[seed; KEY_LEN]))
-    }
-
-    /// The public key of the member that the text in the key's variable makes a session, none where the text is refused.
-    fn member_of(text: &str) -> Option<PublicKey> {
-        HandedKey::in_environment(|_variable| Some(text.into()))
-            .ok()
-            .flatten()
-            .map(|key| key.public_key())
-    }
-
-    #[test]
-    fn a_key_is_handed_in_decision_4_a_key_is_taken_from_its_text_alone_and_no_public_key_is_one() {
-        for seed in 0..=u8::MAX {
-            let key = handed_key(seed);
-            let text = key.text();
-            let digits = text.strip_prefix(MEMBER_KEY_PREFIX).unwrap();
-            let in_capitals = format!("{MEMBER_KEY_PREFIX}{}", digits.to_uppercase());
-
-            assert_eq!(member_of(&text), Some(key.public_key()), "seed {seed}");
-            assert_eq!(
-                member_of(&in_capitals),
-                Some(key.public_key()),
-                "seed {seed}"
-            );
-            for refused in [
-                digits,
-                &render_public_key(&key.public_key()),
-                &format!("{text}\n"),
-            ] {
-                assert_eq!(member_of(refused), None, "seed {seed}");
-            }
-        }
     }
 }

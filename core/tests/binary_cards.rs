@@ -1277,7 +1277,7 @@ fn binary_make_key_prints_the_key_that_the_variable_takes_of_a_key_is_handed_in_
 
     let diagnosed = command_in_scratch_environment(BINARY, &root)
         .args(["doctor", "--no-debug"])
-        .env("ESTAFETTE_KEY", key_line.trim_end())
+        .env("ESTAFETTE_KEY", &key_line)
         .output_within(COMMAND_ENDS_WITHIN)
         .unwrap();
 

@@ -77,7 +77,7 @@ pub enum KeysOfASession {
 }
 
 impl KeysOfASession {
-    /// The keys of a session with this environment, where a variable that is set and empty hands none.
+    /// The keys of a session with this environment, where a variable that is empty or holds blanks alone hands none.
     pub fn in_environment(environment: impl Fn(Variable) -> Option<OsString>) -> Self {
         match HandedKey::in_environment(environment) {
             Ok(None) => Self::CardFiles,

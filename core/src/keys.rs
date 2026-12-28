@@ -107,7 +107,7 @@ pub fn generate_network_secret(
 }
 
 /// Decodes a key from exactly its hexadecimal characters.
-pub(crate) fn decode_key_bytes(text: &str) -> Result<[u8; KEY_LEN], KeyError> {
+fn decode_key_bytes(text: &str) -> Result<[u8; KEY_LEN], KeyError> {
     let found = text.chars().count();
     if found != HEX_CHARS_PER_KEY {
         return Err(KeyError::WrongLength { found });

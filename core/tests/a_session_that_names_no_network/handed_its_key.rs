@@ -159,17 +159,66 @@ fn is_refused_a_new_name_and_a_second_one_and_answered_alike_when_it_asks_again(
     );
 }
 
+/// What the key's variable holds where it hands no key.
+const NO_KEY_HANDED: [&str; 2] = ["", " \n"];
+
 #[test]
-fn is_a_session_with_card_files_where_the_key_variable_is_empty() {
-    let home = Home::with_a_network_and_no_card("key-empty").with_the_key_variable_at("");
+fn is_a_session_with_card_files_where_the_key_variable_is_empty_or_holds_blanks_alone() {
+    for text in NO_KEY_HANDED {
+        let home = Home::with_a_network_and_no_card("key-empty").with_the_key_variable_at(text);
+        let mut session = home.start_session("session", &[]);
+        session.shake_hands();
+
+        let cardless = session.call("join", &json!({"name": "anna"}));
+        session.take_a_new_card_as("anna");
+
+        assert_eq!(cardless["code"], json!("name_unknown"), "{text:?}");
+        assert!(home.root.join(CARDS_OF_LOCAL).join("anna.key").exists());
+    }
+}
+
+#[test]
+fn joins_with_the_very_text_that_make_key_prints_and_passes_the_doctor_with_it() {
+    let home = Home::with_a_network_and_no_card("key-printed");
+    let printed = String::from_utf8(home.run(&["make-key"]).stdout).unwrap();
+    let home = home.with_the_key_variable_at(&printed);
     let mut session = home.start_session("session", &[]);
     session.shake_hands();
 
-    let cardless = session.call("join", &json!({"name": "anna"}));
-    session.take_a_new_card_as("anna");
+    session.join_as("anna");
+    let (_, report) = home.diagnosed(&[]);
 
-    assert_eq!(cardless["code"], json!("name_unknown"), "{cardless}");
-    assert!(home.root.join(CARDS_OF_LOCAL).join("anna.key").exists());
+    assert!(
+        line_on(&report, "key").is_some_and(|line| line.starts_with("key\tpass\t")),
+        "{report}"
+    );
+}
+
+#[test]
+fn is_the_member_of_its_key_whatever_blanks_stand_around_it_and_with_its_digits_in_capitals() {
+    let key = SecretKey::generate();
+    let text = handed_text_of(&key);
+    let digits = text.strip_prefix(KEY_BEGINNING).unwrap();
+    let public_key = render_public_key(&key.public());
+    for (case, handed) in [
+        format!("{text}\n"),
+        format!("{text}\r\n"),
+        format!(" \t{text} "),
+        format!("{KEY_BEGINNING}{}", digits.to_uppercase()),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let home = Home::empty("key-blanks").with_the_key_variable_at(handed);
+
+        let (_, report) = home.diagnosed(&[]);
+
+        assert!(
+            line_on(&report, "key").is_some_and(|line| line.starts_with("key\tpass\t")
+                && line.ends_with(&format!(" its public key is {public_key}"))),
+            "text {case}: {report}"
+        );
+    }
 }
 
 #[test]
@@ -179,14 +228,11 @@ fn does_not_start_on_anything_else_than_a_key_and_says_so_without_what_was_there
     let digits = key.strip_prefix(KEY_BEGINNING).unwrap();
     let no_utf_8 = OsStr::from_bytes(&[0xff; 64]);
     for (case, text) in [
-        " ",
         all_but_one,
         &format!("{key}0"),
         &format!("{all_but_one}g"),
-        &format!(" {key}"),
-        &format!("{key} "),
-        &format!("{key}\n"),
         digits,
+        &format!("{KEY_BEGINNING} {digits}"),
         &format!("{KEY_BEGINNING}{key}"),
         &format!("estafette-key-2:{digits}"),
         &format!("ESTAFETTE-KEY-1:{digits}"),
@@ -431,18 +477,11 @@ fn has_the_doctor_fail_anything_else_than_a_key_in_the_words_of_the_start() {
     let (all_but_one, _) = key.split_at(key.len() - 1);
     let public_key = render_public_key(&SecretKey::generate().public());
     let home = Home::empty("key-doctor-none");
-    for (case, text) in [
-        " ",
-        &public_key,
-        all_but_one,
-        &format!("{key} "),
-        "anna",
-        &line_of(&invitation()),
-    ]
-    .map(OsStr::new)
-    .into_iter()
-    .chain([OsStr::from_bytes(&[0xff; 64])])
-    .enumerate()
+    for (case, text) in [&public_key, all_but_one, "anna", &line_of(&invitation())]
+        .map(OsStr::new)
+        .into_iter()
+        .chain([OsStr::from_bytes(&[0xff; 64])])
+        .enumerate()
     {
         let diagnosed = home
             .command(&["doctor", NO_DEBUG])
@@ -528,18 +567,22 @@ fn is_told_by_the_doctor_of_its_key_and_that_it_meets_nobody_before_any_network_
 }
 
 #[test]
-fn has_the_doctor_check_the_cards_where_the_key_variable_is_empty_as_where_it_is_not_set() {
-    let home = Home::with_a_network_and_no_card("key-doctor-empty");
-    let unset = home.diagnosed(&[]);
-    let home = home.with_the_key_variable_at("");
+fn has_the_doctor_check_the_cards_where_the_variable_holds_nothing_or_blanks_as_where_it_is_not_set()
+ {
+    for text in NO_KEY_HANDED {
+        let home = Home::with_a_network_and_no_card("key-doctor-empty");
+        let unset = home.diagnosed(&[]);
+        let home = home.with_the_key_variable_at(text);
 
-    let empty = home.diagnosed(&[]);
+        let without_a_key = home.diagnosed(&[]);
 
-    assert_eq!(empty, unset);
-    assert_eq!(
-        checks_of(&empty.1),
-        ["config", "cards", "sidecars", "relays", "peers"]
-    );
+        assert_eq!(without_a_key, unset, "{text:?}");
+        assert_eq!(
+            checks_of(&without_a_key.1),
+            ["config", "cards", "sidecars", "relays", "peers"],
+            "{text:?}"
+        );
+    }
 }
 
 #[test]
