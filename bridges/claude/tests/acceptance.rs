@@ -665,6 +665,10 @@ fn a_key_is_handed_in_point_5_the_search_for_command_new_and_process_command_fin
 const SHIPPED_PLUGIN_SCRIPT: &str = include_str!("../plugin/estafette.sh");
 /// What opens the list of ways at the end of the plugin's script.
 const OPENING_OF_THE_WAYS: &str = "case \"$1\" in";
+const END_OF_AN_ARM: &str = ";;";
+const COMMENT_SIGN: char = '#';
+/// The label of the arm that takes what no other arm does, which names no way.
+const ANY_OTHER_WAY: &str = "*";
 const SERVER_WAY: &str = "server";
 /// The programs the plugin's script starts, each of which a stand-in takes the place of.
 const PROGRAMS_OF_THE_PLUGIN_SCRIPT: [&str; 11] = [
@@ -760,21 +764,46 @@ fn lines_taken_from(fixture: &Fixture, note: &str) -> io::Result<Vec<String>> {
     Ok(lines)
 }
 
-/// The ways the plugin's script lists itself: the labels of its last `case` on its first argument.
+/// The ways a script lists: what stands before the first `)` of each arm of its last `case` on its first argument, parted at `|`, with `*` left out.
 fn ways_listed_by(script: &str) -> BTreeSet<&str> {
-    script
+    let pieces = script
         .rsplit_once(OPENING_OF_THE_WAYS)
         .map_or("", |(_, ways)| ways)
         .lines()
-        .filter_map(|line| line.trim().strip_suffix(')'))
-        .flat_map(|label| label.split('|').map(str::trim))
-        .filter(|way| {
-            !way.is_empty()
-                && way
-                    .chars()
-                    .all(|letter| letter.is_ascii_lowercase() || letter == '-')
-        })
-        .collect()
+        .flat_map(|line| line.split_inclusive(END_OF_AN_ARM));
+    let mut ways = BTreeSet::new();
+    let mut cases_open_within = 0_usize;
+    let mut an_arm_begins = true;
+    for piece in pieces {
+        let (mut words, ends_an_arm) = piece
+            .strip_suffix(END_OF_AN_ARM)
+            .map_or((piece, false), |words| (words, true));
+        if an_arm_begins
+            && !words.trim_start().starts_with(COMMENT_SIGN)
+            && let Some((label, body)) = words.split_once(')')
+        {
+            ways.extend(
+                label
+                    .split('|')
+                    .map(|way| way.trim().trim_start_matches('(').trim_start())
+                    .filter(|way| *way != ANY_OTHER_WAY),
+            );
+            an_arm_begins = false;
+            words = body;
+        }
+        match words.split_whitespace().next() {
+            Some("case") if !words.contains("esac") => {
+                cases_open_within = cases_open_within.saturating_add(1);
+            }
+            Some("esac") => match cases_open_within.checked_sub(1) {
+                Some(still_open) => cases_open_within = still_open,
+                None => break,
+            },
+            Some(_) | None => {}
+        }
+        an_arm_begins |= ends_an_arm && cases_open_within == 0;
+    }
+    ways
 }
 
 /// The command line of every hook the file of hooks or settings holds.
@@ -788,6 +817,49 @@ fn lines_of_the_hooks(file: &Value) -> impl Iterator<Item = &str> {
         .filter_map(|group| group.get("hooks").and_then(Value::as_array))
         .flatten()
         .filter_map(|hook| hook.get("command").and_then(Value::as_str))
+}
+
+/// A script that writes the ways of its last `case` in every manner the shell takes, after an earlier `case` whose way is none of its ways.
+const SCRIPT_OF_EVERY_MANNER: &str = r#"
+case "$1" in an-earlier-case) ;; esac
+case "$1" in
+server)
+  case "$2" in
+  *'x'*) echo ;;
+  esac
+  ;;
+# a comment (with brackets) that stands before a way
+on-one-line) rm -rf "$names_directory" ;;
+with_2_digits)
+  echo
+  ;;
+first | second) echo ;; third) echo ;;
+(in-brackets) ;;
+with-a-case-on-its-line) case "$2" in inner) echo ;; esac ;;
+with-a-case-after-its-label) case "$2" in
+  inner) echo ;;
+  esac ;;
+*) echo ;;
+esac
+"#;
+
+/// Order of 02:16, requirement 1: every way of a script's last `case` is read, however its line is written.
+#[test]
+fn a_key_is_handed_in_point_5_every_way_of_a_script_is_read_however_its_line_is_written() {
+    assert_eq!(
+        ways_listed_by(SCRIPT_OF_EVERY_MANNER),
+        BTreeSet::from([
+            "server",
+            "on-one-line",
+            "with_2_digits",
+            "first",
+            "second",
+            "third",
+            "in-brackets",
+            "with-a-case-on-its-line",
+            "with-a-case-after-its-label",
+        ])
+    );
 }
 
 /// The way as Claude Code runs it: the server by the plugin's own words, every other by the hook that names it.
