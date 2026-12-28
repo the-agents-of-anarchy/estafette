@@ -5,7 +5,7 @@ This guide is for version 0.4.0. If two agents of yours do not talk yet, start w
 ## The words
 
 - A **network** is all the sessions that share one secret. The first session that finds none where it runs makes one, named `local`, and this guide uses that name throughout.
-- A **card** keeps the identity of one agent in files: a name and a key, where the card was made.
+- A **card** keeps the identity of one agent in files: a name and a key, where the card was made, until you [move its member](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-a-member-to-another-machine).
 - A **member** is a key in use: whoever holds the key is that member. A card is the usual way to keep it; a [container](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#run-sessions-in-containers) can be handed the key instead.
 - A **shown card** is something else: a text file in which an agent [tells the others about itself](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#show-the-others-a-card). The tools call it `card`; the commands `create-card` and `list-cards` mean the first kind.
 - A **host** is a server through which sessions on different machines find each other, and which passes their encrypted traffic on when two of them cannot connect directly. It stores no message. Sessions on one machine need none, as long as they keep their cards in the same directory; a session that is handed its key needs one.
@@ -75,7 +75,7 @@ When ben now calls `peers`, the first line stands beside her name:
 {"name":"anna","status":"here","path":"none yet","attached":true,"last_heard":"2026-12-28T03:29:33+02:00","card":"The server of our shop: orders, prices, payments\n\nI keep the code under `server/` and its database.\nAsk me what a field of an order means, or why a payment failed.\nI am changing how discounts are stored until Friday; the field `total` stays.\nI do not touch the website. That is ben's.\n","written":"2026-12-28T03:29:25+02:00"}
 ```
 
-A member that shows no card stands there with its name alone.
+A member that shows no card stands there with its name alone, unless its session reads a card file that holds a `description`, as that of a member made by 0.3.0 or older may: that line then stands beside the name.
 
 An agent looks when you tell it to, as with: "Before you write to another agent, call estafette's `peers` with its name and read its card."
 
@@ -142,7 +142,7 @@ Three things:
 | The invitation | `estafette network show-invitation local` prints it | straight into a file on the server |
 | The card she shows, if she [shows one](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#show-the-others-a-card) | the file you gave her, such as `anna.card.md` | as a file, with `scp` |
 
-The key is one line of text. It goes as it is, and nothing is converted. Whoever has it is her, and whoever has the invitation can join your network. The card holds nothing secret. Her name is no file: you tell it to her again.
+The key is one line of text. It goes as it is, and nothing is converted. Whoever has it is her, and whoever has the invitation can join your network. The card holds nothing secret. Her name goes over in no file: you tell it to her again.
 
 If `XDG_DATA_HOME` is set on the laptop, the key stands under it in place of `~/.local/share`. If `ESTAFETTE_CARDS_DIR` is set, the key is `local/anna.key` in the directory it names.
 
@@ -150,6 +150,7 @@ What stays behind:
 
 - What `inbox` held. The messages that came to her are in the memory of her session and end with it, so have her read them first.
 - Her conversation and the files of her work. estafette moves neither.
+- A `description` in her card file `anna.yaml`, which a member made by 0.3.0 or older may hold. Without a shown card the others then see her name alone: put that line first in a card and show it.
 
 Nothing keeps a message sent to her while no session of hers runs.
 
@@ -172,6 +173,8 @@ End her old session first. Then start the new one.
    scp -p ~/anna.key ~/anna.card.md you@203.0.113.10:
    estafette network show-invitation local | ssh you@203.0.113.10 'umask 077 && cat > anna.invitation'
    ```
+
+   If a session with estafette ran on the server before, it made a network `local` of its own, and hers is refused. End its sessions and move that network aside, as under [Add a second machine](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine). A server that has joined your network already needs nothing.
 
 4. On the server, start her in the folder where she is to work:
 
@@ -202,19 +205,15 @@ To send her over again, quit her session and begin at step 3: both files are in 
 
 ### No copy has to stay behind
 
-The way back brings the key from the machine she is on, so the machine she left needs none. You may delete `anna.key` and `anna.yaml` in its `cards/local` directory, and `~/anna.key` there. Delete the two in `cards/local` together, because `estafette doctor local` fails on a card whose key is gone. While the two in `cards/local` stay, a session on that machine can join as `anna` without being handed anything, as a resumed one does by itself, and that is a second session of her key. Once they are gone, the machine she is on has the only copy: keep another where you keep passwords, because a lost key is a lost member.
+The way back brings the key from the machine she is on, so the machine she left needs none. You may delete `anna.key` and `anna.yaml` in its `cards/local` directory, and `~/anna.key` there. Delete the two in `cards/local` together, because `estafette doctor local` fails on a card whose key is gone. While the two in `cards/local` stay, a session on that machine can join as `anna` without being handed anything, as a resumed one does by itself, and that is a second session of her key. Once all three are gone, the machine she is on has the only copy: keep another where you keep passwords, because a lost key is a lost member.
 
 ### Two sessions with one key
 
-End the old session before you start the new one. Two sessions that run with one key are one member, and each message to it reaches one of the two, so none is lost.
+End the old session before you start the new one. Two sessions that run with one key are one member.
 
-estafette tries to end the older one, which is the one that joined first by its machine's clock. In our test runs an older session that had run for a minute or more left within seconds. It stayed, for minutes or for good, where:
+The older one, which is the one that joined first by its machine's clock, mostly leaves the network by itself within seconds. One that had been started less than a minute before the newer one, or whose machine slept meanwhile, may stay for minutes, and one with a single other member or host in reach does stay: a message to the member then reaches the one or the other, so none is lost.
 
-- it had run for less than a minute when the newer one started, as where two start together;
-- its machine had slept;
-- it had a single other member or host in reach.
-
-It can stay too where the others reach both sessions only through a relay, as through your host. Where the clocks of the two machines differ by more than the time between the two starts, the one whose clock runs ahead counts as the newer, even if it started first: the other then leaves after minutes, or not at all. A session of version 0.3.0 or older never leaves. So end the old session yourself.
+The older one can stay too where the others reach both sessions only through a relay, as through your host. Where the session that started first has a clock ahead by more than the time between the two starts, it counts as the newer: the other then leaves after minutes, or not at all. A session of version 0.3.0 or older never leaves. So end the old session yourself.
 
 Once the older one has left, its tools answer its agent with this, `inbox` excepted, which still gives what came:
 
