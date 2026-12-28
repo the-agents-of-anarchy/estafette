@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 
-import { within } from "./bounded.ts";
+import { endOfProcess, within } from "./bounded.ts";
 import { Scene } from "./scene.ts";
 import { EVENT_WITHIN_MS } from "./stand-in-pi.ts";
 
@@ -66,4 +66,31 @@ test("neither the key nor the invitation stands in a message, in the doctor's wo
 
   assert.match(written, /does not run[^]*"name":"ben"/);
   assert.deepEqual(Object.values(HANDED).filter((handed) => written.includes(handed)), []);
+});
+
+test("/estafette answers once its patience is over where the version check does not end, and ends that program", async (t) => {
+  const scene = await Scene.of(t);
+  const started = await scene.leavesAChild("estafette", "wait");
+  await scene.startSession();
+
+  const answered = scene.pi.type("estafette");
+  const program = await started();
+  scene.runOutOfPatience();
+  await within(EVENT_WITHIN_MS, "/estafette answers", () => answered);
+
+  assert.match(scene.pi.notices[0]!.text, /^program: does not run, at /);
+  await endOfProcess(EVENT_WITHIN_MS, program);
+});
+
+test("/estafette names the version of a program that ends and leaves a child holding its output", async (t) => {
+  const scene = await Scene.of(t);
+  const started = await scene.leavesAChild("estafette", 'echo "estafette 0.2.1"');
+  await scene.startSession();
+
+  const answered = scene.pi.type("estafette");
+  await endOfProcess(EVENT_WITHIN_MS, await started());
+  scene.runOutOfPatience();
+  await within(EVENT_WITHIN_MS, "/estafette answers", () => answered);
+
+  assert.match(scene.pi.notices[0]!.text, /^program: estafette 0\.2\.1, at /);
 });

@@ -12,6 +12,7 @@ import { JOIN_TOOL, SERVER_NAME } from "./tools.ts";
 
 const SECTION_NAME = "estafette";
 const RUN_ENDS_WITHIN_MS = 5_000;
+const VERSION_WITHIN_MS = 5_000;
 const ASK_EVERY_MS = 50;
 const LOWEST_PI = { major: 1, minor: 2 };
 const DOCTOR = {
@@ -80,7 +81,7 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string): void {
   pi.registerCommand(DOCTOR.name, {
     description: DOCTOR.description,
     handler: async () => {
-      const version = await runWithoutKey(program, ["--version"], machine.environment).then(
+      const version = await runWithoutKey(program, ["--version"], machine.environment, machine.giveUpAfter(VERSION_WITHIN_MS)).then(
         (printed) => printed.trim(),
         () => undefined,
       );

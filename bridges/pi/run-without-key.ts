@@ -5,14 +5,18 @@ import type { Machine } from "./machine.ts";
 
 const KEY_VARIABLE = "ESTAFETTE_KEY";
 
-/** Runs a program to its end with pi's environment less the member's key, which the server alone is to have, and gives what it printed. */
+/** Runs a program for no longer than the patience lasts, with pi's environment less the member's key, which is for the server alone, and gives what it printed. */
 export async function runWithoutKey(
   program: string,
   args: readonly string[],
   { [KEY_VARIABLE]: _, ...environment }: Machine["environment"],
-  patience?: AbortSignal,
+  patience: AbortSignal,
 ): Promise<string> {
   const running = promisify(execFile)(program, args, { env: environment, signal: patience, killSignal: "SIGKILL" });
   running.child.stdin?.end();
+  patience.addEventListener("abort", () => {
+    running.child.stdout?.destroy();
+    running.child.stderr?.destroy();
+  });
   return (await running).stdout;
 }

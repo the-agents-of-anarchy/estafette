@@ -13,7 +13,7 @@ import { JsonLines } from "./json-lines.ts";
 import { EVENT_WITHIN_MS, StandInPi, textOf } from "./stand-in-pi.ts";
 
 const STAND_IN_ESTAFETTE = `${import.meta.dirname}/stand-in-estafette.mjs`;
-const PIDS_OF_PS_AND_ITS_CHILD = /^(\d+) (\d+)\n$/;
+const PIDS_OF_A_PROGRAM_AND_ITS_CHILD = /^(\d+) (\d+)\n$/;
 const SENT_AT = Date.UTC(2026, 11, 27, 12, 3, 4);
 
 /** What the tool `join` answered a call. */
@@ -216,15 +216,20 @@ export class Scene {
   }
 
   /** Has the machine's `ps` give no answer, whose child keeps its output open even once `ps` is killed, and gives the wait for the process id of `ps`. */
-  async psHangs(): Promise<() => Promise<number>> {
+  psHangs(): Promise<() => Promise<number>> {
+    return this.leavesAChild("ps", "wait; exit 1");
+  }
+
+  /** Has a program of the machine leave a child that keeps its output open and then go on as a shell script says, and gives the wait for the process id of the program. */
+  async leavesAChild(program: "ps" | "estafette", then: string): Promise<() => Promise<number>> {
     const directory = await mkdtemp("/tmp/estafette-pi-");
     this.#endings.push({ of: directory, end: () => rm(directory, { recursive: true }) });
     const answer = `${directory}/answer`;
     await makePipe(EVENT_WITHIN_MS, answer);
     const heldOpen = await open(answer, constants.O_RDWR | constants.O_NONBLOCK);
-    const pids = async () => PIDS_OF_PS_AND_ITS_CHILD.exec((await readFile(`${directory}/pids`, "utf8").catch(undefinedAt("ENOENT"))) ?? "")?.slice(1).map(Number);
+    const pids = async () => PIDS_OF_A_PROGRAM_AND_ITS_CHILD.exec((await readFile(`${directory}/pids`, "utf8").catch(undefinedAt("ENOENT"))) ?? "")?.slice(1).map(Number);
     this.#endings.push({
-      of: "the `ps` that hangs, with its child",
+      of: `the \`${program}\` that leaves a child, with that child`,
       end: async () => {
         await unlink(answer);
         await heldOpen.close();
@@ -232,8 +237,9 @@ export class Scene {
         assert.deepEqual(await failuresOfEndings(EVENT_WITHIN_MS, left), []);
       },
     });
-    await this.psDoes(`cat "${answer}" & echo "$$ $!" > "${directory}/pids"; wait; exit 1`);
-    return async () => (await until(EVENT_WITHIN_MS, "the extension runs `ps`", pids))[0]!;
+    const script = `cat "${answer}" & echo "$$ $!" > "${directory}/pids"; ${then}`;
+    await (program === "ps" ? this.psDoes(script) : this.estafetteDoes(script));
+    return async () => (await until(EVENT_WITHIN_MS, `the extension runs \`${program}\``, pids))[0]!;
   }
 
   /** Shows a process as Linux's `/proc` does, in a tree of the test's own. */
