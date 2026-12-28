@@ -447,6 +447,7 @@ for (const [what, joinedBy, takenUpBy, told] of [
 for (const [what, joinedBy, takenUpBy] of [
   ["a key that is set and empty is none", undefined, ""],
   ["a key that was set and empty is none", "", undefined],
+  ["a key of blanks alone is none", undefined, " \n"],
   ["a line end after a key makes no other key", BENS_KEY, `${BENS_KEY}\n`],
   ["a line end that a key had makes no other key", `${BENS_KEY}\n`, BENS_KEY],
 ] as const) {

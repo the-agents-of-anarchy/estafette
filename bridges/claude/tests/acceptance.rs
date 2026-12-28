@@ -5859,6 +5859,25 @@ fn one_plugin_a_harness_18a_a_conversation_of_bens_card_file_taken_up_with_annas
     );
 }
 
+/// Blanks alone in the variable are no key to the plugin and none to the program, so a conversation of a card's file comes back.
+#[test]
+fn one_plugin_a_harness_18a_a_conversation_of_bens_card_file_taken_up_with_blanks_for_a_key_has_its_name_back()
+ {
+    let mut machine = PluginMachine::with_the_built_program().unwrap();
+    machine
+        .fixture
+        .run_estafette_successfully(&["create-card", LOCAL_NETWORK, BENS_NAME])
+        .unwrap();
+    machine.joins(SESSION, &json!({"name": BENS_NAME})).unwrap();
+
+    machine.hands_the_key(Some(" \n"));
+    let seen = machine.taken_up(SESSION).unwrap();
+
+    assert_eq!(seen.who_is_here["you"], BENS_NAME, "{}", seen.who_is_here);
+    assert_eq!(seen.words, server_words(BENS_NAME, None));
+    assert_eq!(seen.told, "");
+}
+
 /// A name joined by a handed key is not given to a session without that key.
 #[test]
 fn one_plugin_a_harness_18a_a_conversation_of_a_handed_key_taken_up_without_it_joins_as_nobody() {
