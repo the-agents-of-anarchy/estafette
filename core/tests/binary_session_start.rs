@@ -875,6 +875,26 @@ mod a_session_that_names_no_network {
         assert_eq!(listed.lines().count(), 1, "{listed}");
     }
 
+    #[test]
+    fn whose_card_file_has_a_public_part_that_holds_nothing_is_seen_by_another_member_spec_3_5() {
+        let home = Home::empty("public-nothing");
+        let mut ben = home.start_session("ben", &[]);
+        ben.take_part_as("ben");
+        let made = home.run(&["create-card", LOCAL, "ana"]);
+        assert!(made.status.success(), "{made:?}");
+        let card_file = home
+            .root
+            .join(".local/share/estafette/cards/local/ana.yaml");
+        let own = fs::read_to_string(&card_file).unwrap();
+        fs::write(&card_file, format!("{own}public:\n")).unwrap();
+
+        let mut ana = home.start_session("ana", &[]);
+        ana.shake_hands();
+        ana.join_as("ana");
+
+        ben.wait_until_here("ana");
+    }
+
     /// The one line the command that failed wrote to standard error first, with no line end.
     fn first_line_told(refused: &Output) -> String {
         assert!(!refused.status.success(), "{refused:?}");

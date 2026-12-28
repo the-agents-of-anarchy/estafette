@@ -559,17 +559,14 @@ fn required_scalar_text(entries: &[Entry], name: &'static str) -> Result<String,
     optional_scalar_text(entries, name)?.ok_or(CardInvalid::MissingKey(name))
 }
 
-/// The `public` mapping as JSON, empty when absent, refusing a non-mapping, one over the cap, or one nested deeper than a member receives.
+/// The `public` mapping as JSON, empty when absent or holding nothing, refusing any other non-mapping, one over the cap, or one nested deeper than a member receives.
 fn public_mapping(entries: &[Entry]) -> Result<Map<String, Value>, CardInvalid> {
     let mapping = match value_of_unique_key(entries, PUBLIC_FIELD)? {
         None => Map::new(),
         Some(node) => match convert_value(node)? {
             Value::Object(mapping) => mapping,
-            Value::Null
-            | Value::Bool(_)
-            | Value::Number(_)
-            | Value::String(_)
-            | Value::Array(_) => {
+            Value::Null => Map::new(),
+            Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
                 return Err(CardInvalid::PublicNotMapping);
             }
         },
@@ -1313,10 +1310,26 @@ pub mod tests {
             parse_card("handle: ada\npublic_key: abc\npublic: [1]\n"),
             Err(CardInvalid::PublicNotMapping)
         );
-        assert_eq!(
-            parse_card("handle: ada\npublic_key: abc\npublic:\n"),
-            Err(CardInvalid::PublicNotMapping)
-        );
+    }
+
+    #[test]
+    fn a_public_that_holds_nothing_reads_as_if_its_line_did_not_stand_there_spec_3_5() {
+        let without_the_line = parse_card("public_key: abc\n").unwrap();
+        for nothing in ["", "~", "null", "# to be written"] {
+            assert_eq!(
+                parse_card(&format!("public_key: abc\npublic: {nothing}\n")).as_ref(),
+                Ok(&without_the_line),
+                "{nothing:?}"
+            );
+        }
+        for something in ["''", "nothing", "0", "false", "[]"] {
+            assert_eq!(
+                parse_card(&format!("public_key: abc\npublic: {something}\n")),
+                Err(CardInvalid::PublicNotMapping),
+                "{something:?}"
+            );
+        }
+        assert!(is_card_public(&without_the_line.public.json()));
     }
 
     #[test]
