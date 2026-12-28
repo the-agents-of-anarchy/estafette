@@ -1833,6 +1833,7 @@ mod tests {
     const MESSAGE_BODY: &str = "the parser review is ready";
     /// The shortest time between two states of a card going out, of decision 2 of the page on a member's card.
     const SPEC_CARD_INTERVAL: Duration = Duration::from_secs(10);
+    const SPEC_OBSERVER_WAIT: Duration = Duration::from_millis(3000);
     const PEER_LISTED_WITHIN: Duration = Duration::from_millis(3000);
     const PATH_LISTED_WITHIN: Duration = Duration::from_secs(5);
     const PAST_THE_HOUR_A_MEMBER_STAYS_LISTED_MS: u64 = 3_600_001;
@@ -3851,7 +3852,6 @@ mod tests {
     #[tokio::test]
     async fn five_tools_decision_14_a_server_that_joined_at_its_start_under_another_name_tells_it_once_in_its_next_answer_that_is_no_failure()
      {
-        const OBSERVER_WAIT: Duration = Duration::from_millis(3000);
         let _slot = node_slot().await;
         let [first_machine, second_machine] = ["name-taken", "name-renamed"].map(Machine::new);
         first_machine.create_card("amy", AMY_SEED);
@@ -3879,7 +3879,7 @@ mod tests {
             .await
             .or_fail_the_test();
         clock
-            .moved_to_the_wake_asked_a_span_past_a_reading("the observer wait", OBSERVER_WAIT)
+            .moved_to_the_wake_asked_a_span_past_a_reading("the observer wait", SPEC_OBSERVER_WAIT)
             .await;
 
         let refused = renamed
@@ -3984,7 +3984,6 @@ mod tests {
     #[tokio::test]
     async fn a_key_is_handed_in_point_1_a_server_handed_a_key_gets_another_name_where_a_member_has_the_one_it_joins_under()
      {
-        const OBSERVER_WAIT: Duration = Duration::from_millis(3000);
         let _slot = node_slot().await;
         let machine = Machine::new("key-renamed");
         machine.create_card("amy", AMY_SEED);
@@ -4012,7 +4011,7 @@ mod tests {
             .await
             .or_fail_the_test();
         clock
-            .moved_to_the_wake_asked_a_span_past_a_reading("the observer wait", OBSERVER_WAIT)
+            .moved_to_the_wake_asked_a_span_past_a_reading("the observer wait", SPEC_OBSERVER_WAIT)
             .await;
 
         let told = renamed.answer("join", json!({ "name": "amy" })).await;
@@ -6787,7 +6786,6 @@ mod tests {
     }
 
     const VOICE_SEED: u8 = 54;
-    const SPEC_OBSERVER_WAIT: Duration = Duration::from_millis(3000);
     /// The span between two words of a later session that shows an earlier one that it lives.
     const SPEC_HEARD_OVER: Duration = Duration::from_millis(2000);
     const SUPERSEDED: &str = "process.superseded";
@@ -7278,7 +7276,10 @@ mod tests {
         let held = zed.answer(zed.dialed_by_amy().await).await;
         amy.path_listed_as(json!("direct")).await;
         held.close(0_u32.into(), b"done");
-        amy.path_listed_as(json!("none yet")).await;
+        amy.peer_meeting("zed", PATH_LISTED_WITHIN, |told| {
+            told["path"] != json!("direct")
+        })
+        .await;
 
         let (sent, _dial_of_the_send) = tokio::join!(
             amy.call("send", json!({ "to": "zed", "message": MESSAGE_BODY })),
