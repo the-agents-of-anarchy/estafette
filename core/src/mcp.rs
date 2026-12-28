@@ -279,12 +279,7 @@ impl Server {
             return Err(ErrorCode::OwnName);
         }
         let zone = (self.effects.time_zone)();
-        let met = node.member_met(name);
-        let listed = node
-            .peers()
-            .into_iter()
-            .find(|peer| peer.effective_handle.as_str() == name);
-        match (listed, met) {
+        match known_under(node, name) {
             (Some(peer), met) => Ok(KnownMember::listed(
                 &peer,
                 met.map(|met| met.card),
@@ -337,9 +332,11 @@ impl Server {
     /// The cause of a message that did not arrive as its sender is told it: that no host answers, where that is why nobody of the name is known, that this session is ending, where its stop ended the dial, or that the member has left, where it has.
     fn why_not_arrived(&self, node: &Node, to: &str, code: ErrorCode) -> ErrorCode {
         match code {
-            ErrorCode::NameUnknown => self
-                .no_host_answers(node)
-                .map_or(ErrorCode::NameUnknown, ErrorCode::NoHostAnswers),
+            ErrorCode::NameUnknown => match self.no_host_answers(node) {
+                Some(no_host_answers) => ErrorCode::NoHostAnswers(no_host_answers),
+                None if has_left(node, to) => ErrorCode::MemberLeft,
+                None => ErrorCode::NameUnknown,
+            },
             ErrorCode::Unreachable if self.session.node().is_err() => ErrorCode::SendEndedByTheStop,
             ErrorCode::Unreachable | ErrorCode::Refused if has_left(node, to) => {
                 ErrorCode::MemberLeft
@@ -1381,11 +1378,23 @@ fn members_away(away: Vec<MetMember>) -> ToolResult {
     }
 }
 
-/// Whether the member of the name has left.
+/// The entry listed under the name and the member met under it, both none for a name this session knows no member by.
+fn known_under(node: &Node, name: &str) -> (Option<Peer>, Option<MetMember>) {
+    let met = node.member_met(name);
+    let listed = node
+        .peers()
+        .into_iter()
+        .find(|peer| peer.effective_handle.as_str() == name);
+    (listed, met)
+}
+
+/// Whether the member of the name has left, however long ago.
 fn has_left(node: &Node, name: &str) -> bool {
-    node.peers().iter().any(|peer| {
-        peer.effective_handle.as_str() == name && matches!(peer.status, Status::Gone { .. })
-    })
+    let (listed, met) = known_under(node, name);
+    let status = listed
+        .map(|peer| peer.status)
+        .or_else(|| met.map(|met| met.status));
+    matches!(status, Some(Status::Gone { .. }))
 }
 
 /// Whether the name is this session's own.
@@ -1753,6 +1762,7 @@ mod tests {
     const SPEC_CARD_INTERVAL: Duration = Duration::from_secs(10);
     const PEER_LISTED_WITHIN: Duration = Duration::from_millis(3000);
     const PATH_LISTED_WITHIN: Duration = Duration::from_secs(5);
+    const PAST_THE_HOUR_A_MEMBER_STAYS_LISTED_MS: u64 = 3_600_001;
     const AMY_SEED: u8 = 51;
     const BOB_SEED: u8 = 52;
     const ZED_SEED: u8 = 53;
@@ -5350,34 +5360,111 @@ mod tests {
         assert_eq!(listed, json!({ "you": "amy", "here": [], "away": 1 }));
     }
 
-    #[tokio::test]
-    async fn a_member_shows_a_card_decision_7_a_member_away_past_the_hour_its_entry_stays_listed_is_answered_by_its_name()
-     {
-        const PAST_THE_HOUR_A_MEMBER_STAYS_LISTED_MS: u64 = 3_600_001;
-        let _slot = node_slot().await;
-        let machine = Machine::new("peer-long-gone");
+    /// Amy, who met bob and was told that he left, with what she was told and how far ahead of the system's clock she reads the time.
+    async fn amy_told_that_bob_left(machine: &Machine) -> (Client, Value, Arc<AtomicU64>) {
         let ahead_ms = Arc::new(AtomicU64::new(0));
         let clock: Clock = {
             let ahead_ms = Arc::clone(&ahead_ms);
             Arc::new(move || wall_clock_ms().saturating_add(ahead_ms.load(Ordering::SeqCst)))
         };
         let (mut amy, mut bob) = claimed_pair_with_amy_recording_to_on_clock(
-            &machine,
+            machine,
             record_dropping_every_event(),
             clock,
         )
         .await;
         bob.to_server.shutdown().await.unwrap();
-        let listed = amy
+        let told = amy
             .peer_meeting("bob", PEER_LISTED_WITHIN, |bob| {
                 bob["status"] == json!("gone")
             })
             .await;
+        (amy, told, ahead_ms)
+    }
+
+    #[tokio::test]
+    async fn a_member_shows_a_card_decision_7_a_member_away_past_the_hour_its_entry_stays_listed_is_answered_by_its_name()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("peer-long-gone");
+        let (mut amy, listed, ahead_ms) = amy_told_that_bob_left(&machine).await;
 
         ahead_ms.store(PAST_THE_HOUR_A_MEMBER_STAYS_LISTED_MS, Ordering::SeqCst);
         let told = amy.answer("peers", json!({ "name": "bob" })).await;
 
         assert_eq!(told, listed);
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_10_a_member_that_left_over_an_hour_ago_is_told_by_every_tool_as_one_that_left()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("send-long-gone");
+        let (mut amy, listed, ahead_ms) = amy_told_that_bob_left(&machine).await;
+        ahead_ms.store(PAST_THE_HOUR_A_MEMBER_STAYS_LISTED_MS, Ordering::SeqCst);
+
+        let sent = amy
+            .call("send", json!({ "to": "bob", "message": MESSAGE_BODY }))
+            .await;
+        let broadcast = amy
+            .call(
+                "broadcast",
+                json!({ "to": ["bob", "carol"], "message": MESSAGE_BODY }),
+            )
+            .await;
+        let one = amy.answer("peers", json!({ "name": "bob" })).await;
+        let away = amy.answer("peers", json!({ "away": true })).await;
+        let nobody = amy
+            .call("send", json!({ "to": "carol", "message": MESSAGE_BODY }))
+            .await;
+
+        assert_eq!(sent["isError"], json!(true));
+        assert_eq!(json_of(&sent), told_of_one_that_left());
+        assert_eq!(broadcast["isError"], json!(true));
+        assert_eq!(
+            json_of(&broadcast),
+            json!({ "not_delivered": [
+                told_for(&["bob"], told_of_one_that_left()),
+                told_for(&["carol"], told_of_a_name_nobody_has()),
+            ] })
+        );
+        assert_eq!(one, listed);
+        assert_eq!(
+            away,
+            json!({ "away": [{ "name": "bob", "description": BOB_DESCRIPTION }] })
+        );
+        assert_eq!(json_of(&nobody), told_of_a_name_nobody_has());
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_10_a_send_to_a_member_that_cannot_be_reached_and_has_not_left_is_not_told_that_it_left()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("send-unreached");
+        let (mut amy, amy_address) = claimed_amy_reachable(&machine, Vec::new()).await;
+        let endpoint = played_endpoint().bind().await.unwrap();
+        let zed = PlayedMember::introduced_to(endpoint, amy_address).await;
+        let _held = zed.answer(zed.dialed_by_amy().await).await;
+        amy.path_listed_as(json!("direct")).await;
+        zed.endpoint.close().await;
+
+        let sent = amy
+            .answer("send", json!({ "to": "zed", "message": MESSAGE_BODY }))
+            .await;
+
+        assert_eq!(
+            sent,
+            json!({
+                "code": "unreachable",
+                "message": "Could not reach that member, so it does not have the message, and nothing waits for it. Send it again once `peers` tells that it is here."
+            })
+        );
+    }
+
+    /// The failure as a broadcast tells it of those names.
+    fn told_for(names: &[&str], mut failure: Value) -> Value {
+        failure["to"] = json!(names);
+        failure
     }
 
     #[tokio::test]
