@@ -4,15 +4,16 @@ use std::sync::{Mutex, PoisonError};
 use jiff::tz::TimeZone;
 use serde::Serialize;
 
-use crate::inbox::buffer::{INBOX_BUFFER_CAPACITY, InboxFrame};
+use crate::inbox::buffer::InboxFrame;
 use crate::inbox::socket::InboxSocket;
 use crate::local_time::local_time_text;
+use crate::note::{Note, Notes};
 
 /// How many of the messages not told yet one reading tells at most.
 const MOST_NEW_MESSAGES: usize = 20;
 /// How many characters an answer holds at most, unless one message alone holds more.
 const MOST_ANSWER_CHARACTERS: usize = 40_000;
-/// How many of those are kept free for what an answer holds around its messages, its note among it: chosen, above the longest there is.
+/// How many of those are kept free for what an answer holds around its messages, the note of the reading itself among it: chosen, above the longest there is.
 const CHARACTERS_AROUND_MESSAGES: usize = 200;
 
 /// The number of the newest message that the readings of one session have told, its looks back apart.
@@ -25,8 +26,8 @@ pub struct InboxReading {
     messages: Vec<MessageRead>,
     #[serde(skip_serializing_if = "Option::is_none")]
     more: Option<NonZeroU64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
+    #[serde(rename = "note", skip_serializing_if = "Notes::is_empty")]
+    notes: Notes,
 }
 
 /// One message as a reading tells it, with the time it arrived here.
@@ -55,72 +56,67 @@ impl MessageRead {
 }
 
 impl ReadingPlace {
-    /// Reads the oldest messages not told yet, or with a number looks back at that many of the newest, told before or not, leaving the answer room for so many characters that its teller adds to the note.
+    /// Reads the oldest messages not told yet, or with a number looks back at that many of the newest, told before or not, with the further notes after its own, for which it leaves room.
     pub fn read(
         &self,
         inbox: &InboxSocket,
         last: Option<NonZeroU64>,
         zone: &TimeZone,
-        characters_to_add: usize,
+        further: Notes,
     ) -> InboxReading {
-        last.map_or_else(
-            || self.next(inbox, zone, characters_to_add),
-            |last| look_back(inbox, last, zone, characters_to_add),
-        )
+        match last {
+            None => self.next(inbox, zone, further),
+            Some(last) => look_back(inbox, last, zone, further),
+        }
     }
 
-    /// Reads the oldest messages not told yet, as many as one answer holds beside the characters to add, and moves the place past them.
-    fn next(&self, inbox: &InboxSocket, zone: &TimeZone, characters_to_add: usize) -> InboxReading {
+    /// Reads the oldest messages not told yet, as many as one answer holds beside the further notes, and moves the place past them.
+    fn next(&self, inbox: &InboxSocket, zone: &TimeZone, further: Notes) -> InboxReading {
         let mut place = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (frames, newest) = inbox.next_frames(*place, MOST_NEW_MESSAGES);
         let before_the_first = frames
             .first()
             .map_or(*place, |first| first.seq().saturating_sub(1));
         let went_unread = NonZeroU64::new(before_the_first.saturating_sub(*place));
-        let messages = as_many_as_fit(frames, zone, characters_to_add);
+        let messages = as_many_as_fit(frames, zone, &further);
         *place = before_the_first.saturating_add(count_of(&messages));
         InboxReading {
             more: NonZeroU64::new(newest.saturating_sub(*place)),
-            note: went_unread.map(|count| {
-                format!(
-                    "messages that went before you read them: {count}; only the last {INBOX_BUFFER_CAPACITY} are kept"
-                )
-            }),
+            notes: further.after(went_unread.map(|count| Note::MessagesWentUnread { count })),
             messages,
         }
     }
 }
 
-/// Reads that many of the newest messages, or the newest of them that one answer holds beside the characters to add and the inbox keeps, with a note where those are fewer than all.
+/// Reads that many of the newest messages, or the newest of them that one answer holds beside the further notes and the inbox keeps, with a note where those are fewer than all.
 fn look_back(
     inbox: &InboxSocket,
     last: NonZeroU64,
     zone: &TimeZone,
-    characters_to_add: usize,
+    further: Notes,
 ) -> InboxReading {
     let (mut frames, newest) = inbox.newest_frames(last);
     frames.reverse();
-    let mut messages = as_many_as_fit(frames, zone, characters_to_add);
+    let mut messages = as_many_as_fit(frames, zone, &further);
     messages.reverse();
     let told = count_of(&messages);
     InboxReading {
         messages,
         more: None,
-        note: (told < newest.min(last.get())).then(|| {
-            format!("not all of the last {last} could be given: these are the newest {told}")
-        }),
+        notes: further.after(
+            (told < newest.min(last.get())).then_some(Note::FewerOfTheLast {
+                asked_for: last,
+                given: told,
+            }),
+        ),
     }
 }
 
-/// The messages of the frames, from the first on, that one answer holds beside the characters to add, the first whatever its length.
-fn as_many_as_fit(
-    frames: Vec<InboxFrame>,
-    zone: &TimeZone,
-    characters_to_add: usize,
-) -> Vec<MessageRead> {
+/// The messages of the frames, from the first on, that one answer holds beside the further notes, the first whatever its length.
+fn as_many_as_fit(frames: Vec<InboxFrame>, zone: &TimeZone, further: &Notes) -> Vec<MessageRead> {
     let mut room = MOST_ANSWER_CHARACTERS
         .saturating_sub(CHARACTERS_AROUND_MESSAGES)
-        .saturating_sub(characters_to_add);
+        .saturating_sub(further.most_characters_beside_others());
     frames
         .into_iter()
         .map(|frame| MessageRead::of(frame, zone))
@@ -153,6 +149,7 @@ mod tests {
     use crate::inbox::buffer::ReceivedMessage;
     use crate::inbox::socket::InboxSocket;
     use crate::inbox::socket::tests::{scratch_directories, started};
+    use crate::note::Notes;
     use crate::seeded_draws::Draws;
 
     const SEEDED_CASES: u64 = 60;
@@ -183,7 +180,13 @@ mod tests {
     /// What the reading answers, as text, which must be what an agent gets.
     fn read(place: &ReadingPlace, inbox: &InboxSocket, last: Option<u64>) -> String {
         let zone = TimeZone::fixed(Offset::from_seconds(7_200).unwrap());
-        serde_json::to_string(&place.read(inbox, last.and_then(NonZeroU64::new), &zone, 0)).unwrap()
+        serde_json::to_string(&place.read(
+            inbox,
+            last.and_then(NonZeroU64::new),
+            &zone,
+            Notes::default(),
+        ))
+        .unwrap()
     }
 
     fn json_of(reading: &str) -> Value {

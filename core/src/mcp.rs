@@ -46,6 +46,7 @@ use crate::node::{
     BroadcastResult, DEPARTURE_WAIT, Delivery, Exit, Identity, Network, Node, NodeEffects, Session,
     ShutdownSignal, Undelivered, forward_standard_input, snapshot_due_after,
 };
+use crate::note::{Note, Notes};
 use crate::peers::{MetMember, Peer, Status};
 use crate::session_keys::{KeyAsked, KeyToTake, MemberToJoin, SessionKeys, TakenKey};
 use crate::session_start::{SessionNetwork, SessionStart};
@@ -102,17 +103,8 @@ const LAST_ARGUMENT: &str = "last";
 const STATUS_HERE: &str = "here";
 /// The path to a member that this session holds no connection to.
 const NO_PATH_YET: &str = "none yet";
-/// What follows for a sender from a name under `not_attached`.
-const NOTE_ON_THE_UNATTACHED: &str =
-    "a member under `not_attached` reads its messages only when it next looks";
-/// The field of an answer that tells what is unusual about it.
-const NOTE_FIELD: &str = "note";
 /// What stands between the first line of a card and what follows it.
 const LINE_BREAK: &str = "\n";
-/// What stands between two notes of one answer, the first of which is no whole sentence.
-const NOTES_SEPARATOR: &str = "; ";
-/// What a note that is a whole sentence ends in.
-const SENTENCE_END: char = '.';
 
 /// Binds the node's endpoint under the card key, the gate key and the relays of the known hosts, as the composition root binds it.
 pub type BindEndpoint =
@@ -236,61 +228,73 @@ impl Server {
         }
     }
 
-    /// The result of the call, refused before the tool looks at anything where this session is superseded, and after it where that came about meanwhile and the result does not tell how a message ended.
+    /// The one text that answers the call, recorded with its outcome.
+    async fn answered(
+        &self,
+        request: CallToolRequestParams,
+    ) -> Result<CallToolResult, serde_json::Error> {
+        let tool = ToolName::named(&request.name);
+        let outcome = self.answer_unless_superseded(tool, request).await;
+        let failure = match &outcome {
+            Ok(answer) => answer.failure(),
+            Err(failure) => Some(failure),
+        };
+        (self.effects.node.report)(InboxEvent::tool_answered(tool, failure.cloned()).into());
+        tool_result(&outcome, failure.is_some())
+    }
+
+    /// The answer of the tool, refused before it looks at anything where this session is superseded, and after it where that came about meanwhile and the answer does not tell how a message ended; `bad_request` for a name no tool has.
     async fn answer_unless_superseded(
         &self,
         tool: Option<ToolName>,
         request: CallToolRequestParams,
-    ) -> Result<ToolResult, ErrorCode> {
+    ) -> Result<Answer, ErrorCode> {
+        let tool = tool.ok_or_else(|| no_such_tool(&request.name))?;
         self.refuse_once_superseded(tool)?;
         self.session.look_at_card().await;
-        let outcome = self.answer(request).await;
+        let outcome = self
+            .answer(tool, request.arguments.unwrap_or_default())
+            .await;
         if !outcome
             .as_ref()
-            .is_ok_and(ToolResult::tells_how_a_message_ended)
+            .is_ok_and(Answer::tells_how_a_message_ended)
         {
             self.refuse_once_superseded(tool)?;
         }
         outcome
     }
 
-    /// Refuses every tool but `inbox` in a session that has left the network to a later one of its key.
-    fn refuse_once_superseded(&self, tool: Option<ToolName>) -> Result<(), ErrorCode> {
-        match tool {
-            Some(ToolName::Join | ToolName::Peers | ToolName::Send | ToolName::Broadcast)
-                if self.session.node().is_ok_and(|node| node.is_superseded()) =>
-            {
-                Err(ErrorCode::Superseded)
-            }
-            Some(
-                ToolName::Join
-                | ToolName::Peers
-                | ToolName::Send
-                | ToolName::Broadcast
-                | ToolName::Inbox,
-            )
-            | None => Ok(()),
+    /// Refuses a tool that needs the network in a session that has left it to a later one of its key.
+    fn refuse_once_superseded(&self, tool: ToolName) -> Result<(), ErrorCode> {
+        let is_superseded = || self.session.node().is_ok_and(|node| node.is_superseded());
+        if tool.needs_the_network() && is_superseded() {
+            Err(ErrorCode::Superseded)
+        } else {
+            Ok(())
         }
     }
 
-    /// The result of the tool called with the arguments, or the error code it fails with, `bad_request` for a name no tool has.
-    async fn answer(&self, request: CallToolRequestParams) -> Result<ToolResult, ErrorCode> {
-        let tool = ToolName::named(&request.name).ok_or_else(|| no_such_tool(&request.name))?;
-        let arguments = request.arguments.unwrap_or_default();
-        match tool {
+    /// The answer of the tool called with the arguments, or the error code it fails with.
+    async fn answer(&self, tool: ToolName, arguments: JsonObject) -> Result<Answer, ErrorCode> {
+        let result = match tool {
             ToolName::Join => self.join(input_of(tool, arguments)?).await,
             ToolName::Peers => self.peers(input_of(tool, arguments)?).await,
             ToolName::Send => self.send(input_of(tool, arguments)?).await,
             ToolName::Broadcast => self.broadcast(input_of(tool, arguments)?).await,
             ToolName::Inbox => {
-                self.inbox(input_of::<InboxInput>(tool, arguments)?.last)
-                    .await
+                let InboxInput { last } = input_of(tool, arguments)?;
+                return self.inbox(last).await.map(Answer::Inbox);
             }
-        }
+        }?;
+        Ok(Answer::Noted(if result.failure().is_some() {
+            result
+        } else {
+            result.noting(self.notes_of_the_join_at_start())
+        }))
     }
 
     /// Who is here, who was met and is away, or all this session knows of the one member the input names.
-    async fn peers(&self, input: PeersInput) -> Result<ToolResult, ErrorCode> {
+    async fn peers(&self, input: PeersInput) -> Result<NotedResult, ErrorCode> {
         let asked = PeersAsked::by(input)?;
         let node = self.joined_node().await?;
         match asked {
@@ -300,9 +304,9 @@ impl Server {
                 node.members_away().len(),
                 node.card_refusal(),
             )),
-            PeersAsked::WhoIsAway => Ok(members_away(node.members_away())),
+            PeersAsked::WhoIsAway => Ok(members_away(node.members_away()).into()),
             PeersAsked::OneMember(MemberName(name)) => {
-                self.known_member(&node, &name).map(ToolResult::Member)
+                Ok(ToolResult::Member(self.known_member(&node, &name)?).into())
             }
         }
     }
@@ -326,7 +330,7 @@ impl Server {
     }
 
     /// Sends the message to the one member the input names, by the send algorithm of spec 3.10, and tells how that ended.
-    async fn send(&self, input: SendInput) -> Result<ToolResult, ErrorCode> {
+    async fn send(&self, input: SendInput) -> Result<NotedResult, ErrorCode> {
         let node = self.joined_node().await?;
         let MemberName(to) = input.to;
         refuse_to_send_to_oneself(&node, &to)?;
@@ -334,12 +338,14 @@ impl Server {
         match self.ending_of(&node, &to, delivery) {
             SendEnding::Arrived { attached } => Ok(ToolResult::Arrived {
                 delivered: true,
-                unattached: Unattached::of(if attached { Vec::new() } else { vec![to] }),
-            }),
+                not_attached: if attached { Vec::new() } else { vec![to] },
+            }
+            .into()),
             SendEnding::NotArrived(cause) => Err(cause),
             SendEnding::NobodyKnows => Ok(ToolResult::NobodyKnows {
                 unknown: format!("{to} may or may not have it. {ASK_BEFORE_SENDING_AGAIN}"),
-            }),
+            }
+            .into()),
         }
     }
 
@@ -421,7 +427,7 @@ impl Server {
     }
 
     /// Sends the message once to each member the input names, and tells whom it reached, whom it did not by cause, and whom nobody can know of.
-    async fn broadcast(&self, input: BroadcastInput) -> Result<ToolResult, ErrorCode> {
+    async fn broadcast(&self, input: BroadcastInput) -> Result<NotedResult, ErrorCode> {
         let node = self.joined_node().await?;
         let mut names: Vec<String> = Vec::new();
         for MemberName(name) in input.to {
@@ -434,30 +440,29 @@ impl Server {
             return Err(ErrorCode::NobodyNamed);
         }
         let results = node.broadcast(&names, &input.message).await;
-        Ok(ToolResult::Broadcast(BroadcastEnding::of(
-            results.into_iter().map(|BroadcastResult { to, outcome }| {
-                let ending = self.ending_of(&node, &to, outcome);
-                (to, ending)
-            }),
-        )))
+        Ok(
+            ToolResult::Broadcast(BroadcastEnding::of(results.into_iter().map(
+                |BroadcastResult { to, outcome }| {
+                    let ending = self.ending_of(&node, &to, outcome);
+                    (to, ending)
+                },
+            )))
+            .into(),
+        )
     }
 
-    /// The messages that came since this tool last answered, or the last so many, noting why no more come to a superseded session.
-    async fn inbox(&self, last: Option<NonZeroU64>) -> Result<ToolResult, ErrorCode> {
+    /// The messages that came since this tool last answered, or the last so many, noting why no more come to a superseded session and what the join at the start left to tell.
+    async fn inbox(&self, last: Option<NonZeroU64>) -> Result<InboxReading, ErrorCode> {
         let node = self.joined_node().await?;
-        let superseded = node
-            .is_superseded()
-            .then(|| ErrorCode::Superseded.to_string());
-        let mut reading = self.reading_place.read(
+        let further = self
+            .notes_of_the_join_at_start()
+            .after(node.is_superseded().then_some(Note::Superseded));
+        Ok(self.reading_place.read(
             &self.effects.node.inbox,
             last,
             &(self.effects.time_zone)(),
-            superseded
-                .as_deref()
-                .map_or(0, characters_as_a_further_note),
-        );
-        reading.note = in_one_note(reading.note.into_iter().chain(superseded));
-        Ok(ToolResult::Inbox(reading))
+            further,
+        ))
     }
 
     /// The node this session has joined with, for every tool but `join`, awaiting the join at the start and telling the first that asks why it was refused.
@@ -474,14 +479,14 @@ impl Server {
     }
 
     /// Joins the network under the input's name for the life of this session, or answers a session that has joined under it as the first time, recording once why it did neither.
-    async fn join(&self, input: JoinInput) -> Result<ToolResult, ErrorCode> {
+    async fn join(&self, input: JoinInput) -> Result<NotedResult, ErrorCode> {
         self.joined_by_a_call(input)
             .await
             .map_err(|refusal| self.recorded(refusal))
     }
 
     /// The answer of a join that the agent calls for, refused for its own words before it touches the join at the start, whose end a join of the same name shares and a join of another brings about.
-    async fn joined_by_a_call(&self, input: JoinInput) -> Result<ToolResult, JoinRefusal> {
+    async fn joined_by_a_call(&self, input: JoinInput) -> Result<NotedResult, JoinRefusal> {
         let name = self.name_to_join_under(&input.name)?;
         let linked = match input.card {
             Some(path) => Some(self.good_card_at(path).await?),
@@ -614,11 +619,11 @@ impl Server {
     }
 
     /// What a session that has joined under the name is told.
-    fn answer_of_a_join(&self, name: &Handle, node: &Node) -> ToolResult {
-        ToolResult::Joined {
-            note: self.note_of_a_join(name, node),
+    fn answer_of_a_join(&self, name: &Handle, node: &Node) -> NotedResult {
+        NotedResult::from(ToolResult::Joined {
             joined: node.own_handle().as_str().to_owned(),
-        }
+        })
+        .noting(self.notes_of_a_join(name, node))
     }
 
     /// The name of the card a join asks for, which is this session's own where it is asked for by its own name.
@@ -640,29 +645,26 @@ impl Server {
     }
 
     /// What is unusual about a join under the name: that the others know this member by another, and what keeps it from meeting them.
-    fn note_of_a_join(&self, name: &Handle, node: &Node) -> Option<String> {
+    fn notes_of_a_join(&self, name: &Handle, node: &Node) -> Notes {
         let own = node.own_handle().as_str();
-        let renamed = (own != name.as_str()).then(|| {
-            format!(
-                "another {name} is here, so the others know you as {own}; join again as {name}",
-                name = name.as_str()
-            )
+        let renamed = (own != name.as_str()).then(|| Note::KnownByAnotherName {
+            asked_for: name.clone(),
+            known_as: own.to_owned(),
         });
-        in_one_note(renamed.into_iter().chain(self.reach_of(node)))
+        renamed.into_iter().chain(self.reach_of(node)).collect()
     }
 
     /// What the join at the start notes now, for the first answer that can tell the agent, nothing in a superseded session, which none of it is true of.
-    fn note_of_the_join_at_start(&self) -> Option<String> {
-        let joined = self.session.claimed_card()?;
-        let node = self
-            .session
-            .node()
-            .ok()
-            .filter(|node| !node.is_superseded())?;
-        self.join_at_start
-            .is_to_tell_its_notes()
-            .then(|| self.note_of_a_join(&joined.card, &node))
-            .flatten()
+    fn notes_of_the_join_at_start(&self) -> Notes {
+        let node = self.session.node().ok();
+        match (self.session.claimed_card(), node) {
+            (Some(joined), Some(node))
+                if !node.is_superseded() && self.join_at_start.is_to_tell_its_notes() =>
+            {
+                self.notes_of_a_join(&joined.card, &node)
+            }
+            (Some(_) | None, Some(_) | None) => Notes::default(),
+        }
     }
 
     /// The command that checks the served network.
@@ -744,12 +746,13 @@ impl Server {
     }
 
     /// Whom the session can meet, told where its network names no host or none answers yet, and none where nothing keeps it from the others.
-    fn reach_of(&self, node: &Node) -> Option<String> {
+    fn reach_of(&self, node: &Node) -> Option<Note> {
         if self.start.network.config.hosts.is_empty() {
-            return Some(self.start.keys.reach_without_a_host().to_owned());
+            return Some(Note::NetworkWithoutAHost {
+                reach: self.start.keys.reach_without_a_host(),
+            });
         }
-        self.no_host_answers(node)
-            .map(|no_host_answers| no_host_answers.to_string())
+        self.no_host_answers(node).map(Note::NoHostAnswers)
     }
 }
 
@@ -775,19 +778,8 @@ impl ServerHandler for Server {
         request: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let tool = ToolName::named(&request.name);
-        let outcome = self.answer_unless_superseded(tool, request).await;
-        let failure = match &outcome {
-            Ok(result) => result.failure(),
-            Err(failure) => Some(failure),
-        };
-        (self.effects.node.report)(InboxEvent::tool_answered(tool, failure.cloned()).into());
-        let note = if failure.is_none() {
-            self.note_of_the_join_at_start()
-        } else {
-            None
-        };
-        tool_result(&outcome, failure.is_some(), note)
+        self.answered(request)
+            .await
             .map(CallToolResponse::from)
             .map_err(|error| ErrorData::internal_error(error.to_string(), None))
     }
@@ -803,17 +795,13 @@ fn instructions_to_a_session_with(keys: &SessionKeys) -> String {
     )
 }
 
-/// The outcome, with the note beside its own where one is given, as text that holds JSON, told to be a failure or none by the protocol's own mark.
+/// The outcome as text that holds JSON, told to be a failure or none by the protocol's own mark.
 fn tool_result(
-    outcome: &Result<ToolResult, ErrorCode>,
+    outcome: &Result<Answer, ErrorCode>,
     is_failure: bool,
-    note: Option<String>,
 ) -> Result<CallToolResult, serde_json::Error> {
     let text = match outcome {
-        Ok(result) => match note {
-            Some(note) => json_text(&with_note(result, &note)?),
-            None => json_text(result),
-        },
+        Ok(answer) => json_text(answer),
         Err(error) => json_text(error),
     }?;
     Ok(if is_failure {
@@ -821,40 +809,6 @@ fn tool_result(
     } else {
         CallToolResult::success(text)
     })
-}
-
-/// The answer with the note after what it notes itself.
-fn with_note(answer: &ToolResult, note: &str) -> Result<Value, serde_json::Error> {
-    let mut told = serde_json::to_value(answer)?;
-    if let Some(fields) = told.as_object_mut() {
-        let own = fields
-            .get(NOTE_FIELD)
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let notes = in_one_note(own.into_iter().chain([note.to_owned()]));
-        fields.insert(NOTE_FIELD.to_owned(), Value::from(notes));
-    }
-    Ok(told)
-}
-
-/// The notes as the one an answer holds, in the order given, none where there are none.
-fn in_one_note(notes: impl IntoIterator<Item = String>) -> Option<String> {
-    notes.into_iter().reduce(|told, next| {
-        let between = if told.ends_with(SENTENCE_END) {
-            " "
-        } else {
-            NOTES_SEPARATOR
-        };
-        format!("{told}{between}{next}")
-    })
-}
-
-/// How many characters a note adds at most to an answer that holds another before it.
-fn characters_as_a_further_note(note: &str) -> usize {
-    [NOTES_SEPARATOR, note]
-        .map(|added| added.chars().count())
-        .iter()
-        .sum()
 }
 
 /// The answer as the one block of text a tool result holds.
@@ -1068,16 +1022,14 @@ struct InboxInput {
 enum ToolResult {
     Joined {
         joined: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        note: Option<String>,
     },
     Here {
         you: String,
         here: Vec<MemberInBrief>,
         #[serde(skip_serializing_if = "Option::is_none")]
         away: Option<NonZeroUsize>,
-        #[serde(flatten)]
-        unattached: Unattached,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        not_attached: Vec<String>,
     },
     Away {
         away: Vec<MemberInBrief>,
@@ -1085,14 +1037,13 @@ enum ToolResult {
     Member(KnownMember),
     Arrived {
         delivered: bool,
-        #[serde(flatten)]
-        unattached: Unattached,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        not_attached: Vec<String>,
     },
     NobodyKnows {
         unknown: String,
     },
     Broadcast(BroadcastEnding),
-    Inbox(InboxReading),
 }
 
 impl ToolResult {
@@ -1100,11 +1051,7 @@ impl ToolResult {
     const fn tells_how_a_message_ended(&self) -> bool {
         match self {
             Self::Arrived { .. } | Self::NobodyKnows { .. } | Self::Broadcast(_) => true,
-            Self::Joined { .. }
-            | Self::Here { .. }
-            | Self::Away { .. }
-            | Self::Member(_)
-            | Self::Inbox(_) => false,
+            Self::Joined { .. } | Self::Here { .. } | Self::Away { .. } | Self::Member(_) => false,
         }
     }
 
@@ -1117,8 +1064,83 @@ impl ToolResult {
             | Self::Away { .. }
             | Self::Member(_)
             | Self::Arrived { .. }
-            | Self::NobodyKnows { .. }
-            | Self::Inbox(_) => None,
+            | Self::NobodyKnows { .. } => None,
+        }
+    }
+
+    /// The members this answer names at whose end nothing picks up messages.
+    fn not_attached(&self) -> &[String] {
+        match self {
+            Self::Here { not_attached, .. } | Self::Arrived { not_attached, .. } => not_attached,
+            Self::Broadcast(ending) => &ending.not_attached,
+            Self::Joined { .. }
+            | Self::Away { .. }
+            | Self::Member(_)
+            | Self::NobodyKnows { .. } => &[],
+        }
+    }
+}
+
+/// What a tool that needs the network did, with what is unusual about it.
+#[derive(Serialize)]
+struct NotedResult {
+    #[serde(flatten)]
+    result: ToolResult,
+    #[serde(rename = "note", skip_serializing_if = "Notes::is_empty")]
+    notes: Notes,
+}
+
+impl From<ToolResult> for NotedResult {
+    /// The result with the note that follows from the members it names at whose end nothing picks up messages.
+    fn from(result: ToolResult) -> Self {
+        let names_unattached = !result.not_attached().is_empty();
+        Self {
+            notes: names_unattached
+                .then_some(Note::UnattachedMembers)
+                .into_iter()
+                .collect(),
+            result,
+        }
+    }
+}
+
+impl NotedResult {
+    /// The same result, with the further notes after its own.
+    fn noting(self, further: Notes) -> Self {
+        Self {
+            notes: self.notes.and(further),
+            ..self
+        }
+    }
+
+    /// The failure this result is, by its first cause.
+    fn failure(&self) -> Option<&ErrorCode> {
+        self.result.failure()
+    }
+}
+
+/// What a call is answered whose tool did what it was asked: that of the inbox takes no note once it is read, since its messages leave room for those it was read with alone.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Answer {
+    Noted(NotedResult),
+    Inbox(InboxReading),
+}
+
+impl Answer {
+    /// Whether this answer tells its sender how a message ended, which stays true whatever becomes of the session.
+    const fn tells_how_a_message_ended(&self) -> bool {
+        match self {
+            Self::Noted(noted) => noted.result.tells_how_a_message_ended(),
+            Self::Inbox(_) => false,
+        }
+    }
+
+    /// The failure this answer is, by its first cause.
+    fn failure(&self) -> Option<&ErrorCode> {
+        match self {
+            Self::Noted(noted) => noted.failure(),
+            Self::Inbox(_) => None,
         }
     }
 }
@@ -1296,33 +1318,6 @@ fn public_mapping_of(peer: &Peer) -> JsonObject {
         .unwrap_or_default()
 }
 
-/// The members of an answer at whose end nothing picks up messages, with what follows from it, silent where there is none.
-#[derive(Default, Serialize)]
-struct Unattached {
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    not_attached: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    note: Option<String>,
-}
-
-impl Unattached {
-    /// The members of those names.
-    fn of(names: Vec<String>) -> Self {
-        Self {
-            note: (!names.is_empty()).then(|| NOTE_ON_THE_UNATTACHED.to_owned()),
-            not_attached: names,
-        }
-    }
-
-    /// The same members, with the further note after what follows from them.
-    fn noting(self, further: Option<String>) -> Self {
-        Self {
-            note: in_one_note(self.note.into_iter().chain(further)),
-            ..self
-        }
-    }
-}
-
 /// Why a join claimed no card: a refusal answered with its code, or a failure recorded under its own event.
 enum JoinRefusal {
     Refused(ErrorCode),
@@ -1377,8 +1372,8 @@ struct BroadcastEnding {
     not_delivered: Vec<NotDelivered>,
     #[serde(skip_serializing_if = "Option::is_none")]
     unknown: Option<NobodyKnowsOf>,
-    #[serde(flatten)]
-    unattached: Unattached,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    not_attached: Vec<String>,
 }
 
 /// The names a broadcast did not reach for one cause.
@@ -1400,12 +1395,11 @@ impl BroadcastEnding {
     /// The endings of a broadcast's sends, told together, in the order given.
     fn of(endings: impl Iterator<Item = (String, SendEnding)>) -> Self {
         let mut told = Self::default();
-        let mut unattached = Vec::new();
         for (to, ending) in endings {
             match ending {
                 SendEnding::Arrived { attached } => {
                     if !attached {
-                        unattached.push(to.clone());
+                        told.not_attached.push(to.clone());
                     }
                     told.delivered.push(to);
                 }
@@ -1422,7 +1416,6 @@ impl BroadcastEnding {
                     .push(to),
             }
         }
-        told.unattached = Unattached::of(unattached);
         told
     }
 
@@ -1466,20 +1459,18 @@ fn members_here(
     peers: &[Peer],
     away: usize,
     own_card: Option<CardRefused>,
-) -> ToolResult {
+) -> NotedResult {
     let here = || peers.iter().filter(|peer| peer.status == Status::Online);
-    let unattached = Unattached::of(
-        here()
-            .filter(|peer| !peer.attached)
-            .map(|peer| peer.effective_handle.as_str().to_owned())
-            .collect(),
-    );
-    ToolResult::Here {
+    NotedResult::from(ToolResult::Here {
         you: you.as_str().to_owned(),
         here: here().map(MemberInBrief::here).collect(),
         away: NonZeroUsize::new(away),
-        unattached: unattached.noting(own_card.map(|refusal| refusal.to_string())),
-    }
+        not_attached: here()
+            .filter(|peer| !peer.attached)
+            .map(|peer| peer.effective_handle.as_str().to_owned())
+            .collect(),
+    })
+    .noting(own_card.map(Note::OwnCardRefused).into_iter().collect())
 }
 
 /// Every member met that is not here, in the order given.
@@ -1541,6 +1532,14 @@ macro_rules! declared_tools {
 declared_tools!(Join, Peers, Send, Broadcast, Inbox);
 
 impl ToolName {
+    /// Whether the tool does its work in the network, so that a session which has left it refuses the tool.
+    const fn needs_the_network(self) -> bool {
+        match self {
+            Self::Join | Self::Peers | Self::Send | Self::Broadcast => true,
+            Self::Inbox => false,
+        }
+    }
+
     /// The tool a client calls by this name, if any.
     fn named(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|tool| tool.name() == name)
@@ -1794,7 +1793,7 @@ fn object_schema(properties: Vec<(&str, Value)>, required: &[&str]) -> JsonObjec
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::collections::BTreeSet;
     use std::convert::Infallible;
     use std::fs;
@@ -1824,6 +1823,7 @@ mod tests {
     };
     use crate::event::Event;
     use crate::event::test_fixtures::ENTRY_CREATED;
+    use crate::inbox::buffer::ReceivedMessage;
     use crate::inbox::socket::{InboxSocket, ProcessTable};
     use crate::keys::render_public_key;
     use crate::net::direct::tests::{
@@ -1865,7 +1865,9 @@ mod tests {
     const TEST_ZONE_OFFSET: &str = "+05:30";
     const TEST_ZONE_OFFSET_SECONDS: i32 = 19_800;
     /// What a join notes in a network that names no host, in the words the member had under `reach`.
-    const NOTE_WITHOUT_A_HOST: &str = "this network names no host: only sessions that use the same cards directory here can meet you. To meet others, a person joins their network by its invitation, or gives this one a host; once a host is added, every session that runs here must be started again";
+    pub const NOTE_WITHOUT_A_HOST: &str = "this network names no host: only sessions that use the same cards directory here can meet you. To meet others, a person joins their network by its invitation, or gives this one a host; once a host is added, every session that runs here must be started again";
+    const NOTE_ON_THE_UNATTACHED: &str =
+        "a member under `not_attached` reads its messages only when it next looks";
     const SPEC_TOOL_COUNT: usize = 5;
     const SPEC_LOCAL_HANDLE_MAX_CHARACTERS: usize = 74;
     const METHOD_NOT_FOUND_CODE: i64 = -32601;
@@ -2399,7 +2401,8 @@ mod tests {
         exit: JoinHandle<Exit>,
     }
 
-    fn start_server(machine: &Machine, plan: ServerPlan) -> Client {
+    /// What a server of the plan starts with on the machine, and what it runs on.
+    fn start_of(machine: &Machine, plan: ServerPlan) -> (SessionStart, ServerEffects) {
         let directories = machine.directories();
         let inbox = Arc::new(
             InboxSocket::start(
@@ -2453,6 +2456,11 @@ mod tests {
             bind_endpoint: plan.bind_endpoint,
             time_zone: Arc::new(test_zone),
         };
+        (start, effects)
+    }
+
+    fn start_server(machine: &Machine, plan: ServerPlan) -> Client {
+        let (start, effects) = start_of(machine, plan);
         let (server_input, to_server) = tokio::io::simplex(PIPE_BYTES);
         let (from_server, server_output) = tokio::io::simplex(PIPE_BYTES);
         let (signals, signals_received) = mpsc::unbounded_channel();
@@ -4677,7 +4685,7 @@ mod tests {
 
         assert_eq!(
             first["note"],
-            json!(format!("{sentence} {NOTE_WITHOUT_A_HOST}"))
+            json!(format!("{NOTE_WITHOUT_A_HOST}. {sentence}"))
         );
         assert_eq!(
             second,
@@ -5405,8 +5413,11 @@ mod tests {
     }
 
     /// The JSON an agent reads of the answer.
-    fn read_by_an_agent(answer: ToolResult) -> Value {
-        json_of(&serde_json::to_value(tool_result(&Ok(answer), false, None).unwrap()).unwrap())
+    fn read_by_an_agent(answer: impl Into<NotedResult>) -> Value {
+        json_of(
+            &serde_json::to_value(tool_result(&Ok(Answer::Noted(answer.into())), false).unwrap())
+                .unwrap(),
+        )
     }
 
     #[test]
@@ -5576,20 +5587,21 @@ mod tests {
         let sentence = refusal().to_string();
         let alone = members_here(&you, &[], 0, Some(refusal()));
         let beside_others = members_here(&you, &[ben_unattached], 0, Some(refusal()));
-        let beside_others = tool_result(
-            &Ok(beside_others),
-            false,
-            Some(NOTE_WITHOUT_A_HOST.to_owned()),
-        );
+        let beside_others =
+            read_by_an_agent(
+                beside_others.noting(Notes::from_iter([Note::NetworkWithoutAHost {
+                    reach: NOTE_WITHOUT_A_HOST,
+                }])),
+            );
 
         assert_eq!(
             read_by_an_agent(alone),
             json!({ "you": "amy", "here": [], "note": sentence })
         );
         assert_eq!(
-            json_of(&serde_json::to_value(beside_others.unwrap()).unwrap())["note"],
+            beside_others["note"],
             json!(format!(
-                "{NOTE_ON_THE_UNATTACHED}; {sentence} {NOTE_WITHOUT_A_HOST}"
+                "{NOTE_ON_THE_UNATTACHED}; {NOTE_WITHOUT_A_HOST}. {sentence}"
             ))
         );
     }
@@ -6017,18 +6029,19 @@ mod tests {
             held.close(0_u32.into(), b"gone");
         }
 
-        /// Takes one Message whole over amy's connection, and gives the stream that awaits the word of it.
+        /// Takes one Message whole over amy's connection, and gives it with the stream that awaits the word of it.
         async fn takes_a_message(
             &self,
             held: &iroh::endpoint::Connection,
-        ) -> iroh::endpoint::SendStream {
+        ) -> (wire::Message, iroh::endpoint::SendStream) {
             let (send, mut recv) = held.accept_bi().await.unwrap();
             let request = recv.read_to_end(WIRE_LIMIT_BYTES).await.unwrap();
-            assert!(matches!(
-                open_request(&network_keys(), &request),
-                Ok(Request::Message(_))
-            ));
-            send
+            match open_request(&network_keys(), &request).unwrap() {
+                Request::Message(message) => (message, send),
+                Request::Introduce(_) | Request::Probe(_) => {
+                    panic!("amy sent another request than a Message")
+                }
+            }
         }
     }
 
@@ -6977,6 +6990,17 @@ mod tests {
         events: mpsc::UnboundedReceiver<RecordedEvent>,
     }
 
+    /// The plan of a server that is handed amy's key and meets bob, on the clock, recording to the record.
+    fn amys_plan(meeting: &Arc<Meeting>, clock: &StandingClock, record: RunRecord) -> ServerPlan {
+        ServerPlan {
+            handed_key_seed: Some(AMY_SEED),
+            monotonic: clock.monotonic(),
+            report: Arc::clone(&record),
+            bind_endpoint: bind_meeting(meeting, record),
+            ..ServerPlan::meeting(FIRST_PROCESS_ID, BOB_SEED, meeting)
+        }
+    }
+
     impl AmyAndBob {
         async fn started(tag: &str) -> Self {
             Self::started_with(tag, None).await
@@ -6991,12 +7015,8 @@ mod tests {
             let mut amy = start_server(
                 &machine,
                 ServerPlan {
-                    handed_key_seed: Some(AMY_SEED),
-                    monotonic: clock.monotonic(),
-                    report: Arc::clone(&record),
-                    bind_endpoint: bind_meeting(&meeting, record),
                     name,
-                    ..ServerPlan::meeting(FIRST_PROCESS_ID, BOB_SEED, &meeting)
+                    ..amys_plan(&meeting, &clock, record)
                 },
             );
             let mut bob = start_server(
@@ -7131,7 +7151,7 @@ mod tests {
         assert_eq!(
             last_two["note"],
             json!(format!(
-                "not all of the last 2 could be given: these are the newest 1; {SPEC_SUPERSEDED}"
+                "not all of the last 2 could be given: these are the newest 1. {SPEC_SUPERSEDED}"
             ))
         );
         assert_eq!(texts(&second), [long.as_str()]);
@@ -7174,7 +7194,7 @@ mod tests {
         assert_eq!(
             json_of(&read)["note"],
             json!(format!(
-                "not all of the last 3 could be given: these are the newest 1; {SPEC_SUPERSEDED}"
+                "not all of the last 3 could be given: these are the newest 1. {SPEC_SUPERSEDED}"
             ))
         );
     }
@@ -7200,7 +7220,7 @@ mod tests {
                 json!({ "to": ["carol", "bob", "zed"], "message": MESSAGE_BODY })
             ),
             async {
-                let unanswered = zed.takes_a_message(&held).await;
+                let (_message, unanswered) = zed.takes_a_message(&held).await;
                 later.hears_of_an_acknowledged_message().await;
                 later.takes_over().await;
                 unanswered
@@ -7362,7 +7382,7 @@ mod tests {
         let (sent, _unanswered) = tokio::join!(
             amy.call("send", json!({ "to": "zed", "message": MESSAGE_BODY })),
             async {
-                let unanswered = zed.takes_a_message(&held).await;
+                let (_message, unanswered) = zed.takes_a_message(&held).await;
                 later.takes_over().await;
                 unanswered
             }
@@ -7409,11 +7429,88 @@ mod tests {
         assert_eq!(
             before["note"],
             json!(format!(
-                "{NOTE_ON_THE_UNATTACHED}; {}",
+                "{NOTE_ON_THE_UNATTACHED}. {}",
                 refusal_of_a_blank_card(shown)
             ))
         );
         assert_eq!(inbox, json!({ "messages": [], "note": SPEC_SUPERSEDED }));
+    }
+
+    /// What an agent reads of the server's answer to the call.
+    async fn told_by(server: &Server, tool: &'static str, arguments: Value) -> Value {
+        let request =
+            CallToolRequestParams::new(tool).with_arguments(arguments.as_object().unwrap().clone());
+        let answered = server.answered(request).await.unwrap();
+        json_of(&serde_json::to_value(answered).unwrap())
+    }
+
+    /// Hands the server's inbox so many messages from bob, each taking the characters in an answer.
+    fn receive_messages_of(server: &Server, count: usize, characters: usize) {
+        const COMMA_BETWEEN_TWO: usize = 1;
+        let around_a_text =
+            json!({ "from": "bob", "at": "2023-11-15T03:43:20+05:30", "message": "" })
+                .to_string()
+                .len();
+        let body = "x".repeat(
+            characters
+                .checked_sub(around_a_text)
+                .and_then(|left| left.checked_sub(COMMA_BETWEEN_TWO))
+                .unwrap(),
+        );
+        for _message in 0..count {
+            let _attached = server.effects.node.inbox.publish(ReceivedMessage {
+                id: [0; 16],
+                from: "bob".to_owned(),
+                body: body.clone(),
+                sent_at: 0,
+                received_at: 0,
+            });
+        }
+    }
+
+    /// The answer of the inbox tool as an agent reads it, which must hold no more characters than any may.
+    async fn inbox_read_within_the_limit(server: &Server) -> Value {
+        const SPEC_MOST_CHARACTERS: usize = 40_000;
+        let told = told_by(server, "inbox", json!({})).await;
+        let characters = told.to_string().chars().count();
+        assert!(characters <= SPEC_MOST_CHARACTERS, "{characters}");
+        told
+    }
+
+    /// Two messages of this many characters stand in one answer that holds no further note.
+    const HALF_OF_WHAT_AN_ANSWER_HOLDS: usize = 19_900;
+
+    #[tokio::test]
+    async fn five_tools_decision_12_an_inbox_that_tells_the_notes_of_the_join_at_the_start_holds_at_most_40000_characters()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("inbox-start-note");
+        machine.create_card("amy", AMY_SEED);
+        let (start, effects) = start_of(
+            &machine,
+            ServerPlan {
+                name: Some("amy"),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        let session = Arc::new(Session::new(
+            Arc::clone(&effects.node.report),
+            Arc::clone(&effects.node.monotonic),
+        ));
+        let server = Arc::new(Server::new(session, start, effects));
+        Arc::clone(&server)
+            .join_at_start("amy".parse().unwrap())
+            .await;
+        receive_messages_of(&server, 2, HALF_OF_WHAT_AN_ANSWER_HOLDS);
+
+        let first = inbox_read_within_the_limit(&server).await;
+        let second = inbox_read_within_the_limit(&server).await;
+
+        assert_eq!(first["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(first["more"], json!(1));
+        assert_eq!(first["note"], json!(NOTE_WITHOUT_A_HOST));
+        assert_eq!(second["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(second.get("note"), None);
     }
 
     #[tokio::test]
