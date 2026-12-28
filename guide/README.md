@@ -623,7 +623,7 @@ estafette show-peers local
 estafette test-send local ben 'hello from the terminal'
 ```
 
-Each takes several seconds. The first prints a line for each member: `ben`, `online`, `false`, and `{}`, which are its name, its state, whether a bridge or estafette's extension is connected, and its description. The second prints `delivered`, the message's id, and `false`: the message reached ben's process, and nothing was there to show it. For an agent in Claude Code or pi it prints `true`, and the message appears in the session. If it prints `false` there, run the bridge's check, or `/estafette` in pi.
+Each takes several seconds. The first prints a line for each member: `ben`, `online`, `false`, and `{}`, which are its name, its state, whether a bridge or estafette's extension is connected, and the card it shows, which is `{}` where it shows none. The second prints `delivered`, the message's id, and `false`: the message reached ben's process, and nothing was there to show it. For an agent in Claude Code or pi it prints `true`, and the message appears in the session. If it prints `false` there, run the bridge's check, or `/estafette` in pi.
 
 To read the message, paste this line where `estafette mcp` runs:
 
