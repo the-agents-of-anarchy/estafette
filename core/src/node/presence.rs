@@ -869,7 +869,8 @@ impl PresenceLoop {
                 network.owner,
             ))
         });
-        let doubled_key = DoubledKey::unheard_of(state.own_card, &state.introduction());
+        let doubled_key =
+            DoubledKey::unheard_of(state.own_card, &state.public(), &state.own_addr());
         let presence_loop = Self {
             state,
             card_key: identity.card_key,

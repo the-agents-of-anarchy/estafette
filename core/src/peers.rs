@@ -11,7 +11,8 @@ use crate::wire::{
     Addr, Departure, Introduce, IntroduceAck, Message, Presence, Unreachable, WirePublicKey,
 };
 
-const ANNOUNCEMENT_MAX_AGE_MS: u64 = 300_000;
+/// How old a payload may be and still count as a word of now.
+pub const ANNOUNCEMENT_MAX_AGE_MS: u64 = 300_000;
 /// How long a member that left stays listed.
 const GONE_ENTRY_RETENTION_MS: u64 = 3_600_000;
 /// How often, at most, a node asks every member to announce itself because a card whose Departure it holds answered it: more than once, since an ask or its answer is lost with the link it goes over.

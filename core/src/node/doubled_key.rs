@@ -6,15 +6,16 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::clock::later_by;
-use crate::payload::{DescribedPayload, OpenedPayload, PayloadFacts, ToldPublicFacts};
-use crate::wire::{Addr, Introduce, Payload, Presence, WirePublicKey};
+use crate::payload::{
+    DescribedPayload, OpenedPayload, PayloadFacts, PayloadStamp, ToldPublicFacts,
+};
+use crate::peers::ANNOUNCEMENT_MAX_AGE_MS;
+use crate::wire::{Addr, Payload, Presence, WirePublicKey};
 
 /// How long after the first word of another session a further one shows that it lives, since the last word of a dead one is on its way for moments.
 const FURTHER_WORD_SHOWS_LIFE_AFTER: Duration = Duration::from_millis(2000);
-/// How long after the first word of another session its further ones count with it, so that the last words of two sessions that died apart never add up to one that lives.
-const WORDS_COUNT_TOGETHER_FOR: Duration = Duration::from_secs(10);
-/// How long a payload is known again, no shorter than others take it for a word of now.
-const PAYLOAD_KNOWN_AGAIN_FOR: Duration = Duration::from_secs(300);
+/// How long a payload is known again, as long as others take it for a word of now.
+const PAYLOAD_KNOWN_AGAIN_FOR: Duration = Duration::from_millis(ANNOUNCEMENT_MAX_AGE_MS);
 
 /// What two sessions of one key are told apart by, the greater of which stays: when each joined, as it tells the others, and where it is reached.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -38,85 +39,113 @@ impl Standing {
     }
 }
 
-/// What tells one payload of the key from every other: its kind and stamp, and for a Presence the standing of the session that sent it, since two sessions may answer one request in the same millisecond.
+/// What a payload of the key is known again by: its kind and stamp, and for a Presence the standing of the session that sent it, since two sessions may answer one request in the same millisecond.
 #[derive(Debug, PartialEq, Eq)]
 struct SaidUnderTheKey {
     facts: PayloadFacts,
     standing: Option<Standing>,
 }
 
-/// What a Presence of another session of the key makes of it beside this one.
+/// One word of another session of the key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Told {
-    GivesWayToThisOne,
-    Successor { joined_ms: u64 },
+enum Word {
+    /// A Presence of a session that gives way to this one.
+    GivingWay,
+    /// A Presence, by its stamp, of a session this one gives way to, by when that one joined.
+    Successor { joined_ms: u64, stamp: u64 },
+    /// A payload that does not tell when its session joined, by its stamp.
+    Untold { stamp: u64 },
 }
 
-/// What this session has heard of others that hold its key: no word, one that gives way to it, or words that may come of a successor, since the first of them.
+/// What this session has heard of others that hold its key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OtherSessions {
     Unheard,
     GivingWay,
-    Suspected {
+    /// A word that does not tell when its session joined.
+    Untold {
         since: Instant,
-        last_presence: Option<Told>,
+        stamp: u64,
+        has_asked: bool,
+    },
+    /// The words of one successor, known by when it joined, since the first of them.
+    Successor {
+        joined_ms: u64,
+        since: Instant,
         has_asked: bool,
     },
 }
 
 impl OtherSessions {
-    /// What is known after one more word, which tells what the session is when it is a Presence.
-    fn after(self, told: Option<Told>, now: Instant) -> Self {
-        let suspected = Self::Suspected {
-            since: now,
-            last_presence: told,
-            has_asked: false,
-        };
-        match (self, told) {
-            (Self::Suspected { since, .. }, _)
-                if now > later_by(since, WORDS_COUNT_TOGETHER_FOR) =>
-            {
-                Self::Unheard.after(told, now)
-            }
+    /// What is known after one more word: a successor's words count together however far apart they come, those of another begin anew, and a word that does not tell its session is a successor's own when its stamp lies between that one's join and Presence.
+    fn after(self, word: Word, now: Instant) -> Self {
+        match (self, word) {
             (
-                Self::Suspected {
-                    since,
-                    last_presence: Some(_),
-                    has_asked,
+                Self::Successor {
+                    joined_ms: known, ..
                 },
-                Some(_),
-            )
-            | (
-                Self::Suspected {
+                Word::Successor { joined_ms, .. },
+            ) if joined_ms == known => self,
+            (
+                Self::Untold {
                     since,
-                    last_presence: None,
-                    has_asked,
+                    stamp: earlier,
+                    ..
                 },
-                Some(Told::Successor { .. }),
-            ) => Self::Suspected {
+                Word::Successor { joined_ms, stamp },
+            ) if (joined_ms..=stamp).contains(&earlier) => Self::Successor {
+                joined_ms,
                 since,
-                last_presence: told,
-                has_asked,
+                has_asked: false,
             },
-            (Self::Suspected { .. } | Self::GivingWay, None) => self,
-            (Self::Unheard | Self::GivingWay, Some(Told::Successor { .. }))
-            | (Self::Unheard, None) => suspected,
-            (_, Some(Told::GivesWayToThisOne)) => Self::GivingWay,
+            (
+                Self::Unheard | Self::GivingWay | Self::Untold { .. } | Self::Successor { .. },
+                Word::Successor { joined_ms, .. },
+            ) => Self::Successor {
+                joined_ms,
+                since: now,
+                has_asked: false,
+            },
+            (Self::Unheard | Self::GivingWay | Self::Untold { .. }, Word::GivingWay) => {
+                Self::GivingWay
+            }
+            (Self::Unheard, Word::Untold { stamp }) => Self::Untold {
+                since: now,
+                stamp,
+                has_asked: false,
+            },
+            (
+                Self::Untold {
+                    has_asked: true, ..
+                },
+                Word::Untold { stamp },
+            ) => Self::Untold {
+                since: now,
+                stamp,
+                has_asked: true,
+            },
+            (Self::Successor { .. }, Word::GivingWay)
+            | (
+                Self::GivingWay
+                | Self::Untold {
+                    has_asked: false, ..
+                }
+                | Self::Successor { .. },
+                Word::Untold { .. },
+            ) => self,
         }
     }
 
-    /// The successor that lives by the word just heard: one whose Presence was the last, when that word came the span after the first or later.
+    /// The successor whose Presence was just heard, when that came the span after its first word or later, which shows that it lives.
     fn living_successor(self, now: Instant) -> Option<LivingSuccessor> {
         match self {
-            Self::Suspected {
-                since,
-                last_presence: Some(Told::Successor { joined_ms }),
-                ..
+            Self::Successor {
+                joined_ms, since, ..
             } if now >= later_by(since, FURTHER_WORD_SHOWS_LIFE_AFTER) => Some(LivingSuccessor {
                 joined_ms,
                 heard_over: now.saturating_duration_since(since),
             }),
-            Self::Unheard | Self::GivingWay | Self::Suspected { .. } => None,
+            Self::Unheard | Self::GivingWay | Self::Untold { .. } | Self::Successor { .. } => None,
         }
     }
 }
@@ -145,11 +174,11 @@ pub(super) struct DoubledKey {
 }
 
 impl DoubledKey {
-    /// What a session knows that introduces itself so and has announced and heard nothing yet.
-    pub(super) fn unheard_of(own_card: WirePublicKey, introduction: &Introduce) -> Self {
+    /// What a session knows that shows the public facts and the address and has announced and heard nothing yet.
+    pub(super) fn unheard_of(own_card: WirePublicKey, public: &[u8], address: &Addr) -> Self {
         Self {
             own_card,
-            own: Standing::told_by(&introduction.public, &introduction.addr),
+            own: Standing::told_by(public, address),
             known: VecDeque::new(),
             others: OtherSessions::Unheard,
         }
@@ -185,6 +214,10 @@ impl DoubledKey {
 
     /// Takes a payload the topic brought and tells what it says of a session this one gives way to, nothing when another key signed it or this session knows it already.
     pub(super) fn hears(&mut self, payload: &OpenedPayload, now: Instant) -> HeardOfASuccessor {
+        let facts = payload.facts();
+        if facts.signer != self.own_card {
+            return HeardOfASuccessor::Nothing;
+        }
         let standing = match payload {
             OpenedPayload::Presence(presence) => Some(Standing::told_by_presence(presence)),
             OpenedPayload::Departure(_)
@@ -192,42 +225,54 @@ impl DoubledKey {
             | OpenedPayload::Infrastructure(_)
             | OpenedPayload::PresenceRequest(_) => None,
         };
-        let told = standing.as_ref().map(|other| self.told_by(other));
-        let facts = payload.facts();
+        let word = self.word_of(standing.as_ref(), facts.stamp);
         let said = SaidUnderTheKey { facts, standing };
-        if facts.signer != self.own_card || self.known.iter().any(|(_, known)| *known == said) {
+        if self.known.iter().any(|(_, known)| *known == said) {
             return HeardOfASuccessor::Nothing;
         }
         self.remembers(said, now);
-        self.others = if matches!(payload, OpenedPayload::Departure(_)) {
-            OtherSessions::Unheard
-        } else {
-            self.others.after(told, now)
-        };
-        match (self.others.living_successor(now), told) {
-            (Some(successor), _) => HeardOfASuccessor::ThatItLives(successor),
-            (None, Some(Told::Successor { .. })) => HeardOfASuccessor::ItsWord,
-            (None, Some(Told::GivesWayToThisOne) | None) => HeardOfASuccessor::Nothing,
+        if matches!(payload, OpenedPayload::Departure(_)) {
+            self.others = OtherSessions::Unheard;
+            return HeardOfASuccessor::Nothing;
+        }
+        self.others = self.others.after(word, now);
+        match word {
+            Word::Successor { .. } => self
+                .others
+                .living_successor(now)
+                .map_or(HeardOfASuccessor::ItsWord, HeardOfASuccessor::ThatItLives),
+            Word::GivingWay | Word::Untold { .. } => HeardOfASuccessor::Nothing,
         }
     }
 
-    /// What the standing of another session makes of it beside this one: a successor when it is above this one's and tells when it joined.
-    fn told_by(&self, other: &Standing) -> Told {
-        match other.joined_ms {
-            Some(joined_ms) if *other > self.own => Told::Successor { joined_ms },
-            Some(_) | None => Told::GivesWayToThisOne,
-        }
+    /// The word a payload with the stamp is beside this session, of a session of the standing when it tells one: a successor's when that stands above this one's and tells when it joined.
+    fn word_of(&self, other: Option<&Standing>, stamp: PayloadStamp) -> Word {
+        let (PayloadStamp::Seq(stamp) | PayloadStamp::Ts(stamp)) = stamp;
+        other.map_or(Word::Untold { stamp }, |standing| {
+            match standing.joined_ms {
+                Some(joined_ms) if *standing > self.own => Word::Successor { joined_ms, stamp },
+                Some(_) | None => Word::GivingWay,
+            }
+        })
     }
 
     /// When every member is due to be asked for a Presence, once, because no further word showed yet that the session heard lives.
     pub(super) fn ask_due(&self) -> Option<Instant> {
         match self.others {
-            OtherSessions::Suspected {
+            OtherSessions::Untold {
+                since,
+                has_asked: false,
+                ..
+            }
+            | OtherSessions::Successor {
                 since,
                 has_asked: false,
                 ..
             } => Some(later_by(since, FURTHER_WORD_SHOWS_LIFE_AFTER)),
-            OtherSessions::Suspected {
+            OtherSessions::Untold {
+                has_asked: true, ..
+            }
+            | OtherSessions::Successor {
                 has_asked: true, ..
             }
             | OtherSessions::Unheard
@@ -237,8 +282,12 @@ impl DoubledKey {
 
     /// Notes that every member was asked.
     pub(super) const fn asked(&mut self) {
-        if let OtherSessions::Suspected { has_asked, .. } = &mut self.others {
-            *has_asked = true;
+        match &mut self.others {
+            OtherSessions::Untold { has_asked, .. }
+            | OtherSessions::Successor { has_asked, .. } => {
+                *has_asked = true;
+            }
+            OtherSessions::Unheard | OtherSessions::GivingWay => {}
         }
     }
 }
@@ -269,7 +318,7 @@ mod tests {
         presence_request_from, settable_clock, spawn_member, start_witnessed,
     };
     use crate::node::{DEPARTURE_WAIT, Exit, Node, Session};
-    use crate::payload::{PayloadStamp, ZERO_MAC, ZERO_SIGNATURE};
+    use crate::payload::{ZERO_MAC, ZERO_SIGNATURE};
     use crate::peers::Status;
     use crate::seeded_draws::Draws;
     use crate::test_clocks::StandingClock;
@@ -289,6 +338,7 @@ mod tests {
     const SPEC_HEARD_OVER: Duration = Duration::from_millis(2000);
     /// The longest a member that leaves takes to close its connections (the wait of a rebind for its old router, as built, and as long again on a machine that runs other tests beside it).
     const LEFT_WITHIN: Duration = Duration::from_millis(6400);
+    const HALF_A_MINUTE: Duration = Duration::from_secs(30);
     const JUST_UNDER: Duration = Duration::from_millis(1);
 
     /// The next Presence of the seed's card on the witness's topic.
@@ -555,18 +605,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn doubled_key_decision_9_two_words_of_one_later_session_half_a_minute_apart_end_the_member()
+     {
+        let scratch = Scratch::new("far-apart").await;
+        let mut doubled = BesideAnotherSession::started(&scratch).await;
+        let later = |seq| presence_of_a_session(JOINED_LATER, OTHER_ADDRESS, seq);
+
+        doubled.hears(later).await;
+        doubled.asks_everyone_after_the_span().await;
+        doubled
+            .clock
+            .move_forward(HALF_A_MINUTE.saturating_sub(SPEC_HEARD_OVER));
+        doubled.hears(later).await;
+        let left = next_recorded(&mut doubled.events, SUPERSEDED)
+            .await
+            .or_fail_the_test();
+
+        assert!(left.contains(&("heard_ms", serde_json::Value::from(30_000))));
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_10_a_request_of_one_dead_session_and_the_last_word_of_another_end_nobody()
+     {
+        let scratch = Scratch::new("request-and-late").await;
+        let mut doubled = BesideAnotherSession::started(&scratch).await;
+
+        doubled.hears(request_of_a_session).await;
+        doubled.asks_everyone_after_the_span().await;
+        doubled.clock.move_forward(HALF_A_MINUTE);
+        doubled.next_seq = SEQ_AN_HOUR_AHEAD;
+        doubled
+            .hears(|seq| presence_of_a_session(JOINED_AN_HOUR_AHEAD, OTHER_ADDRESS, seq))
+            .await;
+
+        assert!(doubled.still_listens(MARKER_SEED).await);
+        drop(scratch);
+    }
+
+    #[tokio::test]
     async fn doubled_key_decision_10_the_last_word_of_a_dead_session_ends_nobody_nor_do_those_of_two_an_hour_apart()
      {
         let scratch = Scratch::new("late-word").await;
         let mut doubled = BesideAnotherSession::started(&scratch).await;
-        let late_word = |seq| presence_of_a_session(JOINED_AN_HOUR_AHEAD, OTHER_ADDRESS, seq);
+        let late_word_of =
+            |joined_ms| move |seq| presence_of_a_session(joined_ms, OTHER_ADDRESS, seq);
 
-        doubled.hears(late_word).await;
+        doubled.hears(late_word_of(JOINED_LATER)).await;
         doubled.asks_everyone_after_the_span().await;
         doubled
             .clock
             .move_forward(Duration::from_millis(HOUR_MS).saturating_sub(SPEC_HEARD_OVER));
-        let until_the_next = doubled.hears(late_word).await;
+        let until_the_next = doubled.hears(late_word_of(JOINED_AN_HOUR_AHEAD)).await;
 
         assert_eq!(
             broadcasts_of(&until_the_next, PRESENCE_REQUEST_KIND),
@@ -696,17 +786,7 @@ mod tests {
             else {
                 panic!("a Presence was built");
             };
-            let mut session = DoubledKey::unheard_of(
-                card(FIRST_SEED),
-                &Introduce {
-                    v: Version::CURRENT,
-                    handle: None,
-                    public: first.public,
-                    attached: false,
-                    addr: first.addr,
-                    mac: ZERO_MAC,
-                },
-            );
+            let mut session = DoubledKey::unheard_of(card(FIRST_SEED), &first.public, &first.addr);
             let sent: Vec<Payload> = (0..PAYLOADS_SENT)
                 .map(|nth| {
                     let address = format!("203.0.113.{}:4433", draws.below(ADDRESS_ENDS));
@@ -1128,7 +1208,7 @@ mod tests {
         drop(scratch);
     }
 
-    const HOUR_AHEAD_MS: i64 = 3_600_000;
+    const HOUR_AHEAD_MS: i64 = HOUR_MS.cast_signed();
 
     #[tokio::test]
     async fn doubled_key_decision_11_the_older_of_two_sessions_on_one_host_leaves_and_a_third_reaches_the_newer()
