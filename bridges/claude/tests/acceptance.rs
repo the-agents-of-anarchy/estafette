@@ -258,6 +258,13 @@ fn core_limit_of_a_started_bridge(fixture: &Fixture) -> io::Result<String> {
         .map(|told| told.trim_end().to_owned())
 }
 
+/// How the row of a process's core limits begins among its limits in `/proc`.
+#[cfg(target_os = "linux")]
+const PROC_CORE_LIMIT_ROW: &str = "Max core file size";
+/// The limits a row of `/proc` holds before their unit: the soft one and the hard one.
+#[cfg(target_os = "linux")]
+const SOFT_AND_HARD_LIMITS: usize = 2;
+
 /// The soft and the hard core limit a serving bridge runs under, as `/proc` tells them.
 #[cfg(target_os = "linux")]
 fn core_limit_of_a_started_bridge(fixture: &Fixture) -> io::Result<String> {
@@ -266,18 +273,17 @@ fn core_limit_of_a_started_bridge(fixture: &Fixture) -> io::Result<String> {
     run.args(["run", &std::process::id().to_string()]);
     let bridge = under_core_limit(RAISED_CORE_LIMIT, &run)
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
         .spawn()
         .map(common::Spawned)?;
     wait_until_the_bridge_has_started(fixture).map_err(io::Error::other)?;
     let limits = fs::read_to_string(format!("/proc/{}/limits", bridge.0.id()))?;
     let core_line = limits
         .lines()
-        .find_map(|line| line.strip_prefix("Max core file size"))
+        .find_map(|line| line.strip_prefix(PROC_CORE_LIMIT_ROW))
         .ok_or_else(|| io::Error::other(format!("no core limit among {limits}")))?;
     Ok(core_line
         .split_whitespace()
-        .take(2)
+        .take(SOFT_AND_HARD_LIMITS)
         .collect::<Vec<_>>()
         .join(" "))
 }
