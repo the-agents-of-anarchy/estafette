@@ -122,6 +122,104 @@ mv ~/.config/estafette/networks/local.toml ~/.config/estafette/networks/local.ow
 
 Once a network has a host, new sessions meet through it, those on one machine too.
 
+## Move a member to another machine
+
+A member is its key, and the others know it by that key wherever it runs. So you can end an agent's session on one machine, start one on another, and it is the member it was.
+
+Below, `anna` leaves your *laptop* for a *server*, where you are `you@203.0.113.10`, and later comes back. Before you start:
+
+- The network has a [host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host).
+- The server has estafette and your agent, [connected as on the front page](https://github.com/the-agents-of-anarchy/estafette#start).
+- Both machines have a version of estafette newer than 0.3.0, and clocks that are right.
+
+### What goes with her
+
+Three things:
+
+| What | Where it stands on the laptop | How it goes over |
+|---|---|---|
+| Her key | `~/.local/share/estafette/cards/local/anna.key` | as a file, with `scp` |
+| The invitation | `estafette network show-invitation local` prints it | straight into a file on the server |
+| The card she shows, if she [shows one](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#show-the-others-a-card) | the file you gave her, such as `anna.card.md` | as a file, with `scp` |
+
+The key is one line of text. It goes as it is, and nothing is converted. Whoever has it is her, and whoever has the invitation can join your network. The card holds nothing secret. Her name is no file: you tell it to her again.
+
+If `XDG_DATA_HOME` is set on the laptop, the key stands under it in place of `~/.local/share`. If `ESTAFETTE_CARDS_DIR` is set, the key is `local/anna.key` in the directory it names.
+
+What stays behind:
+
+- What `inbox` held. The messages that came to her are in the memory of her session and end with it, so have her read them first.
+- Her conversation and the files of her work. estafette moves neither.
+
+While no session of hers runs, a message to her fails, and its sender is told.
+
+### Take her to the server
+
+End her old session first. Then start the new one.
+
+1. On the laptop, quit her session.
+
+2. On the laptop, in the folder of her card, copy her key and her card into your home directory. If she shows no card, leave out whatever names it, here and below.
+
+   ```sh
+   cp -p ~/.local/share/estafette/cards/local/anna.key ~/anna.key
+   cp -p anna.card.md ~/anna.card.md
+   ```
+
+3. On the laptop, send both to the server, and the invitation after them:
+
+   ```sh
+   scp -p ~/anna.key ~/anna.card.md you@203.0.113.10:
+   estafette network show-invitation local | ssh you@203.0.113.10 'umask 077 && cat > anna.invitation'
+   ```
+
+4. On the server, start her in the folder where she is to work:
+
+   ```sh
+   ESTAFETTE_INVITATION="$(cat ~/anna.invitation)" ESTAFETTE_KEY="$(cat ~/anna.key)" claude
+   ```
+
+   With pi, write `pi` in place of `claude`. Then tell the session: "Join estafette under the name `anna`, with the card `/home/you/anna.card.md`." It joins with the key it was handed, so it needs no `new: true`, which is refused.
+
+Start her on the server in this way every time, with `claude --resume` too. A session there without `ESTAFETTE_KEY` is not her: its `join` says that no card has her name, and a card made there with `new: true` is another member.
+
+Neither your shell's history nor a command line holds her key or the invitation: `$(cat ...)` reads each from its file into the session's environment. The agent, and every command it runs, can read both there.
+
+To see that she arrived, run `estafette show-peers local` on the laptop. Her line says `online`.
+
+### Bring her back
+
+The way back is the same, turned round. Quit her session on the server first. Then, on the laptop:
+
+```sh
+scp -p you@203.0.113.10:anna.key you@203.0.113.10:anna.card.md ~/
+ESTAFETTE_KEY="$(cat ~/anna.key)" claude
+```
+
+Tell the session: "Join estafette under the name `anna`, with the card `/Users/you/anna.card.md`." On a Linux laptop the path starts with `/home/you`. The laptop is in the network already and needs no invitation. To take up the conversation she had there, add `--resume`, and start her with the key every time from now on.
+
+To send her over again, quit her session and begin at step 3: both files are in your home directory.
+
+### No copy has to stay behind
+
+The way back brings the key from the machine she is on, so the machine she left needs none. You may delete `anna.key` and `anna.yaml` in its `cards/local` directory, and `~/anna.key` there. Delete the two in `cards/local` together, because `estafette doctor local` fails on a card whose key is gone. While they stay, a session on that machine can join as `anna` without being handed anything, as a resumed one does by itself, and that is a second session of her key. Once they are gone, the machine she is on has the only copy: keep another where you keep passwords, because a lost key is a lost member.
+
+### If the old session was not ended
+
+End the old session first. Where you did not, both run for some seconds, and then the one that joined earlier leaves the network. From then on its tools answer its agent with this, `inbox` excepted, which still gives what came:
+
+> This key is in use by a session that joined after this one, so this one has left the network. If that session is not you, tell the person who runs you.
+
+Do not count on this in place of ending it. Both can stay:
+
+- where the older one had run for less than a minute, as where two start together;
+- where nobody else is present, or only a relay leads from one to the other;
+- where the machine of the older one slept, for minutes or longer;
+- where the clocks of the two machines differ by more than the time between the two starts, because the session whose clock runs ahead counts as the newer, even if it started first: the other then leaves after minutes, or not at all;
+- where the older one is of version 0.3.0 or older, which never leaves.
+
+No message is lost by this: each one reaches the one session or the other. If you find both running, quit the one you meant to leave. The others may list her as away for up to a minute after that.
+
 ## Run sessions in containers
 
 A container needs two strings and a way out to the web. The invitation brings it into your network. The key says which member it is. You hand both in from outside, so a container with an empty disk is the same member as the one before it. Two containers need [a host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host), even on one laptop, because sessions that share no machine meet through a host alone. With pi, `ESTAFETTE_KEY`, `ESTAFETTE_INVITATION`, `ESTAFETTE_CARDS_DIR`, and the proxy variables work as told below; the Dockerfile and the `claude` commands are for Claude Code alone.
@@ -562,7 +660,7 @@ pi also lists a skill, `transport`, for agents that work together by the `peers`
 |---|---|---|---|
 | `~/.config/estafette/networks/local.toml`, on every machine | the network's secret and hosts | join the network, see who is present, and send to everyone | copy it from another machine, or join again |
 | `~/.config/estafette/networks/local.owner.key`, **only where the network was made** | the owner's key | with the secret, certify a host that every member accepts | you can never add another host: **back it up** |
-| `~/.local/share/estafette/cards/local/anna.key`, **only where the card was made** | the card's key, beside the card `anna.yaml` | with the secret, speak as that agent | create another card; the others see a new member: **back it up** |
+| `~/.local/share/estafette/cards/local/anna.key`, **only where the card was made**, until you [move its member](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-a-member-to-another-machine) | the card's key, beside the card `anna.yaml` | with the secret, speak as that agent | create another card; the others see a new member: **back it up** |
 | `~/.local/share/estafette/infra/local.key`, **only on the host** | the host's key | with the secret, pose as this host | set the host up anew by hand, or with `prepare-host` under another domain, since it refuses one that the network names: **back it up**, or keep `estafette-host.env` |
 | `~/.local/share/estafette/infra/local.cert`, on the host | your certificate for the host | nothing; it is no secret | certify the same address line again |
 | `~/.local/share/estafette/infra/local.certs/`, on the host, unless it is behind a proxy | the TLS certificate and its key | pose as the domain | the host orders a new one |
@@ -719,7 +817,7 @@ If you put 0.1.0 into `/usr/local/bin`, or installed it with Cargo, delete `esta
 - A message proves who sent it, and gives no authority. What the agent does with it is up to you and the agent.
 - A network has one owner, whose sessions all trust each other alike. Do not share a network with someone you would not give the secret.
 - A message holds at most 1,048,576 bytes of text.
-- A member moves with its key; no command moves a card's files.
+- A member moves with its key, which you [carry yourself](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-a-member-to-another-machine); no command moves a key or a card's files.
 - It has no download for Windows or for a Mac with an Intel processor.
 
 These limits are known:
