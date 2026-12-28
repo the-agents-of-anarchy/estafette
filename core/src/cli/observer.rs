@@ -1784,18 +1784,37 @@ pub(crate) mod tests {
         }
     }
 
-    /// Attaches a client to the member once the tail has joined its topic, so the member announces itself attached to a tail that hears it, waits until the tail prints the wanted line, then detaches.
-    async fn attached_once_the_tail_joins_until_output_has(
+    /// The fields of the first Presence line of the card in the text that says its member is attached.
+    fn attached_presence_fields(text: &str, card: &str) -> Option<Vec<String>> {
+        text.lines()
+            .map(|line| line.split('\t').map(str::to_owned).collect::<Vec<_>>())
+            .find(|fields| {
+                matches!(
+                    fields.as_slice(),
+                    [kind, _, printed_card, _, _, attached, ..]
+                        if kind == "presence" && printed_card == card && attached == "true"
+                )
+            })
+    }
+
+    /// Attaches a client to the member once the tail has joined its topic, so the member announces itself attached to a tail that hears it, waits until the tail prints that Presence, then detaches.
+    async fn attached_once_the_tail_joins_until_output_has_its_presence(
         member: &Member,
         tail_recorded: &mut tokio::sync::mpsc::UnboundedReceiver<RecordedEvent>,
         output: &SharedOutput,
-        wanted: &str,
+        card: &str,
     ) {
         next_recorded_meeting(tail_recorded, "gossip.topic_joined", |_| true, PAYLOAD_WAIT)
             .await
             .or_fail_the_test();
         let client = attach_client(member).await;
-        printed_within_payload_wait(output, &[wanted.to_owned()]).await;
+        answered_within(
+            PAYLOAD_WAIT,
+            &format!("line of tail for a Presence of the card {card} that is attached"),
+            output.holds(|text| attached_presence_fields(text, card).is_some()),
+        )
+        .await
+        .or_fail_the_test();
         detach_client(member, client).await;
     }
 
@@ -1808,11 +1827,7 @@ pub(crate) mod tests {
         let mut tail_output = output.clone();
         let (interrupt, interrupted) = tokio::sync::oneshot::channel::<()>();
         let (record, mut recorded) = recorded_events();
-        let first_presence_line_start = format!(
-            "{}{}\ttrue\t",
-            presence_line_start(FIRST_SEED, FIRST_HANDLE),
-            String::from_utf8_lossy(FIRST_PUBLIC)
-        );
+        let first_card = card_text(FIRST_SEED);
         let tail = ObserverCommand::Tail {
             cards_directory: CardsDirectoryArg::default(),
             network: NETWORK_NAME.parse().unwrap(),
@@ -1835,11 +1850,11 @@ pub(crate) mod tests {
                 &mut tail_output,
             ),
             async {
-                attached_once_the_tail_joins_until_output_has(
+                attached_once_the_tail_joins_until_output_has_its_presence(
                     &members[0],
                     &mut recorded,
                     &output,
-                    &first_presence_line_start,
+                    &first_card,
                 )
                 .await;
                 interrupt.send(()).unwrap_or_default();
@@ -1847,6 +1862,11 @@ pub(crate) mod tests {
         );
 
         tail_result.unwrap();
+        let fields = attached_presence_fields(&output.text(), &first_card).unwrap();
+        let public: serde_json::Value = serde_json::from_str(&fields[4]).unwrap();
+        assert_eq!(fields[2], first_card);
+        assert_eq!(fields[3], FIRST_HANDLE);
+        assert_eq!(public["role"], "first");
         drop(lab);
     }
 
