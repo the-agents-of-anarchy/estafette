@@ -2173,6 +2173,50 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn spec_3_14_a_record_is_broadcast_once_its_counter_stands_in_the_file() {
+        let scratch = Scratch::new("counter-before-record");
+        scratch.configure_network();
+        scratch.certify(HOST_SEED);
+        let counter_file = scratch
+            .directories
+            .infrastructure_last_record_timestamp_file(&NETWORK.parse().unwrap());
+        let sent_beside_the_file = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&sent_beside_the_file);
+        let report: RunRecord = Arc::new(move |event| {
+            if event.name() == BROADCAST_EVENT {
+                let ts = crate::net::direct::tests::field(&event.fields(), TIMESTAMP_FIELD)
+                    .and_then(serde_json::Value::as_u64);
+                kept.lock()
+                    .unwrap()
+                    .push((ts, fs::read_to_string(&counter_file).ok()));
+            }
+        });
+        let seen = Seen::default();
+        let (stop, stopped) = stopped_on_signal();
+        let plan = Plan {
+            stopped,
+            report,
+            ..Plan::new(HOST_SEED)
+        };
+
+        let ((_printed, outcome), record) =
+            tokio::join!(run_planned(&scratch, plan, &seen), async {
+                let host = bound_endpoint(&seen, 0).await;
+                let mut peer = Peer::joined_through(PEER_SEED, &host).await;
+                let record = peer.next_host_record(RECORD_AT_JOIN_WAIT).await;
+                stop.send(()).unwrap();
+                record
+            });
+
+        outcome.unwrap();
+        let ts = record.or_fail_the_test().ts;
+        assert_eq!(
+            *sent_beside_the_file.lock().unwrap(),
+            [(Some(ts), Some(format!("{ts}\n")))]
+        );
+    }
+
     /// The names of the events a host records of its record counter, with the lines they write.
     fn told_of_the_record_counter(
         kept: &Mutex<Vec<KeptEvent>>,
