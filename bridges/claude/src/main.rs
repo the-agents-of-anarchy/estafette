@@ -36,7 +36,7 @@ use estafette_bridge_claude::session_files::{
 };
 
 use estafette_private_entry::{
-    EntryFacts, ProcessUserUnknown, is_unsafe_directory, process_user_id,
+    EntryFacts, ProcessUserUnknown, forbid_core_dumps, is_unsafe_directory, process_user_id,
 };
 use estafette_trace::{
     BaseDirectoryUnresolvable, BoundsInHelpUnits, CLAUDE_CONFIG_DIRECTORY_VARIABLE,
@@ -1305,6 +1305,7 @@ fn files_of_a_checked_environment() -> Result<OperatingSystemFiles, CommandError
 
 /// Runs the subcommand named on the command line and exits with its status.
 fn main() -> ExitCode {
+    forbid_core_dumps();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let errors = Arc::new(Mutex::new(std::io::stderr()));
     let record = run_record_on(Arc::clone(&errors), None);

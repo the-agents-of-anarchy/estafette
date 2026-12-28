@@ -17,6 +17,7 @@ use common::{
     BRIDGE, BRIDGE_ALIVE_EVENT, Fixture, bridge_alive_line_stamped_from, bridge_events_lines,
     events_lines_of, watch_each_file_in,
 };
+use core_limit::{CORE_LIMIT_WITHOUT_A_DUMP, RAISED_CORE_LIMIT, under_core_limit};
 use estafette_bridge_claude::discover::Pid;
 use estafette_bridge_claude::doctor::dropped_frames_path;
 use estafette_private_entry::{OWNER_ONLY_FILE_MODE, create_unique_temporary_file};
@@ -25,6 +26,8 @@ use estafette_trace_reader::{WritingProcess, parse_trace_lines};
 use file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
 use rust_sources::rust_sources_beneath;
 use serde_json::{Value, json};
+#[cfg(target_os = "macos")]
+use telling_ps::{CORE_LIMIT_TOLD_FILE, search_path_to_a_telling_ps};
 
 #[path = "../../../core/tests/common/bounded_command.rs"]
 mod bounded_command;
@@ -32,6 +35,8 @@ mod bounded_command;
 #[path = "common/called_programs.rs"]
 mod called_programs;
 mod common;
+#[path = "../../../core/tests/common/core_limit.rs"]
+mod core_limit;
 #[cfg(test)]
 #[path = "../../../core/tests/support/file_growth.rs"]
 mod file_growth;
@@ -40,6 +45,9 @@ mod file_growth;
 mod rust_sources;
 #[path = "../src/seeded.rs"]
 mod seeded;
+#[cfg(target_os = "macos")]
+#[path = "../../../core/tests/common/telling_ps.rs"]
+mod telling_ps;
 
 const NETWORK: &str = "lab";
 const CARD: &str = "ana";
@@ -234,6 +242,51 @@ fn spec_3_12_the_doctor_fails_the_checks_of_the_process_table_with_the_cause_whe
         );
         assert!(report.lines().any(|reported| reported == line), "{report}");
     }
+}
+
+/// The soft and the hard core limit a doctor of the bridge runs under, told by the `ps` it asks.
+#[cfg(target_os = "macos")]
+fn core_limit_of_a_started_bridge(fixture: &Fixture) -> io::Result<String> {
+    let mut doctor = fixture.bridge();
+    doctor
+        .env("PATH", search_path_to_a_telling_ps(&fixture.root)?)
+        .arg("doctor");
+    under_core_limit(RAISED_CORE_LIMIT, &doctor).output_within(COMMAND_ENDS_WITHIN)?;
+    fs::read_to_string(fixture.root.join(CORE_LIMIT_TOLD_FILE))
+        .map(|told| told.trim_end().to_owned())
+}
+
+/// The soft and the hard core limit a serving bridge runs under, as `/proc` tells them.
+#[cfg(target_os = "linux")]
+fn core_limit_of_a_started_bridge(fixture: &Fixture) -> io::Result<String> {
+    let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut run = fixture.bridge();
+    run.args(["run", &std::process::id().to_string()]);
+    let bridge = under_core_limit(RAISED_CORE_LIMIT, &run)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(common::Spawned)?;
+    wait_until_the_bridge_has_started(fixture).map_err(io::Error::other)?;
+    let limits = fs::read_to_string(format!("/proc/{}/limits", bridge.0.id()))?;
+    let core_line = limits
+        .lines()
+        .find_map(|line| line.strip_prefix("Max core file size"))
+        .ok_or_else(|| io::Error::other(format!("no core limit among {limits}")))?;
+    Ok(core_line
+        .split_whitespace()
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(" "))
+}
+
+#[test]
+fn a_crash_of_the_bridge_writes_none_of_its_memory_whatever_core_limit_it_was_started_with() {
+    let fixture = Fixture::new().unwrap();
+
+    let core_limit = core_limit_of_a_started_bridge(&fixture).unwrap();
+
+    assert_eq!(core_limit, CORE_LIMIT_WITHOUT_A_DUMP);
 }
 
 const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
