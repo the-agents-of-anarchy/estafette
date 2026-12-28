@@ -12,6 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
+use called_programs::programs_called_by;
 use common::{
     BRIDGE, BRIDGE_ALIVE_EVENT, Fixture, bridge_alive_line_stamped_from, bridge_events_lines,
     events_lines_of, watch_each_file_in,
@@ -27,6 +28,9 @@ use serde_json::{Value, json};
 
 #[path = "../../../core/tests/common/bounded_command.rs"]
 mod bounded_command;
+#[cfg(test)]
+#[path = "common/called_programs.rs"]
+mod called_programs;
 mod common;
 #[cfg(test)]
 #[path = "../../../core/tests/support/file_growth.rs"]
@@ -1042,6 +1046,93 @@ fn a_key_is_handed_in_point_5_nothing_that_link_card_starts_gets_the_member_key(
     assert_eq!(
         lines_taken_from(&fixture, PROGRAMS_GIVEN_THE_KEY_NOTE).unwrap(),
         Vec::<String>::new()
+    );
+}
+
+/// Point 5: each list of programs that a test gives stand-ins for holds what its script calls and no more, on every system alike.
+#[test]
+fn a_key_is_handed_in_point_5_each_list_of_programs_is_what_its_script_calls() {
+    let settings: Value = serde_json::from_str(SHIPPED_HOOK_BY_HAND).unwrap();
+    let hook_by_hand = lines_of_the_hooks(&settings).collect::<Vec<_>>().join("\n");
+    let link_card = fs::read_to_string(LINK_CARD).unwrap();
+    let scripts: [(&str, &[&str]); 3] = [
+        (SHIPPED_PLUGIN_SCRIPT, &PROGRAMS_OF_THE_PLUGIN_SCRIPT),
+        (&hook_by_hand, &PROGRAMS_OF_THE_HOOK_BY_HAND),
+        (&link_card, &PROGRAMS_OF_LINK_CARD),
+    ];
+
+    for (script, listed) in scripts {
+        assert_eq!(
+            listed
+                .iter()
+                .map(ToString::to_string)
+                .collect::<BTreeSet<_>>(),
+            programs_called_by(script),
+            "list each program that this script calls: {}",
+            script.lines().take(2).collect::<Vec<_>>().join(" ")
+        );
+    }
+}
+
+/// A script that calls a program of a name of its own in every place where the shell begins a command, beside words that only look like calls.
+const SCRIPT_THAT_CALLS_IN_EVERY_PLACE: &str = r#"#!/bin/sh
+# in-a-comment | in-a-comment
+first; second && third || fourth | fifth &
+x=1 after-an-assignment word >file 2>&1 </dev/null
+y=$(in-a-substitution "$(in-a-nested-one)") z="${1:-$(in-braces "${2#*')"'}")}"
+if ! in-a-condition; then in-a-branch; elif in-another; then :; else in-the-last; fi
+while in-a-loop; do in-its-body; done <"$(in-a-redirection)"
+for word in not-called; do printf '%s' "$word"; done
+a_function() { in-a-function; } 2>/dev/null
+(in-brackets; a_function) 2>/dev/null
+{ in-braces-of-commands; }
+carried-on \
+  to-the-next-line
+case "$1" in
+not-a-call | 'nor (this)') in-an-arm ;;
+nor-this) case $2 in inner) in-an-inner-arm ;; esac ;;
+*) [[ $1 =~ ^(a|b)$ && -n $2 ]] || n=$((n + (2 * 3))) ;;
+esac
+awk '{ in_a_quote | "also" }' "a word; not-a-call"
+nohup after-nohup; exec -a name; command -v asked-after >/dev/null
+exec after-exec
+"#;
+
+/// Reads the calls of a script in every place where a command begins.
+#[test]
+fn every_program_a_script_calls_is_read_wherever_the_call_stands() {
+    assert_eq!(
+        programs_called_by(SCRIPT_THAT_CALLS_IN_EVERY_PLACE),
+        [
+            "after-an-assignment",
+            "after-exec",
+            "after-nohup",
+            "awk",
+            "carried-on",
+            "fifth",
+            "first",
+            "fourth",
+            "in-a-branch",
+            "in-a-condition",
+            "in-a-function",
+            "in-a-loop",
+            "in-a-nested-one",
+            "in-a-redirection",
+            "in-a-substitution",
+            "in-an-arm",
+            "in-an-inner-arm",
+            "in-another",
+            "in-braces",
+            "in-braces-of-commands",
+            "in-brackets",
+            "in-its-body",
+            "in-the-last",
+            "nohup",
+            "second",
+            "third",
+        ]
+        .map(str::to_owned)
+        .into()
     );
 }
 
