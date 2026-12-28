@@ -590,11 +590,11 @@ fn run_traced<StandardError: Write + Send + 'static>(
 enum TracedCommand {
     /// It serves the network it is told of or handed.
     Serving(ServingCommand),
-    /// Its command line, or the line it is handed, names its network, the command line parses it by this name, and it treats an unwritable data directory as told.
-    NamingItsNetwork {
-        name: &'static str,
-        unwritable_data: UnwritableBase,
-    },
+    /// Its command line names its network, and the command line parses it by this name.
+    NamingItsNetwork(&'static str),
+    /// It runs a host, parsed by this name, which goes on where its debug files cannot be written.
+    #[cfg(feature = "relay")]
+    RunningAHost(&'static str),
 }
 
 impl TracedCommand {
@@ -602,20 +602,8 @@ impl TracedCommand {
     const fn of_observer(command: &ObserverCommand) -> Self {
         match command {
             ObserverCommand::ShowPeers { .. } => Self::Serving(ServingCommand::ShowPeers),
-            ObserverCommand::Tail { .. } => Self::NamingItsNetwork {
-                name: command.name(),
-                unwritable_data: UnwritableBase::EndsTheCommand,
-            },
+            ObserverCommand::Tail { .. } => Self::NamingItsNetwork(command.name()),
             ObserverCommand::TestSend { .. } => Self::Serving(ServingCommand::TestSend),
-        }
-    }
-
-    /// The command of that name running a host, which nobody watches, so it does without a data directory it cannot write.
-    #[cfg(feature = "relay")]
-    const fn of_host(name: &'static str) -> Self {
-        Self::NamingItsNetwork {
-            name,
-            unwritable_data: UnwritableBase::IsDoneWithout,
         }
     }
 
@@ -623,29 +611,31 @@ impl TracedCommand {
     const fn name(self) -> &'static str {
         match self {
             Self::Serving(command) => command.name(),
-            Self::NamingItsNetwork { name, .. } => name,
+            Self::NamingItsNetwork(name) => name,
+            #[cfg(feature = "relay")]
+            Self::RunningAHost(name) => name,
         }
     }
 
-    /// The base directories the command does without where they cannot be written: the config directory where an invitation stands in for the network's file, and the data directory in a session and in a host, which nobody types or watches, and in the doctor, which judges whether a session can start.
+    /// The base directories the command does without where they cannot be written: the config directory where an invitation stands in for the network's file, and the data directory in a session, a host and the doctor.
     const fn unwritable_bases(self, handed: Option<&HandedInvitation>) -> UnwritableBases {
         UnwritableBases {
             config: match (self, handed) {
                 (Self::Serving(_), Some(_)) => UnwritableBase::IsDoneWithout,
-                (Self::Serving(_), None) | (Self::NamingItsNetwork { .. }, _) => {
+                (Self::Serving(_), None) | (Self::NamingItsNetwork(_), _) => {
                     UnwritableBase::EndsTheCommand
                 }
+                #[cfg(feature = "relay")]
+                (Self::RunningAHost(_), _) => UnwritableBase::EndsTheCommand,
             },
             data: match self {
                 Self::Serving(ServingCommand::Mcp | ServingCommand::Doctor) => {
                     UnwritableBase::IsDoneWithout
                 }
-                Self::Serving(ServingCommand::ShowPeers | ServingCommand::TestSend) => {
-                    UnwritableBase::EndsTheCommand
-                }
-                Self::NamingItsNetwork {
-                    unwritable_data, ..
-                } => unwritable_data,
+                #[cfg(feature = "relay")]
+                Self::RunningAHost(_) => UnwritableBase::IsDoneWithout,
+                Self::Serving(ServingCommand::ShowPeers | ServingCommand::TestSend)
+                | Self::NamingItsNetwork(_) => UnwritableBase::EndsTheCommand,
             },
         }
     }
@@ -1402,7 +1392,7 @@ fn run_infrastructure_command(
 ) -> ExitStatus {
     let filesystem = setup.filesystem;
     run_traced(
-        TracedCommand::of_host(infra::RUN_INFRASTRUCTURE_COMMAND),
+        TracedCommand::RunningAHost(infra::RUN_INFRASTRUCTURE_COMMAND),
         command.debug().tracing(),
         environment,
         CardsDirectoryOverride::NotOffered,
@@ -1441,7 +1431,7 @@ fn run_prepared_host_command(
     };
     let filesystem = setup.filesystem;
     run_traced(
-        TracedCommand::of_host(host_setup::RUN_PREPARED_HOST_COMMAND),
+        TracedCommand::RunningAHost(host_setup::RUN_PREPARED_HOST_COMMAND),
         debug.tracing(),
         environment,
         CardsDirectoryOverride::NotOffered,
@@ -2624,10 +2614,7 @@ mod tests {
             scratch_environment(SCRATCH_PREFIX);
 
         let status = run_traced(
-            TracedCommand::NamingItsNetwork {
-                name: SPEC_COMMAND,
-                unwritable_data: UnwritableBase::EndsTheCommand,
-            },
+            TracedCommand::NamingItsNetwork(SPEC_COMMAND),
             Tracing::Debug,
             &environment,
             CardsDirectoryOverride::Offered(None),
