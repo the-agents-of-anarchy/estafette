@@ -227,8 +227,7 @@ impl Session {
         let Some(claimed) = self.enter_stopping() else {
             return;
         };
-        claimed.node.start_stopping();
-        if !claimed.node.is_superseded() {
+        if claimed.node.start_stopping() {
             self.record(ProcessEvent::DepartureHandedOver);
         }
         let let_go = self.let_go_of(claimed.key);
@@ -236,7 +235,7 @@ impl Session {
         claimed.node.drop_held_connections();
         self.record(ProcessEvent::HeldConnectionsDropped);
         let (waited, end) = self
-            .wait_to_depart(claimed.node.taken_over(), departure_wait, let_go)
+            .wait_to_depart(claimed.node.successor_heard(), departure_wait, let_go)
             .await;
         claimed.node.end_departure_wait();
         self.record(ProcessEvent::DepartureWaitOver { waited });
@@ -264,7 +263,7 @@ impl Session {
     /// Waits the departure wait, or until another process has claimed the card or speaks under its key as one that joined later, whose connections this one's would stand in the way of, and says how long that took and which of the two ended it.
     async fn wait_to_depart(
         &self,
-        taken_over: impl Future<Output = ()>,
+        successor_heard: impl Future<Output = ()>,
         departure_wait: Duration,
         let_go: KeyLetGo,
     ) -> (Duration, DepartureWaitEnd) {
@@ -272,7 +271,7 @@ impl Session {
         let end = tokio::select! {
             () = paused_for(&*self.monotonic, departure_wait) => DepartureWaitEnd::RanWhole,
             () = claimed_again(let_go, &*self.monotonic) => DepartureWaitEnd::CardTakenAgain,
-            () = taken_over => DepartureWaitEnd::CardTakenAgain,
+            () = successor_heard => DepartureWaitEnd::CardTakenAgain,
         };
         let waited = self
             .monotonic

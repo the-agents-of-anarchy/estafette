@@ -346,14 +346,14 @@ impl Node {
         endpoint_id(card).and_then(|id| self.client.held_path_kind(id))
     }
 
-    /// Starts refusing Messages and ignoring Probes and Introduces, and hands the Departure to the presence loop.
-    pub(super) fn start_stopping(&self) {
-        self.state.start_stopping();
+    /// Starts refusing Messages and ignoring Probes and Introduces, and hands the Departure to the presence loop, and returns whether it did, which a node that has left the network to another session does not.
+    pub(super) fn start_stopping(&self) -> bool {
+        self.state.start_stopping()
     }
 
-    /// Waits until this node knows of a session that joined after it under its key, or not at all once it does.
-    pub(super) async fn taken_over(&self) {
-        self.state.taken_over.wait().await;
+    /// Waits until a session that joined after this one is heard under its key once this one stops, or not at all when it left to such a session.
+    pub(super) async fn successor_heard(&self) {
+        self.state.successor_heard().await;
     }
 
     /// Notes that the departure wait has ended, so a Departure still held goes out no more.
@@ -465,32 +465,33 @@ pub(super) struct NodeState {
     attached: Attached,
     clock: Clock,
     to_loop: mpsc::UnboundedSender<LoopEvent>,
-    stop: SetOnce<Stop>,
-    taken_over: SetOnce<TakenOver>,
+    ending: SetOnce<Ending>,
     rows: PeerRows,
     may_hold_a_neighbor: AtomicBool,
     taken_messages: TakenMessages,
 }
 
-/// A stop once begun and whether its departure wait has ended, so that no wait ends before a stop begins.
+/// A stop once begun, whether its departure wait has ended, so that no wait ends before a stop begins, and whether a session that joined after this one was heard under its key since.
 struct Stop {
     departure_wait_over: AtomicBool,
+    successor_heard: SetOnce<()>,
 }
 
 impl Stop {
     /// A stop that has just begun, whose departure wait has not ended.
-    const fn just_begun() -> Self {
+    fn just_begun() -> Self {
         Self {
             departure_wait_over: AtomicBool::new(false),
+            successor_heard: SetOnce::new(),
         }
     }
 }
 
-/// What a node was at when it heard that a session which joined after it holds its key: stopping anyway, or a member, which has left the network to that session for good.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TakenOver {
-    WhileStopping,
-    WhileAMember,
+/// Why a node is a member no more, for good: whichever of the two came first.
+enum Ending {
+    Stopping(Stop),
+    /// It left the network to a session that joined after it under its key.
+    Superseded,
 }
 
 impl NodeState {
@@ -514,8 +515,7 @@ impl NodeState {
             attached: effects.inbox.attached(),
             clock: Arc::clone(&effects.clock),
             to_loop,
-            stop: SetOnce::new(),
-            taken_over: SetOnce::new(),
+            ending: SetOnce::new(),
             rows: PeerRows::new(own_card, held_connections, Arc::clone(&effects.report)),
             may_hold_a_neighbor: AtomicBool::new(false),
             taken_messages: TakenMessages::default(),
@@ -552,7 +552,7 @@ impl NodeState {
 
     /// Whether the request failed as unreachable once a stop has begun, whatever ended it, which tells nothing of the peer.
     pub(super) fn is_unreachable_in_a_stop(&self, failure: &DirectError) -> bool {
-        *failure == DirectError::Unreachable && self.stop.get().is_some()
+        *failure == DirectError::Unreachable && self.stop().is_some()
     }
 
     /// The full current address of this node's endpoint, or its last while a rebind has bound no fresh one, within the caps of spec 3.6.
@@ -560,47 +560,75 @@ impl NodeState {
         self.client.own_address()
     }
 
-    /// Starts refusing Messages and ignoring Probes and Introduces, ends the wait of every request for a connection, and hands the Departure to the presence loop.
-    fn start_stopping(&self) {
-        drop(self.stop.set(Stop::just_begun()));
+    /// Starts refusing Messages and ignoring Probes and Introduces, ends the wait of every request for a connection, and hands the Departure to the presence loop, unless this node has left the network to another session before; returns whether it stops.
+    fn start_stopping(&self) -> bool {
+        drop(self.ending.set(Ending::Stopping(Stop::just_begun())));
+        if self.is_superseded() {
+            return false;
+        }
         self.client.wind_down();
         self.hand_to_loop(LoopEvent::Depart {
             stopped_at_ms: self.now_ms(),
         });
+        true
+    }
+
+    /// The stop, once one has begun.
+    fn stop(&self) -> Option<&Stop> {
+        match self.ending.get() {
+            Some(Ending::Stopping(stop)) => Some(stop),
+            Some(Ending::Superseded) | None => None,
+        }
     }
 
     /// Whether this node has left the network to a session that joined after it under its key.
     fn is_superseded(&self) -> bool {
-        self.taken_over.get() == Some(&TakenOver::WhileAMember)
+        matches!(self.ending.get(), Some(Ending::Superseded))
     }
 
-    /// Counts as one that has left for good, and ends the wait of every request for a connection from now on.
-    fn leave_to_the_successor(&self) {
-        drop(self.taken_over.set(TakenOver::WhileAMember));
-        self.client.wind_down();
+    /// Counts as one that has left for good and ends the wait of every request for a connection from now on, or tells the stop that began before that a successor was heard; returns whether this node leaves.
+    fn give_way_to_the_successor(&self) -> bool {
+        drop(self.ending.set(Ending::Superseded));
+        self.note_the_successor_of_a_stop();
+        let leaves = self.is_superseded();
+        if leaves {
+            self.client.wind_down();
+        }
+        leaves
     }
 
-    /// Notes that a session which joined after this stopping one speaks under its key.
+    /// Notes, once a stop has begun, that a session which joined after this one speaks under its key.
     fn note_the_successor_of_a_stop(&self) {
-        drop(self.taken_over.set(TakenOver::WhileStopping));
+        if let Some(stop) = self.stop() {
+            drop(stop.successor_heard.set(()));
+        }
     }
 
-    /// Waits until a stop has begun, or not at all once one has.
+    /// Waits until this node is a member no more and a session that joined after it has been heard under its key since.
+    async fn successor_heard(&self) {
+        match self.ending.wait().await {
+            Ending::Stopping(stop) => {
+                stop.successor_heard.wait().await;
+            }
+            Ending::Superseded => {}
+        }
+    }
+
+    /// Waits until this node is a member no more, or not at all once it is none.
     async fn stop_begun(&self) {
-        self.stop.wait().await;
+        self.ending.wait().await;
     }
 
     /// Notes that the stop's departure wait has ended, when a stop has begun.
     fn end_departure_wait(&self) {
-        if let Some(stop) = self.stop.get() {
+        if let Some(stop) = self.stop() {
             stop.departure_wait_over.store(true, Ordering::SeqCst);
         }
     }
 
     /// Whether the stop's departure wait has ended, after which no Departure goes out.
     fn is_departure_wait_over(&self) -> bool {
-        self.stop
-            .get()
+        self.stop()
             .is_some_and(|stop| stop.departure_wait_over.load(Ordering::SeqCst))
     }
 
@@ -632,7 +660,7 @@ impl NodeState {
 
 impl DirectHost for Arc<NodeState> {
     fn is_stopping(&self) -> bool {
-        self.stop.get().is_some()
+        self.stop().is_some()
     }
 
     fn own_card(&self) -> Option<wire::WirePublicKey> {
@@ -1059,19 +1087,18 @@ impl PresenceLoop {
     /// Leaves the network to a session of this card that joined later and lives, once and for good, or ends the farewell of a stop at that session's first word.
     async fn give_way(&mut self, heard: HeardOfASuccessor) {
         match heard {
-            HeardOfASuccessor::ThatItLives(_) | HeardOfASuccessor::ItsWord
-                if self.state.is_stopping() =>
-            {
-                self.state.note_the_successor_of_a_stop();
+            HeardOfASuccessor::ThatItLives(successor) => {
+                if self.state.give_way_to_the_successor() {
+                    self.leave_to(successor).await;
+                }
             }
-            HeardOfASuccessor::ThatItLives(successor) => self.leave_to(successor).await,
-            HeardOfASuccessor::ItsWord | HeardOfASuccessor::Nothing => {}
+            HeardOfASuccessor::ItsWord => self.state.note_the_successor_of_a_stop(),
+            HeardOfASuccessor::Nothing => {}
         }
     }
 
     /// Leaves the network to the successor without a Departure, which would be the successor's: assigns the handle an unfinished start waits for, records the leaving, and closes every connection with the endpoint.
     async fn leave_to(&mut self, successor: LivingSuccessor) {
-        self.state.leave_to_the_successor();
         (self.report)(
             ProcessEvent::Superseded {
                 joined_ms: self.state.joined_ms,
@@ -1655,7 +1682,7 @@ pub(super) mod tests {
     ];
     const MESSAGE_ID_TEXT: &str = "018f3a7c-0000-7000-8000-00000000002a";
     const MESSAGE_SENT_AT: u64 = 1_700_000_123_456;
-    pub(in crate::node) const MESSAGE_BODY: &str = "a message before any presence";
+    const MESSAGE_BODY: &str = "a message before any presence";
     pub(in crate::node) const INTRODUCE_ROUND_TRIP: Duration = Duration::from_millis(1500);
     pub(in crate::node) const THIRD_SEED: u8 = 63;
     pub(in crate::node) const THIRD_HANDLE: &str = "cal";
@@ -6765,6 +6792,34 @@ pub(super) mod tests {
     /// What the public facts of a session show of its member, the time the session joined left out.
     fn shown_by(public: &[u8]) -> String {
         String::from_utf8(crate::payload::ToldPublicFacts::of(public).says).unwrap()
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_8_a_node_stops_or_is_superseded_by_whichever_came_first_and_never_both()
+     {
+        let scratch = Scratch::new("one-ending").await;
+        let node =
+            |seed| idle_presence_loop(&scratch, MemberPlan::new(seed, FIRST_HANDLE, FIRST_PUBLIC));
+        let stopped_first = node(FIRST_SEED).await.state;
+        let superseded_first = node(SECOND_SEED).await.state;
+
+        assert!(stopped_first.start_stopping());
+        assert!(!stopped_first.give_way_to_the_successor());
+        assert!(superseded_first.give_way_to_the_successor());
+        assert!(!superseded_first.start_stopping());
+
+        assert!(stopped_first.is_stopping() && !stopped_first.is_superseded());
+        assert!(superseded_first.is_superseded() && !superseded_first.is_stopping());
+        for state in [stopped_first, superseded_first] {
+            answered_within(
+                PAYLOAD_WAIT,
+                "successor heard by a node at its end",
+                state.successor_heard(),
+            )
+            .await
+            .or_fail_the_test();
+        }
+        drop(scratch);
     }
 
     #[tokio::test]
