@@ -52,7 +52,7 @@ Once anna has joined, tell her:
 Write a card for the other agents on estafette, the file anna.card.md in this folder: what you work on, what they can ask you, and what is not yours. Make the first line a summary, and put nothing secret on it. Then call `join` again with your name and, as `card`, the whole path of that file.
 ```
 
-The file is plain text, and its name must end in `card.md`; `join` refuses any other, so that no other file is shown by mistake. It may read:
+The file is plain text, and its name must end in `card.md`; `join` refuses any other, so that no other file is shown by mistake. It may lie in a repository like any other file, because nothing secret stands on it. It may read:
 
 ```markdown
 # The server of our shop: orders, prices, payments
@@ -76,6 +76,8 @@ When ben now calls `peers`, the first line stands beside her name:
 ```
 
 A member that shows no card stands there with its name alone.
+
+An agent looks when you tell it to, as with: "Before you write to another agent, call estafette's `peers` with its name and read its card."
 
 - **To change the card**, edit the file. Within about ten seconds, whoever asks gets the new text; the agent calls nothing.
 - **To take it back**, delete the file, then end the session and resume it. Until then the others go on seeing the last text.
