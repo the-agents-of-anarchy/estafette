@@ -660,8 +660,8 @@ const COMMENT_SIGN: char = '#';
 /// The label of the arm that takes what no other arm does, which names no way.
 const ANY_OTHER_WAY: &str = "*";
 const SERVER_WAY: &str = "server";
-/// The programs the plugin's script starts, each of which a stand-in takes the place of.
-const PROGRAMS_OF_THE_PLUGIN_SCRIPT: [&str; 13] = [
+/// The programs the plugin's script calls, each of which a stand-in takes the place of.
+const PROGRAMS_OF_THE_PLUGIN_SCRIPT: [&str; 16] = [
     "awk",
     "cat",
     ESTAFETTE_PROGRAM,
@@ -674,8 +674,16 @@ const PROGRAMS_OF_THE_PLUGIN_SCRIPT: [&str; 13] = [
     "readlink",
     "rm",
     "sed",
+    "sha256sum",
+    "shasum",
+    "tr",
     "uname",
 ];
+/// Those of them that make the digest of an invitation, the second started only where the first is absent.
+const PROGRAMS_THAT_MAKE_A_DIGEST: [&str; 2] = ["sha256sum", "shasum"];
+const STAND_IN_FOR_A_DIGEST: &str = "digest-of-a-stand-in";
+/// Answers a word drawn from what it reads, whatever it is asked, since a system may lack either program that makes a digest.
+const MAKES_A_DIGEST: &str = "#!/bin/sh\nexec /usr/bin/cksum\n";
 /// What a stand-in hands its run on to where the program it stands for is not to run.
 const A_PROGRAM_THAT_DOES_NOTHING: &str = "true";
 const STARTED_PROGRAMS_NOTE: &str = "programs-started";
@@ -701,6 +709,13 @@ const WAYS_OF_THE_PLUGIN_SCRIPT: [(&str, &str, &str); 7] = [
         r#"{"source":"clear"}"#,
     ),
 ];
+
+/// The programs of the plugin's script on a machine that has, of those that make a digest, the one given alone.
+fn programs_of_the_plugin_script_beside(digest: &str) -> impl Iterator<Item = &'static str> {
+    PROGRAMS_OF_THE_PLUGIN_SCRIPT
+        .into_iter()
+        .filter(move |program| *program == digest || !PROGRAMS_THAT_MAKE_A_DIGEST.contains(program))
+}
 
 /// Where the system keeps the program.
 fn system_program(name: &str) -> io::Result<PathBuf> {
@@ -730,6 +745,15 @@ fn install_stand_in(fixture: &Fixture, name: &str, hands_on_to: &Path) -> io::Re
     )
 }
 
+/// Writes down the key handed in, against which each stand-in compares the one it is given.
+fn tell_the_stand_ins_of_the_key(fixture: &Fixture, handed_in: &str) -> io::Result<()> {
+    let note = fixture
+        .root
+        .join(common::HOME_DIRECTORY)
+        .join(KEY_HANDED_IN_FILE);
+    fs::write(note, handed_in)
+}
+
 /// Gives a directory to serve as the whole `PATH`: a stand-in for each program, `estafette` handing on to the one given, beside the shell that runs the script.
 fn search_path_of_stand_ins(
     fixture: &Fixture,
@@ -737,15 +761,19 @@ fn search_path_of_stand_ins(
     estafette: &Path,
     programs: &[&str],
 ) -> io::Result<PathBuf> {
+    let directory = installed_programs_of(fixture)?;
     for &name in programs {
         let hands_on_to = match name {
             ESTAFETTE_PROGRAM => estafette.to_path_buf(),
             BRIDGE_PROGRAM => system_program(A_PROGRAM_THAT_DOES_NOTHING)?,
+            digest if PROGRAMS_THAT_MAKE_A_DIGEST.contains(&digest) => {
+                install_program(fixture, STAND_IN_FOR_A_DIGEST, MAKES_A_DIGEST)?;
+                directory.join(STAND_IN_FOR_A_DIGEST)
+            }
             _ => system_program(name)?,
         };
         install_stand_in(fixture, name, &hands_on_to)?;
     }
-    let directory = installed_programs_of(fixture)?;
     std::os::unix::fs::symlink(system_program(shell)?, directory.join(shell))?;
     Ok(directory)
 }
@@ -883,61 +911,55 @@ fn a_key_is_handed_in_point_5_of_all_that_the_plugins_script_starts_the_server_a
         WAYS_OF_THE_PLUGIN_SCRIPT.map(|(way, ..)| way).into(),
         "give each way of the script its line in the list of this test"
     );
-    let fixture = Fixture::new().unwrap();
-    let does_nothing = system_program(A_PROGRAM_THAT_DOES_NOTHING).unwrap();
-    let search_path = search_path_of_stand_ins(
-        &fixture,
-        SHELL,
-        &does_nothing,
-        &PROGRAMS_OF_THE_PLUGIN_SCRIPT,
-    )
-    .unwrap();
-    let input = fixture.root.join(HOOK_INPUT_FILE);
-    let handed_in_key = format!("{SECRET_DIGITS} 'a quote\" and\na line end\n");
-    fs::write(
-        fixture
-            .root
-            .join(common::HOME_DIRECTORY)
-            .join(KEY_HANDED_IN_FILE),
-        &handed_in_key,
-    )
-    .unwrap();
-    let mut started = BTreeSet::new();
+    for digest in PROGRAMS_THAT_MAKE_A_DIGEST {
+        let fixture = Fixture::new().unwrap();
+        let does_nothing = system_program(A_PROGRAM_THAT_DOES_NOTHING).unwrap();
+        let programs: Vec<&str> = programs_of_the_plugin_script_beside(digest).collect();
+        let search_path =
+            search_path_of_stand_ins(&fixture, SHELL, &does_nothing, &programs).unwrap();
+        let input = fixture.root.join(HOOK_INPUT_FILE);
+        let handed_in_key = format!("{SECRET_DIGITS} 'a quote\" and\na line end\n");
+        tell_the_stand_ins_of_the_key(&fixture, &handed_in_key).unwrap();
+        let mut started = BTreeSet::new();
 
-    for (way, session, handed_in) in WAYS_OF_THE_PLUGIN_SCRIPT {
-        fs::write(&input, handed_in).unwrap();
-        let mut command = command_of_the_way(&fixture, way).unwrap();
-        command
-            .env("PATH", &search_path)
-            .env(Variable::MemberKey.name(), &handed_in_key)
-            .env(SESSION_ID, session)
-            .env(PLUGIN_DATA, fixture.root.join("plugin-data"))
-            .stdin(fs::File::open(&input).unwrap());
-        let ended = wait_with_output_within(command.spawn().unwrap(), COMMAND_ENDS_WITHIN).unwrap();
+        for (way, session, handed_in) in WAYS_OF_THE_PLUGIN_SCRIPT {
+            fs::write(&input, handed_in).unwrap();
+            let mut command = command_of_the_way(&fixture, way).unwrap();
+            command
+                .env("PATH", &search_path)
+                .env(Variable::MemberKey.name(), &handed_in_key)
+                .env(INVITATION_VARIABLE, AN_INVITATION)
+                .env(SESSION_ID, session)
+                .env(PLUGIN_DATA, fixture.root.join("plugin-data"))
+                .stdin(fs::File::open(&input).unwrap());
+            let ended =
+                wait_with_output_within(command.spawn().unwrap(), COMMAND_ENDS_WITHIN).unwrap();
 
-        assert!(
-            ended.status.success() && ended.stderr.is_empty(),
-            "{way}: {ended:?}"
-        );
-        let started_by_the_way = lines_taken_from(&fixture, STARTED_PROGRAMS_NOTE).unwrap();
-        assert!(!started_by_the_way.is_empty(), "{way} started nothing");
-        started.extend(started_by_the_way);
-        let given_the_key: &[&str] = if way == SERVER_WAY {
-            &["estafette mcp --name anna --card /cards/anna.card.md: same"]
-        } else {
-            &[]
-        };
+            assert!(
+                ended.status.success() && ended.stderr.is_empty(),
+                "{way} beside {digest}: {ended:?}"
+            );
+            let started_by_the_way = lines_taken_from(&fixture, STARTED_PROGRAMS_NOTE).unwrap();
+            assert!(!started_by_the_way.is_empty(), "{way} started nothing");
+            started.extend(started_by_the_way);
+            let given_the_key: &[&str] = if way == SERVER_WAY {
+                &["estafette mcp --name anna --card /cards/anna.card.md: same"]
+            } else {
+                &[]
+            };
+            assert_eq!(
+                lines_taken_from(&fixture, PROGRAMS_GIVEN_THE_KEY_NOTE).unwrap(),
+                given_the_key,
+                "{way} beside {digest}"
+            );
+        }
+
         assert_eq!(
-            lines_taken_from(&fixture, PROGRAMS_GIVEN_THE_KEY_NOTE).unwrap(),
-            given_the_key,
-            "{way}"
+            started,
+            programs.into_iter().map(str::to_owned).collect(),
+            "beside {digest}"
         );
     }
-
-    assert_eq!(
-        started,
-        PROGRAMS_OF_THE_PLUGIN_SCRIPT.map(str::to_owned).into()
-    );
 }
 
 const SHIPPED_HOOK_BY_HAND: &str = include_str!("../hooks/session-start.json");
@@ -4154,10 +4176,12 @@ fn a_member_shows_a_card_1_a_cleared_session_keeps_the_card_and_a_forked_one_get
 
 const INVITATION_VARIABLE: &str = "ESTAFETTE_INVITATION";
 
+const AN_INVITATION: &str = "estafette-invitation-1:qzjxvkwqzh";
+
 /// What tells the networks of one machine apart: the variable unset, and set to each of two invitations.
 const NETWORKS: [Option<&str>; 3] = [
     None,
-    Some("estafette-invitation-1:qzjxvkwqzh"),
+    Some(AN_INVITATION),
     Some("estafette-invitation-1:pxgyqmzkvj"),
 ];
 
@@ -4310,8 +4334,6 @@ const RUNS_THE_SYSTEMS_PROGRAM: &str = r#"program=$(PATH=/usr/bin:/bin:/usr/sbin
 const PROGRAMS_THE_SCRIPT_CALLS: [&str; 10] = [
     "awk", "cat", "find", "grep", "mkdir", "mv", "nohup", "rm", "sed", "tr",
 ];
-/// The programs of which the script asks a digest, the first where it is there.
-const PROGRAMS_THAT_MAKE_A_DIGEST: [&str; 2] = ["sha256sum", "shasum"];
 /// More of an invitation than a pipe holds, so that whoever writes it into one stays until it is read.
 const REPEATS_OF_AN_INVITATION_LONGER_THAN_A_PIPE: usize = 10_000;
 
