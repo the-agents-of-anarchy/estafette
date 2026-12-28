@@ -304,10 +304,42 @@ impl ErrorCode {
     /// Whether a send may end in this failure though its message arrived.
     #[must_use]
     pub const fn may_follow_an_arrival(&self) -> bool {
-        matches!(
-            self,
-            Self::Timeout | Self::AnswerLost | Self::AnswerUnreadable
-        )
+        match self {
+            Self::Timeout | Self::AnswerLost | Self::AnswerUnreadable => true,
+            Self::NotJoined
+            | Self::StillJoining { .. }
+            | Self::NameStillInUse { .. }
+            | Self::NotJoinedAtStart { .. }
+            | Self::CardNameUnknown { .. }
+            | Self::CardsOutOfReach(_)
+            | Self::NameInUse
+            | Self::CardInvalid { .. }
+            | Self::CardNotCreated { .. }
+            | Self::SidecarInvalid { .. }
+            | Self::NameUnknown
+            | Self::MemberUnknown
+            | Self::OwnName
+            | Self::SentToOneself
+            | Self::NoHostAnswers(_)
+            | Self::NameAmbiguous
+            | Self::NobodyNamed
+            | Self::MemberLeft
+            | Self::Unreachable
+            | Self::NetworkUnopened { .. }
+            | Self::OwnPortHeld { .. }
+            | Self::OwnPortNotLetGo { .. }
+            | Self::Refused
+            | Self::SessionEnding
+            | Self::SendEndedByTheStop
+            | Self::TooLarge
+            | Self::BadRequest { .. }
+            | Self::AlreadyJoined { .. }
+            | Self::CardRefused(_)
+            | Self::CardNotReplaced(_)
+            | Self::KeyWasHanded
+            | Self::Superseded
+            | Self::ArgumentNotAName { .. } => false,
+        }
     }
 
     /// The sentence that tells the caller what the failure means.

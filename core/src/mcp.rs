@@ -262,7 +262,14 @@ impl Server {
             {
                 Err(ErrorCode::Superseded)
             }
-            Some(_) | None => Ok(()),
+            Some(
+                ToolName::Join
+                | ToolName::Peers
+                | ToolName::Send
+                | ToolName::Broadcast
+                | ToolName::Inbox,
+            )
+            | None => Ok(()),
         }
     }
 
@@ -367,7 +374,41 @@ impl Server {
             ErrorCode::Unreachable | ErrorCode::Refused if has_left(node, to) => {
                 ErrorCode::MemberLeft
             }
-            code => code,
+            ErrorCode::NameAmbiguous
+            | ErrorCode::TooLarge
+            | ErrorCode::Unreachable
+            | ErrorCode::Refused
+            | ErrorCode::Timeout
+            | ErrorCode::AnswerLost
+            | ErrorCode::AnswerUnreadable
+            | ErrorCode::NotJoined
+            | ErrorCode::StillJoining { .. }
+            | ErrorCode::NameStillInUse { .. }
+            | ErrorCode::NotJoinedAtStart { .. }
+            | ErrorCode::CardNameUnknown { .. }
+            | ErrorCode::CardsOutOfReach(_)
+            | ErrorCode::NameInUse
+            | ErrorCode::CardInvalid { .. }
+            | ErrorCode::CardNotCreated { .. }
+            | ErrorCode::SidecarInvalid { .. }
+            | ErrorCode::MemberUnknown
+            | ErrorCode::OwnName
+            | ErrorCode::SentToOneself
+            | ErrorCode::NoHostAnswers(_)
+            | ErrorCode::NobodyNamed
+            | ErrorCode::MemberLeft
+            | ErrorCode::NetworkUnopened { .. }
+            | ErrorCode::OwnPortHeld { .. }
+            | ErrorCode::OwnPortNotLetGo { .. }
+            | ErrorCode::SessionEnding
+            | ErrorCode::SendEndedByTheStop
+            | ErrorCode::BadRequest { .. }
+            | ErrorCode::AlreadyJoined { .. }
+            | ErrorCode::CardRefused(_)
+            | ErrorCode::CardNotReplaced(_)
+            | ErrorCode::KeyWasHanded
+            | ErrorCode::Superseded
+            | ErrorCode::ArgumentNotAName { .. } => code,
         }
     }
 
