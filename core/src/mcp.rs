@@ -5173,7 +5173,7 @@ mod tests {
     }
 
     #[test]
-    fn a_member_shows_a_card_decision_6_a_listed_member_past_the_most_told_of_as_away_is_told_of_by_its_whole_card()
+    fn a_member_shows_a_card_decision_6_a_member_known_by_its_entry_alone_is_told_of_by_the_whole_card_that_entry_shows()
      {
         let ben = ben_listed_showing(&json!({
             "description": FIRST_LINE_OF_BENS_CARD,
