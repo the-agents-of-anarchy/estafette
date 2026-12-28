@@ -1204,7 +1204,6 @@ mod tests {
     const CONNECTION_OPENED_EVENT: &str = "transport.connection_opened";
     const NEIGHBOR_UP_EVENT: &str = "gossip.neighbor_up";
     const TOPIC_CLOSED_EVENT: &str = "gossip.topic_closed";
-    const ENDED_TOPIC_WAIT: Duration = Duration::from_secs(1);
     const TOPIC_END_TOLD_WITHIN: Duration = Duration::from_secs(60);
     const SECOND_PEER_SEED: u8 = 126;
     const BIND_WAIT: Duration = Duration::from_secs(5);
@@ -1597,6 +1596,7 @@ mod tests {
         gossip: Gossip,
         _router: StartedRouter,
         report: RunRecord,
+        has_closed_topic: bool,
     }
 
     impl Peer {
@@ -1669,6 +1669,7 @@ mod tests {
                 gossip,
                 _router: router,
                 report,
+                has_closed_topic: false,
             }
         }
 
@@ -1681,6 +1682,25 @@ mod tests {
             event
         }
 
+        /// The next event of the peer's topic, or none for a failure of the topic, reported each time, and for its close, reported once.
+        async fn next_heard_event(&mut self) -> Option<GossipEvent> {
+            if self.has_closed_topic {
+                return None;
+            }
+            match self.next_reported_event().await {
+                Some(Ok(event)) => Some(event),
+                Some(Err(failure)) => {
+                    (self.report)(crate::event::GossipEvent::TopicFailed(failure).into());
+                    None
+                }
+                None => {
+                    self.has_closed_topic = true;
+                    (self.report)(crate::event::GossipEvent::TopicClosed.into());
+                    None
+                }
+            }
+        }
+
         /// The payloads the peer hears before the next host record, and that record unless the wait runs out first.
         async fn hearing_until_the_next_host_record(
             &mut self,
@@ -1688,22 +1708,8 @@ mod tests {
         ) -> (Vec<Payload>, Result<Infrastructure, WaitMissed>) {
             let mut heard_before = Vec::new();
             let next_record = found_within(within, "host record heard at the peer", async || {
-                let payload = match self.next_reported_event().await {
-                    Some(Ok(GossipEvent::Payload(payload))) => payload,
-                    Some(Ok(
-                        GossipEvent::Joined
-                        | GossipEvent::JoinTimedOut
-                        | GossipEvent::NeighborUp(_)
-                        | GossipEvent::NeighborDown(_),
-                    )) => return None,
-                    Some(Err(failure)) => {
-                        (self.report)(crate::event::GossipEvent::TopicFailed(failure).into());
-                        return None;
-                    }
-                    None => {
-                        (self.report)(crate::event::GossipEvent::TopicClosed.into());
-                        return std::future::pending().await;
-                    }
+                let Some(GossipEvent::Payload(payload)) = self.next_heard_event().await else {
+                    return None;
                 };
                 match Payload::from(*payload) {
                     Payload::Infrastructure(record) => Some(record),
@@ -2802,21 +2808,25 @@ mod tests {
             ..Plan::new(HOST_SEED)
         };
 
-        let ((_printed, outcome), told_through_the_close) =
+        let ((_printed, outcome), (told_through_the_close, told_after_the_close)) =
             tokio::join!(run_planned(&scratch, plan, &seen), async {
                 let host = bound_endpoint(&seen, 0).await;
                 let mut peer = Peer::joined_through_reporting(PEER_SEED, &host, record).await;
                 peer.gossip.shutdown().await.unwrap();
                 let told_through_the_close =
                     told_while_hearing_until(&mut peer, &mut recorded, TOPIC_CLOSED_EVENT).await;
+                drop(peer.next_heard_event().await);
+                let told_after_the_close =
+                    crate::net::direct::tests::recorded_so_far(&mut recorded);
                 stop.send(()).unwrap();
-                told_through_the_close
+                (told_through_the_close, told_after_the_close)
             });
 
         outcome.unwrap();
         let closes = told_through_the_close
             .or_fail_the_test()
             .into_iter()
+            .chain(told_after_the_close.into_iter().map(|(name, _fields)| name))
             .filter(|name| *name == TOPIC_CLOSED_EVENT)
             .count();
         assert_eq!(closes, 1);
@@ -2860,7 +2870,7 @@ mod tests {
         told_through_the_failure.or_fail_the_test();
     }
 
-    /// The names the peer hands to its record while it hears, through the hearing after which the awaited one is among them.
+    /// The names the peer hands to its record as it hears its topic event by event, through the event that brings the awaited one.
     async fn told_while_hearing_until(
         peer: &mut Peer,
         recorded: &mut tokio::sync::mpsc::UnboundedReceiver<RecordedEvent>,
@@ -2872,7 +2882,7 @@ mod tests {
             async {
                 let mut told = Vec::new();
                 while !told.contains(&awaited) {
-                    drop(peer.next_host_record(ENDED_TOPIC_WAIT).await);
+                    drop(peer.next_heard_event().await);
                     told.extend(
                         crate::net::direct::tests::recorded_so_far(recorded)
                             .into_iter()
