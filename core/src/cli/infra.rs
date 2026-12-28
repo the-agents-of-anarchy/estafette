@@ -1198,6 +1198,14 @@ mod tests {
     const PEER_SEED: u8 = 125;
     const HOST_END: &str = "host";
     const MEMBER_END: &str = "member";
+    const STRANGER_SEED: u8 = 129;
+    const OTHER_NETWORK_SECRET: [u8; KEY_LEN] = [58; KEY_LEN];
+    const GATE_CLOSED_EVENT: &str = "transport.gate_closed";
+    const CONNECTION_OPENED_EVENT: &str = "transport.connection_opened";
+    const NEIGHBOR_UP_EVENT: &str = "gossip.neighbor_up";
+    const TOPIC_CLOSED_EVENT: &str = "gossip.topic_closed";
+    const ENDED_TOPIC_WAIT: Duration = Duration::from_secs(1);
+    const TOLD_AFTER_A_FLOOD_WITHIN: Duration = Duration::from_secs(60);
     const SECOND_PEER_SEED: u8 = 126;
     const BIND_WAIT: Duration = Duration::from_secs(5);
     const KIND_FIELD: &str = "kind";
@@ -1414,6 +1422,18 @@ mod tests {
             }
         }
 
+        /// The plan of a host that hands its run record and its transport events to the record.
+        fn reporting_to(self, report: RunRecord) -> Self {
+            Self {
+                transport: crate::net::endpoint::TransportRecord::new(
+                    Arc::clone(&report),
+                    test_salt(),
+                ),
+                report,
+                ..self
+            }
+        }
+
         fn effects(self, seen: &Seen) -> InfrastructureEffects {
             let Self {
                 seed,
@@ -1446,7 +1466,12 @@ mod tests {
                                 way_to_relays: Arc::default(),
                             }),
                             move |nonce: &mut [u8; KEY_LEN]| *nonce = [seed; KEY_LEN],
-                            |_ignored| {},
+                            {
+                                let gate_record = transport.clone();
+                                move |failure| {
+                                    gate_record.record(TransportEvent::GateClosed(failure));
+                                }
+                            },
                             crate::net::direct::HeldConnections::new(monotonic, transport),
                             crate::net::placement::EndpointPlacement::default(),
                         )
@@ -1569,7 +1594,7 @@ mod tests {
     struct Peer {
         endpoint: NodeEndpoint,
         topic: NetworkTopic,
-        _gossip: Gossip,
+        gossip: Gossip,
         _router: StartedRouter,
         report: RunRecord,
     }
@@ -1615,7 +1640,10 @@ mod tests {
                 *network_keys().gate_key(),
                 WayOut::default(),
                 move |nonce: &mut [u8; KEY_LEN]| *nonce = [seed; KEY_LEN],
-                |_ignored| {},
+                {
+                    let gate_report = Arc::clone(&report);
+                    move |failure| gate_report(TransportEvent::GateClosed(failure).into())
+                },
                 register_recording_to(Arc::clone(&report)),
                 crate::net::placement::EndpointPlacement::default(),
             )
@@ -1638,7 +1666,7 @@ mod tests {
             Self {
                 endpoint,
                 topic,
-                _gossip: gossip,
+                gossip,
                 _router: router,
                 report,
             }
@@ -1660,9 +1688,22 @@ mod tests {
         ) -> (Vec<Payload>, Result<Infrastructure, WaitMissed>) {
             let mut heard_before = Vec::new();
             let next_record = found_within(within, "host record heard at the peer", async || {
-                let Some(Ok(GossipEvent::Payload(payload))) = self.next_reported_event().await
-                else {
-                    return None;
+                let payload = match self.next_reported_event().await {
+                    Some(Ok(GossipEvent::Payload(payload))) => payload,
+                    Some(Ok(
+                        GossipEvent::Joined
+                        | GossipEvent::JoinTimedOut
+                        | GossipEvent::NeighborUp(_)
+                        | GossipEvent::NeighborDown(_),
+                    )) => return None,
+                    Some(Err(failure)) => {
+                        (self.report)(crate::event::GossipEvent::TopicFailed(failure).into());
+                        return None;
+                    }
+                    None => {
+                        (self.report)(crate::event::GossipEvent::TopicClosed.into());
+                        return std::future::pending().await;
+                    }
                 };
                 match Payload::from(*payload) {
                     Payload::Infrastructure(record) => Some(record),
@@ -2646,6 +2687,198 @@ mod tests {
             .await;
     }
 
+    /// Has an endpoint that holds another network's secret dial the target for gossip, which the target's gate closes.
+    async fn dialed_by_a_stranger(target: &BoundEndpoint) {
+        let other_network = NetworkKeys::derive(&NetworkSecret::from_bytes(OTHER_NETWORK_SECRET));
+        let stranger = NodeEndpoint::bind(
+            secret_key(STRANGER_SEED),
+            *other_network.gate_key(),
+            WayOut::default(),
+            |nonce: &mut [u8; KEY_LEN]| *nonce = [STRANGER_SEED; KEY_LEN],
+            |_ignored| {},
+            crate::net::direct::tests::unrecorded_register(),
+            crate::net::placement::EndpointPlacement::default(),
+        )
+        .await
+        .unwrap();
+        drop(
+            stranger
+                .endpoint()
+                .connect(target.addr(), GOSSIP_ALPN)
+                .await,
+        );
+    }
+
+    #[tokio::test]
+    async fn observability_decision_14_a_reporting_host_hands_its_broadcast_its_connection_and_its_gate_closing_to_its_record()
+     {
+        let scratch = Scratch::new("reporting-host");
+        scratch.configure_network();
+        scratch.certify(HOST_SEED);
+        let seen = Seen::default();
+        let (stop, stopped) = stopped_on_signal();
+        let (record, mut recorded) = recorded_events();
+        let plan = Plan {
+            stopped,
+            ..Plan::new(HOST_SEED).reporting_to(record)
+        };
+
+        let ((_printed, outcome), through_the_gate_closing) =
+            tokio::join!(run_planned(&scratch, plan, &seen), async {
+                let host = bound_endpoint(&seen, 0).await;
+                let mut peer = Peer::joined_through(PEER_SEED, &host).await;
+                peer.next_host_record(RECORD_AT_JOIN_WAIT)
+                    .await
+                    .or_fail_the_test();
+                dialed_by_a_stranger(&host).await;
+                let through_the_gate_closing =
+                    recorded_until(&mut recorded, GATE_CLOSED_EVENT, |_| true, PEER_JOIN_WAIT)
+                        .await;
+                stop.send(()).unwrap();
+                through_the_gate_closing
+            });
+
+        outcome.unwrap();
+        let (before_the_gate_closing, _fields) = through_the_gate_closing.or_fail_the_test();
+        assert_names_among(
+            &before_the_gate_closing,
+            &[BROADCAST_EVENT, CONNECTION_OPENED_EVENT],
+        );
+    }
+
+    #[tokio::test]
+    async fn observability_decision_14_a_reporting_peer_hands_what_it_joins_hears_and_refuses_to_its_record()
+     {
+        let scratch = Scratch::new("reporting-peer");
+        scratch.configure_network();
+        scratch.certify(HOST_SEED);
+        let seen = Seen::default();
+        let (stop, stopped) = stopped_on_signal();
+        let (record, mut recorded) = recorded_events();
+        let plan = Plan {
+            stopped,
+            ..Plan::new(HOST_SEED)
+        };
+
+        let ((_printed, outcome), through_the_gate_closing) =
+            tokio::join!(run_planned(&scratch, plan, &seen), async {
+                let host = bound_endpoint(&seen, 0).await;
+                let mut peer = Peer::joined_through_reporting(PEER_SEED, &host, record).await;
+                peer.next_host_record(RECORD_AT_JOIN_WAIT)
+                    .await
+                    .or_fail_the_test();
+                dialed_by_a_stranger(peer.endpoint.endpoint()).await;
+                let through_the_gate_closing =
+                    recorded_until(&mut recorded, GATE_CLOSED_EVENT, |_| true, PEER_JOIN_WAIT)
+                        .await;
+                stop.send(()).unwrap();
+                through_the_gate_closing
+            });
+
+        outcome.unwrap();
+        let (before_the_gate_closing, _fields) = through_the_gate_closing.or_fail_the_test();
+        assert_names_among(
+            &before_the_gate_closing,
+            &[
+                TOPIC_JOINED,
+                NEIGHBOR_UP_EVENT,
+                PAYLOAD_ACCEPTED,
+                CONNECTION_OPENED_EVENT,
+            ],
+        );
+    }
+
+    #[tokio::test]
+    async fn observability_decision_14_a_reporting_peer_hands_the_close_of_its_topic_to_its_record_once()
+     {
+        let scratch = Scratch::new("closed-topic");
+        scratch.configure_network();
+        scratch.certify(HOST_SEED);
+        let seen = Seen::default();
+        let (stop, stopped) = stopped_on_signal();
+        let (record, mut recorded) = recorded_events();
+        let plan = Plan {
+            stopped,
+            ..Plan::new(HOST_SEED)
+        };
+
+        let ((_printed, outcome), ()) = tokio::join!(run_planned(&scratch, plan, &seen), async {
+            let host = bound_endpoint(&seen, 0).await;
+            let mut peer = Peer::joined_through_reporting(PEER_SEED, &host, record).await;
+            peer.gossip.shutdown().await.unwrap();
+            while peer.next_host_record(ENDED_TOPIC_WAIT).await.is_ok() {}
+            stop.send(()).unwrap();
+        });
+
+        outcome.unwrap();
+        let closes = crate::net::direct::tests::recorded_so_far(&mut recorded)
+            .iter()
+            .filter(|(name, _fields)| *name == TOPIC_CLOSED_EVENT)
+            .count();
+        assert_eq!(closes, 1);
+    }
+
+    #[tokio::test]
+    async fn observability_decision_14_a_reporting_peer_hands_the_failure_of_its_topic_to_its_record()
+     {
+        let scratch = Scratch::new("failed-topic");
+        scratch.configure_network();
+        scratch.certify(HOST_SEED);
+        let seen = Seen::default();
+        let (stop, stopped) = stopped_on_signal();
+        let (record, mut recorded) = recorded_events();
+        let plan = Plan {
+            stopped,
+            ..Plan::new(HOST_SEED)
+        };
+
+        let ((_printed, outcome), told_through_the_failure) =
+            tokio::join!(run_planned(&scratch, plan, &seen), async {
+                let host = bound_endpoint(&seen, 0).await;
+                let publisher = Peer::joined_through(SECOND_PEER_SEED, &host).await;
+                let mut peer = Peer::joined_through_reporting(PEER_SEED, &host, record).await;
+                presence_flood_below(FROZEN_CLOCK_MS, async |seq| {
+                    publisher
+                        .topic
+                        .broadcast(&secret_key(PEER_SEED), peer_presence_at(seq))
+                        .await
+                        .unwrap();
+                })
+                .await;
+                flood_received_by(&peer.gossip).await;
+                let told_through_the_failure = answered_within(
+                    TOLD_AFTER_A_FLOOD_WITHIN,
+                    "failure of the lagged topic told by the peer",
+                    async {
+                        let mut told = Vec::new();
+                        while !told.contains(&TOPIC_FAILED) {
+                            drop(peer.next_host_record(ENDED_TOPIC_WAIT).await);
+                            told.extend(
+                                crate::net::direct::tests::recorded_so_far(&mut recorded)
+                                    .into_iter()
+                                    .map(|(name, _fields)| name),
+                            );
+                        }
+                    },
+                )
+                .await;
+                stop.send(()).unwrap();
+                told_through_the_failure
+            });
+
+        outcome.unwrap();
+        told_through_the_failure.or_fail_the_test();
+    }
+
+    fn assert_names_among(events: &[RecordedEvent], names: &[&str]) {
+        for name in names {
+            assert!(
+                events.iter().any(|(recorded, _fields)| recorded == name),
+                "no {name} among {events:?}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn spec_3_8_a_host_goes_on_reaching_a_card_killed_and_started_again_after_its_introduce()
     {
@@ -2663,12 +2896,7 @@ mod tests {
         let plan = Plan {
             stopped,
             monotonic: clock.monotonic(),
-            report: events.record_of(HOST_END),
-            transport: crate::net::endpoint::TransportRecord::new(
-                events.record_of(HOST_END),
-                test_salt(),
-            ),
-            ..Plan::new(HOST_SEED)
+            ..Plan::new(HOST_SEED).reporting_to(events.record_of(HOST_END))
         };
 
         let ((_printed, outcome), (introduced, heard_after_the_introduce)) =
