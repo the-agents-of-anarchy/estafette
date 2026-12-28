@@ -142,7 +142,7 @@ Three things:
 | The invitation | `estafette network show-invitation local` prints it | straight into a file on the server |
 | The card she shows, if she [shows one](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#show-the-others-a-card) | the file you gave her, such as `anna.card.md` | as a file, with `scp` |
 
-The key is one line of text. It goes as it is, and nothing is converted. Whoever has it is her, and whoever has the invitation can join your network. The card holds nothing secret. Her name goes over in no file: you tell it to her again.
+The key is one line of digits. Its file is copied as it is; the key gets its beginning, `estafette-key-1:`, only where it is handed in. Whoever has it is her, and whoever has the invitation can join your network. The card holds nothing secret. Her name goes over in no file: you tell it to her again.
 
 If `XDG_DATA_HOME` is set on the laptop, the key stands under it in place of `~/.local/share`. If `ESTAFETTE_CARDS_DIR` is set, the key is `local/anna.key` in the directory it names.
 
@@ -711,7 +711,7 @@ Where the trouble is, while an agent runs somewhere, run:
 estafette doctor local
 ```
 
-After the names of its debug files it prints a line for each check, with `pass` or `fail` and the reason, and exits with status 3 if one failed. There are five: `config`, `cards`, `sidecars`, `relays`, and `peers`. Where `ESTAFETTE_KEY` holds a key, `key` takes the place of `cards` and `sidecars`, so there are four, and in a network without a host three, because `peers` is left out. Where it holds something else, `key` fails and there are four, with a host or without. A variable that is set and empty counts as not set. Where no network is here yet, it stops early.
+After the names of its debug files it prints a line for each check, with `pass` or `fail` and the reason, and exits with status 3 if one failed. There are five: `config`, `cards`, `sidecars`, `relays`, and `peers`. Where `ESTAFETTE_KEY` holds a key, `key` takes the place of `cards` and `sidecars`, so there are four, and in a network without a host three, because `peers` is left out. Where it holds something else, `key` fails and there are four, with a host or without. A variable that is empty or holds blanks alone counts as not set. Where no network is here yet, it stops early.
 
 | Line | What a `fail` means |
 |---|---|
