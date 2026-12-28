@@ -5396,8 +5396,10 @@ pub(crate) mod tests {
                 let server = server.clone();
                 async move {
                     refusing_once.endpoint().accept().await.unwrap().refuse();
-                    let let_in = refusing_once.endpoint().accept().await.unwrap();
-                    server.accept(let_in.await.unwrap()).await
+                    while let Some(let_in) = refusing_once.endpoint().accept().await {
+                        let server = server.clone();
+                        tokio::spawn(async move { server.accept(let_in.await.unwrap()).await });
+                    }
                 }
             });
 
@@ -7514,6 +7516,8 @@ pub(crate) mod tests {
 
     /// How long a Message has been under way when the news of its receiver's next process comes, about as long as a session takes to announce itself.
     const NEWS_COMES_AFTER: Duration = Duration::from_secs(3);
+    /// How long a question has been under way when it is refused, within every answer's time.
+    const REFUSED_AFTER: Duration = Duration::from_secs(1);
 
     #[tokio::test]
     async fn spec_3_10_a_message_sent_again_to_the_next_process_waits_no_longer_than_its_first_acknowledgement_was_due()
@@ -7537,6 +7541,42 @@ pub(crate) mod tests {
 
         assert_eq!(answered, Err(DirectError::Timeout));
         assert_eq!(under_way.server.connections(), 2);
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_a_question_put_once_more_waits_no_longer_than_its_first_answer_was_due()
+     {
+        for (asked, answer_due) in [
+            (Asked::Probe, SPEC_PROBE_TIMEOUT),
+            (Asked::Introduce, SPEC_ACK_TIMEOUT),
+        ] {
+            let refuses = Arc::new(tokio::sync::Notify::new());
+            let under_way = under_way_to(
+                vec![
+                    StreamScript::ResetOnceTold(Arc::clone(&refuses)),
+                    StreamScript::Silent,
+                ],
+                |client, peer| async move { asked.put_to(peer, &client, true).await },
+            )
+            .await;
+            under_way.clock.move_forward(REFUSED_AFTER);
+
+            refuses.notify_one();
+            streams_taken_by(&under_way.server, 2).await;
+            under_way
+                .clock
+                .move_late_past(under_way.connected_at.checked_add(answer_due).unwrap());
+            let answered = answered_within(
+                DIRECT_ANSWER_WAIT,
+                "the end of a question whose answer is overdue",
+                under_way.sending,
+            )
+            .await
+            .or_fail_the_test()
+            .unwrap();
+
+            assert_eq!(answered, Err(DirectError::Timeout), "{asked:?}");
+        }
     }
 
     #[tokio::test]

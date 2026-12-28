@@ -795,10 +795,10 @@ pub(super) mod tests {
     use crate::event::{Event, EventFields, RunRecord, TransportEvent};
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN, IROH_DOCUMENTED_CLOSE_LATENCY, PAYLOAD_ACCEPTED,
-        REQUEST_SENT, SPEC_DEAF_TIMEOUT, SPEC_PROBE_TIMEOUT, SPEC_STATE_SNAPSHOT_INTERVAL,
-        START_MOMENT, STATE_COUNTERS, closed_within_the_documented_latency,
-        counters_snapshot_one_interval_on, deadline_of_the_gossip_join_timeout, dropping_transport,
-        field, test_salt, was_taken_at,
+        REQUEST_SENT, SPEC_CONNECT_TIMEOUT, SPEC_DEAF_TIMEOUT, SPEC_PROBE_TIMEOUT,
+        SPEC_STATE_SNAPSHOT_INTERVAL, START_MOMENT, STATE_COUNTERS,
+        closed_within_the_documented_latency, counters_snapshot_one_interval_on,
+        deadline_of_the_gossip_join_timeout, dropping_transport, field, test_salt, was_taken_at,
     };
     use crate::net::direct::{
         ClientTimeouts, DirectClient, DirectError, DirectHost, DirectServer, HeldConnections,
@@ -5826,18 +5826,52 @@ pub(super) mod tests {
         }
     }
 
+    /// The loop that holds the word of a later session of the peer's key which nothing reaches, while the earlier one refuses every dial.
+    async fn beside_a_later_session_out_of_reach(
+        scratch: &Scratch,
+    ) -> (LoopListingAPeer, Refusing) {
+        let (mut listing, refusing) = refused_by_the_earlier_session(scratch).await;
+        listing
+            .takes_the_word_of_the_later_session(Addr::from_endpoint_report(
+                [],
+                [LOOPBACK_ANY_PORT.parse().unwrap()],
+            ))
+            .await;
+        (listing, refusing)
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_a_question_the_leaving_session_goes_on_refusing_ends_when_the_time_of_its_first_dial_does()
+     {
+        for ((request, kind), dial_ends_within) in every_question()
+            .into_iter()
+            .zip([SPEC_PROBE_TIMEOUT, SPEC_CONNECT_TIMEOUT])
+        {
+            let scratch = Scratch::new("refused-on").await;
+            let (mut listing, _refusing) = beside_a_later_session_out_of_reach(&scratch).await;
+            let dial_ends_at = later_by(listing.clock.now(), dial_ends_within);
+
+            listing.presence_loop.send_requests(vec![request]);
+            listing.pauses_after_a_failure().await;
+            listing.clock.move_late_past(dial_ends_at);
+            let outcomes = listing.answer_applied(kind).await;
+
+            assert_eq!(outcomes, [DirectOutcome::Failed], "{kind:?}");
+            assert_eq!(
+                listing.said_of_the_peer(),
+                (Status::Unreachable, 1),
+                "{kind:?}"
+            );
+            drop(scratch);
+        }
+    }
+
     #[tokio::test]
     async fn doubled_key_decision_11_a_session_that_stops_ends_a_question_the_leaving_one_goes_on_refusing()
      {
         for (request, kind) in every_question() {
             let scratch = Scratch::new("stop-refused").await;
-            let (mut listing, _refusing) = refused_by_the_earlier_session(&scratch).await;
-            listing
-                .takes_the_word_of_the_later_session(Addr::from_endpoint_report(
-                    [],
-                    [LOOPBACK_ANY_PORT.parse().unwrap()],
-                ))
-                .await;
+            let (listing, _refusing) = beside_a_later_session_out_of_reach(&scratch).await;
             let client = Arc::clone(&listing.presence_loop.client);
             let clients_held_before_the_request = Arc::strong_count(&client);
 
