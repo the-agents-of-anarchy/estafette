@@ -162,7 +162,7 @@ impl Session {
         }
     }
 
-    /// Looks at the file linked as the claimed node's card, once for the call of a tool, and waits for what the look finds no longer than `LOOK_ENDS_WITHIN`, or not at all where no card is linked or claimed.
+    /// Looks at the claimed node's linked card and waits for that look no longer than `LOOK_ENDS_WITHIN`, returning at once where a look is under way or no card is linked or claimed.
     pub async fn look_at_card(&self) {
         if let Ok(node) = self.node() {
             node.look_at_card(&*self.monotonic).await;

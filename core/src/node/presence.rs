@@ -285,7 +285,7 @@ impl Node {
             .change(|table| table.member_met(name, now_ms))
     }
 
-    /// Every member met since the start that is not here now, the last heard first.
+    /// The members away as `PeerTable::members_away` chooses them, the last heard first.
     #[must_use]
     pub fn members_away(&self) -> Vec<MetMember> {
         let now_ms = self.state.now_ms();
