@@ -1205,7 +1205,7 @@ mod tests {
     const NEIGHBOR_UP_EVENT: &str = "gossip.neighbor_up";
     const TOPIC_CLOSED_EVENT: &str = "gossip.topic_closed";
     const ENDED_TOPIC_WAIT: Duration = Duration::from_secs(1);
-    const TOLD_AFTER_A_FLOOD_WITHIN: Duration = Duration::from_secs(60);
+    const TOPIC_END_TOLD_WITHIN: Duration = Duration::from_secs(60);
     const SECOND_PEER_SEED: u8 = 126;
     const BIND_WAIT: Duration = Duration::from_secs(5);
     const KIND_FIELD: &str = "kind";
@@ -2802,18 +2802,22 @@ mod tests {
             ..Plan::new(HOST_SEED)
         };
 
-        let ((_printed, outcome), ()) = tokio::join!(run_planned(&scratch, plan, &seen), async {
-            let host = bound_endpoint(&seen, 0).await;
-            let mut peer = Peer::joined_through_reporting(PEER_SEED, &host, record).await;
-            peer.gossip.shutdown().await.unwrap();
-            while peer.next_host_record(ENDED_TOPIC_WAIT).await.is_ok() {}
-            stop.send(()).unwrap();
-        });
+        let ((_printed, outcome), told_through_the_close) =
+            tokio::join!(run_planned(&scratch, plan, &seen), async {
+                let host = bound_endpoint(&seen, 0).await;
+                let mut peer = Peer::joined_through_reporting(PEER_SEED, &host, record).await;
+                peer.gossip.shutdown().await.unwrap();
+                let told_through_the_close =
+                    told_while_hearing_until(&mut peer, &mut recorded, TOPIC_CLOSED_EVENT).await;
+                stop.send(()).unwrap();
+                told_through_the_close
+            });
 
         outcome.unwrap();
-        let closes = crate::net::direct::tests::recorded_so_far(&mut recorded)
-            .iter()
-            .filter(|(name, _fields)| *name == TOPIC_CLOSED_EVENT)
+        let closes = told_through_the_close
+            .or_fail_the_test()
+            .into_iter()
+            .filter(|name| *name == TOPIC_CLOSED_EVENT)
             .count();
         assert_eq!(closes, 1);
     }
@@ -2846,22 +2850,8 @@ mod tests {
                 })
                 .await;
                 flood_received_by(&peer.gossip).await;
-                let told_through_the_failure = answered_within(
-                    TOLD_AFTER_A_FLOOD_WITHIN,
-                    "failure of the lagged topic told by the peer",
-                    async {
-                        let mut told = Vec::new();
-                        while !told.contains(&TOPIC_FAILED) {
-                            drop(peer.next_host_record(ENDED_TOPIC_WAIT).await);
-                            told.extend(
-                                crate::net::direct::tests::recorded_so_far(&mut recorded)
-                                    .into_iter()
-                                    .map(|(name, _fields)| name),
-                            );
-                        }
-                    },
-                )
-                .await;
+                let told_through_the_failure =
+                    told_while_hearing_until(&mut peer, &mut recorded, TOPIC_FAILED).await;
                 stop.send(()).unwrap();
                 told_through_the_failure
             });
@@ -2870,6 +2860,32 @@ mod tests {
         told_through_the_failure.or_fail_the_test();
     }
 
+    /// The names the peer hands to its record while it hears, through the hearing after which the awaited one is among them.
+    async fn told_while_hearing_until(
+        peer: &mut Peer,
+        recorded: &mut tokio::sync::mpsc::UnboundedReceiver<RecordedEvent>,
+        awaited: &str,
+    ) -> Result<Vec<&'static str>, WaitMissed> {
+        answered_within(
+            TOPIC_END_TOLD_WITHIN,
+            &format!("{awaited} told by the peer"),
+            async {
+                let mut told = Vec::new();
+                while !told.contains(&awaited) {
+                    drop(peer.next_host_record(ENDED_TOPIC_WAIT).await);
+                    told.extend(
+                        crate::net::direct::tests::recorded_so_far(recorded)
+                            .into_iter()
+                            .map(|(name, _fields)| name),
+                    );
+                }
+                told
+            },
+        )
+        .await
+    }
+
+    /// Fails the test, naming the events, when one of the names is borne by none of them.
     fn assert_names_among(events: &[RecordedEvent], names: &[&str]) {
         for name in names {
             assert!(
