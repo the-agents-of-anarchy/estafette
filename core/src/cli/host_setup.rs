@@ -29,7 +29,9 @@ use crate::crypto::{
     verify_host_certificate,
 };
 use crate::dirs::{Directories, host_certificate_file_name, host_key_file_name};
-use crate::event::{LOSS_OF_AN_UNRECORDED_LINE, LeftToDo, ProcessEvent, write_run_record};
+use crate::event::{
+    LOSS_OF_AN_UNRECORDED_LINE, LeftToDo, ProcessEvent, RunRecord, write_run_record,
+};
 use crate::handle::Handle;
 use crate::invite::{InviteError, parse_with_prefix, render_with_prefix};
 use crate::keys::{
@@ -498,14 +500,15 @@ pub fn prepared_host_in(handed: Option<&str>) -> Result<PreparedHost, SetupLineR
 ///
 /// # Errors
 ///
-/// Returns [`NetworkCommandError`] naming a standing file that holds another value than the line, in which case nothing is written, or the file that could not be read or written.
+/// Returns [`NetworkCommandError`] naming a standing file that holds another value than the line, in which case nothing is written, or a file that could not be read, or written where the host cannot start without it.
 pub fn write_host_files(
     prepared: &PreparedHost,
     directories: &Directories,
     filesystem: &impl NetworkFilesystem,
     now_unix_seconds: u64,
+    report: &RunRecord,
 ) -> Result<(), NetworkCommandError> {
-    place_host_files(prepared, directories, filesystem, now_unix_seconds)
+    place_host_files(prepared, directories, filesystem, now_unix_seconds, report)
         .map_err(NetworkCommandError)
 }
 
@@ -515,6 +518,7 @@ fn place_host_files(
     directories: &Directories,
     filesystem: &impl NetworkFilesystem,
     now_unix_seconds: u64,
+    report: &RunRecord,
 ) -> Result<(), Failure> {
     let network = &prepared.network;
     let config_file = directories.network_config_file(network);
@@ -535,15 +539,16 @@ fn place_host_files(
             prepared.require_own(file, &path, &text)?;
         }
     }
-    name_host_in_network_file(prepared, &config_file, filesystem, now_unix_seconds)
+    name_host_in_network_file(prepared, &config_file, filesystem, now_unix_seconds, report)
 }
 
-/// Makes the network's file name this host as it serves, writing a new file where none stands and leaving one that names it so.
+/// Makes the network's file name this host as it serves, writing a new file where none stands, leaving one that names it so, and telling the run record where a standing one does not take the change.
 fn name_host_in_network_file(
     prepared: &PreparedHost,
     config_file: &Path,
     filesystem: &impl NetworkFilesystem,
     now_unix_seconds: u64,
+    report: &RunRecord,
 ) -> Result<(), Failure> {
     let text_naming_this_host = |config: &NetworkConfig| {
         config
@@ -566,9 +571,11 @@ fn name_host_in_network_file(
     if named == standing.validated_text(config_file)? {
         return Ok(());
     }
-    filesystem
-        .replace_file(config_file, &named)
-        .map_err(io_failure(config_file))
+    if let Err(source) = filesystem.replace_file(config_file, &named) {
+        let path = config_file.to_owned();
+        report(ProcessEvent::HostNotNamedInNetworkFile { path, source }.into());
+    }
+    Ok(())
 }
 
 /// Writes a new file readable by its owner alone, in a private directory, returning the text of the one that another start wrote there first, none where this start wrote its own.
@@ -787,7 +794,8 @@ mod tests {
     fn refusal_on(disk: &ContestedDisk<'_>) -> String {
         let line = render_with_prefix(SETUP_LINE_PREFIX, &certified_setup()).unwrap();
         let prepared = prepared_host_in(Some(&line)).ok().unwrap();
-        write_host_files(&prepared, &directories(), disk, 1)
+        let unheard: RunRecord = std::sync::Arc::new(|_event| {});
+        write_host_files(&prepared, &directories(), disk, 1, &unheard)
             .unwrap_err()
             .to_string()
     }

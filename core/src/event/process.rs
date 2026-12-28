@@ -63,6 +63,7 @@ super::event_names! {
         NetworkCreated => "process.network_created",
         HostPrepared => "process.host_prepared",
         HostLineNotWritten => "process.host_line_not_written",
+        HostNotNamedInNetworkFile => "process.host_not_named_in_network_file",
         NetworkServedFromMemory => "process.network_served_from_memory",
         InvitedHostsNotMoved => "process.invited_hosts_not_moved",
         FirstHostInvited => "process.first_host_invited",
@@ -153,6 +154,8 @@ pub enum ProcessEvent {
     },
     /// Standard output did not take the address line of the host being run.
     HostLineNotWritten(io::Error),
+    /// The standing file of the network did not take the name of the host being run.
+    HostNotNamedInNetworkFile { path: PathBuf, source: io::Error },
     /// The disk could not take the file of the network an invitation names, so the process alone holds what the file lacks.
     NetworkServedFromMemory {
         network: Handle,
@@ -333,6 +336,16 @@ const fn trace_file_word(file: TraceFileKind) -> &'static str {
     }
 }
 
+/// The line of a host that goes on past what it could not write.
+fn goes_on_line(unwritten: &str, source: &io::Error) -> String {
+    format!("cannot write {unwritten}: {source}; the host goes on")
+}
+
+/// The line of a host that the standing file of its network did not take.
+fn not_named_line(path: &Path, source: &io::Error) -> String {
+    goes_on_line(&format!("this host into {}", path.display()), source)
+}
+
 /// What is said of the part of a network that one process alone holds, with what would keep it.
 fn served_from_memory_line(
     network: &Handle,
@@ -372,6 +385,7 @@ impl AreaEvent for ProcessEvent {
             Self::NetworkCreated { .. } => ProcessEventName::NetworkCreated,
             Self::HostPrepared { .. } => ProcessEventName::HostPrepared,
             Self::HostLineNotWritten(_) => ProcessEventName::HostLineNotWritten,
+            Self::HostNotNamedInNetworkFile { .. } => ProcessEventName::HostNotNamedInNetworkFile,
             Self::NetworkServedFromMemory { .. } => ProcessEventName::NetworkServedFromMemory,
             Self::InvitedHostsNotMoved { .. } => ProcessEventName::InvitedHostsNotMoved,
             Self::FirstHostInvited { .. } => ProcessEventName::FirstHostInvited,
@@ -445,9 +459,8 @@ impl AreaEvent for ProcessEvent {
                 left_to_do.as_line_end(network),
                 network = network.as_str()
             )),
-            Self::HostLineNotWritten(source) => Some(format!(
-                "cannot write the host address line: {source}; the host goes on"
-            )),
+            Self::HostLineNotWritten(source) => Some(goes_on_line("the host address line", source)),
+            Self::HostNotNamedInNetworkFile { path, source } => Some(not_named_line(path, source)),
             Self::ProxyPassedOver { variable } => Some(format!(
                 "estafette cannot use the proxy in {variable}, whose address names another kind of proxy than http://, and goes on without it: through the next proxy variable, or directly"
             )),
@@ -519,6 +532,7 @@ impl AreaEvent for ProcessEvent {
             | Self::NetworkCreated { .. }
             | Self::HostPrepared { .. }
             | Self::HostLineNotWritten(_)
+            | Self::HostNotNamedInNetworkFile { .. }
             | Self::NetworkServedFromMemory { .. }
             | Self::InvitedHostsNotMoved { .. }
             | Self::FirstHostInvited { .. }

@@ -1448,6 +1448,7 @@ fn run_prepared_host_command(
                 &directories,
                 &filesystem,
                 unix_seconds_of(SystemTime::now())?,
+                &process.record,
             )
             .map_err(CommandLineFailure::Network)?;
             serve_infrastructure(
@@ -2970,6 +2971,25 @@ mod tests {
         told: Vec<String>,
     }
 
+    /// The command line of a prepared host on the loopback address, serving behind a proxy that reaches it on the port.
+    #[cfg(feature = "relay")]
+    fn run_prepared_host_behind_a_proxy(port: u16) -> PreparedHostCommand {
+        let port = port.to_string();
+        let Command::PreparedHost(prepared) = EstafetteArguments::try_parse_from([
+            "estafette",
+            "run-prepared-host",
+            "127.0.0.1",
+            "--behind-proxy",
+            &port,
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("run-prepared-host parses as the prepared host command");
+        };
+        prepared
+    }
+
     /// Runs the host command that `run` calls, on the given trace effects.
     #[cfg(feature = "relay")]
     fn host_run_on(
@@ -3084,19 +3104,8 @@ mod tests {
             _ => scratch_variables(variable),
         };
         let proxy_port_taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = proxy_port_taken.local_addr().unwrap().port().to_string();
-        let Command::PreparedHost(prepared) = EstafetteArguments::try_parse_from([
-            "estafette",
-            "run-prepared-host",
-            "127.0.0.1",
-            "--behind-proxy",
-            &port,
-        ])
-        .unwrap()
-        .command
-        else {
-            panic!("run-prepared-host parses as the prepared host command");
-        };
+        let prepared =
+            run_prepared_host_behind_a_proxy(proxy_port_taken.local_addr().unwrap().port());
 
         let run = host_run_on(&trace_effects_of_a_full_disk(), |printed, told, setup| {
             run_prepared_host_command(&prepared, environment, printed, told, setup)
@@ -3118,6 +3127,53 @@ mod tests {
         );
         assert!(run.printed.starts_with("estafette-host-1:"));
         assert_eq!(run.status, 1);
+    }
+
+    #[cfg(feature = "relay")]
+    #[test]
+    fn spec_3_14_a_prepared_host_whose_standing_network_file_takes_no_write_says_so_and_goes_on() {
+        const SCRATCH_PREFIX: &str = "estafette-prepared-host-with-a-standing-file";
+        let (scratch, scratch_variables) = scratch_environment(SCRATCH_PREFIX);
+        run_on_scratch_network(&scratch_variables, &["network", "create", "lab"]);
+        let networks = scratch.0.join("c/estafette/networks");
+        let file_without_the_host = std::fs::read_to_string(networks.join("lab.toml")).unwrap();
+        let setup_line = run_on_scratch_network(
+            &scratch_variables,
+            &["network", "prepare-host", "lab", "relay.example"],
+        );
+        std::fs::write(networks.join("lab.toml"), file_without_the_host).unwrap();
+        let environment = |variable: Variable| match variable {
+            host_setup::HOST_SETUP_VARIABLE => Some(OsString::from(setup_line.trim_end())),
+            _ => scratch_variables(variable),
+        };
+        let proxy_port_taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let prepared =
+            run_prepared_host_behind_a_proxy(proxy_port_taken.local_addr().unwrap().port());
+
+        set_mode(&networks, 0o500);
+        let run = host_run_on(
+            &TraceEffects::of_the_operating_system(trace_clocks_started_now()),
+            |printed, told, setup| {
+                run_prepared_host_command(&prepared, environment, printed, told, setup)
+            },
+        );
+        set_mode(&networks, 0o700);
+
+        let [_debug_trace, not_named, no_relay] = run.told.as_slice() else {
+            panic!(
+                "the trace, a line on the network file and the refusal of the taken port: {:?}",
+                run.told
+            );
+        };
+        assert!(
+            not_named.starts_with("cannot write this host into ")
+                && not_named.ends_with("; the host goes on"),
+            "{not_named}"
+        );
+        assert!(
+            no_relay.starts_with("the embedded relay did not start: "),
+            "{no_relay}"
+        );
     }
 
     /// Runs `run-infrastructure` for a new network `lab` with a runtime base of its own, once `lay_out` has left it as the test wants it.
