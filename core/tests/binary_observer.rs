@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 #[path = "common/bounded_command.rs"]
 mod bounded_command;
 mod common;
-#[path = "common/core_limit.rs"]
-mod core_limit;
+#[path = "common/process_limits.rs"]
+mod process_limits;
 #[path = "common/runtime_directory.rs"]
 mod runtime_directory;
 #[path = "common/telling_ps.rs"]
@@ -39,11 +39,11 @@ use bounded_command::{
     COMMAND_ENDS_WITHIN, OutputWithinBound, SIGNAL_COMMAND, reaped_within, wait_with_output_within,
 };
 use common::this_process_directory;
-use core_limit::{
-    CORE_LIMIT_WITHOUT_A_DUMP, RAISED_CORE_LIMIT, UNRAISABLE_CORE_LIMIT, under_core_limit,
-};
 use member_events::{COUNTERS_EVENT, MemberEvents};
 use node_start::{NODE_START_MOMENT, is_counters_snapshot_of_moment};
+use process_limits::{
+    CORE_LIMIT_WITHOUT_A_DUMP, RAISED_CORE_LIMIT, UNRAISABLE_CORE_LIMIT, under_core_limit,
+};
 use since_every_frame::SPEC_SINCE_EVERY_FRAME;
 use telling_ps::{CORE_LIMIT_TOLD_FILE, search_path_to_a_telling_ps};
 

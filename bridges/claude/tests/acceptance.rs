@@ -17,15 +17,15 @@ use common::{
     BRIDGE, BRIDGE_ALIVE_EVENT, Fixture, bridge_alive_line_stamped_from, bridge_events_lines,
     events_lines_of, watch_each_file_in,
 };
-use core_limit::{
-    CORE_LIMIT_WITHOUT_A_DUMP, RAISED_CORE_LIMIT, UNRAISABLE_CORE_LIMIT, under_core_limit,
-};
 use estafette_bridge_claude::discover::Pid;
 use estafette_bridge_claude::doctor::dropped_frames_path;
 use estafette_private_entry::{OWNER_ONLY_FILE_MODE, create_unique_temporary_file};
 use estafette_trace::{Program, TraceDirectory, VARIABLES, Variable, events_trace_file_name};
 use estafette_trace_reader::{WritingProcess, parse_trace_lines};
 use file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
+use process_limits::{
+    CORE_LIMIT_WITHOUT_A_DUMP, RAISED_CORE_LIMIT, UNRAISABLE_CORE_LIMIT, under_core_limit,
+};
 use rust_sources::rust_sources_beneath;
 use serde_json::{Value, json};
 #[cfg(target_os = "macos")]
@@ -37,11 +37,11 @@ mod bounded_command;
 #[path = "common/called_programs.rs"]
 mod called_programs;
 mod common;
-#[path = "../../../core/tests/common/core_limit.rs"]
-mod core_limit;
 #[cfg(test)]
 #[path = "../../../core/tests/support/file_growth.rs"]
 mod file_growth;
+#[path = "../../../core/tests/common/process_limits.rs"]
+mod process_limits;
 #[cfg(test)]
 #[path = "../../../core/tests/common/rust_sources.rs"]
 mod rust_sources;
