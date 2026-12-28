@@ -590,8 +590,11 @@ fn run_traced<StandardError: Write + Send + 'static>(
 enum TracedCommand {
     /// It serves the network it is told of or handed.
     Serving(ServingCommand),
-    /// Its command line, or the line it is handed, names its network, and the command line parses it by this name.
-    NamingItsNetwork(&'static str),
+    /// Its command line, or the line it is handed, names its network, the command line parses it by this name, and it treats an unwritable data directory as told.
+    NamingItsNetwork {
+        name: &'static str,
+        unwritable_data: UnwritableBase,
+    },
 }
 
 impl TracedCommand {
@@ -599,8 +602,20 @@ impl TracedCommand {
     const fn of_observer(command: &ObserverCommand) -> Self {
         match command {
             ObserverCommand::ShowPeers { .. } => Self::Serving(ServingCommand::ShowPeers),
-            ObserverCommand::Tail { .. } => Self::NamingItsNetwork(command.name()),
+            ObserverCommand::Tail { .. } => Self::NamingItsNetwork {
+                name: command.name(),
+                unwritable_data: UnwritableBase::EndsTheCommand,
+            },
             ObserverCommand::TestSend { .. } => Self::Serving(ServingCommand::TestSend),
+        }
+    }
+
+    /// The command of that name running a host, which nobody watches, so it does without a data directory it cannot write.
+    #[cfg(feature = "relay")]
+    const fn of_host(name: &'static str) -> Self {
+        Self::NamingItsNetwork {
+            name,
+            unwritable_data: UnwritableBase::IsDoneWithout,
         }
     }
 
@@ -608,16 +623,16 @@ impl TracedCommand {
     const fn name(self) -> &'static str {
         match self {
             Self::Serving(command) => command.name(),
-            Self::NamingItsNetwork(name) => name,
+            Self::NamingItsNetwork { name, .. } => name,
         }
     }
 
-    /// The base directories the command does without where they cannot be written: the config directory where an invitation stands in for the network's file, and the data directory in a session, which its harness starts and nobody types, and in the doctor, which judges whether one can start.
+    /// The base directories the command does without where they cannot be written: the config directory where an invitation stands in for the network's file, and the data directory in a session and in a host, which nobody types or watches, and in the doctor, which judges whether a session can start.
     const fn unwritable_bases(self, handed: Option<&HandedInvitation>) -> UnwritableBases {
         UnwritableBases {
             config: match (self, handed) {
                 (Self::Serving(_), Some(_)) => UnwritableBase::IsDoneWithout,
-                (Self::Serving(_), None) | (Self::NamingItsNetwork(_), _) => {
+                (Self::Serving(_), None) | (Self::NamingItsNetwork { .. }, _) => {
                     UnwritableBase::EndsTheCommand
                 }
             },
@@ -625,8 +640,12 @@ impl TracedCommand {
                 Self::Serving(ServingCommand::Mcp | ServingCommand::Doctor) => {
                     UnwritableBase::IsDoneWithout
                 }
-                Self::Serving(ServingCommand::ShowPeers | ServingCommand::TestSend)
-                | Self::NamingItsNetwork(_) => UnwritableBase::EndsTheCommand,
+                Self::Serving(ServingCommand::ShowPeers | ServingCommand::TestSend) => {
+                    UnwritableBase::EndsTheCommand
+                }
+                Self::NamingItsNetwork {
+                    unwritable_data, ..
+                } => unwritable_data,
             },
         }
     }
@@ -1383,7 +1402,7 @@ fn run_infrastructure_command(
 ) -> ExitStatus {
     let filesystem = setup.filesystem;
     run_traced(
-        TracedCommand::NamingItsNetwork(infra::RUN_INFRASTRUCTURE_COMMAND),
+        TracedCommand::of_host(infra::RUN_INFRASTRUCTURE_COMMAND),
         command.debug().tracing(),
         environment,
         CardsDirectoryOverride::NotOffered,
@@ -1422,7 +1441,7 @@ fn run_prepared_host_command(
     };
     let filesystem = setup.filesystem;
     run_traced(
-        TracedCommand::NamingItsNetwork(host_setup::RUN_PREPARED_HOST_COMMAND),
+        TracedCommand::of_host(host_setup::RUN_PREPARED_HOST_COMMAND),
         debug.tracing(),
         environment,
         CardsDirectoryOverride::NotOffered,
@@ -2605,7 +2624,10 @@ mod tests {
             scratch_environment(SCRATCH_PREFIX);
 
         let status = run_traced(
-            TracedCommand::NamingItsNetwork(SPEC_COMMAND),
+            TracedCommand::NamingItsNetwork {
+                name: SPEC_COMMAND,
+                unwritable_data: UnwritableBase::EndsTheCommand,
+            },
             Tracing::Debug,
             &environment,
             CardsDirectoryOverride::Offered(None),
@@ -2884,25 +2906,27 @@ mod tests {
         }
     }
 
+    /// Runs the network command line on the scratch machine and returns what it wrote to standard output.
     #[cfg(feature = "relay")]
-    #[test]
-    fn spec_3_14_run_infrastructure_without_a_certificate_prints_the_host_line_and_exits_1() {
-        const SCRATCH_PREFIX: &str = "estafette-infra-main";
+    fn run_on_scratch_network(
+        environment: &impl Fn(Variable) -> Option<OsString>,
+        arguments: &[&str],
+    ) -> String {
         const SECRET_SEED_BYTE: u8 = 3;
-        let (_scratch_removed_when_the_test_ends, environment) =
-            scratch_environment(SCRATCH_PREFIX);
-        let created = EstafetteArguments::try_parse_from(["estafette", "network", "create", "lab"])
+        let command_line = std::iter::once("estafette").chain(arguments.iter().copied());
+        let Command::Network { command } = EstafetteArguments::try_parse_from(command_line)
             .unwrap()
-            .command;
-        let Command::Network { command } = created else {
-            panic!("network create parses as a network command");
+            .command
+        else {
+            panic!("{arguments:?} parses as a network command");
         };
         let directories = Directories::establish(
-            &environment,
+            environment,
             &filesystem_of_this_process(),
             CardsDirectoryOverride::Offered(None),
         )
         .unwrap();
+        let mut printed = Vec::new();
         network::run(
             &command,
             &NetworkSources {
@@ -2912,10 +2936,16 @@ mod tests {
             &filesystem_of_this_process(),
             |bytes| *bytes = [SECRET_SEED_BYTE; KEY_LEN],
             SECONDS_AFTER_EPOCH,
-            &mut Vec::new(),
+            &mut printed,
             &mut Vec::new(),
         )
         .unwrap();
+        String::from_utf8(printed).unwrap()
+    }
+
+    /// The infrastructure command for network `lab` on a loopback address, its domain `relay.example`.
+    #[cfg(feature = "relay")]
+    fn run_infrastructure_of_lab() -> InfrastructureCommand {
         let Command::Infrastructure(infrastructure) = EstafetteArguments::try_parse_from([
             "estafette",
             "run-infrastructure",
@@ -2928,33 +2958,174 @@ mod tests {
         else {
             panic!("run-infrastructure parses as the infrastructure command");
         };
+        infrastructure
+    }
+
+    /// The trace effects of a disk on which no trace file can be made.
+    #[cfg(feature = "relay")]
+    fn trace_effects_of_a_full_disk() -> TraceEffects {
+        TraceEffects {
+            create_file: Arc::new(|_path| Err(io::ErrorKind::StorageFull.into())),
+            ..TraceEffects::of_the_operating_system(trace_clocks_started_now())
+        }
+    }
+
+    /// What a run of a host left: how it ended, what it printed and the lines of its standard error.
+    #[cfg(feature = "relay")]
+    struct HostRun {
+        status: u8,
+        printed: String,
+        told: Vec<String>,
+    }
+
+    /// Runs the host command that `run` calls, on the given trace effects.
+    #[cfg(feature = "relay")]
+    fn host_run_on(
+        trace_effects: &TraceEffects,
+        run: impl FnOnce(&mut Vec<u8>, SharedRecord, ProcessSetup<'_>) -> ExitStatus,
+    ) -> HostRun {
         let mut printed = Vec::new();
         let recorded = SharedRecord::default();
-
-        let status = run_infrastructure_command(
-            infrastructure,
-            &environment,
+        let status = run(
             &mut printed,
             recorded.clone(),
             ProcessSetup {
                 filesystem: filesystem_of_this_process(),
-                effects: &TraceEffects::of_the_operating_system(trace_clocks_started_now()),
+                effects: trace_effects,
                 bounds: TraceBounds::SPEC,
                 install_iroh_lines: IROH_LINES_LEFT_OUT,
                 record_panics: PANICS_LEFT_UNRECORDED,
             },
         );
+        let recorded = String::from_utf8(recorded.0.lock().unwrap().clone()).unwrap();
+        HostRun {
+            status: u8::from(status),
+            printed: String::from_utf8(printed).unwrap(),
+            told: recorded.lines().map(str::to_owned).collect(),
+        }
+    }
 
-        let recorded = recorded.0.lock().unwrap().clone();
-        assert_eq!(u8::from(status), 1);
-        let printed = String::from_utf8(printed).unwrap();
-        assert_eq!(printed.lines().count(), 1);
-        assert!(printed.starts_with("estafette-host-1:"));
-        assert!(
-            String::from_utf8(recorded)
-                .unwrap()
-                .contains("holds no certificate")
+    #[cfg(feature = "relay")]
+    #[test]
+    fn spec_3_14_run_infrastructure_without_a_certificate_prints_the_host_line_and_exits_1() {
+        const SCRATCH_PREFIX: &str = "estafette-infra-main";
+        let (_scratch_removed_when_the_test_ends, environment) =
+            scratch_environment(SCRATCH_PREFIX);
+        run_on_scratch_network(&environment, &["network", "create", "lab"]);
+
+        let run = host_run_on(
+            &TraceEffects::of_the_operating_system(trace_clocks_started_now()),
+            |printed, told, setup| {
+                run_infrastructure_command(
+                    run_infrastructure_of_lab(),
+                    &environment,
+                    printed,
+                    told,
+                    setup,
+                )
+            },
         );
+
+        assert_eq!(run.status, 1);
+        assert_eq!(run.printed.lines().count(), 1);
+        assert!(run.printed.starts_with("estafette-host-1:"));
+        assert!(
+            run.told
+                .iter()
+                .any(|line| line.contains("holds no certificate")),
+            "{:?}",
+            run.told
+        );
+    }
+
+    #[cfg(feature = "relay")]
+    #[test]
+    fn observability_decision_3_a_host_whose_trace_directory_takes_no_file_starts_all_the_same_and_says_so_in_one_line()
+     {
+        const SCRATCH_PREFIX: &str = "estafette-host-without-a-trace";
+        let (_scratch_removed_when_the_test_ends, environment) =
+            scratch_environment(SCRATCH_PREFIX);
+        run_on_scratch_network(&environment, &["network", "create", "lab"]);
+
+        let run = host_run_on(&trace_effects_of_a_full_disk(), |printed, told, setup| {
+            run_infrastructure_command(
+                run_infrastructure_of_lab(),
+                &environment,
+                printed,
+                told,
+                setup,
+            )
+        });
+
+        let [no_trace, no_certificate] = run.told.as_slice() else {
+            panic!(
+                "a line on the trace and the refusal of the certificate: {:?}",
+                run.told
+            );
+        };
+        assert!(
+            no_trace.starts_with("no debug trace is written: cannot create the trace file "),
+            "{no_trace}"
+        );
+        assert!(
+            no_certificate.contains("holds no certificate"),
+            "{no_certificate}"
+        );
+        assert!(run.printed.starts_with("estafette-host-1:"));
+        assert_eq!(run.status, 1);
+    }
+
+    #[cfg(feature = "relay")]
+    #[test]
+    fn observability_decision_3_a_prepared_host_whose_trace_directory_takes_no_file_starts_all_the_same_and_says_so_in_one_line()
+     {
+        const SCRATCH_PREFIX: &str = "estafette-prepared-host-without-a-trace";
+        let (_scratch_removed_when_the_test_ends, scratch_variables) =
+            scratch_environment(SCRATCH_PREFIX);
+        run_on_scratch_network(&scratch_variables, &["network", "create", "lab"]);
+        let setup_line = run_on_scratch_network(
+            &scratch_variables,
+            &["network", "prepare-host", "lab", "relay.example"],
+        );
+        let environment = |variable: Variable| match variable {
+            host_setup::HOST_SETUP_VARIABLE => Some(OsString::from(setup_line.trim_end())),
+            _ => scratch_variables(variable),
+        };
+        let proxy_port_taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = proxy_port_taken.local_addr().unwrap().port().to_string();
+        let Command::PreparedHost(prepared) = EstafetteArguments::try_parse_from([
+            "estafette",
+            "run-prepared-host",
+            "127.0.0.1",
+            "--behind-proxy",
+            &port,
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("run-prepared-host parses as the prepared host command");
+        };
+
+        let run = host_run_on(&trace_effects_of_a_full_disk(), |printed, told, setup| {
+            run_prepared_host_command(&prepared, environment, printed, told, setup)
+        });
+
+        let [no_trace, no_relay] = run.told.as_slice() else {
+            panic!(
+                "a line on the trace and the refusal of the taken port: {:?}",
+                run.told
+            );
+        };
+        assert!(
+            no_trace.starts_with("no debug trace is written: cannot create the trace file "),
+            "{no_trace}"
+        );
+        assert!(
+            no_relay.starts_with("the embedded relay did not start: "),
+            "{no_relay}"
+        );
+        assert!(run.printed.starts_with("estafette-host-1:"));
+        assert_eq!(run.status, 1);
     }
 
     /// Runs the command line on a scratch machine and returns the environment variables the process looked up.
