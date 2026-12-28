@@ -235,6 +235,11 @@ impl Joined {
     fn told_by(facts: &ToldPublicFacts) -> Self {
         facts.joined_ms.map_or(Self::NeverTold, Self::At)
     }
+
+    /// Whether it is of a later session than the other, which nothing is known to be beside one not yet told.
+    fn is_later_than(self, other: Self) -> bool {
+        other != Self::NotYetTold && self > other
+    }
 }
 
 /// The session a node held for a card at one reading of its table and the highest seq it held of it, a later joined session standing above every seq of an earlier one.
@@ -260,7 +265,7 @@ impl RecordedDeparture {
 
     /// Whether it came after a word of that seq from a session that joined then, and that session joined no later than the one it ended.
     fn outlives(&self, joined: Joined, seq: u64) -> bool {
-        (self.joined == Joined::NotYetTold || joined <= self.joined) && seq <= self.seq
+        !joined.is_later_than(self.joined) && seq <= self.seq
     }
 }
 
@@ -1154,12 +1159,11 @@ impl Peer {
     /// Whether the entry stands against a Presence of that seq from the session that joined then: against an earlier joined session while it is Online and, once Gone, up to its Departure, against its own session up to the seq held, and never against a later joined one, which only an entry told when its session joined can know.
     fn stands_against(&self, joined: Joined, seq: u64) -> bool {
         let is_not_newer = self.seq.is_some_and(|held| seq <= held);
-        let is_of_a_later_one = self.joined != Joined::NotYetTold && joined > self.joined;
         match self.status {
-            Status::Online if joined < self.joined => true,
-            Status::Unreachable if joined < self.joined => false,
+            Status::Online if self.joined.is_later_than(joined) => true,
+            Status::Unreachable if self.joined.is_later_than(joined) => false,
             Status::Online | Status::Unreachable | Status::Gone { .. } => {
-                is_not_newer && !is_of_a_later_one
+                is_not_newer && !joined.is_later_than(self.joined)
             }
         }
     }
