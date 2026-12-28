@@ -222,7 +222,8 @@ what_a_session_is_told() {
   'clear no-socket-joined') print_as_one_line "$why_no_message_appears_by_itself" "$how_a_message_inbox_gives_is_answered" ;;
   'join no-socket-joined') print_as_one_line "$how_a_message_inbox_gives_is_answered" ;;
   'compaction no-socket-joined') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" ;;
-  'join own' | 'clear own') print_as_one_line "$how_a_shown_message_comes_and_is_answered$(tell_a_session_once_that_its_card_is_not_shown "$4")" ;;
+  'join own') print_as_one_line "$how_a_shown_message_comes_and_is_answered$(tell_a_session_once_that_its_card_is_not_shown "$4")" ;;
+  'clear own') print_as_one_line "$how_a_shown_message_comes_and_is_answered" ;;
   'compaction own') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" "$how_a_shown_message_comes_and_is_answered" ;;
   *' another') tell_a_session_under_whose_name_it_speaks "$3" ;;
   *' nameless') tell_a_named_session_to_join_as "$2" ;;
