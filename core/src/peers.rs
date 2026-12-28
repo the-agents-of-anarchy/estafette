@@ -1184,8 +1184,9 @@ impl Peer {
 mod tests {
     use super::*;
 
+    use crate::card::PublicMapping;
     use crate::card::tests::{SPEC_PUBLIC_CAP_BYTES, public_mapping_of_bytes};
-    use crate::payload::{ZERO_MAC, public_facts_of_a_session};
+    use crate::payload::ZERO_MAC;
     use crate::seeded_draws::Draws;
     use crate::wire::{
         Departure, Introduce, IntroduceAck, Message, MessageId, Presence, SignatureBytes,
@@ -1566,7 +1567,7 @@ mod tests {
     fn public_of_session(joined_ms: Option<u64>) -> Vec<u8> {
         joined_ms.map_or_else(
             || FIRST_PUBLIC.to_vec(),
-            |joined_ms| public_facts_of_a_session(FIRST_PUBLIC, joined_ms),
+            |joined_ms| PublicMapping::of(FIRST_PUBLIC).json_of_a_session(joined_ms),
         )
     }
 

@@ -3,7 +3,7 @@ use std::fmt;
 use iroh::{PublicKey, RelayUrl, SecretKey, Signature};
 use serde_json::{Map, Value};
 
-use crate::card::{PUBLIC_MAX_BYTES, is_card_public};
+use crate::card::{JOINED_FACT, compact_json, is_card_public};
 use crate::config::host_relay_url;
 use crate::crypto::{
     CryptoError, MAC_LEN, Mac, NetworkKeys, SignedPayloadKind, sign_payload,
@@ -18,8 +18,6 @@ use crate::wire::{
 const GOSSIP_FRAME_BYTES: usize = 4096;
 const GOSSIP_LAYER_OVERHEAD_BYTES: usize = 38;
 const LARGEST_GOSSIP_PAYLOAD_BYTES: usize = GOSSIP_FRAME_BYTES - GOSSIP_LAYER_OVERHEAD_BYTES;
-/// The public fact that tells when a member's session joined, in milliseconds since 1970 by its own clock.
-const JOINED_FACT: &str = "joined";
 pub(crate) const ZERO_MAC: Mac = Mac::from_bytes([0; MAC_LEN]);
 pub(crate) const ZERO_SIGNATURE: SignatureBytes = SignatureBytes([0; Signature::LENGTH]);
 
@@ -571,25 +569,6 @@ fn validated_infrastructure(
     })
 }
 
-/// The public facts a session announces: what its card says and when the session joined, in place of whatever the card says under that name, the time left out where it would take the facts past the cap.
-pub(crate) fn public_facts_of_a_session(card_says: &[u8], joined_ms: u64) -> Vec<u8> {
-    let Ok(mut facts) = serde_json::from_slice::<Map<String, Value>>(card_says) else {
-        return card_says.to_vec();
-    };
-    let is_said_by_the_card = facts
-        .insert(JOINED_FACT.to_owned(), Value::from(joined_ms))
-        .is_some();
-    let with_the_time = compact_json(&facts);
-    if with_the_time.len() <= PUBLIC_MAX_BYTES {
-        return with_the_time;
-    }
-    if !is_said_by_the_card {
-        return card_says.to_vec();
-    }
-    facts.remove(JOINED_FACT);
-    compact_json(&facts)
-}
-
 /// What a member says of itself, and when the session that said it joined, none for one that does not tell.
 pub(crate) struct ToldPublicFacts {
     pub(crate) says: Vec<u8>,
@@ -609,11 +588,6 @@ impl ToldPublicFacts {
         };
         Self { says, joined_ms }
     }
-}
-
-/// The mapping as compact JSON.
-fn compact_json(mapping: &Map<String, Value>) -> Vec<u8> {
-    Value::Object(mapping.clone()).to_string().into_bytes()
 }
 
 /// Accepts the public mapping of a Presence only when a card may carry it.
@@ -708,8 +682,10 @@ pub fn open_response(keys: &NetworkKeys, bytes: &[u8]) -> Result<Response, OpenE
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::card::DESCRIPTION_FIELD;
-    use crate::card::tests::{SPEC_PUBLIC_CAP_BYTES, public_mapping_of_bytes};
+    use crate::card::tests::{
+        SPEC_OWN_PUBLIC_CAP_BYTES, SPEC_PUBLIC_CAP_BYTES, public_mapping_of_bytes,
+    };
+    use crate::card::{DESCRIPTION_FIELD, PublicMapping};
     use crate::crypto::{KEY_LEN, NetworkSecret, sign_host_certificate};
     use crate::seeded_draws::Draws;
     use crate::shown_card::tests::largest_card_as_it_travels;
@@ -754,56 +730,41 @@ pub(crate) mod tests {
     }
 
     const SESSION_JOINED_MS: u64 = 1_700_000_123_456;
-    /// What the time a session joined takes beside another fact: a comma, the name, and the 13 digits of a time of this century.
-    const BYTES_OF_THE_JOIN: usize = ",\"joined\":1700000123456".len();
-    const MAPPING_SIZES_AROUND_THE_CAP: usize = 64;
-    /// What a card may itself say under the name of the join, no session's time among them.
+    /// What a card may itself say under the name of the join.
     const SAID_BY_A_CARD_AS_ITS_JOIN: [&str; 4] = ["7", "99999999999999", "\"in 2024\"", "[1]"];
 
     #[test]
-    fn doubled_key_decision_8_public_facts_tell_the_join_wherever_it_fits_and_always_all_the_card_says_besides()
+    fn doubled_key_decision_8_the_largest_public_a_member_may_give_travels_whole_with_any_time_of_its_join()
      {
-        for size in 0..=MAPPING_SIZES_AROUND_THE_CAP {
-            let bytes = SPEC_PUBLIC_CAP_BYTES - size;
-            let card_says = public_mapping_of_bytes(bytes);
-            let fits = bytes + BYTES_OF_THE_JOIN <= SPEC_PUBLIC_CAP_BYTES;
-
-            let public = public_facts_of_a_session(&card_says, SESSION_JOINED_MS);
+        let card_says = public_mapping_of_bytes(SPEC_OWN_PUBLIC_CAP_BYTES);
+        for joined_ms in [0, SESSION_JOINED_MS, u64::MAX] {
+            let public = PublicMapping::of(&card_says).json_of_a_session(joined_ms);
             let told = ToldPublicFacts::of(&public);
 
-            assert!(is_card_public(&public), "{bytes}");
-            assert_eq!(told.says, card_says, "{bytes}");
-            assert_eq!(told.joined_ms, fits.then_some(SESSION_JOINED_MS), "{bytes}");
+            assert!(is_card_public(&public), "{joined_ms}");
+            assert_eq!(told.says, card_says, "{joined_ms}");
+            assert_eq!(told.joined_ms, Some(joined_ms));
         }
+        assert_eq!(
+            PublicMapping::of(&card_says)
+                .json_of_a_session(u64::MAX)
+                .len(),
+            SPEC_PUBLIC_CAP_BYTES
+        );
     }
 
     #[test]
     fn doubled_key_decision_8_what_a_card_says_as_its_join_is_never_told_as_the_join_of_the_session()
      {
         for said in SAID_BY_A_CARD_AS_ITS_JOIN {
-            let short = format!(r#"{{"joined":{said},"k":"x"}}"#).into_bytes();
-            let filler = "x".repeat(1 + SPEC_PUBLIC_CAP_BYTES - short.len());
-            let full = format!(r#"{{"joined":{said},"k":"{filler}"}}"#).into_bytes();
-            assert_eq!(full.len(), SPEC_PUBLIC_CAP_BYTES);
+            let card_says = format!(r#"{{"joined":{said},"k":"x"}}"#);
 
-            let told_short =
-                ToldPublicFacts::of(&public_facts_of_a_session(&short, SESSION_JOINED_MS));
-            let public_of_full = public_facts_of_a_session(&full, SESSION_JOINED_MS);
-            let told_full = ToldPublicFacts::of(&public_of_full);
+            let told = ToldPublicFacts::of(
+                &PublicMapping::of(card_says.as_bytes()).json_of_a_session(SESSION_JOINED_MS),
+            );
 
-            assert_eq!(told_short.joined_ms, Some(SESSION_JOINED_MS), "{said}");
-            assert_eq!(told_short.says, br#"{"k":"x"}"#, "{said}");
-            assert!(is_card_public(&public_of_full), "{said}");
-            assert_eq!(
-                told_full.joined_ms,
-                (said.len() >= SESSION_JOINED_MS.to_string().len()).then_some(SESSION_JOINED_MS),
-                "{said}"
-            );
-            assert_eq!(
-                told_full.says,
-                format!(r#"{{"k":"{filler}"}}"#).into_bytes(),
-                "{said}"
-            );
+            assert_eq!(told.joined_ms, Some(SESSION_JOINED_MS), "{said}");
+            assert_eq!(told.says, br#"{"k":"x"}"#, "{said}");
         }
     }
 

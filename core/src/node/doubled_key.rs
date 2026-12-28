@@ -252,7 +252,8 @@ mod tests {
     use tokio::sync::mpsc::UnboundedReceiver;
 
     use super::*;
-    use crate::card::tests::SPEC_PUBLIC_CAP_BYTES;
+    use crate::card::PublicMapping;
+    use crate::card::tests::SPEC_OWN_PUBLIC_CAP_BYTES;
     use crate::clock::MonotonicTime as _;
     use crate::net::direct::tests::PAYLOAD_ACCEPTED;
     use crate::node::addresses::endpoint_id;
@@ -268,7 +269,7 @@ mod tests {
         presence_request_from, settable_clock, spawn_member, start_witnessed,
     };
     use crate::node::{DEPARTURE_WAIT, Exit, Node, Session};
-    use crate::payload::{PayloadStamp, ZERO_MAC, ZERO_SIGNATURE, public_facts_of_a_session};
+    use crate::payload::{PayloadStamp, ZERO_MAC, ZERO_SIGNATURE};
     use crate::peers::Status;
     use crate::seeded_draws::Draws;
     use crate::test_clocks::StandingClock;
@@ -332,21 +333,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn doubled_key_decision_8_a_member_whose_card_fills_the_public_facts_goes_on_without_the_time_of_its_join()
-     {
+    async fn doubled_key_decision_8_a_member_with_the_longest_description_tells_when_it_joined() {
         let scratch = Scratch::new("joined-full").await;
-        let filler = "x".repeat(SPEC_PUBLIC_CAP_BYTES - br#"{"description":""}"#.len());
-        let full: &'static str = format!(r#"{{"description":"{filler}"}}"#).leak();
+        let filler = "x".repeat(SPEC_OWN_PUBLIC_CAP_BYTES - br#"{"description":""}"#.len());
+        let longest: &'static str = format!(r#"{{"description":"{filler}"}}"#).leak();
 
         let (_member, mut witness) = start_witnessed(
             &scratch,
-            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, full.as_bytes()),
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, longest.as_bytes())
+                .with_clock(frozen_clock(FROZEN_CLOCK_MS)),
             None,
         )
         .await;
         let announced = next_presence_of(&mut witness, FIRST_SEED, PAYLOAD_WAIT).await;
 
-        assert_eq!(public_text(&announced), full);
+        assert_eq!(
+            public_text(&announced),
+            format!(r#"{{"description":"{filler}","joined":{FROZEN_CLOCK_MS}}}"#)
+        );
         drop(scratch);
     }
 
@@ -477,7 +481,7 @@ mod tests {
             handle: FIRST_HANDLE.to_owned(),
             public: joined_ms.map_or_else(
                 || FIRST_PUBLIC.to_vec(),
-                |joined_ms| public_facts_of_a_session(FIRST_PUBLIC, joined_ms),
+                |joined_ms| PublicMapping::of(FIRST_PUBLIC).json_of_a_session(joined_ms),
             ),
             attached: false,
             addr: Addr::from_endpoint_report([], [address.parse().unwrap()]),

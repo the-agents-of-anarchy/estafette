@@ -54,7 +54,6 @@ use crate::net::gossip::{GossipError, GossipEvent, NetworkTopic};
 use crate::net::relay_check::RelayCheck;
 use crate::payload::{
     DescribedPayload, OpenedPayload, PayloadDropRule, PayloadFacts, ZERO_MAC, ZERO_SIGNATURE,
-    public_facts_of_a_session,
 };
 use crate::peers::{
     ContactSucceeded, Effect, FailedContactKind, MetMember, Operated, Peer, SeqHeld,
@@ -674,7 +673,9 @@ impl DirectHost for Arc<NodeState> {
 impl NodeState {
     /// The public facts this node announces now, the time it joined among them, as the bytes Presence carries.
     fn public(&self) -> Vec<u8> {
-        public_facts_of_a_session(&self.own_public().json(), self.joined_ms)
+        self.own_public()
+            .mapping()
+            .json_of_a_session(self.joined_ms)
     }
 
     /// What this node says of itself, locked for one operation.

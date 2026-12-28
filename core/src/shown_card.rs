@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 use tokio::sync::Notify;
 use tokio::task::{JoinHandle, spawn_blocking};
 
-use crate::card::{DESCRIPTION_FIELD, PUBLIC_MAX_BYTES};
+use crate::card::{DESCRIPTION_FIELD, PUBLIC_MAX_BYTES, PublicMapping};
 use crate::clock::{MonotonicTime, before_deadline, later_by};
 use crate::local_time::local_time_text;
 
@@ -41,9 +41,9 @@ const HEADING_MARK: char = '#';
 /// The zone this machine tells its time in now.
 pub type TimeZoneNow = Arc<dyn Fn() -> TimeZone + Send + Sync>;
 
-/// A good card as it travels: the compact JSON of its first line, all that follows it, and when it was changed.
+/// A good card as it travels: its first line, all that follows it, and when it was changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CardText(Vec<u8>);
+pub(crate) struct CardText(PublicMapping);
 
 impl CardText {
     /// The card of the text, changed at the time told, or why the text is none.
@@ -58,9 +58,9 @@ impl CardText {
             public.insert(CARD_FIELD.to_owned(), rest.into());
         }
         public.insert(WRITTEN_FIELD.to_owned(), written.into());
-        let json = Value::Object(public).to_string().into_bytes();
-        match json.len().saturating_sub(CARD_MAX_BYTES) {
-            0 => Ok(Self(json)),
+        let public = PublicMapping::from(public);
+        match public.json().len().saturating_sub(CARD_MAX_BYTES) {
+            0 => Ok(Self(public)),
             excess => Err(CardFault::TooLong {
                 bytes: bytes_counted_against_the_room(first_line, rest, excess),
                 excess,
@@ -68,8 +68,8 @@ impl CardText {
         }
     }
 
-    /// The public mapping that shows the card, exactly the bytes that travel.
-    pub(crate) fn into_json(self) -> Vec<u8> {
+    /// The public mapping that shows the card.
+    pub(crate) fn into_mapping(self) -> PublicMapping {
         self.0
     }
 }
@@ -635,7 +635,7 @@ pub(crate) mod tests {
 
     /// The public mapping of the linked card's last good text.
     fn json_of(linked: &LinkedCard) -> Vec<u8> {
-        linked.last_good().unwrap().into_json()
+        linked.last_good().unwrap().into_mapping().json()
     }
 
     /// What travels of the card the file holds.

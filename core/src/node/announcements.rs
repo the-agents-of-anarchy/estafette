@@ -33,12 +33,12 @@ impl OwnPublic {
         }
     }
 
-    /// The bytes that Presence and Introduce carry now.
-    pub(super) fn json(&self) -> Vec<u8> {
+    /// The mapping that Presence and Introduce carry now, beside when the session joined.
+    pub(super) fn mapping(&self) -> PublicMapping {
         self.out
             .clone()
             .or_else(|| self.last_good())
-            .map_or_else(|| self.of_card_file.json(), CardText::into_json)
+            .map_or_else(|| self.of_card_file.clone(), CardText::into_mapping)
     }
 
     /// Links the card in place of any linked before.

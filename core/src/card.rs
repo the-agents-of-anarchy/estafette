@@ -12,8 +12,14 @@ use yaml_rust2::scanner::{Marker, ScanError, TScalarStyle};
 
 use crate::keys::{KeyError, parse_public_key};
 
-/// The most bytes a card's `public` mapping takes as compact JSON.
+/// The most bytes of a `public` mapping, as compact JSON, that a member takes from another.
 pub const PUBLIC_MAX_BYTES: usize = 3072;
+/// The public fact that tells when a member's session joined, in milliseconds since 1970 by its own clock.
+pub const JOINED_FACT: &str = "joined";
+/// What the time a session joined takes beside other facts at its longest.
+const LONGEST_JOINED: &str = r#","joined":18446744073709551615"#;
+/// The most bytes a member's own `public` mapping takes as compact JSON, since each of its sessions adds to it when it joined.
+pub const OWN_PUBLIC_MAX_BYTES: usize = PUBLIC_MAX_BYTES - LONGEST_JOINED.len();
 /// The deepest nesting of mappings and sequences a member's JSON parser receives: `serde_json`'s recursion limit of 128 admits 127 levels.
 pub const PUBLIC_DEEPEST_NESTING: usize = 127;
 const JSON_QUOTE: u8 = b'"';
@@ -113,7 +119,7 @@ impl fmt::Display for CardInvalid {
             }
             Self::PublicOverCap { bytes } => write!(
                 formatter,
-                "card `public` serializes to {bytes} bytes; the cap is {PUBLIC_MAX_BYTES}"
+                "card `public` serializes to {bytes} bytes; the cap is {OWN_PUBLIC_MAX_BYTES}"
             ),
             Self::PublicTooDeep { depth } => write!(
                 formatter,
@@ -149,11 +155,24 @@ pub struct Card {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PublicMapping(Map<String, Value>);
 
+impl From<Map<String, Value>> for PublicMapping {
+    fn from(facts: Map<String, Value>) -> Self {
+        Self(facts)
+    }
+}
+
 impl PublicMapping {
-    /// The mapping as compact JSON bytes, exactly what travels in presence.
+    /// The mapping as compact JSON bytes.
     #[must_use]
     pub fn json(&self) -> Vec<u8> {
         compact_json(&self.0)
+    }
+
+    /// The mapping as compact JSON bytes as a session that joined then sends it: with that time, in place of whatever the card says under its name.
+    pub(crate) fn json_of_a_session(&self, joined_ms: u64) -> Vec<u8> {
+        let mut facts = self.0.clone();
+        facts.insert(JOINED_FACT.to_owned(), Value::from(joined_ms));
+        compact_json(&facts)
     }
 }
 
@@ -222,11 +241,6 @@ impl fmt::Display for CardUnusable {
 }
 
 impl std::error::Error for CardUnusable {}
-
-/// Whether `public` of that many serialized bytes is within the cap.
-const fn is_within_public_cap(bytes: usize) -> bool {
-    bytes <= PUBLIC_MAX_BYTES
-}
 
 /// A node held by its parent and by every alias to it, so an alias copies a pointer, not a subtree.
 type Shared = Rc<Node>;
@@ -585,14 +599,14 @@ fn refuse_too_deep(mapping: Map<String, Value>) -> Result<Map<String, Value>, Ca
 }
 
 /// The compact JSON bytes of the mapping, without whitespace.
-fn compact_json(mapping: &Map<String, Value>) -> Vec<u8> {
+pub fn compact_json(mapping: &Map<String, Value>) -> Vec<u8> {
     Value::Object(mapping.clone()).to_string().into_bytes()
 }
 
 /// Whether `public` bytes a peer sent are what a card sends: a JSON mapping within the cap and the deepest nesting whose mappings name each key once and whose integers fit 64 bits, judged on the bytes as they arrived (spec 3.5).
 #[must_use]
 pub fn is_card_public(bytes: &[u8]) -> bool {
-    is_within_public_cap(bytes.len())
+    bytes.len() <= PUBLIC_MAX_BYTES
         && serde_json::from_slice::<ReceivedPublicMapping>(bytes).is_ok()
         && every_integer_fits_64_bits(bytes)
 }
@@ -729,10 +743,10 @@ fn skip_rest_of_json_string(bytes: &mut impl Iterator<Item = u8>) {
     }
 }
 
-/// The mapping itself, or the byte size of its compact JSON when that passes the cap.
+/// The mapping itself, or the byte size of its compact JSON when that passes the cap of a member's own.
 fn refuse_over_cap(mapping: Map<String, Value>) -> Result<Map<String, Value>, usize> {
     let bytes = compact_json(&mapping).len();
-    if !is_within_public_cap(bytes) {
+    if bytes > OWN_PUBLIC_MAX_BYTES {
         return Err(bytes);
     }
     Ok(mapping)
@@ -934,6 +948,8 @@ pub mod tests {
     use std::num::NonZeroU64;
 
     pub const SPEC_PUBLIC_CAP_BYTES: usize = 3072;
+    /// The 3072 bytes less the 30 of `,"joined":` and the 20 digits of the largest time.
+    pub const SPEC_OWN_PUBLIC_CAP_BYTES: usize = 3042;
     const MAPPING_OF_ONE_EMPTY_TEXT: &str = r#"{"k":""}"#;
     const DEEP_ANCHORED_LEVELS: usize = 1000;
     const FAR_BEYOND_BOUND_LEVELS: usize = 100_000;
@@ -1049,38 +1065,39 @@ pub mod tests {
     }
 
     #[test]
-    fn parse_caps_serialized_public_at_3072_bytes_spec_3_5() {
+    fn doubled_key_decision_8_parse_caps_serialized_public_at_3042_bytes_to_leave_room_for_the_join()
+     {
         let at_cap = |filler: &str, count: usize| {
             card_with_public(&format!("  k: '{}'\n", filler.repeat(count)))
         };
         let json_overhead = br#"{"k":""}"#.len();
-        let filler_bytes_at_cap = SPEC_PUBLIC_CAP_BYTES - json_overhead;
+        let filler_bytes_at_cap = SPEC_OWN_PUBLIC_CAP_BYTES - json_overhead;
 
         let card = at_cap("x", filler_bytes_at_cap).unwrap();
-        assert_eq!(card.public.json().len(), SPEC_PUBLIC_CAP_BYTES);
+        assert_eq!(card.public.json().len(), SPEC_OWN_PUBLIC_CAP_BYTES);
         assert_eq!(
             at_cap("x", filler_bytes_at_cap + 1),
-            Err(CardInvalid::PublicOverCap { bytes: 3073 })
+            Err(CardInvalid::PublicOverCap { bytes: 3043 })
         );
 
         let two_byte_chars = filler_bytes_at_cap / 2;
         assert_eq!(
             at_cap("é", two_byte_chars).unwrap().public.json().len(),
-            SPEC_PUBLIC_CAP_BYTES
+            SPEC_OWN_PUBLIC_CAP_BYTES
         );
         assert_eq!(
             at_cap("é", two_byte_chars + 1),
-            Err(CardInvalid::PublicOverCap { bytes: 3074 })
+            Err(CardInvalid::PublicOverCap { bytes: 3044 })
         );
 
         let escaped_quotes = filler_bytes_at_cap / 2;
         assert_eq!(
             at_cap("\"", escaped_quotes).unwrap().public.json().len(),
-            SPEC_PUBLIC_CAP_BYTES
+            SPEC_OWN_PUBLIC_CAP_BYTES
         );
         assert_eq!(
             at_cap("\"", escaped_quotes + 1),
-            Err(CardInvalid::PublicOverCap { bytes: 3074 })
+            Err(CardInvalid::PublicOverCap { bytes: 3044 })
         );
     }
 
