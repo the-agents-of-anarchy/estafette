@@ -29,9 +29,10 @@ export class Delivery {
     this.#sessionManager = session.sessionManager;
   }
 
-  /** Whether the model gave no answer since the last message on the branch, a failed or stopped one included. */
-  get isUnanswered(): boolean {
-    return this.#findUnanswered(isPeerMessage) !== undefined;
+  /** Whether the branch the session goes on with holds no answer behind its last message, whatever the model answered on a branch that was left. */
+  get isLastOnTheBranchUnanswered(): boolean {
+    const last = this.#sessionManager.getBranch().findLast((entry) => isAnswer(entry) || isPeerMessage(entry));
+    return last !== undefined && isPeerMessage(last);
   }
 
   /** Takes a message, to be shown at once in an idle session. */
@@ -52,13 +53,11 @@ export class Delivery {
     for (const message of this.#waiting.splice(0)) this.#pi.sendMessage(message, { triggerTurn: false });
   }
 
-  /** Starts a turn for the last message if it is unanswered and, where pi puts the wake off while it handles a run's end and asks again, only if it still is then and that run was not cut short. */
+  /** Starts a turn if a message waits for the model and, where pi puts the wake off while it handles a run's end and asks again, only if one still does then and that run was not cut short. */
   wake(): void {
-    const message = this.#findUnanswered(isPeerMessage);
-    if (message === undefined || this.#isAnsweredOnABranchLeft(message)) return;
     let hasSendReturned = false;
-    const isWanted = () =>
-      !this.#isLeft && !(hasSendReturned && this.#isRunCutShort()) && this.#findUnanswered(({ id }) => id === message.id) !== undefined;
+    const isWanted = () => !this.#isLeft && this.#isMessageWaiting() && !(hasSendReturned && this.#isRunCutShort());
+    if (!isWanted()) return;
     this.#pi.sendMessage(WAKE, {
       get triggerTurn() {
         return isWanted();
@@ -84,7 +83,7 @@ export class Delivery {
   joinRunsEnd(): boolean {
     const isShowing = this.#waiting.length > 0;
     this.show();
-    return isShowing || this.isUnanswered;
+    return isShowing || this.#isMessageWaiting();
   }
 
   /** Tells whether the last run failed or was stopped by the person, by the order in which pi kept what happened, since the person can have left its branch. */
@@ -93,16 +92,11 @@ export class Delivery {
     return end !== undefined && (!isAnswer(end) || end.message.stopReason === "error" || end.message.stopReason === "aborted");
   }
 
-  /** Tells whether the model answered after a message, though on a branch that the person left. */
-  #isAnsweredOnABranchLeft({ id }: SessionEntry): boolean {
+  /** Tells whether the last message on the branch waits for the model, which gave no answer since, a failed or stopped one included and on whatever branch, by the order in which pi kept what happened. */
+  #isMessageWaiting(): boolean {
+    const message = this.#sessionManager.getBranch().findLast(isPeerMessage);
     const entries = this.#sessionManager.getEntries();
-    return entries.findLastIndex(isAnswer) > entries.findIndex((entry) => entry.id === id);
-  }
-
-  /** Finds the last such entry on the branch, unless the model answered after it. */
-  #findUnanswered(isSought: (entry: SessionEntry) => boolean): SessionEntry | undefined {
-    const last = this.#sessionManager.getBranch().findLast((entry) => isAnswer(entry) || isSought(entry));
-    return last === undefined || isAnswer(last) ? undefined : last;
+    return message !== undefined && entries.findIndex(({ id }) => id === message.id) > entries.findLastIndex(isAnswer);
   }
 }
 

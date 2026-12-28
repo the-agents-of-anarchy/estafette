@@ -56,7 +56,7 @@ export class Session {
 
   /** Reports how the messages fare, with the program that was found and its version. */
   report({ program, version }: Pick<Findings, "program" | "version">): void {
-    const isUnanswered = this.#context.isIdle() && this.delivery.isUnanswered;
+    const isUnanswered = this.#context.isIdle() && this.delivery.isLastOnTheBranchUnanswered;
     const { text, allIsWell } = report({ program, version, reach: this.#watch.reach(), isUnanswered, leftOut: this.#leftOut });
     this.#context.ui.notify(text, allIsWell ? "info" : "warning");
   }

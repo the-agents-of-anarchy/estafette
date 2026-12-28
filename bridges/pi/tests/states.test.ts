@@ -52,14 +52,14 @@ async function wantShown({ scene }: Meeting, bodies: string[], requests: number,
   assert.deepEqual(scene.pi.refusals, refusals);
 }
 
-/** Has another extension take its time over such an event of pi: the next one, or the one of a later turn. */
-function slowly(scene: Scene, event: string, turn = 1): { reached: Promise<void>; finish: () => void } {
+/** Has another extension take its time over such an event of pi: the next one, or the nth from now. */
+function slowly(scene: Scene, event: string, nth = 1): { reached: Promise<void>; finish: () => void } {
   const reached = new Happening();
   const finished = new Happening();
   let asked = 0;
   scene.pi.api.on(event as "agent_settled", () => {
     asked += 1;
-    if (asked < turn) return undefined;
+    if (asked < nth) return undefined;
     reached.happen();
     return finished.within(EVENT_WITHIN_MS, `the test lets the extension finish ${event}`);
   });
@@ -71,22 +71,18 @@ function slowly(scene: Scene, event: string, turn = 1): { reached: Promise<void>
   };
 }
 
-/** Starts a session with its server and with an extension, asked before or after this one, that takes its time over a run's end. */
-async function meetingWithASlowEnd(t: TestContext, order: "before" | "after"): Promise<{ m: Meeting; ending: ReturnType<typeof slowly> }> {
+/** Starts a session with its server and with an extension, asked before or after this one, that takes its time over the end of the nth run. */
+async function meetingWithASlowEnd(t: TestContext, order: "before" | "after", nth = 1): Promise<{ m: Meeting; ending: ReturnType<typeof slowly> }> {
   let before: ReturnType<typeof slowly> | undefined;
   const m = await meeting(t, (scene) => {
-    if (order === "before") before = slowly(scene, "agent_settled");
+    if (order === "before") before = slowly(scene, "agent_settled", nth);
   });
-  return { m, ending: before ?? slowly(m.scene, "agent_settled") };
+  return { m, ending: before ?? slowly(m.scene, "agent_settled", nth) };
 }
 
 /** Has a run end, with a message meanwhile where there is one, and then another, whose end is still handled as the person goes back in the tree to before its prompt. */
 async function backInTheTree(t: TestContext, order: "before" | "after", older: keyof typeof ENDS, last: keyof typeof ENDS, ...meanwhile: string[]) {
-  let ending = { reached: Promise.resolve(), finish: () => {} };
-  const m = await meeting(t, (scene) => {
-    if (order === "before") ending = slowly(scene, "agent_settled", 2);
-  });
-  if (order === "after") ending = slowly(m.scene, "agent_settled", 2);
+  const { m, ending } = await meetingWithASlowEnd(t, order, 2);
   await m.scene.pi.prompt("build it");
   await arrive(m, ...meanwhile);
   await ENDS[older](m.scene.pi);
@@ -580,14 +576,56 @@ for (const order of ["before", "after"] as const) {
     });
   }
 
-  test(`the person back in the tree behind a message no answer began to while the end of a run that ended well is handled by an extension asked ${order} this one: nothing new came, and nothing wakes the session`, async (t) => {
+  test(`the person back in the tree behind a message no answer began to while the end of a run that ended well is handled by an extension asked ${order} this one: nothing new came, nothing wakes the session, and /estafette says that the branch has no answer`, async (t) => {
     const { m, last: { ended, finish } } = await backInTheTree(t, order, "was stopped by Escape", "ended well", "one");
 
     finish();
     await ended;
 
     await wantShown(m, ["one"], 2);
+    await m.scene.pi.type("estafette");
+    assert.match(m.scene.pi.notices[0]!.text, NO_ANSWER_BEGAN);
   });
+}
+
+/** The moments around a prompt typed while a run's end is handled at which the person can go back in the tree, and the messages that the branch shows in the end. */
+const MOVES = {
+  "nowhere": ["one"],
+  "before the prompt is typed": ["one"],
+  "before its run, once the message is shown": [],
+  "during its run, which pi refuses": ["one"],
+  "while its end is handled": ["one"],
+} as const;
+
+for (const order of ["before", "after"] as const) {
+  for (const [move, shown] of Object.entries(MOVES)) {
+    test(`a message whose wake waits behind a prompt, and the person back in the tree ${move}, another extension asked ${order} this one: the prompt's run is the last`, async (t) => {
+      const { m, ending } = await meetingWithASlowEnd(t, order);
+      const { pi } = m.scene;
+      const secondEnd = slowly(m.scene, "agent_settled", 2);
+      const goBackAt = (moment: string) => {
+        if (move === moment) pi.goBackBeforeTheLastPrompt();
+      };
+      await pi.prompt("build it");
+      const ended = pi.finishAnswer();
+      await ending.reached;
+      goBackAt("before the prompt is typed");
+      await pi.prompt("and test it");
+      await arrive(m, "one");
+      goBackAt("before its run, once the message is shown");
+      ending.finish();
+      await requested(m, 2);
+      if (move === "during its run, which pi refuses") assert.throws(() => pi.goBackBeforeTheLastPrompt(), /^Error: Wait for the current response to finish/);
+      const answered = pi.finishAnswer();
+      await secondEnd.reached;
+      goBackAt("while its end is handled");
+      secondEnd.finish();
+      await answered;
+      await ended;
+
+      await wantShown(m, [...shown], 2);
+    });
+  }
 }
 
 test("Escape before the model is asked with a message: no other turn is started for it", async (t) => {

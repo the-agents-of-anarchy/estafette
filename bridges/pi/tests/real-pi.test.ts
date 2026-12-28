@@ -59,7 +59,7 @@ test("the real pi wakes the session by how its last run ended, though the person
   const machine = await RealHome.of(t);
   const { path: home, model } = machine;
   const pi = machine.startPi();
-  const { holdTheEnd, endARun } = endingsOf(machine, pi);
+  const { holdTheEnd, endARunSlowly, endARun } = endingsOf(machine, pi);
   assert.match(await pi.call("mcp__estafette__join", { name: "ben", new: true }), /^{"joined":"ben"[,}]/);
   const anna = await machine.member("anna");
 
@@ -96,6 +96,24 @@ test("the real pi wakes the session by how its last run ended, though the person
       assert.equal(texts.filter((text) => text.includes(`\nafter it ${last}\n`)).length, 1);
     });
   }
+
+  await t.test("before a prompt that brought a message to the model: the wake that pi put off behind the prompt starts no run", async () => {
+    const asked = model.requests.length;
+    const finish = await endARunSlowly();
+    await pi.putsOff("/go-back-at-the-end");
+    await pi.putsOff("the prompt that brings it");
+    await pi.shows({ from: anna, to: "ben", body: "behind the prompt" });
+    const after = pi.mark();
+    await finish();
+    await after("agent_settled");
+    await after("agent_settled");
+    await pi.answers({ from: anna, to: "ben", body: "after the move" });
+
+    assert.equal(model.requests.length, asked + 3);
+    const [, prompted, woken] = model.requests.slice(asked).map(({ messages }) => messages.map(({ text }) => text));
+    assert.ok(prompted!.includes("the prompt that brings it") && prompted!.some((text) => text.includes("\nbehind the prompt\n")));
+    assert.ok(!woken!.includes("the prompt that brings it"));
+  });
 });
 
 test("the real pi shows the messages of a real member: idle, during a tool, at Escape, and with the server gone", async (t) => {

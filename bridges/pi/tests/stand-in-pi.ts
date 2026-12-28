@@ -327,8 +327,9 @@ export class StandInPi {
     };
   }
 
-  /** Moves back in the tree to before the last prompt, as pi does at once without a summary, also while a run's end is handled. */
+  /** Moves back in the tree to before the last prompt, as pi does at once without a summary, also while a run's end is handled, but not during a run. */
   goBackBeforeTheLastPrompt(): void {
+    if (this.#isRunning) throw new Error("Wait for the current response to finish before navigating the session tree.");
     const prompt = this.#branch().findLast((entry) => entry.type === "message" && entry.message.role === "user");
     this.#leaf = prompt?.parentId ?? null;
   }
