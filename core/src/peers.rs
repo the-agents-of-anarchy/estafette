@@ -131,6 +131,8 @@ pub struct Peer {
     pub last_seen: u64,
     /// When the session last taken for the card's joined.
     joined: Joined,
+    /// When the latest session of the card this node met joined, whichever the entry holds now.
+    latest_met: Joined,
     /// The seq last taken from that session, `None` until a Presence or Departure of it came.
     seq: Option<u64>,
     /// When the last Presence or Message whose `attached` the entry took was sent, by its sender's clock; an Introduce or `IntroduceAck` sets `attached` too and leaves this, since it carries no time.
@@ -249,23 +251,23 @@ pub struct SeqHeld {
     seq: Option<u64>,
 }
 
-/// An accepted Departure: when the session it ended joined, not yet told for a session this node never knew by its public facts, its seq, and when this node recorded it.
+/// An accepted Departure, which does not tell its session: when the latest session of the card joined that this node had met by then, its seq, and when this node recorded it.
 #[derive(Debug)]
 struct RecordedDeparture {
-    joined: Joined,
+    latest_met: Joined,
     seq: u64,
     recorded_ms: u64,
 }
 
 impl RecordedDeparture {
-    /// Whether it may be of the session that joined then.
-    fn may_be_of(&self, joined: Joined) -> bool {
-        self.joined == Joined::NotYetTold || self.joined == joined
+    /// Whether it stands for the session that joined then, as for every one no later than the latest met.
+    fn stands_for(&self, joined: Joined) -> bool {
+        !joined.is_later_than(self.latest_met)
     }
 
-    /// Whether it came after a word of that seq from a session that joined then, and that session joined no later than the one it ended.
+    /// Whether it stands for the session that joined then and came after its word of that seq.
     fn outlives(&self, joined: Joined, seq: u64) -> bool {
-        !joined.is_later_than(self.joined) && seq <= self.seq
+        self.stands_for(joined) && seq <= self.seq
     }
 }
 
@@ -275,7 +277,7 @@ impl Expiring for RecordedDeparture {
     }
 }
 
-/// The Departures accepted of a card, one for each of its sessions, and how often this node may still ask for a Presence of the card.
+/// The Departures accepted of a card, the last for each latest session met, and how often this node may still ask for a Presence of the card.
 #[derive(Debug)]
 struct Tombstone {
     departures: Vec<RecordedDeparture>,
@@ -291,10 +293,11 @@ impl Tombstone {
         }
     }
 
-    /// Records the Departure beside those of the card's other sessions that are still kept, and lets this node ask for a Presence anew.
+    /// Records the Departure beside those still kept from when another session was the latest met, and lets this node ask for a Presence anew.
     fn record(&mut self, departure: RecordedDeparture, now_ms: u64) {
-        self.departures
-            .retain(|earlier| earlier.is_kept_at(now_ms) && earlier.joined != departure.joined);
+        self.departures.retain(|earlier| {
+            earlier.is_kept_at(now_ms) && earlier.latest_met != departure.latest_met
+        });
         self.departures.push(departure);
         self.presence_asks_left = PRESENCE_ASKS_PER_DEPARTURE;
     }
@@ -528,7 +531,10 @@ impl PeerTable {
             table.refuse_own_or_aged(departure.card, departure.seq, now_ms)?;
             table.refuse_departure_told_before(departure, now_ms)?;
             let recorded = RecordedDeparture {
-                joined: table.seq_held(departure.card, now_ms).joined,
+                latest_met: table
+                    .peers
+                    .get(&departure.card, now_ms)
+                    .map_or(Joined::NotYetTold, |peer| peer.latest_met),
                 seq: departure.seq,
                 recorded_ms: now_ms,
             };
@@ -873,7 +879,7 @@ impl PeerTable {
         Ok(())
     }
 
-    /// Refuses a Presence of a session the held one stands against, and one that a Departure of its own or of a later joined session came after.
+    /// Refuses a Presence of a session the held one stands against, and one that a Departure which stands for its session came after.
     fn refuse_outlived(&self, presence: &Presence, now_ms: u64) -> Result<(), PayloadDropRule> {
         let joined = Joined::told_by(&ToldPublicFacts::of(&presence.public));
         if self
@@ -915,13 +921,13 @@ impl PeerTable {
         Ok(())
     }
 
-    /// The highest seq of the Departures held for `card` that may be of the session listed, or of any session when none is listed.
+    /// The highest seq of the Departures held for `card` that stand for the session listed, or for any session when none is listed.
     fn departure_seq_of_the_held(&self, card: WirePublicKey, now_ms: u64) -> Option<u64> {
         let listed = self.peers.get(&card, now_ms);
         self.tombstones
             .get(&card, now_ms)?
             .kept_at(now_ms)
-            .filter(|departure| listed.is_none_or(|peer| departure.may_be_of(peer.joined)))
+            .filter(|departure| listed.is_none_or(|peer| departure.stands_for(peer.joined)))
             .map(|departure| departure.seq)
             .max()
     }
@@ -1134,6 +1140,7 @@ impl Peer {
             status: Status::Online,
             last_seen: now_ms,
             joined: Joined::NotYetTold,
+            latest_met: Joined::NotYetTold,
             seq: None,
             attached_told_at: None,
             last_direct_contact_ms: None,
@@ -1173,6 +1180,7 @@ impl Peer {
         let told = ToldPublicFacts::of(public);
         let joined = Joined::told_by(&told);
         self.public = Some(told.says);
+        self.latest_met = self.latest_met.max(joined);
         if joined != self.joined {
             self.joined = joined;
             self.seq = None;
@@ -1805,6 +1813,141 @@ mod tests {
             );
         }
         assert!(only_peer(&table, NOW_MS).is_gone());
+    }
+
+    #[test]
+    fn doubled_key_decision_11_once_both_sessions_departed_no_word_of_the_later_lists_the_card_whichever_the_entry_held()
+     {
+        let word_of_the_later = session_presence(Some(JOINED_LATER), NOW_MS - 5);
+        let introduces_itself = |table: &mut PeerTable| {
+            let _effects = table.receive_introduce(
+                PEER_CARD,
+                &introduce_of_session(Some(JOINED_FIRST)),
+                NOW_MS,
+            );
+        };
+        let shows_itself_once_the_later_is_unreachable = |table: &mut PeerTable| {
+            let _effects = table.direct_contact_failed(PEER_CARD, NOW_MS, FailedContactKind::Send);
+            accept_presence(
+                table,
+                &session_presence(Some(JOINED_FIRST), NOW_MS - 4),
+                NOW_MS,
+            );
+        };
+        let ways_to_the_earlier: [&dyn Fn(&mut PeerTable); 2] = [
+            &introduces_itself,
+            &shows_itself_once_the_later_is_unreachable,
+        ];
+
+        for the_entry_passes_to_the_earlier in ways_to_the_earlier {
+            let mut table = PeerTable::new(OWN_CARD);
+            accept_presence(&mut table, &word_of_the_later, NOW_MS);
+            the_entry_passes_to_the_earlier(&mut table);
+            for departed in [NOW_MS - 3, NOW_MS - 2] {
+                table
+                    .admit_departure(&departure(PEER_CARD, departed), NOW_MS)
+                    .admitted();
+                assert_eq!(
+                    table
+                        .admit_presence(&word_of_the_later, NOW_MS)
+                        .dropped_by(),
+                    PayloadDropRule::NotNewerThanDeparture
+                );
+            }
+
+            let later_than_any_met = session_presence(Some(JOINED_LATER + 1), NOW_MS - 5);
+            accept_presence(&mut table, &later_than_any_met, NOW_MS);
+        }
+    }
+
+    /// What a session of the peer's card says, or a contact with the card that fails.
+    #[derive(Debug, Clone, Copy)]
+    enum Heard {
+        Presence(u64),
+        Introduce(u64),
+        Message,
+        Departure,
+        FailedContact,
+    }
+
+    const EVERY_HEARD: [Heard; 7] = [
+        Heard::Presence(JOINED_FIRST),
+        Heard::Presence(JOINED_LATER),
+        Heard::Introduce(JOINED_FIRST),
+        Heard::Introduce(JOINED_LATER),
+        Heard::Message,
+        Heard::Departure,
+        Heard::FailedContact,
+    ];
+    const LONGEST_ORDER: usize = 5;
+
+    /// Has the table take each in turn, each said under a seq above the last, and returns the Presences among them.
+    fn presences_of_the_order(table: &mut PeerTable, order: &[Heard]) -> Vec<Presence> {
+        let mut presences = Vec::new();
+        for (heard, seq) in order.iter().zip(NOW_MS - 100..) {
+            match heard {
+                Heard::Presence(joined_ms) => {
+                    let presence = session_presence(Some(*joined_ms), seq);
+                    let _judged = table.admit_presence(&presence, NOW_MS);
+                    presences.push(presence);
+                }
+                Heard::Introduce(joined_ms) => {
+                    let _effects = table.receive_introduce(
+                        PEER_CARD,
+                        &introduce_of_session(Some(*joined_ms)),
+                        NOW_MS,
+                    );
+                }
+                Heard::Message => {
+                    let message = Message {
+                        sent_at: seq,
+                        ..message_from(PEER_HANDLE, true)
+                    };
+                    let _effects = table.receive_message(PEER_CARD, &message, NOW_MS);
+                }
+                Heard::Departure => {
+                    let _judged = table.admit_departure(&departure(PEER_CARD, seq), NOW_MS);
+                }
+                Heard::FailedContact => {
+                    let _effects =
+                        table.direct_contact_failed(PEER_CARD, NOW_MS, FailedContactKind::Send);
+                }
+            }
+        }
+        presences
+    }
+
+    #[test]
+    fn doubled_key_decision_11_after_no_order_of_up_to_five_events_that_ends_gone_does_an_old_presence_list_the_card()
+     {
+        let mut orders: Vec<Vec<Heard>> = vec![Vec::new()];
+        let mut ended_gone = 0;
+        for _event in 0..LONGEST_ORDER {
+            orders = orders
+                .iter()
+                .flat_map(|order| {
+                    EVERY_HEARD.map(|next| {
+                        let mut longer = order.clone();
+                        longer.push(next);
+                        longer
+                    })
+                })
+                .collect();
+            for order in &orders {
+                let mut table = PeerTable::new(OWN_CARD);
+                let presences = presences_of_the_order(&mut table, order);
+                if !table.peers(NOW_MS).any(Peer::is_gone) {
+                    continue;
+                }
+                ended_gone += 1;
+                for played_again in &presences {
+                    let _judged = table.admit_presence(played_again, NOW_MS);
+                    assert!(only_peer(&table, NOW_MS).is_gone(), "{order:?}");
+                }
+            }
+        }
+
+        assert!(ended_gone > 0);
     }
 
     #[test]
