@@ -1818,8 +1818,8 @@ pub(super) mod tests {
         TWO_RECORDS_OF_A_HOST.saturating_sub(Duration::from_millis(1));
     /// How many stale seqs one exchange uses, so that no two exchanges share one.
     const STALE_SEQS_PER_EXCHANGE: u64 = 2;
-    /// A card listed anew, then three times back from gone, each seq above that of the Departure sent after the one before.
-    const SEQS_OF_THE_RETURNS: [u64; 4] = [
+    /// The seqs of four Presences of one card, with room between each two for the seq of a Departure.
+    const SEQS_WITH_ROOM_FOR_A_DEPARTURE: [u64; 4] = [
         FROZEN_CLOCK_MS + 10,
         FROZEN_CLOCK_MS + 20,
         FROZEN_CLOCK_MS + 30,
@@ -4312,13 +4312,13 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn a_member_announces_itself_at_once_for_a_card_back_from_gone_and_once_an_interval_however_often_it_comes_back()
+    async fn spec_3_8_a_member_announces_itself_at_once_for_a_card_back_from_gone_and_once_an_interval_however_often_it_comes_back()
      {
         let scratch = Scratch::new("back-from-gone").await;
         let (member, mut events, clock, witness) = member_that_may_announce_at_once(&scratch).await;
 
         let mut sent = Vec::new();
-        for return_seq in SEQS_OF_THE_RETURNS {
+        for return_seq in SEQS_WITH_ROOM_FOR_A_DEPARTURE {
             sent.push(
                 reports_and_presences_sent_for_a_relayed_presence(
                     (&member, &mut events),
@@ -4360,7 +4360,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn a_member_announces_itself_for_a_card_at_other_direct_addresses_and_not_again_at_the_same()
+    async fn spec_3_8_a_member_announces_itself_for_a_card_at_other_direct_addresses_and_not_again_at_the_same()
      {
         let scratch = Scratch::new("at-other-addresses").await;
         let (member, mut events, clock, witness) = member_that_may_announce_at_once(&scratch).await;
@@ -4370,11 +4370,11 @@ pub(super) mod tests {
         );
 
         let mut sent = Vec::new();
-        for (seq, addr) in
-            SEQS_OF_THE_RETURNS
-                .into_iter()
-                .zip([at_the_unreachable_relay(), moved.clone(), moved])
-        {
+        for (seq, addr) in SEQS_WITH_ROOM_FOR_A_DEPARTURE.into_iter().zip([
+            at_the_unreachable_relay(),
+            moved.clone(),
+            moved,
+        ]) {
             sent.push(
                 reports_and_presences_sent_for_a_relayed_presence(
                     (&member, &mut events),

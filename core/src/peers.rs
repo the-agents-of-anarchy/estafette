@@ -1621,7 +1621,8 @@ mod tests {
     }
 
     #[test]
-    fn a_presence_of_a_card_back_from_gone_or_at_other_direct_addresses_calls_for_this_nodes_own() {
+    fn a_presence_of_a_card_back_from_gone_or_at_other_direct_addresses_calls_for_this_nodes_own_spec_3_8()
+     {
         let at_another_relay = Addr::from_endpoint_report([SECOND_RELAY.to_owned()], []);
         let at_another_port = Addr::from_endpoint_report(
             [SECOND_RELAY.to_owned()],
@@ -1655,7 +1656,7 @@ mod tests {
     }
 
     #[test]
-    fn two_members_that_each_held_the_other_gone_announce_once_each_and_then_no_more() {
+    fn two_members_that_each_held_the_other_gone_announce_once_each_and_then_no_more_spec_3_8() {
         const MOST_PRESENCES_WATCHED: usize = 8;
         let cards = [OWN_CARD, PEER_CARD];
         let mut tables = cards.map(PeerTable::new);
