@@ -1849,33 +1849,36 @@ mod tests {
 
     /// A table that holds the card of the peer that way, at the first address but for the card listed at a direct one, which stands at the second.
     fn table_holding(held: Held) -> PeerTable {
-        let mut table = PeerTable::new(OWN_CARD);
-        let listed = presence(PEER_CARD, PEER_HANDLE, FIRST_SEQ);
         match held {
-            Held::Listed => accept_presence(&mut table, &listed, NOW_MS),
+            Held::Listed => table_showing_the_first_card(),
             Held::ListedAtADirectAddress => {
+                let mut table = PeerTable::new(OWN_CARD);
                 let at_a_direct_address = Presence {
                     addr: second_addr(),
-                    ..listed
+                    ..presence(PEER_CARD, PEER_HANDLE, FIRST_SEQ)
                 };
                 accept_presence(&mut table, &at_a_direct_address, NOW_MS);
+                table
             }
             Held::Departed => {
-                accept_presence(&mut table, &listed, NOW_MS);
+                let mut table = table_showing_the_first_card();
                 let left = departure(PEER_CARD, FIRST_SEQ + 1);
                 let _effects = table.admit_departure(&left, NOW_MS).admitted();
+                table
             }
             Held::Unreachable => {
-                accept_presence(&mut table, &listed, NOW_MS);
+                let mut table = table_showing_the_first_card();
                 let report = unreachable_report(PEER_CARD, NOW_MS);
                 table.admit_unreachable(&report, NOW_MS).admitted();
+                table
             }
             Held::ByAMessageAlone => {
+                let mut table = PeerTable::new(OWN_CARD);
                 let message = message_from(PEER_HANDLE, true);
                 let _effects = table.receive_message(PEER_CARD, &message, NOW_MS);
+                table
             }
         }
-        table
     }
 
     #[test]
