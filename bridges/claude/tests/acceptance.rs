@@ -1057,6 +1057,27 @@ fn a_key_is_handed_in_point_5_nothing_that_link_card_starts_gets_the_member_key(
     );
 }
 
+const GUIDE: &str = include_str!("../../../guide/README.md");
+/// How a line of a file of hooks or settings opens where it gives a hook's command.
+const OPENING_OF_A_HOOK_COMMAND: &str = "\"command\":";
+
+/// The lines of the text that give a hook's command running the bridge.
+fn lines_that_hook_the_bridge(text: &str) -> Vec<&str> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with(OPENING_OF_A_HOOK_COMMAND) && line.contains(BRIDGE_PROGRAM))
+        .collect()
+}
+
+/// Order of 02:16, requirement 3: the guide gives the hook by hand as it ships.
+#[test]
+fn a_key_is_handed_in_point_5_the_guide_gives_the_hook_by_hand_as_it_ships() {
+    assert_eq!(
+        lines_that_hook_the_bridge(GUIDE),
+        lines_that_hook_the_bridge(SHIPPED_HOOK_BY_HAND)
+    );
+}
+
 #[test]
 fn spec_3_12_the_binary_prints_the_help_of_run_though_its_working_directory_was_removed() {
     let fixture = Fixture::new().unwrap();

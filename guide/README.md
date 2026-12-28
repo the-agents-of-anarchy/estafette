@@ -460,7 +460,7 @@ Take the steps below only if you want no plugin, the options of a fixed port, or
            "hooks": [
              {
                "type": "command",
-               "command": "nohup estafette-bridge-claude run \"$PPID\" >/dev/null 2>&1 </dev/null &"
+               "command": "unset ESTAFETTE_KEY; nohup estafette-bridge-claude run \"$PPID\" >/dev/null 2>&1 </dev/null &"
              }
            ]
          }
