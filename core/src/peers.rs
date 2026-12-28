@@ -3273,6 +3273,27 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_puts_back_no_address_that_an_introduce_named_since_its_question_left_spec_3_8() {
+        let mut table = table_showing_the_first_card();
+        let left = table.words_taken();
+        let moved = Introduce {
+            addr: second_addr(),
+            ..introduce_of_the_first_card()
+        };
+        drop(table.receive_introduce(PEER_CARD, &moved, NOW_MS));
+
+        let answer = IntroduceAck::from(introduce_of_the_first_card());
+        let effects = table
+            .receive_introduce_ack(PEER_CARD, &answer, left, NOW_MS)
+            .value;
+
+        assert_eq!(effects, []);
+        let peer = only_peer(&table, NOW_MS);
+        assert_eq!(peer.addr, Some(second_addr()));
+        assert!(matches!(peer.question, Question::OutBeforeTheNext { .. }));
+    }
+
+    #[test]
     fn an_answer_an_older_introduce_overtook_where_no_presence_stands_is_asked_about_spec_3_8() {
         let mut table = PeerTable::new(OWN_CARD);
         drop(table.receive_message(PEER_CARD, &message_from(PEER_HANDLE, true), NOW_MS));
