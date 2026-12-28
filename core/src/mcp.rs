@@ -6043,6 +6043,34 @@ pub mod tests {
                 }
             }
         }
+
+        /// Acknowledges the Message on the stream, and returns once amy's side has taken the whole acknowledgement.
+        async fn acknowledges(
+            &self,
+            message: &wire::Message,
+            mut stream: iroh::endpoint::SendStream,
+        ) {
+            let ack = Response::MessageAck(wire::MessageAck {
+                v: wire::Version::CURRENT,
+                id: message.id,
+                accepted: true,
+                attached: true,
+                reason: None,
+            });
+            stream
+                .write_all(&seal_response(&network_keys(), ack).unwrap())
+                .await
+                .unwrap();
+            stream.finish().unwrap();
+            let taken = answered_within(
+                RESPONSE_WAIT,
+                "whole acknowledgement taken by amy's side",
+                stream.stopped(),
+            )
+            .await
+            .or_fail_the_test();
+            assert_eq!(taken.unwrap(), None);
+        }
     }
 
     impl Client {
@@ -7436,12 +7464,130 @@ pub mod tests {
         assert_eq!(inbox, json!({ "messages": [], "note": SPEC_SUPERSEDED }));
     }
 
+    /// Amy's server without the streams it serves, so that a test itself polls each call, with bob beside it and a later session of its key to come.
+    struct ServerPolledByTheTest {
+        server: Server,
+        amys_address: iroh::EndpointAddr,
+        _bob: Client,
+        later: LaterSession,
+    }
+
+    impl ServerPolledByTheTest {
+        async fn joined(tag: &str) -> Self {
+            let machine = Machine::new(tag);
+            let meeting = Meeting::of(2);
+            let clock = StandingClock::standing_an_hour_ahead();
+            let (record, events) = recorded_events();
+            let (start, effects) = start_of(&machine, amys_plan(&meeting, &clock, record));
+            let session = Arc::new(Session::new(
+                Arc::clone(&effects.node.report),
+                Arc::clone(&effects.node.monotonic),
+            ));
+            let server = Server::new(session, start, effects);
+            let mut bob = start_server(
+                &machine,
+                ServerPlan {
+                    handed_key_seed: Some(BOB_SEED),
+                    ..ServerPlan::meeting(SECOND_PROCESS_ID, AMY_SEED, &meeting)
+                },
+            );
+            bob.initialize().await;
+            let (amy_joined, bob_joined, later) = tokio::join!(
+                told_by(&server, "join", json!({ "name": "amy" })),
+                bob.answer("join", json!({ "name": "bob" })),
+                async {
+                    let later = LaterSession::beside(&meeting, clock, events).await;
+                    later.clock.move_forward(SPEC_OBSERVER_WAIT);
+                    later
+                }
+            );
+            assert_eq!(amy_joined, json!({ "joined": "amy" }));
+            assert_eq!(bob_joined, json!({ "joined": "bob" }));
+            Self {
+                server,
+                amys_address: meeting.address_of(AMY_SEED),
+                _bob: bob,
+                later,
+            }
+        }
+    }
+
     /// What an agent reads of the server's answer to the call.
     async fn told_by(server: &Server, tool: &'static str, arguments: Value) -> Value {
         let request =
             CallToolRequestParams::new(tool).with_arguments(arguments.as_object().unwrap().clone());
         let answered = server.answered(request).await.unwrap();
         json_of(&serde_json::to_value(answered).unwrap())
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_8_a_send_whose_acknowledgement_has_arrived_as_the_session_is_superseded_says_that_it_arrived()
+     {
+        let _slot = node_slot().await;
+        let ServerPolledByTheTest {
+            server,
+            amys_address,
+            _bob,
+            mut later,
+        } = ServerPolledByTheTest::joined("superseded-acked").await;
+        let endpoint = played_endpoint().bind().await.unwrap();
+        let zed = PlayedMember::introduced_to(endpoint, amys_address).await;
+        let held = zed.answer(zed.dialed_by_amy().await).await;
+        found_within(PATH_LISTED_WITHIN, "a direct path to zed", async || {
+            let told = told_by(&server, "peers", json!({ "name": "zed" })).await;
+            (told["path"] == json!("direct")).then_some(())
+        })
+        .await
+        .or_fail_the_test();
+        let mut sending = Box::pin(told_by(
+            &server,
+            "send",
+            json!({ "to": "zed", "message": MESSAGE_BODY }),
+        ));
+        let (message, stream) = tokio::select! {
+            sent = &mut sending => panic!("{sent} before zed had the message"),
+            taken = zed.takes_a_message(&held) => taken,
+        };
+
+        zed.acknowledges(&message, stream).await;
+        later.takes_over().await;
+        let sent = sending.await;
+
+        assert_eq!(sent, json!({ "delivered": true }));
+        assert_eq!(
+            told_by(&server, "peers", json!({})).await,
+            told_of_a_superseded_session()
+        );
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_8_a_superseded_session_refuses_before_it_looks_at_its_own_card() {
+        let _slot = node_slot().await;
+        let ServerPolledByTheTest {
+            server,
+            amys_address: _,
+            _bob,
+            mut later,
+        } = ServerPolledByTheTest::joined("superseded-unlooked").await;
+        let cards = Machine::new("superseded-unlooked-cards");
+        let card = write_linkable_card(&cards, "amy", "amy, tests\n");
+        let linked = told_by(&server, "join", json!({ "name": "amy", "card": card })).await;
+        later.takes_over().await;
+        fs::write(&card, " \n").unwrap();
+        let own_card_refused = || server.session.node().unwrap().card_refusal();
+
+        for tool in ToolName::ALL
+            .into_iter()
+            .filter(|tool| tool.needs_the_network())
+        {
+            let refused = told_by(&server, tool.name(), json!({})).await;
+
+            assert_eq!(refused, told_of_a_superseded_session(), "{tool:?}");
+            assert_eq!(own_card_refused(), None, "{tool:?}");
+        }
+        told_by(&server, "inbox", json!({})).await;
+        assert_eq!(linked, json!({ "joined": "amy" }));
+        assert_eq!(own_card_refused(), Some(refusal_of_a_blank_card(card)));
     }
 
     /// Hands the server's inbox so many messages from bob, each taking the characters in an answer.
@@ -7479,6 +7625,37 @@ pub mod tests {
 
     /// Two messages of this many characters stand in one answer that holds no further note.
     const HALF_OF_WHAT_AN_ANSWER_HOLDS: usize = 19_900;
+
+    #[tokio::test]
+    async fn five_tools_decision_12_an_inbox_of_a_superseded_session_that_lost_messages_unread_holds_at_most_40000_characters()
+     {
+        const SPEC_MESSAGES_KEPT: usize = 1000;
+        const WENT_UNREAD: usize = 5;
+        let _slot = node_slot().await;
+        let ServerPolledByTheTest {
+            server,
+            amys_address: _,
+            _bob,
+            mut later,
+        } = ServerPolledByTheTest::joined("superseded-lost").await;
+        receive_messages_of(
+            &server,
+            WENT_UNREAD + SPEC_MESSAGES_KEPT,
+            HALF_OF_WHAT_AN_ANSWER_HOLDS,
+        );
+        later.takes_over().await;
+
+        let told = inbox_read_within_the_limit(&server).await;
+
+        assert_eq!(told["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(told["more"], json!(SPEC_MESSAGES_KEPT - 1));
+        assert_eq!(
+            told["note"],
+            json!(format!(
+                "messages that went before you read them: 5; only the last 1000 are kept. {SPEC_SUPERSEDED}"
+            ))
+        );
+    }
 
     #[tokio::test]
     async fn five_tools_decision_12_an_inbox_that_tells_the_notes_of_the_join_at_the_start_holds_at_most_40000_characters()
