@@ -730,14 +730,16 @@ pub(crate) mod tests {
     }
 
     const SESSION_JOINED_MS: u64 = 1_700_000_123_456;
+    /// 20 November 2286, 17:46:39.999 UTC.
+    const LAST_MS_OF_THIRTEEN_DIGITS: u64 = 9_999_999_999_999;
     /// What a card may itself say under the name of the join.
     const SAID_BY_A_CARD_AS_ITS_JOIN: [&str; 4] = ["7", "99999999999999", "\"in 2024\"", "[1]"];
 
     #[test]
-    fn doubled_key_decision_8_the_largest_public_a_member_may_give_travels_whole_with_any_time_of_its_join()
+    fn doubled_key_decision_8_the_largest_public_a_member_may_give_travels_whole_with_any_time_of_its_join_until_the_year_2286()
      {
         let card_says = public_mapping_of_bytes(SPEC_OWN_PUBLIC_CAP_BYTES);
-        for joined_ms in [0, SESSION_JOINED_MS, u64::MAX] {
+        for joined_ms in [0, SESSION_JOINED_MS, LAST_MS_OF_THIRTEEN_DIGITS] {
             let public = PublicMapping::of(&card_says).json_of_a_session(joined_ms);
             let told = ToldPublicFacts::of(&public);
 
@@ -747,7 +749,7 @@ pub(crate) mod tests {
         }
         assert_eq!(
             PublicMapping::of(&card_says)
-                .json_of_a_session(u64::MAX)
+                .json_of_a_session(LAST_MS_OF_THIRTEEN_DIGITS)
                 .len(),
             SPEC_PUBLIC_CAP_BYTES
         );

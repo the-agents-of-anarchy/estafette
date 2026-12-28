@@ -16,10 +16,10 @@ use crate::keys::{KeyError, parse_public_key};
 pub const PUBLIC_MAX_BYTES: usize = 3072;
 /// The public fact that tells when a member's session joined, in milliseconds since 1970 by its own clock.
 pub const JOINED_FACT: &str = "joined";
-/// What the time a session joined takes beside other facts at its longest.
-const LONGEST_JOINED: &str = r#","joined":18446744073709551615"#;
-/// The most bytes a member's own `public` mapping takes as compact JSON, since each of its sessions adds to it when it joined.
-pub const OWN_PUBLIC_MAX_BYTES: usize = PUBLIC_MAX_BYTES - LONGEST_JOINED.len();
+/// What each session of a member adds to its `public` mapping, with the last of the thirteen-digit times that a clock gives until the year 2286.
+const JOINED_BESIDE_OTHER_FACTS: &str = r#","joined":9999999999999"#;
+/// The most bytes a member's own `public` mapping takes as compact JSON, 23 less than others take from it, which is the room for the time its session joined.
+pub const OWN_PUBLIC_MAX_BYTES: usize = PUBLIC_MAX_BYTES - JOINED_BESIDE_OTHER_FACTS.len();
 /// The deepest nesting of mappings and sequences a member's JSON parser receives: `serde_json`'s recursion limit of 128 admits 127 levels.
 pub const PUBLIC_DEEPEST_NESTING: usize = 127;
 const JSON_QUOTE: u8 = b'"';
@@ -948,8 +948,8 @@ pub mod tests {
     use std::num::NonZeroU64;
 
     pub const SPEC_PUBLIC_CAP_BYTES: usize = 3072;
-    /// The 3072 bytes less the 30 of `,"joined":` and the 20 digits of the largest time.
-    pub const SPEC_OWN_PUBLIC_CAP_BYTES: usize = 3042;
+    /// The 3072 bytes less the 23 that the time a session joined takes until the year 2286.
+    pub const SPEC_OWN_PUBLIC_CAP_BYTES: usize = 3049;
     const MAPPING_OF_ONE_EMPTY_TEXT: &str = r#"{"k":""}"#;
     const DEEP_ANCHORED_LEVELS: usize = 1000;
     const FAR_BEYOND_BOUND_LEVELS: usize = 100_000;
@@ -1065,40 +1065,38 @@ pub mod tests {
     }
 
     #[test]
-    fn doubled_key_decision_8_parse_caps_serialized_public_at_3042_bytes_to_leave_room_for_the_join()
+    fn doubled_key_decision_8_parse_caps_serialized_public_at_3049_bytes_to_leave_room_for_the_join()
      {
-        let at_cap = |filler: &str, count: usize| {
-            card_with_public(&format!("  k: '{}'\n", filler.repeat(count)))
-        };
+        let card_filled_with = |filler: &str| card_with_public(&format!("  k: '{filler}'\n"));
         let json_overhead = br#"{"k":""}"#.len();
         let filler_bytes_at_cap = SPEC_OWN_PUBLIC_CAP_BYTES - json_overhead;
 
-        let card = at_cap("x", filler_bytes_at_cap).unwrap();
+        let card = card_filled_with(&"x".repeat(filler_bytes_at_cap)).unwrap();
         assert_eq!(card.public.json().len(), SPEC_OWN_PUBLIC_CAP_BYTES);
         assert_eq!(
-            at_cap("x", filler_bytes_at_cap + 1),
-            Err(CardInvalid::PublicOverCap { bytes: 3043 })
+            card_filled_with(&"x".repeat(filler_bytes_at_cap + 1)),
+            Err(CardInvalid::PublicOverCap { bytes: 3050 })
         );
 
-        let two_byte_chars = filler_bytes_at_cap / 2;
-        assert_eq!(
-            at_cap("é", two_byte_chars).unwrap().public.json().len(),
-            SPEC_OWN_PUBLIC_CAP_BYTES
-        );
-        assert_eq!(
-            at_cap("é", two_byte_chars + 1),
-            Err(CardInvalid::PublicOverCap { bytes: 3044 })
-        );
-
-        let escaped_quotes = filler_bytes_at_cap / 2;
-        assert_eq!(
-            at_cap("\"", escaped_quotes).unwrap().public.json().len(),
-            SPEC_OWN_PUBLIC_CAP_BYTES
-        );
-        assert_eq!(
-            at_cap("\"", escaped_quotes + 1),
-            Err(CardInvalid::PublicOverCap { bytes: 3044 })
-        );
+        let one_byte = "x";
+        for written_in_two_bytes in ["é", "\""] {
+            let count_at_cap = (filler_bytes_at_cap - one_byte.len()) / 2;
+            let filler = |count| format!("{one_byte}{}", written_in_two_bytes.repeat(count));
+            assert_eq!(
+                card_filled_with(&filler(count_at_cap))
+                    .unwrap()
+                    .public
+                    .json()
+                    .len(),
+                SPEC_OWN_PUBLIC_CAP_BYTES,
+                "{written_in_two_bytes}"
+            );
+            assert_eq!(
+                card_filled_with(&filler(count_at_cap + 1)),
+                Err(CardInvalid::PublicOverCap { bytes: 3051 }),
+                "{written_in_two_bytes}"
+            );
+        }
     }
 
     #[test]

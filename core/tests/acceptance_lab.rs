@@ -841,9 +841,7 @@ mod spec_3_15_two_members_through_the_live_host {
     /// The limit of the serialized public mapping of spec 3.14.
     const SPEC_PUBLIC_MAX_BYTES: usize = 3072;
     /// The most a member's own public mapping takes, which leaves room for the time its session joined.
-    const SPEC_OWN_PUBLIC_MAX_BYTES: usize = 3042;
-    /// What a time of this century takes beside other public facts.
-    const JOINED_NOW_BYTES: usize = r#","joined":1700000123456"#.len();
+    const SPEC_OWN_PUBLIC_MAX_BYTES: usize = 3049;
     /// The longest effective handle a member announces, a requested handle with its suffix (spec 3.1).
     const SPEC_ANNOUNCED_HANDLE_MAX_CHARACTERS: usize = 53;
     /// The longest handle a card requests (spec 3.1).
@@ -1506,10 +1504,7 @@ mod spec_3_15_two_members_through_the_live_host {
             panic!("the awaited payload decodes as a Presence")
         };
         assert_eq!(presence.handle.len(), SPEC_REQUESTED_HANDLE_MAX_CHARACTERS);
-        assert_eq!(
-            presence.public.len(),
-            SPEC_OWN_PUBLIC_MAX_BYTES + JOINED_NOW_BYTES
-        );
+        assert_eq!(presence.public.len(), SPEC_PUBLIC_MAX_BYTES);
         assert_eq!(at_bob["public"], json!({ PUBLIC_NOTES_KEY: notes }));
     }
 
