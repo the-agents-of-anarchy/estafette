@@ -180,9 +180,10 @@ async fn run_requests<R: DirectRequester>(
                 }
             }
             DirectRequest::SendProbe(card, nonce) => {
-                if let Some(answer) =
-                    answer_that_tells_of(card, &client, || probed(&requester, &client, card, nonce))
-                        .await
+                if let Some(answer) = answer_that_tells_of(card, &client, || {
+                    probed(&client, card, nonce, requester.words_taken())
+                })
+                .await
                 {
                     requester.hand_answer(answer);
                 }
@@ -236,14 +237,13 @@ async fn introduced(
     }
 }
 
-/// What a Probe of the card with the nonce ends with.
+/// What a Probe of the card with the nonce ends with, sent with so many words taken.
 async fn probed(
-    requester: &impl DirectRequester,
     client: &DirectClient,
     card: wire::WirePublicKey,
     nonce: Nonce,
+    words_taken_at_send: WordsTaken,
 ) -> DirectAnswer {
-    let words_taken_at_send = requester.words_taken();
     let answer = match endpoint_id(&card) {
         Some(id) => client.probe(id, nonce).await.map(|_acknowledged| ()),
         None => Err(DirectError::Unreachable),

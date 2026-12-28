@@ -5233,6 +5233,110 @@ pub(super) mod tests {
         }
     }
 
+    /// An Introduce of the peer that shows the public mapping.
+    fn peer_showing(public: &[u8]) -> Introduce {
+        Introduce {
+            public: public.to_vec(),
+            ..peer_introduction(Addr::from_endpoint_report([], []))
+        }
+    }
+
+    impl LoopListingAPeer {
+        /// A loop that holds the peer's card by a Presence, and has called for a question since the peer introduced itself with another card.
+        async fn asking_the_peer_back(scratch: &Scratch) -> Self {
+            let listing = Self::at(scratch, Addr::from_endpoint_report([], [])).await;
+            let held = peer_showing(PEER_PUBLIC);
+            let effects = listing.presence_loop.state.rows.take_presence(
+                &Presence {
+                    v: Version::CURRENT,
+                    card: card(PEER_SEED),
+                    handle: PEER_HANDLE.to_owned(),
+                    public: held.public,
+                    attached: held.attached,
+                    addr: held.addr,
+                    seq: wall_clock_ms(),
+                    mac: ZERO_MAC,
+                    sig: ZERO_SIGNATURE,
+                },
+                wall_clock_ms(),
+            );
+            assert_ne!(effects, [], "a setup Presence was not taken");
+            assert!(listing.asks_back_at(SECOND_PUBLIC));
+            listing
+        }
+
+        /// Whether an Introduce of the peer with that card calls for a question at once.
+        fn asks_back_at(&self, public: &[u8]) -> bool {
+            self.presence_loop
+                .state
+                .rows
+                .change(|table| {
+                    table.receive_introduce(card(PEER_SEED), &peer_showing(public), wall_clock_ms())
+                })
+                .contains(&Effect::SendIntroduce(card(PEER_SEED)))
+        }
+
+        /// Whether a question to the peer is among what is queued for the loop.
+        fn asks_back_of_itself(&mut self) -> bool {
+            let asked = Effect::SendIntroduce(card(PEER_SEED));
+            self.presence_loop.queued_events().iter().any(
+                |event| matches!(event, LoopEvent::Effects { effects } if effects.contains(&asked)),
+            )
+        }
+
+        /// The end of a question to the peer that failed.
+        fn failed_question(&self) -> LoopEvent {
+            LoopEvent::Answered {
+                answer: DirectAnswer::Introduce {
+                    card: card(PEER_SEED),
+                    words_taken_at_send: self.presence_loop.state.rows.words_taken(),
+                    told: None,
+                    answer: Err(DirectError::Unreachable),
+                },
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_question_that_fails_while_a_rebind_is_due_or_queued_before_it_lets_the_next_one_leave_spec_3_8()
+     {
+        for fails_before_the_rebind_begins in [true, false] {
+            for differs_again_while_it_is_out in [false, true] {
+                let scratch = Scratch::new("question-unjudged").await;
+                let mut listing = LoopListingAPeer::asking_the_peer_back(&scratch).await;
+                listing.presence_loop.known_hosts = Arc::new(KnownHosts::new(
+                    config_with_hosts(vec![configured_host_of(card(LIVE_HOST_SEED), LIVE_RELAY)]),
+                    std::path::PathBuf::new(),
+                ));
+                if differs_again_while_it_is_out {
+                    assert!(!listing.asks_back_at(THIRD_PUBLIC), "two questions are out");
+                }
+                let failed = listing.failed_question();
+
+                if fails_before_the_rebind_begins {
+                    listing.clock.move_forward(SPEC_DEAF_TIMEOUT);
+                    assert!(listing.presence_loop.is_rebind_due(), "no rebind is due");
+                    listing.presence_loop.take_loop_event(failed).await;
+                } else {
+                    listing.presence_loop.state.hand_to_loop(failed);
+                    listing.presence_loop = rebind_called_on(listing.presence_loop).await;
+                }
+
+                assert_eq!(
+                    listing.asks_back_of_itself(),
+                    differs_again_while_it_is_out,
+                    "{fails_before_the_rebind_begins}"
+                );
+                assert_eq!(
+                    listing.asks_back_at(THIRD_PUBLIC),
+                    !differs_again_while_it_is_out,
+                    "{fails_before_the_rebind_begins}"
+                );
+                drop(scratch);
+            }
+        }
+    }
+
     /// The node of the loop, which rebinds at once and runs on after that.
     fn node_rebinding(presence_loop: Box<PresenceLoop>) -> Node {
         Node {

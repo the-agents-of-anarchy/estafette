@@ -1340,9 +1340,14 @@ impl PresenceLoop {
         }
     }
 
-    /// Leaves it open whether the peer of a failed request is there, until a probe tells once no rebind is due.
+    /// Leaves it open whether the peer of a failed request is there, until a probe tells once no rebind is due, and hands the loop the question that awaited the end of a failed one.
     fn leave_unjudged(&mut self, failed: &DirectAnswer) {
         self.unjudged.extend(endpoint_id(failed.card()));
+        let effects = self
+            .state
+            .rows
+            .take_unjudged_failure(failed, self.state.now_ms());
+        self.state.hand_to_loop(LoopEvent::Effects { effects });
         #[cfg(test)]
         self.state.rows.note_direct_exchanges([failed.answered()]);
     }

@@ -222,6 +222,21 @@ impl PeerRows {
         self.change(|table| table.neighbor_down(wire::WirePublicKey::from(node), now_ms))
     }
 
+    /// Applies the failure of a direct request that tells nothing of the peer, returning the Introduce that another one's end was awaited for.
+    #[must_use]
+    pub(crate) fn take_unjudged_failure(&self, failed: &DirectAnswer, now_ms: u64) -> Vec<Effect> {
+        match failed {
+            DirectAnswer::Introduce {
+                card,
+                words_taken_at_send,
+                ..
+            } => self.change(|table| {
+                table.introduce_failed_unjudged(*card, *words_taken_at_send, now_ms)
+            }),
+            DirectAnswer::Probe { .. } => Vec::new(),
+        }
+    }
+
     /// Applies the answer to a direct request this node sent: an `IntroduceAck` as an introduction that spares the connection it came on, a failure as a failed contact, an acknowledged Probe as a contact that succeeded (spec 3.8).
     pub(crate) fn take_direct_answer(&self, answer: DirectAnswer, now_ms: u64) -> Vec<Effect> {
         match answer {
