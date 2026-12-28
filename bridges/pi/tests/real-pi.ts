@@ -114,6 +114,11 @@ export class RealPi {
     await until(EVENT_WITHIN_MS, `the extension holds "${body}"`, async () => ((await this.askDoctor()).leftOutByLimits > before ? true : undefined));
   }
 
+  /** Says yes to what an extension asks the person in one of pi's events. */
+  agree({ id }: JsonRecord): void {
+    this.#pi.write({ type: "extension_ui_response", id, confirmed: true });
+  }
+
   /** The file pi keeps the session in. */
   async sessionFile(): Promise<string> {
     return (await this.command<{ sessionFile: string }>("get_state")).sessionFile;

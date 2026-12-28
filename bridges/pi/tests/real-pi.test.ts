@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { readFile, unlink, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { test } from "node:test";
 
 import { makePipe, writeIntoPipe } from "./bounded.ts";
 import { RealHome } from "./real-home.ts";
 import { EVENT_WITHIN_MS, type Member, type Message } from "./real-pi.ts";
-import { HANDLES_THE_END } from "./slow-extension.ts";
+import { ASKS_TO_END } from "./slow-extension.ts";
 import { assertNamesAListedTool, HELD_ANSWER } from "./stand-in-model.ts";
 
 const WAKE =
@@ -113,9 +113,9 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   const endARunSlowly = async () => {
     await writeFile(`${home}/run-end`, "");
     const ending = await pi.begin("end a run");
-    await ending("extension_ui_request", ({ message }) => message === HANDLES_THE_END);
+    const question = await ending("extension_ui_request", ({ title }) => title === ASKS_TO_END);
     return async () => {
-      await unlink(`${home}/run-ended`);
+      pi.agree(question);
       await ending("agent_settled");
     };
   };
