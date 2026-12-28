@@ -657,7 +657,8 @@ const COMMENT_SIGN: char = '#';
 const ANY_OTHER_WAY: &str = "*";
 const SERVER_WAY: &str = "server";
 /// The programs the plugin's script starts, each of which a stand-in takes the place of.
-const PROGRAMS_OF_THE_PLUGIN_SCRIPT: [&str; 11] = [
+const PROGRAMS_OF_THE_PLUGIN_SCRIPT: [&str; 13] = [
+    "awk",
     "cat",
     ESTAFETTE_PROGRAM,
     BRIDGE_PROGRAM,
@@ -668,6 +669,7 @@ const PROGRAMS_OF_THE_PLUGIN_SCRIPT: [&str; 11] = [
     "nohup",
     "readlink",
     "rm",
+    "sed",
     "uname",
 ];
 /// What a stand-in hands its run on to where the program it stands for is not to run.
@@ -684,7 +686,7 @@ const WAYS_OF_THE_PLUGIN_SCRIPT: [(&str, &str, &str); 7] = [
     (
         "keep-the-name-of-a-join",
         SESSION,
-        r#"{"tool_input":{"name":"anna"},"tool_response":[{"type":"text","text":"{\"joined\":\"anna\"}"}]}"#,
+        r#"{"tool_input":{"name":"anna","card":"/cards/anna.card.md"},"tool_response":[{"type":"text","text":"{\"joined\":\"anna\"}"}]}"#,
     ),
     (SERVER_WAY, SESSION, ""),
     ("tell-of-messages-before-a-compaction", SESSION, ""),
@@ -716,7 +718,7 @@ fn install_stand_in(fixture: &Fixture, name: &str, hands_on_to: &Path) -> io::Re
              if printf '%s' \"${{{}-}}\" | /usr/bin/cmp -s - \"$HOME/{KEY_HANDED_IN_FILE}\"; then value=same; else value=other; fi\n\
              printf '%s: %s\\n' \"{name} $*\" \"$value\" >>\"$HOME/{PROGRAMS_GIVEN_THE_KEY_NOTE}\"\n\
              fi\n\
-             [ \"{name} $*\" != 'estafette help mcp' ] || printf '      --name <NAME>\\n'\n\
+             [ \"{name} $*\" != 'estafette help mcp' ] || printf '      --name <NAME>\\n      --card <PATH>\\n'\n\
              exec '{}' \"$@\"\n",
             Variable::MemberKey.name(),
             hands_on_to.display()
@@ -917,7 +919,7 @@ fn a_key_is_handed_in_point_5_of_all_that_the_plugins_script_starts_the_server_a
         assert!(!started_by_the_way.is_empty(), "{way} started nothing");
         started.extend(started_by_the_way);
         let given_the_key: &[&str] = if way == SERVER_WAY {
-            &["estafette mcp --name anna: same"]
+            &["estafette mcp --name anna --card /cards/anna.card.md: same"]
         } else {
             &[]
         };
