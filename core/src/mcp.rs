@@ -7335,6 +7335,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn doubled_key_decision_8_a_superseded_session_tells_neither_of_a_refused_card_nor_of_who_is_away_at_any_tool()
+     {
+        let _slot = node_slot().await;
+        let mut doubled = BesideALaterSession::joined("superseded-card").await;
+        let cards = Machine::new("superseded-cards");
+        let shown = write_linkable_card(&cards, "shown", "amy, tests\n");
+        let good = write_linkable_card(&cards, "good", "amy, reviews\n");
+        let linked = doubled
+            .amy
+            .answer("join", json!({ "name": "amy", "card": shown }))
+            .await;
+        fs::write(&shown, " \n").unwrap();
+        let before = doubled.amy.answer("peers", json!({})).await;
+        doubled.later.takes_over().await;
+
+        let inbox = doubled.amy.answer("inbox", json!({})).await;
+        for (tool, arguments) in [
+            ("peers", json!({})),
+            ("peers", json!({ "away": true })),
+            ("join", json!({ "name": "amy", "card": shown })),
+            ("join", json!({ "name": "amy", "card": good })),
+            ("join", json!({ "name": "amy", "card": "card.md" })),
+        ] {
+            assert_eq!(
+                doubled.amy.answer(tool, arguments.clone()).await,
+                told_of_a_superseded_session(),
+                "{tool} {arguments}"
+            );
+        }
+        assert_eq!(linked, json!({ "joined": "amy" }));
+        assert_eq!(
+            before["note"],
+            json!(format!(
+                "{NOTE_ON_THE_UNATTACHED}; {}",
+                refusal_of_a_blank_card(shown)
+            ))
+        );
+        assert_eq!(inbox, json!({ "messages": [], "note": SPEC_SUPERSEDED }));
+    }
+
+    #[tokio::test]
     async fn spec_3_10_initialize_names_the_server_estafette_and_offers_tools() {
         let machine = Machine::new("server-name");
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
