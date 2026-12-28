@@ -1751,6 +1751,8 @@ mod tests {
     const UNREACHABLE_RELAY: &str = "https://relay.estafette.invalid/";
     const BOB_DESCRIPTION: &str = "reviews the parser";
     const MESSAGE_BODY: &str = "the parser review is ready";
+    /// The shortest time between two states of a card going out, of decision 2 of the page on a member's card.
+    const SPEC_CARD_INTERVAL: Duration = Duration::from_secs(10);
     const PEER_LISTED_WITHIN: Duration = Duration::from_millis(3000);
     const PATH_LISTED_WITHIN: Duration = Duration::from_secs(5);
     const AMY_SEED: u8 = 51;
@@ -1976,6 +1978,25 @@ mod tests {
         let path = machine.root.join(format!("{name}.card.md"));
         fs::write(&path, text).unwrap();
         path
+    }
+
+    /// The refusal of the file at the path as a card while it holds nothing but blanks.
+    fn refusal_of_a_blank_card(path: PathBuf) -> CardRefused {
+        CardRefused {
+            path,
+            fault: CardFault::Blank,
+        }
+    }
+
+    /// Fails unless the session shows the file at the path as its card, by the refusal it notes once that file is blank.
+    async fn assert_shows_the_card_at(client: &mut Client, path: PathBuf) {
+        fs::write(&path, " \n").unwrap();
+        let told = client.answer("peers", json!({})).await;
+        assert_eq!(
+            told["note"],
+            json!(refusal_of_a_blank_card(path).to_string()),
+            "{told}"
+        );
     }
 
     /// Makes the name's card on the machine, with the description as its own.
@@ -3229,6 +3250,7 @@ mod tests {
         let joined = client
             .answer("join", json!({ "name": "amy", "card": first }))
             .await;
+        assert_shows_the_card_at(&mut client, first).await;
         let again = client
             .answer("join", json!({ "name": "amy", "card": second }))
             .await;
@@ -3238,6 +3260,7 @@ mod tests {
             json!({ "joined": "amy", "note": NOTE_WITHOUT_A_HOST })
         );
         assert_eq!(again, joined);
+        assert_shows_the_card_at(&mut client, second).await;
     }
 
     #[tokio::test]
@@ -3455,21 +3478,26 @@ mod tests {
      {
         let _slot = node_slot().await;
         let machine = Machine::new("card-gone");
-        let (_amy, mut bob) = claimed_pair(&machine).await;
-        let card = write_linkable_card(&machine, "bob", "bob, retired\n");
+        machine.create_card("amy", AMY_SEED);
+        let card = write_linkable_card(&machine, "amy", "amy, retired\n");
+        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
+        client.initialize().await;
+        let first = client.answer("join", json!({ "name": "amy" })).await;
         fs::rename(
-            machine.card_path("bob"),
+            machine.card_path("amy"),
             machine.root.join("card-set-aside"),
         )
         .unwrap();
 
-        let silent = bob.answer("join", json!({ "name": "bob" })).await;
-        let again = bob
-            .answer("join", json!({ "name": "bob", "card": card }))
+        let silent = client.answer("join", json!({ "name": "amy" })).await;
+        let again = client
+            .answer("join", json!({ "name": "amy", "card": card }))
             .await;
 
-        assert_eq!(silent, json!({ "joined": "bob" }));
-        assert_eq!(again, silent);
+        assert_eq!(first["joined"], json!("amy"), "{first}");
+        assert_eq!(silent, first);
+        assert_eq!(again, first);
+        assert_shows_the_card_at(&mut client, card).await;
     }
 
     #[tokio::test]
@@ -3494,6 +3522,7 @@ mod tests {
             .parse()
             .unwrap();
         assert_eq!(card.into_public().json(), b"{}");
+        assert_shows_the_card_at(&mut client, linked).await;
     }
 
     #[tokio::test]
@@ -3961,11 +3990,7 @@ mod tests {
 
         assert_eq!(
             refused,
-            serde_json::to_value(ErrorCode::CardRefused(CardRefused {
-                path: blank,
-                fault: CardFault::Blank,
-            }))
-            .unwrap()
+            serde_json::to_value(ErrorCode::CardRefused(refusal_of_a_blank_card(blank))).unwrap()
         );
         assert_eq!(told["you"], json!("amy"), "{told}");
     }
@@ -4245,28 +4270,58 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_member_shows_a_card_decision_2_each_call_of_a_tool_looks_at_the_linked_card() {
+    async fn a_member_shows_a_card_decision_2_the_call_of_each_tool_looks_at_the_linked_card_while_the_clock_stands()
+     {
         let _slot = node_slot().await;
         let machine = Machine::new("card-looked-at");
         machine.create_card("amy", AMY_SEED);
-        let card = write_linkable_card(&machine, "amy", "amy, tests\n");
-        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
-        client.initialize().await;
-        client
-            .answer("join", json!({ "name": "amy", "card": card }))
+        machine.create_card("bob", BOB_SEED);
+        let card = write_linkable_card(&machine, "amy", "amy, joined\n");
+        let clock = StandingClockTellingAsks::standing_now();
+        let meeting = Meeting::of(1);
+        let mut amy = start_server(
+            &machine,
+            ServerPlan {
+                bind_endpoint: bind_meeting(&meeting, record_dropping_every_event()),
+                monotonic: clock.monotonic(),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        amy.initialize().await;
+        tokio::join!(
+            amy.answer("join", json!({ "name": "amy" })),
+            moved_through_the_join_timeout(&clock),
+        );
+        let mut bob = start_server(
+            &machine,
+            ServerPlan::meeting(SECOND_PROCESS_ID, AMY_SEED, &meeting),
+        );
+        bob.initialize().await;
+        bob.answer("join", json!({ "name": "bob" })).await;
+        bob.peer_listed_within("amy", PEER_LISTED_WITHIN).await;
+        amy.peer_listed_within("bob", PEER_LISTED_WITHIN).await;
+        amy.answer("join", json!({ "name": "amy", "card": card }))
             .await;
 
-        fs::write(&card, " \n").unwrap();
-        let blanked = client.answer("peers", json!({})).await;
-        fs::write(&card, "amy, retired\n").unwrap();
-        let mended = client.answer("peers", json!({})).await;
+        for tool in ToolName::ALL {
+            let shown = format!("amy, seen by {}", tool.name());
+            let arguments = match tool {
+                ToolName::Join => json!({ "name": "amy" }),
+                ToolName::Peers | ToolName::Inbox => json!({}),
+                ToolName::Send => json!({ "to": "bob", "message": MESSAGE_BODY }),
+                ToolName::Broadcast => json!({ "to": ["bob"], "message": MESSAGE_BODY }),
+            };
+            fs::write(&card, &shown).unwrap();
+            let answer = amy.answer(tool.name(), arguments).await;
+            assert!(call_succeeded(&answer), "{answer}");
+            fs::write(&card, " \n").unwrap();
 
-        let refusal = CardRefused {
-            path: card,
-            fault: CardFault::Blank,
-        };
-        assert_eq!(blanked["note"], json!(refusal.to_string()), "{blanked}");
-        assert_eq!(mended.get("note"), None, "{mended}");
+            clock.standing.move_forward(SPEC_CARD_INTERVAL);
+
+            bob.peer_meeting("amy", PEER_LISTED_WITHIN, |amy| amy["card"] == json!(shown))
+                .await;
+            assert!(call_succeeded(&amy.answer("peers", json!({})).await));
+        }
     }
 
     #[tokio::test]
@@ -4294,11 +4349,8 @@ mod tests {
 
         assert_eq!(
             refused,
-            serde_json::to_value(ErrorCode::CardNotReplaced(CardRefused {
-                path: blank,
-                fault: CardFault::Blank,
-            }))
-            .unwrap()
+            serde_json::to_value(ErrorCode::CardNotReplaced(refusal_of_a_blank_card(blank)))
+                .unwrap()
         );
     }
 
@@ -4318,10 +4370,9 @@ mod tests {
 
             assert_eq!(
                 refused,
-                serde_json::to_value(ErrorCode::CardRefused(CardRefused {
-                    path: blank.clone(),
-                    fault: CardFault::Blank,
-                }))
+                serde_json::to_value(ErrorCode::CardRefused(refusal_of_a_blank_card(
+                    blank.clone()
+                )))
                 .unwrap()
             );
         }
@@ -4340,11 +4391,7 @@ mod tests {
         machine.create_card("amy", AMY_SEED);
         let blank = write_linkable_card(&machine, "blank", " \n");
         let good = write_linkable_card(&machine, "good", "amy, tests\n");
-        let sentence = CardRefused {
-            path: blank.clone(),
-            fault: CardFault::Blank,
-        }
-        .to_string();
+        let sentence = refusal_of_a_blank_card(blank.clone()).to_string();
         let mut client = start_server(
             &machine,
             ServerPlan {
@@ -5262,10 +5309,7 @@ mod tests {
         let you: LocalHandle = "amy".parse().unwrap();
         let mut ben_unattached = ben_listed_showing(&json!({}));
         ben_unattached.attached = false;
-        let refusal = || CardRefused {
-            path: "/cards/amy.card.md".into(),
-            fault: CardFault::Blank,
-        };
+        let refusal = || refusal_of_a_blank_card("/cards/amy.card.md".into());
         let sentence = refusal().to_string();
         let alone = members_here(&you, &[], 0, Some(refusal()));
         let beside_others = members_here(&you, &[ben_unattached], 0, Some(refusal()));
