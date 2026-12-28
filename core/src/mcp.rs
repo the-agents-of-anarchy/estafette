@@ -2365,17 +2365,23 @@ pub mod tests {
         amy_clock: Clock,
     ) -> (Client, Client) {
         machine.create_card("amy", AMY_SEED);
+        claimed_pair_with_amys_plan(machine, |meeting| ServerPlan {
+            report: Arc::clone(&amy_record),
+            bind_endpoint: bind_meeting(meeting, amy_record),
+            clock: amy_clock,
+            ..ServerPlan::meeting(FIRST_PROCESS_ID, BOB_SEED, meeting)
+        })
+        .await
+    }
+
+    /// Amy, whose server is started by the plan, and bob, who has a card here, once each lists the other.
+    async fn claimed_pair_with_amys_plan(
+        machine: &Machine,
+        amys_plan: impl FnOnce(&Arc<Meeting>) -> ServerPlan,
+    ) -> (Client, Client) {
         create_described_card(machine, "bob", BOB_SEED, BOB_DESCRIPTION);
         let meeting = Meeting::of(2);
-        let mut amy = start_server(
-            machine,
-            ServerPlan {
-                report: Arc::clone(&amy_record),
-                bind_endpoint: bind_meeting(&meeting, amy_record),
-                clock: amy_clock,
-                ..ServerPlan::meeting(FIRST_PROCESS_ID, BOB_SEED, &meeting)
-            },
-        );
+        let mut amy = start_server(machine, amys_plan(&meeting));
         let mut bob = start_server(
             machine,
             ServerPlan::meeting(SECOND_PROCESS_ID, AMY_SEED, &meeting),
@@ -5639,12 +5645,19 @@ pub mod tests {
         amy_record: RunRecord,
         ahead_ms: &Arc<AtomicU64>,
     ) -> (Client, Value) {
-        let (mut amy, mut bob) = claimed_pair_with_amy_recording_to_on_clock(
-            machine,
-            amy_record,
-            clock_ahead_by(ahead_ms),
+        told_that_bob_left(
+            claimed_pair_with_amy_recording_to_on_clock(
+                machine,
+                amy_record,
+                clock_ahead_by(ahead_ms),
+            )
+            .await,
         )
-        .await;
+        .await
+    }
+
+    /// Amy, with what she was told of bob, once he left and his server is over.
+    async fn told_that_bob_left((mut amy, mut bob): (Client, Client)) -> (Client, Value) {
         bob.to_server.shutdown().await.unwrap();
         let told = amy
             .peer_meeting("bob", PEER_LISTED_WITHIN, |bob| {
@@ -5714,6 +5727,41 @@ pub mod tests {
             json!({ "away": [{ "name": "bob", "description": BOB_DESCRIPTION }] })
         );
         assert_eq!(json_of(&nobody), told_of_a_name_nobody_has());
+    }
+
+    /// Point 1 of "A key is handed in" beside decision 7 of "A member shows a card": a session that has a key and no card file knows who left as any other does.
+    #[tokio::test]
+    async fn a_key_is_handed_in_point_1_a_session_handed_its_key_is_told_of_a_member_that_left_over_an_hour_ago_as_one_that_left()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("key-handed-long-gone");
+        let ahead_ms = Arc::new(AtomicU64::new(0));
+        let pair = claimed_pair_with_amys_plan(&machine, |meeting| ServerPlan {
+            clock: clock_ahead_by(&ahead_ms),
+            handed_key_seed: Some(AMY_SEED),
+            ..ServerPlan::meeting(FIRST_PROCESS_ID, BOB_SEED, meeting)
+        })
+        .await;
+        let (mut amy, listed) = told_that_bob_left(pair).await;
+        ahead_ms.store(PAST_THE_HOUR_A_MEMBER_STAYS_LISTED_MS, Ordering::SeqCst);
+
+        let sent = amy
+            .answer("send", json!({ "to": "bob", "message": MESSAGE_BODY }))
+            .await;
+        let broadcast = amy
+            .answer(
+                "broadcast",
+                json!({ "to": ["bob"], "message": MESSAGE_BODY }),
+            )
+            .await;
+        let one = amy.answer("peers", json!({ "name": "bob" })).await;
+
+        assert_eq!(sent, told_of_one_that_left());
+        assert_eq!(
+            broadcast,
+            json!({ "not_delivered": [told_for(&["bob"], told_of_one_that_left())] })
+        );
+        assert_eq!(one, listed);
     }
 
     #[tokio::test]

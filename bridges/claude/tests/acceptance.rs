@@ -4438,6 +4438,50 @@ fn a_member_shows_a_card_3_without_a_digest_of_the_invitation_no_card_is_kept() 
     }
 }
 
+/// The SHA-256 of `AN_INVITATION`, as another program than the plugin's made it.
+const DIGEST_OF_AN_INVITATION: &str =
+    "8e8b90d0e8214e1ec38d03a3c67264497e2557155423bed5ac76da3c0121a05d";
+
+/// Point 1 of "A key is handed in" beside decision 1 of "A member shows a card": the real answer to a session that has a handed key and links a card brings its next server up with that key, its name and the card, which is kept by the SHA-256 of the invitation.
+#[test]
+fn a_key_is_handed_in_point_1_a_session_handed_its_key_comes_back_with_the_card_it_linked_kept_by_its_invitations_digest()
+ {
+    let mut fixture = Fixture::new().unwrap();
+    fixture
+        .run_estafette_successfully(&["network", "create", NETWORK])
+        .unwrap();
+    fixture.variables = vec![(Variable::MemberKey.name(), SECRET_DIGITS.into())];
+    let mut member = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
+    let mut machine = PluginMachine::new().unwrap();
+    let card = machine.standing_card(ANNAS_CARD_PATH).unwrap();
+    let asked = json!({"name": CARD, "card": card});
+    let linked = member.call("join", &asked).unwrap();
+    machine.persons_variables = vec![
+        (Variable::MemberKey.name(), SECRET_DIGITS.into()),
+        (INVITATION_VARIABLE, AN_INVITATION.into()),
+    ];
+    tell_the_stand_ins_of_the_key(&machine.fixture, SECRET_DIGITS).unwrap();
+    let does_nothing = system_program(A_PROGRAM_THAT_DOES_NOTHING).unwrap();
+    install_stand_in(&machine.fixture, ESTAFETTE_PROGRAM, &does_nothing).unwrap();
+
+    machine
+        .joined(SESSION, &asked.to_string(), &linked.to_string())
+        .unwrap();
+    machine.arguments_of_the_server_of(SESSION).unwrap();
+
+    assert_eq!(
+        lines_taken_from(&machine.fixture, PROGRAMS_GIVEN_THE_KEY_NOTE).unwrap(),
+        [format!("estafette mcp --name {CARD} --card {card}: same")],
+        "{linked}"
+    );
+    let kept = machine
+        .plugin_data()
+        .join("card-paths-of-networks")
+        .join(format!("invitation-{DIGEST_OF_AN_INVITATION}"))
+        .join(CARD);
+    assert_eq!(fs::read_to_string(kept).unwrap(), format!("{card}\n"));
+}
+
 /// A path that a trial build kept by the name alone is read by nothing.
 #[test]
 fn a_member_shows_a_card_3_a_path_kept_by_the_name_alone_is_not_read() {
