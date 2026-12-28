@@ -130,7 +130,7 @@ Below, `anna` leaves your *laptop* for a *server*, where you are `you@203.0.113.
 
 - The network has a [host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host).
 - The server has estafette and your agent, [connected as on the front page](https://github.com/the-agents-of-anarchy/estafette#start).
-- Both machines have a version of estafette newer than 0.3.0, and clocks that are right.
+- Both machines have a version of estafette newer than 0.4.0, and clocks that are right.
 
 ### What goes with her
 
@@ -213,7 +213,7 @@ End the old session before you start the new one. Two sessions that run with one
 
 The older one, which is the one that joined first by its machine's clock, mostly leaves the network by itself within seconds. One that had been started less than a minute before the newer one, or whose machine slept meanwhile, may stay for minutes, and one with a single other member or host in reach does stay: a message to the member then reaches the one or the other, so none is lost.
 
-The older one can stay too where the others reach both sessions only through a relay, as through your host. Where the session that started first has a clock ahead by more than the time between the two starts, it counts as the newer: the other then leaves after minutes, or not at all. A session of version 0.3.0 or older never leaves. So end the old session yourself.
+The older one can stay too where the others reach both sessions only through a relay, as through your host. Where the session that started first has a clock ahead by more than the time between the two starts, it counts as the newer: the other then leaves after minutes, or not at all. A session of version 0.4.0 or older never leaves. So end the old session yourself.
 
 Once the older one has left, its tools answer its agent with this, `inbox` excepted, which still gives what came:
 
