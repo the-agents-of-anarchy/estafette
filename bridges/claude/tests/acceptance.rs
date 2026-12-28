@@ -3485,6 +3485,7 @@ const TOLD_HOW_TO_ANSWER: &str = "Answer a message the way it came: `from` absen
 const TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES: &str = "What `inbox` gives came over estafette: answer it with `mcp__plugin_estafette_estafette__send`, to the name in `from`.";
 const TOLD_WHAT_A_COMPACTION_LOST: &str = "Messages from other agents may have come that you no longer remember after this compaction. The estafette tool `inbox` with `last: 20` gives up to twenty that came since this session's server started; an empty answer may mean that the server was started again, not that none came.";
 const TOLD_WHY_NONE_APPEARS: &str = "Messages from other agents will not appear by themselves in this session: Claude Code gives it no messaging socket that estafette can use, which needs Claude Code 2.1.228 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched. If this Claude Code is older, tell the user to update it and to open a new session; if it is not, tell the user to type `/status`, which gives the reason under `Peer address`. Meanwhile, call the estafette tool `inbox` to see what came.";
+const TOLD_THAT_THE_CONVERSATION_GOES_ON: &str = "This conversation goes on in a new session of Claude Code, whose estafette has not joined; if you were a member, call `join` with that name; it is refused as long as the first session still runs.";
 const SHOWN_AND_ANSWERED: [&str; 2] = [TOLD_THAT_MESSAGES_APPEAR, TOLD_HOW_TO_ANSWER];
 
 /// The moments of the list, one a row.
@@ -3643,6 +3644,9 @@ impl Situation {
             (_, server, name) => (server, name, ANOTHERS_NAME),
         };
         let column = match (self.moment, server, name, self.socket) {
+            (Moment::Forked, Server::Unnamed, _, _) if matches!(self.name, KeptName::Kept) => {
+                Column::ConversationGoneOn
+            }
             (Moment::JoinAnswered, Server::Anothers, KeptName::KeptByAnotherKey, _)
             | (
                 Moment::Resumed | Moment::Cleared | Moment::Compacted,
@@ -3702,6 +3706,7 @@ impl Situation {
             }
             (Moment::JoinAnswered, _) => beside_an_answered_join(&SHOWN_AND_ANSWERED),
             (_, Column::AnothersServer) => another,
+            (_, Column::ConversationGoneOn) => one_line(&[TOLD_THAT_THE_CONVERSATION_GOES_ON]),
             (_, Column::ServerWithoutAName) => told_to_join_as(OWN_NAME),
             (Moment::Cleared, Column::NoSocket) if joined => {
                 one_line(&[TOLD_WHY_NONE_APPEARS, TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES])
@@ -3729,6 +3734,7 @@ impl Situation {
 enum Column {
     ConversationOfAnotherKey,
     ConversationOfACardFileAndAKeyAtHand,
+    ConversationGoneOn,
     AnothersServer,
     ServerWithoutAName,
     NoSocket,
@@ -6479,4 +6485,27 @@ fn one_plugin_a_harness_21_a_server_is_noted_under_the_mark_of_the_machines_pres
         matches!(noted.as_slice(), [name] if name.starts_with(&format!("{mark}-"))),
         "{noted:?} under {mark}"
     );
+}
+
+/// A conversation that Claude Code moves into a new process goes on under a new id, beside a server that was given no name, whether or not that server has started.
+#[test]
+fn one_plugin_a_harness_21_a_conversation_moved_to_a_new_claude_code_is_told_that_it_has_not_joined()
+ {
+    for server_has_started in [false, true] {
+        let mut machine = PluginMachine::new().unwrap();
+        machine.claude_code = ClaudeCode::AnotherProcess;
+        machine.joined_as(SESSION, "anna").unwrap();
+        machine.claude_code = ClaudeCode::ThisProcess;
+        if server_has_started {
+            machine.arguments_of_the_server_of(CLEARED_SESSION).unwrap();
+        }
+
+        assert_eq!(
+            machine
+                .told_at_the_start_of(CLEARED_SESSION, "fork")
+                .unwrap(),
+            one_line(&[TOLD_THAT_THE_CONVERSATION_GOES_ON]),
+            "{server_has_started}"
+        );
+    }
 }

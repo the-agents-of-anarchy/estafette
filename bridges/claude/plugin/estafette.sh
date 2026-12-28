@@ -19,6 +19,7 @@ end_of_line='
 that_messages_appear_by_themselves='Messages appear here by themselves.'
 how_a_message_is_answered="Answer a message the way it came: \`from\` absent, \`mcp__plugin_estafette_estafette__send\` to \`from-name\`; \`from\` present, \`SendMessage\`."
 how_a_shown_message_comes_and_is_answered="$that_messages_appear_by_themselves $how_a_message_is_answered"
+that_the_conversation_goes_on_in_a_new_session='This conversation goes on in a new session of Claude Code, whose estafette has not joined; if you were a member, call `join` with that name; it is refused as long as the first session still runs.'
 how_a_message_inbox_gives_is_answered="What \`inbox\` gives came over estafette: answer it with \`mcp__plugin_estafette_estafette__send\`, to the name in \`from\`."
 what_a_compaction_may_have_lost="Messages from other agents may have come that you no longer remember after this compaction. The estafette tool \`inbox\` with \`last: 20\` gives up to twenty that came since this session's server started; an empty answer may mean that the server was started again, not that none came."
 why_no_message_appears_by_itself='Messages from other agents will not appear by themselves in this session: Claude Code gives it no messaging socket that estafette can use, which needs Claude Code 2.1.228 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched. If this Claude Code is older, tell the user to update it and to open a new session; if it is not, tell the user to type `/status`, which gives the reason under `Peer address`. Meanwhile, call the estafette tool `inbox` to see what came.'
@@ -234,9 +235,9 @@ the_hook_runs_for_a_subagent() {
   return 1
 }
 
-session_starts_after_a_clear() {
+session_starts_by() {
   case "$1" in
-  *'"source":"clear"'*) ;;
+  *'"source":"'"$2"'"'*) ;;
   *) return 1 ;;
   esac
 }
@@ -330,6 +331,10 @@ state_beside_the_session() {
   fi
 }
 
+the_forked_conversation_may_be_a_members() {
+  [ -z "$1" ] || [ -n "$(name_kept_for_the_key_at_hand "$1")" ]
+}
+
 what_a_session_is_told() {
   [ -z "$(missing_programs)" ] || return 0
   estafette_takes_a_name || return 0
@@ -342,6 +347,7 @@ what_a_session_is_told() {
   'clear own') print_as_one_line "$how_a_shown_message_comes_and_is_answered" ;;
   'compaction own') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" "$how_a_shown_message_comes_and_is_answered" ;;
   *' of-another-key') tell_of_a_conversation_kept_for_another_key "$1" "$2" "$3" ;;
+  'fork '*) print_as_one_line "$that_the_conversation_goes_on_in_a_new_session" ;;
   *' another') tell_a_session_under_whose_name_it_speaks "$3" ;;
   *' nameless') tell_a_named_session_to_join_as "$2" ;;
   esac
@@ -437,14 +443,18 @@ note-the-session-left)
   ;;
 enter-a-session)
   left=$(take_the_session_left_by_claude_code "$2")
+  name_of_the_server=$(name_of_the_server_of_claude_code "$2")
   moment=entry
-  if [ -n "$left" ] && session_starts_after_a_clear "$input_of_the_hook"; then
+  if [ -n "$left" ] && session_starts_by "$input_of_the_hook" clear; then
     moment=clear
     keep_record_of_this_session "$(kept_record_of "$left")"
     forget_sessions_claude_code_has_deleted "$input_of_the_hook" "$left"
+  elif session_starts_by "$input_of_the_hook" fork && [ -z "$name_of_the_server" ] && the_forked_conversation_may_be_a_members "$left"; then
+    moment=fork
+  else
+    [ -n "$left$(name_kept_for_another_key "$CLAUDE_CODE_SESSION_ID")" ] || exit 0
   fi
-  [ -n "$left$(name_kept_for_another_key "$CLAUDE_CODE_SESSION_ID")" ] || exit 0
-  what_a_session_is_told "$moment" "$(kept_name_of "$CLAUDE_CODE_SESSION_ID")" "${left:+$(name_of_the_server_of_claude_code "$2")}"
+  what_a_session_is_told "$moment" "$(kept_name_of "$CLAUDE_CODE_SESSION_ID")" "${left:+$name_of_the_server}"
   ;;
 tell-of-messages-before-a-compaction)
   what_a_session_is_told compaction "$(kept_name_of "$CLAUDE_CODE_SESSION_ID")" "$(name_of_the_server_of_claude_code "$2")"
