@@ -2,8 +2,6 @@
 
 use super::*;
 
-/// The option that gives a session its name.
-const NAME_OPTION: &str = "--name";
 /// What `join` says of a name without a card.
 const CARDLESS_REFUSAL: &str = "No card here has the name ana. If you were given ana and it is new, call `join` again with `new: true`, which makes its card.";
 
@@ -11,20 +9,9 @@ const CARDLESS_REFUSAL: &str = "No card here has the name ana. If you were given
 fn reads_in_the_help_what_the_name_does_one_plugin_a_harness_decision_18() {
     let home = Home::empty("named-help");
 
-    let help = String::from_utf8(home.run(&["mcp", "--help"]).stdout).unwrap();
-
-    let told: Vec<&str> = help
-        .lines()
-        .skip_while(|line| !line.contains("--name <NAME>"))
-        .take_while(|line| !line.is_empty())
-        .collect();
     assert_eq!(
-        told.concat()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" "),
-        "--name <NAME> Join under this name at the start, before `join` is called; its card must be here already",
-        "{help}"
+        home.told_in_the_help_of_mcp("--name <NAME>"),
+        "--name <NAME> Join under this name at the start, before `join` is called; its card must be here already"
     );
 }
 

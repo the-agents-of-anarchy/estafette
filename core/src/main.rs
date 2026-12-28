@@ -3,6 +3,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::future::Future;
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::ExitCode;
 use std::ptr::NonNull;
@@ -10,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use estafette::argument_shown::{ARGUMENT_NOT_SHOWN, may_hold_a_secret};
 use estafette::card_files::{CardFiles, registry_keys};
 use estafette::cli::cards::{self, CardCommand, CardCommandError, CardsDirectoryArg};
@@ -105,6 +106,17 @@ struct EstafetteArguments {
     command: Command,
 }
 
+/// Who a session is from its start, where it is handed that.
+#[derive(Debug, Args)]
+struct MemberArgs {
+    /// Join under this name at the start, before `join` is called; its card must be here already
+    #[arg(long, value_name = "NAME")]
+    name: Option<Handle>,
+    /// Show the others the text of this file as the card of whoever joins, beside `--name` of that name alone; its path is absolute and its name ends in `card.md`
+    #[arg(long, value_name = "PATH")]
+    card: Option<PathBuf>,
+}
+
 /// The commands the program runs.
 #[derive(Debug, Subcommand)]
 enum Command {
@@ -132,9 +144,8 @@ enum Command {
         cards_directory: CardsDirectoryArg,
         #[command(flatten)]
         placement: PlacementArgs,
-        /// Join under this name at the start, before `join` is called; its card must be here already
-        #[arg(long, value_name = "NAME")]
-        name: Option<Handle>,
+        #[command(flatten)]
+        member: MemberArgs,
         #[command(flatten)]
         debug: DebugArgs,
     },
@@ -391,7 +402,7 @@ fn run_command(
             network,
             cards_directory,
             placement,
-            name,
+            member,
             debug,
         } => run_traced(
             TracedCommand::Serving(ServingCommand::Mcp),
@@ -406,7 +417,7 @@ fn run_command(
                     named: network,
                     handed: HandedInvitation::in_environment(&environment),
                 };
-                serve_mcp(asked, placement, name, directories, process, filesystem)
+                serve_mcp(asked, placement, member, directories, process, filesystem)
             },
         ),
         Command::Doctor { arguments, debug } => run_traced(
@@ -857,7 +868,7 @@ fn network_made_where_new(
 fn serve_mcp(
     asked: NetworkAsked,
     placement: PlacementArgs,
-    name: Option<Handle>,
+    member: MemberArgs,
     directories: Directories,
     process: &ProcessRecord,
     filesystem: OperatingSystemFilesystem,
@@ -869,7 +880,7 @@ fn serve_mcp(
             .map_err(CommandLineFailure::FlagsWithoutAHost)?;
     }
     let served = network_made_where_new(settled, &directories, filesystem, process)?;
-    let start = session_start(&served, name, &directories, filesystem)?;
+    let start = session_start(&served, member, &directories, filesystem)?;
     let placement = placement
         .placement_in(served.network(), &start.network.config)
         .map_err(CommandLineFailure::FlagsWithoutAHost)?;
@@ -904,10 +915,10 @@ fn serve_mcp(
     Ok(exit_status_of(exit))
 }
 
-/// What a session of the network starts from, refusing a network whose keys no node takes: the cards and keys of this machine's files, the network from its file or the invitation, the name given, and no card.
+/// What a session of the network starts from, refusing a network whose keys no node takes: the cards and keys of this machine's files, the network from its file or the invitation, and the name and the card given.
 fn session_start(
     served: &NetworkToServe,
-    name: Option<Handle>,
+    member: MemberArgs,
     directories: &Directories,
     filesystem: OperatingSystemFilesystem,
 ) -> Result<SessionStart, CommandLineFailure> {
@@ -926,8 +937,8 @@ fn session_start(
             }),
         ),
         network,
-        name,
-        card: None,
+        name: member.name,
+        card: member.card,
     })
 }
 
@@ -1466,7 +1477,6 @@ mod tests {
     use std::ffi::OsStr;
     use std::num::NonZeroU64;
     use std::path::Path;
-    use std::path::PathBuf;
     use std::time::Duration;
 
     use std::sync::atomic::AtomicBool;

@@ -66,9 +66,13 @@ mod a_session_that_names_no_network {
     const CLOSED_FILE_MODE: u32 = 0o000;
     const LOCAL_CREATED: &str = "created network local: sessions here can join it now. For sessions elsewhere, set up a host first; then it has an invitation\n";
 
+    mod given_its_card_at_the_start;
     mod given_its_name_at_the_start;
     mod handed_an_invitation;
     mod on_a_disk_that_cannot_be_written;
+
+    /// The option that gives a session its name.
+    const NAME_OPTION: &str = "--name";
 
     /// The relay of a host that no process runs.
     const SILENT_RELAY: &str = "https://relay.estafette.invalid/";
@@ -171,6 +175,20 @@ mod a_session_that_names_no_network {
             self.command(arguments)
                 .output_within(COMMAND_ENDS_WITHIN)
                 .unwrap()
+        }
+
+        /// What the help of `mcp` tells of the option, whose words start it, on one line.
+        fn told_in_the_help_of_mcp(&self, option: &str) -> String {
+            let help = String::from_utf8(self.run(&["mcp", "--help"]).stdout).unwrap();
+            let told: Vec<&str> = help
+                .lines()
+                .skip_while(|line| !line.contains(option))
+                .take_while(|line| !line.is_empty())
+                .collect();
+            told.concat()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
         }
 
         /// Makes the network and, in it, a card that carries the network's name, so a session that lists its cards tells which network it serves.

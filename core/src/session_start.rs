@@ -15,7 +15,7 @@ pub struct SessionStart {
     pub network: SessionNetwork,
     /// The name the session joins under at its start, none where its agent chooses one.
     pub name: Option<Handle>,
-    /// The path of the text of the session's card, none until something hands one over.
+    /// The path of the text of the session's card, none where it is handed none.
     pub card: Option<PathBuf>,
 }
 
