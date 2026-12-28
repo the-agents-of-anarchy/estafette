@@ -18,7 +18,7 @@ use crate::dirs::{
 };
 use crate::errors::{CardsKeptAway, DoctorCommand, ErrorCode};
 use crate::handle::Handle;
-use crate::sidecar::{self, CardContents, HeldSidecar, SidecarError};
+use crate::sidecar::{self, HeldSidecar, SidecarError};
 
 /// Where a session gets the key of a name, new or kept, and what the others are shown with it.
 #[derive(Clone)]
@@ -67,17 +67,13 @@ impl CardFiles {
         registry_keys(&self.directories, &self.network, &self.filesystem)
     }
 
-    /// Makes the name's card, with the description as its own and a fresh key unless its key file already stands.
-    pub(crate) fn make_card(
-        &self,
-        name: &Handle,
-        description: Option<&str>,
-    ) -> Result<(), ErrorCode> {
+    /// Makes the name's card, with a fresh key unless its key file already stands.
+    pub(crate) fn make_card(&self, name: &Handle) -> Result<(), ErrorCode> {
         create_card_in_registry(
             &self.directories,
             &self.filesystem,
             &self.network,
-            CardContents { name, description },
+            name,
             |seed| (self.fill_seed)(seed),
         )
         .map(|_public_key| ())

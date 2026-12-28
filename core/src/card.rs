@@ -201,15 +201,6 @@ impl Card {
     }
 }
 
-/// The lines of a card file that show the description under `public.description`, as a quoted text that YAML reads as JSON does.
-#[must_use]
-pub fn description_lines(description: &str) -> String {
-    format!(
-        "{PUBLIC_FIELD}:\n  {DESCRIPTION_FIELD}: {}\n",
-        Value::from(description)
-    )
-}
-
 /// Why a card cannot be used on a network, mapped to `card_invalid` by the MCP server.
 #[derive(Debug)]
 pub enum CardUnusable {
@@ -1133,6 +1124,14 @@ pub mod tests {
         }
         let card = card_with_public("  \"1\": a\n  'true': b\n").unwrap();
         assert_eq!(card.public.json(), br#"{"1":"a","true":"b"}"#);
+    }
+
+    /// The lines of a card file that show the description under `public.description`, as a quoted text that YAML reads as JSON does.
+    pub fn description_lines(description: &str) -> String {
+        format!(
+            "{PUBLIC_FIELD}:\n  {DESCRIPTION_FIELD}: {}\n",
+            Value::from(description)
+        )
     }
 
     #[test]

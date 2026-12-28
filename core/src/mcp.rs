@@ -575,7 +575,7 @@ impl Server {
     /// The name's card, made first where a new one is asked for, and all that a join is refused for before it takes anything.
     fn card_to_join_with(&self, name: &Handle, asked: CardAsked) -> Result<MemberCard, ErrorCode> {
         match asked {
-            CardAsked::New => self.start.keys.make_card(name, None)?,
+            CardAsked::New => self.start.keys.make_card(name)?,
             CardAsked::Standing => {}
         }
         self.start.keys.kept_card(name)
@@ -1694,6 +1694,7 @@ mod tests {
 
     use super::*;
     use crate::card::Card;
+    use crate::card::tests::description_lines;
     use crate::card_files::{CardFiles, registry_keys};
     use crate::clock::{MonotonicTime, RuntimeClock, WorldInstant};
     use crate::config::{Host, HostOrigin};
@@ -1981,10 +1982,7 @@ mod tests {
     fn create_described_card(machine: &Machine, name: &str, seed: u8, description: &str) {
         machine.create_card(name, seed);
         let own = fs::read_to_string(machine.card_path(name)).unwrap();
-        machine.write_card_text(
-            name,
-            &format!("{own}{}", crate::card::description_lines(description)),
-        );
+        machine.write_card_text(name, &format!("{own}{}", description_lines(description)));
     }
 
     /// A configured host of the network at the relay, never heard from.

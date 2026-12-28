@@ -558,7 +558,7 @@ async fn claim_operator_card(
         .path_exists(&card_file)
         .is_ok_and(|stands| stands);
     if !card_is_seen_to_stand {
-        create_card_in_registry(directories, filesystem, network, (&name).into(), |seed| {
+        create_card_in_registry(directories, filesystem, network, &name, |seed| {
             fill_seed(seed);
         })
         .map_err(|failure| Failure::CardNotMade(failure.with_its_act(directories, filesystem)))?;
