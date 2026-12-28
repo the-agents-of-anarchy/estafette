@@ -1,3 +1,6 @@
+use std::io;
+use std::path::PathBuf;
+
 use serde_json::Value;
 
 use super::short_id::ShortId;
@@ -21,6 +24,8 @@ super::event_names! {
         TopicFailed => "gossip.topic_failed",
         TopicClosed => "gossip.topic_closed",
         KnownHostsNotSaved => "gossip.known_hosts_not_saved",
+        RecordCounterNotSaved => "gossip.record_counter_not_saved",
+        RecordCounterSavedAgain => "gossip.record_counter_saved_again",
         TopicJoined => "gossip.topic_joined",
         NeighborUp => "gossip.neighbor_up",
         NeighborDown => "gossip.neighbor_down",
@@ -137,7 +142,7 @@ fn stamp_field(stamp: PayloadStamp) -> (&'static str, Value) {
     }
 }
 
-/// What a node records of the gossip topic, its neighbors and the host records it learns from it.
+/// What a node records of the gossip topic, its neighbors, the host records it learns from it and the counter of a host's own.
 pub enum GossipEvent {
     /// A payload this node broadcast did not reach the topic.
     BroadcastFailed(GossipError),
@@ -147,6 +152,10 @@ pub enum GossipEvent {
     TopicClosed,
     /// The host records learned from the topic were not saved to the network configuration.
     KnownHostsNotSaved(ConfigError),
+    /// The counter of this host's own record was not saved for its next start, where the one before it was.
+    RecordCounterNotSaved { path: PathBuf, source: io::Error },
+    /// The counter of this host's own record was saved, where the one before it was not.
+    RecordCounterSavedAgain { path: PathBuf },
     /// The node joined the topic: it gained its first neighbor.
     TopicJoined,
     /// The topic made the node a neighbor.
@@ -177,6 +186,8 @@ impl AreaEvent for GossipEvent {
             Self::TopicFailed(_) => GossipEventName::TopicFailed,
             Self::TopicClosed => GossipEventName::TopicClosed,
             Self::KnownHostsNotSaved(_) => GossipEventName::KnownHostsNotSaved,
+            Self::RecordCounterNotSaved { .. } => GossipEventName::RecordCounterNotSaved,
+            Self::RecordCounterSavedAgain { .. } => GossipEventName::RecordCounterSavedAgain,
             Self::TopicJoined => GossipEventName::TopicJoined,
             Self::NeighborUp(_) => GossipEventName::NeighborUp,
             Self::NeighborDown(_) => GossipEventName::NeighborDown,
@@ -194,6 +205,14 @@ impl AreaEvent for GossipEvent {
             Self::KnownHostsNotSaved(source) => {
                 Some(format!("the known hosts were not saved: {source}"))
             }
+            Self::RecordCounterNotSaved { path, source } => Some(format!(
+                "the record counter was not saved: {}: {source}; the host goes on, and tries again with its next record",
+                path.display()
+            )),
+            Self::RecordCounterSavedAgain { path } => Some(format!(
+                "the record counter is saved again: {}",
+                path.display()
+            )),
             Self::RegistryUnreadable(source) => Some(format!(
                 "the cards kept here could not be read, so their sessions are not looked for now: {source}"
             )),
@@ -217,6 +236,8 @@ impl AreaEvent for GossipEvent {
             | Self::TopicFailed(_)
             | Self::TopicClosed
             | Self::KnownHostsNotSaved(_)
+            | Self::RecordCounterNotSaved { .. }
+            | Self::RecordCounterSavedAgain { .. }
             | Self::RegistryUnreadable(_)
             | Self::TopicJoined => Vec::new(),
             Self::NeighborUp(peer) | Self::NeighborDown(peer) => vec![peer.field()],

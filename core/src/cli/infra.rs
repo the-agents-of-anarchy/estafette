@@ -314,31 +314,21 @@ enum Failure {
     },
     RelayNotStarted(RelayFailure),
     RelayNotShutDown(RelayFailure),
-    Serving(ServingFailure),
-    ServingFailedAndRelayNotShutDown {
-        serving: ServingFailure,
+    TopicClosed(TopicClosed),
+    TopicClosedAndRelayNotShutDown {
+        closed: TopicClosed,
         relay: RelayFailure,
     },
     EndpointNotBound(EndpointNotBound),
 }
 
-/// What ends the serving loop: a record counter that cannot be written, or the gossip topic closing.
+/// The gossip topic closed, which alone ends the serving of a host that was not told to stop.
 #[derive(Debug)]
-enum ServingFailure {
-    CounterNotWritten { path: PathBuf, source: io::Error },
-    TopicClosed,
-}
+struct TopicClosed;
 
-impl fmt::Display for ServingFailure {
+impl fmt::Display for TopicClosed {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::CounterNotWritten { path, source } => {
-                write!(formatter, "{}: {source}", path.display())
-            }
-            Self::TopicClosed => {
-                formatter.write_str("the gossip topic closed, so this host announces nothing more")
-            }
-        }
+        formatter.write_str("the gossip topic closed, so this host announces nothing more")
     }
 }
 
@@ -407,10 +397,10 @@ impl fmt::Display for Failure {
                 formatter,
                 "the embedded relay did not shut down cleanly: {source}"
             ),
-            Self::Serving(source) => write!(formatter, "{source}"),
-            Self::ServingFailedAndRelayNotShutDown { serving, relay } => write!(
+            Self::TopicClosed(closed) => write!(formatter, "{closed}"),
+            Self::TopicClosedAndRelayNotShutDown { closed, relay } => write!(
                 formatter,
-                "{serving}; the embedded relay also did not shut down cleanly: {relay}"
+                "{closed}; the embedded relay also did not shut down cleanly: {relay}"
             ),
             Self::EndpointNotBound(source) => write!(
                 formatter,
@@ -517,11 +507,9 @@ async fn serve_host(
     node.stop().await;
     match (outcome, shut_relay_down_within_bound(relay).await) {
         (Ok(()), Ok(())) => Ok(()),
-        (Err(serving), Ok(())) => Err(Failure::Serving(serving)),
+        (Err(closed), Ok(())) => Err(Failure::TopicClosed(closed)),
         (Ok(()), Err(relay)) => Err(Failure::RelayNotShutDown(relay)),
-        (Err(serving), Err(relay)) => {
-            Err(Failure::ServingFailedAndRelayNotShutDown { serving, relay })
-        }
+        (Err(closed), Err(relay)) => Err(Failure::TopicClosedAndRelayNotShutDown { closed, relay }),
     }
 }
 
@@ -731,10 +719,11 @@ fn certifying_certificate(
     Ok(Ok(certificate))
 }
 
-/// The last record counter this host sent and the file that keeps it, starting from zero when the file is lost.
+/// The last record counter this host sent and the file that keeps it for the next start, starting from zero when the file is lost.
 struct LastRecord {
     ts: u64,
     file: PathBuf,
+    is_unsaved: bool,
 }
 
 impl LastRecord {
@@ -751,7 +740,11 @@ impl LastRecord {
             Err(source) if source.kind() == io::ErrorKind::NotFound => LOST_RECORD_COUNTER,
             Err(source) => return Err(io_failure(&file)(source)),
         };
-        Ok(Self { ts, file })
+        Ok(Self {
+            ts,
+            file,
+            is_unsaved: false,
+        })
     }
 
     /// The `ts` of the next record: one above the last, or the wall clock in seconds when that is later (spec 3.14).
@@ -759,20 +752,25 @@ impl LastRecord {
         self.ts.saturating_add(1).max(now_seconds)
     }
 
-    /// Writes the counter to its file and holds it as the last sent.
-    fn write(
+    /// Holds the counter as the last sent and saves it to its file, returning what there is to tell where saving it began to fail or succeeded again.
+    fn keep(
         &mut self,
         ts: u64,
         filesystem: &impl InfrastructureFilesystem,
-    ) -> Result<(), ServingFailure> {
-        filesystem
-            .replace_owner_only_file(&self.file, &format!("{ts}{LINE_END}"))
-            .map_err(|source| ServingFailure::CounterNotWritten {
+    ) -> Option<crate::event::GossipEvent> {
+        self.ts = ts;
+        let saved = filesystem.replace_owner_only_file(&self.file, &format!("{ts}{LINE_END}"));
+        let was_unsaved = std::mem::replace(&mut self.is_unsaved, saved.is_err());
+        match saved {
+            Err(source) if !was_unsaved => Some(crate::event::GossipEvent::RecordCounterNotSaved {
                 path: self.file.clone(),
                 source,
-            })?;
-        self.ts = ts;
-        Ok(())
+            }),
+            Ok(()) if was_unsaved => Some(crate::event::GossipEvent::RecordCounterSavedAgain {
+                path: self.file.clone(),
+            }),
+            Err(_) | Ok(()) => None,
+        }
     }
 }
 
@@ -917,17 +915,17 @@ impl BootstrapNode {
         })
     }
 
-    /// Handles every wake until the process is to stop, failing once the topic closes or a record counter cannot be written.
+    /// Handles every wake until the process is to stop, failing once the topic closes.
     async fn serve_until(
         &mut self,
         mut stopped: StopRequested,
         filesystem: &impl InfrastructureFilesystem,
-    ) -> Result<(), ServingFailure> {
+    ) -> Result<(), TopicClosed> {
         loop {
             match self.next_wake(&mut stopped).await {
                 Wake::Stopped => return Ok(()),
                 Wake::Topic(event) => self.take_topic_event(event).await?,
-                Wake::RecordDue => self.broadcast_record(filesystem).await?,
+                Wake::RecordDue => self.broadcast_record(filesystem).await,
                 Wake::SnapshotDue => self.record_counters(),
                 Wake::ToldOfOwnRelay(told) => (self.report)(told.into()),
             }
@@ -950,9 +948,9 @@ impl BootstrapNode {
     async fn take_topic_event(
         &mut self,
         event: Option<Result<GossipEvent, GossipError>>,
-    ) -> Result<(), ServingFailure> {
+    ) -> Result<(), TopicClosed> {
         match event {
-            None => return Err(ServingFailure::TopicClosed),
+            None => return Err(TopicClosed),
             Some(Err(failure)) => {
                 (self.report)(crate::event::GossipEvent::TopicFailed(failure).into());
             }
@@ -1003,17 +1001,16 @@ impl BootstrapNode {
         );
     }
 
-    /// Writes the next record counter, then broadcasts this host's record carrying it, and sets the next record due one interval after this reading of the clock.
-    async fn broadcast_record(
-        &mut self,
-        filesystem: &impl InfrastructureFilesystem,
-    ) -> Result<(), ServingFailure> {
+    /// Keeps the next record counter, then broadcasts this host's record carrying it, and sets the next record due one interval after this reading of the clock.
+    async fn broadcast_record(&mut self, filesystem: &impl InfrastructureFilesystem) {
         self.records_due = Some(later_by(
             self.monotonic.now(),
             INFRASTRUCTURE_RECORD_INTERVAL,
         ));
         let ts = self.last_record.next_ts((self.clock)() / MILLIS_PER_SECOND);
-        self.last_record.write(ts, filesystem)?;
+        if let Some(told) = self.last_record.keep(ts, filesystem) {
+            (self.report)(told.into());
+        }
         let record = Payload::Infrastructure(Infrastructure {
             v: Version::CURRENT,
             host: self.host(),
@@ -1025,7 +1022,6 @@ impl BootstrapNode {
             sig: ZERO_SIGNATURE,
         });
         broadcast_recording_outcome(&self.topic, &self.key, record, &*self.report).await;
-        Ok(())
     }
 
     /// Saves the known hosts when a held record is newer than the file's, and shuts the endpoint's listeners down within the bound.
@@ -1188,7 +1184,6 @@ mod tests {
     const LOOSE_DIRECTORY_MODE: u32 = 0o755;
     const SPEC_PRIVATE_DIRECTORY_MODE: u32 = 0o700;
     const READ_ONLY_DIRECTORY_MODE: u32 = 0o500;
-    const HELD_COUNTER: &str = "5\n";
     const RELAY_SHUTDOWN_FAILURE: &str = "the relay supervisor ended with an error";
     const SPEC_HTTPS_ADDRESS: &str = "192.0.2.7:443";
     const SPEC_QUIC_ADDRESS_DISCOVERY_ADDRESS: &str = "192.0.2.7:7842";
@@ -2095,20 +2090,10 @@ mod tests {
         (stop, Box::pin(async move { stopped.await.unwrap_or(()) }))
     }
 
-    /// A host run that ended because its first record's counter could not be written, with what its record held and the counter file.
-    struct RunWithUnwritableCounter {
-        outcome: Result<(), InfrastructureCommandError>,
-        recorded: Vec<RecordedEvent>,
-        counter_file: PathBuf,
-        counter_after_the_run: String,
-    }
-
-    /// Runs a host whose first record counter cannot be written and returns what the run recorded and left.
-    async fn run_whose_first_record_counter_cannot_be_written(
-        tag: &str,
-        relay_shutdown: RelayShutdownOutcome,
-    ) -> RunWithUnwritableCounter {
-        let scratch = Scratch::new(tag);
+    #[tokio::test]
+    async fn spec_3_14_a_host_whose_record_counter_cannot_be_saved_goes_on_sending_records_and_says_so_once()
+     {
+        let scratch = Scratch::new("unsaved-counter");
         scratch.configure_network();
         scratch.certify(HOST_SEED);
         fs::write(
@@ -2116,97 +2101,122 @@ mod tests {
             render_secret_key(&secret_key(HOST_SEED)),
         )
         .unwrap();
+        create_private_directory_of_this_process(&scratch.certificate_cache()).unwrap();
         let counter_file = scratch
             .directories
             .infrastructure_last_record_timestamp_file(&NETWORK.parse().unwrap());
-        fs::write(&counter_file, HELD_COUNTER).unwrap();
-        create_private_directory_of_this_process(&scratch.certificate_cache()).unwrap();
-        let infrastructure_directory = counter_file.parent().unwrap().to_owned();
-        fs::set_permissions(
-            &infrastructure_directory,
-            fs::Permissions::from_mode(READ_ONLY_DIRECTORY_MODE),
-        )
-        .unwrap();
+        let counter_directory = counter_file.parent().unwrap().to_owned();
+        let set_directory_mode = |mode| {
+            fs::set_permissions(&counter_directory, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        set_directory_mode(READ_ONLY_DIRECTORY_MODE);
         let seen = Seen::default();
         let (stop, stopped) = stopped_on_signal();
-        let (record, mut recorded) = recorded_events();
+        let (report, kept) = events_kept();
+        let clock = StandingClock::standing_an_hour_ahead();
         let plan = Plan {
             stopped,
-            report: record,
-            relay_shutdown,
+            report,
+            monotonic: clock.monotonic(),
             ..Plan::new(HOST_SEED)
         };
 
-        let (run_answered, _peer) = tokio::try_join!(
-            answered_within(
-                PEER_JOIN_WAIT,
-                "end of the host's run once its first record was due",
-                run_planned(&scratch, plan, &seen),
-            ),
-            answered_within(
-                PEER_JOIN_WAIT,
-                "peer subscribed through the host's endpoint",
-                async {
-                    let host = bound_endpoint(&seen, 0).await;
-                    Peer::subscribed_through(PEER_SEED, &host).await
-                }
-            )
-        )
-        .or_fail_the_test();
-        let (_printed, outcome) = run_answered;
-        drop(stop);
-        let recorded = crate::net::direct::tests::recorded_so_far(&mut recorded);
+        let ((_printed, outcome), sent) = tokio::join!(run_planned(&scratch, plan, &seen), async {
+            let mut peer =
+                peer_joined_to_a_host_on_a_clock_standing_off_its_join_timeout(&seen, &clock).await;
+            let at_the_join = peer.next_host_record(RECORD_AT_JOIN_WAIT).await;
+            let mut sent = vec![at_the_join.or_fail_the_test().ts];
+            for mode in [
+                READ_ONLY_DIRECTORY_MODE,
+                SPEC_PRIVATE_DIRECTORY_MODE,
+                SPEC_PRIVATE_DIRECTORY_MODE,
+            ] {
+                set_directory_mode(mode);
+                clock_moved_to_the_next_record_due(&clock).await;
+                sent.push(
+                    peer.next_host_record(RECORD_AT_JOIN_WAIT)
+                        .await
+                        .or_fail_the_test()
+                        .ts,
+                );
+            }
+            stop.send(()).unwrap();
+            sent
+        });
 
-        fs::set_permissions(
-            &infrastructure_directory,
-            fs::Permissions::from_mode(SPEC_PRIVATE_DIRECTORY_MODE),
-        )
-        .unwrap();
-        RunWithUnwritableCounter {
-            outcome,
-            recorded,
-            counter_after_the_run: fs::read_to_string(&counter_file).unwrap(),
-            counter_file,
-        }
+        outcome.unwrap();
+        let counted_on: Vec<u64> = (FROZEN_CLOCK_SECONDS..).take(sent.len()).collect();
+        assert_eq!(sent, counted_on);
+        assert_eq!(
+            fs::read_to_string(&counter_file).unwrap(),
+            format!("{}\n", counted_on.last().unwrap())
+        );
+        assert_eq!(
+            told_of_the_record_counter(&kept),
+            [
+                (
+                    "gossip.record_counter_not_saved",
+                    Some(format!(
+                        "the record counter was not saved: {}: Permission denied (os error 13); the host goes on, and tries again with its next record",
+                        counter_file.display()
+                    ))
+                ),
+                (
+                    "gossip.record_counter_saved_again",
+                    Some(format!(
+                        "the record counter is saved again: {}",
+                        counter_file.display()
+                    ))
+                ),
+            ]
+        );
     }
 
-    #[tokio::test]
-    async fn spec_3_14_a_record_whose_counter_cannot_be_written_first_is_never_broadcast() {
-        let run = Box::pin(run_whose_first_record_counter_cannot_be_written(
-            "unwritable-counter",
-            RelayShutdownOutcome::InTime,
-        ))
-        .await;
-
-        assert!(
-            !run.recorded.iter().any(|(name, fields)| {
-                *name == BROADCAST_EVENT
-                    && fields.contains(&(KIND_FIELD, serde_json::Value::from(INFRASTRUCTURE_KIND)))
-            }),
-            "the host broadcast a record whose counter it could not write first: {:?}",
-            run.recorded
-        );
-        assert!(
-            run.outcome
-                .unwrap_err()
-                .to_string()
-                .contains(&run.counter_file.display().to_string())
-        );
-        assert_eq!(run.counter_after_the_run, HELD_COUNTER);
+    /// The names of the events a host records of its record counter, with the lines they write.
+    fn told_of_the_record_counter(
+        kept: &Mutex<Vec<KeptEvent>>,
+    ) -> Vec<(&'static str, Option<String>)> {
+        kept.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(name, _fields, _line)| name.starts_with("gossip.record_counter"))
+            .map(|(name, _fields, line)| (*name, line.clone()))
+            .collect()
     }
 
     #[tokio::test]
     async fn spec_3_14_a_relay_that_fails_to_shut_down_after_the_run_failed_is_named_beside_that_failure()
      {
-        let run = Box::pin(run_whose_first_record_counter_cannot_be_written(
-            "unwritable-counter-and-relay-shutdown",
-            RelayShutdownOutcome::Failed(RELAY_SHUTDOWN_FAILURE),
-        ))
-        .await;
+        let scratch = Scratch::new("topic-closed-and-relay-shutdown");
+        scratch.configure_network();
+        scratch.certify(HOST_SEED);
+        let seen = Seen::default();
+        let (stop, stopped) = stopped_on_signal();
+        let plan = Plan {
+            stopped,
+            relay_shutdown: RelayShutdownOutcome::Failed(RELAY_SHUTDOWN_FAILURE),
+            ..Plan::new(HOST_SEED)
+        };
 
-        let refusal = run.outcome.unwrap_err().to_string();
+        let (run_answered, _peer) = tokio::join!(
+            answered_within(
+                PEER_JOIN_WAIT,
+                "end of the host's run once its endpoint closed",
+                run_planned(&scratch, plan, &seen),
+            ),
+            async {
+                let host = bound_endpoint(&seen, 0).await;
+                let peer = Peer::joined_through(PEER_SEED, &host).await;
+                host.close().await;
+                peer
+            }
+        );
+
+        drop(stop);
+        let (_printed, outcome) = run_answered.or_fail_the_test();
+        let refusal = outcome.unwrap_err().to_string();
         assert!(
-            refusal.contains(&run.counter_file.display().to_string()),
+            refusal.starts_with("the gossip topic closed, so this host announces nothing more; "),
             "{refusal}"
         );
         assert!(refusal.contains("did not shut down cleanly"), "{refusal}");
