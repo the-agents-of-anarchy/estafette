@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, FileTimes};
 use std::io::{self, BufRead, Read, Write};
@@ -3487,8 +3488,8 @@ const INVITATION_VARIABLE: &str = "ESTAFETTE_INVITATION";
 /// What tells the networks of one machine apart: the variable unset, and set to each of two invitations.
 const NETWORKS: [Option<&str>; 3] = [
     None,
-    Some("estafette-invitation-1:of-one-network"),
-    Some("estafette-invitation-1:of-another-network"),
+    Some("estafette-invitation-1:qzjxvkwqzh"),
+    Some("estafette-invitation-1:pxgyqmzkvj"),
 ];
 
 impl PluginMachine {
@@ -3553,7 +3554,7 @@ fn a_member_shows_a_card_3_a_session_is_told_of_a_kept_card_in_the_network_it_wa
 /// The server reads its invitation without the blanks around it, and a blank variable as unset.
 #[test]
 fn a_member_shows_a_card_3_blanks_around_an_invitation_make_no_other_network() {
-    const PADDED: &str = "  estafette-invitation-1:of-one-network\n";
+    const PADDED: &str = "  estafette-invitation-1:qzjxvkwqzh\n";
     for (linked_in, served_in) in [(NETWORKS[1], Some(PADDED)), (NETWORKS[0], Some(" \n"))] {
         let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
         machine.in_the_network(linked_in);
@@ -3570,26 +3571,159 @@ fn a_member_shows_a_card_3_blanks_around_an_invitation_make_no_other_network() {
     }
 }
 
+/// The length of a piece of an invitation that is looked for, too long to stand by chance in a digest, a path, or a name.
+const PIECE_OF_AN_INVITATION_LETTERS: usize = 4;
+
+/// Every piece of the invitation's own part, the one behind its prefix, which is all of it that is secret.
+fn pieces_of(invitation: &str) -> BTreeSet<&str> {
+    let own = invitation
+        .split_once(':')
+        .map_or(invitation, |(_, own)| own);
+    own.as_bytes()
+        .windows(PIECE_OF_AN_INVITATION_LETTERS)
+        .filter_map(|piece| std::str::from_utf8(piece).ok())
+        .collect()
+}
+
+/// Every name under the directory, and every file there, that has a piece of the invitation in it.
+fn places_holding_a_piece_of(invitation: &str, directory: &Path) -> io::Result<Vec<String>> {
+    let pieces = pieces_of(invitation);
+    let has_a_piece = |text: &str| pieces.iter().any(|piece| text.contains(piece));
+    let mut found = Vec::new();
+    let mut unread = vec![directory.to_path_buf()];
+    while let Some(read) = unread.pop() {
+        for entry in fs::read_dir(&read)? {
+            let entry = entry?;
+            let path = entry.path();
+            let kind = entry.file_type()?;
+            if has_a_piece(&entry.file_name().to_string_lossy()) {
+                found.push(format!("the name of {}", path.display()));
+            }
+            if kind.is_file() && has_a_piece(&String::from_utf8_lossy(&fs::read(&path)?)) {
+                found.push(format!("what {} holds", path.display()));
+            }
+            if kind.is_dir() {
+                unread.push(path);
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// Nothing the plugin keeps names or holds an invitation or a part of it.
 #[test]
 fn a_member_shows_a_card_3_no_file_the_plugin_keeps_names_or_holds_a_part_of_an_invitation() {
     let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
-    machine.in_the_network(NETWORKS[1]);
     let annas = machine.standing_card(ANNAS_CARD_PATH).unwrap();
+    machine.in_the_network(NETWORKS[1]);
     machine.joined_with_card(SESSION, "anna", &annas).unwrap();
     machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
     machine.joined_as(OTHER_SESSION, "anna").unwrap();
 
-    for (path, _mode) in machine.kept().unwrap() {
-        let held = if path.is_file() {
-            fs::read_to_string(&path).unwrap()
-        } else {
-            String::new()
-        };
-        for part in ["estafette-invitation", "of-one-network"] {
-            assert!(!path.display().to_string().contains(part), "{path:?}");
-            assert!(!held.contains(part), "{path:?}");
+    assert_eq!(
+        places_holding_a_piece_of(NETWORKS[1].unwrap(), &machine.fixture.root).unwrap(),
+        Vec::<String>::new()
+    );
+}
+
+/// Where the stand-ins of the programs write what they and the processes beside them were given.
+const TOLD_BY_THE_PROGRAMS_FILE: &str = "told-by-the-programs";
+/// Writes what it was given, and what every process of its own parent was, as the process table has it while it runs.
+const TELLS_WHAT_IT_AND_THOSE_BESIDE_IT_WERE_GIVEN: &str = r#"#!/bin/sh
+{
+  printf '%s %s\n' "${0##*/}" "$*"
+  /bin/ps axww -o ppid=,args= | /usr/bin/grep "^ *$PPID "
+} >>"$HOME/told-by-the-programs"
+"#;
+const RUNS_THE_SYSTEMS_PROGRAM: &str = r#"program=$(PATH=/usr/bin:/bin:/usr/sbin:/sbin command -v "${0##*/}") && exec "$program" "$@"
+"#;
+/// Every program the script calls by its name, those that make a digest, `uname`, `readlink` and estafette's own apart.
+const PROGRAMS_THE_SCRIPT_CALLS: [&str; 10] = [
+    "awk", "cat", "find", "grep", "mkdir", "mv", "nohup", "rm", "sed", "tr",
+];
+/// The programs of which the script asks a digest, the first where it is there.
+const PROGRAMS_THAT_MAKE_A_DIGEST: [&str; 2] = ["sha256sum", "shasum"];
+/// More of an invitation than a pipe holds, so that whoever writes it into one stays until it is read.
+const REPEATS_OF_AN_INVITATION_LONGER_THAN_A_PIPE: usize = 10_000;
+
+impl PluginMachine {
+    /// Puts before each program the script calls, one that makes a digest among them, one that tells what it was given and then runs it.
+    fn with_programs_that_tell_what_they_were_given(&self, digest: &str) -> io::Result<()> {
+        let running = [
+            TELLS_WHAT_IT_AND_THOSE_BESIDE_IT_WERE_GIVEN,
+            RUNS_THE_SYSTEMS_PROGRAM,
+        ]
+        .concat();
+        for program in PROGRAMS_THE_SCRIPT_CALLS.into_iter().chain([digest]) {
+            install_program(&self.fixture, program, &running)?;
         }
+        for (program, stand_in) in [
+            ("uname", ClaudeCode::TELL_THE_HOST_NAME),
+            ("readlink", ClaudeCode::TELL_THE_PROCESS_NAMESPACE),
+        ] {
+            let answering =
+                stand_in.replace("#!/bin/sh\n", TELLS_WHAT_IT_AND_THOSE_BESIDE_IT_WERE_GIVEN);
+            install_program(&self.fixture, program, &answering)?;
+        }
+        Ok(())
+    }
+}
+
+/// No program the script starts is given an invitation or a part of it, on its command line or on one beside it.
+#[test]
+fn a_member_shows_a_card_3_no_program_the_script_starts_is_given_a_part_of_an_invitation() {
+    let invitation = format!(
+        "estafette-invitation-1:{}",
+        "qzjxvkwqzh".repeat(REPEATS_OF_AN_INVITATION_LONGER_THAN_A_PIPE)
+    );
+    for digest in PROGRAMS_THAT_MAKE_A_DIGEST {
+        let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+        machine
+            .with_programs_that_tell_what_they_were_given(digest)
+            .unwrap();
+        let annas = machine.standing_card(ANNAS_CARD_PATH).unwrap();
+        machine.in_the_network(Some(invitation.as_str()));
+
+        machine.joined_with_card(SESSION, "anna", &annas).unwrap();
+        machine.arguments_of_the_server_of(SESSION).unwrap();
+        machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
+        machine.joined_as(OTHER_SESSION, "anna").unwrap();
+        machine
+            .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
+            .unwrap();
+        machine.told_at_the_start_of(SESSION, "compact").unwrap();
+        machine.told_at_the_start_of(SESSION, NEW_SESSION).unwrap();
+        arguments_of_the_started_bridge(&machine.fixture).unwrap();
+
+        let told = fs::read_to_string(
+            machine
+                .fixture
+                .root
+                .join(common::HOME_DIRECTORY)
+                .join(TOLD_BY_THE_PROGRAMS_FILE),
+        )
+        .unwrap();
+        assert!(
+            told.contains("/tr -d [:space:]"),
+            "the process table was not read"
+        );
+        let digest_seen_where_the_script_finds_it = (digest == PROGRAMS_THAT_MAKE_A_DIGEST[0]
+            || cfg!(target_os = "macos"))
+        .then_some(digest);
+        for program in PROGRAMS_THE_SCRIPT_CALLS
+            .into_iter()
+            .chain(digest_seen_where_the_script_finds_it)
+        {
+            assert!(
+                told.lines()
+                    .any(|line| line.starts_with(&format!("{program} "))),
+                "{program} told nothing"
+            );
+        }
+        assert_eq!(
+            places_holding_a_piece_of(&invitation, &machine.fixture.root).unwrap(),
+            Vec::<String>::new()
+        );
     }
 }
 
