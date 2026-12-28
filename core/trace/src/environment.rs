@@ -110,12 +110,6 @@ const SECRET_LINES: [SecretLine; 4] = [
     SecretLine::HostSetup,
     SecretLine::MemberKey,
 ];
-/// The lines that a slip puts where a member's key belongs.
-const LINES_BESIDE_A_MEMBER_KEY: [SecretLine; 3] = [
-    SecretLine::Invitation,
-    SecretLine::OwnerKey,
-    SecretLine::HostSetup,
-];
 /// What stands between a line's version and its digits.
 const VERSION_END: char = ':';
 
@@ -238,20 +232,20 @@ pub fn require_path_without_a_secret_line(
     place: &'static str,
     path: &str,
 ) -> Result<(), MisplacedSecretLine> {
-    require_none_of(&SECRET_LINES, place, "a path", path)
+    require_none_of(SECRET_LINES, place, "a path", path)
 }
 
 /// Refuses a text that holds the start of one of the lines at the place where another thing belongs.
 fn require_none_of(
-    lines: &[SecretLine],
+    lines: impl IntoIterator<Item = SecretLine>,
     place: &'static str,
     belongs: &'static str,
     text: &str,
 ) -> Result<(), MisplacedSecretLine> {
     lines
-        .iter()
+        .into_iter()
         .find(|line| line.starts_in(text))
-        .map_or(Ok(()), |&line| {
+        .map_or(Ok(()), |line| {
             Err(MisplacedSecretLine {
                 line,
                 place,
@@ -277,10 +271,13 @@ pub fn require_no_misplaced_secret_line(
         match variable.content() {
             VariableContent::Path => require_path_without_a_secret_line(place, &value),
             VariableContent::SessionToken => {
-                require_none_of(&SECRET_LINES, place, "the session's token", &value)
+                require_none_of(SECRET_LINES, place, "the session's token", &value)
             }
             VariableContent::MemberKey => {
-                require_none_of(&LINES_BESIDE_A_MEMBER_KEY, place, "a member's key", &value)
+                let of_other_variables = SECRET_LINES
+                    .into_iter()
+                    .filter(|line| line.variable() != variable);
+                require_none_of(of_other_variables, place, "a member's key", &value)
             }
             VariableContent::SecretLine | VariableContent::WebProxy => Ok(()),
         }
@@ -350,6 +347,18 @@ mod tests {
                     "{line}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_key_is_handed_in_decision_4_the_key_variable_takes_the_line_that_belongs_there_and_no_other()
+     {
+        for line in SECRET_LINES {
+            let judged = require_no_misplaced_secret_line(|variable| {
+                (variable == KEY_VARIABLE).then(|| format!("{}0a", line.prefix()).into())
+            });
+
+            assert_eq!(judged.is_ok(), line.variable() == KEY_VARIABLE, "{line:?}");
         }
     }
 }
