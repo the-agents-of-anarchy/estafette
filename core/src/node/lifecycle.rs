@@ -222,7 +222,7 @@ impl Session {
         self.record(first);
     }
 
-    /// Enters Stopping, handing the Departure over unless the node has left the network to a later joined session of its card, letting its key go, rewriting the network configuration, dropping held connections, waits to depart, ends the wait for the node and closes its connections, recording each step as it ends except the last two.
+    /// Enters Stopping, handing the stop over unless the node has left the network to a later joined session of its card, letting its key go, rewriting the network configuration, dropping held connections, waits to depart, ends the wait for the node and closes its connections, recording each step as it ends except the last two.
     async fn stop(&self, departure_wait: Duration) {
         let Some(claimed) = self.enter_stopping() else {
             return;

@@ -346,7 +346,7 @@ impl Node {
         endpoint_id(card).and_then(|id| self.client.held_path_kind(id))
     }
 
-    /// Starts refusing Messages and ignoring Probes and Introduces, and hands the Departure to the presence loop, and returns whether it did, which a node that has left the network to another session does not.
+    /// Starts refusing Messages and ignoring Probes and Introduces, and hands the stop to the presence loop, which sends the Departure unless a later session of the key was heard; returns whether it did, which a node that has left the network to another session does not.
     pub(super) fn start_stopping(&self) -> bool {
         self.state.start_stopping()
     }
@@ -560,7 +560,7 @@ impl NodeState {
         self.client.own_address()
     }
 
-    /// Starts refusing Messages and ignoring Probes and Introduces, ends the wait of every request for a connection, and hands the Departure to the presence loop, unless this node has left the network to another session before; returns whether it stops.
+    /// Starts refusing Messages and ignoring Probes and Introduces, ends the wait of every request for a connection, and hands the stop to the presence loop, which sends the Departure unless a later session of the key was heard, all of it unless this node has left the network to another session before; returns whether it stops.
     fn start_stopping(&self) -> bool {
         drop(self.ending.set(Ending::Stopping(Stop::just_begun())));
         if self.is_superseded() {

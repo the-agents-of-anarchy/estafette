@@ -238,7 +238,7 @@ impl Joined {
         facts.joined_ms.map_or(Self::NeverTold, Self::At)
     }
 
-    /// Whether it is of a later session than the other, which nothing is known to be beside one not yet told.
+    /// Whether it is of a later session than the other; never so where the other is not yet told.
     fn is_later_than(self, other: Self) -> bool {
         other != Self::NotYetTold && self > other
     }

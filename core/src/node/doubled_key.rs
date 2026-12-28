@@ -591,7 +591,12 @@ mod tests {
         presence_request_from(FIRST_SEED, seq)
     }
 
-    /// The next Presence of an earlier session of the member's key.
+    /// The Presence with the seq of a later session of the member's key.
+    fn presence_of_the_later(seq: u64) -> Payload {
+        presence_of_a_session(JOINED_LATER, OTHER_ADDRESS, seq)
+    }
+
+    /// The Presence with the seq of an earlier session of the member's key.
     fn presence_of_an_earlier(seq: u64) -> Payload {
         presence_of_a_session(Some(FROZEN_CLOCK_MS - 1), OTHER_ADDRESS, seq)
     }
@@ -624,17 +629,16 @@ mod tests {
      {
         let scratch = Scratch::new("superseded").await;
         let mut doubled = BesideAnotherSession::started(&scratch).await;
-        let later = |seq| presence_of_a_session(JOINED_LATER, OTHER_ADDRESS, seq);
 
-        doubled.hears(later).await;
+        doubled.hears(presence_of_the_later).await;
         doubled
             .clock
             .move_forward(SPEC_HEARD_OVER.saturating_sub(JUST_UNDER));
-        doubled.hears(later).await;
+        doubled.hears(presence_of_the_later).await;
         assert!(doubled.still_listens(MARKER_SEED).await);
 
         doubled.clock.move_forward(JUST_UNDER);
-        doubled.hears(later).await;
+        doubled.hears(presence_of_the_later).await;
         let left = next_recorded(&mut doubled.events, SUPERSEDED)
             .await
             .or_fail_the_test();
@@ -659,14 +663,13 @@ mod tests {
      {
         let scratch = Scratch::new("far-apart").await;
         let mut doubled = BesideAnotherSession::started(&scratch).await;
-        let later = |seq| presence_of_a_session(JOINED_LATER, OTHER_ADDRESS, seq);
 
-        doubled.hears(later).await;
+        doubled.hears(presence_of_the_later).await;
         doubled.asks_everyone_after_the_span().await;
         doubled
             .clock
             .move_forward(HALF_A_MINUTE.saturating_sub(SPEC_HEARD_OVER));
-        doubled.hears(later).await;
+        doubled.hears(presence_of_the_later).await;
         let left = next_recorded(&mut doubled.events, SUPERSEDED)
             .await
             .or_fail_the_test();
@@ -748,11 +751,10 @@ mod tests {
      {
         let scratch = Scratch::new("shows-life").await;
         let mut doubled = BesideAnotherSession::started(&scratch).await;
-        let earlier = |seq| presence_of_a_session(Some(FROZEN_CLOCK_MS - 1), OTHER_ADDRESS, seq);
         doubled.announces_itself().await;
 
-        doubled.hears(earlier).await;
-        let after_the_first_word = doubled.hears(earlier).await;
+        doubled.hears(presence_of_an_earlier).await;
+        let after_the_first_word = doubled.hears(presence_of_an_earlier).await;
         doubled
             .clock
             .moved_by_the_span_a_waiter_waits(
@@ -762,7 +764,7 @@ mod tests {
             .await;
         doubled.announces_itself().await;
         doubled.clock.move_forward(SHOWN_AGAIN_AFTER);
-        doubled.hears(earlier).await;
+        doubled.hears(presence_of_an_earlier).await;
         doubled.announces_itself().await;
 
         assert_eq!(
@@ -777,15 +779,14 @@ mod tests {
      {
         let scratch = Scratch::new("waits-no-longer").await;
         let mut doubled = BesideAnotherSession::started(&scratch).await;
-        let earlier = |seq| presence_of_a_session(Some(FROZEN_CLOCK_MS - 1), OTHER_ADDRESS, seq);
         doubled.announces_itself().await;
 
         doubled.member.owes_a_presence();
         next_recorded(&mut doubled.events, PRESENCE_DEFERRED)
             .await
             .or_fail_the_test();
-        doubled.hears(earlier).await;
-        doubled.hears(earlier).await;
+        doubled.hears(presence_of_an_earlier).await;
+        doubled.hears(presence_of_an_earlier).await;
         doubled.clock.move_forward(SPEC_REANNOUNCE_INTERVAL);
 
         doubled.announces_itself().await;
@@ -829,13 +830,9 @@ mod tests {
         let mut doubled = BesideAnotherSession::started(&scratch).await;
 
         doubled.hears(request_of_a_session).await;
-        doubled
-            .hears(|seq| presence_of_a_session(Some(FROZEN_CLOCK_MS - 1), OTHER_ADDRESS, seq))
-            .await;
+        doubled.hears(presence_of_an_earlier).await;
         doubled.clock.move_forward(SPEC_HEARD_OVER);
-        doubled
-            .hears(|seq| presence_of_a_session(JOINED_LATER, OTHER_ADDRESS, seq))
-            .await;
+        doubled.hears(presence_of_the_later).await;
 
         assert!(doubled.still_listens(MARKER_SEED).await);
         drop(scratch);
@@ -849,9 +846,7 @@ mod tests {
 
         doubled.hears(request_of_a_session).await;
         doubled.asks_everyone_after_the_span().await;
-        doubled
-            .hears(|seq| presence_of_a_session(JOINED_LATER, OTHER_ADDRESS, seq))
-            .await;
+        doubled.hears(presence_of_the_later).await;
 
         next_recorded(&mut doubled.events, SUPERSEDED)
             .await
@@ -972,9 +967,8 @@ mod tests {
      {
         let scratch = Scratch::new("successor-gone").await;
         let mut doubled = BesideAnotherSession::started(&scratch).await;
-        let later = |seq| presence_of_a_session(JOINED_LATER, OTHER_ADDRESS, seq);
 
-        doubled.hears(later).await;
+        doubled.hears(presence_of_the_later).await;
         doubled.clock.move_forward(SPEC_HEARD_OVER);
         doubled.next_seq = SEQ_AN_HOUR_AHEAD;
         doubled.hears(|seq| departure_of(FIRST_SEED, seq)).await;
@@ -1093,10 +1087,7 @@ mod tests {
         );
 
         witness
-            .broadcast_as(
-                FIRST_SEED,
-                presence_of_a_session(JOINED_LATER, OTHER_ADDRESS, FROZEN_CLOCK_MS + 4),
-            )
+            .broadcast_as(FIRST_SEED, presence_of_the_later(FROZEN_CLOCK_MS + 4))
             .await;
         let last_events = stopping.exits_at_once().await;
 
@@ -1153,9 +1144,8 @@ mod tests {
         const HOST_RECORD: Says = |stamp| infrastructure_of(FIRST_SEED, HOST_RELAY, stamp);
         const REPORT: Says = |stamp| unreachable_about(MARKER_SEED, FIRST_SEED, stamp);
         const DEPARTURE: Says = |stamp| departure_of(FIRST_SEED, stamp);
-        const EARLIER: Says =
-            |stamp| presence_of_a_session(Some(FROZEN_CLOCK_MS - 1), OTHER_ADDRESS, stamp);
-        const LATER: Says = |stamp| presence_of_a_session(JOINED_LATER, OTHER_ADDRESS, stamp);
+        const EARLIER: Says = presence_of_an_earlier;
+        const LATER: Says = presence_of_the_later;
         const UNTOLD: Says = |stamp| presence_of_a_session(None, OTHER_ADDRESS, stamp);
         const EQUAL_ABOVE: Says = |stamp| {
             moved_to(
@@ -1306,11 +1296,10 @@ mod tests {
             )
             .await
             .unwrap();
-        let later = |seq| presence_of_a_session(JOINED_LATER, OTHER_ADDRESS, seq);
 
-        doubled.hears(later).await;
+        doubled.hears(presence_of_the_later).await;
         doubled.clock.move_forward(SPEC_HEARD_OVER);
-        doubled.hears(later).await;
+        doubled.hears(presence_of_the_later).await;
         next_recorded(&mut doubled.events, SUPERSEDED)
             .await
             .or_fail_the_test();
@@ -1364,10 +1353,7 @@ mod tests {
 
         for seq in [FROZEN_CLOCK_MS + 1, FROZEN_CLOCK_MS + 2] {
             witness
-                .broadcast_as(
-                    FIRST_SEED,
-                    presence_of_a_session(JOINED_LATER, OTHER_ADDRESS, seq),
-                )
+                .broadcast_as(FIRST_SEED, presence_of_the_later(seq))
                 .await;
             presence_dropped(&mut events, seq).await;
             clock.move_forward(SPEC_HEARD_OVER);
