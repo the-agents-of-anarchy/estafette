@@ -79,8 +79,15 @@ mod a_port_for_one_test {
     /// What reads the id of this process.
     const PROCESS_ID: &str = "process::id()";
     /// What may stand between an id and the arithmetic done on it.
-    const AFTER_AN_ID_AS_PART_OF_IT: [&str; 6] =
-        [")", ".unwrap()", ".into()", "asu16", "asu32", "asu64"];
+    const AFTER_AN_ID_AS_PART_OF_IT: [&str; 7] = [
+        ")",
+        ".unwrap()",
+        ".into()",
+        "asu16",
+        "asu32",
+        "asu64",
+        "asusize",
+    ];
     /// What may stand between arithmetic and the id it is done on.
     const BEFORE_AN_ID_AS_PART_OF_IT: [&str; 6] = [
         "(",
@@ -266,6 +273,10 @@ mod a_port_for_one_test {
             ),
             (
                 concat!("let port = lowest + std::process::", "id();"),
+                (1, MADE_FROM_A_PROCESS_ID),
+            ),
+            (
+                concat!("let at = std::process::", "id() as usize % SPREAD;"),
                 (1, MADE_FROM_A_PROCESS_ID),
             ),
             (
