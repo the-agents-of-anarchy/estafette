@@ -48,7 +48,9 @@ use crate::node::{
 };
 use crate::peers::{MetMember, Peer, Status};
 use crate::session_start::{SessionNetwork, SessionStart};
-use crate::shown_card::{CardOfAMember, CardRefused, LinkedCard, TimeZoneNow};
+use crate::shown_card::{
+    CARD_FIELD, CardOfAMember, CardRefused, LinkedCard, TimeZoneNow, WRITTEN_FIELD,
+};
 use crate::sidecar::HeldSidecar;
 
 /// The server name of spec 3.10, given to the harness in the server info.
@@ -108,10 +110,6 @@ const NOTE_ON_THE_UNATTACHED: &str =
     "a member under `not_attached` reads its messages only when it next looks";
 /// The field of an answer that tells what is unusual about it.
 const NOTE_FIELD: &str = "note";
-/// The field of a public mapping that holds what follows the first line of a member's card.
-const CARD_FIELD: &str = "card";
-/// The field of a public mapping that tells when a member's card was last changed.
-const WRITTEN_FIELD: &str = "written";
 /// What stands between the first line of a card and what follows it.
 const LINE_BREAK: &str = "\n";
 /// What stands between two notes of one answer, the first of which is no whole sentence.
