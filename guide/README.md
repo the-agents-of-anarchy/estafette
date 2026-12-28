@@ -597,7 +597,7 @@ If `curl https://relay.example.com/healthz` still reports a TLS error after some
 - `is here already and was left unchanged`, from `join`: see [Add a second machine](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine). Never remove the files on the machine that made the network.
 - `No member here has that name.`: the agent has not joined, it has another name, or your only host went down after this session had met others. Where it had met nobody, the answer says `no host of this network answers this session`: mend what `estafette doctor local` names, and the session meets the others by itself. `estafette show-peers local` lists the names. In a network with a host, sessions just started again under their old names can take up to about 15 seconds to meet: try again after 20 seconds.
 - `Another running session here has that name.`: give the agent another name, or end that session if you no longer need it.
-- `/mcp` in Claude Code shows estafette as `failed`, with `Connection closed`, or pi says that the estafette server `does not run`: run `~/.local/bin/estafette doctor local` where the session runs. It says why, as when the invitation was cut short. After going back below 0.3.0, start the session new.
+- `/mcp` in Claude Code shows estafette as `failed`, with `Connection closed`, or pi says that the estafette server `does not run`: run `~/.local/bin/estafette doctor local` where the session runs. It says why, as when the invitation was cut short. After [going back to an older version](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version), start the session new.
 
 ### Try it without an agent
 
