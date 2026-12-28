@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
-import { basename } from "node:path";
+import { basename, dirname } from "node:path";
 import { test } from "node:test";
 
 const THIS_FILE = basename(import.meta.filename);
@@ -8,6 +8,10 @@ const MAKES_A_WAIT_OF_ITS_OWN = /\bonce\(|new Promise\b|withResolvers|AbortSigna
 const TAKES_A_FAILURE_FOR_SOMETHING = /\.catch\((?!undefinedAt\()|\.then\(.*, (?!unlessTimeRanOut\()\(|\bcatch\b.*\{|assert\.rejects\([^,]*\);/;
 const GOES_ON_FROM_ITS_OWN_ACT = /\.send\(|get_state|"prompt"|^\s*await \w+\.askDoctor\(\);|^\s*void |\.catch\(|\(\) => undefined\)/;
 const DRIVES_THE_REAL_PI = /^real-pi.*\.test\.ts$/;
+const STARTS_A_PROGRAM =
+  /child_process|node:cluster|(?<![A-Z_])\.exec\b|\bregisterMcpServer\b|\bexecFile\b|\b(spawn|spawnSync|fork|execve|execSync|execFileSync|execCommand|getBuiltinModule|createRequire|require|import)\(|Bash(Tool|Operations)/;
+const SOURCE = /\.[cm]?[jt]s$/;
+const NOT_OF_THE_EXTENSION = /^(node_modules|tests)\//;
 
 /** What a rule passes over: whole files, and lines that are each found once for every time they stand here, each with its reason. */
 interface Exempt {
@@ -44,11 +48,28 @@ const MAY_TAKE_A_FAILURE: Exempt = {
   ],
 };
 
-/** Wants the lines that a pattern finds in the tests, each behind its file, to be those that are exempt and no other, each as often as it stands there. */
-async function wantOnlyExempt(pattern: RegExp, { files, lines }: Exempt, isSearched: (file: string) => boolean = () => true): Promise<void> {
-  const searched = (await readdir(import.meta.dirname)).filter((file) => file.endsWith(".ts") && isSearched(file) && !(file in files));
+const MAY_START: Exempt = {
+  files: {},
+  lines: [
+    ['extension.ts: pi.registerMcpServer(SERVER_NAME, { command: program, args, exposure: "direct" });', "the server, which is to have the member's key"],
+    ['run-without-key.ts: import { execFile } from "node:child_process";', "for the next line"],
+    [
+      'run-without-key.ts: const running = promisify(execFile)(program, args, { env: environment, signal: patience, killSignal: "SIGKILL" });',
+      "every other program is started here, without the key",
+    ],
+  ],
+};
+
+/** Wants the lines that a pattern finds in the files of a directory, of the tests unless told otherwise, each behind its file, to be those that are exempt and no other, each as often as it stands there. */
+async function wantOnlyExempt(
+  pattern: RegExp,
+  { files, lines }: Exempt,
+  isSearched: (file: string) => boolean = (file) => file.endsWith(".ts"),
+  directory: string = import.meta.dirname,
+): Promise<void> {
+  const searched = (await readdir(directory, { recursive: true })).filter((file) => isSearched(file) && !(file in files));
   const found = searched.map(async (file) => {
-    const text = await readFile(`${import.meta.dirname}/${file}`, "utf8");
+    const text = await readFile(`${directory}/${file}`, "utf8");
     return text.split("\n").filter((line) => pattern.test(line)).map((line) => `${file}: ${line.trim()}`);
   });
   assert.deepEqual((await Promise.all(found)).flat().sort(), lines.map(([line]) => line).sort());
@@ -64,4 +85,9 @@ test("no failure is taken for an answer that was expected, since it may be that 
 
 test("a test of the real pi sends and prompts through the helpers of real-pi.ts alone, which wait for the event that shows it was dealt with", async () => {
   await wantOnlyExempt(GOES_ON_FROM_ITS_OWN_ACT, { files: {}, lines: [] }, (file) => DRIVES_THE_REAL_PI.test(file));
+});
+
+test("the extension starts no program but the server and, by run-without-key.ts, those that are not to have the member's key", async () => {
+  const isOfTheExtension = (file: string) => SOURCE.test(file) && !NOT_OF_THE_EXTENSION.test(file);
+  await wantOnlyExempt(STARTS_A_PROGRAM, MAY_START, isOfTheExtension, dirname(import.meta.dirname));
 });
