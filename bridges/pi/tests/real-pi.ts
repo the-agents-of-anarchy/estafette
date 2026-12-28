@@ -47,6 +47,11 @@ export class RealPi {
     return this.#pi.records.filter(({ type }) => type === "extension_error").map(({ error }) => String(error));
   }
 
+  /** Everything pi has told over its RPC mode, as one text. */
+  get told(): string {
+    return JSON.stringify(this.#pi.records);
+  }
+
   /** Sends one RPC command and gives the data of pi's answer, failing where pi refuses it. */
   async command<Data>(type: string, fields: JsonRecord = {}): Promise<Data> {
     this.#asked += 1;

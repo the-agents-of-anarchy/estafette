@@ -137,7 +137,7 @@ test("a second anna, whom the others know as anna-2 and who also joined by that 
   const cards = `${home.path}/cards-of-the-second`;
   await mkdir(`${cards}/local`, { recursive: true, mode: 0o700 });
   await copyFile(`${home.path}/.local/share/estafette/cards/local/anna.yaml`, `${cards}/local/first-anna.yaml`);
-  const pi = home.withCardsIn(cards).startPi();
+  const pi = home.withVariables({ ESTAFETTE_CARDS_DIR: cards }).startPi();
   assert.match(await pi.call("mcp__estafette__join", { name: "anna", new: true }), /^{"joined":"anna-2","note":"another anna is here/);
   assert.match(await pi.call("mcp__estafette__join", { name: "anna-2" }), /^{"joined":"anna-2","note":"another anna is here/);
   await first.hears("anna-2");

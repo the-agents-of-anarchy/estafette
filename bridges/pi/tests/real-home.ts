@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type { TestContext } from "node:test";
 
-import { type Ending, failuresOfEndings } from "./bounded.ts";
+import { type Ending, failuresOfEndings, run } from "./bounded.ts";
 import { EVENT_WITHIN_MS, Member, RealPi } from "./real-pi.ts";
 import { StandInModel } from "./stand-in-model.ts";
 
@@ -72,9 +72,14 @@ export class RealHome {
     return `${this.path}/.local/bin/estafette`;
   }
 
-  /** Gives the same home to whoever has the cards in a directory of their own. */
-  withCardsIn(directory: string): RealHome {
-    return new RealHome(this.#started, this.path, this.program, this.model, { ESTAFETTE_CARDS_DIR: directory });
+  /** Gives the same home with further variables in the environment of what it starts. */
+  withVariables(variables: Record<string, string>): RealHome {
+    return new RealHome(this.#started, this.path, this.program, this.model, variables);
+  }
+
+  /** Runs one command of the estafette program in this home, and gives what it printed. */
+  estafette(...parameters: readonly [string, ...string[]]): Promise<string> {
+    return run(EVENT_WITHIN_MS, `\`estafette ${parameters[0]}\` has run`, [this.program, ...parameters], { env: this.#environment, cwd: this.path });
   }
 
   /** Starts pi with parameters of its command line, and ends it with the test. */
