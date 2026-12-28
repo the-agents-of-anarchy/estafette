@@ -38,7 +38,7 @@ fn reads_in_the_help_what_the_card_does_what_estafette_is_handed_section_2() {
 
     assert_eq!(
         home.told_in_the_help_of_mcp(&format!("{CARD_OPTION} <PATH>")),
-        "--card <PATH> Show the others the text of this file as the card of whoever joins, beside `--name` of that name alone; its path is absolute and its name ends in `card.md`"
+        "--card <PATH> Show the others the text of this file as the card of whoever joins, beside `--name <NAME>` of that name alone; its path is absolute and its name ends in `card.md`"
     );
 }
 
