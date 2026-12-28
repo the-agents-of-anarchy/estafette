@@ -10,8 +10,9 @@ export async function runWithoutKey(
   program: string,
   args: readonly string[],
   { [KEY_VARIABLE]: _, ...environment }: Machine["environment"],
-  patience: AbortSignal,
+  patience?: AbortSignal,
 ): Promise<string> {
-  const { stdout } = await promisify(execFile)(program, args, { env: environment, signal: patience, killSignal: "SIGKILL" });
-  return stdout;
+  const running = promisify(execFile)(program, args, { env: environment, signal: patience, killSignal: "SIGKILL" });
+  running.child.stdin?.end();
+  return (await running).stdout;
 }

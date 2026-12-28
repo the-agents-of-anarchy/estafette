@@ -5,6 +5,7 @@ import { KeptMember, type Member } from "./kept-member.ts";
 import type { Machine } from "./machine.ts";
 import { MESSAGE_TYPE } from "./message.ts";
 import { findProgram, NOT_INSTALLED } from "./program.ts";
+import { runWithoutKey } from "./run-without-key.ts";
 import { drawMessage } from "./screen.ts";
 import { Session } from "./session.ts";
 import { JOIN_TOOL, SERVER_NAME } from "./tools.ts";
@@ -79,8 +80,11 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string): void {
   pi.registerCommand(DOCTOR.name, {
     description: DOCTOR.description,
     handler: async () => {
-      const { code, stdout } = await pi.exec(program, ["--version"]);
-      session?.report({ program, version: code === 0 ? stdout.trim() : undefined });
+      const version = await runWithoutKey(program, ["--version"], machine.environment).then(
+        (printed) => printed.trim(),
+        () => undefined,
+      );
+      session?.report({ program, version });
     },
   });
 }

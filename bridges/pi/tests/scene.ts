@@ -202,6 +202,13 @@ export class Scene {
     return { client };
   }
 
+  /** Has the machine's estafette, where the installer puts it, do what a shell script says. */
+  async estafetteDoes(script: string): Promise<void> {
+    const program = `${this.home}/.local/bin/estafette`;
+    await writeFile(`${program}.new`, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    await rename(`${program}.new`, program);
+  }
+
   /** Has the machine's `ps` do what a shell script says, which finds the true one at `/bin/ps`. */
   async psDoes(script: string): Promise<void> {
     await mkdir(`${this.home}/bin`, { recursive: true });

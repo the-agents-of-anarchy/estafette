@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 
+import { within } from "./bounded.ts";
 import { Scene } from "./scene.ts";
+import { EVENT_WITHIN_MS } from "./stand-in-pi.ts";
 
 const HANDED = { ESTAFETTE_KEY: "the-key-handed-to-pi", ESTAFETTE_INVITATION: "the-invitation-handed-to-pi" };
 /** A line of a shell script that writes, beside the script, the environment it was started with. */
@@ -24,4 +26,25 @@ test("`ps` is handed pi's environment without the member's key", async (t) => {
   await scene.connected();
 
   await wantAllButTheKey(scene, `${scene.home}/bin/ps.environment`);
+});
+
+test("the program asked its version is handed pi's environment without the member's key", async (t) => {
+  const scene = await Scene.of(t, { variables: HANDED });
+  await scene.estafetteDoes(`${WRITES_ITS_ENVIRONMENT}\necho "estafette 0.2.1"`);
+  await scene.startSession();
+
+  await scene.pi.type("estafette");
+
+  assert.match(scene.pi.notices[0]!.text, /^program: estafette 0\.2\.1, at /);
+  await wantAllButTheKey(scene, `${scene.home}/.local/bin/estafette.environment`);
+});
+
+test("the program asked its version is given no input to wait for", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.estafetteDoes('cat\necho "estafette 0.2.1"');
+  await scene.startSession();
+
+  await within(EVENT_WITHIN_MS, "/estafette answers", () => scene.pi.type("estafette"));
+
+  assert.match(scene.pi.notices[0]!.text, /^program: estafette 0\.2\.1, at /);
 });
