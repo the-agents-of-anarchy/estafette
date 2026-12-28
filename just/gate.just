@@ -111,7 +111,7 @@ install-audit:
 [doc("Fail unless the installed cargo-nextest is the pinned version")]
 [private]
 nextest-pin-held:
-    [[ "$(cargo nextest --version | head -n 1) " == "cargo-nextest {{ nextest_pin }} "* ]] || { echo "cargo-nextest must be {{ nextest_pin }}: run just gate::install-nextest" >&2; exit 1; }
+    [[ "$(cargo nextest --version 2>/dev/null | head -n 1) " == "cargo-nextest {{ nextest_pin }} "* ]] || { echo "cargo-nextest must be {{ nextest_pin }}: run just gate::install-nextest" >&2; exit 1; }
 
 [doc("Install the pinned cargo-nextest; the one place CI and developers take the version from")]
 [group('fix')]
