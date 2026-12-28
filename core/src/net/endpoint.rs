@@ -9,7 +9,7 @@ use std::time::Duration;
 use iroh::address_lookup::MemoryLookup;
 use iroh::endpoint::{
     Builder, ConnectError, ConnectingError, Connection, ConnectionError, QuicTransportConfig,
-    QuicTransportConfigBuilder, RelayStatus, Side, VarInt, presets,
+    QuicTransportConfigBuilder, RelayStatus, Side, TransportErrorCode, VarInt, presets,
 };
 use iroh::metrics::SocketMetrics;
 use iroh::protocol::{Router, RouterBuilder};
@@ -503,13 +503,36 @@ async fn ending_the_look<Ended>(
 
 /// Whether something else than the dialed card's session answered the dial, which ends a handshake before its timeout.
 fn is_answer_under_another_key(failure: &ConnectError) -> bool {
+    handshake_end_of(failure).is_some_and(|end| Close::of(end) != Close::IdleTimeout)
+}
+
+/// Whether what answered the dial closed the handshake itself before it showed any key, as a session that is leaving does, where another key fails this side's own check of it.
+pub(super) fn is_refusal_of_a_leaving_session(failure: &ConnectError) -> bool {
+    handshake_end_of(failure).is_some_and(|end| match end {
+        ConnectionError::ApplicationClosed(_) => true,
+        ConnectionError::ConnectionClosed(close) => [
+            TransportErrorCode::CONNECTION_REFUSED,
+            TransportErrorCode::APPLICATION_ERROR,
+        ]
+        .contains(&close.error_code),
+        ConnectionError::VersionMismatch
+        | ConnectionError::TransportError(_)
+        | ConnectionError::Reset
+        | ConnectionError::TimedOut
+        | ConnectionError::LocallyClosed
+        | ConnectionError::CidsExhausted => false,
+    })
+}
+
+/// How the handshake of the dial ended, none for a dial that began none.
+const fn handshake_end_of(failure: &ConnectError) -> Option<&ConnectionError> {
     match failure {
         ConnectError::Connection { source, .. }
         | ConnectError::Connecting {
             source: ConnectingError::ConnectionError { source, .. },
             ..
-        } => Close::of(source) != Close::IdleTimeout,
-        _ => false,
+        } => Some(source),
+        _ => None,
     }
 }
 
@@ -1948,6 +1971,65 @@ pub(crate) mod tests {
         );
         assert_eq!(dialed.remote_id(), peer.endpoint.id());
         assert_eq!(accepted.remote_id(), member.endpoint.id());
+    }
+
+    /// What stands at the address where a member looks for a card, by its seed and what it does with a dial.
+    struct StandsThere {
+        named: &'static str,
+        seed: u8,
+        meets: fn(iroh::endpoint::Incoming),
+        leaves: bool,
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_a_leaving_session_is_told_by_its_refusal_from_a_stranger_that_shows_its_own_key()
+     {
+        for stands_there in [
+            StandsThere {
+                named: "end of a dial that the session refuses",
+                seed: SECOND_MEMBER_SEED,
+                meets: iroh::endpoint::Incoming::refuse,
+                leaves: true,
+            },
+            StandsThere {
+                named: "end of a dial whose session goes during the handshake",
+                seed: SECOND_MEMBER_SEED,
+                meets: |dial| drop(dial.accept()),
+                leaves: true,
+            },
+            StandsThere {
+                named: "end of a dial that another key answers",
+                seed: STRANGER_SEED,
+                meets: |dial| drop(tokio::spawn(dial.accept().unwrap())),
+                leaves: false,
+            },
+        ] {
+            let member = bind_node(MEMBER_SEED, MEMBER_SECRET).await;
+            let there = bind_node(stands_there.seed, MEMBER_SECRET).await;
+            let card = SecretKey::from_bytes(&[SECOND_MEMBER_SEED; KEY_LEN]).public();
+            let address = EndpointAddr::from_parts(card, there.endpoint.addr().addrs);
+
+            let ended = answered_within(LOCAL_DIAL_WAIT, stands_there.named, async {
+                tokio::select! {
+                    dialed = member.endpoint.connect(address, DIRECT_ALPN) => dialed,
+                    never = async {
+                        loop {
+                            (stands_there.meets)(there.endpoint.accept().await.unwrap());
+                        }
+                    } => never,
+                }
+            })
+            .await
+            .or_fail_the_test();
+
+            let refusal = ended.unwrap_err();
+            assert_eq!(
+                is_refusal_of_a_leaving_session(&refusal),
+                stands_there.leaves,
+                "{}: {refusal:?}",
+                stands_there.named
+            );
+        }
     }
 
     #[tokio::test]

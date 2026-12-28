@@ -128,6 +128,11 @@ impl PeerRows {
         self.table().words_taken()
     }
 
+    /// Whether the table holds a later session of the card beside an earlier one it met.
+    pub(crate) fn holds_a_later_session(&self, card: wire::WirePublicKey, now_ms: u64) -> bool {
+        self.table().holds_a_later_session(card, now_ms)
+    }
+
     /// Runs one operation on the locked table, returning what it gave once the lock is released.
     fn operate_on_locked_table<Given>(
         &self,

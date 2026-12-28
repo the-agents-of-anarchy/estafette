@@ -840,6 +840,10 @@ impl DirectRequester for Arc<ObserverHost> {
         self.rows.words_taken()
     }
 
+    fn holds_a_later_session(&self, card: wire::WirePublicKey) -> bool {
+        self.rows.holds_a_later_session(card, self.now_ms())
+    }
+
     fn hand_answer(&self, answer: DirectAnswer) {
         self.hand_to_loop(ObserverEvent::Answered(answer));
     }

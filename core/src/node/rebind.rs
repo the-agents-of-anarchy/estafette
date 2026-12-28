@@ -785,6 +785,7 @@ pub(super) mod tests {
     use tokio::time::{Instant, timeout};
 
     use super::{MemberJoins, PresenceLoop, RebindSchedule};
+    use crate::card::PublicMapping;
     use crate::clock::{
         MILLIS_PER_SECOND, MonotonicClock, MonotonicTime, RuntimeClock, WorldInstant, later_by,
     };
@@ -4905,10 +4906,15 @@ pub(super) mod tests {
 
     /// Makes the peer an Online member of the loop's table, reached at the address.
     async fn list_the_peer_at(presence_loop: &mut PresenceLoop, addr: Addr) {
+        list_the_peer_as(presence_loop, peer_introduction(addr)).await;
+    }
+
+    /// Makes the peer an Online member of the loop's table, as it introduces itself.
+    async fn list_the_peer_as(presence_loop: &mut PresenceLoop, introduction: Introduce) {
         drop(
             presence_loop
                 .state
-                .receive_introduce(card(PEER_SEED), peer_introduction(addr)),
+                .receive_introduce(card(PEER_SEED), introduction),
         );
         while let Ok(event) = presence_loop.from_hosts.try_recv() {
             presence_loop.take_loop_event(event).await;
@@ -5001,6 +5007,15 @@ pub(super) mod tests {
 
         /// The loop, not yet running, on an endpoint placed as given, that lists the peer at the address.
         async fn placed(scratch: &Scratch, placement: EndpointPlacement, addr: Addr) -> Self {
+            Self::told_by(scratch, placement, peer_introduction(addr)).await
+        }
+
+        /// The loop, not yet running, on an endpoint placed as given, that lists the peer as it introduced itself.
+        async fn told_by(
+            scratch: &Scratch,
+            placement: EndpointPlacement,
+            introduction: Introduce,
+        ) -> Self {
             let clock = StandingClock::standing_now();
             let (report, kept) = events_kept();
             let mut presence_loop = idle_presence_loop(
@@ -5015,7 +5030,7 @@ pub(super) mod tests {
                     .with_report(report),
             )
             .await;
-            list_the_peer_at(&mut presence_loop, addr).await;
+            list_the_peer_as(&mut presence_loop, introduction).await;
             Self {
                 presence_loop,
                 clock,
@@ -5603,6 +5618,245 @@ pub(super) mod tests {
         assert_eq!(outcomes, [DirectOutcome::Failed]);
         assert_eq!(listing.said_of_the_peer(), (Status::Unreachable, 1));
         drop(scratch);
+    }
+
+    /// When the two sessions of the peer's key joined, as each tells the others.
+    const EARLIER_JOINED_MS: u64 = FROZEN_CLOCK_MS;
+    const LATER_JOINED_MS: u64 = FROZEN_CLOCK_MS + 1;
+
+    /// A session of the peer's key that is leaving: it let one member in before, refuses every dial since, and goes once told.
+    struct LeavingSession {
+        address: Addr,
+        endpoint: NodeEndpoint,
+    }
+
+    impl LeavingSession {
+        /// The session, which nobody has reached yet.
+        async fn bound() -> Self {
+            let endpoint = bind(PEER_SEED).await;
+            Self {
+                address: endpoint.endpoint().wire_addr(),
+                endpoint,
+            }
+        }
+
+        /// Lets the member in and refuses every dial from then on, returning once iroh has the member's dials go to this session alone, with what makes it go.
+        async fn lets_in_for_the_last_time(self, member: &BoundEndpoint) -> Refusing {
+            let (connected, arrived) = tokio::join!(
+                member.connect(secret_key(PEER_SEED).public(), DIRECT_ALPN),
+                async { self.endpoint.endpoint().accept().await.unwrap().await }
+            );
+            let (connected, arrived) = (connected.unwrap(), arrived.unwrap());
+            found_within(
+                PAYLOAD_WAIT,
+                "path to the earlier session selected",
+                async || {
+                    connected
+                        .paths()
+                        .iter()
+                        .any(|path| path.is_selected())
+                        .then_some(())
+                },
+            )
+            .await
+            .or_fail_the_test();
+            let (tells_to_go, mut told_to_go) = tokio::sync::oneshot::channel();
+            let gone = tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        biased;
+                        _told = &mut told_to_go => break,
+                        dial = self.endpoint.endpoint().accept() => dial.unwrap().refuse(),
+                    }
+                }
+                drop(arrived);
+                self.endpoint.endpoint().close().await;
+            });
+            Refusing {
+                tells_to_go,
+                gone,
+                held_by_the_member: connected,
+            }
+        }
+    }
+
+    /// A leaving session at work, with the connection a member still holds to it.
+    struct Refusing {
+        tells_to_go: tokio::sync::oneshot::Sender<()>,
+        gone: JoinHandle<()>,
+        held_by_the_member: iroh::endpoint::Connection,
+    }
+
+    impl Refusing {
+        /// Has the session go, returning once it is gone and the member knows it.
+        async fn goes(self) {
+            self.tells_to_go.send(()).unwrap();
+            self.gone.await.unwrap();
+            self.held_by_the_member.closed().await;
+        }
+    }
+
+    /// How a session of the peer's key that joined then introduces itself at the address.
+    fn session_introduction(joined_ms: u64, addr: Addr) -> Introduce {
+        Introduce {
+            public: PublicMapping::of(PEER_PUBLIC).json_of_a_session(joined_ms),
+            ..peer_introduction(addr)
+        }
+    }
+
+    impl LoopListingAPeer {
+        /// The loop, not yet running, that lists the peer by the word of its earlier session at the address.
+        async fn of_the_earlier_session(scratch: &Scratch, addr: Addr) -> Self {
+            Self::told_by(
+                scratch,
+                EndpointPlacement::default(),
+                session_introduction(EARLIER_JOINED_MS, addr),
+            )
+            .await
+        }
+
+        /// Has the loop take the word of the later session of the peer's key at the address.
+        async fn takes_the_word_of_the_later_session(&mut self, addr: Addr) {
+            list_the_peer_as(
+                &mut self.presence_loop,
+                session_introduction(LATER_JOINED_MS, addr),
+            )
+            .await;
+        }
+    }
+
+    /// The questions a loop puts to the peer, each with the kind its answer is told by.
+    fn every_question() -> [(DirectRequest, DirectContact); 2] {
+        [
+            (
+                DirectRequest::SendProbe(card(PEER_SEED), Nonce::default()),
+                DirectContact::Probe,
+            ),
+            (
+                DirectRequest::SendIntroduce(card(PEER_SEED)),
+                DirectContact::Introduce,
+            ),
+        ]
+    }
+
+    /// The loop that lists the peer by the word of its earlier session, which refuses every dial of this member from now on.
+    async fn refused_by_the_earlier_session(scratch: &Scratch) -> (LoopListingAPeer, Refusing) {
+        let earlier = LeavingSession::bound().await;
+        let listing =
+            LoopListingAPeer::of_the_earlier_session(scratch, earlier.address.clone()).await;
+        let refusing = earlier
+            .lets_in_for_the_last_time(listing.presence_loop.endpoint.endpoint())
+            .await;
+        (listing, refusing)
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_a_probe_or_an_introduce_that_the_leaving_session_refuses_is_answered_by_the_later_one_and_nobody_is_told()
+     {
+        for (request, kind) in every_question() {
+            let scratch = Scratch::new("leaving-refuses").await;
+            let (mut listing, refusing) = refused_by_the_earlier_session(&scratch).await;
+            let later = QuietNode::answering(PEER_SEED, &[]).await;
+            listing
+                .takes_the_word_of_the_later_session(later.introduction.clone())
+                .await;
+            let clock = listing.clock.clone();
+            let first_pause_over = later_by(clock.now(), BUILT_FIRST_PAUSE_BETWEEN_DIALS);
+
+            listing.presence_loop.send_requests(vec![request]);
+            let leaving = tokio::spawn(async move {
+                clock
+                    .asked_to_wake("the pause after the refusals", first_pause_over)
+                    .await;
+                refusing.goes().await;
+                clock.move_forward(BUILT_FIRST_PAUSE_BETWEEN_DIALS);
+            });
+            let outcomes = listing.answer_applied(kind).await;
+
+            assert_eq!(outcomes, [DirectOutcome::Acknowledged], "{kind:?}");
+            assert_eq!(listing.said_of_the_peer(), (Status::Online, 0), "{kind:?}");
+            leaving.abort();
+            drop(scratch);
+        }
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_a_member_that_leaves_with_no_later_session_is_told_of_at_its_first_refusal()
+     {
+        for (request, kind) in every_question() {
+            let scratch = Scratch::new("leaving-alone").await;
+            let (mut listing, _refusing) = refused_by_the_earlier_session(&scratch).await;
+
+            listing.presence_loop.send_requests(vec![request]);
+            let outcomes = listing.answer_applied(kind).await;
+
+            assert_eq!(outcomes, [DirectOutcome::Failed], "{kind:?}");
+            assert_eq!(
+                listing.said_of_the_peer(),
+                (Status::Unreachable, 1),
+                "{kind:?}"
+            );
+            drop(scratch);
+        }
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_a_stranger_that_turns_a_question_away_ends_it_at_once_though_a_later_session_is_held()
+     {
+        for (request, kind) in every_question() {
+            let scratch = Scratch::new("stranger-refuses").await;
+            let stranger = bind(THIRD_SEED).await;
+            let address = stranger.endpoint().wire_addr();
+            let mut listing =
+                LoopListingAPeer::of_the_earlier_session(&scratch, address.clone()).await;
+            listing.takes_the_word_of_the_later_session(address).await;
+            let dials = answering_every_dial(stranger);
+
+            listing.presence_loop.send_requests(vec![request]);
+            let outcomes = listing.answer_applied(kind).await;
+
+            assert_eq!(outcomes, [DirectOutcome::Failed], "{kind:?}");
+            assert_eq!(
+                listing.said_of_the_peer(),
+                (Status::Unreachable, 1),
+                "{kind:?}"
+            );
+            assert_eq!(dials.load(Ordering::SeqCst), 1, "{kind:?}");
+            drop(scratch);
+        }
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_a_session_that_stops_ends_a_question_the_leaving_one_goes_on_refusing()
+     {
+        for (request, kind) in every_question() {
+            let scratch = Scratch::new("stop-refused").await;
+            let (mut listing, _refusing) = refused_by_the_earlier_session(&scratch).await;
+            listing
+                .takes_the_word_of_the_later_session(Addr::from_endpoint_report(
+                    [],
+                    [LOOPBACK_ANY_PORT.parse().unwrap()],
+                ))
+                .await;
+            let client = Arc::clone(&listing.presence_loop.client);
+            let clients_held_before_the_request = Arc::strong_count(&client);
+
+            listing.presence_loop.send_requests(vec![request]);
+            listing.pauses_after_a_failure().await;
+            listing.presence_loop.state.start_stopping();
+            found_within(
+                PAYLOAD_WAIT,
+                "end of the question, which holds the client",
+                async || {
+                    (Arc::strong_count(&client) == clients_held_before_the_request).then_some(())
+                },
+            )
+            .await
+            .or_fail_the_test();
+
+            assert_eq!(listing.said_of_the_peer(), (Status::Online, 0), "{kind:?}");
+            drop(scratch);
+        }
     }
 
     #[tokio::test]

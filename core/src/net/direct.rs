@@ -20,6 +20,7 @@ use tokio::time::Instant;
 use super::endpoint::{
     BoundEndpoint, Close, CloseReason, ConnectionId, DIRECT_ALPN, Direction, Location,
     LocationKind, NodeEndpoint, PathChange, Protocol, QUIC_KEEP_ALIVE_INTERVAL, TransportRecord,
+    is_refusal_of_a_leaving_session,
 };
 use crate::clock::{MonotonicClock, before_deadline, later_by, paused_for};
 use crate::crypto::NetworkKeys;
@@ -1098,19 +1099,60 @@ struct LockedSlot<'slot> {
     _dialing: tokio::sync::MutexGuard<'slot, ()>,
 }
 
-/// A request on its way out: composed before its connection is in hand, or an Introduce composed once it is, so nothing this node said during the dial is newer than it.
-enum Outgoing<'compose> {
-    Composed(Request),
-    ComposedOnceConnected(Box<dyn FnOnce() -> wire::Introduce + Send + 'compose>),
+/// A request on its way out: a Message, or a question put to the peer's session.
+enum Outgoing<'ask> {
+    Message(Message),
+    Question(Question<'ask>),
 }
 
 impl Outgoing<'_> {
     /// The kind and message id of the request.
     const fn summary(&self) -> RequestSummary {
         match self {
-            Self::Composed(request) => RequestSummary::of(request),
-            Self::ComposedOnceConnected(_) => RequestSummary::Introduce,
+            Self::Message(message) => RequestSummary::Message(message.id),
+            Self::Question(question) => question.kind,
         }
+    }
+}
+
+/// A Probe or an Introduce, composed each time its connection is in hand, so nothing this node said during the dial is newer than it.
+struct Question<'ask> {
+    kind: RequestSummary,
+    compose: Box<dyn FnMut() -> Request + Send + 'ask>,
+    second_try: SecondTry<'ask>,
+}
+
+impl<'ask> Question<'ask> {
+    /// The Probe with the nonce, put once more when the closure says that a later session is held.
+    fn probe(nonce: Nonce, a_later_session_is_held: impl FnOnce() -> bool + Send + 'ask) -> Self {
+        Self {
+            kind: RequestSummary::Probe,
+            compose: Box::new(move || {
+                Request::Probe(Probe {
+                    v: Version::CURRENT,
+                    nonce,
+                    mac: ZERO_MAC,
+                })
+            }),
+            second_try: SecondTry::due_when(a_later_session_is_held),
+        }
+    }
+}
+
+/// The one more time a question goes out after a leaving session has refused it, when a later session of the card is held by then.
+struct SecondTry<'ask>(Option<Box<dyn FnOnce() -> bool + Send + 'ask>>);
+
+impl<'ask> SecondTry<'ask> {
+    /// A second try not taken yet, due when the closure says that a later session is held.
+    fn due_when(a_later_session_is_held: impl FnOnce() -> bool + Send + 'ask) -> Self {
+        Self(Some(Box::new(a_later_session_is_held)))
+    }
+
+    /// Takes the second try, which a second refusal finds taken, and tells whether it is due.
+    fn take(&mut self) -> bool {
+        self.0
+            .take()
+            .is_some_and(|a_later_session_is_held| a_later_session_is_held())
     }
 }
 
@@ -1134,11 +1176,10 @@ impl Leaving {
     }
 }
 
-/// What the dial for a request does once something else than the peer's session has answered it, at an address the session left.
-#[derive(Clone, Copy)]
-enum AnsweredByAnother {
-    FailsAtOnce,
+/// What the dial for a request does once something else than the peer's session has answered it, at an address the session left: it goes on, or it does so only past a leaving session whose refusal leaves the question a second try.
+enum AnsweredByAnother<'dial, 'ask> {
     GoesOn,
+    GoesOnToALaterSession(&'dial mut SecondTry<'ask>),
 }
 
 /// The connection a request goes out on, whether it was held, and how what the request writes leaves by it.
@@ -1356,7 +1397,7 @@ impl DirectClient {
         let id = message.id;
         self.exchange(
             to,
-            Outgoing::Composed(Request::Message(message)),
+            Outgoing::Message(message),
             AckDue::FromTheConnection(self.timeouts.ack),
             |response| match response {
                 Response::MessageAck(ack) if ack.id == id => {
@@ -1371,19 +1412,19 @@ impl DirectClient {
         .await
     }
 
-    /// Probes the peer and returns its acknowledgement when it is valid for the nonce.
+    /// Probes the peer, once more when a leaving session refuses and the closure says that a later one of the card is held, and returns its acknowledgement when it is valid for the nonce.
     ///
     /// # Errors
     /// `DirectError` when no valid acknowledgement arrives within the probe timeout of the call, the dial included.
-    pub async fn probe(&self, to: EndpointId, nonce: Nonce) -> Result<ProbeAck, DirectError> {
-        let probe = Probe {
-            v: Version::CURRENT,
-            nonce,
-            mac: ZERO_MAC,
-        };
+    pub async fn probe_past_a_leaving_session(
+        &self,
+        to: EndpointId,
+        nonce: Nonce,
+        a_later_session_is_held: impl FnOnce() -> bool + Send,
+    ) -> Result<ProbeAck, DirectError> {
         self.exchange(
             to,
-            Outgoing::Composed(Request::Probe(probe)),
+            Outgoing::Question(Question::probe(nonce, a_later_session_is_held)),
             AckDue::FromTheCall(self.timeouts.probe),
             |response| match response {
                 Response::ProbeAck(ack) if ack.nonce == nonce => {
@@ -1398,18 +1439,23 @@ impl DirectClient {
         .await
     }
 
-    /// Introduces this node to the peer by what the closure composes once a connection is in hand, and returns the peer's introduction.
+    /// Introduces this node to the peer by what the closure composes once a connection is in hand, once more when a leaving session refuses and a later one of the card is held, and returns the peer's introduction.
     ///
     /// # Errors
     /// `DirectError` when no valid acknowledgement arrives within the connect and ack timeouts.
     pub async fn introduce_once_connected(
         &self,
         to: EndpointId,
-        compose: impl FnOnce() -> wire::Introduce + Send,
+        a_later_session_is_held: impl FnOnce() -> bool + Send,
+        mut compose: impl FnMut() -> wire::Introduce + Send,
     ) -> Result<IntroduceAck, DirectError> {
         self.exchange(
             to,
-            Outgoing::ComposedOnceConnected(Box::new(compose)),
+            Outgoing::Question(Question {
+                kind: RequestSummary::Introduce,
+                compose: Box::new(move || Request::Introduce(compose())),
+                second_try: SecondTry::due_when(a_later_session_is_held),
+            }),
             AckDue::FromTheConnection(self.timeouts.ack),
             |response| match response {
                 Response::IntroduceAck(ack) => Ok((SentOutcome::Acknowledged, ack)),
@@ -1480,7 +1526,7 @@ impl DirectClient {
         )
     }
 
-    /// Sends the request over the held or a freshly dialed connection and returns the valid response when it is due, and says which connection carried it, or why none was in hand; a Message whose receiver's process was found gone meanwhile, or whose connection ended after it was held for an earlier request or by a rebind of this session, is sent once more.
+    /// Sends the request over the held or a freshly dialed connection and returns the valid response when it is due, and says which connection carried it, or why none was in hand; a Message whose receiver's process was found gone meanwhile, or whose connection ended after it was held for an earlier request or by a rebind of this session, is sent once more, as a question is that a leaving session refused beside a later one.
     async fn exchange_over_a_connection(
         &self,
         to: EndpointId,
@@ -1493,8 +1539,8 @@ impl DirectClient {
         let connection_due = due.connection_due(called, self.timeouts.connect);
         let ack_due_from_now = || due.ack_due(called, self.register.monotonic.now());
         match request {
-            Outgoing::Composed(message @ Request::Message(_)) => {
-                let sealed = seal(message)?;
+            Outgoing::Message(message) => {
+                let sealed = seal(Request::Message(message))?;
                 let mut endpoint = self.endpoint.subscribe();
                 let connected = self
                     .in_hand_by(
@@ -1517,25 +1563,42 @@ impl DirectClient {
                     Ok(first)
                 }
             }
-            Outgoing::Composed(request) => {
-                let sealed = seal(request)?;
+            Outgoing::Question(Question {
+                kind: _,
+                mut compose,
+                mut second_try,
+            }) => {
+                let goes_on = AnsweredByAnother::GoesOnToALaterSession(&mut second_try);
                 let connected = self
-                    .in_hand_by(connection_due, self.connection_at_once(to))
+                    .in_hand_by(connection_due, self.connection_at_once(to, goes_on))
                     .await?;
-                Ok(self
-                    .carried(to, &sealed, connected, ack_due_from_now())
-                    .await)
-            }
-            Outgoing::ComposedOnceConnected(compose) => {
-                let connected = self
-                    .in_hand_by(connection_due, self.connection_at_once(to))
-                    .await?;
-                let sealed = seal(Request::Introduce(compose()))?;
-                Ok(self
-                    .carried(to, &sealed, connected, ack_due_from_now())
-                    .await)
+                let ack_due = ack_due_from_now();
+                let first = self
+                    .carried(to, &seal(compose())?, connected, ack_due)
+                    .await;
+                let was_turned_away = first.was_refused() || first.lost_its_connection();
+                if !(was_turned_away && second_try.take()) {
+                    return Ok(first);
+                }
+                let dialing = self.connection_at_once(to, AnsweredByAnother::GoesOn);
+                match self.in_hand_by(self.redial_due(ack_due), dialing).await {
+                    Ok(connected) => Ok(self
+                        .carried(to, &seal(compose())?, connected, ack_due)
+                        .await),
+                    Err(_unreachable) => Ok(first),
+                }
             }
         }
+    }
+
+    /// When getting a connection for a request that goes once more is due: within the connect timeout from now, and never later than the acknowledgement of the first try is.
+    fn redial_due(&self, ack_due: Option<Instant>) -> Option<Instant> {
+        let connect_due = self
+            .register
+            .monotonic
+            .now()
+            .checked_add(self.timeouts.connect);
+        ack_due.into_iter().chain(connect_due).min()
     }
 
     /// Sends the sealed request over the connection in hand, dropping that connection from its slot on any failure or refusal.
@@ -1572,15 +1635,9 @@ impl DirectClient {
         first: CarriedRequest,
         endpoint: &mut watch::Receiver<ClientEndpoint>,
     ) -> CarriedRequest {
-        let connect_due = self
-            .register
-            .monotonic
-            .now()
-            .checked_add(self.timeouts.connect);
-        let connection_due = ack_due.into_iter().chain(connect_due).min();
         let Ok(connected) = self
             .in_hand_by(
-                connection_due,
+                self.redial_due(ack_due),
                 Box::pin(self.connection_across_rebinds(to, endpoint)),
             )
             .await
@@ -1721,16 +1778,15 @@ impl DirectClient {
     }
 
     /// The connection held for the peer or a new one, dialed from the endpoint as it stands, unreachable in a rebind.
-    async fn connection_at_once(&self, to: EndpointId) -> Result<InHand, DirectError> {
+    async fn connection_at_once(
+        &self,
+        to: EndpointId,
+        answered_by_another: AnsweredByAnother<'_, '_>,
+    ) -> Result<InHand, DirectError> {
         let slot = self.slot_of(to);
         let held = slot.lock_dialing().await;
-        self.held_or_dialed_connection(
-            to,
-            held,
-            Leaving::BesideTheOthers,
-            AnsweredByAnother::FailsAtOnce,
-        )
-        .await
+        self.held_or_dialed_connection(to, held, Leaving::BesideTheOthers, answered_by_another)
+            .await
     }
 
     /// The connection in the peer's slot, one the client knows closed counting as none and leaving the slot, or else a new one dialed by card id, under the slot's lock and held, so concurrent callers share one dial.
@@ -1739,7 +1795,7 @@ impl DirectClient {
         to: EndpointId,
         locked: LockedSlot<'_>,
         leaving: Leaving,
-        answered_by_another: AnsweredByAnother,
+        answered_by_another: AnsweredByAnother<'_, '_>,
     ) -> Result<InHand, DirectError> {
         locked
             .slot
@@ -1765,7 +1821,7 @@ impl DirectClient {
         &self,
         locked: &LockedSlot<'_>,
         to: EndpointId,
-        answered_by_another: AnsweredByAnother,
+        answered_by_another: AnsweredByAnother<'_, '_>,
     ) -> Result<Connection, DirectError> {
         let dialed = self.dialed(to, answered_by_another).await?;
         let mut held = locked.slot.held();
@@ -1776,19 +1832,24 @@ impl DirectClient {
         Ok(dialed)
     }
 
-    /// A new connection to the peer: a path iroh holds to its card that leaves the first flight unanswered is given up, so the dial goes on to every known address; in a network without a host the peer's session is looked for at the ports of its card, from then on or once the dial has failed; where a host is named, a dial told to go on is made again after each answer under another key.
+    /// A new connection to the peer: a path iroh holds to its card that leaves the first flight unanswered is given up, so the dial goes on to every known address; in a network without a host the peer's session is looked for at the ports of its card, from then on or once the dial has failed; where a host is named, a dial that goes on is made again after each answer under another key.
     async fn dialed(
         &self,
         to: EndpointId,
-        answered_by_another: AnsweredByAnother,
+        answered_by_another: AnsweredByAnother<'_, '_>,
     ) -> Result<Connection, DirectError> {
         let endpoint = self.endpoint().ok_or(DirectError::Unreachable)?;
         let clock = &self.register.monotonic;
         let mut dial = Box::pin(async {
-            match answered_by_another {
-                AnsweredByAnother::FailsAtOnce => endpoint.connect(to, DIRECT_ALPN).await.ok(),
-                AnsweredByAnother::GoesOn => endpoint.connect_to_card(to, DIRECT_ALPN, clock).await,
+            if let AnsweredByAnother::GoesOnToALaterSession(second_try) = answered_by_another {
+                match endpoint.connect(to, DIRECT_ALPN).await {
+                    Ok(connection) => return Some(connection),
+                    Err(refusal)
+                        if is_refusal_of_a_leaving_session(&refusal) && second_try.take() => {}
+                    Err(_unanswered) => return None,
+                }
             }
+            endpoint.connect_to_card(to, DIRECT_ALPN, clock).await
         });
         let session_here = Box::pin(endpoint.connect_to_session_here(to, DIRECT_ALPN, clock));
         let dialed = tokio::select! {
@@ -2603,13 +2664,23 @@ pub(crate) mod tests {
     }
 
     impl DirectClient {
-        /// Introduces this node to the peer by an Introduce written before the dial.
+        /// Probes a peer of which one session alone was met.
+        pub(crate) async fn probe(
+            &self,
+            to: EndpointId,
+            nonce: Nonce,
+        ) -> Result<ProbeAck, DirectError> {
+            self.probe_past_a_leaving_session(to, nonce, || false).await
+        }
+
+        /// Introduces this node by an Introduce written before the dial to a peer of which one session alone was met.
         pub(crate) async fn introduce(
             &self,
             to: EndpointId,
             introduce: wire::Introduce,
         ) -> Result<IntroduceAck, DirectError> {
-            self.introduce_once_connected(to, || introduce).await
+            self.introduce_once_connected(to, || false, || introduce.clone())
+                .await
         }
     }
 
@@ -5229,6 +5300,115 @@ pub(crate) mod tests {
         assert_eq!(rig.host.introduced.lock().unwrap().len(), 0);
     }
 
+    /// The two questions a member puts to a session, neither of which carries a message.
+    #[derive(Debug, Clone, Copy)]
+    enum Asked {
+        Probe,
+        Introduce,
+    }
+
+    impl Asked {
+        const EVERY: [Self; 2] = [Self::Probe, Self::Introduce];
+
+        /// The answer of a session that is there.
+        fn answer(self) -> StreamScript {
+            StreamScript::Reply(match self {
+                Self::Probe => sealed_probe_ack(PROBE_NONCE),
+                Self::Introduce => {
+                    seal_response(&keys(), Response::IntroduceAck(own_introduction(false))).unwrap()
+                }
+            })
+        }
+
+        /// Puts the question to the peer for a client that holds a later session of its card or does not.
+        async fn put_to(
+            self,
+            peer: EndpointId,
+            client: &DirectClient,
+            a_later_session_is_held: bool,
+        ) -> Result<(), DirectError> {
+            match self {
+                Self::Probe => client
+                    .probe_past_a_leaving_session(peer, PROBE_NONCE, || a_later_session_is_held)
+                    .await
+                    .map(drop),
+                Self::Introduce => client
+                    .introduce_once_connected(
+                        peer,
+                        || a_later_session_is_held,
+                        introduction_from_client,
+                    )
+                    .await
+                    .map(drop),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_a_question_turned_away_once_let_in_goes_once_more_where_a_later_session_is_held_and_ends_at_a_second_refusal()
+     {
+        let reset = || (StreamScript::Reset, DirectError::Refused);
+        let closed = || (StreamScript::ConnectionClosed, DirectError::AnswerLost);
+        for asked in Asked::EVERY {
+            for ((turned_away, failure), refusals, a_later_session_is_held, times_put) in [
+                (reset(), 1, true, 2),
+                (reset(), 2, true, 2),
+                (reset(), 1, false, 1),
+                (closed(), 1, true, 2),
+                (closed(), 2, true, 2),
+                (closed(), 1, false, 1),
+            ] {
+                let case = format!(
+                    "{asked:?}, {refusals} times {turned_away:?}, later held: {a_later_session_is_held}"
+                );
+                let answered = if refusals < times_put {
+                    Ok(())
+                } else {
+                    Err(failure)
+                };
+                let mut script = vec![turned_away; refusals];
+                script.push(asked.answer());
+                let server = ScriptedServer::following(script);
+                let link = link_to(server.clone(), ClientTimeouts::SPEC).await;
+                let peer = link.server_node.endpoint().id();
+
+                let outcome = asked
+                    .put_to(peer, &link.client, a_later_session_is_held)
+                    .await;
+
+                assert_eq!(outcome, answered, "{case}");
+                assert_eq!(server.streams_taken(), times_put, "{case}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_a_question_refused_at_its_dial_and_then_by_the_session_that_let_it_in_ends_there()
+     {
+        for asked in Asked::EVERY {
+            let server = ScriptedServer::following(vec![StreamScript::Reset, asked.answer()]);
+            let link = link_to(server.clone(), ClientTimeouts::SPEC).await;
+            let refusing_once = bind_node(SERVER_SEED).await;
+            link.client_node
+                .replace_address(address_on_loopback(&refusing_once));
+            let peer = refusing_once.endpoint().id();
+            let serving = tokio::spawn({
+                let server = server.clone();
+                async move {
+                    refusing_once.endpoint().accept().await.unwrap().refuse();
+                    let let_in = refusing_once.endpoint().accept().await.unwrap();
+                    server.accept(let_in.await.unwrap()).await
+                }
+            });
+
+            let outcome = asked.put_to(peer, &link.client, true).await;
+
+            assert_eq!(outcome, Err(DirectError::Refused), "{asked:?}");
+            assert_eq!(server.streams_taken(), 1, "{asked:?}");
+            serving.abort();
+        }
+    }
+
     #[tokio::test]
     async fn spec_3_6_client_reports_a_reset_stream_as_refused() {
         let rig = rig().await;
@@ -5256,6 +5436,7 @@ pub(crate) mod tests {
         Reply(Vec<u8>),
         Reset,
         ResetOnceTold(Arc<tokio::sync::Notify>),
+        ConnectionClosed,
     }
 
     #[derive(Debug, Clone)]
@@ -5303,6 +5484,7 @@ pub(crate) mod tests {
             self.connections.fetch_add(1, Ordering::SeqCst);
             while let Ok((mut send, mut recv)) = connection.accept_bi().await {
                 let script = self.next_script();
+                let arrived_on = connection.clone();
                 tokio::spawn(async move {
                     recv.read_to_end(WIRE_LIMIT_BYTES).await.unwrap();
                     match script {
@@ -5318,6 +5500,9 @@ pub(crate) mod tests {
                             told.notified().await;
                             send.reset(VarInt::from_u32(UNANSWERED_RESET_CODE_ON_THE_WIRE))
                                 .unwrap();
+                        }
+                        StreamScript::ConnectionClosed => {
+                            arrived_on.close(VarInt::from_u32(0), b"");
                         }
                         StreamScript::Silent => std::future::pending().await,
                     }
@@ -6025,16 +6210,11 @@ pub(crate) mod tests {
         let mut failed: Vec<CarriedRequest> = Vec::new();
 
         for _request in 0..REQUESTS_UNTIL_AN_ID_COMES_AGAIN {
-            let probe = Request::Probe(Probe {
-                v: Version::CURRENT,
-                nonce: PROBE_NONCE,
-                mac: ZERO_MAC,
-            });
             let request = link
                 .client
                 .exchange_over_a_connection(
                     peer,
-                    Outgoing::Composed(probe),
+                    Outgoing::Question(Question::probe(PROBE_NONCE, || false)),
                     AckDue::FromTheCall(SPEC_PROBE_TIMEOUT),
                 )
                 .await

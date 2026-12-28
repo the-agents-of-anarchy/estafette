@@ -141,6 +141,9 @@ pub trait DirectRequester: Send + Sync + 'static {
     /// How many words of its cards this node has taken, which tells whether one of a card was taken while a request to it awaited its answer.
     fn words_taken(&self) -> WordsTaken;
 
+    /// Whether this node holds the word of a later session of the card beside an earlier one it met, which may be leaving and refuse what is asked of the card.
+    fn holds_a_later_session(&self, card: wire::WirePublicKey) -> bool;
+
     /// Hands the answer of a direct request this node sent to the loop that applies it.
     fn hand_answer(&self, answer: DirectAnswer);
 }
@@ -180,10 +183,9 @@ async fn run_requests<R: DirectRequester>(
                 }
             }
             DirectRequest::SendProbe(card, nonce) => {
-                if let Some(answer) = answer_that_tells_of(card, &client, || {
-                    probed(&client, card, nonce, requester.words_taken())
-                })
-                .await
+                if let Some(answer) =
+                    answer_that_tells_of(card, &client, || probed(&requester, &client, card, nonce))
+                        .await
                 {
                     requester.hand_answer(answer);
                 }
@@ -220,11 +222,15 @@ async fn introduced(
     let answer = match endpoint_id(&card) {
         Some(id) => {
             client
-                .introduce_once_connected(id, || {
-                    told.insert(Box::new(requester.introduction()))
-                        .as_ref()
-                        .clone()
-                })
+                .introduce_once_connected(
+                    id,
+                    || requester.holds_a_later_session(card),
+                    || {
+                        told.insert(Box::new(requester.introduction()))
+                            .as_ref()
+                            .clone()
+                    },
+                )
                 .await
         }
         None => Err(DirectError::Unreachable),
@@ -237,15 +243,19 @@ async fn introduced(
     }
 }
 
-/// What a Probe of the card with the nonce ends with, sent with so many words taken.
+/// What a Probe of the card with the nonce ends with.
 async fn probed(
+    requester: &impl DirectRequester,
     client: &DirectClient,
     card: wire::WirePublicKey,
     nonce: Nonce,
-    words_taken_at_send: WordsTaken,
 ) -> DirectAnswer {
+    let words_taken_at_send = requester.words_taken();
     let answer = match endpoint_id(&card) {
-        Some(id) => client.probe(id, nonce).await.map(|_acknowledged| ()),
+        Some(id) => client
+            .probe_past_a_leaving_session(id, nonce, || requester.holds_a_later_session(card))
+            .await
+            .map(|_acknowledged| ()),
         None => Err(DirectError::Unreachable),
     };
     DirectAnswer::Probe {

@@ -773,6 +773,12 @@ impl DirectRequester for LoopRequests {
         self.state.words_taken()
     }
 
+    fn holds_a_later_session(&self, card: wire::WirePublicKey) -> bool {
+        self.state
+            .rows
+            .holds_a_later_session(card, self.state.now_ms())
+    }
+
     fn hand_answer(&self, answer: DirectAnswer) {
         if let DirectAnswer::Introduce {
             told: Some(told), ..
@@ -7587,7 +7593,7 @@ pub(super) mod tests {
         shows_a_card
             .node
             .client
-            .introduce_once_connected(endpoint_id(&card(FIRST_SEED)).unwrap(), || held_back)
+            .introduce(endpoint_id(&card(FIRST_SEED)).unwrap(), held_back)
             .await
             .unwrap();
 
