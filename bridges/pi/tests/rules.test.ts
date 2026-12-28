@@ -9,45 +9,59 @@ const TAKES_A_FAILURE_FOR_SOMETHING = /\.catch\((?!undefinedAt\()|\.then\(.*, (?
 const GOES_ON_FROM_ITS_OWN_ACT = /\.send\(|get_state|"prompt"|^\s*await \w+\.askDoctor\(\);|^\s*void |\.catch\(|\(\) => undefined\)/;
 const DRIVES_THE_REAL_PI = /^real-pi.*\.test\.ts$/;
 
-/** The files and the lines that a rule passes over, each with its reason. */
-type Exempt = Readonly<Record<string, string>>;
+/** What a rule passes over: whole files, and lines that are each found once for every time they stand here, each with its reason. */
+interface Exempt {
+  readonly files: Readonly<Record<string, string>>;
+  readonly lines: readonly (readonly [line: string, reason: string])[];
+}
 
 const MAY_WAIT: Exempt = {
-  [THIS_FILE]: "it names what it looks for",
-  "bounded.ts": "it is the home of waits; what each starts is ended at its bound, by the tests beside it",
-  "json-lines.ts": "it is the home of a program that speaks in lines, which its owner ends by endProcess or killProcess",
-  'bounded.test.ts: import { spawn } from "node:child_process";': "for the line below",
-  'bounded.test.ts: const child = spawn(program, parameters, { stdio: ["pipe", "pipe", "ignore"] });':
-    "the endings themselves are under test there, so its own handle kills it after the test, by the next line",
-  "bounded.test.ts: return new Promise(() => {});": "it is what a wait is to give up",
-  'bounded.test.ts: { of: "carol", end: () => new Promise(() => {}) },': "it is what an ending is to give up",
+  files: {
+    [THIS_FILE]: "it names what it looks for",
+    "bounded.ts": "it is the home of waits; what each starts is ended at its bound",
+    "json-lines.ts": "it is the home of a program that speaks in lines, which its owner ends by endProcess or killProcess",
+  },
+  lines: [
+    ['bounded.test.ts: import { spawn } from "node:child_process";', "for the next line"],
+    [
+      'bounded.test.ts: const child = spawn(program, parameters, { stdio: ["pipe", "pipe", "ignore"] });',
+      "the endings themselves are under test there, so the line after it kills it after the test",
+    ],
+    ["bounded.test.ts: return new Promise(() => {});", "it is what a wait is to give up"],
+    ['bounded.test.ts: { of: "carol", end: () => new Promise(() => {}) },', "it is what an ending is to give up"],
+  ],
 };
 
 const MAY_TAKE_A_FAILURE: Exempt = {
-  [THIS_FILE]: "it names what it looks for",
-  "bounded.ts": "it is the home of failures: a wait that ran out goes on, or is collected by its name",
-  "stand-in-pi.ts: } catch (failure) {": "pi prints it, and the end of every scene wants nothing printed",
-  "stand-in-pi.ts: await this.#prepare(text).catch((failure) => this.#print(failure));": "as the line above",
+  files: {
+    [THIS_FILE]: "it names what it looks for",
+    "bounded.ts": "it is the home of failures: a wait that ran out goes on, or is collected by its name",
+  },
+  lines: [
+    ["stand-in-pi.ts: } catch (failure) {", "an extension's failure, which pi prints, and the end of every scene wants nothing printed"],
+    ["stand-in-pi.ts: } catch (failure) {", "the failure of a run that was put off, printed as the one above"],
+    ["stand-in-pi.ts: await this.#prepare(text).catch((failure) => this.#print(failure));", "the failure of a prompt, printed as the two above"],
+  ],
 };
 
-/** Gives the lines of the tests that a pattern finds, each behind its file, and leaves out what is exempt. */
-async function linesWith(pattern: RegExp, exempt: Exempt, isSearched: (file: string) => boolean = () => true): Promise<string[]> {
-  const files = (await readdir(import.meta.dirname)).filter((file) => file.endsWith(".ts") && isSearched(file) && !(file in exempt));
-  const found = files.map(async (file) => {
-    const lines = (await readFile(`${import.meta.dirname}/${file}`, "utf8")).split("\n");
-    return lines.filter((line) => pattern.test(line)).map((line) => `${file}: ${line.trim()}`);
+/** Wants the lines that a pattern finds in the tests, each behind its file, to be those that are exempt and no other, each as often as it stands there. */
+async function wantOnlyExempt(pattern: RegExp, { files, lines }: Exempt, isSearched: (file: string) => boolean = () => true): Promise<void> {
+  const searched = (await readdir(import.meta.dirname)).filter((file) => file.endsWith(".ts") && isSearched(file) && !(file in files));
+  const found = searched.map(async (file) => {
+    const text = await readFile(`${import.meta.dirname}/${file}`, "utf8");
+    return text.split("\n").filter((line) => pattern.test(line)).map((line) => `${file}: ${line.trim()}`);
   });
-  return (await Promise.all(found)).flat().filter((line) => !(line in exempt));
+  assert.deepEqual((await Promise.all(found)).flat().sort(), lines.map(([line]) => line).sort());
 }
 
 test("no wait, process or pipe is made beside bounded.ts and json-lines.ts, which bound, name and end each", async () => {
-  assert.deepEqual(await linesWith(MAKES_A_WAIT_OF_ITS_OWN, MAY_WAIT), []);
+  await wantOnlyExempt(MAKES_A_WAIT_OF_ITS_OWN, MAY_WAIT);
 });
 
 test("no failure is taken for an answer that was expected, since it may be that of a wait that ran out", async () => {
-  assert.deepEqual(await linesWith(TAKES_A_FAILURE_FOR_SOMETHING, MAY_TAKE_A_FAILURE), []);
+  await wantOnlyExempt(TAKES_A_FAILURE_FOR_SOMETHING, MAY_TAKE_A_FAILURE);
 });
 
 test("a test of the real pi sends and prompts through the helpers of real-pi.ts alone, which wait for the event that shows it was dealt with", async () => {
-  assert.deepEqual(await linesWith(GOES_ON_FROM_ITS_OWN_ACT, {}, (file) => DRIVES_THE_REAL_PI.test(file)), []);
+  await wantOnlyExempt(GOES_ON_FROM_ITS_OWN_ACT, { files: {}, lines: [] }, (file) => DRIVES_THE_REAL_PI.test(file));
 });
