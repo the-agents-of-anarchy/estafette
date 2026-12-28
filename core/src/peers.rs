@@ -1298,6 +1298,7 @@ mod tests {
     const SECOND_PUBLIC: &[u8] = br#"{"role":"author"}"#;
     const SECOND_RELAY: &str = "https://relay-second.example";
     const SECOND_DIRECT: &str = "192.0.2.7:4433";
+    const SECOND_DIRECT_AT_ANOTHER_PORT: &str = "192.0.2.7:4434";
     const DEPARTURE_SEQ: u64 = 1_700_000_040_000;
     const OLDEST_ACCEPTED_SEQ: u64 = NOW_MS - SPEC_ANNOUNCEMENT_MAX_AGE_MS;
     const DEPARTURE_SEQ_FROM_A_CLOCK_AHEAD: u64 = NOW_MS + 400_000;
@@ -1582,17 +1583,25 @@ mod tests {
     #[derive(Debug, Clone, Copy)]
     enum Held {
         Listed,
+        ListedAtADirectAddress,
         Departed,
         Unreachable,
         ByAMessageAlone,
     }
 
-    /// A table that holds the card of the peer that way, listed and departed cards at the first address.
+    /// A table that holds the card of the peer that way, at the first address but for the card listed at a direct one, which stands at the second.
     fn table_holding(held: Held) -> PeerTable {
         let mut table = PeerTable::new(OWN_CARD);
         let listed = presence(PEER_CARD, PEER_HANDLE, FIRST_SEQ);
         match held {
             Held::Listed => accept_presence(&mut table, &listed, NOW_MS),
+            Held::ListedAtADirectAddress => {
+                let at_a_direct_address = Presence {
+                    addr: second_addr(),
+                    ..listed
+                };
+                accept_presence(&mut table, &at_a_direct_address, NOW_MS);
+            }
             Held::Departed => {
                 accept_presence(&mut table, &listed, NOW_MS);
                 let left = departure(PEER_CARD, FIRST_SEQ + 1);
@@ -1614,14 +1623,20 @@ mod tests {
     #[test]
     fn a_presence_of_a_card_back_from_gone_or_at_other_direct_addresses_calls_for_this_nodes_own() {
         let at_another_relay = Addr::from_endpoint_report([SECOND_RELAY.to_owned()], []);
+        let at_another_port = Addr::from_endpoint_report(
+            [SECOND_RELAY.to_owned()],
+            [SECOND_DIRECT_AT_ANOTHER_PORT.parse().unwrap()],
+        );
         for (held, addr, is_answered) in [
             (Held::Listed, first_addr(), false),
-            (Held::Listed, at_another_relay, false),
+            (Held::Listed, at_another_relay.clone(), false),
             (Held::Listed, second_addr(), true),
             (Held::Departed, first_addr(), true),
             (Held::Unreachable, first_addr(), false),
             (Held::Unreachable, second_addr(), true),
             (Held::ByAMessageAlone, second_addr(), false),
+            (Held::ListedAtADirectAddress, at_another_port, true),
+            (Held::ListedAtADirectAddress, at_another_relay, true),
         ] {
             let mut table = table_holding(held);
             let came = Presence {
