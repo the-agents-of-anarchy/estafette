@@ -34,16 +34,8 @@ session_has_a_messaging_socket_for_the_bridge() {
   [ -n "${CLAUDE_CODE_MESSAGING_SOCKET:-}" ] && [ -n "${CLAUDE_CODE_MESSAGING_TOKEN:-}" ]
 }
 
-estafette_names_in_the_help_of_its_server() {
-  estafette help mcp 2>/dev/null | grep -qF -- "$1"
-}
-
 estafette_is_older_than_this_plugin() {
-  ! estafette_names_in_the_help_of_its_server "$option_that_names_a_session"
-}
-
-estafette_takes_a_card() {
-  estafette_names_in_the_help_of_its_server "$option_that_links_a_card <"
+  ! estafette help mcp 2>/dev/null | grep -qF -- "$option_that_links_a_card <"
 }
 
 kept_name_of() {
@@ -97,7 +89,7 @@ card_path_in_json_given_to_a_join() {
 
 kept_card_path_in_json_of_member_the_program_takes() {
   kept_path_in_json=$(kept_card_path_in_json_of_member "$1")
-  if [ -n "$kept_path_in_json" ] && estafette_takes_a_card; then printf '%s' "$kept_path_in_json"; fi
+  if [ -n "$kept_path_in_json" ] && ! estafette_is_older_than_this_plugin; then printf '%s' "$kept_path_in_json"; fi
 }
 
 keep_card_path_in_json_of_member() {

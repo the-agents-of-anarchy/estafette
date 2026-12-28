@@ -1728,10 +1728,10 @@ fn one_plugin_a_harness_18_the_hook_a_person_writes_into_the_settings_runs_at_th
 }
 
 const ESTAFETTE_ARGUMENTS_FILE: &str = "estafette-arguments";
-/// Names `--name` when asked for `help mcp`, and writes the arguments of each start as a line of a file in the home directory.
+/// Names `--name` and `--card` when asked for `help mcp`, and writes the arguments of each start as a line of a file in the home directory.
 const ESTAFETTE_THAT_TELLS_ITS_ARGUMENTS: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >>"$HOME/estafette-arguments"
-[ "$*" != "help mcp" ] || printf '      --name <NAME>\n'
+[ "$*" != "help mcp" ] || printf '      --name <NAME>\n      --card <PATH>\n'
 "#;
 
 #[test]
@@ -3741,7 +3741,33 @@ fn a_member_shows_a_card_1_a_session_with_a_program_without_the_card_option_is_n
 
     let told = machine.joined_as(OTHER_SESSION, "anna").unwrap();
 
-    assert_eq!(told, beside_an_answered_join(&SHOWN_AND_ANSWERED));
+    assert_eq!(told, "");
+}
+
+/// A program without `--card` is an older one: each start says so, the table says nothing, and its server keeps the name.
+#[test]
+fn a_member_shows_a_card_1_a_program_without_the_card_option_is_told_of_as_one_older_than_the_plugin()
+ {
+    let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
+    install_program(
+        &machine.fixture,
+        ESTAFETTE_PROGRAM,
+        ESTAFETTE_THAT_TAKES_NO_CARD,
+    )
+    .unwrap();
+
+    let at_each_start = [NEW_SESSION, "resume", "fork"]
+        .map(|source| machine.told_at_the_start_of(OTHER_SESSION, source).unwrap());
+    let beside_a_join = machine.joined_as(SESSION, "anna").unwrap();
+    let after_a_compaction = machine.told_at_the_start_of(SESSION, "compact").unwrap();
+
+    assert_eq!(at_each_start, [AN_OLDER_PROGRAM_IS_TOLD_OF; 3]);
+    assert_eq!([beside_a_join, after_a_compaction], ["", ""]);
+    assert_eq!(
+        machine.words_of_the_server_of(SESSION).unwrap(),
+        server_words("anna", None)
+    );
 }
 
 /// Without a messaging socket an answered `join` says nothing of the card.
