@@ -4295,6 +4295,44 @@ pub(super) mod tests {
         drop(scratch);
     }
 
+    #[tokio::test]
+    async fn a_member_announces_itself_at_once_for_a_card_back_from_gone_and_once_an_interval_however_often_it_comes_back()
+     {
+        let scratch = Scratch::new("back-from-gone").await;
+        let (member, mut events, clock, witness) = member_that_may_announce_at_once(&scratch).await;
+
+        let mut sent = Vec::new();
+        for return_seq in [10, 20, 30, 40].map(|after| FROZEN_CLOCK_MS + after) {
+            sent.push(
+                reports_and_presences_sent_for_a_relayed_presence(
+                    (&member, &mut events),
+                    &witness,
+                    (MARKER_SEED, MARKER_HANDLE, return_seq),
+                )
+                .await,
+            );
+            witness
+                .broadcast_as(MARKER_SEED, departure_of(MARKER_SEED, return_seq + 1))
+                .await;
+        }
+        assert_eq!(sent, [[1, 0], [0, 1], [0, 0], [0, 0]]);
+
+        clock
+            .moved_by_the_span_a_waiter_waits("the Presence put off", SPEC_REANNOUNCE_INTERVAL)
+            .await;
+        recorded_until_presence_broadcast(&mut events, FROZEN_CLOCK_MS + 2).await;
+        clock.move_forward(SPEC_REANNOUNCE_INTERVAL);
+        let after_the_interval = reports_and_presences_sent_for_a_relayed_presence(
+            (&member, &mut events),
+            &witness,
+            (SECOND_MARKER_SEED, MARKER_HANDLE, FROZEN_CLOCK_MS),
+        )
+        .await;
+
+        assert_eq!(after_the_interval, [1, 0]);
+        drop(scratch);
+    }
+
     /// How many presence requests and how many Presences the member broadcast from here until it had taken the record of the host with the ts, known by its dropping the same host's older record that the witness relays after it.
     async fn requests_and_presences_sent_for_a_host_record(
         events: &mut UnboundedReceiver<RecordedEvent>,

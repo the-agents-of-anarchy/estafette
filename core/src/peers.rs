@@ -486,7 +486,7 @@ impl PeerTable {
         })
     }
 
-    /// Takes a Presence whose signature verified when it tells of a session the held one gives way to, or is newer than all this node holds of the same one, and names an announced handle, returning its effects, or the rule that drops it.
+    /// Takes a Presence whose signature verified when it tells of a session the held one gives way to, or is newer than all this node holds of the same one, and names an announced handle, returning its effects, this node's own announcement among them when the card may have missed it, or the rule that drops it.
     pub(crate) fn admit_presence(
         &mut self,
         presence: &Presence,
@@ -500,6 +500,11 @@ impl PeerTable {
                 .parse::<AnnouncedHandle>()
                 .map_err(|_outside_the_grammar| PayloadDropRule::HandleOutsideGrammar)?;
             let mut effects = lookup_refresh_effects(presence.card, &presence.addr);
+            effects.extend(
+                table
+                    .may_have_missed_this_node(presence, now_ms)
+                    .then_some(Effect::AnnounceSelf),
+            );
             effects.extend(table.insert_if_unseen(
                 changes,
                 presence.card,
@@ -511,6 +516,17 @@ impl PeerTable {
                 peer.take_presence(presence, now_ms);
             });
             Ok(effects)
+        })
+    }
+
+    /// Whether the Presence may come from a session of the card that never took this node's own: of a card held here as departed, or at other direct addresses than the Presence names.
+    fn may_have_missed_this_node(&self, presence: &Presence, now_ms: u64) -> bool {
+        self.peers.get(&presence.card, now_ms).is_some_and(|held| {
+            held.is_gone()
+                || held
+                    .addr
+                    .as_ref()
+                    .is_some_and(|addr| addr.direct() != presence.addr.direct())
         })
     }
 
@@ -1562,6 +1578,94 @@ mod tests {
         }
     }
 
+    /// How a node holds a card when a Presence of it comes.
+    #[derive(Debug, Clone, Copy)]
+    enum Held {
+        Listed,
+        Departed,
+        Unreachable,
+        ByAMessageAlone,
+    }
+
+    /// A table that holds the card of the peer that way, listed and departed cards at the first address.
+    fn table_holding(held: Held) -> PeerTable {
+        let mut table = PeerTable::new(OWN_CARD);
+        let listed = presence(PEER_CARD, PEER_HANDLE, FIRST_SEQ);
+        match held {
+            Held::Listed => accept_presence(&mut table, &listed, NOW_MS),
+            Held::Departed => {
+                accept_presence(&mut table, &listed, NOW_MS);
+                let left = departure(PEER_CARD, FIRST_SEQ + 1);
+                let _effects = table.admit_departure(&left, NOW_MS).admitted();
+            }
+            Held::Unreachable => {
+                accept_presence(&mut table, &listed, NOW_MS);
+                let report = unreachable_report(PEER_CARD, NOW_MS);
+                table.admit_unreachable(&report, NOW_MS).admitted();
+            }
+            Held::ByAMessageAlone => {
+                let message = message_from(PEER_HANDLE, true);
+                let _effects = table.receive_message(PEER_CARD, &message, NOW_MS);
+            }
+        }
+        table
+    }
+
+    #[test]
+    fn a_presence_of_a_card_back_from_gone_or_at_other_direct_addresses_calls_for_this_nodes_own() {
+        let at_another_relay = Addr::from_endpoint_report([SECOND_RELAY.to_owned()], []);
+        for (held, addr, is_answered) in [
+            (Held::Listed, first_addr(), false),
+            (Held::Listed, at_another_relay, false),
+            (Held::Listed, second_addr(), true),
+            (Held::Departed, first_addr(), true),
+            (Held::Unreachable, first_addr(), false),
+            (Held::Unreachable, second_addr(), true),
+            (Held::ByAMessageAlone, second_addr(), false),
+        ] {
+            let mut table = table_holding(held);
+            let came = Presence {
+                addr: addr.clone(),
+                ..presence(PEER_CARD, PEER_HANDLE, SECOND_SEQ)
+            };
+
+            let effects = table.admit_presence(&came, LATER_MS).admitted();
+
+            assert_eq!(
+                effects.contains(&Effect::AnnounceSelf),
+                is_answered,
+                "held: {held:?}, at: {addr:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn two_members_that_each_held_the_other_gone_announce_once_each_and_then_no_more() {
+        const MOST_PRESENCES_WATCHED: usize = 8;
+        let cards = [OWN_CARD, PEER_CARD];
+        let mut tables = cards.map(PeerTable::new);
+        for (own, table) in tables.iter_mut().enumerate() {
+            let other = cards[1 - own];
+            accept_presence(table, &presence(other, PEER_HANDLE, FIRST_SEQ), NOW_MS);
+            let left = departure(other, FIRST_SEQ + 1);
+            let _effects = table.admit_departure(&left, NOW_MS).admitted();
+        }
+        let mut sender = 0;
+        let mut answered = Vec::new();
+
+        for seq in (NOW_MS..).take(MOST_PRESENCES_WATCHED) {
+            let came = presence(cards[sender], PEER_HANDLE, seq);
+            sender = 1 - sender;
+            let effects = tables[sender].admit_presence(&came, seq).admitted();
+            answered.push(effects.contains(&Effect::AnnounceSelf));
+            if answered.last() == Some(&false) {
+                break;
+            }
+        }
+
+        assert_eq!(answered, [true, true, false]);
+    }
+
     #[test]
     fn a_newer_presence_of_a_known_card_replaces_what_it_carries_and_keeps_the_handle_spec_3_8() {
         let mut table = PeerTable::new(OWN_CARD);
@@ -1581,6 +1685,7 @@ mod tests {
                     addr: second_addr()
                 },
                 Effect::DropHeldConnection(PEER_CARD),
+                Effect::AnnounceSelf,
             ]
         );
         assert_eq!(
