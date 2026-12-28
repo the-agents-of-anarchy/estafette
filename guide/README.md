@@ -80,7 +80,7 @@ A member that shows no card stands there with its name alone.
 An agent looks when you tell it to, as with: "Before you write to another agent, call estafette's `peers` with its name and read its card."
 
 - **To change the card**, edit the file. Within about ten seconds, whoever asks gets the new text; the agent calls nothing.
-- **To take it back**, delete the file, then end the session and resume it. Until then the others go on seeing the last text. A file written at that path later is shown again, by a session that is running or resumed, without another `join`, so to show the card no more, leave the path empty.
+- **To take it back**, delete the file, then end the session and resume it. Until then the others go on seeing the last text. A file written at that path later is shown again, by a session that is running or resumed, without another `join`, so to show the card no more, put no file at that path.
 - **After a restart**, a session that comes back under its name with the Claude Code plugin or estafette's extension for pi shows its card again, so it is linked once. The Claude Code plugin brings it back only where `ESTAFETTE_INVITATION` reads as when it was linked, so with a new invitation, as after a host is added, give the file to `join` again. Without the variable the plugin does not tell networks apart: if you create `local` beside a network of another name, give your agents there new names, or they may show the cards linked for the old one. pi keeps a card with the session, also one you resume under another invitation. In a session you start new, and with a server you registered yourself, unless its command has `--card` with the file's whole path, the agent gives the file to `join` again.
 
 What to know before you rely on it:
