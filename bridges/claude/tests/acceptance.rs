@@ -768,9 +768,14 @@ const PROGRAMS_OF_THE_PLUGIN_SCRIPT: [&str; 16] = [
     "sed",
     "sha256sum",
     "shasum",
+    BOOT_MARK_PROGRAM,
     "tr",
-    "uname",
 ];
+/// The program that tells on a Mac by which mark its present start is known.
+const BOOT_MARK_PROGRAM: &str = "sysctl";
+/// Tells a made-up mark of the machine's start, whatever it is asked, since a system may have no such program where programs are looked for.
+const TELLS_A_BOOT_MARK: &str = "#!/bin/sh\necho 6f1c0a52-1d3b-4f7e-9c04-2b8a5d9e7f10\n";
+const STAND_IN_FOR_A_BOOT_MARK: &str = "boot-mark-of-a-stand-in";
 /// Those of them that make the digest of an invitation, the second started only where the first is absent.
 const PROGRAMS_THAT_MAKE_A_DIGEST: [&str; 2] = ["sha256sum", "shasum"];
 const STAND_IN_FOR_A_DIGEST: &str = "digest-of-a-stand-in";
@@ -861,6 +866,10 @@ fn search_path_of_stand_ins(
             digest if PROGRAMS_THAT_MAKE_A_DIGEST.contains(&digest) => {
                 install_program(fixture, STAND_IN_FOR_A_DIGEST, MAKES_A_DIGEST)?;
                 directory.join(STAND_IN_FOR_A_DIGEST)
+            }
+            BOOT_MARK_PROGRAM => {
+                install_program(fixture, STAND_IN_FOR_A_BOOT_MARK, TELLS_A_BOOT_MARK)?;
+                directory.join(STAND_IN_FOR_A_BOOT_MARK)
             }
             _ => system_program(name)?,
         };
@@ -2707,17 +2716,19 @@ const HOOK_INPUT_FILE: &str = "hook-input";
 enum ClaudeCode {
     ThisProcess,
     AnotherProcess,
-    /// One of this process's id on a machine of another name that shares the plugin's data directory.
+    /// One of this process's id on another machine that shares the plugin's data directory.
     OnAnotherMachine,
-    /// One of this process's id in a container that shares the machine's name and the plugin's data directory.
+    /// One of this process's id in a container that shares the machine's start and the plugin's data directory.
     InAContainer,
 }
 
 impl ClaudeCode {
-    const fn host_name(self) -> &'static str {
+    const fn boot_mark(self) -> &'static str {
         match self {
-            Self::ThisProcess | Self::AnotherProcess | Self::InAContainer => "a-machine",
-            Self::OnAnotherMachine => "another-machine",
+            Self::ThisProcess | Self::AnotherProcess | Self::InAContainer => {
+                "6f1c0a52-1d3b-4f7e-9c04-2b8a5d9e7f10"
+            }
+            Self::OnAnotherMachine => "b7a94e31-58c2-4a6d-8f15-0c3e9d2b6a47",
         }
     }
 
@@ -2728,8 +2739,9 @@ impl ClaudeCode {
         }
     }
 
-    const HOST_NAME: &str = "HOST_NAME";
-    const TELL_THE_HOST_NAME: &str = "#!/bin/sh\nprintf '%s\\n' \"$HOST_NAME\"\n";
+    const BOOT_MARK: &str = "BOOT_MARK";
+    const TELL_THE_BOOT_MARK: &str =
+        "#!/bin/sh\n[ \"$*\" = '-n kern.bootsessionuuid' ] && printf '%s\\n' \"$BOOT_MARK\"\n";
     const PROCESS_NAMESPACE: &str = "PROCESS_NAMESPACE";
     const TELL_THE_PROCESS_NAMESPACE: &str = "#!/bin/sh\n[ \"$*\" = /proc/self/ns/pid ] && printf 'pid:[%s]\\n' \"$PROCESS_NAMESPACE\"\n";
 
@@ -2751,7 +2763,7 @@ impl ClaudeCode {
                     .get_envs()
                     .filter_map(|(name, held)| Some((name, held?))),
             )
-            .env(Self::HOST_NAME, self.host_name())
+            .env(Self::BOOT_MARK, self.boot_mark())
             .env(Self::PROCESS_NAMESPACE, self.process_namespace())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -2787,7 +2799,7 @@ impl PluginMachine {
             ESTAFETTE_THAT_TELLS_ITS_ARGUMENTS,
         )?;
         install_program(&fixture, BRIDGE_PROGRAM, BRIDGE_THAT_TELLS_ITS_ARGUMENTS)?;
-        install_program(&fixture, "uname", ClaudeCode::TELL_THE_HOST_NAME)?;
+        install_program(&fixture, BOOT_MARK_PROGRAM, ClaudeCode::TELL_THE_BOOT_MARK)?;
         install_program(&fixture, "readlink", ClaudeCode::TELL_THE_PROCESS_NAMESPACE)?;
         fs::create_dir(Self::working_directory_under(&fixture.root))?;
         Ok(Self {
@@ -3286,7 +3298,7 @@ impl PluginMachine {
     fn server_file_of(&self, claude_code: ClaudeCode) -> PathBuf {
         self.plugin_data().join("servers").join(format!(
             "{}-{}-{}",
-            claude_code.host_name(),
+            claude_code.boot_mark(),
             claude_code.process_namespace(),
             std::process::id()
         ))
@@ -4495,8 +4507,12 @@ const TELLS_WHAT_IT_AND_THOSE_BESIDE_IT_WERE_GIVEN: &str = r#"#!/bin/sh
 const RUNS_THE_SYSTEMS_PROGRAM: &str = r#"program=$(PATH=/usr/bin:/bin:/usr/sbin:/sbin command -v "${0##*/}") && exec "$program" "$@"
 "#;
 /// The programs of the script that a machine of these tests has stand-ins of its own for.
-const PROGRAMS_A_MACHINE_STANDS_IN_FOR: [&str; 4] =
-    [ESTAFETTE_PROGRAM, BRIDGE_PROGRAM, "uname", "readlink"];
+const PROGRAMS_A_MACHINE_STANDS_IN_FOR: [&str; 4] = [
+    ESTAFETTE_PROGRAM,
+    BRIDGE_PROGRAM,
+    BOOT_MARK_PROGRAM,
+    "readlink",
+];
 /// More of an invitation than a pipe holds, so that whoever writes it into one stays until it is read.
 const REPEATS_OF_AN_INVITATION_LONGER_THAN_A_PIPE: usize = 10_000;
 
@@ -4518,7 +4534,7 @@ impl PluginMachine {
             install_program(&self.fixture, program, &running)?;
         }
         for (program, stand_in) in [
-            ("uname", ClaudeCode::TELL_THE_HOST_NAME),
+            (BOOT_MARK_PROGRAM, ClaudeCode::TELL_THE_BOOT_MARK),
             ("readlink", ClaudeCode::TELL_THE_PROCESS_NAMESPACE),
         ] {
             let answering =
@@ -6401,4 +6417,66 @@ fn one_plugin_a_harness_21_no_hook_says_keeps_or_starts_anything_for_a_subagent(
             "{event:?}"
         );
     }
+}
+
+const NODE_NAME_PROGRAM: &str = "uname";
+/// Tells the node name that a file in the home directory holds.
+const TELLS_THE_NODE_NAME: &str = "#!/bin/sh\nexec cat \"$HOME/node-name\"\n";
+const NODE_NAME_FILE: &str = "node-name";
+
+#[test]
+fn one_plugin_a_harness_21_a_session_finds_its_server_after_the_machines_node_name_has_changed() {
+    let machine = PluginMachine::new().unwrap();
+    install_program(&machine.fixture, NODE_NAME_PROGRAM, TELLS_THE_NODE_NAME).unwrap();
+    let node_name = machine
+        .fixture
+        .root
+        .join(common::HOME_DIRECTORY)
+        .join(NODE_NAME_FILE);
+    fs::write(&node_name, "at-home.lan\n").unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
+    machine.arguments_of_the_server_of(SESSION).unwrap();
+
+    fs::write(&node_name, "on-the-road.local\n").unwrap();
+
+    assert_eq!(
+        machine.told_at_the_start_of(SESSION, "compact").unwrap(),
+        one_line(&TOLD_AT_A_COMPACTION_BESIDE_ITS_OWN_SERVER)
+    );
+}
+
+/// The mark by which this machine's present start is known, as its own system tells it.
+fn mark_of_this_start_of_the_machine() -> io::Result<String> {
+    let told = if cfg!(target_os = "macos") {
+        let told = Command::new("/usr/sbin/sysctl")
+            .args(["-n", "kern.bootsessionuuid"])
+            .output_within(COMMAND_ENDS_WITHIN)?;
+        String::from_utf8_lossy(&told.stdout).into_owned()
+    } else {
+        fs::read_to_string("/proc/sys/kernel/random/boot_id")?
+    };
+    Ok(told.trim().to_owned())
+}
+
+/// The note of a running server stands under what stays as long as the machine is up, asked of the system itself.
+#[test]
+fn one_plugin_a_harness_21_a_server_is_noted_under_the_mark_of_the_machines_present_start() {
+    let machine = PluginMachine::new().unwrap();
+    let installed = installed_programs_of(&machine.fixture).unwrap();
+    for stand_in in [BOOT_MARK_PROGRAM, "readlink"] {
+        fs::remove_file(installed.join(stand_in)).unwrap();
+    }
+
+    machine.joined_as(SESSION, "anna").unwrap();
+
+    let noted: Vec<String> = fs::read_dir(machine.plugin_data().join("servers"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    let mark = mark_of_this_start_of_the_machine().unwrap();
+    assert_ne!(mark, "");
+    assert!(
+        matches!(noted.as_slice(), [name] if name.starts_with(&format!("{mark}-"))),
+        "{noted:?} under {mark}"
+    );
 }

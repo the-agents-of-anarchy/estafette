@@ -161,10 +161,14 @@ forget_sessions_claude_code_has_deleted() {
     done
 } 2>/dev/null
 
+mark_of_this_start_of_the_machine() {
+  PATH="$PATH:/usr/sbin" sysctl -n kern.bootsessionuuid 2>/dev/null || cat /proc/sys/kernel/random/boot_id 2>/dev/null
+}
+
 mark_of_claude_code() {
   process_namespace=$(readlink /proc/self/ns/pid 2>/dev/null)
   process_namespace=${process_namespace#*'['}
-  printf '%s' "$(uname -n)-${process_namespace%']'}-$1"
+  printf '%s' "$(mark_of_this_start_of_the_machine)-${process_namespace%']'}-$1"
 }
 
 server_file_of_claude_code() {
