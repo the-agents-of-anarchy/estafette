@@ -421,12 +421,10 @@ fn bytes_of(open_file: File) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The fault of a file too large to be read, whose size is the least it takes on its way and all that a card's JSON may take the most room there is.
+/// The fault of a file too large to be read, of the size.
 fn too_large_to_read(size: u64) -> CardFault {
-    let bytes = usize::try_from(size).unwrap_or(usize::MAX);
-    CardFault::TooLong {
-        bytes,
-        excess: bytes.saturating_sub(CARD_MAX_BYTES),
+    CardFault::TooLargeToRead {
+        bytes: usize::try_from(size).unwrap_or(usize::MAX),
     }
 }
 
@@ -478,6 +476,10 @@ pub enum CardFault {
         bytes: usize,
         excess: usize,
     },
+    /// The size of the file, whose text went unread, so that the room its first line leaves is unknown.
+    TooLargeToRead {
+        bytes: usize,
+    },
     NotNamedAsACard,
 }
 
@@ -497,6 +499,11 @@ impl fmt::Display for CardRefused {
                 formatter,
                 "The card {path} takes {bytes} bytes on its way and there is room for {room}; shorten it by {excess}.",
                 room = bytes.saturating_sub(*excess)
+            ),
+            CardFault::TooLargeToRead { bytes } => write!(
+                formatter,
+                "The card {path} takes {bytes} bytes on its way and there is room for fewer than {CARD_MAX_BYTES}; shorten it by more than {excess}.",
+                excess = bytes.saturating_sub(CARD_MAX_BYTES)
             ),
             CardFault::NotNamedAsACard => write!(
                 formatter,
@@ -1164,7 +1171,10 @@ pub(crate) mod tests {
         let size = SPEC_MOST_BYTES_READ + 1;
         assert_eq!(
             refusal_of(&path),
-            too_long(&path, size, SPEC_CARD_CAP_BYTES, size - SPEC_CARD_CAP_BYTES)
+            format!(
+                "The card {} takes {size} bytes on its way and there is room for fewer than 3049; shorten it by more than 1045528.",
+                path.display()
+            )
         );
     }
 
