@@ -32,7 +32,7 @@ use crate::crypto::{
 use crate::dirs::{
     Directories, OperatingSystemFilesystem, network_config_file_name, owner_key_file_name,
 };
-use crate::event::{RunRecord, TransportEvent};
+use crate::event::{ProcessEvent, RunRecord, TransportEvent};
 use crate::handle::Handle;
 use crate::invite::{InviteError, render_host_line};
 use crate::keys::{KeyError, generate_secret_key, parse_secret_key, render_secret_key};
@@ -297,7 +297,6 @@ enum Failure {
         path: PathBuf,
         source: io::Error,
     },
-    Output(io::Error),
     HostKeyUnreadable {
         path: PathBuf,
         source: KeyError,
@@ -349,9 +348,6 @@ impl fmt::Display for Failure {
             Self::Config(source) => write!(formatter, "{source}"),
             Self::Node(source) => write!(formatter, "{source}"),
             Self::Io { path, source } => write!(formatter, "{}: {source}", path.display()),
-            Self::Output(source) => {
-                write!(formatter, "cannot write the host address line: {source}")
-            }
             Self::HostKeyUnreadable { path, source } => write!(
                 formatter,
                 "{}: the host key is not usable: {source}",
@@ -484,6 +480,7 @@ async fn serve_host(
         filesystem,
         effects.fill_from_secure_source,
         result,
+        &effects.report,
     )?;
     if let Some(certificate_cache) = site.certificate_cache() {
         filesystem
@@ -583,6 +580,7 @@ fn read_host_files(
     filesystem: &impl NetworkFilesystem,
     fill_from_secure_source: FillFromSecureSource,
     result: &mut impl Write,
+    report: &RunRecord,
 ) -> Result<HostFiles, Failure> {
     let config_file = directories.network_config_file(network);
     let config = load_configured_network(network, &config_file, filesystem)?;
@@ -590,7 +588,7 @@ fn read_host_files(
     let network_keys = Network::new(config, config_file).map_err(Failure::Node)?;
     let key_file = directories.infrastructure_key_file(network);
     let key = host_key(&key_file, filesystem, fill_from_secure_source)?;
-    let host_line = print_host_line(&key.public(), relay, result)?;
+    let host_line = print_host_line(&key.public(), relay, result, report)?;
     let certificate_file = directories.infrastructure_certificate_file(network);
     let certificate = certifying_certificate(
         &certificate_file,
@@ -672,11 +670,12 @@ fn create_host_key(
     Ok(key)
 }
 
-/// Writes the host address line of the host's node id and relay, and returns it.
+/// Writes the host address line of the host's node id and relay, telling the run record where the output does not take it, and returns it.
 fn print_host_line(
     host: &iroh::PublicKey,
     relay: &wire::WireRelayUrl,
     result: &mut impl Write,
+    report: &RunRecord,
 ) -> Result<String, Failure> {
     let line = render_host_line(&HostAddr {
         v: Version::CURRENT,
@@ -684,7 +683,9 @@ fn print_host_line(
         relay: relay.clone(),
     })
     .map_err(Failure::HostLine)?;
-    writeln!(result, "{line}").map_err(Failure::Output)?;
+    if let Err(source) = writeln!(result, "{line}") {
+        report(ProcessEvent::HostLineNotWritten(source).into());
+    }
     Ok(line)
 }
 
@@ -3471,6 +3472,7 @@ mod tests {
             &OperatingSystemFilesystem::of_this_process().unwrap(),
             effects.fill_from_secure_source,
             &mut io::sink(),
+            &effects.report,
         )
         .unwrap();
         start_bootstrap_node(
@@ -4164,6 +4166,55 @@ mod tests {
             )
         );
         assert!(!scratch.key_file().exists());
+    }
+
+    /// A standard output that is a file on a full disk, which takes nothing.
+    struct OutputOnAFullDisk;
+
+    impl Write for OutputOnAFullDisk {
+        fn write(&mut self, _bytes: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::StorageFull.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_3_14_a_host_whose_address_line_standard_output_does_not_take_says_so_and_goes_on()
+    {
+        let scratch = Scratch::new("address-line-not-taken");
+        scratch.configure_network();
+        let (report, kept) = events_kept();
+        let plan = Plan {
+            report,
+            ..Plan::new(HOST_SEED)
+        };
+
+        let outcome = run(
+            command_for(DOMAIN),
+            &scratch.directories,
+            &OperatingSystemFilesystem::of_this_process().unwrap(),
+            plan.effects(&Seen::default()),
+            &mut OutputOnAFullDisk,
+        )
+        .await;
+
+        let refusal = outcome.unwrap_err().to_string();
+        assert!(refusal.contains("holds no certificate"), "{refusal}");
+        assert!(
+            refusal.contains(spec_host_line(HOST_SEED).trim_end()),
+            "{refusal}"
+        );
+        assert_eq!(
+            *kept.lock().unwrap(),
+            [(
+                "process.host_line_not_written",
+                Vec::new(),
+                Some("cannot write the host address line: no storage space".to_owned())
+            )]
+        );
     }
 
     #[tokio::test]

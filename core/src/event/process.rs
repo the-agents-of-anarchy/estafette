@@ -62,6 +62,7 @@ super::event_names! {
         CommandFailed => "process.command_failed",
         NetworkCreated => "process.network_created",
         HostPrepared => "process.host_prepared",
+        HostLineNotWritten => "process.host_line_not_written",
         NetworkServedFromMemory => "process.network_served_from_memory",
         InvitedHostsNotMoved => "process.invited_hosts_not_moved",
         FirstHostInvited => "process.first_host_invited",
@@ -150,6 +151,8 @@ pub enum ProcessEvent {
         command: &'static str,
         left_to_do: LeftToDo,
     },
+    /// Standard output did not take the address line of the host being run.
+    HostLineNotWritten(io::Error),
     /// The disk could not take the file of the network an invitation names, so the process alone holds what the file lacks.
     NetworkServedFromMemory {
         network: Handle,
@@ -368,6 +371,7 @@ impl AreaEvent for ProcessEvent {
             Self::CommandFailed(_) => ProcessEventName::CommandFailed,
             Self::NetworkCreated { .. } => ProcessEventName::NetworkCreated,
             Self::HostPrepared { .. } => ProcessEventName::HostPrepared,
+            Self::HostLineNotWritten(_) => ProcessEventName::HostLineNotWritten,
             Self::NetworkServedFromMemory { .. } => ProcessEventName::NetworkServedFromMemory,
             Self::InvitedHostsNotMoved { .. } => ProcessEventName::InvitedHostsNotMoved,
             Self::FirstHostInvited { .. } => ProcessEventName::FirstHostInvited,
@@ -441,6 +445,9 @@ impl AreaEvent for ProcessEvent {
                 left_to_do.as_line_end(network),
                 network = network.as_str()
             )),
+            Self::HostLineNotWritten(source) => {
+                Some(format!("cannot write the host address line: {source}"))
+            }
             Self::ProxyPassedOver { variable } => Some(format!(
                 "estafette cannot use the proxy in {variable}, whose address names another kind of proxy than http://, and goes on without it: through the next proxy variable, or directly"
             )),
@@ -511,6 +518,7 @@ impl AreaEvent for ProcessEvent {
             Self::CommandFailed(_)
             | Self::NetworkCreated { .. }
             | Self::HostPrepared { .. }
+            | Self::HostLineNotWritten(_)
             | Self::NetworkServedFromMemory { .. }
             | Self::InvitedHostsNotMoved { .. }
             | Self::FirstHostInvited { .. }
