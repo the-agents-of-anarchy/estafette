@@ -1307,9 +1307,7 @@ fn observer_effects(
         }),
         read_registry_keys: {
             let directories = Arc::clone(&directories);
-            Some(Arc::new(move |network: &Handle| {
-                registry_keys(&directories, network, &filesystem)
-            }))
+            Arc::new(move |network| registry_keys(&directories, network, &filesystem))
         },
         report: record,
         interrupted,

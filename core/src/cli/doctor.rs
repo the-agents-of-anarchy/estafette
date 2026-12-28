@@ -93,17 +93,6 @@ impl KeysOfASession {
             Self::Handed(_) => Verdict::Failed(REACH_OF_A_HANDED_KEY_WITHOUT_A_HOST.to_owned()),
         }
     }
-
-    /// The effects with which an observer dials the cards that the session would, none with a handed key.
-    fn dialing_as_the_session(&self, effects: ObserverEffects) -> ObserverEffects {
-        match self {
-            Self::CardFiles | Self::NoKey(_) => effects,
-            Self::Handed(_) => ObserverEffects {
-                read_registry_keys: None,
-                ..effects
-            },
-        }
-    }
 }
 
 /// The reads the doctor performs beyond the card registry, supplied by the composition root.
@@ -299,13 +288,8 @@ pub async fn run(
         }
         HostsFound::NoneAnswering | HostsFound::SomeAnswering => NOBODY_ELSE_SEEN.to_owned(),
     };
-    let started = observer::join_as_the_doctors_observer(
-        directories,
-        served,
-        to_check.keys.dialing_as_the_session(effects),
-        filesystem,
-    )
-    .await;
+    let started =
+        observer::join_as_the_doctors_observer(directories, served, effects, filesystem).await;
     finish_with_visible_peer_check(report, started, nobody_seen).await
 }
 
@@ -1012,7 +996,7 @@ mod tests {
                 clock: Arc::new(wall_clock_ms),
                 monotonic: Arc::new(RuntimeClock),
                 fill_seed: Arc::new(|seed| *seed = [OBSERVER_SEED; SEED_BYTES]),
-                read_registry_keys: Some(Arc::new(|_network| Ok(Vec::new()))),
+                read_registry_keys: Arc::new(|_network| Ok(Vec::new())),
                 bind_endpoint: Box::new(move |key, gate_key, relays, monotonic, _placement| {
                     Box::pin(async move {
                         let endpoint = NodeEndpoint::bind(
