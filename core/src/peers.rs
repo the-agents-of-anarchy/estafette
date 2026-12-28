@@ -182,7 +182,7 @@ impl FormerMembers {
     fn give_back(&mut self, card: WirePublicKey) -> Option<Vec<u8>> {
         self.0
             .remove(&card)
-            .and_then(|former| former.public.or(former.shown_before))
+            .and_then(|former| former.last_shown().map(<[u8]>::to_vec))
     }
 }
 
@@ -3018,31 +3018,38 @@ mod tests {
     }
 
     #[test]
-    fn a_member_back_by_a_message_alone_still_shows_the_card_it_showed_before_it_left() {
+    fn a_member_back_by_a_message_alone_still_shows_the_card_it_showed_before_it_left_however_often_it_leaves()
+     {
         let mut table = PeerTable::new(OWN_CARD);
         accept_presence(
             &mut table,
             &showing(PEER_CARD, PEER_HANDLE, CARD_OF_ANNA, NOW_MS),
             NOW_MS,
         );
-        table
-            .admit_departure(&departure(PEER_CARD, LATER_MS), LATER_MS)
-            .admitted();
-        let message = Message {
-            sent_at: WELL_PAST_THE_RETENTION_MS,
-            ..message_from(PEER_HANDLE, true)
-        };
 
-        drop(table.receive_message(PEER_CARD, &message, WELL_PAST_THE_RETENTION_MS));
+        for (left_at, back_at) in [
+            (LATER_MS, WELL_PAST_THE_RETENTION_MS),
+            (
+                WELL_PAST_THE_RETENTION_MS + 1,
+                WELL_PAST_THE_RETENTION_MS + 10 * SPEC_GONE_ENTRY_RETENTION_MS,
+            ),
+        ] {
+            table
+                .admit_departure(&departure(PEER_CARD, left_at), left_at)
+                .admitted();
+            let message = Message {
+                sent_at: back_at,
+                ..message_from(PEER_HANDLE, true)
+            };
 
-        assert_eq!(only_peer(&table, WELL_PAST_THE_RETENTION_MS).public, None);
-        let met = table
-            .member_met(PEER_HANDLE, WELL_PAST_THE_RETENTION_MS)
-            .value
-            .unwrap();
-        assert_eq!(met.status, Status::Online);
-        assert_eq!(met.last_heard, WELL_PAST_THE_RETENTION_MS);
-        assert_eq!(met.card, annas_card());
+            drop(table.receive_message(PEER_CARD, &message, back_at));
+
+            assert_eq!(only_peer(&table, back_at).public, None);
+            let met = table.member_met(PEER_HANDLE, back_at).value.unwrap();
+            assert_eq!(met.status, Status::Online);
+            assert_eq!(met.last_heard, back_at);
+            assert_eq!(met.card, annas_card());
+        }
     }
 
     #[test]
