@@ -5344,7 +5344,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn a_member_is_asked_one_question_at_a_time_though_an_introduce_from_before_the_question_fails_while_a_rebind_is_due_spec_3_8()
+    async fn a_member_is_asked_one_question_at_a_time_though_an_earlier_introduce_or_a_probe_fails_while_a_rebind_is_due_spec_3_8()
      {
         let scratch = Scratch::new("q-earlier").await;
         let mut listing = LoopListingAPeer::holding_the_peer_by_a_presence(&scratch).await;
@@ -5363,6 +5363,15 @@ pub(super) mod tests {
             .await;
 
         assert!(!listing.asks_back_at(THIRD_PUBLIC), "two questions are out");
+        let probe_failed = LoopEvent::Answered {
+            answer: DirectAnswer::Probe {
+                card: card(PEER_SEED),
+                words_taken_at_send: listing.presence_loop.state.rows.words_taken(),
+                answer: Err(DirectError::Unreachable),
+            },
+        };
+        listing.presence_loop.take_loop_event(probe_failed).await;
+        assert!(!listing.asks_back_of_itself(), "two questions are out");
         let question_failed = listing.failed_question();
         listing.presence_loop.take_loop_event(question_failed).await;
         assert!(listing.asks_back_of_itself(), "no next question left");
