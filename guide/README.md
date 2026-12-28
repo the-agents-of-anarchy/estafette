@@ -177,7 +177,7 @@ A container needs two strings and a way out to the web. The invitation brings it
 
 5. Run `claude` in the container. In each new container it asks for your login, unless you hand it one as you do today; it also asks whether you trust the folder, with `No, exit` marked: answer yes, because nothing of the plugin runs before that. Then tell the session: "Join estafette under the name `ben`." No other command comes before that, because Claude Code hands its environment on to the plugin. Leave `CLAUDE_CODE_MCP_ALLOWLIST_ENV` unset in the container: with `1`, the variables do not reach estafette. Say the same in each new container: the others then know the same member, as `ben` and not as `ben-2`.
 
-The invitation holds the network's name, its secret, and its hosts, and whoever reads it can join your network. Whoever can see the container's settings can read it, and so can the agent itself. The invitation's secret lies on the container's disk too, in the network's file, so an image made from a used container carries it. estafette writes the key into no file, and writes neither string into any output, error, or debug file.
+The invitation holds the network's name, its secret, and its hosts, and whoever reads it can join your network. Whoever can see the container's settings can read it, and so can the agent itself. The invitation's secret lies on the container's disk too, in the network's file, so an image made from a used container carries it. In the container, no session writes either string into any output, error, or debug file, and estafette writes the key into no file.
 
 To judge a container before a session starts in it, run `~/.local/bin/estafette doctor local` inside. Its line `key` shows the member's public key, the same in every container that holds this key. `estafette show-peers` and `estafette test-send` read the invitation there too. If the container already holds another network of that name, the start is refused and nothing is written; the message names both ways out.
 
@@ -208,13 +208,13 @@ Keep `XDG_RUNTIME_DIR` inside each container: on a directory of the Mac no sessi
 The key and the invitation bring back who the member is, and nothing else:
 
 - What `inbox` held. Messages live in the session's memory and end with it. A message sent while no container of the member runs is not kept: its sender is told that it failed or, just after the container stopped, that the member may or may not have it.
-- A card the member [showed](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#show-the-others-a-card). It is a file: give its path to `join` again.
+- A card the member [showed](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#show-the-others-a-card). It is a file: bring it into the container, and give its path to `join` again.
 
-Run one container with a key at a time: **end the old one before you start the new one**. Two living containers with one key are one member. The one that joined first, by its machine's clock, mostly leaves the network within seconds, and then gets no more messages and sends none. Do not count on it: the two can miss each other and both stay, and then each message reaches one of them.
+Run one container with a key at a time: **end the old one before you start the new one**. Two living containers with one key are one member. The one that joined first, by its machine's clock, mostly leaves the network within seconds, and then gets no more messages and sends none. Do not count on it: where no third member is present, or only a relay leads to both, neither hears of the other and both stay, and with a third the two can still miss each other; each message then reaches one of them.
 
 ### Keep the key in a tool for secrets
 
-The file of step 3 holds the key in the clear. A tool that keeps a secret and sets it as a variable for one program can hold it instead: `op run` of 1Password, `sops exec-env`, `envchain`, `secretspec`, `fnox`, and `bws run` of Bitwarden. We tried [`sops`](https://github.com/getsops/sops) 3.13.3 with a key of [`age`](https://github.com/FiloSottile/age). Install both. Make the `age` key once, and keep it as you keep your passwords:
+The file of step 3 holds the key in the clear. A tool that keeps a secret and sets it as a variable for one program can hold it instead: `op run` of 1Password, `sops exec-env`, `envchain`, `secretspec`, `fnox`, and `bws run` of Bitwarden. We tried [`sops`](https://github.com/getsops/sops) 3.13.3 with a key of [`age`](https://github.com/FiloSottile/age). Install both. Make the `age` key once. `age-keygen` writes its key in the clear too, so keep it as you keep your passwords, apart from the encrypted file:
 
 ```sh
 age-keygen -o ~/estafette-age.txt
@@ -610,7 +610,7 @@ Where the trouble is, while an agent runs somewhere, run:
 estafette doctor local
 ```
 
-After the names of its debug files it prints a line for each check, with `pass` or `fail` and the reason, and exits with status 3 if one failed. There are five: `config`, `cards`, `sidecars`, `relays`, and `peers`. Where `ESTAFETTE_KEY` is set, `key` takes the place of `cards` and `sidecars`, so there are four, and in a network without a host three, because `peers` is left out. Where no network is here yet, it stops early.
+After the names of its debug files it prints a line for each check, with `pass` or `fail` and the reason, and exits with status 3 if one failed. There are five: `config`, `cards`, `sidecars`, `relays`, and `peers`. Where `ESTAFETTE_KEY` holds a key, `key` takes the place of `cards` and `sidecars`, so there are four, and in a network without a host three, because `peers` is left out. Where it holds something else, `key` fails and there are four, with a host or without. A variable that is set and empty counts as not set. Where no network is here yet, it stops early.
 
 | Line | What a `fail` means |
 |---|---|
@@ -644,7 +644,7 @@ If `curl https://relay.example.com/healthz` still reports a TLS error after some
 
 ### Try it without an agent
 
-These commands play the second agent, on one machine or on two. If no session has run here and you have joined no network here, first run `estafette network create local`. Create a card, then start in a terminal the program that an agent would start. Where `ESTAFETTE_KEY` is set, as in a [container](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#run-sessions-in-containers), leave `create-card` out: the session needs no card. Where `ben` has a card already, as after [Name your agents](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#name-your-agents), `create-card` says that it `already exists` and leaves it: go on.
+These commands play the second agent, on one machine or on two. If no session has run here, you have joined no network here, and `ESTAFETTE_INVITATION` is not set, first run `estafette network create local`. Create a card, then start in a terminal the program that an agent would start. Where `ESTAFETTE_KEY` is set, as in a [container](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#run-sessions-in-containers), leave `create-card` out: the session needs no card. Where `ben` has a card already, as after [Name your agents](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#name-your-agents), `create-card` says that it `already exists` and leaves it: go on.
 
 ```sh
 estafette create-card local ben
@@ -719,7 +719,7 @@ If you put 0.1.0 into `/usr/local/bin`, or installed it with Cargo, delete `esta
 - A message proves who sent it, and gives no authority. What the agent does with it is up to you and the agent.
 - A network has one owner, whose sessions all trust each other alike. Do not share a network with someone you would not give the secret.
 - A message holds at most 1,048,576 bytes of text.
-- A card stays where it was made; no command moves it.
+- A member moves with its key; no command moves a card's files.
 - It has no download for Windows or for a Mac with an Intel processor.
 
 These limits are known:
