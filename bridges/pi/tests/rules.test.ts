@@ -9,7 +9,7 @@ const TAKES_A_FAILURE_FOR_SOMETHING = /\.catch\((?!undefinedAt\()|\.then\(.*, (?
 const GOES_ON_FROM_ITS_OWN_ACT = /\.send\(|get_state|"prompt"|^\s*await \w+\.askDoctor\(\);|^\s*void |\.catch\(|\(\) => undefined\)/;
 const DRIVES_THE_REAL_PI = /^real-pi.*\.test\.ts$/;
 const COULD_START_A_PROGRAM =
-  /^import (?!type\b).*\{$|^(?!import type |\} from ).*from "@earendil-works\/|child_process|node:cluster|(?<![A-Z_])\.exec\b|\{[^}]*\bexec\b|\bregisterMcpServer\b|\b(execFile|execFileSync|execSync|execve|execCommand|getBuiltinModule|createRequire)\b|\b(spawn|spawnSync|fork|require|import)(\?\.)?\(|Bash(Tool|Operations)/;
+  /^import (?!type\b).*\{$|^(?!import type |\} from ).*from "@earendil-works\/|child_process|node:cluster|(?<![A-Z_]\.)\bexec\b|\bregisterMcpServer\b|\b(execFile|execFileSync|execSync|execve|execCommand|getBuiltinModule|createRequire)\b|\b(spawn|spawnSync|fork|require|import)(\?\.)?\(|Bash(Tool|Operations)/;
 const SOURCE = /\.[cm]?[jt]s$/;
 const NOT_OF_THE_EXTENSION = /^(node_modules|tests)\//;
 
