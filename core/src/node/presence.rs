@@ -6675,13 +6675,13 @@ pub(super) mod tests {
     }
 
     impl ShowingACard {
-        /// Starts the member and returns once its first Presence reached the witness.
-        async fn started(scratch: &Scratch, card: Option<LinkedCard>) -> Self {
+        /// Starts the member and returns once its first Presence reached the witness and its Introduce to the witness has ended, so that no change after it crosses that Introduce.
+        async fn started(scratch: &Scratch, linked: Option<LinkedCard>) -> Self {
             let clock = StandingClock::standing_an_hour_ahead();
             let plan = MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
                 .with_monotonic(clock.monotonic());
-            let plan = match card {
-                Some(card) => plan.linking(card),
+            let plan = match linked {
+                Some(linked) => plan.linking(linked),
                 None => plan,
             };
             let (endpoint, starting) = spawn_member(scratch, plan).await;
@@ -6690,8 +6690,18 @@ pub(super) mod tests {
                 .moved_by_the_span_a_waiter_waits("the observer wait", SPEC_OBSERVER_WAIT)
                 .await;
             let shown_at_the_join = shown_next(&mut witness).await;
+            let member = starting.await.unwrap();
+            witness
+                .first_introduce_from(FIRST_SEED, INTRODUCED_WAIT)
+                .await
+                .or_fail_the_test();
+            member
+                .node
+                .rows()
+                .settled_direct_answers(card(WITNESS_SEED), DirectContact::Introduce)
+                .await;
             Self {
-                member: starting.await.unwrap(),
+                member,
                 clock,
                 witness,
                 shown_at_the_join,
@@ -7041,11 +7051,6 @@ pub(super) mod tests {
                 None => None,
             };
             let mut showing = ShowingACard::started(&scratch, linked_before).await;
-            showing
-                .witness
-                .first_introduce_from(FIRST_SEED, INTRODUCED_WAIT)
-                .await
-                .or_fail_the_test();
             showing.clock.move_forward(SPEC_CARD_INTERVAL);
             let card = ChangingCard::written(&format!("crossing-{tag}"), "Anna");
             let linked = card.linked().await;
@@ -7083,11 +7088,6 @@ pub(super) mod tests {
      {
         let scratch = Scratch::new("address-crossed").await;
         let mut showing = ShowingACard::started(&scratch, None).await;
-        showing
-            .witness
-            .first_introduce_from(FIRST_SEED, INTRODUCED_WAIT)
-            .await
-            .or_fail_the_test();
         showing.clock.move_forward(SPEC_REANNOUNCE_INTERVAL);
         let moved_to = bind(THIRD_SEED).await;
         let endpoint = moved_to.endpoint().clone();
