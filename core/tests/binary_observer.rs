@@ -15,6 +15,8 @@ mod common;
 mod core_limit;
 #[path = "common/runtime_directory.rs"]
 mod runtime_directory;
+#[path = "common/telling_ps.rs"]
+mod telling_ps;
 use runtime_directory::runtime_directory_of;
 #[cfg(test)]
 #[path = "support/file_growth.rs"]
@@ -37,13 +39,11 @@ use bounded_command::{
     COMMAND_ENDS_WITHIN, OutputWithinBound, SIGNAL_COMMAND, reaped_within, wait_with_output_within,
 };
 use common::this_process_directory;
-use core_limit::{
-    CORE_LIMIT_TOLD_FILE, CORE_LIMIT_WITHOUT_A_DUMP, PS_THAT_TELLS_ITS_CORE_LIMIT,
-    RAISED_CORE_LIMIT, under_core_limit,
-};
+use core_limit::{CORE_LIMIT_WITHOUT_A_DUMP, RAISED_CORE_LIMIT, under_core_limit};
 use member_events::{COUNTERS_EVENT, MemberEvents};
 use node_start::{NODE_START_MOMENT, is_counters_snapshot_of_moment};
 use since_every_frame::SPEC_SINCE_EVERY_FRAME;
+use telling_ps::{CORE_LIMIT_TOLD_FILE, search_path_to_a_telling_ps};
 
 const SHORT_SCRATCH_PARENT: &str = "/tmp";
 const SCRATCH_PREFIX: &str = "estafette-binary-observer";
@@ -827,19 +827,11 @@ fn binary_mcp_runs_under_a_core_limit_with_which_a_crash_writes_none_of_its_memo
     };
     let root = scratch.path.as_path();
     assert_eq!(create_network(root).unwrap().status.code(), Some(0));
-    let telling = directory_holding_ps(
-        root,
-        "telling",
-        PS_THAT_TELLS_ITS_CORE_LIMIT,
-        EXECUTABLE_MODE,
-    )
-    .unwrap();
-    let search_path = std::env::var_os("PATH").unwrap_or_default();
-    let telling_first = std::iter::once(telling.clone()).chain(std::env::split_paths(&search_path));
+    let search_path = search_path_to_a_telling_ps(root).unwrap();
     drop(UnixListener::bind(inbox_socket_of(root, PROCESS_ID_NOBODY_HAS).unwrap()).unwrap());
     let mut session = binary(root);
     session
-        .env("PATH", std::env::join_paths(telling_first).unwrap())
+        .env("PATH", search_path)
         .args(["mcp", NETWORK, NO_DEBUG]);
 
     let served = under_core_limit(RAISED_CORE_LIMIT, &session)
@@ -847,7 +839,7 @@ fn binary_mcp_runs_under_a_core_limit_with_which_a_crash_writes_none_of_its_memo
         .unwrap();
 
     assert_eq!(served.status.code(), Some(0), "{served:?}");
-    let told = std::fs::read_to_string(telling.join(CORE_LIMIT_TOLD_FILE)).unwrap();
+    let told = std::fs::read_to_string(root.join(CORE_LIMIT_TOLD_FILE)).unwrap();
     assert_eq!(told.trim_end(), CORE_LIMIT_WITHOUT_A_DUMP);
 }
 

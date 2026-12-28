@@ -1,8 +1,5 @@
 use std::process::Command;
 
-/// A `ps` that writes the soft and the hard core limit it inherited, in bytes, into the file `CORE_LIMIT_TOLD_FILE` beside itself.
-pub const PS_THAT_TELLS_ITS_CORE_LIMIT: &str = "#!/bin/sh\nexec python3 -I -c 'import resource; print(*resource.getrlimit(resource.RLIMIT_CORE))' >\"${0%/*}/core-limit\"\n";
-pub const CORE_LIMIT_TOLD_FILE: &str = "core-limit";
 /// The soft and the hard core limit of one byte, under which no core file is written and no collector behind a pipe is started.
 pub const CORE_LIMIT_WITHOUT_A_DUMP: &str = "1 1";
 /// The core limit that lets a crash write all of a process's memory.
