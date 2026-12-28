@@ -1070,7 +1070,7 @@ struct WhileHere {
 }
 
 impl KnownMember {
-    /// The listed peer as this session knows it now, by what it last said of itself where that is held, heard at a time told in the zone.
+    /// The listed peer as this session knows it now, by what it said of itself as a member met, or by its entry where so many are away that it is not told of as one, heard at a time told in the zone.
     fn listed(
         peer: &Peer,
         said: Option<CardOfAMember>,
@@ -5173,7 +5173,7 @@ mod tests {
     }
 
     #[test]
-    fn a_member_shows_a_card_decision_6_a_listed_member_kept_no_longer_among_those_met_is_told_of_by_its_whole_card()
+    fn a_member_shows_a_card_decision_6_a_listed_member_past_the_most_told_of_as_away_is_told_of_by_its_whole_card()
      {
         let ben = ben_listed_showing(&json!({
             "description": FIRST_LINE_OF_BENS_CARD,
