@@ -1579,6 +1579,7 @@ mod tests {
             Self::joined_through_reporting(seed, host, record_dropping_every_event()).await
         }
 
+        /// A peer joined through the host that reports its events to the record.
         async fn joined_through_reporting(
             seed: u8,
             host: &BoundEndpoint,
@@ -1603,6 +1604,7 @@ mod tests {
             Self::subscribed_through_reporting(seed, host, record_dropping_every_event()).await
         }
 
+        /// A peer subscribed to the topic through the host that reports its events to the record.
         async fn subscribed_through_reporting(
             seed: u8,
             host: &BoundEndpoint,
