@@ -404,7 +404,7 @@ After=network-online.target
 [Service]
 User=$(id -un)
 EnvironmentFile=$HOME/estafette-host.env
-ExecStart=$(command -v estafette) run-prepared-host 203.0.113.10
+ExecStart=$(command -v estafette) run-prepared-host 203.0.113.10 --no-debug
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 Restart=on-failure
 RestartSec=5
@@ -418,7 +418,7 @@ sudo systemctl enable --now estafette-host
 
 The address must be one that the server's own network interface has; `ip address` lists them. Some providers give the machine a private address and map the public one to it. There, write the private address.
 
-`systemctl status estafette-host` must say `active (running)`. `journalctl -u estafette-host` shows what the host printed: the names of its debug files and a line that starts with `estafette-host-1:`, its address line, and then nothing while all is well. The first certificate can take longer than 30 seconds, and the host then prints that it does not reach itself and, once the certificate is there, that it now does, which is no fault.
+`systemctl status estafette-host` must say `active (running)`. `journalctl -u estafette-host` shows what the host printed: a line that starts with `estafette-host-1:`, its address line, and then nothing while all is well. The first certificate can take longer than 30 seconds, and the host then prints that it does not reach itself and, once the certificate is there, that it now does, which is no fault.
 
 **4. Laptop: ask whether it serves.**
 
@@ -451,7 +451,7 @@ On a container platform, give the same image the variable `ESTAFETTE_HOST_SETUP`
 Without a container, install the `infrastructure` archive and use the service of step 3, with this line in place of its `ExecStart`:
 
 ```
-ExecStart=/usr/local/bin/estafette run-prepared-host 127.0.0.1 --behind-proxy 8080
+ExecStart=/usr/local/bin/estafette run-prepared-host 127.0.0.1 --behind-proxy 8080 --no-debug
 ```
 
 In each form, `curl https://relay.example.com/healthz` tells whether the host answers. The host must itself reach that address too, or no session meets another through it; after 30 seconds without it, the host says so in its log. If the proxy's certificate comes from an authority of its own, name that authority's PEM file in `SSL_CERT_FILE`, for the host as for each session.
@@ -501,7 +501,7 @@ After=network-online.target
 
 [Service]
 User=$(id -un)
-ExecStart=$(command -v estafette) run-infrastructure local 203.0.113.10 relay.example.com
+ExecStart=$(command -v estafette) run-infrastructure local 203.0.113.10 relay.example.com --no-debug
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 Restart=on-failure
 RestartSec=5
@@ -522,6 +522,15 @@ Behind a proxy, write `127.0.0.1` for the address and add `--behind-proxy 8080`.
 ```sh
 estafette network add-host local 'estafette-host-1:...'
 ```
+
+### A host's debug files
+
+The image and the service lines of this guide start the host with `--no-debug`, so it writes no debug files, since a host's disk is often small. To turn them on, as for a fault that you want to report, leave `--no-debug` out and start the host again:
+
+- For the service, take it out of the `ExecStart` line, then run `sudo systemctl daemon-reload && sudo systemctl restart estafette-host`.
+- With `docker run`, remove the container and run the same line with `estafette run-prepared-host 0.0.0.0 --behind-proxy 8080` after the image's name. On a container platform, set that as the start command.
+
+Give them 1.5 GB of disk. Each start of the host writes up to 256 MiB of them, and removes the oldest only while all together take more than 1 GiB, sparing those written in the last ten minutes. They lie in `~/.local/share/estafette/traces/`, in the container under `/data`.
 
 ### Keep a host running
 
@@ -675,7 +684,7 @@ If `XDG_CONFIG_HOME` or `XDG_DATA_HOME` is set, it replaces `~/.config` or `~/.l
 
 No command changes a network's secret or shuts one member out. If the secret leaks, create a new network and move your sessions to it. The holder of the secret cannot read messages between other members, because each one travels encrypted to the receiving card's key.
 
-Until 1.0.0, every command that joins the network, and the bridge, writes debug files and names them in its first line. The files that end in `.events.jsonl` are safe to post; the files that end in `.raw.jsonl` are not. The option `--no-debug` turns them off; it stands after the command, as in `estafette show-peers local --no-debug`.
+Until 1.0.0, every command that joins the network, and the bridge, writes debug files and names them in its first line. The files that end in `.events.jsonl` are safe to post; the files that end in `.raw.jsonl` are not. The option `--no-debug` turns them off; it stands after the command, as in `estafette show-peers local --no-debug`. A host set up as this guide shows [has it](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#a-hosts-debug-files).
 
 ## When it does not work
 

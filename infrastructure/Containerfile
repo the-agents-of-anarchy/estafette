@@ -26,4 +26,4 @@ VOLUME /data
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=2s --start-period=30s \
     CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
-CMD ["estafette", "run-prepared-host", "0.0.0.0", "--behind-proxy", "8080"]
+CMD ["estafette", "run-prepared-host", "0.0.0.0", "--behind-proxy", "8080", "--no-debug"]
