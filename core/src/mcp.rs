@@ -236,7 +236,7 @@ impl Server {
         }
     }
 
-    /// The result of the call, refused before the tool looks at anything where this session is superseded.
+    /// The result of the call, refused before the tool looks at anything where this session is superseded, and after it where that came about meanwhile and the result does not tell how a message ended.
     async fn answer_unless_superseded(
         &self,
         tool: Option<ToolName>,
@@ -244,7 +244,14 @@ impl Server {
     ) -> Result<ToolResult, ErrorCode> {
         self.refuse_once_superseded(tool)?;
         self.session.look_at_card().await;
-        self.answer(request).await
+        let outcome = self.answer(request).await;
+        if !outcome
+            .as_ref()
+            .is_ok_and(ToolResult::tells_how_a_message_ended)
+        {
+            self.refuse_once_superseded(tool)?;
+        }
+        outcome
     }
 
     /// Refuses every tool but `inbox` in a session that has left the network to a later one of its key.
@@ -349,9 +356,10 @@ impl Server {
         }
     }
 
-    /// The cause of a message that did not arrive as its sender is told it: that no host answers, where that is why nobody of the name is known, that this session is ending, where its stop ended the dial, or that the member has left, where it has.
+    /// The cause of a message that did not arrive as its sender is told it: that this session has left to a later one of its key, whatever else stood in the way, that no host answers, where that is why nobody of the name is known, that this session is ending, where its stop ended the dial, or that the member has left, where it has.
     fn why_not_arrived(&self, node: &Node, to: &str, code: ErrorCode) -> ErrorCode {
         match code {
+            code if node.is_superseded() && !code.may_follow_an_arrival() => ErrorCode::Superseded,
             ErrorCode::NameUnknown => self
                 .no_host_answers(node)
                 .map_or(ErrorCode::NameUnknown, ErrorCode::NoHostAnswers),
@@ -1043,6 +1051,18 @@ enum ToolResult {
 }
 
 impl ToolResult {
+    /// Whether this answer tells its sender how a message ended, which stays true whatever becomes of the session.
+    const fn tells_how_a_message_ended(&self) -> bool {
+        match self {
+            Self::Arrived { .. } | Self::NobodyKnows { .. } | Self::Broadcast(_) => true,
+            Self::Joined { .. }
+            | Self::Here { .. }
+            | Self::Away { .. }
+            | Self::Member(_)
+            | Self::Inbox(_) => false,
+        }
+    }
+
     /// The failure this answer is, which only a broadcast that certainly reached nobody is, by its first cause.
     fn failure(&self) -> Option<&ErrorCode> {
         match self {
@@ -5949,13 +5969,22 @@ mod tests {
 
         /// Takes one Message whole over amy's connection and ends that connection with no word of it.
         async fn takes_a_message_and_goes(&self, held: iroh::endpoint::Connection) {
-            let (_send, mut recv) = held.accept_bi().await.unwrap();
+            let _unanswered = self.takes_a_message(&held).await;
+            held.close(0_u32.into(), b"gone");
+        }
+
+        /// Takes one Message whole over amy's connection, and gives the stream that awaits the word of it.
+        async fn takes_a_message(
+            &self,
+            held: &iroh::endpoint::Connection,
+        ) -> iroh::endpoint::SendStream {
+            let (send, mut recv) = held.accept_bi().await.unwrap();
             let request = recv.read_to_end(WIRE_LIMIT_BYTES).await.unwrap();
             assert!(matches!(
                 open_request(&network_keys(), &request),
                 Ok(Request::Message(_))
             ));
-            held.close(0_u32.into(), b"gone");
+            send
         }
     }
 
@@ -6838,65 +6867,32 @@ mod tests {
         }
     }
 
-    /// A session of amy's key on a clock that the test moves, with bob beside it and the voice of a later session of that key.
-    struct BesideALaterSession {
-        amy: Client,
-        bob: Client,
+    /// The later session of amy's key, the clock of the earlier one, which the test moves, and what the earlier one records.
+    struct LaterSession {
         voice: VoiceOfALaterSession,
         clock: StandingClock,
         events: mpsc::UnboundedReceiver<RecordedEvent>,
     }
 
-    impl BesideALaterSession {
-        async fn joined(tag: &str) -> Self {
-            let machine = Machine::new(tag);
-            let meeting = Meeting::of(2);
-            let clock = StandingClock::standing_an_hour_ahead();
-            let (record, mut events) = recorded_events();
-            let mut amy = start_server(
-                &machine,
-                ServerPlan {
-                    handed_key_seed: Some(AMY_SEED),
-                    monotonic: clock.monotonic(),
-                    report: record,
-                    ..ServerPlan::meeting(FIRST_PROCESS_ID, BOB_SEED, &meeting)
-                },
-            );
-            let mut bob = start_server(
-                &machine,
-                ServerPlan {
-                    handed_key_seed: Some(BOB_SEED),
-                    ..ServerPlan::meeting(SECOND_PROCESS_ID, AMY_SEED, &meeting)
-                },
-            );
-            amy.initialize().await;
-            bob.initialize().await;
-            let (amy_joined, bob_joined, ()) = tokio::join!(
-                amy.answer("join", json!({ "name": "amy" })),
-                bob.answer("join", json!({ "name": "bob" })),
-                async {
-                    recorded_until(&mut events, ENTRY_CREATED, |_fields| true, RESPONSE_WAIT)
-                        .await
-                        .or_fail_the_test();
-                    clock.move_forward(SPEC_OBSERVER_WAIT);
-                }
-            );
-            assert_eq!(amy_joined, json!({ "joined": "amy" }));
-            assert_eq!(bob_joined, json!({ "joined": "bob" }));
-            amy.peer_listed_within("bob", PEER_LISTED_WITHIN).await;
-            bob.peer_listed_within("amy", PEER_LISTED_WITHIN).await;
-            let voice = VoiceOfALaterSession::beside(meeting.address_of(AMY_SEED)).await;
+    impl LaterSession {
+        /// The later session once amy, who has begun to join beside bob on the clock, has met bob, her observer wait not over.
+        async fn beside(
+            meeting: &Meeting,
+            clock: StandingClock,
+            mut events: mpsc::UnboundedReceiver<RecordedEvent>,
+        ) -> Self {
+            recorded_until(&mut events, ENTRY_CREATED, |_fields| true, RESPONSE_WAIT)
+                .await
+                .or_fail_the_test();
             Self {
-                amy,
-                bob,
-                voice,
+                voice: VoiceOfALaterSession::beside(meeting.address_of(AMY_SEED)).await,
                 clock,
                 events,
             }
         }
 
         /// Has the later session say twice, as far apart as shows that it lives, that it is here, and returns once amy has left the network to it.
-        async fn amy_is_superseded(&mut self) {
+        async fn takes_over(&mut self) {
             self.voice.says_that_it_is_here().await;
             recorded_until(
                 &mut self.events,
@@ -6912,6 +6908,104 @@ mod tests {
                 .await
                 .or_fail_the_test();
         }
+
+        /// Returns once amy has recorded that a message she sent was acknowledged.
+        async fn hears_of_an_acknowledged_message(&mut self) {
+            recorded_until(
+                &mut self.events,
+                REQUEST_SENT,
+                |fields| {
+                    fields.contains(&("kind", json!("message")))
+                        && fields.contains(&("outcome", json!("acknowledged")))
+                },
+                RESPONSE_WAIT,
+            )
+            .await
+            .or_fail_the_test();
+        }
+    }
+
+    /// The servers of amy, on a clock that the test moves, and of bob, which have not joined, and what amy records.
+    struct AmyAndBob {
+        amy: Client,
+        bob: Client,
+        meeting: Arc<Meeting>,
+        clock: StandingClock,
+        events: mpsc::UnboundedReceiver<RecordedEvent>,
+    }
+
+    impl AmyAndBob {
+        async fn started(tag: &str) -> Self {
+            let machine = Machine::new(tag);
+            let meeting = Meeting::of(2);
+            let clock = StandingClock::standing_an_hour_ahead();
+            let (record, events) = recorded_events();
+            let mut amy = start_server(
+                &machine,
+                ServerPlan {
+                    handed_key_seed: Some(AMY_SEED),
+                    monotonic: clock.monotonic(),
+                    report: Arc::clone(&record),
+                    bind_endpoint: bind_meeting(&meeting, record),
+                    ..ServerPlan::meeting(FIRST_PROCESS_ID, BOB_SEED, &meeting)
+                },
+            );
+            let mut bob = start_server(
+                &machine,
+                ServerPlan {
+                    handed_key_seed: Some(BOB_SEED),
+                    ..ServerPlan::meeting(SECOND_PROCESS_ID, AMY_SEED, &meeting)
+                },
+            );
+            amy.initialize().await;
+            bob.initialize().await;
+            Self {
+                amy,
+                bob,
+                meeting,
+                clock,
+                events,
+            }
+        }
+    }
+
+    /// A session of amy's key, reached at the address, with bob beside it and a later session of that key to come.
+    struct BesideALaterSession {
+        amy: Client,
+        amys_address: iroh::EndpointAddr,
+        bob: Client,
+        later: LaterSession,
+    }
+
+    impl BesideALaterSession {
+        async fn joined(tag: &str) -> Self {
+            let AmyAndBob {
+                mut amy,
+                mut bob,
+                meeting,
+                clock,
+                events,
+            } = AmyAndBob::started(tag).await;
+            let (amy_joined, bob_joined, later) = tokio::join!(
+                amy.answer("join", json!({ "name": "amy" })),
+                bob.answer("join", json!({ "name": "bob" })),
+                async {
+                    let later = LaterSession::beside(&meeting, clock, events).await;
+                    later.clock.move_forward(SPEC_OBSERVER_WAIT);
+                    later
+                }
+            );
+            assert_eq!(amy_joined, json!({ "joined": "amy" }));
+            assert_eq!(bob_joined, json!({ "joined": "bob" }));
+            amy.peer_listed_within("bob", PEER_LISTED_WITHIN).await;
+            bob.peer_listed_within("amy", PEER_LISTED_WITHIN).await;
+            Self {
+                amy,
+                amys_address: meeting.address_of(AMY_SEED),
+                bob,
+                later,
+            }
+        }
     }
 
     #[tokio::test]
@@ -6919,7 +7013,7 @@ mod tests {
      {
         let _slot = node_slot().await;
         let mut doubled = BesideALaterSession::joined("superseded").await;
-        doubled.amy_is_superseded().await;
+        doubled.later.takes_over().await;
 
         for (tool, arguments) in [
             ("join", json!({ "name": "amy" })),
@@ -6972,7 +7066,7 @@ mod tests {
                 .map(|message| message["message"].as_str().unwrap().to_owned())
                 .collect()
         };
-        doubled.amy_is_superseded().await;
+        doubled.later.takes_over().await;
 
         let off_the_schema = doubled.amy.answer("inbox", json!({ "last": 0 })).await;
         let first = doubled.amy.answer("inbox", json!({})).await;
@@ -7021,7 +7115,7 @@ mod tests {
             assert_eq!(sent["delivered"], json!(true), "{sent}");
         }
         let told_before = doubled.amy.answer("inbox", json!({ "last": 3 })).await;
-        doubled.amy_is_superseded().await;
+        doubled.later.takes_over().await;
 
         let read = doubled.amy.call("inbox", json!({ "last": 3 })).await;
 
@@ -7033,6 +7127,84 @@ mod tests {
             json!(format!(
                 "not all of the last 3 could be given: these are the newest 1; {SPEC_SUPERSEDED}"
             ))
+        );
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_8_a_broadcast_under_way_tells_who_has_it_who_may_have_it_and_that_the_session_is_superseded_for_the_rest()
+     {
+        let _slot = node_slot().await;
+        let BesideALaterSession {
+            mut amy,
+            amys_address,
+            bob: _bob,
+            mut later,
+        } = BesideALaterSession::joined("superseded-broadcast").await;
+        let endpoint = played_endpoint().bind().await.unwrap();
+        let zed = PlayedMember::introduced_to(endpoint, amys_address).await;
+        let held = zed.answer(zed.dialed_by_amy().await).await;
+        amy.path_listed_as(json!("direct")).await;
+
+        let (broadcast, _unanswered) = tokio::join!(
+            amy.call(
+                "broadcast",
+                json!({ "to": ["carol", "bob", "zed"], "message": MESSAGE_BODY })
+            ),
+            async {
+                let unanswered = zed.takes_a_message(&held).await;
+                later.hears_of_an_acknowledged_message().await;
+                later.takes_over().await;
+                unanswered
+            }
+        );
+
+        let mut superseded = told_of_a_superseded_session();
+        superseded["to"] = json!(["carol"]);
+        assert_eq!(broadcast["isError"], json!(false));
+        assert_eq!(
+            json_of(&broadcast),
+            json!({
+                "delivered": ["bob"],
+                "not_delivered": [superseded],
+                "unknown": {
+                    "to": ["zed"],
+                    "message": "Each of these may or may not have it. Ask before you send it again."
+                },
+                "not_attached": ["bob"],
+                "note": NOTE_ON_THE_UNATTACHED
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_8_a_join_under_way_as_the_session_is_superseded_is_refused_as_every_later_one()
+     {
+        let _slot = node_slot().await;
+        let AmyAndBob {
+            mut amy,
+            mut bob,
+            meeting,
+            clock,
+            events,
+        } = AmyAndBob::started("superseded-join").await;
+
+        let (joined, bob_joined, ()) = tokio::join!(
+            amy.call("join", json!({ "name": "amy" })),
+            bob.answer("join", json!({ "name": "bob" })),
+            async {
+                LaterSession::beside(&meeting, clock, events)
+                    .await
+                    .takes_over()
+                    .await;
+            }
+        );
+        let joined_again = amy.answer("join", json!({ "name": "amy" })).await;
+
+        assert_eq!(bob_joined, json!({ "joined": "bob" }));
+        assert_eq!(joined["isError"], json!(true));
+        assert_eq!(
+            [json_of(&joined), joined_again],
+            [(); 2].map(|()| told_of_a_superseded_session())
         );
     }
 
