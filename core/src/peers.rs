@@ -138,6 +138,8 @@ pub struct Peer {
     /// When the last Presence or Message whose `attached` the entry took was sent, by its sender's clock; an Introduce or `IntroduceAck` sets `attached` too and leaves this, since it carries no time.
     attached_told_at: Option<u64>,
     last_direct_contact_ms: Option<u64>,
+    /// Whether an Introduce of this node, called for by one of the card that differed from the entry, awaits its answer.
+    awaits_answer: bool,
     /// The `public` mapping it had sent before the table last forgot it, shown until it sends one again.
     shown_before: Option<Vec<u8>>,
 }
@@ -620,7 +622,7 @@ impl PeerTable {
         self.operate_after_forgetting_expired(now_ms, |table, changes| {
             table
                 .change_present_entry(changes, card, now_ms, &failed, |peer| {
-                    peer.status = Status::Unreachable;
+                    peer.take_failed_contact(failed);
                 })
                 .map_or_else(Vec::new, |()| vec![Effect::BroadcastUnreachable(card)])
         })
@@ -640,7 +642,7 @@ impl PeerTable {
         })
     }
 
-    /// Takes an Introduce that arrived on a connection from `card`, as an accepted Presence without the seq check, or as a lookup refresh alone while the card stands departed, asking also to announce this node when the card has lost sight of it.
+    /// Takes an Introduce that arrived on a connection from `card`, whole where the entry holds no Presence of its session, or as a contact at the address it names where it holds one, asking to introduce this node back once where it differs, since nothing in it tells which of the two is the newer; while the card stands departed it only refreshes the lookup. Asks also to announce this node when the card has lost sight of it.
     pub fn receive_introduce(
         &mut self,
         card: WirePublicKey,
@@ -648,8 +650,18 @@ impl PeerTable {
         now_ms: u64,
     ) -> Operated<Vec<Effect>> {
         let has_lost_sight = self.has_lost_sight_of_this_node(card, now_ms);
-        let seq_followed = self.seq_held(card, now_ms);
-        let mut taken = self.receive_introduction(card, introduce, seq_followed, now_ms);
+        let mut taken = self.receive_introduction(
+            card,
+            introduce,
+            now_ms,
+            |table, changes, handle, introduction| {
+                if table.holds_a_presence_of_the_session(card, introduction.public, now_ms) {
+                    table.take_beside_a_presence(changes, card, introduce, now_ms)
+                } else {
+                    table.take_whole(changes, card, handle, introduce, now_ms)
+                }
+            },
+        );
         taken
             .value
             .extend(has_lost_sight.then_some(Effect::AnnounceSelf));
@@ -664,7 +676,70 @@ impl PeerTable {
         seq_held_at_send: SeqHeld,
         now_ms: u64,
     ) -> Operated<Vec<Effect>> {
-        self.receive_introduction(card, ack, seq_held_at_send, now_ms)
+        self.receive_introduction(
+            card,
+            ack,
+            now_ms,
+            |table, changes, handle, _introduction| {
+                let held = table.seq_held(card, now_ms);
+                if held.seq.is_some() && held > seq_held_at_send {
+                    table.change_entry(changes, card, now_ms, ack, |peer| {
+                        peer.take_introduction_contact(now_ms);
+                    });
+                    return Vec::new();
+                }
+                table.take_whole(changes, card, handle, ack, now_ms)
+            },
+        )
+    }
+
+    /// Whether the entry of `card` was filled by a Presence of the session whose public facts these are, and that session has not departed.
+    fn holds_a_presence_of_the_session(
+        &self,
+        card: WirePublicKey,
+        public: &[u8],
+        now_ms: u64,
+    ) -> bool {
+        let joined = Joined::told_by(&ToldPublicFacts::of(public));
+        self.peers
+            .get(&card, now_ms)
+            .is_some_and(|held| !held.is_gone() && held.seq.is_some() && held.joined == joined)
+    }
+
+    /// Takes the contact and the address of an Introduce whose card this node holds by a Presence, asking to introduce this node back where the entry calls for it.
+    fn take_beside_a_presence(
+        &mut self,
+        changes: &mut Vec<TableChange>,
+        card: WirePublicKey,
+        introduce: &Introduce,
+        now_ms: u64,
+    ) -> Vec<Effect> {
+        let mut effects = lookup_refresh_effects(card, &introduce.addr);
+        let calls_for_an_answer = self
+            .change_entry(changes, card, now_ms, introduce, |peer| {
+                peer.take_unplaced_introduce(&introduce.introduction(), now_ms)
+            })
+            .unwrap_or_default();
+        effects.extend(calls_for_an_answer.then_some(Effect::SendIntroduce(card)));
+        effects
+    }
+
+    /// Takes all an Introduce or `IntroduceAck` carries, listing its card when unseen.
+    fn take_whole<Request: Introduces>(
+        &mut self,
+        changes: &mut Vec<TableChange>,
+        card: WirePublicKey,
+        handle: &AnnouncedHandle,
+        request: &Request,
+        now_ms: u64,
+    ) -> Vec<Effect> {
+        let introduction = request.introduction();
+        let mut effects = lookup_refresh_effects(card, introduction.addr);
+        effects.extend(self.insert_if_unseen(changes, card, handle, now_ms, request));
+        self.change_entry(changes, card, now_ms, request, |peer| {
+            peer.take_introduction(&introduction, now_ms);
+        });
+        effects
     }
 
     /// Whether `card`, introducing itself at `now_ms`, has lost sight of this node: a card introduces itself to those it does not list online, and one held here and not heard just now is no newcomer.
@@ -762,13 +837,18 @@ impl PeerTable {
         self.peers.values(now_ms)
     }
 
-    /// Takes what an Introduce or `IntroduceAck` from `card` carries, or its direct contact alone when the entry holds a seq above the one it is known to follow; while the card stands departed it only refreshes the lookup, and when a member's card answers this node it also asks every member, a bounded number of times for each Departure, to announce itself, since that card is here and only a Presence lists it again.
+    /// Hands what an Introduce or `IntroduceAck` from `card` carries to `take` under the handle it names; while the card stands departed it only refreshes the lookup, and when a member's card answers this node it also asks every member, a bounded number of times for each Departure, to announce itself, since that card is here and only a Presence lists it again.
     fn receive_introduction<Request: Introduces>(
         &mut self,
         card: WirePublicKey,
         request: &Request,
-        seq_followed: SeqHeld,
         now_ms: u64,
+        take: impl FnOnce(
+            &mut Self,
+            &mut Vec<TableChange>,
+            &AnnouncedHandle,
+            &Introduction<'_>,
+        ) -> Vec<Effect>,
     ) -> Operated<Vec<Effect>> {
         let introduction = request.introduction();
         self.operate_after_forgetting_expired(now_ms, |table, changes| {
@@ -777,8 +857,8 @@ impl PeerTable {
             else {
                 return Vec::new();
             };
-            let handle = match (table.stands_departed(card, now_ms), handle) {
-                (false, Some(handle)) => handle,
+            match (table.stands_departed(card, now_ms), handle) {
+                (false, Some(handle)) => take(table, changes, &handle, &introduction),
                 (true, Some(_member)) => {
                     let mut effects = lookup_refresh_effects(card, introduction.addr);
                     if Request::ANSWERS_THIS_NODE
@@ -789,28 +869,10 @@ impl PeerTable {
                     {
                         effects.push(Effect::RequestPresence);
                     }
-                    return effects;
+                    effects
                 }
-                (true | false, None) => return lookup_refresh_effects(card, introduction.addr),
-            };
-            let held = table.seq_held(card, now_ms);
-            if held.seq.is_some() && held > seq_followed {
-                table.change_entry(changes, card, now_ms, request, |peer| {
-                    peer.take_introduction_contact(now_ms);
-                });
-                return Vec::new();
+                (true | false, None) => lookup_refresh_effects(card, introduction.addr),
             }
-            let mut effects = lookup_refresh_effects(card, introduction.addr);
-            effects.extend(table.insert_if_unseen(changes, card, &handle, now_ms, request));
-            table.change_entry(changes, card, now_ms, request, |peer| {
-                peer.take_introduction(
-                    introduction.public,
-                    introduction.attached,
-                    introduction.addr,
-                    now_ms,
-                );
-            });
-            effects
         })
     }
 
@@ -1160,6 +1222,7 @@ impl Peer {
             seq: None,
             attached_told_at: None,
             last_direct_contact_ms: None,
+            awaits_answer: false,
             shown_before: None,
         }
     }
@@ -1212,14 +1275,29 @@ impl Peer {
         self.seq = Some(presence.seq);
         self.last_seen = now_ms;
         self.status = Status::Online;
+        self.awaits_answer = false;
     }
 
     /// Records an Introduce or `IntroduceAck`: what it carries, seen now, a direct contact.
-    fn take_introduction(&mut self, public: &[u8], attached: bool, addr: &Addr, now_ms: u64) {
-        self.take_public_facts(public);
-        self.attached = attached;
-        self.addr = Some(addr.clone());
+    fn take_introduction(&mut self, introduction: &Introduction<'_>, now_ms: u64) {
+        self.take_public_facts(introduction.public);
+        self.attached = introduction.attached;
+        self.addr = Some(introduction.addr.clone());
+        self.awaits_answer = false;
         self.take_introduction_contact(now_ms);
+    }
+
+    /// Records an Introduce that may be older or newer than the Presence the entry holds: its address and the contact alone, returning whether it calls for this node's Introduce, which it does where it differs and none called for that way awaits its answer.
+    fn take_unplaced_introduce(&mut self, introduction: &Introduction<'_>, now_ms: u64) -> bool {
+        let says = ToldPublicFacts::of(introduction.public).says;
+        let differs = self.public.as_ref() != Some(&says)
+            || self.attached != introduction.attached
+            || self.addr.as_ref() != Some(introduction.addr);
+        let calls_for_an_answer = differs && !self.awaits_answer;
+        self.awaits_answer |= calls_for_an_answer;
+        self.addr = Some(introduction.addr.clone());
+        self.take_introduction_contact(now_ms);
+        calls_for_an_answer
     }
 
     /// Records that an Introduce or `IntroduceAck` came, whatever it carries: seen now, a direct contact.
@@ -1241,6 +1319,14 @@ impl Peer {
         }
         self.status = Status::Unreachable;
         Ok(())
+    }
+
+    /// Records a direct contact that failed: Unreachable, and after an Introduce no answer awaited any more.
+    const fn take_failed_contact(&mut self, failed: FailedContactKind) {
+        if matches!(failed, FailedContactKind::Introduce) {
+            self.awaits_answer = false;
+        }
+        self.status = Status::Unreachable;
     }
 
     /// Records a direct contact now: Online.
@@ -2779,6 +2865,418 @@ mod tests {
                 last_seen: TOMBSTONE_FORGOTTEN_MS
             }
         );
+    }
+
+    /// A Presence of the peer that shows the second card, told after the first one and unattached, at the first address.
+    fn presence_of_the_second_card() -> Presence {
+        Presence {
+            public: SECOND_PUBLIC.to_vec(),
+            attached: false,
+            ..presence(PEER_CARD, PEER_HANDLE, SECOND_SEQ)
+        }
+    }
+
+    /// An Introduce of the peer composed as it showed the first card, attached, at the first address.
+    fn introduce_of_the_first_card() -> Introduce {
+        Introduce {
+            public: FIRST_PUBLIC.to_vec(),
+            addr: first_addr(),
+            ..introduce(Some(PEER_HANDLE))
+        }
+    }
+
+    #[test]
+    fn an_introduce_composed_before_a_presence_and_taken_after_it_puts_no_old_card_back_spec_3_8() {
+        let mut table = PeerTable::new(OWN_CARD);
+        accept_presence(
+            &mut table,
+            &presence(PEER_CARD, PEER_HANDLE, FIRST_SEQ),
+            NOW_MS,
+        );
+        accept_presence(&mut table, &presence_of_the_second_card(), NOW_MS);
+
+        let _effects = table.receive_introduce(PEER_CARD, &introduce_of_the_first_card(), LATER_MS);
+
+        assert_eq!(
+            carried(&only_peer(&table, LATER_MS)),
+            Carried {
+                handle: PEER_HANDLE,
+                public: Some(SECOND_PUBLIC),
+                attached: false,
+                addr: Some(&first_addr()),
+                status: Status::Online,
+                last_seen: LATER_MS,
+            }
+        );
+    }
+
+    /// A table that holds the first card of the peer by a Presence.
+    fn table_showing_the_first_card() -> PeerTable {
+        let mut table = PeerTable::new(OWN_CARD);
+        accept_presence(
+            &mut table,
+            &presence(PEER_CARD, PEER_HANDLE, FIRST_SEQ),
+            NOW_MS,
+        );
+        table
+    }
+
+    #[test]
+    fn an_introduce_that_differs_from_the_presence_held_is_answered_by_one_introduce_until_that_one_ends_spec_3_8()
+     {
+        let differing = [
+            Introduce {
+                public: SECOND_PUBLIC.to_vec(),
+                ..introduce_of_the_first_card()
+            },
+            Introduce {
+                attached: false,
+                ..introduce_of_the_first_card()
+            },
+            Introduce {
+                addr: second_addr(),
+                ..introduce_of_the_first_card()
+            },
+        ];
+        let asks = |table: &mut PeerTable, introduce: &Introduce| {
+            table
+                .receive_introduce(PEER_CARD, introduce, NOW_MS)
+                .value
+                .contains(&Effect::SendIntroduce(PEER_CARD))
+        };
+        assert!(!asks(
+            &mut table_showing_the_first_card(),
+            &introduce_of_the_first_card()
+        ));
+        for introduce in &differing {
+            let mut table = table_showing_the_first_card();
+
+            assert_eq!(
+                table.receive_introduce(PEER_CARD, introduce, NOW_MS).value,
+                [
+                    Effect::ReplaceLookupEntry {
+                        card: PEER_CARD,
+                        addr: introduce.addr.clone()
+                    },
+                    Effect::DropHeldConnection(PEER_CARD),
+                    Effect::SendIntroduce(PEER_CARD),
+                ],
+                "{introduce:?}"
+            );
+            for still_differing in &differing {
+                assert!(!asks(&mut table, still_differing), "{still_differing:?}");
+            }
+
+            drop(table.direct_contact_failed(PEER_CARD, NOW_MS, FailedContactKind::Introduce));
+            assert!(asks(&mut table, &differing[0]), "{introduce:?}");
+        }
+    }
+
+    #[test]
+    fn the_answer_to_the_introduce_that_a_differing_one_called_for_is_taken_whole_spec_3_8() {
+        let mut table = table_showing_the_first_card();
+        let differing = Introduce {
+            public: SECOND_PUBLIC.to_vec(),
+            ..introduce_of_the_first_card()
+        };
+        let _effects = table.receive_introduce(PEER_CARD, &differing, NOW_MS);
+        let held_at_send = table.seq_held(PEER_CARD, NOW_MS);
+
+        let _effects = table.receive_introduce_ack(
+            PEER_CARD,
+            &IntroduceAck {
+                attached: false,
+                ..introduce_ack(Some(PEER_HANDLE))
+            },
+            held_at_send,
+            LATER_MS,
+        );
+
+        assert_eq!(
+            carried(&only_peer(&table, LATER_MS)),
+            Carried {
+                handle: PEER_HANDLE,
+                public: Some(SECOND_PUBLIC),
+                attached: false,
+                addr: Some(&second_addr()),
+                status: Status::Online,
+                last_seen: LATER_MS,
+            }
+        );
+    }
+
+    #[test]
+    fn an_introduce_is_taken_whole_where_no_presence_of_its_session_fills_the_entry_spec_3_8() {
+        let mut known_by_a_message = PeerTable::new(OWN_CARD);
+        drop(known_by_a_message.receive_message(
+            PEER_CARD,
+            &message_from(PEER_HANDLE, false),
+            NOW_MS,
+        ));
+        let mut introduced_alone = PeerTable::new(OWN_CARD);
+        drop(introduced_alone.receive_introduce(PEER_CARD, &introduce_of_the_first_card(), NOW_MS));
+        let mut held_by_a_presence_of_another_session = PeerTable::new(OWN_CARD);
+        accept_presence(
+            &mut held_by_a_presence_of_another_session,
+            &session_presence(Some(JOINED_LATER), FIRST_SEQ),
+            NOW_MS,
+        );
+        for (case, mut table) in [
+            ("not listed", PeerTable::new(OWN_CARD)),
+            ("known by a Message", known_by_a_message),
+            ("introduced alone", introduced_alone),
+            (
+                "gone, its Departure aged out",
+                table_with_peer_gone_since_now(),
+            ),
+            ("another session", held_by_a_presence_of_another_session),
+        ] {
+            let is_listed_first = snapshot(&table, TOMBSTONE_FORGOTTEN_MS).is_empty();
+
+            let effects = table
+                .receive_introduce(
+                    PEER_CARD,
+                    &introduce(Some(PEER_HANDLE)),
+                    TOMBSTONE_FORGOTTEN_MS,
+                )
+                .value;
+
+            assert_eq!(
+                carried(&only_peer(&table, TOMBSTONE_FORGOTTEN_MS)),
+                Carried {
+                    handle: PEER_HANDLE,
+                    public: Some(SECOND_PUBLIC),
+                    attached: true,
+                    addr: Some(&second_addr()),
+                    status: Status::Online,
+                    last_seen: TOMBSTONE_FORGOTTEN_MS,
+                },
+                "{case}"
+            );
+            assert_eq!(
+                effects.contains(&Effect::SendIntroduce(PEER_CARD)),
+                is_listed_first,
+                "{case}"
+            );
+        }
+    }
+
+    /// Whether a member asks back at an Introduce that differs from what it holds.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Runs {
+        ThisVersion,
+        AnOlderVersionThatTakesEveryIntroduce,
+    }
+
+    /// Which of a member's two cards something shows, the later being the one it shows now.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Shows {
+        TheEarlierCard,
+        TheLaterCard,
+    }
+
+    impl Shows {
+        /// The Introduce a member composes as it shows that card.
+        fn introduced(self) -> Introduce {
+            match self {
+                Self::TheEarlierCard => introduce_of_the_first_card(),
+                Self::TheLaterCard => introduce(Some(PEER_HANDLE)),
+            }
+        }
+
+        /// The Presence that told the others that card.
+        fn announced_by(self, card: WirePublicKey) -> Presence {
+            let introduced = self.introduced();
+            Presence {
+                public: introduced.public,
+                addr: introduced.addr,
+                ..presence(card, PEER_HANDLE, FIRST_SEQ)
+            }
+        }
+    }
+
+    /// The place of the other one, by the place of each of two members.
+    const OTHER_OF_TWO: [usize; 2] = [1, 0];
+
+    /// One of two members, by what it holds of the other and what of its own is on its way to the other at first.
+    #[derive(Debug, Clone, Copy)]
+    struct OneOfTwo {
+        runs: Runs,
+        holds_the_other_showing: Shows,
+        first_introduces_itself_showing: Shows,
+    }
+
+    /// What is on its way between the two, the receiver by its place among them.
+    enum OnItsWay {
+        Introduced {
+            to: usize,
+            introduce: Introduce,
+            seq_held_at_send: SeqHeld,
+        },
+        Answered {
+            to: usize,
+            seq_held_at_send: SeqHeld,
+        },
+    }
+
+    /// Two members and what is on its way between them.
+    struct TwoMembers {
+        members: [OneOfTwo; 2],
+        tables: [PeerTable; 2],
+        asked: [usize; 2],
+        on_its_way: Vec<OnItsWay>,
+    }
+
+    impl TwoMembers {
+        const CARDS: [WirePublicKey; 2] = [FIRST_MEMBER_CARD, SECOND_MEMBER_CARD];
+
+        /// The two as they stand once each has sent the other its first Introduce.
+        fn met(members: [OneOfTwo; 2]) -> Self {
+            let tables = [0, 1].map(|own| {
+                let mut table = PeerTable::new(Self::CARDS[own]);
+                let held = members[own]
+                    .holds_the_other_showing
+                    .announced_by(Self::CARDS[OTHER_OF_TWO[own]]);
+                accept_presence(&mut table, &held, NOW_MS);
+                table
+            });
+            let on_its_way = [0, 1]
+                .map(|from| OnItsWay::Introduced {
+                    to: OTHER_OF_TWO[from],
+                    introduce: members[from].first_introduces_itself_showing.introduced(),
+                    seq_held_at_send: tables[from]
+                        .seq_held(Self::CARDS[OTHER_OF_TWO[from]], NOW_MS),
+                })
+                .into();
+            Self {
+                members,
+                tables,
+                asked: [0, 0],
+                on_its_way,
+            }
+        }
+
+        /// Has the one of these on its way arrive, and what it calls for leave.
+        fn one_arrives(&mut self, which: usize) {
+            match self.on_its_way.remove(which) {
+                OnItsWay::Introduced {
+                    to,
+                    introduce,
+                    seq_held_at_send,
+                } => {
+                    let from = OTHER_OF_TWO[to];
+                    let effects = self.tables[to]
+                        .receive_introduce(Self::CARDS[from], &introduce, NOW_MS)
+                        .value;
+                    self.on_its_way.push(OnItsWay::Answered {
+                        to: from,
+                        seq_held_at_send,
+                    });
+                    if self.members[to].runs == Runs::ThisVersion
+                        && effects.contains(&Effect::SendIntroduce(Self::CARDS[from]))
+                    {
+                        self.asked[to] = self.asked[to].saturating_add(1);
+                        self.on_its_way.push(OnItsWay::Introduced {
+                            to: from,
+                            introduce: Shows::TheLaterCard.introduced(),
+                            seq_held_at_send: self.tables[to].seq_held(Self::CARDS[from], NOW_MS),
+                        });
+                    }
+                }
+                OnItsWay::Answered {
+                    to,
+                    seq_held_at_send,
+                } => {
+                    let _effects = self.tables[to].receive_introduce_ack(
+                        Self::CARDS[OTHER_OF_TWO[to]],
+                        &introduce_ack(Some(PEER_HANDLE)),
+                        seq_held_at_send,
+                        NOW_MS,
+                    );
+                }
+            }
+        }
+
+        /// Every end the two may come to, by each order in which what is on its way arrives, failing once an order goes on past so many arrivals.
+        fn ends(members: [OneOfTwo; 2]) -> Vec<Self> {
+            const MOST_ARRIVALS: usize = 12;
+            let mut orders = vec![Vec::new()];
+            let mut ends = Vec::new();
+            while let Some(order) = orders.pop() {
+                let mut two = Self::met(members);
+                for which in &order {
+                    two.one_arrives(*which);
+                }
+                if two.on_its_way.is_empty() {
+                    ends.push(two);
+                    continue;
+                }
+                assert!(order.len() < MOST_ARRIVALS, "{members:?} go on: {order:?}");
+                orders.extend((0..two.on_its_way.len()).map(|next| {
+                    let mut longer = order.clone();
+                    longer.push(next);
+                    longer
+                }));
+            }
+            ends
+        }
+    }
+
+    /// Every end of two members, one of this version beside one of it or of an older one, whatever each holds and first tells of itself.
+    fn ends_of_every_two_members() -> Vec<TwoMembers> {
+        let shown = [Shows::TheEarlierCard, Shows::TheLaterCard];
+        let every_member_running = |runs| {
+            shown.into_iter().flat_map(move |holds_the_other_showing| {
+                shown.map(|first_introduces_itself_showing| OneOfTwo {
+                    runs,
+                    holds_the_other_showing,
+                    first_introduces_itself_showing,
+                })
+            })
+        };
+        [
+            Runs::ThisVersion,
+            Runs::AnOlderVersionThatTakesEveryIntroduce,
+        ]
+        .into_iter()
+        .flat_map(every_member_running)
+        .flat_map(|second| {
+            every_member_running(Runs::ThisVersion).map(move |first| [first, second])
+        })
+        .flat_map(TwoMembers::ends)
+        .collect()
+    }
+
+    #[test]
+    fn two_members_that_differ_about_each_other_end_with_the_card_each_shows_after_one_introduce_back_for_each_differing_one_spec_3_8()
+     {
+        let mut most_beside_an_introduce_of_the_earlier_card = 0;
+        let mut most_beside_one_of_the_later_card = 0;
+        for end in ends_of_every_two_members() {
+            for (own, table) in end.tables.iter().enumerate() {
+                let member = end.members[own];
+                let other_first_told =
+                    end.members[OTHER_OF_TWO[own]].first_introduces_itself_showing;
+                if member.runs == Runs::AnOlderVersionThatTakesEveryIntroduce {
+                    continue;
+                }
+                let most = match other_first_told {
+                    Shows::TheEarlierCard => &mut most_beside_an_introduce_of_the_earlier_card,
+                    Shows::TheLaterCard => &mut most_beside_one_of_the_later_card,
+                };
+                *most = end.asked[own].max(*most);
+                let was_told_of_the_later_card = [member.holds_the_other_showing, other_first_told]
+                    .contains(&Shows::TheLaterCard);
+                assert!(
+                    !was_told_of_the_later_card
+                        || only_peer(table, NOW_MS).public.as_deref() == Some(SECOND_PUBLIC),
+                    "{:?}",
+                    end.members
+                );
+            }
+        }
+        assert_eq!(most_beside_one_of_the_later_card, 1);
+        assert_eq!(most_beside_an_introduce_of_the_earlier_card, 2);
     }
 
     #[test]
