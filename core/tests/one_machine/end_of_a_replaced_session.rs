@@ -1,0 +1,97 @@
+//! Two sessions that hold one key, point 8 of the specification "A key is handed in", through the shipped binary.
+
+use std::fs;
+use std::time::Duration;
+
+use estafette::keys::render_secret_key;
+use serde_json::{Value, json};
+
+use crate::local_network::{AMY, BOB};
+use crate::mcp_server::{JOIN_TOOL, PRESENCE_WAIT, call_succeeded, here, join_arguments};
+use crate::way_out_through_a_web_proxy::NetworkBehindAWebProxy;
+
+/// The variable that hands a session its member's key.
+const KEY_VARIABLE: &str = "ESTAFETTE_KEY";
+/// The event a session records as it leaves the network to a later one of its key.
+const SUPERSEDED_EVENT: &str = "process.superseded";
+/// The longest the earlier session takes to leave where the later one's dials close its gossip links: the 15 s of silence, a rebind and the 2 s over which it hears the later one, and as long again on a machine that runs other tests beside it.
+const SUPERSEDED_WITHIN: Duration = Duration::from_secs(45);
+/// What every tool but `inbox` answers in a session that has left to a later one of its key.
+const SUPERSEDED: &str = "This key is in use by a session that joined after this one, so this one has left the network. If that session is not you, tell the person who runs you.";
+
+/// The texts of the messages in an answer of the inbox tool.
+fn texts_in(read: &Value) -> Vec<&str> {
+    read["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["message"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn doubled_key_decision_8_the_earlier_session_says_at_every_tool_that_it_left_and_keeps_its_inbox_and_the_later_one_goes_on()
+ {
+    let hosted = NetworkBehindAWebProxy::start_reached_directly("dk1");
+    let network = &hosted.network;
+    let amy_card = network.create_card(AMY);
+    let mut earlier = hosted.member_claiming(&amy_card);
+    let mut bob = hosted.member_claiming(&network.create_card(BOB));
+    earlier.server_mut().peer_within(BOB, PRESENCE_WAIT, here);
+    bob.server_mut().peer_within(AMY, PRESENCE_WAIT, here);
+    let from_the_earlier = earlier.server_mut().send(BOB, "from the earlier");
+    let to_the_earlier = bob.server_mut().send(AMY, "to the earlier");
+    let listed_before = earlier.server_mut().call("peers", &json!({}));
+
+    let key = render_secret_key(&network.card_key(&amy_card));
+    network.set_variable(KEY_VARIABLE, key.trim_end().into());
+    let mut later = hosted.member_claiming(&amy_card);
+    earlier.wait_for_event(SUPERSEDED_EVENT, SUPERSEDED_WITHIN);
+
+    assert!(call_succeeded(&from_the_earlier), "{from_the_earlier}");
+    assert!(call_succeeded(&to_the_earlier), "{to_the_earlier}");
+    assert_eq!(listed_before["you"], json!(AMY));
+    assert_eq!(listed_before["here"], json!([{ "name": BOB }]));
+    for (tool, arguments) in [
+        (JOIN_TOOL, join_arguments(AMY)),
+        ("peers", json!({})),
+        ("send", json!({ "to": BOB, "message": "too late" })),
+        ("broadcast", json!({ "to": [BOB], "message": "too late" })),
+    ] {
+        assert_eq!(
+            earlier.server_mut().call(tool, &arguments),
+            json!({ "code": "superseded", "message": SUPERSEDED }),
+            "{tool}"
+        );
+    }
+    let read = earlier.server_mut().call("inbox", &json!({}));
+    assert_eq!(texts_in(&read), ["to the earlier"]);
+    assert_eq!(read["note"], json!(SUPERSEDED));
+    assert_eq!(
+        earlier.server_mut().call("inbox", &json!({})),
+        json!({ "messages": [], "note": SUPERSEDED })
+    );
+
+    later.server_mut().peer_within(BOB, PRESENCE_WAIT, here);
+    let from_the_later = later.server_mut().send(BOB, "from the later");
+    let to_the_later = bob.server_mut().send(AMY, "to the later");
+    earlier.server_mut().close_standard_input();
+    let earlier_ended = earlier.server_mut().wait_for_exit();
+    let to_the_later_still = bob.server_mut().send(AMY, "to the later still");
+
+    assert!(call_succeeded(&from_the_later), "{from_the_later}");
+    for sent in [to_the_later, to_the_later_still] {
+        assert!(call_succeeded(&sent), "{sent}");
+    }
+    assert_eq!(bob.inbox_bodies(), ["from the earlier", "from the later"]);
+    assert_eq!(later.inbox_bodies(), ["to the later", "to the later still"]);
+    assert!(earlier_ended.success(), "{earlier_ended}");
+    let run_records = network.machine().run_records().unwrap();
+    let said_by_the_earlier = fs::read_to_string(&run_records[0]).unwrap();
+    assert!(
+        said_by_the_earlier
+            .lines()
+            .all(|line| line.starts_with("writing the debug trace: ")),
+        "{said_by_the_earlier}"
+    );
+}

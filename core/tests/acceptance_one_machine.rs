@@ -18,6 +18,10 @@ mod connection_lives;
 #[path = "support/driven_runtime.rs"]
 mod driven_runtime;
 #[cfg(test)]
+#[cfg(feature = "relay")]
+#[path = "one_machine/end_of_a_replaced_session.rs"]
+mod end_of_a_replaced_session;
+#[cfg(test)]
 #[path = "one_machine/end_of_a_server.rs"]
 mod end_of_a_server;
 #[cfg(test)]
