@@ -5,6 +5,9 @@ mod announced_addresses_of_a_member;
 #[cfg(feature = "relay")]
 #[path = "common/bounded_lines.rs"]
 mod bounded_lines;
+#[cfg(test)]
+#[path = "common/datagram_sender.rs"]
+mod datagram_sender;
 
 #[path = "one_machine/chosen_port_of_a_member.rs"]
 mod chosen_port_of_a_member;

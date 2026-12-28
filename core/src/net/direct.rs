@@ -2939,8 +2939,8 @@ pub(crate) mod tests {
     const SPEC_SUPERSEDED_CLOSE_CODE: u64 = 410;
 
     use crate::test_waits::{
-        RecordedEvent, next_recorded, next_recorded_meeting, record_dropping_every_event,
-        recorded_events, recorded_until,
+        RecordedEvent, first_heard_from, next_recorded, next_recorded_meeting,
+        record_dropping_every_event, recorded_events, recorded_until,
     };
     #[cfg(feature = "relay")]
     use crate::{
@@ -4757,17 +4757,21 @@ pub(crate) mod tests {
                 async |restart, _introduces_connections| {
                     let register = restart.link.server_node.held_connections();
                     let gone_port = gone_processs_port_bound_again(restart).await;
+                    let members_sockets = restart.link.server_node.endpoint().sockets_dialed_from();
 
                     let started = Instant::now();
                     let (probed, (first_flight_reached_the_gone_port, reported_when_it_ended)) =
                         tokio::join!(members_probe_of_the_restarted(restart), async {
-                            let first_flight =
-                                timeout(FIRST_FLIGHT_WAIT, gone_port.readable()).await;
+                            let first_flight = timeout(
+                                FIRST_FLIGHT_WAIT,
+                                first_heard_from(&gone_port, &members_sockets),
+                            )
+                            .await;
                             let reported = selected_path_reported_by_each_held_of(
                                 &register,
                                 card_of(CLIENT_SEED),
                             );
-                            if matches!(first_flight, Ok(Ok(()))) {
+                            if first_flight.is_ok() {
                                 register.close_silent_of(card_of(CLIENT_SEED));
                             }
                             (first_flight, reported)
@@ -4786,7 +4790,7 @@ pub(crate) mod tests {
             .await;
 
         assert!(
-            matches!(first_flight_reached_the_gone_port, Ok(Ok(()))),
+            first_flight_reached_the_gone_port.is_ok(),
             "the member's dial sent no first flight to the gone process's port within {FIRST_FLIGHT_WAIT:?}: {first_flight_reached_the_gone_port:?}"
         );
         assert_eq!(probed.unwrap().nonce, PROBE_NONCE);
@@ -5640,7 +5644,12 @@ pub(crate) mod tests {
         sender.heard_of_the_card_at(moved_key, 0);
 
         let (sent, dialed) = tokio::join!(sender.send(moved_key), async {
-            contested.stranger_heard(DIALS_LOST_TO_THE_STRANGER).await;
+            contested
+                .stranger_heard(
+                    DIALS_LOST_TO_THE_STRANGER,
+                    &sender.node.endpoint().sockets_dialed_from(),
+                )
+                .await;
             moved
                 .node
                 .endpoint()

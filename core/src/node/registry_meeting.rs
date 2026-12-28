@@ -282,6 +282,7 @@ mod tests {
     use super::{PresenceLoop, ReadRegistryKeys, RegistryMeeting};
     use crate::card_files::registry_keys;
     use crate::clock::{MonotonicTime, RuntimeClock, later_by};
+    use crate::datagram_sender::came_from_one_of;
     use crate::dirs::OperatingSystemFilesystem;
     use crate::handle::Handle;
     use crate::net::contested_ports::{ContestedPorts, HeldPorts, dial_of};
@@ -395,7 +396,7 @@ mod tests {
                 .iter()
                 .filter(|socket| {
                     std::iter::from_fn(|| socket.try_recv_from(&mut datagram).ok())
-                        .any(|(_bytes, from)| sockets.contains(&from))
+                        .any(|(_bytes, from)| came_from_one_of(sockets, from))
                 })
                 .count()
         }
@@ -410,7 +411,7 @@ mod tests {
         let mut datagram = [0; LARGEST_DATAGRAM_BYTES];
         loop {
             let (_bytes, from) = socket.recv_from(&mut datagram).await.unwrap();
-            if dialers.contains(&from)
+            if came_from_one_of(dialers, from)
                 && let Some(dial) = dial_of(&datagram)
                 && !seen.contains(&dial)
             {

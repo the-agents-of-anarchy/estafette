@@ -10,6 +10,7 @@ use tokio::net::UdpSocket;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::crypto::KEY_LEN;
+use crate::datagram_sender::came_from_one_of;
 use crate::event::{Event, EventFields, RunRecord};
 use crate::wire::Nonce;
 
@@ -44,14 +45,22 @@ pub use crate::wall_clock::wall_clock_ms;
 /// The loopback address that asks the operating system for any free port.
 pub const LOOPBACK_ANY_PORT: &str = "127.0.0.1:0";
 
-/// Waits until a datagram from the port of one of the senders reaches the socket, whatever any other process sends there, and gives its sender.
-pub async fn first_heard_from(socket: &UdpSocket, senders: &[SocketAddr]) -> SocketAddr {
+/// Waits until a datagram from one of the senders is the next to be read at the socket, dropping those of any other process before it, and gives its sender.
+pub async fn first_waiting_from(socket: &UdpSocket, senders: &[SocketAddr]) -> SocketAddr {
     loop {
-        let (_bytes, from) = socket.recv_from(&mut [0]).await.unwrap();
-        if senders.iter().any(|sender| sender.port() == from.port()) {
+        let (_bytes, from) = socket.peek_from(&mut [0]).await.unwrap();
+        if came_from_one_of(senders, from) {
             return from;
         }
+        socket.recv_from(&mut [0]).await.unwrap();
     }
+}
+
+/// Reads the first datagram from one of the senders to reach the socket, whatever any other process sends there, and gives its sender.
+pub async fn first_heard_from(socket: &UdpSocket, senders: &[SocketAddr]) -> SocketAddr {
+    let from = first_waiting_from(socket, senders).await;
+    socket.recv_from(&mut [0]).await.unwrap();
+    from
 }
 
 /// A run record that drops every event.

@@ -1,6 +1,6 @@
 //! The ports of a card in a network without a host as a test sets them: a stranger's program behind one, the card's session behind another, and every dial that reaches both answered by the stranger alone, as by a program that always answers first.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
 
@@ -9,6 +9,7 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use super::loopback::{PORTS_OF_A_CARD, loopback_ports_of};
+use crate::datagram_sender::came_from_one_of;
 use crate::node::LARGEST_DATAGRAM_BYTES;
 use crate::test_waits::{LOOPBACK_ANY_PORT, OrFailTheTest, answered_within};
 
@@ -55,7 +56,7 @@ impl HeldPorts {
         (strangers_port, stranger): (usize, SocketAddr),
         (sessions_port, session): (usize, SocketAddr),
     ) -> ContestedPorts {
-        let (heard, dials_the_stranger_heard) = watch::channel(BTreeSet::new());
+        let (heard, dials_the_stranger_heard) = watch::channel(BTreeMap::new());
         let mut passing = JoinSet::new();
         passing.spawn(pass_on(
             Front::between(&self.0[strangers_port], stranger),
@@ -71,19 +72,22 @@ impl HeldPorts {
 
 /// The ports of a card once a stranger and its session stand behind two of them, until this is dropped.
 pub struct ContestedPorts {
-    dials_the_stranger_heard: watch::Receiver<BTreeSet<Vec<u8>>>,
+    dials_the_stranger_heard: watch::Receiver<BTreeMap<Vec<u8>, SocketAddr>>,
     _passing: JoinSet<()>,
 }
 
 impl ContestedPorts {
-    /// Waits until the stranger has heard that many dials.
-    pub async fn stranger_heard(&self, dials: usize) {
+    /// Waits until the stranger has heard that many dials from the sockets, whatever any other process sends to its port.
+    pub async fn stranger_heard(&self, dials: usize, from: &[SocketAddr]) {
         answered_within(
             STRANGER_HEARS_WITHIN,
             &format!("{dials} dials heard by the stranger"),
-            self.dials_the_stranger_heard
-                .clone()
-                .wait_for(|heard| heard.len() >= dials),
+            self.dials_the_stranger_heard.clone().wait_for(|heard| {
+                let from_the_sockets = heard
+                    .values()
+                    .filter(|dialer| came_from_one_of(from, **dialer));
+                from_the_sockets.count() >= dials
+            }),
         )
         .await
         .or_fail_the_test()
@@ -148,7 +152,7 @@ impl Front {
 async fn pass_on(
     mut to_the_stranger: Front,
     mut to_the_session: Front,
-    heard_by_the_stranger: watch::Sender<BTreeSet<Vec<u8>>>,
+    heard_by_the_stranger: watch::Sender<BTreeMap<Vec<u8>, SocketAddr>>,
 ) {
     let mut dials_whose_first_datagram_was_held_back = BTreeSet::new();
     loop {
@@ -157,12 +161,16 @@ async fn pass_on(
             woken = to_the_session.wakes.readable() => woken.unwrap(),
         }
         while let Some((datagram, dialer)) = to_the_stranger.next_waiting() {
-            heard_by_the_stranger.send_modify(|heard| heard.extend(dial_of(&datagram)));
+            heard_by_the_stranger.send_modify(|heard| {
+                if let Some(dial) = dial_of(&datagram) {
+                    heard.entry(dial).or_insert(dialer);
+                }
+            });
             to_the_stranger.pass(&datagram, dialer);
         }
         while let Some((datagram, dialer)) = to_the_session.next_waiting() {
             let is_kept_from_the_session = dial_of(&datagram).is_some_and(|dial| {
-                heard_by_the_stranger.borrow().contains(&dial)
+                heard_by_the_stranger.borrow().contains_key(&dial)
                     || dials_whose_first_datagram_was_held_back.insert(dial)
             });
             if !is_kept_from_the_session {

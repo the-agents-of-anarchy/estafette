@@ -1485,6 +1485,7 @@ pub(super) mod tests {
     use crate::clock::{MILLIS_PER_SECOND, RuntimeClock, later_by};
     use crate::config::{Host, HostOrigin, NetworkConfig};
     use crate::crypto::{KEY_LEN, NetworkKeys, NetworkSecret};
+    use crate::datagram_sender::came_from_one_of;
     use crate::dirs::{CardsDirectoryOverride, Directories, OperatingSystemFilesystem};
     use crate::event::{DirectEvent, Event};
     use crate::handle::AnnouncedHandle;
@@ -1518,9 +1519,9 @@ pub(super) mod tests {
     use crate::test_vanished::Vanished;
     use crate::test_waits::{
         LOOPBACK_ANY_PORT, OrFailTheTest, PROBE_NONCE, RecordedEvent, TOPIC_JOINED, WaitMissed,
-        answered_within, first_heard_from, found_within, next_recorded_described,
-        next_recorded_meeting, record_dropping_every_event, recorded_events, recorded_until,
-        secret_key, short_id_field, wall_clock_ms,
+        answered_within, first_heard_from, first_waiting_from, found_within,
+        next_recorded_described, next_recorded_meeting, record_dropping_every_event,
+        recorded_events, recorded_until, secret_key, short_id_field, wall_clock_ms,
     };
     use crate::wire::{Infrastructure, SignatureBytes};
     use estafette_trace::Variable;
@@ -8312,8 +8313,8 @@ pub(super) mod tests {
     }
 
     impl HeldBackPort {
-        /// A port of 127.0.0.1 in front of the endpoint's own.
-        async fn in_front_of(endpoint: &BoundEndpoint) -> Self {
+        /// A port of 127.0.0.1 in front of the endpoint's own, which hears the dialer's sockets alone.
+        async fn in_front_of(endpoint: &BoundEndpoint, dialers: Vec<std::net::SocketAddr>) -> Self {
             let node_port = endpoint
                 .addr()
                 .ip_addrs()
@@ -8334,10 +8335,10 @@ pub(super) mod tests {
             let (tell_dialed, dialed) = oneshot::channel();
             let (open, opened) = oneshot::channel();
             tokio::spawn(async move {
-                to_the_dialer.readable().await.unwrap();
+                first_waiting_from(&to_the_dialer, &dialers).await;
                 tell_dialed.send(()).unwrap();
                 if opened.await.is_ok() {
-                    pass_on_both_ways(&to_the_dialer, &to_the_node).await;
+                    pass_on_both_ways(&to_the_dialer, &dialers, &to_the_node).await;
                 }
             });
             Self {
@@ -8348,9 +8349,10 @@ pub(super) mod tests {
         }
     }
 
-    /// Passes each datagram of the dialer on to the node and each answer back to where the dialer last sent from.
+    /// Passes each datagram of the dialer's sockets on to the node and each answer back to where the dialer last sent from.
     async fn pass_on_both_ways(
         to_the_dialer: &tokio::net::UdpSocket,
+        dialers: &[std::net::SocketAddr],
         to_the_node: &tokio::net::UdpSocket,
     ) {
         let mut sent = [0; LARGEST_DATAGRAM_BYTES];
@@ -8361,8 +8363,10 @@ pub(super) mod tests {
             tokio::select! {
                 from_the_dialer = to_the_dialer.recv_from(&mut sent) => {
                     let (length, sender) = from_the_dialer.unwrap();
-                    dialer = sender;
-                    to_the_node.send(&sent[..length]).await.unwrap();
+                    if came_from_one_of(dialers, sender) {
+                        dialer = sender;
+                        to_the_node.send(&sent[..length]).await.unwrap();
+                    }
                 }
                 from_the_node = to_the_node.recv(&mut answered) => {
                     let length = from_the_node.unwrap();
@@ -8397,7 +8401,11 @@ pub(super) mod tests {
             MemberPlan::new(SECOND_SEED, SECOND_HANDLE, SECOND_PUBLIC),
         )
         .await;
-        let held_back = HeldBackPort::in_front_of(receiver.endpoint.endpoint()).await;
+        let held_back = HeldBackPort::in_front_of(
+            receiver.endpoint.endpoint(),
+            sender.endpoint.sockets_dialed_from(),
+        )
+        .await;
         witness
             .broadcast_as(
                 SECOND_SEED,

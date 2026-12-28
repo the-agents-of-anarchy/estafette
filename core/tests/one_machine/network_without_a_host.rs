@@ -1,5 +1,5 @@
 use std::io::ErrorKind;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::process::Command;
 use std::sync::mpsc::Receiver;
 use std::thread;
@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use estafette::net::loopback::loopback_address_of;
 
+use crate::datagram_sender::came_from_one_of;
 use crate::local_network::{AMY, BOB, CAROL, LocalNetwork, NETWORK};
 use crate::mcp_server::{
     JOIN_TOOL, PRESENCE_WAIT, PendingCall, call_succeeded, here, join_arguments,
@@ -174,14 +175,22 @@ fn network_on_one_machine_decision_7_a_session_of_a_network_with_a_host_dials_no
 
     let amy = started_on(&network, &amy_card);
 
-    let amys_ports = amy.ipv4_udp_ports_held(NO_SOCKET_TO_DIAL_FROM);
+    let amys_sockets = loopback_sockets_at(amy.ipv4_udp_ports_held(NO_SOCKET_TO_DIAL_FROM));
     for held in in_place_of_bob {
         let from_amy: Vec<SocketAddr> = senders_waiting_at(&held)
             .into_iter()
-            .filter(|sender| amys_ports.contains(&sender.port()))
+            .filter(|sender| came_from_one_of(&amys_sockets, *sender))
             .collect();
         assert_eq!(from_amy, Vec::<SocketAddr>::new(), "{held:?}");
     }
+}
+
+/// The sockets of this machine at the IPv4 ports, those a datagram of their holder to 127.0.0.1 comes from.
+fn loopback_sockets_at(ports: Vec<u16>) -> Vec<SocketAddr> {
+    ports
+        .into_iter()
+        .map(|port| SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+        .collect()
 }
 
 /// The failure of a session that holds no socket a dial could leave from.
@@ -342,7 +351,8 @@ fn stranger_at(sockets: &[SocketAddr], test_tag: &str) -> Option<(LocalNetwork, 
 /// Waits until a dial the session sends the silent socket comes at least the span after the start, whatever any other process sends there.
 #[track_caller]
 fn wait_for_a_dial_past(silent: &UdpSocket, session: &Member, start: Instant, span: Duration) {
-    let ports_of_the_session = session.ipv4_udp_ports_held(NO_SOCKET_TO_DIAL_FROM);
+    let sockets_of_the_session =
+        loopback_sockets_at(session.ipv4_udp_ports_held(NO_SOCKET_TO_DIAL_FROM));
     silent.set_read_timeout(Some(NEXT_DIAL_WITHIN)).unwrap();
     loop {
         let (_length, sender) = silent
@@ -350,7 +360,7 @@ fn wait_for_a_dial_past(silent: &UdpSocket, session: &Member, start: Instant, sp
             .unwrap_or_else(|missed| {
                 panic!("no dial of the card within {NEXT_DIAL_WITHIN:?}: {missed}")
             });
-        if start.elapsed() >= span && ports_of_the_session.contains(&sender.port()) {
+        if start.elapsed() >= span && came_from_one_of(&sockets_of_the_session, sender) {
             break;
         }
         assert!(
@@ -593,8 +603,9 @@ const QUIET_REACHED_WITHIN: Duration = Duration::from_secs(60);
 /// Requires the other process to have dialed the silent socket, and it and the session to leave it quiet within the bound, whatever any other process sends there.
 #[track_caller]
 fn require_dialed_then_left_quiet(silent: &UdpSocket, other: &OwnedProcess, session: &Member) {
-    let ports_of_the_other = ipv4_udp_ports_of(other.child().id());
-    let ports_of_the_session = session.ipv4_udp_ports_held(NO_SOCKET_TO_DIAL_FROM);
+    let sockets_of_the_other = loopback_sockets_at(ipv4_udp_ports_of(other.child().id()));
+    let sockets_of_the_session =
+        loopback_sockets_at(session.ipv4_udp_ports_held(NO_SOCKET_TO_DIAL_FROM));
     silent
         .set_read_timeout(Some(QUIET_ONCE_NOBODY_DIALS))
         .unwrap();
@@ -605,8 +616,8 @@ fn require_dialed_then_left_quiet(silent: &UdpSocket, other: &OwnedProcess, sess
         let Ok((_length, sender)) = silent.recv_from(&mut [0; LARGEST_DATAGRAM_BYTES]) else {
             break;
         };
-        let by_the_other = ports_of_the_other.contains(&sender.port());
-        if by_the_other || ports_of_the_session.contains(&sender.port()) {
+        let by_the_other = came_from_one_of(&sockets_of_the_other, sender);
+        if by_the_other || came_from_one_of(&sockets_of_the_session, sender) {
             dialed_by_the_other |= by_the_other;
             last_dialed = Instant::now();
             assert!(

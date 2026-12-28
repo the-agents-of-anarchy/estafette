@@ -5,6 +5,9 @@ pub mod cli;
 pub mod clock;
 pub mod config;
 pub mod crypto;
+#[cfg(test)]
+#[path = "../tests/common/datagram_sender.rs"]
+mod datagram_sender;
 pub mod dirs;
 #[cfg(test)]
 mod drawn_units;
