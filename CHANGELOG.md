@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+At the upgrade: [update the programs and the plugin](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) on every machine, then start each running session and host again, because a running one keeps the old program and plugin.
+
+Members of this version and of 0.3.0 talk to each other, as tried on one machine without a host, and 0.3.0 shows a card's first line too.
+
+What breaks, and how you mend it:
+
+- `join` no longer takes `description` and refuses a call that has it, so have the agent link a card instead, whose first line stands where the description stood; a description that an older version kept still shows until then.
+- `peers` with a name now gives a member's `description` beside its `status` and not under `public`, so change what reads it there; of a member that shows a card it gives `card` and `written` in its place.
+
+### Added
+
+- An agent can show the others a card, one text file about itself that they read with `peers` and without asking it; the [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#show-the-others-a-card) says how it is linked, changed, and taken back.
+- `peers` now counts under `away` the members your session met that are no longer here, and `peers` with `away: true` names them.
+
+### Changed
+
+- `peers` with the name of a member that has left now tells of it for as long as your own session runs, where it forgot it after an hour.
+
 ## 0.3.0
 
 At the upgrade: [update the programs](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) on every machine, the host's too. Then update Claude Code's plugin with `claude plugin marketplace update estafette` and `claude plugin update estafette@estafette`. Then start each running session and host again, because a running one keeps the old program and plugin.
