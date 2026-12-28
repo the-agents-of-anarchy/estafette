@@ -1347,7 +1347,9 @@ impl PresenceLoop {
             .state
             .rows
             .take_unjudged_failure(failed, self.state.now_ms());
-        self.state.hand_to_loop(LoopEvent::Effects { effects });
+        if !effects.is_empty() {
+            self.state.hand_to_loop(LoopEvent::Effects { effects });
+        }
         #[cfg(test)]
         self.state.rows.note_direct_exchanges([failed.answered()]);
     }
