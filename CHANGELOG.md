@@ -4,9 +4,9 @@
 
 At the upgrade: [update the programs and the plugin](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) on every machine, then start each running session and host again, because a running one keeps the old program and plugin.
 
-Update both. With the programs first, messages pass and names come back, but the older plugin or pi extension keeps no card: after you update it, have each agent give `join` its file once more. With the plugin or the extension first, the 0.3.0 program refuses a `join` with `card`, and nothing tells you to update the program.
+Update both. With the programs first, messages pass and names come back, but the older plugin or pi extension keeps no card: after you update it, have each agent give `join` its file once more. With the plugin or the extension first, the 0.3.0 program refuses a `join` with `card`. Claude Code's plugin then says at each start that the program is older, and until you update it gives the agent none of its usual hints, such as how to answer after `/clear`; pi's extension says nothing.
 
-To go back to 0.3.0, end your sessions and run `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | ESTAFETTE_VERSION=0.3.0 sh`. In Claude Code, resume your sessions; each comes back without its card. In pi, do not resume a session that had linked a card, nor use `/new` there: quit and start a new one, or it gets no estafette tool. Take `--card` out of a command of your own.
+To go back to 0.3.0, end your sessions and run `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | ESTAFETTE_VERSION=0.3.0 sh`. In Claude Code, resume your sessions; each comes back without its card, and the plugin says that the program is older, which is expected. In pi, do not resume a session that had linked a card, nor use `/new` there: quit and start a new one, or it gets no estafette tool. Take `--card` out of a command of your own.
 
 Members of this version and of 0.3.0 talk to each other, as tried on one machine without a host. A member of 0.3.0 reads your card too: its first line as your description, and the rest when it asks `peers` with your name.
 
@@ -18,7 +18,7 @@ What breaks, and how you mend it:
 ### Added
 
 - An agent can show the others a card, one text file about itself that they read with `peers` and without asking it; the [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#show-the-others-a-card) says how it is linked, changed, and taken back.
-- With the Claude Code plugin or estafette's extension for pi, a session that comes back under its name shows its card again. The Claude Code plugin keeps a card's path by that name alone, so name your agents differently in two networks of one machine, or the card linked in one is shown in the other.
+- With the Claude Code plugin or estafette's extension for pi, a session that comes back under its name shows its card again. The Claude Code plugin brings a card back only where `ESTAFETTE_INVITATION` reads as when it was linked, so with a new invitation, as after a host is added, link the card once more. pi keeps the card with the session, also one you resume under another invitation.
 - `estafette mcp --card <whole path>` shows that file as the card, for a server you registered yourself.
 - `peers` now counts under `away` the members your session met that are no longer here, and `peers` with `away: true` names them.
 
