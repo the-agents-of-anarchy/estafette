@@ -52,7 +52,7 @@ use crate::node::{
     snapshot_due_after, taken_without_a_row_record,
 };
 use crate::payload::{DescribedPayload, OpenedPayload, ZERO_MAC};
-use crate::peers::{Effect, Peer, SeqHeld};
+use crate::peers::{Effect, Peer, WordsTaken};
 use crate::session_start::SessionNetwork;
 use crate::sidecar::{HeldSidecar, SEED_BYTES, claim};
 use crate::wire::{self, Introduce, IntroduceAck, Message, Version, message_id_text};
@@ -836,8 +836,8 @@ impl DirectRequester for Arc<ObserverHost> {
         }
     }
 
-    fn seq_held(&self, card: wire::WirePublicKey) -> SeqHeld {
-        self.rows.seq_held(card, self.now_ms())
+    fn words_taken(&self) -> WordsTaken {
+        self.rows.words_taken()
     }
 
     fn hand_answer(&self, answer: DirectAnswer) {
@@ -4670,7 +4670,8 @@ pub(crate) mod tests {
                 LINE_CLOCK_MS,
             ));
         }
-        drop(table.direct_contact_failed(card_of(2), LINE_CLOCK_MS, FailedContactKind::Send));
+        let left = table.words_taken();
+        drop(table.direct_contact_failed(card_of(2), LINE_CLOCK_MS, FailedContactKind::Send, left));
         table
             .admit_departure(
                 &wire::Departure {

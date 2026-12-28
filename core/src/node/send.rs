@@ -154,6 +154,7 @@ impl Node {
         let target = endpoint_id(&recipient).ok_or(ErrorCode::Unreachable)?;
         let id = message.id;
         let own_endpoint = self.client.watched_endpoint();
+        let left = self.state.words_taken();
         match self.client.send_message(target, message).await {
             Ok(ack) => {
                 self.state.contact_succeeded(recipient);
@@ -163,7 +164,7 @@ impl Node {
                 if !self.client.tells_of(recipient, &own_endpoint) {
                     self.state.probe_after_own_rebind(recipient);
                 } else if !self.state.is_unreachable_in_a_stop(&failure) {
-                    self.state.contact_failed(recipient);
+                    self.state.contact_failed(recipient, left);
                 }
                 Err(failure_error(&failure))
             }

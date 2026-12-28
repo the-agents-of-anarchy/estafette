@@ -6,7 +6,7 @@ use super::addresses::endpoint_id;
 use crate::event::{DirectEvent, Event};
 use crate::net::direct::{DirectClient, DirectError};
 use crate::net::endpoint::DialPauses;
-use crate::peers::SeqHeld;
+use crate::peers::WordsTaken;
 use crate::wire::{self, Introduce, IntroduceAck, Nonce};
 
 /// A direct request the loop queued, which a stopping node skips before sending it, or the answer to one that it applied, as a test of the node reads them.
@@ -76,16 +76,17 @@ impl DirectRequest {
     }
 }
 
-/// The answer to a direct request a node sent, for the loop that sent it to apply; that of an Introduce holds what it told of this node, none where it never left.
+/// The answer to a direct request a node sent, for the loop that sent it to apply; each holds how many words of its cards the node had taken as the request left, and that of an Introduce what it told of this node, none where it never left.
 pub enum DirectAnswer {
     Introduce {
         card: wire::WirePublicKey,
-        seq_held_at_send: SeqHeld,
+        left: WordsTaken,
         told: Option<Box<Introduce>>,
         answer: Result<IntroduceAck, DirectError>,
     },
     Probe {
         card: wire::WirePublicKey,
+        left: WordsTaken,
         answer: Result<(), DirectError>,
     },
 }
@@ -100,7 +101,7 @@ impl DirectAnswer {
                 kind: DirectContact::Introduce,
                 outcome: DirectOutcome::of(answer),
             },
-            Self::Probe { card, answer } => DirectExchange::Answered {
+            Self::Probe { card, answer, .. } => DirectExchange::Answered {
                 card: *card,
                 kind: DirectContact::Probe,
                 outcome: DirectOutcome::of(answer),
@@ -137,8 +138,8 @@ pub trait DirectRequester: Send + Sync + 'static {
     /// The introduction this node sends, and answers an Introduce with.
     fn introduction(&self) -> Introduce;
 
-    /// The highest seq this node holds for the card, which tells whether a Presence of the card was taken while an Introduce to it awaited its answer.
-    fn seq_held(&self, card: wire::WirePublicKey) -> SeqHeld;
+    /// How many words of its cards this node has taken, which tells whether one of a card was taken while a request to it awaited its answer.
+    fn words_taken(&self) -> WordsTaken;
 
     /// Hands the answer of a direct request this node sent to the loop that applies it.
     fn hand_answer(&self, answer: DirectAnswer);
@@ -180,7 +181,8 @@ async fn run_requests<R: DirectRequester>(
             }
             DirectRequest::SendProbe(card, nonce) => {
                 if let Some(answer) =
-                    answer_that_tells_of(card, &client, || probed(&client, card, nonce)).await
+                    answer_that_tells_of(card, &client, || probed(&requester, &client, card, nonce))
+                        .await
                 {
                     requester.hand_answer(answer);
                 }
@@ -212,7 +214,7 @@ async fn introduced(
     client: &DirectClient,
     card: wire::WirePublicKey,
 ) -> DirectAnswer {
-    let seq_held_at_send = requester.seq_held(card);
+    let left = requester.words_taken();
     let mut told = None;
     let answer = match endpoint_id(&card) {
         Some(id) => {
@@ -228,17 +230,23 @@ async fn introduced(
     };
     DirectAnswer::Introduce {
         card,
-        seq_held_at_send,
+        left,
         told,
         answer,
     }
 }
 
 /// What a Probe of the card with the nonce ends with.
-async fn probed(client: &DirectClient, card: wire::WirePublicKey, nonce: Nonce) -> DirectAnswer {
+async fn probed(
+    requester: &impl DirectRequester,
+    client: &DirectClient,
+    card: wire::WirePublicKey,
+    nonce: Nonce,
+) -> DirectAnswer {
+    let left = requester.words_taken();
     let answer = match endpoint_id(&card) {
         Some(id) => client.probe(id, nonce).await.map(|_acknowledged| ()),
         None => Err(DirectError::Unreachable),
     };
-    DirectAnswer::Probe { card, answer }
+    DirectAnswer::Probe { card, left, answer }
 }

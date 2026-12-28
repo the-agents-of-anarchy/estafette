@@ -56,7 +56,7 @@ use crate::payload::{
     DescribedPayload, OpenedPayload, PayloadDropRule, PayloadFacts, ZERO_MAC, ZERO_SIGNATURE,
 };
 use crate::peers::{
-    ContactSucceeded, Effect, FailedContactKind, MetMember, Operated, Peer, SeqHeld,
+    ContactSucceeded, Effect, FailedContactKind, MetMember, Operated, Peer, WordsTaken,
     announced_sender_handle,
 };
 use crate::session_start::NetworkKeeping;
@@ -527,12 +527,17 @@ impl NodeState {
         (self.clock)()
     }
 
-    /// Sets the peer Unreachable after a send to it failed, and hands the announcement of that to the presence loop.
-    pub(super) fn contact_failed(&self, card: wire::WirePublicKey) {
+    /// How many words of its cards this node has taken, for a request that leaves now.
+    pub(super) fn words_taken(&self) -> WordsTaken {
+        self.rows.words_taken()
+    }
+
+    /// Sets the peer Unreachable after a send to it failed, unless a word of it was taken since the send left, and hands the announcement of that to the presence loop.
+    pub(super) fn contact_failed(&self, card: wire::WirePublicKey, left: WordsTaken) {
         let now_ms = self.now_ms();
-        let effects = self
-            .rows
-            .change(|table| table.direct_contact_failed(card, now_ms, FailedContactKind::Send));
+        let effects = self.rows.change(|table| {
+            table.direct_contact_failed(card, now_ms, FailedContactKind::Send, left)
+        });
         self.hand_to_loop(LoopEvent::Effects { effects });
     }
 
@@ -760,8 +765,8 @@ impl DirectRequester for LoopRequests {
         self.state.introduction()
     }
 
-    fn seq_held(&self, card: wire::WirePublicKey) -> SeqHeld {
-        self.state.rows.seq_held(card, self.state.now_ms())
+    fn words_taken(&self) -> WordsTaken {
+        self.state.words_taken()
     }
 
     fn hand_answer(&self, answer: DirectAnswer) {

@@ -697,14 +697,14 @@ fn event_without_relays(
             answer:
                 DirectAnswer::Introduce {
                     card,
-                    seq_held_at_send,
+                    left,
                     told,
                     answer: Ok(ack),
                 },
         } if ack.handle.is_some() || is_listed(&card) => LoopEvent::Answered {
             answer: DirectAnswer::Introduce {
                 card,
-                seq_held_at_send,
+                left,
                 told,
                 answer: Ok(IntroduceAck {
                     addr: carried_address_without_relays(&ack.addr, down),
@@ -4200,10 +4200,7 @@ pub(super) mod tests {
         presence_loop.state.hand_to_loop(LoopEvent::Answered {
             answer: DirectAnswer::Introduce {
                 card: card(PEER_SEED),
-                seq_held_at_send: presence_loop
-                    .state
-                    .rows
-                    .seq_held(card(PEER_SEED), wall_clock_ms()),
+                left: presence_loop.state.rows.words_taken(),
                 told: None,
                 answer: Ok(IntroduceAck::from(peer_introduction(
                     Addr::from_endpoint_report(both_relays, [direct_address]),
@@ -4264,10 +4261,7 @@ pub(super) mod tests {
             QueuedIn::IntroduceAck => presence_loop.state.hand_to_loop(LoopEvent::Answered {
                 answer: DirectAnswer::Introduce {
                     card: card(seed),
-                    seq_held_at_send: presence_loop
-                        .state
-                        .rows
-                        .seq_held(card(seed), wall_clock_ms()),
+                    left: presence_loop.state.rows.words_taken(),
                     told: None,
                     answer: Ok(IntroduceAck::from(introduction)),
                 },
@@ -5303,12 +5297,14 @@ pub(super) mod tests {
         let scratch = Scratch::new("failure-queued").await;
         let peer = QuietNode::answering(PEER_SEED, &[]).await;
         let mut listing = LoopListingAPeer::at(&scratch, peer.introduction.clone()).await;
+        let words_taken = listing.presence_loop.state.rows.words_taken();
         listing
             .presence_loop
             .state
             .hand_to_loop(LoopEvent::Answered {
                 answer: DirectAnswer::Probe {
                     card: card(PEER_SEED),
+                    left: words_taken,
                     answer: Err(DirectError::Unreachable),
                 },
             });

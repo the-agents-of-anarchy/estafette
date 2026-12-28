@@ -19,7 +19,7 @@ use crate::net::direct::ClientTimeouts;
 use crate::net::direct::HeldConnections;
 use crate::payload::{DescribedPayload, PayloadDropRule};
 use crate::peers::{
-    ContactSucceeded, Effect, FailedContactKind, Operated, PeerTable, SeqHeld, TableChange,
+    ContactSucceeded, Effect, FailedContactKind, Operated, PeerTable, TableChange, WordsTaken,
 };
 #[cfg(test)]
 use crate::test_waits::found_within;
@@ -123,9 +123,9 @@ impl PeerRows {
         query(&self.table())
     }
 
-    /// The highest seq the table holds for the card.
-    pub(crate) fn seq_held(&self, card: wire::WirePublicKey, now_ms: u64) -> SeqHeld {
-        self.table().seq_held(card, now_ms)
+    /// How many words of its cards the table has taken, for a request that leaves now.
+    pub(crate) fn words_taken(&self) -> WordsTaken {
+        self.table().words_taken()
     }
 
     /// Runs one operation on the locked table, returning what it gave once the lock is released.
@@ -227,29 +227,30 @@ impl PeerRows {
         match answer {
             DirectAnswer::Introduce {
                 card,
-                seq_held_at_send,
+                left,
                 told: _,
                 answer: Ok(ack),
-            } => {
-                sparing_the_answering_connection(self.change(|table| {
-                    table.receive_introduce_ack(card, &ack, seq_held_at_send, now_ms)
-                }))
-            }
+            } => sparing_the_answering_connection(
+                self.change(|table| table.receive_introduce_ack(card, &ack, left, now_ms)),
+            ),
             DirectAnswer::Introduce {
                 card,
+                left,
+                told: _,
                 answer: Err(_),
-                ..
             } => self.change(|table| {
-                table.direct_contact_failed(card, now_ms, FailedContactKind::Introduce)
+                table.direct_contact_failed(card, now_ms, FailedContactKind::Introduce, left)
             }),
             DirectAnswer::Probe {
                 card,
+                left,
                 answer: Err(_),
             } => self.change(|table| {
-                table.direct_contact_failed(card, now_ms, FailedContactKind::Probe)
+                table.direct_contact_failed(card, now_ms, FailedContactKind::Probe, left)
             }),
             DirectAnswer::Probe {
                 card,
+                left: _,
                 answer: Ok(()),
             } => {
                 self.change(|table| {
