@@ -799,6 +799,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn doubled_key_decision_9_a_request_heard_after_the_ask_counts_with_the_presence_of_its_session()
+     {
+        let scratch = Scratch::new("request-after-ask").await;
+        let mut doubled = BesideAnotherSession::started(&scratch).await;
+
+        doubled.hears(request_of_a_session).await;
+        doubled.asks_everyone_after_the_span().await;
+        doubled.next_seq = FROZEN_CLOCK_MS + 1001;
+        doubled.hears(request_of_a_session).await;
+        doubled.clock.move_forward(SPEC_HEARD_OVER);
+        doubled
+            .hears(|seq| presence_of_a_session(Some(FROZEN_CLOCK_MS + 1000), OTHER_ADDRESS, seq))
+            .await;
+
+        next_recorded(&mut doubled.events, SUPERSEDED)
+            .await
+            .or_fail_the_test();
+        drop(scratch);
+    }
+
+    #[tokio::test]
     async fn doubled_key_decision_9_of_two_sessions_that_joined_at_once_the_one_at_the_larger_address_stays()
      {
         let same_join = Some(FROZEN_CLOCK_MS);
