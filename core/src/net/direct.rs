@@ -1102,7 +1102,7 @@ struct LockedSlot<'slot> {
 /// A request on its way out: a Message, or a question put to the peer's session.
 enum Outgoing<'ask> {
     Message(Message),
-    Question(Question<'ask>),
+    Question(Question<'ask>, SecondTry<'ask>),
 }
 
 impl Outgoing<'_> {
@@ -1110,31 +1110,35 @@ impl Outgoing<'_> {
     const fn summary(&self) -> RequestSummary {
         match self {
             Self::Message(message) => RequestSummary::Message(message.id),
-            Self::Question(question) => question.kind,
+            Self::Question(question, _second_try) => question.summary(),
         }
     }
 }
 
-/// A Probe or an Introduce, composed each time its connection is in hand, so nothing this node said during the dial is newer than it.
-struct Question<'ask> {
-    kind: RequestSummary,
-    compose: Box<dyn FnMut() -> Request + Send + 'ask>,
-    second_try: SecondTry<'ask>,
+/// A Probe with its nonce, or an Introduce composed each time its connection is in hand, so nothing this node said during the dial is newer than it.
+enum Question<'ask> {
+    Probe(Nonce),
+    Introduce(Box<dyn FnMut() -> wire::Introduce + Send + 'ask>),
 }
 
-impl<'ask> Question<'ask> {
-    /// The Probe with the nonce, put once more when the closure says that a later session is held.
-    fn probe(nonce: Nonce, a_later_session_is_held: impl FnOnce() -> bool + Send + 'ask) -> Self {
-        Self {
-            kind: RequestSummary::Probe,
-            compose: Box::new(move || {
-                Request::Probe(Probe {
-                    v: Version::CURRENT,
-                    nonce,
-                    mac: ZERO_MAC,
-                })
+impl Question<'_> {
+    /// The kind of the request that puts it.
+    const fn summary(&self) -> RequestSummary {
+        match self {
+            Self::Probe(_nonce) => RequestSummary::Probe,
+            Self::Introduce(_compose) => RequestSummary::Introduce,
+        }
+    }
+
+    /// The request that puts it now.
+    fn request(&mut self) -> Request {
+        match self {
+            Self::Probe(nonce) => Request::Probe(Probe {
+                v: Version::CURRENT,
+                nonce: *nonce,
+                mac: ZERO_MAC,
             }),
-            second_try: SecondTry::due_when(a_later_session_is_held),
+            Self::Introduce(compose) => Request::Introduce(compose()),
         }
     }
 }
@@ -1424,7 +1428,10 @@ impl DirectClient {
     ) -> Result<ProbeAck, DirectError> {
         self.exchange(
             to,
-            Outgoing::Question(Question::probe(nonce, a_later_session_is_held)),
+            Outgoing::Question(
+                Question::Probe(nonce),
+                SecondTry::due_when(a_later_session_is_held),
+            ),
             AckDue::FromTheCall(self.timeouts.probe),
             |response| match response {
                 Response::ProbeAck(ack) if ack.nonce == nonce => {
@@ -1447,15 +1454,14 @@ impl DirectClient {
         &self,
         to: EndpointId,
         a_later_session_is_held: impl FnOnce() -> bool + Send,
-        mut compose: impl FnMut() -> wire::Introduce + Send,
+        compose: impl FnMut() -> wire::Introduce + Send,
     ) -> Result<IntroduceAck, DirectError> {
         self.exchange(
             to,
-            Outgoing::Question(Question {
-                kind: RequestSummary::Introduce,
-                compose: Box::new(move || Request::Introduce(compose())),
-                second_try: SecondTry::due_when(a_later_session_is_held),
-            }),
+            Outgoing::Question(
+                Question::Introduce(Box::new(compose)),
+                SecondTry::due_when(a_later_session_is_held),
+            ),
             AckDue::FromTheConnection(self.timeouts.ack),
             |response| match response {
                 Response::IntroduceAck(ack) => Ok((SentOutcome::Acknowledged, ack)),
@@ -1563,18 +1569,14 @@ impl DirectClient {
                     Ok(first)
                 }
             }
-            Outgoing::Question(Question {
-                kind: _,
-                mut compose,
-                mut second_try,
-            }) => {
+            Outgoing::Question(mut question, mut second_try) => {
                 let goes_on = AnsweredByAnother::GoesOnToALaterSession(&mut second_try);
                 let connected = self
                     .in_hand_by(connection_due, self.connection_at_once(to, goes_on))
                     .await?;
                 let ack_due = ack_due_from_now();
                 let first = self
-                    .carried(to, &seal(compose())?, connected, ack_due)
+                    .carried(to, &seal(question.request())?, connected, ack_due)
                     .await;
                 let was_turned_away = first.was_refused() || first.lost_its_connection();
                 if !(was_turned_away && second_try.take()) {
@@ -1583,7 +1585,7 @@ impl DirectClient {
                 let dialing = self.connection_at_once(to, AnsweredByAnother::GoesOn);
                 match self.in_hand_by(self.redial_due(ack_due), dialing).await {
                     Ok(connected) => Ok(self
-                        .carried(to, &seal(compose())?, connected, ack_due)
+                        .carried(to, &seal(question.request())?, connected, ack_due)
                         .await),
                     Err(_unreachable) => Ok(first),
                 }
@@ -6216,7 +6218,7 @@ pub(crate) mod tests {
                 .client
                 .exchange_over_a_connection(
                     peer,
-                    Outgoing::Question(Question::probe(PROBE_NONCE, || false)),
+                    Outgoing::Question(Question::Probe(PROBE_NONCE), SecondTry::due_when(|| false)),
                     AckDue::FromTheCall(SPEC_PROBE_TIMEOUT),
                 )
                 .await
