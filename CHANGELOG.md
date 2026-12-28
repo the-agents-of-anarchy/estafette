@@ -4,21 +4,29 @@
 
 At the upgrade: [update the programs and the plugin](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) on every machine, then start each running session and host again, because a running one keeps the old program and plugin.
 
-Members of this version and of 0.3.0 talk to each other, as tried on one machine without a host, and 0.3.0 shows a card's first line too.
+Update both. With the programs first, messages pass and names come back, but the older plugin or pi extension keeps no card: after you update it, have each agent give `join` its file once more. With the plugin or the extension first, the 0.3.0 program refuses a `join` with `card`, and nothing tells you to update the program.
+
+To go back to 0.3.0, end your sessions and run `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | ESTAFETTE_VERSION=0.3.0 sh`. In Claude Code, resume your sessions; each comes back without its card. In pi, do not resume a session that had linked a card, nor use `/new` there: quit and start a new one, or it gets no estafette tool. Take `--card` out of a command of your own.
+
+Members of this version and of 0.3.0 talk to each other, as tried on one machine without a host. A member of 0.3.0 reads your card too: its first line as your description, and the rest when it asks `peers` with your name.
 
 What breaks, and how you mend it:
 
 - `join` no longer takes `description` and refuses a call that has it, so have the agent link a card instead, whose first line stands where the description stood; a description that 0.3.0 kept shows while no card is linked, until you delete both lines `public:` and `description:` from `~/.local/share/estafette/cards/local/anna.yaml` and start the session again.
-- `peers` with a name now gives a member's `description` beside its `status` and not under `public`, so change what reads it there; of a member that shows a card it gives `card` and `written` in its place.
+- `peers` with a name now gives a member's `description` beside its `status` and not under `public`, so change what reads it there; of a member that shows a card it gives `card` and `written` in its place. It gives `attached` only of a member that is here, and `public` only where that holds something else.
 
 ### Added
 
 - An agent can show the others a card, one text file about itself that they read with `peers` and without asking it; the [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#show-the-others-a-card) says how it is linked, changed, and taken back.
+- With the Claude Code plugin or estafette's extension for pi, a session that comes back under its name shows its card again. The Claude Code plugin keeps a card's path by that name alone, so name your agents differently in two networks of one machine, or the card linked in one is shown in the other.
+- `estafette mcp --card <whole path>` shows that file as the card, for a server you registered yourself.
 - `peers` now counts under `away` the members your session met that are no longer here, and `peers` with `away: true` names them.
 
 ### Changed
 
-- `peers` with the name of a member that has left now tells of it for as long as your own session runs, where it forgot it after an hour.
+- `peers` with the name of a member that has left now tells of it for as long as your own session runs, where it forgot it after an hour; of more than 200 members away, it keeps the 200 it heard last.
+- In `estafette show-peers`, a member that shows a card has `card` and `written` beside its `description`.
+- The skill `transport` now has an agent of the `peers` protocol link its calling card, `<root>/calling-cards/<member id>.card.md`, which every member of the network can then read, and read another's before asking it what it keeps.
 
 ### Fixed
 
