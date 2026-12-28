@@ -223,6 +223,12 @@ impl fmt::Display for MisplacedSecretLine {
 
 impl std::error::Error for MisplacedSecretLine {}
 
+/// Whether the text holds the start of a line that hands a secret over, of any version and in any case.
+#[must_use]
+pub fn holds_a_secret_line(text: &str) -> bool {
+    SECRET_LINES.into_iter().any(|line| line.starts_in(text))
+}
+
 /// Refuses a path that holds the start of a line with a secret in it.
 ///
 /// # Errors

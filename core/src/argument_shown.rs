@@ -1,5 +1,10 @@
 //! What a refusal shows of an argument that may hold a secret put there by a slip.
 
+use std::borrow::Cow;
+use std::path::Path;
+
+use estafette_trace::holds_a_secret_line;
+
 /// What a refusal shows in place of an argument which may hold a secret.
 pub const ARGUMENT_NOT_SHOWN: &str = "<an argument which may hold a secret, not shown>";
 /// How many hexadecimal digits in a row make an argument one that may hold a part of a secret, as a line cut or wrapped on its way leaves one.
@@ -19,5 +24,16 @@ pub fn shown_in_a_refusal(argument: &str) -> &str {
         ARGUMENT_NOT_SHOWN
     } else {
         argument
+    }
+}
+
+/// What a refusal shows of the path: the path, a long run of digits in it too, or that it is not shown where it holds the start of a line with a secret in it.
+#[must_use]
+pub fn path_shown_in_a_refusal(path: &Path) -> Cow<'_, str> {
+    let shown = path.to_string_lossy();
+    if holds_a_secret_line(&shown) {
+        Cow::Borrowed(ARGUMENT_NOT_SHOWN)
+    } else {
+        shown
     }
 }

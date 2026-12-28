@@ -1705,6 +1705,50 @@ fn given_to_a_tool_as_a_name_is_refused_and_not_repeated_decision_6() {
     assert_eq!(listed.lines().count(), 1, "{listed}");
 }
 
+#[test]
+fn given_as_the_path_of_a_card_is_refused_and_not_repeated_of_a_key_is_handed_in_decision_4() {
+    let secret = bytes_of(SECRET_SEED);
+    let home = Home::empty("line-as-card");
+    let mut session = home.start_session("session", &[]);
+    session.shake_hands();
+
+    for line in lines_put_where_a_path_belongs() {
+        for card in [line.text.clone(), format!("/{}.card.md", line.text)] {
+            let call = ("join", json!({"name": "ana", "new": true, "card": card}));
+            assert_refused_and_not_repeated(&mut session, &secret, call);
+        }
+    }
+}
+
+#[test]
+fn that_is_a_key_given_as_the_card_of_the_start_is_told_nowhere_of_a_key_is_handed_in_decision_4() {
+    let secret = bytes_of(SECRET_SEED);
+    let [_, _, digits] = text_forms_of(&secret);
+    let home = Home::empty("key-as-card");
+    let key = format!("estafette-key-1:{digits}");
+    let mut session = home.start_session("session", &[DEBUG, "--card", &key]);
+    session.shake_hands();
+
+    let joined = session.call("join", &json!({"name": "ana", "new": true}));
+    let listed = session.call("peers", &json!({}));
+
+    assert_eq!(joined["joined"], json!("ana"));
+    assert!(
+        [&joined, &listed].iter().any(|answer| answer["note"]
+            .as_str()
+            .is_some_and(|note| note.contains("may hold a secret, not shown> is not."))),
+        "no note tells of the refused card"
+    );
+    let mut told = home.trace_texts();
+    assert!(!told.is_empty(), "no trace");
+    told.extend([
+        joined.to_string(),
+        listed.to_string(),
+        session.standard_error(),
+    ]);
+    assert_no_text_holds_the_secret(&secret, &told, "a key as the card of the start");
+}
+
 /// The most characters a handle has before a suffix is assigned to it.
 const LONGEST_HANDLE: usize = 32;
 

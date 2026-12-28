@@ -27,8 +27,8 @@ pub use environment::{
     INSIDE_CLAUDE_CODE_VARIABLE, INVITATION_PREFIX, INVITATION_VARIABLE, KEY_VARIABLE,
     MEMBER_KEY_PREFIX, MESSAGING_SOCKET_VARIABLE, MESSAGING_TOKEN_VARIABLE, MisplacedSecretLine,
     OWNER_KEY_VARIABLE, OWNER_LINE_PREFIX, RUNTIME_DIRECTORY_VARIABLE, SETUP_LINE_PREFIX,
-    TEMPORARY_DIRECTORY_VARIABLE, VARIABLES, Variable, WEB_PROXY_VARIABLES, process_variable,
-    require_no_misplaced_secret_line, require_path_without_a_secret_line,
+    TEMPORARY_DIRECTORY_VARIABLE, VARIABLES, Variable, WEB_PROXY_VARIABLES, holds_a_secret_line,
+    process_variable, require_no_misplaced_secret_line, require_path_without_a_secret_line,
 };
 pub use files::{PRODUCT_NAME, Program, run_name_pattern};
 pub use run::{BridgeRun, EstafetteRun};

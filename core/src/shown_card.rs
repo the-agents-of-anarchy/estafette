@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 use tokio::sync::Notify;
 use tokio::task::{JoinHandle, spawn_blocking};
 
+use crate::argument_shown::path_shown_in_a_refusal;
 use crate::card::{DESCRIPTION_FIELD, OWN_PUBLIC_MAX_BYTES, PublicMapping};
 use crate::clock::{MonotonicTime, before_deadline, later_by};
 use crate::local_time::local_time_text;
@@ -484,7 +485,7 @@ pub enum CardFault {
 
 impl fmt::Display for CardRefused {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let path = self.path.display();
+        let path = path_shown_in_a_refusal(&self.path);
         match &self.fault {
             CardFault::Unreadable { cause } => {
                 write!(formatter, "The card {path} cannot be read: {cause}.")
