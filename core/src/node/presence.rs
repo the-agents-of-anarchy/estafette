@@ -3283,6 +3283,11 @@ pub(super) mod tests {
         Payload::Presence(unattached_presence_of(seed, handle, public, seq))
     }
 
+    /// The address of a card that names the unreachable relay and no direct address.
+    fn at_the_unreachable_relay() -> Addr {
+        Addr::from_endpoint_report([UNREACHABLE_RELAY.to_owned()], [])
+    }
+
     /// The Presence of the seed's card while no client is attached to its inbox.
     fn unattached_presence_of(seed: u8, handle: &str, public: &[u8], seq: u64) -> Presence {
         Presence {
@@ -3291,7 +3296,7 @@ pub(super) mod tests {
             handle: handle.to_owned(),
             public: public.to_vec(),
             attached: false,
-            addr: Addr::from_endpoint_report([UNREACHABLE_RELAY.to_owned()], []),
+            addr: at_the_unreachable_relay(),
             seq,
             mac: ZERO_MAC,
             sig: ZERO_SIGNATURE,
@@ -4226,11 +4231,13 @@ pub(super) mod tests {
     async fn reports_and_presences_sent_for_a_relayed_presence(
         (member, events): (&Member, &mut UnboundedReceiver<RecordedEvent>),
         witness: &Witness,
-        (seed, handle, seq): (u8, &str, u64),
+        (seed, handle, seq, addr): (u8, &str, u64, Addr),
     ) -> [usize; 2] {
-        witness
-            .broadcast_as(seed, presence_of(seed, handle, WITNESS_PUBLIC, seq))
-            .await;
+        let relayed = Presence {
+            addr,
+            ..unattached_presence_of(seed, handle, WITNESS_PUBLIC, seq)
+        };
+        witness.broadcast_as(seed, Payload::Presence(relayed)).await;
         let first_stale_seq = seq.saturating_sub(FROZEN_CLOCK_MS);
         let mut recorded = Vec::new();
         for stale_seq in [first_stale_seq, first_stale_seq.saturating_add(1)] {
@@ -4293,7 +4300,7 @@ pub(super) mod tests {
                 reports_and_presences_sent_for_a_relayed_presence(
                     (&member, &mut events),
                     &witness,
-                    (MARKER_SEED, MARKER_HANDLE, seq),
+                    (MARKER_SEED, MARKER_HANDLE, seq, at_the_unreachable_relay()),
                 )
                 .await,
             );
@@ -4316,7 +4323,12 @@ pub(super) mod tests {
                 reports_and_presences_sent_for_a_relayed_presence(
                     (&member, &mut events),
                     &witness,
-                    (MARKER_SEED, MARKER_HANDLE, return_seq),
+                    (
+                        MARKER_SEED,
+                        MARKER_HANDLE,
+                        return_seq,
+                        at_the_unreachable_relay(),
+                    ),
                 )
                 .await,
             );
@@ -4334,11 +4346,47 @@ pub(super) mod tests {
         let after_the_interval = reports_and_presences_sent_for_a_relayed_presence(
             (&member, &mut events),
             &witness,
-            (SECOND_MARKER_SEED, MARKER_HANDLE, FROZEN_CLOCK_MS),
+            (
+                SECOND_MARKER_SEED,
+                MARKER_HANDLE,
+                FROZEN_CLOCK_MS,
+                at_the_unreachable_relay(),
+            ),
         )
         .await;
 
         assert_eq!(after_the_interval, [1, 0]);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_member_announces_itself_for_a_card_at_other_direct_addresses_and_not_again_at_the_same()
+     {
+        let scratch = Scratch::new("at-other-addresses").await;
+        let (member, mut events, clock, witness) = member_that_may_announce_at_once(&scratch).await;
+        let moved = Addr::from_endpoint_report(
+            [UNREACHABLE_RELAY.to_owned()],
+            [REPLAY_DIRECT_ADDRESS.parse().unwrap()],
+        );
+
+        let mut sent = Vec::new();
+        for (seq, addr) in
+            SEQS_OF_THE_RETURNS
+                .into_iter()
+                .zip([at_the_unreachable_relay(), moved.clone(), moved])
+        {
+            sent.push(
+                reports_and_presences_sent_for_a_relayed_presence(
+                    (&member, &mut events),
+                    &witness,
+                    (MARKER_SEED, MARKER_HANDLE, seq, addr),
+                )
+                .await,
+            );
+            clock.move_forward(SPEC_REANNOUNCE_INTERVAL);
+        }
+
+        assert_eq!(sent, [[1, 0], [0, 1], [0, 0]]);
         drop(scratch);
     }
 
