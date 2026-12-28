@@ -1028,10 +1028,14 @@ pub(crate) mod tests {
 
         /// Waits on this thread until no look is held.
         fn wait_until_let_go(&self) {
-            drop(
-                self.let_go
-                    .wait_timeout_while(self.is_held.lock().unwrap(), HELD_AT_MOST, |held| *held)
-                    .unwrap(),
+            let (is_held, waited) = self
+                .let_go
+                .wait_timeout_while(self.is_held.lock().unwrap(), HELD_AT_MOST, |held| *held)
+                .unwrap();
+            drop(is_held);
+            assert!(
+                !waited.timed_out(),
+                "no release of the held look within {HELD_AT_MOST:?}"
             );
         }
 
