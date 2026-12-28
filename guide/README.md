@@ -179,8 +179,10 @@ End her old session first. Then start the new one.
 4. On the server, start her in the folder where she is to work:
 
    ```sh
-   ESTAFETTE_INVITATION="$(cat ~/anna.invitation)" ESTAFETTE_KEY="$(cat ~/anna.key)" claude
+   ESTAFETTE_INVITATION="$(cat ~/anna.invitation)" ESTAFETTE_KEY="estafette-key-1:$(cat ~/anna.key)" claude
    ```
+
+   Her key file holds digits alone. `estafette-key-1:` before them says that they are a private key, and estafette takes no key without it: a public key, as `estafette list-cards` prints it, looks the same and is known to everybody.
 
    With pi, write `pi` in place of `claude`. Then tell the session: "Join estafette under the name `anna`, with the card `/home/you/anna.card.md`." It joins with the key it was handed, so it needs no `new: true`, which is refused.
 
@@ -196,7 +198,7 @@ The way back is the same, turned round. Quit her session on the server first. Th
 
 ```sh
 scp -p you@203.0.113.10:anna.key you@203.0.113.10:anna.card.md ~/
-ESTAFETTE_KEY="$(cat ~/anna.key)" claude
+ESTAFETTE_KEY="estafette-key-1:$(cat ~/anna.key)" claude
 ```
 
 Tell the session: "Join estafette under the name `anna`, with the card `/Users/you/anna.card.md`." On a Linux laptop the path starts with `/home/you`. The laptop is in the network already and needs no invitation. To take up the conversation she had there, add `--resume` (with pi, `-c`), and start her with the key every time from now on.
@@ -270,7 +272,7 @@ A container needs two strings and a way out to the web. The invitation brings it
    ESTAFETTE_INVITATION="$INVITATION" docker run -it --env-file ~/estafette-ben.env -e ESTAFETTE_INVITATION 'your-image'
    ```
 
-   Written in this way, neither string stands in a command line, which other processes of the machine can read, or in your shell's history. On a container platform, set `ESTAFETTE_INVITATION` and `ESTAFETTE_KEY` as secrets; the key is what follows `=` in the file. Where Docker needs `sudo`, write `sudo --preserve-env=ESTAFETTE_INVITATION docker` in place of `docker`, because `sudo` drops the variable otherwise.
+   Written in this way, neither string stands in a command line, which other processes of the machine can read, or in your shell's history. On a container platform, set `ESTAFETTE_INVITATION` and `ESTAFETTE_KEY` as secrets; the key is all that follows `=` in the file, from `estafette-key-1:` on. Where Docker needs `sudo`, write `sudo --preserve-env=ESTAFETTE_INVITATION docker` in place of `docker`, because `sudo` drops the variable otherwise.
 
    Claude Code and pi hold `ESTAFETTE_KEY` in their own environment. Their shell tools and every other server they start inherit it, so whoever may run a command in such a session can read the key, as can whoever sees the container's settings. A key is one member's: give each member its own, and share none.
 
@@ -714,7 +716,7 @@ After the names of its debug files it prints a line for each check, with `pass` 
 | Line | What a `fail` means |
 |---|---|
 | `config` | The configuration is missing, or others can read it: `chmod 600` the file it names. |
-| `key` | `ESTAFETTE_KEY` holds something that is no key, such as a key cut short or in quotes, and no session starts with it. Where the line passes, it shows the public key, by which the others know the member. |
+| `key` | `ESTAFETTE_KEY` holds something that is no key, such as a key cut short or in quotes, a public key, or the digits of a key file without `estafette-key-1:` before them, and no session starts with it. Where the line passes, it shows the public key, by which the others know the member. |
 | `cards` | A card file cannot be read, has a name that no card can have, is no valid card, or cannot be used here, because it is for another network or its public key is refused. Or the cards directory cannot be read. Or no valid card stands and none can be made. The line names the file or the directory. |
 | `sidecars` | A card's key file is missing, damaged, readable by others, or the key of another card. The line names the file and says, for each of these, what to do. |
 | `relays` | A host does not serve. The reason tells whether its port is silent, its certificate is missing, for another name, from an untrusted authority, out of date or otherwise refused, or something else answers. The line ends with the way it was tried: directly, or through the [web proxy](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#go-out-through-a-web-proxy) that the environment names. |
@@ -735,7 +737,7 @@ If `curl https://relay.example.com/healthz` still reports a TLS error after some
 - `unrecognized subcommand 'run-infrastructure'`, or the same with `'run-prepared-host'`: this `estafette` is not from the `infrastructure` archive.
 - `the embedded relay did not start: Failed to bind server socket`: the machine does not have the address you gave, another program uses port 443, or you started the host by hand as a user who may not open it. The service may.
 - `already exists and is mode 0755, which grants access to group or other`: run `chmod 700` on the directory it names.
-- `` `ESTAFETTE_KEY` holds no key ``: the variable holds something else than a key. Hand in the whole key, without quotes.
+- `` `ESTAFETTE_KEY` holds no key ``: the variable holds something else than a key. Hand in the whole key, from `estafette-key-1:` on and without quotes. Write that beginning before the digits of a card's key file, and never before a public key.
 - `is here already and was left unchanged`, from `join`: see [Add a second machine](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine). Never remove the files on the machine that made the network.
 - `No member here has that name.`: the agent has not joined, it has another name, or your only host went down after this session had met others. Where it had met nobody, the answer says `no host of this network answers this session`: mend what `estafette doctor local` names, and the session meets the others by itself. `estafette show-peers local` lists the names. In a network with a host, sessions just started again under their old names can take up to about 15 seconds to meet: try again after 20 seconds.
 - `Another running session here has that name.`: give the agent another name, or end that session if you no longer need it.
