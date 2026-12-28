@@ -3477,16 +3477,24 @@ pub(crate) mod tests {
                     .await
                     .unwrap();
                 clock.release_into_leaping();
-                answer_on(&introducing, introduce_from_neighbor()).await;
-                let closed = tokio::time::timeout(SUPERSEDED_CLOSE_WAIT, earlier.closed()).await;
+                let closed = found_within(
+                    SUPERSEDED_CLOSE_WAIT,
+                    "close of the earlier connection at an Introduce that finds nothing come on it since the last sample",
+                    async || {
+                        answer_on(&introducing, introduce_from_neighbor()).await;
+                        earlier.close_reason()
+                    },
+                )
+                .await;
                 interrupt.send(()).unwrap_or_default();
                 closed
             }
         );
 
         tail_result.unwrap();
-        let Ok(iroh::endpoint::ConnectionError::ApplicationClosed(close)) = earlier_closed else {
-            panic!("the observer kept the earlier connection: {earlier_closed:?}");
+        let earlier_closed = earlier_closed.or_fail_the_test();
+        let iroh::endpoint::ConnectionError::ApplicationClosed(close) = earlier_closed else {
+            panic!("the observer did not close the earlier connection: {earlier_closed:?}");
         };
         assert_eq!(
             close.error_code,
@@ -3780,7 +3788,6 @@ pub(crate) mod tests {
                         .unwrap(),
                 )
                 .await;
-            answer_on(&live_direct, probe_from_neighbor()).await;
             events_before_the_observer_accepts_the_neighbors_presence_at_seq(
                 &neighbor,
                 &mut recorded,
@@ -3789,6 +3796,7 @@ pub(crate) mod tests {
             .await;
             observer_clock
                 .move_forward(SPEC_GONE_PROCESS_SILENCE.saturating_add(HEARING_SAMPLE_INTERVAL));
+            answer_on(&live_direct, probe_from_neighbor()).await;
             if !live_connections_report_a_selected_path(&register, gone_process_connection) {
                 abandon_attempt(earlier, interrupt).await;
                 return None;

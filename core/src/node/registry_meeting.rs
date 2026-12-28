@@ -262,12 +262,11 @@ impl PresenceLoop {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::BTreeSet;
     use std::fs;
     use std::net::{SocketAddr, UdpSocket};
     use std::num::NonZeroU16;
-    use std::ops::ControlFlow;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -306,7 +305,7 @@ mod tests {
         NEIGHBOR_UP, PAYLOAD_BROADCAST, PEER, PRESENCE_REQUEST_KIND, SECOND_HANDLE, SECOND_PUBLIC,
         SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch, WITNESS_SEED, Witness, idle_presence_loop,
         inbox_frames, infrastructure_of, keys, spawn_member, start_members, start_members_reaching,
-        unreachable_about,
+        taken_through, unreachable_about,
     };
     use crate::payload::{ZERO_MAC, ZERO_SIGNATURE};
     use crate::peers::Status;
@@ -503,7 +502,7 @@ mod tests {
     /// The seed of a card nobody holds, which the flood tells of.
     const PEER_SEED: u8 = 97;
     /// The longest a dialed session takes to become a neighbor, or a neighbor whose endpoint closed to be told gone.
-    const NEIGHBOR_WAIT: Duration = Duration::from_secs(15);
+    pub const NEIGHBOR_WAIT: Duration = Duration::from_secs(15);
 
     /// The longest a session takes to bind its endpoint and join the topic.
     const SESSION_WAIT: Duration = Duration::from_secs(10);
@@ -1387,24 +1386,17 @@ mod tests {
     }
 
     /// The loop once it has taken the wake that tells it of the neighbor.
-    async fn told_of(
-        mut presence_loop: Box<PresenceLoop>,
+    pub async fn told_of(
+        presence_loop: Box<PresenceLoop>,
         neighbor: EndpointId,
     ) -> Box<PresenceLoop> {
-        loop {
-            let wake = presence_loop.next_wake().await;
-            let tells = matches!(
-                &wake,
+        taken_through(presence_loop, |wake| {
+            matches!(
+                wake,
                 Wake::Topic(Some(Ok(GossipEvent::NeighborUp(node)))) if *node == neighbor
-            );
-            let ControlFlow::Continue(after) = presence_loop.take(wake).await else {
-                panic!("the topic closed before it told of the neighbor");
-            };
-            if tells {
-                return after;
-            }
-            presence_loop = after;
-        }
+            )
+        })
+        .await
     }
 
     /// The longest a member takes to read all it held unread when its topic lagged, thousands of payloads, on a machine that runs other tests beside it.

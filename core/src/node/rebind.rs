@@ -812,7 +812,7 @@ pub(super) mod tests {
         BoundEndpoint, DIRECT_ALPN, LocationHash, NodeEndpoint, RebindCause, SHUTDOWN_BOUND,
         StartedRouter, TransportRecord,
     };
-    use crate::net::gossip::tests::SPEC_JOIN_TIMEOUT;
+    use crate::net::gossip::tests::{SPEC_JOIN_TIMEOUT, event_where};
     use crate::net::gossip::{GossipEvent, NetworkTopic};
     use crate::net::placement::{ChosenPlacement, EndpointPlacement};
     use crate::net::relay_check::{RelayCheck, relay_check_as_a_member};
@@ -830,10 +830,11 @@ pub(super) mod tests {
         config_with_hosts, entry_meeting_within, entry_wait_missed, frozen_clock,
         idle_presence_loop, inbox_frames, infrastructure_of, joined_and_asked_for_presence, keys,
         lookup_entry, member_that_learned_a_host, message_to, presence_from, presence_request_by,
-        relay_url, settable_clock, short_peer_id, spawn_member, start_members,
-        start_members_reaching, status_within, unreachable_about,
+        relay_url, second_reader_of, settable_clock, short_peer_id, spawn_member, start_members,
+        start_members_reaching, status_within, taken_through, unreachable_about,
+        wake_ready_at_once, woken_by,
     };
-    use crate::node::presence::{LoopEvent, Node, NodeState, RunningLoop, presence_request};
+    use crate::node::presence::{LoopEvent, Node, NodeState, RunningLoop, Wake, presence_request};
     use crate::payload::{OpenedPayload, ToldPublicFacts, ZERO_MAC, ZERO_SIGNATURE};
     use crate::peers::{Effect, Status};
     use crate::port_for_one_test::port_for_one_test;
@@ -6618,6 +6619,195 @@ pub(super) mod tests {
                 now = next_payload;
             }
         }
+    }
+
+    #[tokio::test]
+    async fn d46_a_failed_request_told_after_a_member_stood_still_is_judged_once_the_payload_that_came_meanwhile_is_heard()
+     {
+        let scratch = Scratch::new("still-failed").await;
+        let clock = StandingClock::standing_now();
+        let (mut presence_loop, witness) = silent_loop_and_a_witness(&scratch, &clock).await;
+        member_neighbor_of(&mut presence_loop).await;
+        let (report, kept) = events_kept();
+        presence_loop.report = report;
+        let words_taken_at_send = presence_loop.state.rows.words_taken();
+        payload_waits_for(&presence_loop, &witness).await;
+        clock.move_forward(SPEC_DEAF_TIMEOUT);
+
+        let after_the_answer = answered_within(
+            PAYLOAD_WAIT,
+            "failed request taken by the loop",
+            Box::pin(taken_through(
+                woken_by(
+                    presence_loop,
+                    Wake::Loop(LoopEvent::Answered {
+                        answer: DirectAnswer::Probe {
+                            card: card(PEER_SEED),
+                            words_taken_at_send,
+                            answer: Err(DirectError::Unreachable),
+                        },
+                    }),
+                ),
+                |wake| matches!(wake, Wake::Loop(LoopEvent::Answered { .. })),
+            )),
+        )
+        .await
+        .or_fail_the_test();
+
+        assert_eq!(
+            status_listed(&after_the_answer.state.rows),
+            Status::Unreachable
+        );
+        assert_eq!(unreachable_told(&kept), 1);
+        drop(scratch);
+    }
+
+    /// The loop once it has begun the look of a member whose silence has lasted the deaf timeout.
+    async fn at_the_look_of_a_silent_member(
+        mut presence_loop: Box<PresenceLoop>,
+    ) -> Box<PresenceLoop> {
+        while presence_loop.rebinding.look.is_none() {
+            let wake = presence_loop.next_wake().await;
+            let ControlFlow::Continue(after) = presence_loop.take(wake).await else {
+                panic!("the loop stopped");
+            };
+            presence_loop = after;
+        }
+        presence_loop
+    }
+
+    /// The loop once it has taken a payload of its topic, failing when it judges its member's silence before.
+    async fn payload_heard_before_the_silence_is_judged(
+        presence_loop: Box<PresenceLoop>,
+    ) -> Box<PresenceLoop> {
+        answered_within(
+            PAYLOAD_WAIT,
+            "payload taken by the loop",
+            Box::pin(taken_through(presence_loop, |wake| {
+                assert!(
+                    !matches!(wake, Wake::RebindDue(_) | Wake::LookEnded(_)),
+                    "judged silent beside a payload that waits"
+                );
+                matches!(wake, Wake::Topic(Some(Ok(GossipEvent::Payload(_)))))
+            })),
+        )
+        .await
+        .or_fail_the_test()
+    }
+
+    /// A member's presence loop that knows a host, whose relay answers, on a clock that stands, and a witness joined through it.
+    async fn silent_loop_and_a_witness(
+        scratch: &Scratch,
+        clock: &StandingClock,
+    ) -> (Box<PresenceLoop>, Witness) {
+        let mut presence_loop = idle_presence_loop(
+            scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                .with_relay_probe(every_relay_answers())
+                .with_monotonic(clock.monotonic()),
+        )
+        .await;
+        presence_loop.known_hosts = Arc::new(KnownHosts::new(
+            config_with_hosts(vec![configured_host_of(card(LIVE_HOST_SEED), LIVE_RELAY)]),
+            std::path::PathBuf::new(),
+        ));
+        let witness =
+            Witness::joined_through(WITNESS_SEED, None, presence_loop.endpoint.endpoint()).await;
+        (presence_loop, witness)
+    }
+
+    /// Has the witness broadcast a payload of its own and waits until it lies unread in the loop's topic.
+    async fn payload_waits_for(presence_loop: &PresenceLoop, witness: &Witness) {
+        let mut second_reader = second_reader_of(presence_loop).await;
+        let received_before = presence_loop.gossip.metrics().msgs_data_recv.get();
+        let seq_above_every_earlier_one = wall_clock_ms().saturating_add(received_before);
+        witness
+            .broadcast_as(
+                WITNESS_SEED,
+                presence_request(card(WITNESS_SEED), seq_above_every_earlier_one),
+            )
+            .await;
+        event_where(&mut second_reader, |event| {
+            matches!(event, GossipEvent::Payload(_)).then_some(())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn d46_a_member_that_stood_still_hears_the_payload_that_came_meanwhile_before_its_silence_is_judged()
+     {
+        let scratch = Scratch::new("stood-still").await;
+        let clock = StandingClock::standing_now();
+        let (presence_loop, witness) = silent_loop_and_a_witness(&scratch, &clock).await;
+        payload_waits_for(&presence_loop, &witness).await;
+        clock.move_forward(SPEC_DEAF_TIMEOUT);
+
+        let mut after_the_payload = payload_heard_before_the_silence_is_judged(woken_by(
+            presence_loop,
+            Wake::RebindDue(RebindCause::Deaf),
+        ))
+        .await;
+        let next = wake_ready_at_once(&mut after_the_payload).await;
+
+        assert!(
+            !matches!(next, Some(Wake::RebindDue(_))),
+            "the member would rebind right after it heard somebody"
+        );
+        drop(scratch);
+    }
+
+    /// How often a test has a payload wait as a member's silence is judged, enough that a rebind the loop's choice at random puts before the payload shows.
+    const SILENCES_JUDGED_BESIDE_A_PAYLOAD: usize = 24;
+
+    #[tokio::test]
+    async fn d46_a_member_that_stands_still_again_and_again_hears_each_payload_that_waits_before_its_silence_is_judged()
+     {
+        let scratch = Scratch::new("still-again").await;
+        let clock = StandingClock::standing_now();
+        let (mut presence_loop, witness) = silent_loop_and_a_witness(&scratch, &clock).await;
+
+        for _silence in 0..SILENCES_JUDGED_BESIDE_A_PAYLOAD {
+            payload_waits_for(&presence_loop, &witness).await;
+            clock.move_forward(SPEC_DEAF_TIMEOUT);
+            presence_loop = payload_heard_before_the_silence_is_judged(presence_loop).await;
+        }
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn members_without_a_host_2_a_member_that_stood_still_in_a_look_hears_the_payload_that_came_meanwhile_before_the_look_ends()
+     {
+        let scratch = Scratch::new("still-look").await;
+        let clock = StandingClock::standing_now();
+        let (mut presence_loop, witness) = silent_loop_and_a_witness(&scratch, &clock).await;
+        member_neighbor_of(&mut presence_loop).await;
+        clock.move_forward(SPEC_DEAF_TIMEOUT);
+        let mut looking = answered_within(
+            PAYLOAD_WAIT,
+            "look of the silent member",
+            Box::pin(at_the_look_of_a_silent_member(presence_loop)),
+        )
+        .await
+        .or_fail_the_test();
+        payload_waits_for(&looking, &witness).await;
+        let ended = answered_within(
+            REBIND_ENDS_WITHIN,
+            "end of the look on a clock that stands",
+            looking.rebinding.look_ended(),
+        )
+        .await
+        .or_fail_the_test();
+
+        let mut after_the_payload =
+            payload_heard_before_the_silence_is_judged(woken_by(looking, Wake::LookEnded(ended)))
+                .await;
+        let next = wake_ready_at_once(&mut after_the_payload).await;
+
+        assert!(
+            matches!(next, Some(Wake::LookEnded(_))),
+            "the end of the look was lost beside the payload"
+        );
+        drop(scratch);
     }
 
     #[test]

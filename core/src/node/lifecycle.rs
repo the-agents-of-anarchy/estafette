@@ -1177,6 +1177,7 @@ mod tests {
             .await
             .or_fail_the_test();
 
+        register.hear_what_reached(card(SECOND_SEED));
         hearing.move_forward(GONE_PROCESS_SILENCE);
         register.close_silent_of(card(SECOND_SEED));
         next_recorded_meeting(

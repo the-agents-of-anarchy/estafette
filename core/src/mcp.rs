@@ -1837,9 +1837,10 @@ pub mod tests {
     use crate::inbox::socket::{InboxSocket, ProcessTable};
     use crate::keys::render_public_key;
     use crate::net::direct::tests::{
-        INTERVAL_MOMENT, MOMENT, REQUEST_SENT, SPEC_STATE_SNAPSHOT_INTERVAL,
+        INTERVAL_MOMENT, INTRODUCE_KIND, MOMENT, REQUEST_SENT, SPEC_STATE_SNAPSHOT_INTERVAL,
         counters_snapshot_one_interval_on, was_taken_at,
     };
+    use crate::net::endpoint::tests::QUIC_IDLE_TIMEOUT;
     use crate::net::endpoint::{DIRECT_ALPN, StartedRouter};
     use crate::net::gossip::tests::SPEC_JOIN_TIMEOUT;
     use crate::net::gossip::{GossipEvent, NetworkTopic};
@@ -2281,7 +2282,11 @@ pub mod tests {
                     ts: None,
                     origin: HostOrigin::Configured,
                 }]),
-                bind_endpoint: bind_meeting(meeting, record_dropping_every_event()),
+                bind_endpoint: bind_meeting(
+                    meeting,
+                    record_dropping_every_event(),
+                    Arc::new(RuntimeClock),
+                ),
                 report: record_dropping_every_event(),
                 monotonic: Arc::new(RuntimeClock),
                 clock: Arc::new(wall_clock_ms),
@@ -2317,12 +2322,17 @@ pub mod tests {
         }
     }
 
-    /// Binds each server of the meeting to the others, its transport events handed to the record.
-    fn bind_meeting(meeting: &Arc<Meeting>, transport_record: RunRecord) -> BindEndpoint {
+    /// Binds each server of the meeting to the others, its transport events handed to the record and its connections timed by the clock given for them, which no test moves, so that a server's clock a test moves on makes no living connection look silent.
+    fn bind_meeting(
+        meeting: &Arc<Meeting>,
+        transport_record: RunRecord,
+        connections_clock: MonotonicClock,
+    ) -> BindEndpoint {
         let meeting = Arc::clone(meeting);
-        Arc::new(move |card_key, gate_key, _relays, monotonic| {
+        Arc::new(move |card_key, gate_key, _relays, _servers_clock| {
             let meeting = Arc::clone(&meeting);
             let transport_record = Arc::clone(&transport_record);
+            let connections_clock = Arc::clone(&connections_clock);
             Box::pin(async move {
                 let endpoint = NodeEndpoint::bind(
                     card_key,
@@ -2331,7 +2341,7 @@ pub mod tests {
                     |nonce: &mut [u8; KEY_BYTES]| *nonce = [GATE_NONCE_BYTE; KEY_BYTES],
                     |_closing| {},
                     crate::net::direct::HeldConnections::new(
-                        monotonic,
+                        connections_clock,
                         crate::net::endpoint::TransportRecord::new(
                             transport_record,
                             crate::net::direct::tests::test_salt(),
@@ -2378,7 +2388,7 @@ pub mod tests {
         machine.create_card("amy", AMY_SEED);
         claimed_pair_with_amys_plan(machine, |meeting| ServerPlan {
             report: Arc::clone(&amy_record),
-            bind_endpoint: bind_meeting(meeting, amy_record),
+            bind_endpoint: bind_meeting(meeting, amy_record, Arc::new(RuntimeClock)),
             clock: amy_clock,
             ..ServerPlan::meeting(FIRST_PROCESS_ID, BOB_SEED, meeting)
         })
@@ -4597,6 +4607,34 @@ pub mod tests {
         );
     }
 
+    const REQUEST_SERVED: &str = "direct.request_served";
+    /// How many Introduces the member that was here first sends the one that comes: to the neighbor gossip tells of, and to the member it then shows itself to be.
+    const INTRODUCES_TO_A_NEWCOMER: usize = 2;
+
+    /// Waits until the member that was here first has the answer to each of its Introduces and has answered the newcomer's, so that none composed before a change of its card puts the old one back after it.
+    async fn every_introduce_of_a_first_meeting_has_ended(
+        events: &mut tokio::sync::mpsc::UnboundedReceiver<RecordedEvent>,
+    ) {
+        let mut acknowledged = 0_usize;
+        let mut has_answered = false;
+        answered_within(
+            RESPONSE_WAIT,
+            "end of every Introduce of the first meeting",
+            async {
+                while acknowledged < INTRODUCES_TO_A_NEWCOMER || !has_answered {
+                    let (name, fields) = events.recv().await.unwrap();
+                    let is_introduce = fields.contains(&("kind", json!(INTRODUCE_KIND)));
+                    if is_introduce && fields.contains(&("outcome", json!("acknowledged"))) {
+                        acknowledged = acknowledged.saturating_add(1);
+                    }
+                    has_answered |= is_introduce && name == REQUEST_SERVED;
+                }
+            },
+        )
+        .await
+        .or_fail_the_test();
+    }
+
     #[tokio::test]
     async fn a_member_shows_a_card_decision_2_the_call_of_each_tool_looks_at_the_linked_card_while_the_clock_stands()
      {
@@ -4607,10 +4645,15 @@ pub mod tests {
         let card = write_linkable_card(&machine, "amy", "amy, joined\n");
         let clock = StandingClockTellingAsks::standing_now();
         let meeting = Meeting::of(1);
+        let (record, mut amys_events) = recorded_events();
         let mut amy = start_server(
             &machine,
             ServerPlan {
-                bind_endpoint: bind_meeting(&meeting, record_dropping_every_event()),
+                bind_endpoint: bind_meeting(
+                    &meeting,
+                    record,
+                    StandingClock::standing_now().monotonic(),
+                ),
                 monotonic: clock.monotonic(),
                 ..ServerPlan::alone(FIRST_PROCESS_ID)
             },
@@ -4628,6 +4671,7 @@ pub mod tests {
         bob.answer("join", json!({ "name": "bob" })).await;
         bob.peer_listed_within("amy", PEER_LISTED_WITHIN).await;
         amy.peer_listed_within("bob", PEER_LISTED_WITHIN).await;
+        every_introduce_of_a_first_meeting_has_ended(&mut amys_events).await;
         amy.answer("join", json!({ "name": "amy", "card": card }))
             .await;
 
@@ -7122,7 +7166,7 @@ pub mod tests {
             handed_key_seed: Some(AMY_SEED),
             monotonic: clock.monotonic(),
             report: Arc::clone(&record),
-            bind_endpoint: bind_meeting(meeting, record),
+            bind_endpoint: bind_meeting(meeting, record, StandingClock::standing_now().monotonic()),
             ..ServerPlan::meeting(FIRST_PROCESS_ID, BOB_SEED, meeting)
         }
     }
@@ -7486,14 +7530,22 @@ pub mod tests {
         })
         .await;
 
-        let (sent, _dial_of_the_send) = tokio::join!(
-            amy.call("send", json!({ "to": "zed", "message": MESSAGE_BODY })),
-            async {
-                let dial = zed.dialed_by_amy().await;
-                later.takes_over().await;
-                dial
-            }
-        );
+        let (sent, _dial_of_the_send) = answered_within(
+            QUIC_IDLE_TIMEOUT,
+            "answer to the send, sooner than its dial ends by itself",
+            Box::pin(async {
+                tokio::join!(
+                    amy.call("send", json!({ "to": "zed", "message": MESSAGE_BODY })),
+                    async {
+                        let dial = zed.dialed_by_amy().await;
+                        later.takes_over().await;
+                        dial
+                    }
+                )
+            }),
+        )
+        .await
+        .or_fail_the_test();
         let (_before, recorded) = recorded_until(
             &mut later.events,
             "tool.send_answered",

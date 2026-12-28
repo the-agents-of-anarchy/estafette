@@ -836,6 +836,46 @@ enum Wake {
     RegistryRoundDue,
     CardAnswered(Connection),
     OtherSessionAskDue,
+    HeldDepartureDue,
+}
+
+/// What becomes of a wake while the topic has brought an event the loop has not taken: it is taken first, or after every such event, or it is dropped, since it comes again if it is still due then.
+enum BesideAWaitingTopicEvent {
+    GoesFirst,
+    GivesWay,
+    ComesDueAnew,
+}
+
+impl Wake {
+    /// What becomes of the wake beside a waiting topic event, which goes before a rebind, the end of its look, the answer of a failed request and a Departure, each judged by when somebody was last heard or by who is a neighbor.
+    fn beside_a_waiting_topic_event(&self) -> BesideAWaitingTopicEvent {
+        match self {
+            Self::RebindDue(_) | Self::HeldDepartureDue => BesideAWaitingTopicEvent::ComesDueAnew,
+            Self::LookEnded(_) | Self::Loop(LoopEvent::Depart { .. }) => {
+                BesideAWaitingTopicEvent::GivesWay
+            }
+            Self::Loop(LoopEvent::Answered { answer }) if answer.failure().is_some() => {
+                BesideAWaitingTopicEvent::GivesWay
+            }
+            Self::Topic(_)
+            | Self::Loop(LoopEvent::Effects { .. } | LoopEvent::Answered { .. })
+            | Self::AttachedChanged
+            | Self::InboxGone
+            | Self::OwnAddressChanged
+            | Self::HomeRelaysChanged(_)
+            | Self::ObserverWaitOver
+            | Self::ReannounceDue
+            | Self::RelayLossDue
+            | Self::MemberJoinDue
+            | Self::SnapshotDue
+            | Self::CardLookDue
+            | Self::CardLookEnded
+            | Self::CardLinked
+            | Self::RegistryRoundDue
+            | Self::CardAnswered(_)
+            | Self::OtherSessionAskDue => BesideAWaitingTopicEvent::GoesFirst,
+        }
+    }
 }
 
 /// The one task that owns the topic and performs every effect of the events/actions table of spec 3.8, the rebind included.
@@ -849,6 +889,7 @@ struct PresenceLoop {
     owner: iroh::PublicKey,
     client: Arc<DirectClient>,
     topic: NetworkTopic,
+    wake_that_gave_way: Option<Wake>,
     from_hosts: mpsc::UnboundedReceiver<LoopEvent>,
     attached: Attached,
     inbox: InboxWatch,
@@ -944,6 +985,7 @@ impl PresenceLoop {
             rebinding: Rebinding::new(silent_since, effects.probe_relay),
             registry_meeting,
             departure_hold: DepartureHold::Released,
+            wake_that_gave_way: None,
             fill_probe_nonce: effects.fill_probe_nonce,
             monotonic: effects.monotonic,
             report: effects.report,
@@ -972,8 +1014,42 @@ impl PresenceLoop {
         }
     }
 
-    /// Waits for the next event, change or deadline.
+    /// Waits for the next wake, each that gives way to a waiting topic event coming after everything the topic has brought already.
     async fn next_wake(&mut self) -> Wake {
+        let wake = match self.wake_that_gave_way.take() {
+            Some(wake) => wake,
+            None => self.next_event_or_deadline().await,
+        };
+        match wake.beside_a_waiting_topic_event() {
+            BesideAWaitingTopicEvent::GoesFirst => wake,
+            BesideAWaitingTopicEvent::ComesDueAnew => {
+                self.waiting_topic_event().await.unwrap_or(wake)
+            }
+            BesideAWaitingTopicEvent::GivesWay => match self.waiting_topic_event().await {
+                Some(brought) => {
+                    self.wake_that_gave_way = Some(wake);
+                    brought
+                }
+                None => wake,
+            },
+        }
+    }
+
+    /// The event the topic has brought and the loop has not taken, none when none waits.
+    async fn waiting_topic_event(&mut self) -> Option<Wake> {
+        tokio::select! {
+            biased;
+            event = next_recorded_gossip_event(
+                &mut self.topic,
+                Some((&self.state.rows, &*self.state.clock)),
+                &*self.report,
+            ) => Some(Wake::Topic(event)),
+            () = std::future::ready(()) => None,
+        }
+    }
+
+    /// Waits for the next event, change or deadline.
+    async fn next_event_or_deadline(&mut self) -> Wake {
         let observer_wait_over = match &self.init {
             Init::ObserverWait { until, .. } => Some(*until),
             Init::AwaitingJoin { .. } | Init::Done => None,
@@ -985,6 +1061,7 @@ impl PresenceLoop {
         let linked_card = self.state.own_public().linked();
         let card_look_due = linked_card.is_some().then(|| self.card_pace.look_due());
         let other_session_ask_due = self.doubled_key.ask_due();
+        let is_held_departure_due = self.is_held_departure_due();
         tokio::select! {
             event = next_recorded_gossip_event(
                 &mut self.topic,
@@ -1010,6 +1087,7 @@ impl PresenceLoop {
             () = self.state.card_linked.notified() => Wake::CardLinked,
             () = deadline_reached(&*self.monotonic, registry_round_due) => Wake::RegistryRoundDue,
             () = deadline_reached(&*self.monotonic, other_session_ask_due) => Wake::OtherSessionAskDue,
+            () = std::future::ready(()), if is_held_departure_due => Wake::HeldDepartureDue,
             answered = card_answered(self.registry_meeting.as_mut().map(|meeting| &mut meeting.rounds)) => Wake::CardAnswered(answered),
         }
     }
@@ -1065,6 +1143,7 @@ impl PresenceLoop {
                 self.doubled_key.asked();
                 self.request_presence().await;
             }
+            Wake::HeldDepartureDue => self.broadcast_held_departure().await,
         }
         ControlFlow::Continue(self)
     }
@@ -1077,7 +1156,6 @@ impl PresenceLoop {
             GossipEvent::JoinTimedOut => self.take_join_timeout().await,
             GossipEvent::NeighborUp(node) => {
                 let was_cut_off = self.neighbors.up(node);
-                self.broadcast_held_departure().await;
                 if was_cut_off {
                     self.catch_up_after_a_separation().await;
                 }
@@ -1427,13 +1505,21 @@ impl PresenceLoop {
         }
     }
 
-    /// Broadcasts the Departure the stop held for the topic's first neighbor, once, when one has come up before the departure wait is over.
+    /// Whether the topic may hold a neighbor for the Departure a stop held back, before the departure wait is over.
+    fn is_held_departure_due(&self) -> bool {
+        match self.departure_hold {
+            DepartureHold::UntilFirstNeighbor { .. } => {
+                self.neighbors.may_hold_one() && !self.state.is_departure_wait_over()
+            }
+            DepartureHold::Released => false,
+        }
+    }
+
+    /// Broadcasts the Departure the stop held for the topic's first neighbor, once.
     async fn broadcast_held_departure(&mut self) {
         match std::mem::replace(&mut self.departure_hold, DepartureHold::Released) {
-            DepartureHold::UntilFirstNeighbor { seq } if !self.state.is_departure_wait_over() => {
-                self.broadcast_departure(seq).await;
-            }
-            DepartureHold::UntilFirstNeighbor { .. } | DepartureHold::Released => {}
+            DepartureHold::UntilFirstNeighbor { seq } => self.broadcast_departure(seq).await,
+            DepartureHold::Released => {}
         }
     }
 
@@ -1675,12 +1761,13 @@ pub(super) mod tests {
     use crate::net::direct::{GONE_PROCESS_SILENCE, HEARING_SAMPLE_INTERVAL};
     use crate::net::endpoint::tests::fed_address_looked_up;
     use crate::net::endpoint::{NodeEndpoint, TransportRecord};
-    use crate::net::gossip::tests::SPEC_JOIN_TIMEOUT;
+    use crate::net::gossip::tests::{SPEC_JOIN_TIMEOUT, event_where};
     use crate::net::placement::EndpointPlacement;
     use crate::net::way_to_relays::WayOut;
     use crate::node::direct_requests::{DirectContact, DirectOutcome};
     use crate::node::known_hosts::tests::opened_record;
     use crate::node::peer_rows::ANY_DIRECT_ANSWER_WITHIN;
+    use crate::node::presence::registry_meeting::tests::{NEIGHBOR_WAIT, told_of};
     use crate::peers::Status;
     use crate::seeded_draws::Draws;
     use crate::session_keys::{KeyLocks, TakenKey};
@@ -2728,6 +2815,164 @@ pub(super) mod tests {
         .await
         .unwrap();
         Box::new(presence_loop)
+    }
+
+    /// The loop once it has taken the first wake the predicate holds for.
+    pub(super) async fn taken_through(
+        mut presence_loop: Box<PresenceLoop>,
+        is_the_last: impl Fn(&Wake) -> bool,
+    ) -> Box<PresenceLoop> {
+        loop {
+            let wake = presence_loop.next_wake().await;
+            let was_the_last = is_the_last(&wake);
+            let ControlFlow::Continue(after) = presence_loop.take(wake).await else {
+                panic!("the loop stopped before it took the last wake asked for");
+            };
+            if was_the_last {
+                return after;
+            }
+            presence_loop = after;
+        }
+    }
+
+    /// The loop at the moment it has woken, before it has asked its topic for what waits there.
+    pub(super) fn woken_by(mut presence_loop: Box<PresenceLoop>, wake: Wake) -> Box<PresenceLoop> {
+        presence_loop.wake_that_gave_way = Some(wake);
+        presence_loop
+    }
+
+    /// The wake the loop has ready at once, a kept one before every other, or none.
+    pub(super) async fn wake_ready_at_once(presence_loop: &mut PresenceLoop) -> Option<Wake> {
+        tokio::time::timeout(Duration::ZERO, presence_loop.next_wake())
+            .await
+            .ok()
+    }
+
+    /// A second reader of the loop's topic: gossip serves the loop's own reader first, so an event this one has read lies unread in the loop's.
+    pub(super) async fn second_reader_of(presence_loop: &PresenceLoop) -> NetworkTopic {
+        NetworkTopic::join(
+            &presence_loop.gossip,
+            presence_loop.keys.clone(),
+            presence_loop.owner,
+            Vec::new(),
+            Arc::clone(&presence_loop.monotonic),
+        )
+        .await
+        .unwrap()
+    }
+
+    /// Closes the witness, the loop's one neighbor, and waits until its end lies unread in the loop's topic.
+    async fn end_of_the_neighbor_waits(presence_loop: &PresenceLoop, witness: &Witness) {
+        let mut second_reader = second_reader_of(presence_loop).await;
+        closed_within_the_documented_latency(witness.close()).await;
+        event_where(&mut second_reader, |event| {
+            matches!(event, GossipEvent::NeighborDown(_)).then_some(())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_stop_taken_after_a_member_stood_still_holds_its_departure_when_its_last_neighbor_went_meanwhile()
+     {
+        let scratch = Scratch::new("still-stop").await;
+        let presence_loop = idle_presence_loop(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC),
+        )
+        .await;
+        let witness =
+            Witness::joined_through(WITNESS_SEED, None, presence_loop.endpoint.endpoint()).await;
+        let presence_loop = answered_within(
+            NEIGHBOR_WAIT,
+            "witness told as the loop's neighbor",
+            Box::pin(told_of(presence_loop, secret_key(WITNESS_SEED).public())),
+        )
+        .await
+        .or_fail_the_test();
+        end_of_the_neighbor_waits(&presence_loop, &witness).await;
+
+        let stopped = answered_within(
+            PAYLOAD_WAIT,
+            "stop taken by the loop",
+            Box::pin(taken_through(
+                woken_by(
+                    presence_loop,
+                    Wake::Loop(LoopEvent::Depart {
+                        stopped_at_ms: wall_clock_ms(),
+                    }),
+                ),
+                |wake| matches!(wake, Wake::Loop(LoopEvent::Depart { .. })),
+            )),
+        )
+        .await
+        .or_fail_the_test();
+
+        assert!(
+            matches!(
+                stopped.departure_hold,
+                DepartureHold::UntilFirstNeighbor { .. }
+            ),
+            "the Departure went out to a neighbor that had gone"
+        );
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_departure_held_for_a_neighbor_is_held_on_when_that_neighbor_came_and_went_while_the_member_stood_still()
+     {
+        let scratch = Scratch::new("still-held").await;
+        let presence_loop = idle_presence_loop(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC),
+        )
+        .await;
+        presence_loop.state.hand_to_loop(LoopEvent::Depart {
+            stopped_at_ms: wall_clock_ms(),
+        });
+        let stopped = answered_within(
+            PAYLOAD_WAIT,
+            "stop taken by the loop",
+            Box::pin(taken_through(presence_loop, |wake| {
+                matches!(wake, Wake::Loop(LoopEvent::Depart { .. }))
+            })),
+        )
+        .await
+        .or_fail_the_test();
+        let witness =
+            Witness::joined_through(WITNESS_SEED, None, stopped.endpoint.endpoint()).await;
+        let stopped = answered_within(
+            NEIGHBOR_WAIT,
+            "witness told as the stopped loop's neighbor",
+            Box::pin(told_of(stopped, secret_key(WITNESS_SEED).public())),
+        )
+        .await
+        .or_fail_the_test();
+        end_of_the_neighbor_waits(&stopped, &witness).await;
+
+        let mut after_the_end = answered_within(
+            PAYLOAD_WAIT,
+            "end of the neighbor taken by the loop",
+            Box::pin(taken_through(
+                woken_by(stopped, Wake::HeldDepartureDue),
+                |wake| matches!(wake, Wake::Topic(Some(Ok(GossipEvent::NeighborDown(_))))),
+            )),
+        )
+        .await
+        .or_fail_the_test();
+        let next = wake_ready_at_once(&mut after_the_end).await;
+
+        assert!(
+            !matches!(next, Some(Wake::HeldDepartureDue)),
+            "the held Departure would go out to nobody"
+        );
+        assert!(
+            matches!(
+                after_the_end.departure_hold,
+                DepartureHold::UntilFirstNeighbor { .. }
+            ),
+            "the held Departure went out to a neighbor that had gone"
+        );
+        drop(scratch);
     }
 
     pub(in crate::node) async fn start_pair(scratch: &Scratch) -> (Member, Member) {
@@ -8210,6 +8455,7 @@ pub(super) mod tests {
                 queued.len()
             };
             if queued <= CLOSED_UPON {
+                self.register.hear_what_reached(sender);
                 self.register_clock.move_forward(LONGER_THAN_ANY_SILENCE);
                 self.register.close_silent_of(sender);
                 self.register_clock.move_back(LONGER_THAN_ANY_SILENCE);

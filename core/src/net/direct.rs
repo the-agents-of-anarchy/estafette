@@ -59,6 +59,10 @@ pub(crate) const HEARING_SAMPLE_INTERVAL: Duration =
 pub(crate) const GONE_PROCESS_SILENCE: Duration =
     QUIC_KEEP_ALIVE_INTERVAL.saturating_mul(UNANSWERED_KEEP_ALIVES_OF_A_GONE_PROCESS);
 
+/// How many samples in a row, each taken late counting as one, a doubted connection hears nothing more in before its process is taken for gone: as many as a gone process's silence holds.
+const SAMPLES_THAT_SETTLE_A_DOUBT: u32 =
+    HEARING_SAMPLES_PER_KEEP_ALIVE.saturating_mul(UNANSWERED_KEEP_ALIVES_OF_A_GONE_PROCESS);
+
 /// What the direct server needs from the node: its identity and state, and the effects of a received Message and Introduce.
 pub trait DirectHost: Send + Sync + 'static {
     /// Whether the process is Stopping, so that Messages are refused and Probes and Introduces go unanswered.
@@ -98,6 +102,27 @@ struct CardConnections {
 }
 
 impl CardConnections {
+    /// Samples at `now` what one of the card's connections has heard, and takes it out when that settles a doubt against it.
+    fn sample_hearing(&mut self, connection_id: ConnectionId, now: Instant) -> Vec<Connection> {
+        let is_found_gone = self
+            .connections
+            .iter_mut()
+            .find(|held_connection| held_connection.id == connection_id)
+            .is_some_and(|held_connection| held_connection.sample_finds_it_gone(now));
+        if is_found_gone {
+            take_superseded(self, |held_connection| held_connection.id == connection_id)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Reads at `now` what each of the card's connections has heard.
+    fn read_hearing(&mut self, now: Instant) {
+        for held_connection in &mut self.connections {
+            held_connection.read_hearing(now);
+        }
+    }
+
     /// Whether one of the card's connections reports the path iroh selected to it, so iroh stands on no gone process's path.
     fn report_a_selected_path(&self) -> bool {
         self.connections
@@ -136,9 +161,11 @@ impl HeldConnections {
         before_deadline(&*self.monotonic, Some(deadline), work).await
     }
 
-    /// Whether a connection of the card has heard its peer at the instant or later.
+    /// Whether a connection of the card has heard its peer at the instant or later, by what has reached it until now.
     fn has_heard(&self, card: wire::WirePublicKey, since: Instant) -> bool {
-        self.held().get(&card).is_some_and(|of_card| {
+        let now = self.monotonic.now();
+        self.held().get_mut(&card).is_some_and(|of_card| {
+            of_card.read_hearing(now);
             of_card
                 .connections
                 .iter()
@@ -178,13 +205,25 @@ impl HeldConnections {
         self.close_superseded(off_the_path);
     }
 
-    /// Closes every connection to or from the card that has heard nothing from its peer for as long as a gone process is silent, but the spared one.
+    /// Closes every connection to or from the card that has heard nothing from its peer, by what has reached it until now, for as long as a gone process is silent, but the spared one, and doubts each one kept that may have been silent as long.
     fn close_silent_of_sparing(&self, card: wire::WirePublicKey, spared: Option<ConnectionId>) {
         let now = self.monotonic.now();
         let superseded = self
             .held()
             .get_mut(&card)
-            .map(|of_card| take_superseded(of_card, spared, now))
+            .map(|of_card| {
+                of_card.read_hearing(now);
+                let superseded = take_superseded(of_card, |held_connection| {
+                    Some(held_connection.id) != spared
+                        && held_connection.is_from_a_gone_process(now)
+                });
+                for held_connection in &mut of_card.connections {
+                    if Some(held_connection.id) != spared {
+                        held_connection.doubt_if_perhaps_gone(now);
+                    }
+                }
+                superseded
+            })
             .unwrap_or_default();
         self.close_superseded(superseded);
     }
@@ -255,7 +294,7 @@ impl HeldConnections {
             .push(held_connection);
     }
 
-    /// Reads what the connection to or from the card has heard each time the clock reads one hearing sample interval past its last reading, the hold's first, and records each change of its paths, a change already reported before the close included, until it closes, then records the close and forgets it.
+    /// Samples what the connection to or from the card has heard each time the clock reads one hearing sample interval past its last reading, the hold's first, and records each change of its paths, a change already reported before the close included, until it closes, then records the close and forgets it.
     async fn follow_hearing(
         self,
         card: wire::WirePublicKey,
@@ -275,7 +314,7 @@ impl HeldConnections {
                 ended = &mut closed => break ended,
                 () = self.monotonic.reached(sample_due) => {
                     last_read = self.monotonic.now();
-                    self.note_hearing(card, connection_id, &connection, last_read);
+                    self.sample_hearing_of(card, connection_id, last_read);
                 }
             }
         };
@@ -353,28 +392,19 @@ impl HeldConnections {
         });
     }
 
-    /// Takes `now` as the last time the connection to or from the card heard from its peer, when it received a datagram since its last reading.
-    fn note_hearing(
+    /// Samples at `now` what the connection to or from the card has heard, and closes it when that settles a doubt against it.
+    fn sample_hearing_of(
         &self,
         card: wire::WirePublicKey,
         connection_id: ConnectionId,
-        connection: &WeakConnectionHandle,
         now: Instant,
     ) {
-        let Some(datagrams) = connection
-            .upgrade()
-            .map(|live| live.stats().udp_rx.datagrams)
-        else {
-            return;
-        };
-        if let Some(held_connection) = self.held().get_mut(&card).and_then(|of_card| {
-            of_card
-                .connections
-                .iter_mut()
-                .find(|held_connection| held_connection.id == connection_id)
-        }) {
-            held_connection.note_hearing(datagrams, now);
-        }
+        let superseded = self
+            .held()
+            .get_mut(&card)
+            .map(|of_card| of_card.sample_hearing(connection_id, now))
+            .unwrap_or_default();
+        self.close_superseded(superseded);
     }
 
     /// The flag the register raises when it closes this connection for a gone process, never raised for a connection it does not hold.
@@ -422,13 +452,50 @@ impl ProcessEnd {
     }
 }
 
-/// A connection the gate let through, held weakly, with the count of datagrams it had received when that count last moved, when it was seen to move, and whether the process at its other end was found gone.
+/// Whether the process at the other end of a connection still runs, where its last datagram may have come before its end: undoubted, doubted from the next sample on, silent for some samples since the count one of them read, or found gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Doubt {
+    None,
+    Raised,
+    Silent { datagrams: u64, samples: u32 },
+    Settled,
+}
+
+impl Doubt {
+    /// The doubt after a sample that read the count: one just raised begins its silence there, since what came before the doubt may be counted only now, and any further datagram ends it.
+    const fn after_a_sample(self, count: u64) -> Self {
+        match self {
+            Self::None => Self::None,
+            Self::Raised => Self::Silent {
+                datagrams: count,
+                samples: 0,
+            },
+            Self::Silent { datagrams, .. } if datagrams != count => Self::None,
+            Self::Silent { samples, .. }
+                if samples.saturating_add(1) >= SAMPLES_THAT_SETTLE_A_DOUBT =>
+            {
+                Self::Settled
+            }
+            Self::Silent { datagrams, samples } => Self::Silent {
+                datagrams,
+                samples: samples.saturating_add(1),
+            },
+            Self::Settled => Self::Settled,
+        }
+    }
+}
+
+/// A connection the gate let through, held weakly, with the count of datagrams it had received when that count last moved, when its last two samples were taken, when the count was seen to move and the sample its last datagram surely came after, how far its process is doubted, and whether that process was found gone.
 #[derive(Debug)]
 struct HeldConnection {
     connection: WeakConnectionHandle,
     id: ConnectionId,
     datagrams_heard: u64,
+    last_sampled: Instant,
+    sampled_before_last: Instant,
     last_heard: Instant,
+    heard_after: Instant,
+    doubt: Doubt,
     process_end: ProcessEnd,
 }
 
@@ -439,17 +506,43 @@ impl HeldConnection {
             connection: connection.weak_handle(),
             id: ConnectionId::of(connection),
             datagrams_heard: connection.stats().udp_rx.datagrams,
+            last_sampled: now,
+            sampled_before_last: now,
             last_heard: now,
+            heard_after: now,
+            doubt: Doubt::None,
             process_end: ProcessEnd::default(),
         }
     }
 
-    /// Takes `now` as the last time the peer was heard, when the connection's count of received datagrams moved since it was last read.
-    const fn note_hearing(&mut self, datagrams: u64, now: Instant) {
+    /// Reads the connection's count of received datagrams, and when it moved since it was last read takes `now` as the last time the peer was heard, and the sample before the last as the one its datagram surely came after, since a sample right after a pause can come before what arrived in it is counted.
+    fn read_hearing(&mut self, now: Instant) {
+        let Some(live) = self.connection.upgrade() else {
+            return;
+        };
+        let datagrams = live.stats().udp_rx.datagrams;
         if datagrams != self.datagrams_heard {
             self.datagrams_heard = datagrams;
             self.last_heard = now;
+            self.heard_after = self.sampled_before_last;
         }
+    }
+
+    /// Doubts whether the peer's process still runs, unless it is doubted already, when its last datagram may have come as long ago as a gone process is silent.
+    fn doubt_if_perhaps_gone(&mut self, now: Instant) {
+        if self.doubt == Doubt::None
+            && now.saturating_duration_since(self.heard_after) >= GONE_PROCESS_SILENCE
+        {
+            self.doubt = Doubt::Raised;
+        }
+    }
+
+    /// Samples at `now` what the connection has heard, the only reading a later doubt counts back to, and tells whether that settles a doubt against the peer's process.
+    fn sample_finds_it_gone(&mut self, now: Instant) -> bool {
+        self.read_hearing(now);
+        self.sampled_before_last = std::mem::replace(&mut self.last_sampled, now);
+        self.doubt = self.doubt.after_a_sample(self.datagrams_heard);
+        self.doubt == Doubt::Settled
     }
 
     /// Whether the peer has been silent on the connection for the gone-process silence.
@@ -534,17 +627,14 @@ impl Drop for IntroduceAnswerInFlight {
     }
 }
 
-/// Takes out the card's connections from a gone process but the spared one, telling the request under way on each, and marks whether those left stay on that process's path, which iroh keeps selected until the card's last connection closes.
+/// Takes out the card's connections found to be from a gone process, telling the request under way on each, and marks whether those left stay on that process's path, which iroh keeps selected until the card's last connection closes.
 fn take_superseded(
     of_card: &mut CardConnections,
-    spared: Option<ConnectionId>,
-    now: Instant,
+    is_superseded: impl Fn(&HeldConnection) -> bool,
 ) -> Vec<Connection> {
     let superseded: Vec<Connection> = of_card
         .connections
-        .extract_if(.., |held_connection| {
-            Some(held_connection.id) != spared && held_connection.is_from_a_gone_process(now)
-        })
+        .extract_if(.., |held_connection| is_superseded(held_connection))
         .inspect(|held_connection| held_connection.process_end.tell())
         .filter_map(|held_connection| held_connection.connection.upgrade())
         .collect();
@@ -2813,12 +2903,13 @@ pub(crate) mod tests {
         .await
     }
 
-    /// Dials the server under the card from a process of its own, answers one Message there, and ends that process without closing its connection, returning the address that process was reachable at.
+    /// Dials the server under the card from a process of its own, answers one Message there, and ends that process without closing its connection, returning the address that process was reachable at once every datagram it sent has reached the server.
     async fn connection_from_a_vanished_process_of(
         card: SecretKey,
         server: iroh::EndpointAddr,
     ) -> iroh::EndpointAddr {
-        tokio::task::spawn_blocking(move || {
+        let dialed = server.clone();
+        let vanished_at = tokio::task::spawn_blocking(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -2829,8 +2920,8 @@ pub(crate) mod tests {
                     ..ChosenPlacement::default()
                 });
                 let node = bind_placed(card, Arc::new(RuntimeClock), on_a_port_of_this_test).await;
-                let server_id = server.id;
-                node.replace_address(server);
+                let server_id = dialed.id;
+                node.replace_address(dialed);
                 let connection = node
                     .endpoint()
                     .connect(server_id, DIRECT_ALPN)
@@ -2847,7 +2938,9 @@ pub(crate) mod tests {
             vanished_at
         })
         .await
-        .unwrap()
+        .unwrap();
+        every_datagram_sent_before_has_reached(server).await;
+        vanished_at
     }
 
     /// How many connections from the card the endpoint's register holds, whether or not any is still alive.
@@ -3005,6 +3098,7 @@ pub(crate) mod tests {
         let dialed = dialed.unwrap();
         let _accepted = accepted.unwrap();
 
+        register.hear_what_reached(card_of(CLIENT_SEED));
         register.close_silent_of(card_of(CLIENT_SEED));
 
         assert_eq!(dialed.close_reason(), Some(ConnectionError::LocallyClosed));
@@ -3244,6 +3338,7 @@ pub(crate) mod tests {
         let accepted = next_recorded(&mut peer_side, "transport.connection_opened")
             .await
             .or_fail_the_test();
+        register.hear_what_reached(card_of(CLIENT_SEED));
         register.close_silent_of(card_of(CLIENT_SEED));
         let closing = next_recorded(&mut this_side, "transport.connection_closing")
             .await
@@ -4054,6 +4149,7 @@ pub(crate) mod tests {
         let dialed = dialed.unwrap();
         let _accepted = accepted.unwrap();
 
+        register.hear_what_reached(card_of(CLIENT_SEED));
         clock.move_forward(JUST_UNDER_THE_SILENCE_OF_A_GONE_PROCESS);
         register.close_silent_of(card_of(CLIENT_SEED));
         let closed_just_before_the_bound = dialed.close_reason();
@@ -4062,6 +4158,276 @@ pub(crate) mod tests {
 
         assert_eq!(closed_just_before_the_bound, None);
         assert_eq!(dialed.close_reason(), Some(ConnectionError::LocallyClosed));
+    }
+
+    /// A gossip connection this node dialed, held by a register on a clock the test moves, whose peer has sent a datagram the register has not counted.
+    struct HeardSinceTheLastSample {
+        clock: StandingClock,
+        register: HeldConnections,
+        dialed: Connection,
+        from_the_peer: SendStream,
+        _accepted: Connection,
+        this_node: NodeEndpoint,
+        _peer_node: NodeEndpoint,
+    }
+
+    /// The connection, its peer's datagram arrived and uncounted, since the clock has stood since the register held it.
+    async fn heard_since_the_last_sample() -> HeardSinceTheLastSample {
+        let clock = StandingClock::standing_now();
+        let register = HeldConnections::new(clock.monotonic(), dropping_transport());
+        let this_node = bind_node_holding(SERVER_SEED, register.clone()).await;
+        let peer_node = bind_node(CLIENT_SEED).await;
+        this_node.replace_address(peer_node.endpoint().addr());
+        let (dialed, accepted) = dialed_and_accepted(&this_node, &peer_node, GOSSIP_ALPN).await;
+        let mut from_the_peer = accepted.open_uni().await.unwrap();
+        from_the_peer.write_all(&[0]).await.unwrap();
+        a_datagram_from_the_peer_is_past_the_heard_count(&register, card_of(CLIENT_SEED), 1).await;
+        HeardSinceTheLastSample {
+            clock,
+            register,
+            dialed,
+            from_the_peer,
+            _accepted: accepted,
+            this_node,
+            _peer_node: peer_node,
+        }
+    }
+
+    impl HeardSinceTheLastSample {
+        /// Has the peer send one more datagram and waits until it has arrived, counted by no sample.
+        async fn peer_heard_once_more(&mut self, step: u32) {
+            self.from_the_peer.write_all(&[0]).await.unwrap();
+            a_datagram_from_the_peer_is_past_the_heard_count(
+                &self.register,
+                card_of(CLIENT_SEED),
+                step,
+            )
+            .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_connection_its_peer_was_heard_on_since_the_last_sample_is_kept_however_long_ago_that_sample_was()
+     {
+        let link = heard_since_the_last_sample().await;
+
+        link.clock.move_forward(SILENCE_OF_A_GONE_PROCESS);
+        link.register.close_silent_of(card_of(CLIENT_SEED));
+
+        assert_eq!(link.dialed.close_reason(), None);
+    }
+
+    const ANOTHER_SEED: u8 = 77;
+    /// As many samples as three keep-alive intervals of 500 ms hold at one every 250 ms.
+    const SAMPLES_IN_THE_SILENCE_OF_A_GONE_PROCESS: u32 = 6;
+    /// How long this node stands still before each sample of a test, longer than a gone process is silent.
+    const PAUSE_BEFORE_A_SAMPLE: Duration = Duration::from_millis(2000);
+
+    /// Waits until the register has sampled what its one connection heard at the reading the clock stands at.
+    async fn sampled_at_the_clocks_reading(clock: &StandingClock, sample: u32) {
+        clock
+            .asked_to_wake(
+                &format!("the sample after sample {sample}"),
+                later_by(clock.now(), SPEC_HEARING_SAMPLE_INTERVAL),
+            )
+            .await;
+    }
+
+    /// Has a node of another card be answered at the address, whose sockets take in what reached them in its order.
+    async fn every_datagram_sent_before_has_reached(address: iroh::EndpointAddr) {
+        let another = bind_node(ANOTHER_SEED).await;
+        let reached = address.id;
+        another.replace_address(address);
+        DirectClient::new(
+            another.endpoint().clone(),
+            keys(),
+            ClientTimeouts::SPEC,
+            unrecorded_register(),
+        )
+        .probe(reached, PROBE_NONCE)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_gone_processs_connection_kept_for_a_datagram_counted_late_is_closed_once_as_many_samples_as_its_silence_holds_hear_no_other()
+     {
+        let clock = StandingClock::standing_now();
+        let register = HeldConnections::new(clock.monotonic(), dropping_transport());
+        let node = bind_node_holding(SERVER_SEED, register.clone()).await;
+        let _router = serving_the_direct_protocol(&node, SERVER_SEED);
+        let card = card_of(CLIENT_SEED);
+        connection_from_a_process_that_vanished(node.endpoint().addr()).await;
+        a_datagram_from_the_peer_is_past_the_heard_count(&register, card, 1).await;
+        let gone = connection_held_of(&register, card);
+
+        clock.move_forward(PAUSE_BEFORE_A_SAMPLE);
+        register.close_silent_of(card);
+        let closed_at_the_news = gone.close_reason();
+        for sample in 0..SAMPLES_IN_THE_SILENCE_OF_A_GONE_PROCESS {
+            sampled_at_the_clocks_reading(&clock, sample).await;
+            assert_eq!(gone.close_reason(), None, "after sample {sample}");
+            clock.move_forward(PAUSE_BEFORE_A_SAMPLE);
+        }
+        let closed_by_the_last_sample = answered_within(
+            SETTLED_WAIT,
+            "close of the gone process's connection at the last sample",
+            gone.closed(),
+        )
+        .await
+        .or_fail_the_test();
+
+        assert_eq!(closed_at_the_news, None);
+        assert_eq!(closed_by_the_last_sample, ConnectionError::LocallyClosed);
+    }
+
+    /// The identifiers of the connections to or from the card the register holds, in the order held.
+    fn ids_held_of(register: &HeldConnections, card: wire::WirePublicKey) -> Vec<ConnectionId> {
+        register
+            .held_connection_facts_of(card)
+            .into_iter()
+            .map(|held| held.id)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_the_sample_that_closes_a_gone_processs_connection_keeps_the_one_of_the_cards_next_process()
+     {
+        let clock = StandingClock::standing_now();
+        let register = HeldConnections::new(clock.monotonic(), dropping_transport());
+        let node = bind_node_holding(SERVER_SEED, register.clone()).await;
+        let _router = serving_the_direct_protocol(&node, SERVER_SEED);
+        let card = card_of(CLIENT_SEED);
+        connection_from_a_process_that_vanished(node.endpoint().addr()).await;
+        a_datagram_from_the_peer_is_past_the_heard_count(&register, card, 1).await;
+        let gone = ConnectionId::of(&connection_held_of(&register, card));
+        clock.move_forward(PAUSE_BEFORE_A_SAMPLE);
+        register.close_silent_of(card);
+        let next_process = bind_node(CLIENT_SEED).await;
+        next_process.replace_address(node.endpoint().addr());
+        let next_link = next_process
+            .endpoint()
+            .connect(node.endpoint().id(), DIRECT_ALPN)
+            .await
+            .unwrap();
+        let held_beside_the_gone_one = found_within(
+            SETTLED_WAIT,
+            "connection of the next process held beside the gone one's",
+            async || {
+                let held = ids_held_of(&register, card);
+                (held.len() == 2 && held.contains(&gone)).then_some(held)
+            },
+        )
+        .await
+        .or_fail_the_test();
+
+        for sample in 0..SAMPLES_IN_THE_SILENCE_OF_A_GONE_PROCESS {
+            sampled_at_the_clocks_reading(&clock, sample).await;
+            clock.move_forward(PAUSE_BEFORE_A_SAMPLE);
+        }
+        let held_after_the_close = found_within(
+            SETTLED_WAIT,
+            "close of the gone process's connection at the last sample",
+            async || {
+                let held = ids_held_of(&register, card);
+                (!held.contains(&gone)).then_some(held)
+            },
+        )
+        .await
+        .or_fail_the_test();
+
+        let of_the_next_process: Vec<ConnectionId> = held_beside_the_gone_one
+            .into_iter()
+            .filter(|held| *held != gone)
+            .collect();
+        assert_eq!(held_after_the_close, of_the_next_process);
+        assert_eq!(next_link.close_reason(), None);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_living_processs_connection_kept_for_a_datagram_counted_late_stays_open_once_it_is_heard_again()
+     {
+        let mut link = heard_since_the_last_sample().await;
+        link.clock.move_forward(PAUSE_BEFORE_A_SAMPLE);
+        link.register.close_silent_of(card_of(CLIENT_SEED));
+        sampled_at_the_clocks_reading(&link.clock, 1).await;
+
+        link.peer_heard_once_more(2).await;
+        for sample in 2..=HEARING_SAMPLES_ON_THE_MOVED_CLOCK {
+            link.clock.move_forward(SPEC_HEARING_SAMPLE_INTERVAL);
+            sampled_at_the_clocks_reading(&link.clock, sample).await;
+        }
+
+        assert_eq!(link.dialed.close_reason(), None);
+    }
+
+    /// Whether the register doubts that the process at the other end of its one connection to or from the card still runs.
+    fn one_of_is_doubted(register: &HeldConnections, card: wire::WirePublicKey) -> bool {
+        register
+            .held()
+            .get(&card)
+            .and_then(|of_card| of_card.connections.first())
+            .is_some_and(|held_connection| held_connection.doubt != Doubt::None)
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_connection_is_doubted_at_the_news_when_a_sample_and_a_failed_request_after_a_pause_read_it_before_what_arrived_in_the_pause_was_counted()
+     {
+        let mut link = heard_since_the_last_sample().await;
+        let card = card_of(CLIENT_SEED);
+        link.register.hear_what_reached(card);
+        link.clock.move_forward(PAUSE_BEFORE_A_SAMPLE);
+        sampled_at_the_clocks_reading(&link.clock, 1).await;
+        let was_heard_in_the_pause = link.register.has_heard(card, link.clock.now());
+
+        link.peer_heard_once_more(2).await;
+        link.register.close_silent_of(card);
+
+        assert!(
+            !was_heard_in_the_pause,
+            "setup: the pause brought something"
+        );
+        assert_eq!(link.dialed.close_reason(), None);
+        assert!(one_of_is_doubted(&link.register, card));
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_connection_heard_at_each_of_the_samples_taken_in_time_is_not_doubted_at_the_news()
+     {
+        let mut link = heard_since_the_last_sample().await;
+        let card = card_of(CLIENT_SEED);
+        for sample in 1..=HEARING_SAMPLES_ON_THE_MOVED_CLOCK {
+            link.peer_heard_once_more(sample).await;
+            link.clock.move_forward(SPEC_HEARING_SAMPLE_INTERVAL);
+            sampled_at_the_clocks_reading(&link.clock, sample).await;
+        }
+
+        link.register.close_silent_of(card);
+
+        assert_eq!(link.dialed.close_reason(), None);
+        assert!(!one_of_is_doubted(&link.register, card));
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_request_that_failed_beside_a_rebind_tells_nothing_of_a_card_heard_since_it_was_made_though_no_sample_counted_it()
+     {
+        let mut link = heard_since_the_last_sample().await;
+        let card = card_of(CLIENT_SEED);
+        let client = DirectClient::new(
+            link.this_node.endpoint().clone(),
+            keys(),
+            ClientTimeouts::SPEC,
+            link.register.clone(),
+        );
+        link.register.hear_what_reached(card);
+        link.clock.move_forward(SILENCE_UNDERSHOT_BY);
+        client.follow(link.this_node.endpoint().clone());
+        let watched = client.watched_endpoint();
+
+        link.peer_heard_once_more(1).await;
+        link.clock.move_forward(PROBE_TIMEOUT);
+
+        assert!(!client.tells_of(card, &watched));
     }
 
     const SETTLED_WAIT: Duration = Duration::from_secs(5);
@@ -4075,6 +4441,14 @@ pub(crate) mod tests {
     }
 
     impl HeldConnections {
+        /// Counts what has reached each connection to or from the card until now as heard, so that a clock moved on right after finds them silent since.
+        pub fn hear_what_reached(&self, card: wire::WirePublicKey) {
+            let now = self.monotonic.now();
+            if let Some(of_card) = self.held().get_mut(&card) {
+                of_card.read_hearing(now);
+            }
+        }
+
         /// The facts of each connection to or from the card the register holds, in the order held.
         #[must_use]
         pub fn held_connection_facts_of(
@@ -4540,7 +4914,7 @@ pub(crate) mod tests {
         })
     }
 
-    /// Takes the held connection as last heard from as long ago as a gone process is silent, as a connection of a live process that stalled reads.
+    /// Takes the held connection as last heard from as long ago as a gone process is silent, with nothing come since, as a connection of a live process that stalled reads.
     fn stall_the_held(
         register: &HeldConnections,
         card: wire::WirePublicKey,
@@ -4549,6 +4923,7 @@ pub(crate) mod tests {
         let stalled_since = tokio::time::Instant::now()
             .checked_sub(SILENCE_OF_A_GONE_PROCESS)
             .unwrap();
+        register.hear_what_reached(card);
         for held_connection in &mut register.held().get_mut(&card).unwrap().connections {
             if held_connection.id == ConnectionId::of(connection) {
                 held_connection.last_heard = stalled_since;
@@ -6331,9 +6706,9 @@ pub(crate) mod tests {
         let peer = link.server_node.endpoint().id();
         link.client.probe(peer, PROBE_NONCE).await.unwrap();
 
-        link.server_node
-            .held_connections()
-            .close_silent_of(card_of(CLIENT_SEED));
+        let register = link.server_node.held_connections();
+        register.hear_what_reached(card_of(CLIENT_SEED));
+        register.close_silent_of(card_of(CLIENT_SEED));
         let known_closed =
             held_connection_known_closed_within(&link.client, peer, CLOSE_KNOWN_WAIT).await;
         let probed_after_the_close = link.client.probe(peer, PROBE_NONCE).await;
@@ -7553,6 +7928,7 @@ pub(crate) mod tests {
     impl<Answer> UnderWay<Answer> {
         /// Takes the connection the request went out on for one of a process that is gone, as the news of the card's next process does.
         fn told_of_the_next_process(&self) {
+            self.register.hear_what_reached(card_of(SERVER_SEED));
             move_past_the_silence_of_a_gone_process(&self.clock);
             self.register.close_silent_of(card_of(SERVER_SEED));
         }

@@ -110,7 +110,7 @@ impl NetworkTopic {
             .map_err(GossipError::Topic)
     }
 
-    /// The next event of the topic, an error naming why the topic failed, or none once the topic has closed cleanly, handing each payload the payload layer drops on the way to `record_drop`.
+    /// The next event of the topic, one it has brought before a join timeout that has run out, an error naming why the topic failed, or none once the topic has closed cleanly, handing each payload the payload layer drops on the way to `record_drop`.
     pub async fn next_event_recording_drops(
         &mut self,
         record_drop: &(dyn Fn(PayloadRefusal) + Send + Sync),
@@ -123,6 +123,7 @@ impl NetworkTopic {
                 }
                 JoinProgress::AwaitingFirstNeighbor { timed_out_at } => {
                     tokio::select! {
+                        biased;
                         incoming = self.receiver.next() => incoming,
                         () = self.monotonic.reached(timed_out_at) => {
                             self.join_progress = JoinProgress::TimedOut;
@@ -338,7 +339,8 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    async fn event_where<T>(
+    /// What the pick makes of the first event of the topic it takes, failing the test when none comes within the wait for an event.
+    pub async fn event_where<T>(
         topic: &mut NetworkTopic,
         mut pick: impl FnMut(GossipEvent) -> Option<T>,
     ) -> T {
@@ -540,6 +542,34 @@ pub(crate) mod tests {
             presence_in(arrived.remove(0)).card,
             wire::WirePublicKey::from(secret_key(SECOND_SEED).public())
         );
+    }
+
+    /// How often a test has a neighbor wait untold as a topic's join timeout runs out, enough that a choice at random between the two shows.
+    const TIMEOUTS_BESIDE_A_NEIGHBOR: usize = 24;
+
+    #[tokio::test]
+    async fn spec_3_8_a_topic_that_gained_a_neighbor_while_nobody_read_it_tells_the_join_and_no_timeout()
+     {
+        for round in 1..=TIMEOUTS_BESIDE_A_NEIGHBOR {
+            let first = bind_member(FIRST_SEED).await;
+            let second = bind_member(SECOND_SEED).await;
+            teach_address(&second, &first);
+            let clock = StandingClock::standing_now();
+            let _firsts_topic = join_topic(&first, vec![]).await;
+            let mut topic =
+                join_topic_on(&second, vec![first.node.endpoint().id()], clock.monotonic()).await;
+            let mut second_reader = join_topic(&second, Vec::new()).await;
+            joined(&mut second_reader).await;
+
+            clock.move_forward(SPEC_JOIN_TIMEOUT);
+
+            let told = answered_within(EVENT_WAIT, "first event of the topic", topic.next_event())
+                .await
+                .or_fail_the_test()
+                .unwrap()
+                .unwrap();
+            assert_eq!(told, GossipEvent::Joined, "round {round}");
+        }
     }
 
     #[tokio::test]
