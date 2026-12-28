@@ -5244,6 +5244,13 @@ pub(super) mod tests {
     impl LoopListingAPeer {
         /// A loop that holds the peer's card by a Presence, and has called for a question since the peer introduced itself with another card.
         async fn asking_the_peer_back(scratch: &Scratch) -> Self {
+            let listing = Self::holding_the_peer_by_a_presence(scratch).await;
+            assert!(listing.asks_back_at(SECOND_PUBLIC));
+            listing
+        }
+
+        /// A loop that holds the peer's card by a Presence.
+        async fn holding_the_peer_by_a_presence(scratch: &Scratch) -> Self {
             let listing = Self::at(scratch, Addr::from_endpoint_report([], [])).await;
             let held = peer_showing(PEER_PUBLIC);
             let effects = listing.presence_loop.state.rows.take_presence(
@@ -5261,7 +5268,6 @@ pub(super) mod tests {
                 wall_clock_ms(),
             );
             assert_ne!(effects, [], "a setup Presence was not taken");
-            assert!(listing.asks_back_at(SECOND_PUBLIC));
             listing
         }
 
@@ -5335,6 +5341,32 @@ pub(super) mod tests {
                 drop(scratch);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_member_is_asked_one_question_at_a_time_though_an_introduce_from_before_the_question_fails_while_a_rebind_is_due_spec_3_8()
+     {
+        let scratch = Scratch::new("q-earlier").await;
+        let mut listing = LoopListingAPeer::holding_the_peer_by_a_presence(&scratch).await;
+        listing.presence_loop.known_hosts = Arc::new(KnownHosts::new(
+            config_with_hosts(vec![configured_host_of(card(LIVE_HOST_SEED), LIVE_RELAY)]),
+            std::path::PathBuf::new(),
+        ));
+        let earlier_introduce_failed = listing.failed_question();
+        assert!(listing.asks_back_at(SECOND_PUBLIC));
+        listing.clock.move_forward(SPEC_DEAF_TIMEOUT);
+        assert!(listing.presence_loop.is_rebind_due(), "no rebind is due");
+
+        listing
+            .presence_loop
+            .take_loop_event(earlier_introduce_failed)
+            .await;
+
+        assert!(!listing.asks_back_at(THIRD_PUBLIC), "two questions are out");
+        let question_failed = listing.failed_question();
+        listing.presence_loop.take_loop_event(question_failed).await;
+        assert!(listing.asks_back_of_itself(), "no next question left");
+        drop(scratch);
     }
 
     /// The node of the loop, which rebinds at once and runs on after that.
