@@ -12,6 +12,7 @@ servers_directory=${CLAUDE_PLUGIN_DATA:-}/servers
 card_paths_in_json_given_to_servers_directory=${CLAUDE_PLUGIN_DATA:-}/servers-with-a-card
 sessions_left_directory=${CLAUDE_PLUGIN_DATA:-}/sessions-left
 days_before_what_is_kept_is_looked_at=30
+seconds_a_resumed_session_waits_for_its_server=5
 option_that_names_a_session=--name
 option_that_links_a_card=--card
 end_of_line='
@@ -205,7 +206,7 @@ keep_or_forget() {
 }
 
 keep_name_of_the_server_of_claude_code() {
-  keep_or_forget "$(server_file_of_claude_code "$1")" "$2"
+  keep_whole_or_not_at_all "$(server_file_of_claude_code "$1")" "$2"
 }
 
 member_and_card_path_in_json() {
@@ -331,6 +332,18 @@ state_beside_the_session() {
   fi
 }
 
+the_server_of_claude_code_starts_in_time() {
+  server_file=$(server_file_of_claude_code "$1")
+  last_second_of_the_wait=$(($(date +%s) + seconds_a_resumed_session_waits_for_its_server))
+  until [ -e "$server_file" ]; do
+    [ "$(date +%s)" -lt "$last_second_of_the_wait" ] || return 1
+  done
+}
+
+the_server_of_a_resumed_session_was_given_no_name() {
+  [ -n "$(name_kept_for_the_key_at_hand "$CLAUDE_CODE_SESSION_ID")" ] && the_server_of_claude_code_starts_in_time "$1" && [ -z "$(name_of_the_server_of_claude_code "$1")" ]
+}
+
 the_forked_conversation_may_be_a_members() {
   [ -z "$1" ] || [ -n "$(name_kept_for_the_key_at_hand "$1")" ]
 }
@@ -451,8 +464,8 @@ enter-a-session)
     forget_sessions_claude_code_has_deleted "$input_of_the_hook" "$left"
   elif session_starts_by "$input_of_the_hook" fork && [ -z "$name_of_the_server" ] && the_forked_conversation_may_be_a_members "$left"; then
     moment=fork
-  else
-    [ -n "$left$(name_kept_for_another_key "$CLAUDE_CODE_SESSION_ID")" ] || exit 0
+  elif [ -z "$left$(name_kept_for_another_key "$CLAUDE_CODE_SESSION_ID")" ]; then
+    session_starts_by "$input_of_the_hook" resume && the_server_of_a_resumed_session_was_given_no_name "$2" || exit 0
   fi
   what_a_session_is_told "$moment" "$(kept_name_of "$CLAUDE_CODE_SESSION_ID")" "${left:+$name_of_the_server}"
   ;;

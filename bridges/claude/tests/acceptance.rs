@@ -753,9 +753,10 @@ const COMMENT_SIGN: char = '#';
 const ANY_OTHER_WAY: &str = "*";
 const SERVER_WAY: &str = "server";
 /// The programs the plugin's script calls, each of which a stand-in takes the place of.
-const PROGRAMS_OF_THE_PLUGIN_SCRIPT: [&str; 16] = [
+const PROGRAMS_OF_THE_PLUGIN_SCRIPT: [&str; 17] = [
     "awk",
     "cat",
+    CLOCK_PROGRAM,
     ESTAFETTE_PROGRAM,
     BRIDGE_PROGRAM,
     "find",
@@ -789,7 +790,7 @@ const PROGRAMS_GIVEN_THE_KEY_NOTE: &str = "programs-given-the-key";
 const KEY_HANDED_IN_FILE: &str = "key-handed-in";
 const SESSION_AFTER_A_CLEAR: &str = "0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9";
 /// Each way of the plugin's script, in an order in which each finds what an earlier one left, with the session Claude Code runs it for and the input it hands it.
-const WAYS_OF_THE_PLUGIN_SCRIPT: [(&str, &str, &str); 7] = [
+const WAYS_OF_THE_PLUGIN_SCRIPT: [(&str, &str, &str); 8] = [
     ("bridge", SESSION, ""),
     ("tell-of-an-older-estafette", SESSION, ""),
     (
@@ -798,6 +799,7 @@ const WAYS_OF_THE_PLUGIN_SCRIPT: [(&str, &str, &str); 7] = [
         r#"{"tool_input":{"name":"anna","card":"/cards/anna.card.md"},"tool_response":[{"type":"text","text":"{\"joined\":\"anna\"}"}]}"#,
     ),
     (SERVER_WAY, SESSION, ""),
+    ("enter-a-session", SESSION, r#"{"source":"resume"}"#),
     ("tell-of-messages-before-a-compaction", SESSION, ""),
     ("note-the-session-left", SESSION, ""),
     (
@@ -4123,6 +4125,7 @@ fn one_plugin_a_harness_18_what_is_kept_of_a_claude_code_is_forgotten_once_that_
             .set_times(FileTimes::new().set_modified(UNIX_EPOCH))
             .unwrap();
     }
+    machine.claude_code = ClaudeCode::ThisProcess;
 
     machine.arguments_of_the_server_of(FOURTH_SESSION).unwrap();
 
@@ -4579,6 +4582,7 @@ fn a_member_shows_a_card_3_no_program_the_script_starts_is_given_a_part_of_an_in
             .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
             .unwrap();
         machine.told_at_the_start_of(SESSION, "compact").unwrap();
+        machine.told_at_the_start_of(SESSION, "resume").unwrap();
         machine.told_at_the_start_of(SESSION, NEW_SESSION).unwrap();
         arguments_of_the_started_bridge(&machine.fixture).unwrap();
 
@@ -6508,4 +6512,93 @@ fn one_plugin_a_harness_21_a_conversation_moved_to_a_new_claude_code_is_told_tha
             "{server_has_started}"
         );
     }
+}
+
+const CLOCK_PROGRAM: &str = "date";
+/// A clock that each look moves on by one second, and that has the server's note appear at the look told of.
+const CLOCK_OF_A_TEST: &str = r#"#!/bin/sh
+looks=$(cat "$HOME/looks-at-the-clock" 2>/dev/null)
+looks=$((${looks:-0} + 1))
+echo "$looks" >"$HOME/looks-at-the-clock"
+[ "$looks" != "${SERVER_STARTS_AT_LOOK:-}" ] || mv "$HOME/note-to-come" "$NOTE_OF_THE_SERVER"
+echo "$looks"
+"#;
+const LOOKS_AT_THE_CLOCK_FILE: &str = "looks-at-the-clock";
+const NOTE_TO_COME_FILE: &str = "note-to-come";
+const SERVER_STARTS_AT_LOOK: &str = "SERVER_STARTS_AT_LOOK";
+const NOTE_OF_THE_SERVER: &str = "NOTE_OF_THE_SERVER";
+/// The looks a session takes at the clock until it shows five seconds past the first.
+const LOOKS_UNTIL_A_WAIT_IS_GIVEN_UP: usize = 6;
+
+/// When the server of a resumed conversation that another Claude Code joined in starts.
+#[derive(Clone, Copy, Debug)]
+enum ServerStarts {
+    BeforeTheHook,
+    AtLook(usize),
+    Never,
+}
+
+/// What a resumed session is told, and how often it looked at the clock, beside a server that was started with the id Claude Code began with.
+fn told_and_looks_of_a_resume(starts: ServerStarts) -> io::Result<(String, usize)> {
+    let mut machine = PluginMachine::new()?;
+    machine.claude_code = ClaudeCode::AnotherProcess;
+    machine.joined_as(SESSION, "anna")?;
+    machine.claude_code = ClaudeCode::ThisProcess;
+    install_program(&machine.fixture, CLOCK_PROGRAM, CLOCK_OF_A_TEST)?;
+    let home = machine.fixture.root.join(common::HOME_DIRECTORY);
+    let note = machine.server_file_of(ClaudeCode::ThisProcess);
+    if !matches!(starts, ServerStarts::Never) {
+        machine.arguments_of_the_server_of(FOURTH_SESSION)?;
+    }
+    if let ServerStarts::AtLook(look) = starts {
+        fs::rename(&note, home.join(NOTE_TO_COME_FILE))?;
+        machine.persons_variables = vec![
+            (SERVER_STARTS_AT_LOOK, look.to_string().into()),
+            (NOTE_OF_THE_SERVER, note.into()),
+        ];
+    }
+    let told = machine.told_at_the_start_of(SESSION, "resume")?;
+    let looks = fs::read_to_string(home.join(LOOKS_AT_THE_CLOCK_FILE))
+        .ok()
+        .and_then(|looks| looks.trim().parse().ok())
+        .unwrap_or(0);
+    Ok((told, looks))
+}
+
+/// A name kept under the session's own id that its server was not given is told of at the start, once that server has started.
+#[test]
+fn one_plugin_a_harness_21_a_resume_beside_a_server_that_was_given_no_name_is_told_to_join() {
+    for (starts, told, looks) in [
+        (ServerStarts::BeforeTheHook, told_to_join_as("anna"), 1),
+        (ServerStarts::AtLook(3), told_to_join_as("anna"), 3),
+        (
+            ServerStarts::Never,
+            String::new(),
+            LOOKS_UNTIL_A_WAIT_IS_GIVEN_UP,
+        ),
+    ] {
+        assert_eq!(
+            told_and_looks_of_a_resume(starts).unwrap(),
+            (told, looks),
+            "{starts:?}"
+        );
+    }
+}
+
+#[test]
+fn one_plugin_a_harness_21_a_resume_of_a_session_with_no_kept_name_waits_for_no_server() {
+    let machine = PluginMachine::new().unwrap();
+    install_program(&machine.fixture, CLOCK_PROGRAM, CLOCK_OF_A_TEST).unwrap();
+
+    let told = machine.told_at_the_start_of(SESSION, "resume").unwrap();
+
+    assert_eq!(told, "");
+    assert!(
+        !machine
+            .fixture
+            .root
+            .join(common::HOME_DIRECTORY)
+            .join(LOOKS_AT_THE_CLOCK_FILE)
+            .exists()
+    );
 }
