@@ -591,6 +591,11 @@ mod tests {
         presence_request_from(FIRST_SEED, seq)
     }
 
+    /// The next Presence of an earlier session of the member's key.
+    fn presence_of_an_earlier(seq: u64) -> Payload {
+        presence_of_a_session(Some(FROZEN_CLOCK_MS - 1), OTHER_ADDRESS, seq)
+    }
+
     /// The Presence with its address in place of the one it carries.
     fn moved_to(presence: Payload, addr: Addr) -> Payload {
         match presence {
@@ -781,6 +786,36 @@ mod tests {
             .or_fail_the_test();
         doubled.hears(earlier).await;
         doubled.hears(earlier).await;
+        doubled.clock.move_forward(SPEC_REANNOUNCE_INTERVAL);
+
+        doubled.announces_itself().await;
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_9_an_earlier_session_heard_while_a_changed_address_waits_gets_its_presence_though_the_address_changes_back()
+     {
+        let scratch = Scratch::new("changes-back").await;
+        let mut doubled = BesideAnotherSession::started(&scratch).await;
+        doubled.announces_itself().await;
+        let endpoint = doubled.member.endpoint.clone();
+        let announced = endpoint.wire_addr();
+        let gained = "203.0.113.30:4433".parse().unwrap();
+
+        endpoint.gain_an_address(gained).await;
+        next_recorded(&mut doubled.events, PRESENCE_DEFERRED)
+            .await
+            .or_fail_the_test();
+        doubled.hears(presence_of_an_earlier).await;
+        doubled.hears(presence_of_an_earlier).await;
+        endpoint.lose_an_address(gained).await;
+        found_within(
+            PAYLOAD_WAIT,
+            "address of the member as it was announced",
+            async || (endpoint.wire_addr() == announced).then_some(()),
+        )
+        .await
+        .or_fail_the_test();
         doubled.clock.move_forward(SPEC_REANNOUNCE_INTERVAL);
 
         doubled.announces_itself().await;

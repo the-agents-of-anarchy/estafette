@@ -1100,11 +1100,11 @@ impl PresenceLoop {
 
     /// Announces this session once more since an earlier one of its key is heard, which leaves at the second Presence it hears of this one: at once or as soon as the last lies far enough back, and never later than an announcement that waits already.
     async fn show_life_to_an_earlier_session(&mut self) {
+        self.announcer.owe_presence();
         if self.announcer.put_off_until().is_some() {
             return;
         }
         let now = self.monotonic.now();
-        self.announcer.owe_presence();
         match self.announcer.last_lies_back_from(SHOWS_LIFE_AGAIN_AFTER) {
             Some(due) if now < due => self.put_off_announcement_until(due, now),
             Some(_) | None => self.announce_presence().await,

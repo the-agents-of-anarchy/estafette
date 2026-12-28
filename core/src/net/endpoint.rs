@@ -1153,6 +1153,16 @@ pub(crate) mod tests {
                 .await?)
         }
 
+        /// Has the endpoint count the address among its own, as one mapped to it from outside.
+        pub(crate) async fn gain_an_address(&self, address: SocketAddr) {
+            self.iroh.add_external_addr(address).await;
+        }
+
+        /// Has the endpoint count an address it gained so among its own no more.
+        pub(crate) async fn lose_an_address(&self, address: SocketAddr) {
+            self.iroh.remove_external_addr(&address).await;
+        }
+
         /// Takes the relay out of the endpoint's map past the guard, returning its entry if the map held it.
         pub(crate) async fn remove_relay_past_the_guard(
             &self,
