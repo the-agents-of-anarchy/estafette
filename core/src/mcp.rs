@@ -1687,7 +1687,7 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
     use crate::net::endpoint::NodeEndpoint;
@@ -1761,6 +1761,7 @@ mod tests {
     const PEER_LISTED_WITHIN: Duration = Duration::from_millis(3000);
     const PATH_LISTED_WITHIN: Duration = Duration::from_secs(5);
     const PAST_THE_HOUR_A_MEMBER_STAYS_LISTED_MS: u64 = 3_600_001;
+    const REQUEST_SENT_EVENT: &str = "direct.request_sent";
     const AMY_SEED: u8 = 51;
     const BOB_SEED: u8 = 52;
     const ZED_SEED: u8 = 53;
@@ -5358,17 +5359,19 @@ mod tests {
         assert_eq!(listed, json!({ "you": "amy", "here": [], "away": 1 }));
     }
 
+    /// The system's clock, read as many milliseconds ahead as the test says at each reading.
+    fn clock_ahead_by(ahead_ms: &Arc<AtomicU64>) -> Clock {
+        let ahead_ms = Arc::clone(ahead_ms);
+        Arc::new(move || wall_clock_ms().saturating_add(ahead_ms.load(Ordering::SeqCst)))
+    }
+
     /// Amy, who met bob and was told that he left, with what she was told and how far ahead of the system's clock she reads the time.
     async fn amy_told_that_bob_left(machine: &Machine) -> (Client, Value, Arc<AtomicU64>) {
         let ahead_ms = Arc::new(AtomicU64::new(0));
-        let clock: Clock = {
-            let ahead_ms = Arc::clone(&ahead_ms);
-            Arc::new(move || wall_clock_ms().saturating_add(ahead_ms.load(Ordering::SeqCst)))
-        };
         let (mut amy, mut bob) = claimed_pair_with_amy_recording_to_on_clock(
             machine,
             record_dropping_every_event(),
-            clock,
+            clock_ahead_by(&ahead_ms),
         )
         .await;
         bob.to_server.shutdown().await.unwrap();
@@ -5504,6 +5507,56 @@ mod tests {
             broadcast,
             json!({ "not_delivered": [told_for(&["zed"], not_reached)] })
         );
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_10_a_member_that_left_is_told_as_one_that_left_where_its_hour_runs_out_while_it_is_dialed()
+     {
+        let _slot = node_slot().await;
+        for (tool, to, told) in [
+            ("send", json!("bob"), told_of_one_that_left()),
+            (
+                "broadcast",
+                json!(["bob"]),
+                json!({ "not_delivered": [told_for(&["bob"], told_of_one_that_left())] }),
+            ),
+        ] {
+            let machine = Machine::new(tool);
+            let ahead_ms = Arc::new(AtomicU64::new(0));
+            let hour_runs_out_at_the_next_request = Arc::new(AtomicBool::new(false));
+            let record: RunRecord = {
+                let ahead_ms = Arc::clone(&ahead_ms);
+                let armed = Arc::clone(&hour_runs_out_at_the_next_request);
+                Arc::new(move |event: Event| {
+                    if event.name() == REQUEST_SENT_EVENT && armed.load(Ordering::SeqCst) {
+                        ahead_ms.store(PAST_THE_HOUR_A_MEMBER_STAYS_LISTED_MS, Ordering::SeqCst);
+                    }
+                })
+            };
+            let (mut amy, mut bob) = claimed_pair_with_amy_recording_to_on_clock(
+                &machine,
+                record,
+                clock_ahead_by(&ahead_ms),
+            )
+            .await;
+            bob.to_server.shutdown().await.unwrap();
+            amy.peer_meeting("bob", PEER_LISTED_WITHIN, |bob| {
+                bob["status"] == json!("gone")
+            })
+            .await;
+            hour_runs_out_at_the_next_request.store(true, Ordering::SeqCst);
+
+            let answer = amy
+                .answer(tool, json!({ "to": to, "message": MESSAGE_BODY }))
+                .await;
+
+            assert_eq!(answer, told, "{tool}");
+            assert_eq!(
+                ahead_ms.load(Ordering::SeqCst),
+                PAST_THE_HOUR_A_MEMBER_STAYS_LISTED_MS,
+                "the test's own setup failed: {tool} dialed nobody"
+            );
+        }
     }
 
     /// The failure as a broadcast tells it of those names.
