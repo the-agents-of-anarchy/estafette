@@ -684,30 +684,15 @@ impl NodeState {
     }
 }
 
-/// The node's requester for the requests of one wake of its loop, handing each answer back to the loop but for a request the stop ended, and what the Introduce under way told of this node.
+/// The node's requester for the requests of one wake of its loop, handing each answer back to the loop but for a request the stop ended.
 struct LoopRequests {
     state: Arc<NodeState>,
-    told: Mutex<Option<Introduce>>,
 }
 
 impl LoopRequests {
-    /// The requester with no Introduce under way.
-    const fn of(state: Arc<NodeState>) -> Self {
-        Self {
-            state,
-            told: Mutex::new(None),
-        }
-    }
-
-    /// What the Introduce under way told of this node, locked for one operation.
-    fn told(&self) -> MutexGuard<'_, Option<Introduce>> {
-        self.told.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Owes a Presence where the Introduce that ended told what this node says no more, since its receiver may have taken it after the Presence that told the change.
-    fn owe_what_changed_since_the_introduce(&self) {
-        let told = self.told().take();
-        if told.is_some_and(|told| told != self.state.introduction()) {
+    /// Owes a Presence where an Introduce that ended told what this node says no more, since its receiver may have taken it after the Presence that told the change.
+    fn owe_what_changed_since(&self, told: &Introduce) {
+        if *told != self.state.introduction() {
             self.state.hand_to_loop(LoopEvent::Effects {
                 effects: vec![Effect::AnnounceSelf],
             });
@@ -721,9 +706,7 @@ impl DirectRequester for LoopRequests {
     }
 
     fn introduction(&self) -> Introduce {
-        let introduction = self.state.introduction();
-        *self.told() = Some(introduction.clone());
-        introduction
+        self.state.introduction()
     }
 
     fn seq_held(&self, card: wire::WirePublicKey) -> SeqHeld {
@@ -731,7 +714,12 @@ impl DirectRequester for LoopRequests {
     }
 
     fn hand_answer(&self, answer: DirectAnswer) {
-        self.owe_what_changed_since_the_introduce();
+        if let DirectAnswer::Introduce {
+            told: Some(told), ..
+        } = &answer
+        {
+            self.owe_what_changed_since(told);
+        }
         if !answer
             .failure()
             .is_some_and(|failure| self.state.is_unreachable_in_a_stop(failure))
@@ -1098,11 +1086,10 @@ impl PresenceLoop {
         self.state
             .rows
             .note_direct_exchanges(requests.iter().filter_map(DirectRequest::made));
-        send_in_background(
-            LoopRequests::of(Arc::clone(&self.state)),
-            &self.client,
-            requests,
-        );
+        let requester = LoopRequests {
+            state: Arc::clone(&self.state),
+        };
+        send_in_background(requester, &self.client, requests);
     }
 
     /// Assigns this node's effective handle against the table and hands it to init.

@@ -228,6 +228,7 @@ impl PeerRows {
             DirectAnswer::Introduce {
                 card,
                 seq_held_at_send,
+                told: _,
                 answer: Ok(ack),
             } => {
                 sparing_the_answering_connection(self.change(|table| {

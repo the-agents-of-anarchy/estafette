@@ -698,12 +698,14 @@ fn event_without_relays(
                 DirectAnswer::Introduce {
                     card,
                     seq_held_at_send,
+                    told,
                     answer: Ok(ack),
                 },
         } if ack.handle.is_some() || is_listed(&card) => LoopEvent::Answered {
             answer: DirectAnswer::Introduce {
                 card,
                 seq_held_at_send,
+                told,
                 answer: Ok(IntroduceAck {
                     addr: carried_address_without_relays(&ack.addr, down),
                     ..ack
@@ -4141,6 +4143,7 @@ pub(super) mod tests {
                     .state
                     .rows
                     .seq_held(card(PEER_SEED), wall_clock_ms()),
+                told: None,
                 answer: Ok(IntroduceAck::from(peer_introduction(
                     Addr::from_endpoint_report(both_relays, [direct_address]),
                 ))),
@@ -4204,6 +4207,7 @@ pub(super) mod tests {
                         .state
                         .rows
                         .seq_held(card(seed), wall_clock_ms()),
+                    told: None,
                     answer: Ok(IntroduceAck::from(introduction)),
                 },
             }),

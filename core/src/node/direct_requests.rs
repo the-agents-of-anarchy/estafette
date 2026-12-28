@@ -76,11 +76,12 @@ impl DirectRequest {
     }
 }
 
-/// The answer to a direct request a node sent, for the loop that sent it to apply.
+/// The answer to a direct request a node sent, for the loop that sent it to apply; that of an Introduce holds what it told of this node, none where it never left.
 pub enum DirectAnswer {
     Introduce {
         card: wire::WirePublicKey,
         seq_held_at_send: SeqHeld,
+        told: Option<Box<Introduce>>,
         answer: Result<IntroduceAck, DirectError>,
     },
     Probe {
@@ -212,10 +213,15 @@ async fn introduced(
     card: wire::WirePublicKey,
 ) -> DirectAnswer {
     let seq_held_at_send = requester.seq_held(card);
+    let mut told = None;
     let answer = match endpoint_id(&card) {
         Some(id) => {
             client
-                .introduce_once_connected(id, || requester.introduction())
+                .introduce_once_connected(id, || {
+                    told.insert(Box::new(requester.introduction()))
+                        .as_ref()
+                        .clone()
+                })
                 .await
         }
         None => Err(DirectError::Unreachable),
@@ -223,6 +229,7 @@ async fn introduced(
     DirectAnswer::Introduce {
         card,
         seq_held_at_send,
+        told,
         answer,
     }
 }
