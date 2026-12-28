@@ -14,6 +14,8 @@ use crate::wire::{Addr, Payload, Presence, WirePublicKey};
 
 /// How long after the first word of another session a further one shows that it lives, since the last word of a dead one is on its way for moments.
 const FURTHER_WORD_SHOWS_LIFE_AFTER: Duration = Duration::from_millis(2000);
+/// How long after its last Presence a session shows an earlier one of its key another, more than the span after which that one leaves by as much as two words may differ on their way.
+pub(super) const SHOWS_LIFE_AGAIN_AFTER: Duration = Duration::from_millis(2500);
 /// How long a payload is known again, as long as others take it for a word of now.
 const PAYLOAD_KNOWN_AGAIN_FOR: Duration = Duration::from_millis(ANNOUNCEMENT_MAX_AGE_MS);
 
@@ -157,10 +159,11 @@ pub(super) struct LivingSuccessor {
     pub(super) heard_over: Duration,
 }
 
-/// What one payload told of a session this one gives way to: nothing, its word, or that it lives.
+/// What one payload told of another session of the key: nothing, the word of one that gives way to this one, or of one this one gives way to its word or that it lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum HeardOfASuccessor {
+pub(super) enum HeardOfAnother {
     Nothing,
+    AnEarlierOne,
     ItsWord,
     ThatItLives(LivingSuccessor),
 }
@@ -212,11 +215,11 @@ impl DoubledKey {
         self.known.push_back((now, said));
     }
 
-    /// Takes a payload the topic brought and tells what it says of a session this one gives way to, nothing when another key signed it or this session knows it already.
-    pub(super) fn hears(&mut self, payload: &OpenedPayload, now: Instant) -> HeardOfASuccessor {
+    /// Takes a payload the topic brought and tells what it says of another session of the key, nothing when another key signed it or this session knows it already.
+    pub(super) fn hears(&mut self, payload: &OpenedPayload, now: Instant) -> HeardOfAnother {
         let facts = payload.facts();
         if facts.signer != self.own_card {
-            return HeardOfASuccessor::Nothing;
+            return HeardOfAnother::Nothing;
         }
         let standing = match payload {
             OpenedPayload::Presence(presence) => Some(Standing::told_by_presence(presence)),
@@ -228,20 +231,21 @@ impl DoubledKey {
         let word = self.word_of(standing.as_ref(), facts.stamp);
         let said = SaidUnderTheKey { facts, standing };
         if self.known.iter().any(|(_, known)| *known == said) {
-            return HeardOfASuccessor::Nothing;
+            return HeardOfAnother::Nothing;
         }
         self.remembers(said, now);
         if matches!(payload, OpenedPayload::Departure(_)) {
             self.others = OtherSessions::Unheard;
-            return HeardOfASuccessor::Nothing;
+            return HeardOfAnother::Nothing;
         }
         self.others = self.others.after(word, now);
         match word {
             Word::Successor { .. } => self
                 .others
                 .living_successor(now)
-                .map_or(HeardOfASuccessor::ItsWord, HeardOfASuccessor::ThatItLives),
-            Word::GivingWay | Word::Untold { .. } => HeardOfASuccessor::Nothing,
+                .map_or(HeardOfAnother::ItsWord, HeardOfAnother::ThatItLives),
+            Word::GivingWay => HeardOfAnother::AnEarlierOne,
+            Word::Untold { .. } => HeardOfAnother::Nothing,
         }
     }
 
@@ -338,6 +342,8 @@ mod tests {
     const SPEC_HEARD_OVER: Duration = Duration::from_millis(2000);
     /// The longest a member that leaves takes to close its connections (the wait of a rebind for its old router, as built, and as long again on a machine that runs other tests beside it).
     const LEFT_WITHIN: Duration = Duration::from_millis(6400);
+    /// The 2000 ms an earlier session waits for the second word, and what two words may differ on their way.
+    const SHOWN_AGAIN_AFTER: Duration = Duration::from_millis(2500);
     const HALF_A_MINUTE: Duration = Duration::from_secs(30);
     const JUST_UNDER: Duration = Duration::from_millis(1);
 
@@ -478,6 +484,18 @@ mod tests {
                 &mut self.events,
                 PAYLOAD_BROADCAST,
                 |fields| fields.contains(&(KIND, serde_json::Value::from(PRESENCE_REQUEST_KIND))),
+                PAYLOAD_WAIT,
+            )
+            .await
+            .or_fail_the_test();
+        }
+
+        /// Returns once the member has sent a Presence.
+        async fn announces_itself(&mut self) {
+            next_recorded_meeting(
+                &mut self.events,
+                PAYLOAD_BROADCAST,
+                |fields| fields.contains(&(KIND, serde_json::Value::from(PRESENCE_KIND))),
                 PAYLOAD_WAIT,
             )
             .await
@@ -694,6 +712,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn doubled_key_decision_9_a_member_that_hears_an_earlier_session_shows_itself_at_once_or_2500_ms_after_its_last_presence()
+     {
+        let scratch = Scratch::new("shows-life").await;
+        let mut doubled = BesideAnotherSession::started(&scratch).await;
+        let earlier = |seq| presence_of_a_session(Some(FROZEN_CLOCK_MS - 1), OTHER_ADDRESS, seq);
+        doubled.announces_itself().await;
+
+        let right_after_its_last = doubled.hears(earlier).await;
+        doubled
+            .clock
+            .moved_by_the_span_a_waiter_waits(
+                "the next Presence to an earlier session",
+                SHOWN_AGAIN_AFTER,
+            )
+            .await;
+        doubled.announces_itself().await;
+        doubled.clock.move_forward(SHOWN_AGAIN_AFTER);
+        doubled.hears(earlier).await;
+        doubled.announces_itself().await;
+
+        assert_eq!(
+            broadcasts_of(&right_after_its_last, PRESENCE_KIND),
+            Vec::<crate::event::EventFields>::new()
+        );
+        drop(scratch);
+    }
+
+    #[tokio::test]
     async fn doubled_key_decision_10_the_word_of_an_earlier_session_adds_nothing_to_the_last_one_of_a_dead_later_one()
      {
         let scratch = Scratch::new("earlier-and-late").await;
@@ -809,7 +855,7 @@ mod tests {
                 now = now.checked_add(SPEC_HEARD_OVER).unwrap();
                 assert_eq!(
                     session.hears(&opened(payload), now),
-                    HeardOfASuccessor::Nothing,
+                    HeardOfAnother::Nothing,
                     "{seed}"
                 );
                 assert_eq!(session.ask_due(), None, "{seed}");

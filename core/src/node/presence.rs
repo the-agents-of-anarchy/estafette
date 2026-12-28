@@ -20,7 +20,7 @@ use super::announcements::{
     rumor_admission,
 };
 use super::direct_requests::{DirectAnswer, DirectRequest, DirectRequester, send_in_background};
-use super::doubled_key::{DoubledKey, HeardOfASuccessor, LivingSuccessor};
+use super::doubled_key::{DoubledKey, HeardOfAnother, LivingSuccessor, SHOWS_LIFE_AGAIN_AFTER};
 use super::init::{Init, InitAction, InitEvent, PendingHandle};
 use super::known_hosts::{
     HostHeard, KnownHosts, PARTED_AFTER_NO_HOST_FOR, RelayOfRecord, known_host_addresses,
@@ -1085,15 +1085,26 @@ impl PresenceLoop {
     }
 
     /// Leaves the network to a session of this card that joined later and lives, once and for good, or ends the farewell of a stop at that session's first word.
-    async fn give_way(&mut self, heard: HeardOfASuccessor) {
+    async fn give_way(&mut self, heard: HeardOfAnother) {
         match heard {
-            HeardOfASuccessor::ThatItLives(successor) => {
+            HeardOfAnother::ThatItLives(successor) => {
                 if self.state.give_way_to_the_successor() {
                     self.leave_to(successor).await;
                 }
             }
-            HeardOfASuccessor::ItsWord => self.state.note_the_successor_of_a_stop(),
-            HeardOfASuccessor::Nothing => {}
+            HeardOfAnother::ItsWord => self.state.note_the_successor_of_a_stop(),
+            HeardOfAnother::AnEarlierOne => self.show_life_to_an_earlier_session().await,
+            HeardOfAnother::Nothing => {}
+        }
+    }
+
+    /// Announces this session once more since an earlier one of its key is heard, which leaves at the second Presence it hears of this one, at once or as soon as the last lies far enough back.
+    async fn show_life_to_an_earlier_session(&mut self) {
+        let now = self.monotonic.now();
+        self.announcer.owe_presence();
+        match self.announcer.last_lies_back_from(SHOWS_LIFE_AGAIN_AFTER) {
+            Some(due) if now < due => self.put_off_announcement_until(due, now),
+            Some(_) | None => self.announce_presence().await,
         }
     }
 

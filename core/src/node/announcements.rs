@@ -174,6 +174,11 @@ impl Announcer {
         self.last.as_ref().map(|last| last.seq)
     }
 
+    /// The instant from which the last Presence this node sent lies that long back, none before the first.
+    pub(super) fn last_lies_back_from(&self, span: Duration) -> Option<Instant> {
+        self.last.as_ref().map(|last| later_by(last.at, span))
+    }
+
     /// Notes that a card lost sight of this node, which owes it a Presence though its address stands.
     pub(super) const fn owe_presence(&mut self) {
         self.is_presence_owed = true;
