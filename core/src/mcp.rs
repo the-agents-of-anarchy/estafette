@@ -6349,8 +6349,7 @@ pub mod tests {
             zed.takes_a_message_and_goes(held)
         );
 
-        let mut nobody = told_of_a_name_nobody_has();
-        nobody["to"] = json!(["carol", "dan"]);
+        let nobody = told_for(&["carol", "dan"], told_of_a_name_nobody_has());
         assert_eq!(broadcast["isError"], json!(false));
         assert_eq!(
             json_of(&broadcast),
@@ -6385,8 +6384,7 @@ pub mod tests {
             )
             .await;
 
-        let mut nobody = told_of_a_name_nobody_has();
-        nobody["to"] = json!(["carol"]);
+        let nobody = told_for(&["carol"], told_of_a_name_nobody_has());
         assert_eq!(reached["isError"], json!(false));
         assert_eq!(
             json_of(&reached),
@@ -7255,14 +7253,12 @@ pub mod tests {
             }
         );
 
-        let mut superseded = told_of_a_superseded_session();
-        superseded["to"] = json!(["carol"]);
         assert_eq!(broadcast["isError"], json!(false));
         assert_eq!(
             json_of(&broadcast),
             json!({
                 "delivered": ["bob"],
-                "not_delivered": [superseded],
+                "not_delivered": [told_for(&["carol"], told_of_a_superseded_session())],
                 "unknown": {
                     "to": ["zed"],
                     "message": "Each of these may or may not have it. Ask before you send it again."

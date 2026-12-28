@@ -498,8 +498,6 @@ fn session_from_what_it_is_handed_decision_6_a_secret_line_in_any_variable_is_to
     }
 }
 
-#[cfg(target_os = "macos")]
-const OWNER_EXECUTABLE_MODE: u32 = 0o700;
 /// What the stand-in for `ps` notes where it was given a member key, whose value it writes nowhere.
 #[cfg(target_os = "macos")]
 const MARK_OF_A_GIVEN_KEY: &str = "key given";
@@ -531,7 +529,7 @@ fn ps_that_notes_the_key_it_is_given(fixture: &Fixture) -> io::Result<(PathBuf, 
             Variable::MemberKey.name()
         ),
     )?;
-    fs::set_permissions(&program, fs::Permissions::from_mode(OWNER_EXECUTABLE_MODE))?;
+    fs::set_permissions(&program, fs::Permissions::from_mode(EXECUTABLE_FILE_MODE))?;
     fs::write(&note, "")?;
     Ok((directory, note))
 }
@@ -4174,7 +4172,7 @@ fn a_member_shows_a_card_1_a_cleared_session_keeps_the_card_and_a_forked_one_get
     );
 }
 
-const INVITATION_VARIABLE: &str = "ESTAFETTE_INVITATION";
+const INVITATION_VARIABLE: &str = Variable::Invitation.name();
 
 const AN_INVITATION: &str = "estafette-invitation-1:qzjxvkwqzh";
 
@@ -4330,12 +4328,17 @@ const TELLS_WHAT_IT_AND_THOSE_BESIDE_IT_WERE_GIVEN: &str = r#"#!/bin/sh
 "#;
 const RUNS_THE_SYSTEMS_PROGRAM: &str = r#"program=$(PATH=/usr/bin:/bin:/usr/sbin:/sbin command -v "${0##*/}") && exec "$program" "$@"
 "#;
-/// Every program the script calls by its name, those that make a digest, `uname`, `readlink` and estafette's own apart.
-const PROGRAMS_THE_SCRIPT_CALLS: [&str; 10] = [
-    "awk", "cat", "find", "grep", "mkdir", "mv", "nohup", "rm", "sed", "tr",
-];
+/// The programs of the script that a machine of these tests has stand-ins of its own for.
+const PROGRAMS_A_MACHINE_STANDS_IN_FOR: [&str; 4] =
+    [ESTAFETTE_PROGRAM, BRIDGE_PROGRAM, "uname", "readlink"];
 /// More of an invitation than a pipe holds, so that whoever writes it into one stays until it is read.
 const REPEATS_OF_AN_INVITATION_LONGER_THAN_A_PIPE: usize = 10_000;
+
+/// The programs that the script starts as the system has them, of those that make a digest the one given.
+fn system_programs_of_the_plugin_script(digest: &str) -> impl Iterator<Item = &'static str> {
+    programs_of_the_plugin_script_beside(digest)
+        .filter(|program| !PROGRAMS_A_MACHINE_STANDS_IN_FOR.contains(program))
+}
 
 impl PluginMachine {
     /// Puts before each program the script calls, one that makes a digest among them, one that tells what it was given and then runs it.
@@ -4345,7 +4348,7 @@ impl PluginMachine {
             RUNS_THE_SYSTEMS_PROGRAM,
         ]
         .concat();
-        for program in PROGRAMS_THE_SCRIPT_CALLS.into_iter().chain([digest]) {
+        for program in system_programs_of_the_plugin_script(digest) {
             install_program(&self.fixture, program, &running)?;
         }
         for (program, stand_in) in [
@@ -4398,12 +4401,9 @@ fn a_member_shows_a_card_3_no_program_the_script_starts_is_given_a_part_of_an_in
             told.contains("/tr -d [:space:]"),
             "the process table was not read"
         );
-        let digest_seen_where_the_script_finds_it = (digest == PROGRAMS_THAT_MAKE_A_DIGEST[0]
-            || cfg!(target_os = "macos"))
-        .then_some(digest);
-        for program in PROGRAMS_THE_SCRIPT_CALLS
-            .into_iter()
-            .chain(digest_seen_where_the_script_finds_it)
+        let digest_is_seen = digest == PROGRAMS_THAT_MAKE_A_DIGEST[0] || cfg!(target_os = "macos");
+        for program in system_programs_of_the_plugin_script(digest)
+            .filter(|program| digest_is_seen || *program != digest)
         {
             assert!(
                 told.lines()
@@ -5443,7 +5443,7 @@ fn session_from_what_it_is_handed_decision_3_an_invited_session_is_served_where_
         let cards = fixture.root.join("cards");
         let invitation = invitation_with_a_card_in(&cards).unwrap();
         fixture.variables = vec![
-            ("ESTAFETTE_INVITATION", invitation.into()),
+            (INVITATION_VARIABLE, invitation.into()),
             ("ESTAFETTE_CARDS_DIR", cards.into()),
         ];
         let directories = directories_beneath.map(|beneath| fixture.root.join(beneath));
