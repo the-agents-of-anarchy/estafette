@@ -1,9 +1,12 @@
+import assert from "node:assert/strict";
 import { type ChildProcess, execFile, type ExecFileOptions } from "node:child_process";
 import { type EventEmitter, once } from "node:events";
 import { setImmediate as nextTurnOfTheLoop } from "node:timers/promises";
 import { promisify } from "node:util";
 
 const KILLED = "SIGKILL";
+const ASKS_WHETHER_IT_RUNS = 0;
+const NO_SUCH_PROCESS = "ESRCH";
 const WRITES_ITS_INPUT_INTO_A_FILE = 'process.stdin.pipe(require("node:fs").createWriteStream(process.argv[1]))';
 /** How many times the bound of one wait an ending may take, which may wait for an exit and then for the end by a kill. */
 const WAITS_OF_AN_ENDING = 3;
@@ -14,10 +17,17 @@ export interface Ending {
   readonly end: () => unknown;
 }
 
+/** The failure of a wait that ran out, which is never what a test expects of what it waited for. */
+export class NotInTime extends Error {
+  constructor(milliseconds: number, description: string) {
+    super(`not within ${milliseconds} ms: ${description}`);
+  }
+}
+
 /** Waits for what is awaited, and fails naming it where it does not come in time, by when the signal it is handed has aborted. */
 export async function within<Value>(milliseconds: number, description: string, wait: (givenUp: AbortSignal) => Promise<Value>): Promise<Value> {
   const patience = new AbortController();
-  const failure = new Error(`not within ${milliseconds} ms: ${description}`);
+  const failure = new NotInTime(milliseconds, description);
   const failed = new Promise<never>((_, fail) => patience.signal.addEventListener("abort", () => fail(failure)));
   const timer = setTimeout(() => patience.abort(failure), milliseconds);
   try {
@@ -52,6 +62,27 @@ export function seenAtAnEvent<Seen>(milliseconds: number, description: string, e
 /** Waits for the next such event and gives what it carries, and fails naming what it stands for. */
 export function nextEvent(milliseconds: number, description: string, emitter: EventEmitter, event: string): Promise<unknown[]> {
   return within(milliseconds, description, (givenUp) => once(emitter, event, { signal: givenUp }));
+}
+
+/** Gives what a failure stands for, but lets that of a wait that ran out go on. */
+export function unlessTimeRanOut<Meaning>(meaningOf: (failure: Error) => Meaning): (failure: Error) => Meaning {
+  return (failure) => {
+    if (failure instanceof NotInTime) throw failure;
+    return meaningOf(failure);
+  };
+}
+
+/** Takes a failure with this code of the system for no answer, and lets any other go on. */
+export function undefinedAt(code: string): (failure: NodeJS.ErrnoException) => undefined {
+  return (failure) => {
+    if (failure.code !== code) throw failure;
+    return undefined;
+  };
+}
+
+/** Wants what is awaited to fail with these words, and lets a wait that ran out go on as what it is. */
+export async function wantFailure(words: RegExp, awaited: Promise<unknown>): Promise<void> {
+  assert.match(await awaited.then(() => "no failure", unlessTimeRanOut(({ message }) => message)), words);
 }
 
 /** Something that happens once in a test, for which others wait. */
@@ -90,12 +121,13 @@ export async function writeIntoPipe(milliseconds: number, description: string, p
   await run(milliseconds, description, [process.execPath, "-e", WRITES_ITS_INPUT_INTO_A_FILE, pipe], { input: text });
 }
 
-/** Ends a process by closing its input, and kills it and fails naming its command line where it does not exit in time. */
+/** Ends a process by closing its input, and kills it with all it started and fails naming its command line where it does not exit in time. */
 export async function endProcess(child: ChildProcess, milliseconds: number): Promise<void> {
   if (hasExited(child)) return;
   child.stdin!.end();
   await nextEvent(milliseconds, `the exit of ${commandLineOf(child)}, which is killed`, child, "exit").catch(async (failure: unknown) => {
-    await killProcess(child, milliseconds);
+    const started = await descendantsOf(milliseconds, child.pid!).finally(() => killProcess(child, milliseconds));
+    for (const pid of started) signalReaches(pid, KILLED);
     throw failure;
   });
 }
@@ -107,9 +139,14 @@ export async function killProcess(child: ChildProcess, milliseconds: number): Pr
   await nextEvent(milliseconds, `the end of ${commandLineOf(child)} by a kill`, child, "exit");
 }
 
-/** Waits until a process that may be no child of this one has ended. */
+/** Waits until a process that may be no child of this one has ended, and kills it and fails naming it where it does not end in time. */
 export async function endOfProcess(milliseconds: number, pid: number): Promise<void> {
-  await until(milliseconds, `process ${pid} has ended`, () => (runs(pid) ? undefined : true));
+  const hasEnded = () => (signalReaches(pid, ASKS_WHETHER_IT_RUNS) ? undefined : true);
+  await until(milliseconds, `process ${pid} has ended, which is killed`, hasEnded).catch(async (failure: unknown) => {
+    signalReaches(pid, KILLED);
+    await until(milliseconds, `process ${pid} has ended by a kill`, hasEnded);
+    throw failure;
+  });
 }
 
 /** Ends what was started, the latest first and each within a bound, whichever fails, and gives what each failed with. */
@@ -131,11 +168,21 @@ export function commandLineOf({ spawnargs }: ChildProcess): string {
   return `\`${spawnargs.join(" ")}\``;
 }
 
-/** Tells whether a process has an id. */
-function runs(pid: number): boolean {
+/** Gives the ids of the processes that a process started and that those started. */
+async function descendantsOf(milliseconds: number, pid: number): Promise<number[]> {
+  const listed = await run(milliseconds, "the list of processes", ["ps", "-A", "-o", "pid=,ppid="]);
+  const processes = listed.trim().split("\n").map((line) => line.trim().split(/\s+/).map(Number));
+  const family = [pid];
+  for (const parent of family) family.push(...processes.filter(([, startedBy]) => startedBy === parent).map(([id]) => id!));
+  return family.slice(1);
+}
+
+/** Sends a signal to a process, and tells whether there is one of this id. */
+function signalReaches(pid: number, signal: NodeJS.Signals | 0): boolean {
   try {
-    return process.kill(pid, 0);
-  } catch {
+    return process.kill(pid, signal);
+  } catch (failure) {
+    if ((failure as NodeJS.ErrnoException).code !== NO_SUCH_PROCESS) throw failure;
     return false;
   }
 }

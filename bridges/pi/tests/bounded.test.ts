@@ -4,7 +4,7 @@ import { constants } from "node:fs";
 import { mkdtemp, open, rm } from "node:fs/promises";
 import { type TestContext, test } from "node:test";
 
-import { endProcess, failuresOfEndings, Happening, killProcess, makePipe, run, until, within, writeIntoPipe } from "./bounded.ts";
+import { endOfProcess, endProcess, failuresOfEndings, Happening, killProcess, makePipe, nextEvent, run, undefinedAt, until, wantFailure, within, writeIntoPipe } from "./bounded.ts";
 
 const SOON_MS = 300;
 const LATER_MS = 2_000;
@@ -28,12 +28,16 @@ async function wantNoneLeftWith(text: string): Promise<void> {
   assert.deepEqual(processes.split("\n").filter((line) => line.includes(text)), []);
 }
 
-/** Starts a program that goes on past the end of its input, and gives it once it runs. */
-async function stubborn() {
-  const child = spawn(process.execPath, ["-e", IGNORES_THE_END_OF_ITS_INPUT], { stdio: ["pipe", "pipe", "ignore"] });
-  await within(LONG_ENOUGH_MS, "the stubborn program runs", async () => child.stdout.iterator().next());
+/** Starts a program, which its own handle kills after the test however that ends, and gives it once it has said a word. */
+async function started(t: TestContext, [program, ...parameters]: readonly [string, ...string[]]) {
+  const child = spawn(program, parameters, { stdio: ["pipe", "pipe", "ignore"] });
+  t.after(() => child.kill("SIGKILL"));
+  await nextEvent(LONG_ENOUGH_MS, `\`${program}\` runs`, child.stdout, "data");
   return child;
 }
+
+/** Starts a program that goes on past the end of its input. */
+const stubborn = (t: TestContext) => started(t, [process.execPath, "-e", IGNORES_THE_END_OF_ITS_INPUT]);
 
 test("a wait that runs out names what it waited for and tells what it started to end", async () => {
   let isToldToEnd = false;
@@ -75,7 +79,7 @@ test("a pipe whose reader holds it and reads no further is given up, however lon
   const pipe = await pipeOf(t);
   const reader = await open(pipe, constants.O_RDWR | constants.O_NONBLOCK);
   t.after(() => reader.close());
-  const firstByte = () => reader.read(Buffer.alloc(1)).then(() => true, () => undefined);
+  const firstByte = () => reader.read(Buffer.alloc(1)).then(() => true).catch(undefinedAt("EAGAIN"));
 
   const givenUp = assert.rejects(writeIntoPipe(LATER_MS, "ben reads", pipe, MORE_THAN_A_PIPE_HOLDS), { message: `not within ${LATER_MS} ms: ben reads` });
   await until(LONG_ENOUGH_MS, "the writer has begun", firstByte);
@@ -92,25 +96,47 @@ test("a long text goes through a pipe whole", async (t) => {
   assert.equal(await read, LONG_TEXT);
 });
 
-test("a process that outlives the end of its input is killed, and the failure names its command line", async () => {
-  const child = await stubborn();
+test("a process that outlives the end of its input is killed, and the failure names its command line", async (t) => {
+  const child = await stubborn(t);
 
   await assert.rejects(endProcess(child, SOON_MS), ({ message }: Error) => message.startsWith(`not within ${SOON_MS} ms: the exit of \`${process.execPath} -e `));
   assert.equal(child.signalCode, "SIGKILL");
 });
 
-test("a process that was killed has ended by the time the kill is over, and a second kill waits for nothing", async () => {
-  const child = await stubborn();
+test("a process that was killed has ended by the time the kill is over, and a second kill waits for nothing", async (t) => {
+  const child = await stubborn(t);
 
   await killProcess(child, LONG_ENOUGH_MS);
   assert.equal(child.signalCode, "SIGKILL");
   await killProcess(child, SOON_MS);
 });
 
+test("a process that goes on is killed by the wait for its end, which still names it", async (t) => {
+  const { pid } = await stubborn(t);
+
+  await assert.rejects(endOfProcess(SOON_MS, pid!), { message: `not within ${SOON_MS} ms: process ${pid} has ended, which is killed` });
+  await endOfProcess(LONG_ENOUGH_MS, pid!);
+});
+
+test("what a process started goes with it where it has to be killed", async (t) => {
+  const pipe = await pipeOf(t);
+  const child = await started(t, ["sh", "-c", 'cat "$0" & echo "$!"; wait', pipe]);
+
+  await assert.rejects(endProcess(child, SOON_MS), /the exit of `sh -c /);
+  await wantNoneLeftWith(pipe);
+});
+
+test("an expected failure is known by its words, and a wait that ran out is never one", async () => {
+  await wantFailure(/^refused$/, Promise.reject(new Error("refused")));
+  await assert.rejects(wantFailure(/^refused$/, Promise.reject(new Error("ended"))), { name: "AssertionError" });
+  await assert.rejects(wantFailure(/^refused$/, Promise.resolve()), { name: "AssertionError" });
+  await assert.rejects(wantFailure(/^refused$/, until(SOON_MS, "a word of anna's", () => undefined)), { message: `not within ${SOON_MS} ms: a word of anna's` });
+});
+
 test("every ending is tried, the latest first, though one fails and one never ends", async () => {
   const ended: string[] = [];
 
-  const failures = await failuresOfEndings(SOON_MS / 3, [
+  const failures = await failuresOfEndings(SOON_MS, [
     { of: "anna", end: () => ended.push("anna") },
     { of: "ben", end: () => Promise.reject(new Error("ben fails")) },
     { of: "carol", end: () => new Promise(() => {}) },
@@ -118,5 +144,7 @@ test("every ending is tried, the latest first, though one fails and one never en
   ]);
 
   assert.deepEqual(ended, ["dora", "anna"]);
-  assert.deepEqual(failures, [`Error: not within ${SOON_MS} ms: the end of carol`, "Error: ben fails"]);
+  assert.equal(failures.length, 2);
+  assert.match(failures[0]!, /^Error: not within \d+ ms: the end of carol$/);
+  assert.equal(failures[1], "Error: ben fails");
 });

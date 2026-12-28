@@ -15,7 +15,7 @@ import type {
   TurnEndEventResult,
 } from "@earendil-works/pi-coding-agent";
 
-import { run, seenAtAnEvent, within } from "./bounded.ts";
+import { run, seenAtAnEvent, unlessTimeRanOut, within } from "./bounded.ts";
 
 export const EVENT_WITHIN_MS = 10_000;
 
@@ -105,7 +105,7 @@ export class StandInPi {
     exec: (command: string, args: string[]) =>
       run(EVENT_WITHIN_MS, `\`${command}\` has run for the extension`, [command, ...args]).then(
         (stdout) => ({ stdout, stderr: "", code: 0, killed: false }),
-        () => ({ stdout: "", stderr: "", code: 1, killed: false }),
+        unlessTimeRanOut(() => ({ stdout: "", stderr: "", code: 1, killed: false })),
       ),
     getActiveTools: () => [...this.activeTools],
     getAllTools: () =>

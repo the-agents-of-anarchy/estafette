@@ -4,6 +4,8 @@ import { createInterface } from "node:readline";
 
 import { commandLineOf, endProcess, killProcess, seenAtAnEvent } from "./bounded.ts";
 
+const RECORDS_CHANGED = "change";
+
 export type JsonRecord = Record<string, unknown>;
 
 /** A running program that takes and gives one JSON object a line, whose every wait has one bound. */
@@ -18,29 +20,31 @@ export class JsonLines {
     const { errors, ...rest } = options;
     this.#milliseconds = milliseconds;
     this.#process = spawn(program, parameters, { ...rest, stdio: ["pipe", "pipe", errors] });
-    this.#process.stdin!.on("error", () => this.#output.emit("change"));
+    this.#process.stdin!.on("error", () => this.#output.emit(RECORDS_CHANGED));
     createInterface({ input: this.#process.stdout! })
       .on("line", (line) => {
         this.records.push(JSON.parse(line));
-        this.#output.emit("change");
+        this.#output.emit(RECORDS_CHANGED);
       })
       .on("close", () => {
         this.#isOutputOver = true;
-        this.#output.emit("change");
+        this.#output.emit(RECORDS_CHANGED);
       });
   }
 
+  /** The process id of the program, or nothing where it could not be started. */
   get pid(): number | undefined {
     return this.#process.pid;
   }
 
+  /** Gives the program one object as a line of its input. */
   write(record: JsonRecord): void {
     this.#process.stdin!.write(`${JSON.stringify(record)}\n`);
   }
 
   /** Waits for a record from a place in the order on and gives its place, and fails naming what it waited for. */
   next(description: string, from: number, holds: (record: JsonRecord) => boolean): Promise<number> {
-    return seenAtAnEvent(this.#milliseconds, description, this.#output, "change", () => {
+    return seenAtAnEvent(this.#milliseconds, description, this.#output, RECORDS_CHANGED, () => {
       const place = this.records.findIndex((record, index) => index >= from && holds(record));
       if (place >= 0) return place;
       if (this.#isOutputOver) throw new Error(`${commandLineOf(this.#process)} ended before this: ${description}`);

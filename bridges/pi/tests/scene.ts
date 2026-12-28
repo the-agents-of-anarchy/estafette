@@ -8,7 +8,7 @@ import type { SessionStartEvent } from "@earendil-works/pi-coding-agent";
 
 import { estafetteInPi } from "../extension.ts";
 import type { Machine } from "../machine.ts";
-import { type Ending, endOfProcess, failuresOfEndings, makePipe, nextEvent, until, within } from "./bounded.ts";
+import { type Ending, endOfProcess, failuresOfEndings, makePipe, nextEvent, undefinedAt, until, within } from "./bounded.ts";
 import { JsonLines } from "./json-lines.ts";
 import { EVENT_WITHIN_MS, StandInPi, textOf } from "./stand-in-pi.ts";
 
@@ -214,13 +214,14 @@ export class Scene {
     const answer = `${directory}/answer`;
     await makePipe(EVENT_WITHIN_MS, answer);
     const heldOpen = await open(answer, constants.O_RDWR | constants.O_NONBLOCK);
-    const pids = async () => PIDS_OF_PS_AND_ITS_CHILD.exec(await readFile(`${directory}/pids`, "utf8").catch(() => ""))?.slice(1).map(Number);
+    const pids = async () => PIDS_OF_PS_AND_ITS_CHILD.exec((await readFile(`${directory}/pids`, "utf8").catch(undefinedAt("ENOENT"))) ?? "")?.slice(1).map(Number);
     this.#endings.push({
       of: "the `ps` that hangs, with its child",
       end: async () => {
         await unlink(answer);
         await heldOpen.close();
-        for (const pid of (await pids()) ?? []) await endOfProcess(EVENT_WITHIN_MS, pid);
+        const left = ((await pids()) ?? []).map((pid) => ({ of: `process ${pid}`, end: () => endOfProcess(EVENT_WITHIN_MS, pid) }));
+        assert.deepEqual(await failuresOfEndings(EVENT_WITHIN_MS, left), []);
       },
     });
     await this.psDoes(`cat "${answer}" & echo "$$ $!" > "${directory}/pids"; wait; exit 1`);

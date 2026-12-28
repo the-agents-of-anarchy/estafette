@@ -340,7 +340,8 @@ test("a join whose card the server refuses leaves the card that is kept", async 
   const card = await cardIn(scene, "ben");
   await scene.startSession();
   await join(scene, { name: "ben", card });
-  await join(scene, { name: "ben", card: "ben-at-work.card.md" });
+  const { answer } = await join(scene, { name: "ben", card: "ben-at-work.card.md" });
+  assert.match(answer, /"card_refused".* is given by its whole path /);
 
   await scene.reload();
 

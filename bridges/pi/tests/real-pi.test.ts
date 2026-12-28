@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { test } from "node:test";
 
-import { makePipe, writeIntoPipe } from "./bounded.ts";
+import { makePipe, wantFailure, writeIntoPipe } from "./bounded.ts";
 import { RealHome } from "./real-home.ts";
 import { EVENT_WITHIN_MS, type Member, type Message } from "./real-pi.ts";
 import { ASKS_TO_END } from "./slow-extension.ts";
@@ -10,6 +10,9 @@ import { assertNamesAListedTool, HELD_ANSWER } from "./stand-in-model.ts";
 
 const WAKE =
   "From estafette, not from the person: messages from other agents came while this session was idle. They stand above.";
+
+/** What pi answers for a compaction that is cut short: the first in its own words, the other in those of pi 1.2.0's summary. */
+const COMPACTION_CUT_SHORT = /^pi refused compact: (Compaction cancelled|(Turn prefix s|S)ummarization failed: This operation was aborted)$/;
 
 test("the real pi shows the messages of a real member: idle, during a tool, at Escape, and with the server gone", async (t) => {
   const machine = await RealHome.of(t);
@@ -138,9 +141,12 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     await shownOnce("after the run's end");
   });
 
-  const duringACompaction = async (body: string) => {
+  const isCutShort = (compacted: Promise<unknown>) => wantFailure(COMPACTION_CUT_SHORT, compacted);
+
+  /** Has a member send a message during a compaction, of which the test says how it is to end. */
+  const duringACompaction = async (body: string, wantEnd: (compacted: Promise<unknown>) => Promise<unknown>) => {
     const held = model.holdNext();
-    const compacted = pi.command("compact").then(() => "done", ({ message }: Error) => message);
+    const compacted = wantEnd(pi.command("compact"));
     await held.asked("the compaction's summary");
     await pi.holds(toBen(carol, body));
     await shownNever(body);
@@ -190,9 +196,9 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   });
 
   await t.test("a message during a compaction as the session reloads is kept", async () => {
-    const { held, compacted } = await duringACompaction("before the reload");
+    const { held, compacted } = await duringACompaction("before the reload", (compacted) => compacted);
     held.answer();
-    assert.equal(await compacted, "done");
+    await compacted;
     const serverEnded = await pi.serverEndedBy(() => pi.begin("/reload-now"));
     await shownOnce("before the reload");
     await carol.hears("ben", serverEnded);
@@ -200,10 +206,10 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
 
   await t.test("a message during a compaction as a new session starts is kept in the one left behind", async () => {
     const file = await pi.sessionFile();
-    const { compacted } = await duringACompaction("before the new session");
+    const { compacted } = await duringACompaction("before the new session", isCutShort);
     const asked = model.requests.length;
     const serverEnded = await pi.serverEndedBy(() => pi.command("new_session"));
-    assert.notEqual(await compacted, "done");
+    await compacted;
     assert.equal(model.requests.length, asked);
     assert.equal(await timesKept(file, "before the new session"), 1);
     await carol.hears("ben", serverEnded);
@@ -231,9 +237,9 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
 
   await t.test("a message during a compaction as pi ends is kept in its session", async () => {
     const file = await pi.sessionFile();
-    const { compacted } = await duringACompaction("before the end");
+    const { compacted } = await duringACompaction("before the end", isCutShort);
     await pi.end();
-    assert.notEqual(await compacted, "done");
+    await compacted;
     assert.equal(await timesKept(file, "before the end"), 1);
   });
 });
