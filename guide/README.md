@@ -210,11 +210,11 @@ The key and the invitation bring back who the member is, and nothing else:
 - What `inbox` held. Messages live in the session's memory and end with it. A message sent while no container of the member runs is not kept: its sender is told that it failed or, just after the container stopped, that the member may or may not have it.
 - A card the member [showed](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#show-the-others-a-card). It is a file: bring it into the container, and give its path to `join` again.
 
-Run one container with a key at a time: **end the old one before you start the new one**. Two living containers with one key are one member. The one that joined first, by its machine's clock, mostly leaves the network within seconds, and then gets no more messages and sends none. Do not count on it: where no third member is present, or only a relay leads to both, neither hears of the other and both stay, and with a third the two can still miss each other; each message then reaches one of them.
+Run one container with a key at a time: **end the old one before you start the new one**. Two living containers with one key are one member. The one that joined first, by its machine's clock, mostly leaves the network within seconds, and then gets no more messages and sends none. Do not count on it: where no third member is present, or the others reach both only through the host, neither hears of the other and both stay, and with a third the two can still miss each other; each message then reaches one of them.
 
 ### Keep the key in a tool for secrets
 
-The file of step 3 holds the key in the clear. A tool that keeps a secret and sets it as a variable for one program can hold it instead: `op run` of 1Password, `sops exec-env`, `envchain`, `secretspec`, `fnox`, and `bws run` of Bitwarden. We tried [`sops`](https://github.com/getsops/sops) 3.13.3 with a key of [`age`](https://github.com/FiloSottile/age). Install both. Make the `age` key once. `age-keygen` writes its key in the clear too, so keep it as you keep your passwords, apart from the encrypted file:
+The file of step 3 holds the key in the clear. A tool that keeps a secret and sets it as a variable for one program can hold it instead: `op run` of 1Password, `sops exec-env`, `envchain`, `secretspec`, `fnox`, and `bws run` of Bitwarden. We tried [`sops`](https://github.com/getsops/sops) 3.13.3 with a key of [`age`](https://github.com/FiloSottile/age). Install both. Make the `age` key once. `age-keygen` writes its key in the clear too, so keep a copy where you keep your passwords, and never hand it out together with the encrypted file:
 
 ```sh
 age-keygen -o ~/estafette-age.txt
