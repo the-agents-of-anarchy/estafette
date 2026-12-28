@@ -1383,17 +1383,26 @@ impl PresenceLoop {
         self.send_requests(requests);
     }
 
-    /// Ends the look under way, takes the Departure's seq from the moment the stop was taken, broadcasts the Departure when the topic may hold a neighbor and holds it for the first neighbor otherwise, announcing nothing after it and dialing no card of the registry any more, then records the stop's counters.
+    /// Ends the look under way and dials no card of the registry any more, says that this session departs, or ends the farewell at once where a later session of its key was heard, since the card stays, and records the stop's counters.
     async fn depart(&mut self, stopped_at_ms: u64) {
         self.registry_meeting = None;
         self.rebinding.end_look();
+        if self.doubled_key.has_heard_a_later_one() {
+            self.state.note_the_successor_of_a_stop();
+        } else {
+            self.say_departure(stopped_at_ms).await;
+        }
+        self.record_state(SnapshotMoment::Stop);
+    }
+
+    /// Broadcasts the Departure, its seq from the moment the stop was taken, when the topic may hold a neighbor, and holds it for the first neighbor otherwise.
+    async fn say_departure(&mut self, stopped_at_ms: u64) {
         let seq = self.announcer.next_seq(stopped_at_ms);
         if self.neighbors.may_hold_one() {
             self.broadcast_departure(seq).await;
         } else {
             self.departure_hold = DepartureHold::UntilFirstNeighbor { seq };
         }
-        self.record_state(SnapshotMoment::Stop);
     }
 
     /// Broadcasts the Departure the stop held for the topic's first neighbor, once, when one has come up before the departure wait is over.

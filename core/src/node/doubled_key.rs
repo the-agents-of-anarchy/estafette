@@ -287,6 +287,14 @@ impl DoubledKey {
         }
     }
 
+    /// Whether the card stays in the network without this session, as far as it can tell: a later session was heard and has not departed, or one asked for presence and did not show itself as earlier, as a session does that starts.
+    pub(super) const fn has_heard_a_later_one(&self) -> bool {
+        match self.others {
+            OtherSessions::Successor { .. } | OtherSessions::Untold { .. } => true,
+            OtherSessions::Unheard | OtherSessions::GivingWay => false,
+        }
+    }
+
     /// Notes that every member was asked.
     pub(super) const fn asked(&mut self) {
         match &mut self.others {
@@ -1052,6 +1060,69 @@ mod tests {
         drop(scratch);
     }
 
+    #[tokio::test]
+    async fn doubled_key_decision_11_a_session_told_to_stop_that_heard_a_later_one_sends_no_departure_and_exits_at_once()
+     {
+        let the_later_shows_itself = |seq| presence_of_a_session(JOINED_LATER, OTHER_ADDRESS, seq);
+        let ways_to_hear_it: [&dyn Fn(u64) -> Payload; 2] =
+            [&the_later_shows_itself, &request_of_a_session];
+        for (tag, heard) in ["stop-shown", "stop-asked"]
+            .into_iter()
+            .zip(ways_to_hear_it)
+        {
+            let scratch = Scratch::new(tag).await;
+            let mut doubled = BesideAnotherSession::started(&scratch).await;
+
+            doubled.hears(heard).await;
+            Stopping::begun(&scratch, doubled.member.node)
+                .await
+                .exits_at_once()
+                .await;
+
+            let since: Vec<RecordedEvent> =
+                std::iter::from_fn(|| doubled.events.try_recv().ok()).collect();
+            assert_eq!(
+                broadcasts_of(&since, DEPARTURE_KIND),
+                Vec::<crate::event::EventFields>::new(),
+                "{tag}"
+            );
+            drop(scratch);
+        }
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_a_session_told_to_stop_whose_later_one_departed_or_that_heard_an_earlier_one_departs()
+     {
+        let later = |seq| presence_of_a_session(JOINED_LATER, OTHER_ADDRESS, seq);
+        let departs = |seq| departure_of(FIRST_SEED, seq);
+        let earlier = |seq| presence_of_a_session(Some(FROZEN_CLOCK_MS - 1), OTHER_ADDRESS, seq);
+        let the_later_came_and_went: [&dyn Fn(u64) -> Payload; 2] = [&later, &departs];
+        let the_earlier_showed_itself_and_asked: [&dyn Fn(u64) -> Payload; 2] =
+            [&earlier, &request_of_a_session];
+        for (tag, words) in [
+            ("stop-later-gone", the_later_came_and_went),
+            ("stop-earlier", the_earlier_showed_itself_and_asked),
+        ] {
+            let scratch = Scratch::new(tag).await;
+            let mut doubled = BesideAnotherSession::started(&scratch).await;
+
+            for word in words {
+                doubled.hears(word).await;
+            }
+            let _stopping = Stopping::begun(&scratch, doubled.member.node).await;
+
+            next_recorded_meeting(
+                &mut doubled.events,
+                PAYLOAD_BROADCAST,
+                |fields| fields.contains(&(KIND, serde_json::Value::from(DEPARTURE_KIND))),
+                PAYLOAD_WAIT,
+            )
+            .await
+            .or_fail_the_test();
+            drop(scratch);
+        }
+    }
+
     /// Returns once the member's endpoint is closed, by when it holds no connection.
     async fn endpoint_closed(member: &Member) {
         found_within(
@@ -1303,6 +1374,96 @@ mod tests {
     }
 
     const HOUR_AHEAD_MS: i64 = HOUR_MS.cast_signed();
+    /// How far the clock of an older session runs ahead, so that all it says is stamped above the first words of the newer.
+    const MINUTE_AHEAD_MS: i64 = 60_000;
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_a_third_goes_on_listing_the_newer_session_when_the_older_is_told_to_stop()
+     {
+        let scratch = Scratch::new("stop-beside-newer").await;
+        let world = World::standing_at(FROZEN_CLOCK_MS);
+        let plan =
+            |seed, handle, public| MemberPlan::new(seed, handle, public).with_clock(world.clock(0));
+        let host = joined(&scratch, plan(HOST_SEED, "hosta", b"{}"), &[], HOST_SEED).await;
+        let to_the_host = [(HOST_SEED, host.endpoint.addr())];
+        let third = joined(
+            &scratch,
+            plan(SECOND_SEED, SECOND_HANDLE, SECOND_PUBLIC),
+            &to_the_host,
+            SECOND_SEED,
+        )
+        .await;
+        let (record, mut events) = recorded_events();
+        let clock = StandingClock::standing_an_hour_ahead();
+        let (older, _waited) = tokio::join!(
+            joined(
+                &scratch,
+                plan(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                    .with_clock(world.clock(MINUTE_AHEAD_MS))
+                    .with_monotonic(clock.monotonic())
+                    .with_report(record),
+                &to_the_host,
+                OLDER_FILES,
+            ),
+            clock.moved_by_the_span_a_waiter_waits("the observer wait", SPEC_OBSERVER_WAIT),
+        );
+        listed_within(&third, FIRST_SEED, SESSION_STARTED_WITHIN)
+            .await
+            .or_fail_the_test();
+        world.passes(2 * HOUR_MS);
+
+        let newer = joined(
+            &scratch,
+            plan(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC),
+            &to_the_host,
+            NEWER_FILES,
+        )
+        .await;
+        let address_of_the_newer = newer.endpoint.wire_addr();
+        let lists_the_newer = |peer: &crate::peers::Peer| {
+            peer.status == Status::Online && peer.addr.as_ref() == Some(&address_of_the_newer)
+        };
+        entry_meeting_within(
+            &third,
+            FIRST_SEED,
+            "newer session listed by the third member",
+            lists_the_newer,
+            HEARD_AFTER_A_LOST_LINK_WITHIN,
+        )
+        .await
+        .or_fail_the_test();
+        next_recorded_meeting(
+            &mut events,
+            PAYLOAD_ACCEPTED,
+            |fields| {
+                names_payload(
+                    fields,
+                    PRESENCE_REQUEST_KIND,
+                    FIRST_SEED,
+                    FROZEN_CLOCK_MS + 2 * HOUR_MS,
+                )
+            },
+            SESSION_STARTED_WITHIN,
+        )
+        .await
+        .or_fail_the_test();
+        Stopping::begun(&scratch, older.node)
+            .await
+            .exits_at_once()
+            .await;
+        let _client = attached_client(&newer).await;
+
+        entry_meeting_within(
+            &third,
+            FIRST_SEED,
+            "newer session still listed by the third member at its next word",
+            |peer| peer.attached && lists_the_newer(peer),
+            HEARD_AFTER_A_LOST_LINK_WITHIN,
+        )
+        .await
+        .or_fail_the_test();
+        drop(scratch);
+    }
 
     #[tokio::test]
     async fn doubled_key_decision_11_the_older_of_two_sessions_on_one_host_leaves_and_a_third_reaches_the_newer()
