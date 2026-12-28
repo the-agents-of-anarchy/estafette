@@ -8,8 +8,8 @@ const MAKES_A_WAIT_OF_ITS_OWN = /\bonce\(|new Promise\b|withResolvers|AbortSigna
 const TAKES_A_FAILURE_FOR_SOMETHING = /\.catch\((?!undefinedAt\()|\.then\(.*, (?!unlessTimeRanOut\()\(|\bcatch\b.*\{|assert\.rejects\([^,]*\);/;
 const GOES_ON_FROM_ITS_OWN_ACT = /\.send\(|get_state|"prompt"|^\s*await \w+\.askDoctor\(\);|^\s*void |\.catch\(|\(\) => undefined\)/;
 const DRIVES_THE_REAL_PI = /^real-pi.*\.test\.ts$/;
-const STARTS_A_PROGRAM =
-  /child_process|node:cluster|(?<![A-Z_])\.exec\b|\bregisterMcpServer\b|\bexecFile\b|\b(spawn|spawnSync|fork|execve|execSync|execFileSync|execCommand|getBuiltinModule|createRequire|require|import)\(|Bash(Tool|Operations)/;
+const COULD_START_A_PROGRAM =
+  /^import (?!type\b).*\{$|^(?!import type |\} from ).*from "@earendil-works\/|child_process|node:cluster|(?<![A-Z_])\.exec\b|\bregisterMcpServer\b|\bexecFile\b|\b(spawn|spawnSync|fork|execve|execSync|execFileSync|execCommand|getBuiltinModule|createRequire|require|import)\(|Bash(Tool|Operations)/;
 const SOURCE = /\.[cm]?[jt]s$/;
 const NOT_OF_THE_EXTENSION = /^(node_modules|tests)\//;
 
@@ -51,6 +51,8 @@ const MAY_TAKE_A_FAILURE: Exempt = {
 const MAY_START: Exempt = {
   files: {},
   lines: [
+    ['estafette.ts: import { type ExtensionAPI, VERSION } from "@earendil-works/pi-coding-agent";', "pi's version, which starts nothing"],
+    ['screen.ts: import { Box, Text } from "@earendil-works/pi-tui";', "what draws a message, which starts nothing"],
     ['extension.ts: pi.registerMcpServer(SERVER_NAME, { command: program, args, exposure: "direct" });', "the server, which is to have the member's key"],
     ['run-without-key.ts: import { execFile } from "node:child_process";', "for the next line"],
     [
@@ -89,5 +91,5 @@ test("a test of the real pi sends and prompts through the helpers of real-pi.ts 
 
 test("the extension starts no program but the server and, by run-without-key.ts, those that are not to have the member's key", async () => {
   const isOfTheExtension = (file: string) => SOURCE.test(file) && !NOT_OF_THE_EXTENSION.test(file);
-  await wantOnlyExempt(STARTS_A_PROGRAM, MAY_START, isOfTheExtension, dirname(import.meta.dirname));
+  await wantOnlyExempt(COULD_START_A_PROGRAM, MAY_START, isOfTheExtension, dirname(import.meta.dirname));
 });
