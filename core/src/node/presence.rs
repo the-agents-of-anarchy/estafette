@@ -1818,6 +1818,15 @@ pub(super) mod tests {
         TWO_RECORDS_OF_A_HOST.saturating_sub(Duration::from_millis(1));
     /// How many stale seqs one exchange uses, so that no two exchanges share one.
     const STALE_SEQS_PER_EXCHANGE: u64 = 2;
+    /// A card listed anew, then three times back from gone, each a departure's seq and more after the one before.
+    const SEQS_OF_THE_RETURNS: [u64; 4] = [
+        FROZEN_CLOCK_MS + 10,
+        FROZEN_CLOCK_MS + 20,
+        FROZEN_CLOCK_MS + 30,
+        FROZEN_CLOCK_MS + 40,
+    ];
+    /// The third Presence of a member that joined and answered one return, all under one reading of its wall clock.
+    const SEQ_OF_THE_PRESENCE_PUT_OFF: u64 = FROZEN_CLOCK_MS + 2;
     const CONTACT_FAILED: &str = "direct.contact_failed";
 
     fn network_secret() -> NetworkSecret {
@@ -4302,7 +4311,7 @@ pub(super) mod tests {
         let (member, mut events, clock, witness) = member_that_may_announce_at_once(&scratch).await;
 
         let mut sent = Vec::new();
-        for return_seq in [10, 20, 30, 40].map(|after| FROZEN_CLOCK_MS + after) {
+        for return_seq in SEQS_OF_THE_RETURNS {
             sent.push(
                 reports_and_presences_sent_for_a_relayed_presence(
                     (&member, &mut events),
@@ -4320,7 +4329,7 @@ pub(super) mod tests {
         clock
             .moved_by_the_span_a_waiter_waits("the Presence put off", SPEC_REANNOUNCE_INTERVAL)
             .await;
-        recorded_until_presence_broadcast(&mut events, FROZEN_CLOCK_MS + 2).await;
+        recorded_until_presence_broadcast(&mut events, SEQ_OF_THE_PRESENCE_PUT_OFF).await;
         clock.move_forward(SPEC_REANNOUNCE_INTERVAL);
         let after_the_interval = reports_and_presences_sent_for_a_relayed_presence(
             (&member, &mut events),
