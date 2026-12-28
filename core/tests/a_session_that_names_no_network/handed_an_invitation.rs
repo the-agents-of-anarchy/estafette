@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use secret_leak_forms::{SECRET_DEBUG_CASES, text_forms_of};
 
+use super::handed_its_key::KEY_BEGINNING;
 use super::*;
 use estafette::crypto::NetworkSecret;
 use estafette::invite::{INVITATION_PREFIX, render_invitation};
@@ -1395,7 +1396,7 @@ struct MisplacedLine {
 fn lines_put_where_a_path_belongs() -> Vec<MisplacedLine> {
     let line = line_of(&invitation());
     let [_, _, digits] = text_forms_of(&bytes_of(SECRET_SEED));
-    let key = format!("estafette-key-1:{digits}");
+    let key = format!("{KEY_BEGINNING}{digits}");
     [
         (
             "an invitation",
@@ -1509,7 +1510,7 @@ fn put_into_any_other_variable_that_is_read_is_told_nowhere_and_refused_by_its_n
 #[test]
 fn put_into_the_key_variable_is_told_by_the_doctor_in_no_line_and_no_trace_decision_6() {
     let secret = bytes_of(SECRET_SEED);
-    let whole_key = format!("estafette-key-1:{}", text_forms_of(&secret)[2]);
+    let whole_key = format!("{KEY_BEGINNING}{}", text_forms_of(&secret)[2]);
     for (case, line) in lines_put_where_a_path_belongs().into_iter().enumerate() {
         let mut home = Home::empty("line-as-key");
         let verdict = if line.text == whole_key {
@@ -1725,7 +1726,7 @@ fn that_is_a_key_given_as_the_card_of_the_start_is_told_nowhere_of_a_key_is_hand
     let secret = bytes_of(SECRET_SEED);
     let [_, _, digits] = text_forms_of(&secret);
     let home = Home::empty("key-as-card");
-    let key = format!("estafette-key-1:{digits}");
+    let key = format!("{KEY_BEGINNING}{digits}");
     let mut session = home.start_session("session", &[DEBUG, "--card", &key]);
     session.shake_hands();
 

@@ -1,4 +1,4 @@
-//! A session handed its member's key in `ESTAFETTE_KEY`, points 1, 2, 3, 5 and 7 of the specification "A key is handed in", through the shipped binary.
+//! A session handed its member's key in `ESTAFETTE_KEY`, points 1, 2, 3, 4, 5 and 7 of the specification "A key is handed in", through the shipped binary.
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -11,6 +11,8 @@ use super::*;
 use estafette::session_keys::HandedKey;
 
 const KEY_VARIABLE: &str = "ESTAFETTE_KEY";
+/// The text that tells a member's key from a public one.
+pub const KEY_BEGINNING: &str = "estafette-key-1:";
 /// What the start says of a variable that holds something else than a key.
 const NO_KEY_REFUSAL: &str = "`ESTAFETTE_KEY` holds no key: `estafette-key-1:` and 64 hexadecimal digits are wanted, as `estafette make-key` prints them. A public key, as `estafette list-cards` prints it, is no key to join with.\n";
 /// The cards directory of the network `local`, from the home.
@@ -27,7 +29,7 @@ fn handed_text_of(key: &SecretKey) -> String {
 /// The text that hands over the key of the card's file.
 pub fn handed_text_of_the_card_file(key_file: &Path) -> String {
     let digits = fs::read_to_string(key_file).unwrap();
-    format!("estafette-key-1:{}", digits.trim_end())
+    format!("{KEY_BEGINNING}{}", digits.trim_end())
 }
 
 impl Home {
@@ -174,7 +176,7 @@ fn is_a_session_with_card_files_where_the_key_variable_is_empty() {
 fn does_not_start_on_anything_else_than_a_key_and_says_so_without_what_was_there() {
     let key = handed_text_of(&SecretKey::generate());
     let (all_but_one, _) = key.split_at(key.len() - 1);
-    let digits = key.strip_prefix("estafette-key-1:").unwrap();
+    let digits = key.strip_prefix(KEY_BEGINNING).unwrap();
     let no_utf_8 = OsStr::from_bytes(&[0xff; 64]);
     for (case, text) in [
         " ",
@@ -185,11 +187,11 @@ fn does_not_start_on_anything_else_than_a_key_and_says_so_without_what_was_there
         &format!("{key} "),
         &format!("{key}\n"),
         digits,
-        &format!("estafette-key-1:{key}"),
+        &format!("{KEY_BEGINNING}{key}"),
         &format!("estafette-key-2:{digits}"),
         &format!("ESTAFETTE-KEY-1:{digits}"),
         &format!("estafette-owner-1:{digits}"),
-        "estafette-key-1:",
+        KEY_BEGINNING,
         "anna",
         &line_of(&invitation()),
     ]
