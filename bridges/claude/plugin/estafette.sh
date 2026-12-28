@@ -223,6 +223,13 @@ card_path_in_json_the_server_lacks() {
   [ "$member_and_card_path_in_json_given_to_the_server" = "$(member_and_card_path_in_json "$2" "$kept_path_in_json")" ] || printf '%s' "$kept_path_in_json"
 }
 
+the_hook_runs_for_a_subagent() {
+  case "$1" in
+  *'"agent_id":'*) return 0 ;;
+  esac
+  return 1
+}
+
 session_starts_after_a_clear() {
   case "$1" in
   *'"source":"clear"'*) ;;
@@ -370,12 +377,17 @@ start_the_server() {
   exec estafette mcp ${1:+$option_that_names_a_session "$1"} ${card_path:+$option_that_links_a_card "$card_path"}
 }
 
+if [ "$1" != server ]; then
+  input_of_the_hook=$(cat)
+  ! the_hook_runs_for_a_subagent "$input_of_the_hook" || exit 0
+fi
+
 if [ -z "${CLAUDE_PLUGIN_DATA:-}" ]; then
   case "$1" in
   server) start_the_server ;;
   bridge | tell-of-an-older-estafette) ;;
   keep-the-name-of-a-join)
-    name=$(name_of_a_successful_join "$(cat)")
+    name=$(name_of_a_successful_join "$input_of_the_hook")
     [ -z "$name" ] || tell_beside_an_answered_join "$name" "$name"
     exit 0
     ;;
@@ -393,10 +405,9 @@ server)
   start_the_server "$name" "$card_path_in_json"
   ;;
 keep-the-name-of-a-join)
-  input=$(cat)
-  name=$(name_of_a_successful_join "$input")
+  name=$(name_of_a_successful_join "$input_of_the_hook")
   if [ -n "$name" ]; then
-    card_path_in_json_given=$(card_path_in_json_given_to_a_join "$input")
+    card_path_in_json_given=$(card_path_in_json_given_to_a_join "$input_of_the_hook")
     card_path_in_json_not_shown=
     if [ -n "$card_path_in_json_given" ]; then
       keep_card_path_in_json_of_member "$name" "$card_path_in_json_given"
@@ -413,19 +424,18 @@ keep-the-name-of-a-join)
     fi
     tell_beside_an_answered_join "$name_of_the_session" "$name_of_the_server" "$card_path_in_json_not_shown"
   fi
-  forget_sessions_claude_code_has_deleted "$input" "$CLAUDE_CODE_SESSION_ID"
+  forget_sessions_claude_code_has_deleted "$input_of_the_hook" "$CLAUDE_CODE_SESSION_ID"
   ;;
 note-the-session-left)
   keep_whole_or_not_at_all "$(session_left_file_of_claude_code "$2")" "$CLAUDE_CODE_SESSION_ID"
   ;;
 enter-a-session)
   left=$(take_the_session_left_by_claude_code "$2")
-  input=$(cat)
   moment=entry
-  if [ -n "$left" ] && session_starts_after_a_clear "$input"; then
+  if [ -n "$left" ] && session_starts_after_a_clear "$input_of_the_hook"; then
     moment=clear
     keep_record_of_this_session "$(kept_record_of "$left")"
-    forget_sessions_claude_code_has_deleted "$input" "$left"
+    forget_sessions_claude_code_has_deleted "$input_of_the_hook" "$left"
   fi
   [ -n "$left$(name_kept_for_another_key "$CLAUDE_CODE_SESSION_ID")" ] || exit 0
   what_a_session_is_told "$moment" "$(kept_name_of "$CLAUDE_CODE_SESSION_ID")" "${left:+$(name_of_the_server_of_claude_code "$2")}"

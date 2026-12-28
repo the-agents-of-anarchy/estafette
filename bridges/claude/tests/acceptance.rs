@@ -2759,6 +2759,14 @@ impl ClaudeCode {
     }
 }
 
+/// The fields of its own that a hook's input has where the tool `join` answered, both given as JSON texts.
+fn fields_of_an_answered_join(asked: &str, answer: &str) -> String {
+    format!(
+        r#""tool_name":"{JOIN_TOOL}","tool_input":{asked},"tool_response":[{{"type":"text","text":{}}}],"tool_use_id":"toolu_1","duration_ms":5075,"mcp_server":{{"name":"plugin:estafette:estafette","source":"plugin"}}"#,
+        json!(answer)
+    )
+}
+
 /// A machine whose Claude Code has the plugin, with an `estafette` that tells its arguments.
 struct PluginMachine {
     fixture: Fixture,
@@ -2867,10 +2875,7 @@ impl PluginMachine {
         self.told_on(
             session,
             (TOOL_SUCCEEDED, JOIN_TOOL),
-            &format!(
-                r#""tool_name":"{JOIN_TOOL}","tool_input":{asked},"tool_response":[{{"type":"text","text":{}}}],"tool_use_id":"toolu_1","duration_ms":5075,"mcp_server":{{"name":"plugin:estafette:estafette","source":"plugin"}}"#,
-                json!(answer)
-            ),
+            &fields_of_an_answered_join(asked, answer),
         )
     }
 
@@ -5272,8 +5277,10 @@ fn a_member_shows_a_card_1_the_script_says_once_where_the_calls_input_stands() {
     assert_eq!(SHIPPED_PLUGIN_SCRIPT.matches("tool_input").count(), 1);
 }
 
-/// Answers nothing for as long as the standard input it was given stays open.
-const ESTAFETTE_THAT_NEVER_ANSWERS: &str = "#!/bin/sh\nexec cat >/dev/null\n";
+/// Waits for a writer of a pipe in the home directory that nobody ever opens to write.
+const ESTAFETTE_THAT_NEVER_ANSWERS: &str = "#!/bin/sh\nexec cat \"$HOME/never-written\"\n";
+const PIPE_NOBODY_WRITES: &str = "never-written";
+const MAKE_PIPE_PROGRAM: &str = "mkfifo";
 const LONGEST_WAIT_OF_A_SESSION_START_SECONDS: u64 = 10;
 
 #[test]
@@ -5282,6 +5289,15 @@ fn claude_code_plugin_5_a_hook_without_a_time_limit_starts_the_bridge_and_ends_t
     let fixture = Fixture::new().unwrap();
     install_program(&fixture, ESTAFETTE_PROGRAM, ESTAFETTE_THAT_NEVER_ANSWERS).unwrap();
     install_program(&fixture, BRIDGE_PROGRAM, BRIDGE_THAT_TELLS_ITS_ARGUMENTS).unwrap();
+    let pipe = fixture
+        .root
+        .join(common::HOME_DIRECTORY)
+        .join(PIPE_NOBODY_WRITES);
+    let made = Command::new(MAKE_PIPE_PROGRAM)
+        .arg(&pipe)
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
 
     for mut hook in plugin_hooks(&fixture, SESSION_START, NEW_SESSION).unwrap() {
         if let Some(seconds) = hook.seconds_waited_for {
@@ -5291,10 +5307,7 @@ fn claude_code_plugin_5_a_hook_without_a_time_limit_starts_the_bridge_and_ends_t
             );
             continue;
         }
-        let mut running = hook.command.stdin(Stdio::piped()).spawn().unwrap();
-        let held_open = running.stdin.take();
-        let ended = wait_with_output_within(running, COMMAND_ENDS_WITHIN);
-        drop(held_open);
+        let ended = wait_with_output_within(hook.command.spawn().unwrap(), COMMAND_ENDS_WITHIN);
         assert!(ended.unwrap().status.success());
     }
 
@@ -6232,5 +6245,156 @@ fn one_plugin_a_harness_18a_a_card_files_conversation_is_told_the_card_that_stan
         let told = machine.told_at_the_start_of(SESSION, "resume").unwrap();
 
         assert!(told.ends_with(&one_line(&[&without_a_card])), "{told}");
+    }
+}
+
+/// The fields by which Claude Code names a subagent in a hook's input.
+const FIELDS_OF_A_SUBAGENT: &str =
+    r#""agent_id":"a430c3a7fc969bd82","agent_type":"general-purpose""#;
+/// The field of a session that was started as an agent, which is no subagent.
+const FIELD_OF_A_SESSION_STARTED_AS_AN_AGENT: &str = r#""agent_type":"reviewer""#;
+
+/// The sentences of a compaction in a session that has joined beside its own server.
+const TOLD_AT_A_COMPACTION_BESIDE_ITS_OWN_SERVER: [&str; 4] = [
+    TOLD_WHAT_A_COMPACTION_LOST,
+    TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES,
+    TOLD_THAT_MESSAGES_APPEAR,
+    TOLD_HOW_TO_ANSWER,
+];
+
+#[test]
+fn one_plugin_a_harness_21_a_subagent_whose_context_is_compacted_is_told_nothing_of_the_members_messages()
+ {
+    let machine = PluginMachine::new().unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
+
+    let told = [FIELDS_OF_A_SUBAGENT, FIELD_OF_A_SESSION_STARTED_AS_AN_AGENT].map(|agent| {
+        machine
+            .told_on(
+                SESSION,
+                (SESSION_START, "compact"),
+                &format!(r#"{agent},"source":"compact""#),
+            )
+            .unwrap()
+    });
+
+    assert_eq!(
+        told,
+        [
+            String::new(),
+            one_line(&TOLD_AT_A_COMPACTION_BESIDE_ITS_OWN_SERVER)
+        ]
+    );
+}
+
+/// What one event's hooks did: what they said, with what they started, whether they changed what the plugin keeps, and whether they asked `estafette` anything.
+#[derive(Debug, PartialEq)]
+struct Done {
+    said: String,
+    changed_what_is_kept: bool,
+    asked_estafette: bool,
+}
+
+impl PluginMachine {
+    /// Every file the plugin keeps, with what it holds.
+    fn kept_texts(&self) -> io::Result<Vec<(PathBuf, String)>> {
+        self.kept()?
+            .into_iter()
+            .map(|(path, _)| path)
+            .filter(|path| path.is_file())
+            .map(|path| {
+                let held = fs::read_to_string(&path)?;
+                Ok((path, held))
+            })
+            .collect()
+    }
+
+    /// What the hooks of the event do on a machine on which anna has joined, where the bridge says that it was started.
+    fn done_beside_anna_on(session: &str, event: (&str, &str), fields: &str) -> io::Result<Done> {
+        let machine = Self::new()?;
+        machine.joined_as(SESSION, "anna")?;
+        install_program(
+            &machine.fixture,
+            BRIDGE_PROGRAM,
+            BRIDGE_THAT_WRITES_AMONG_THE_HOOKS_WORDS,
+        )?;
+        let asked = machine
+            .fixture
+            .root
+            .join(common::HOME_DIRECTORY)
+            .join(ESTAFETTE_ARGUMENTS_FILE);
+        fs::write(&asked, "")?;
+        let kept = machine.kept_texts()?;
+        let said = machine.told_on(session, event, fields)?;
+        Ok(Done {
+            said,
+            changed_what_is_kept: machine.kept_texts()? != kept,
+            asked_estafette: !fs::read_to_string(asked)?.is_empty(),
+        })
+    }
+}
+
+/// None of what the list has a session told, kept or started is done for a subagent of it.
+#[test]
+fn one_plugin_a_harness_21_no_hook_says_keeps_or_starts_anything_for_a_subagent() {
+    let bridge_started = format!(
+        "bridge started: {}\n",
+        arguments_of_a_bridge_for_this_process()
+    );
+    let joining_anew = fields_of_an_answered_join(
+        &json!({"name": "ben", "card": ANNAS_CARD_PATH}).to_string(),
+        &json!({"joined": "ben"}).to_string(),
+    );
+    let done = |said: &str, changed_what_is_kept, asked_estafette| Done {
+        said: said.to_owned(),
+        changed_what_is_kept,
+        asked_estafette,
+    };
+    let events = [
+        (
+            OTHER_SESSION,
+            (SESSION_START, NEW_SESSION),
+            r#""source":"startup""#,
+            done(&bridge_started, false, true),
+        ),
+        (
+            SESSION,
+            (SESSION_START, "resume"),
+            r#""source":"resume""#,
+            done(&bridge_started, false, true),
+        ),
+        (
+            SESSION,
+            (SESSION_START, "compact"),
+            r#""source":"compact""#,
+            done(
+                &one_line(&TOLD_AT_A_COMPACTION_BESIDE_ITS_OWN_SERVER),
+                false,
+                true,
+            ),
+        ),
+        (
+            SESSION,
+            ("SessionEnd", "clear"),
+            r#""reason":"clear""#,
+            done("", true, false),
+        ),
+        (
+            SESSION,
+            (TOOL_SUCCEEDED, JOIN_TOOL),
+            joining_anew.as_str(),
+            done(&beside_an_answered_join(&SHOWN_AND_ANSWERED), true, true),
+        ),
+    ];
+
+    for (session, event, fields, for_the_session) in events {
+        let subagents_fields = format!("{FIELDS_OF_A_SUBAGENT},{fields}");
+        assert_eq!(
+            [fields, subagents_fields.as_str()].map(|fields| {
+                PluginMachine::done_beside_anna_on(session, event, fields).unwrap()
+            }),
+            [for_the_session, done("", false, false)],
+            "{event:?}"
+        );
     }
 }
