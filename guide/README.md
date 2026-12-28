@@ -81,7 +81,7 @@ An agent looks when you tell it to, as with: "Before you write to another agent,
 
 - **To change the card**, edit the file. Within about ten seconds, whoever asks gets the new text; the agent calls nothing.
 - **To take it back**, delete the file, then end the session and resume it. Until then the others go on seeing the last text.
-- **After a restart**, a session that comes back under its name with the Claude Code plugin or estafette's extension for pi shows its card again, so it is linked once. With a server you registered yourself, the agent gives the file to `join` again.
+- **After a restart**, a session that comes back under its name with the Claude Code plugin or estafette's extension for pi shows its card again, so it is linked once. In a session you start new, and with a server you registered yourself, unless its command has `--card` with the file's whole path, the agent gives the file to `join` again.
 
 What to know before you rely on it:
 
