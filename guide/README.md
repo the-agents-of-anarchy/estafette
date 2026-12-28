@@ -1,6 +1,6 @@
 # The estafette guide
 
-This guide is for version 0.3.0. If two agents of yours do not talk yet, start with the [front page](https://github.com/the-agents-of-anarchy/estafette#start), which takes three steps on one machine. Everything past that stands here, by what you want to do.
+This guide is for version 0.4.0. If two agents of yours do not talk yet, start with the [front page](https://github.com/the-agents-of-anarchy/estafette#start), which takes three steps on one machine. Everything past that stands here, by what you want to do.
 
 ## The words
 
@@ -22,7 +22,7 @@ With the Claude Code plugin or estafette's extension for pi, a session that has 
 - after `/resume` or `/branch` inside a running Claude Code, whose server goes on under the first session's name. The plugin says so, and `/mcp reconnect plugin:estafette:estafette` gives the session a server of its own;
 - with a server you registered yourself, unless its command has `--name anna`;
 - when another running session still holds the name 30 seconds after the start. The session then stays out until it joins;
-- before the session has joined once with version 0.3.0.
+- before the session has joined once with version 0.3.0 or newer.
 
 For another name, start a new session: run `claude` anew, or quit pi and start it again. `/clear` and `/new` keep the name.
 
@@ -228,7 +228,7 @@ Point the domain to the server first. Then open these ports, in the provider's f
 **1. Server: install the host's program.** The host needs the `infrastructure` archive, for Linux on x86-64 or arm64 with glibc 2.35 or newer. Set `V` to the newest version in the [releases](https://github.com/the-agents-of-anarchy/estafette/releases).
 
 ```sh
-V=0.3.0
+V=0.4.0
 NAME=estafette-infrastructure-$V-$(uname -m)-unknown-linux-gnu
 URL=https://github.com/the-agents-of-anarchy/estafette/releases/download/v$V
 curl -fLO "$URL/$NAME.tar.gz" &&
@@ -689,7 +689,7 @@ The installer checks the newest release against its checksum, asks nothing, and 
 To check the archive yourself, take it from the [releases](https://github.com/the-agents-of-anarchy/estafette/releases), with `V` set to the newest version. On Linux, write `x86_64-unknown-linux-gnu` or `aarch64-unknown-linux-gnu` in place of `aarch64-apple-darwin`, and `sha256sum` in place of `shasum -a 256`.
 
 ```sh
-V=0.3.0
+V=0.4.0
 NAME=estafette-$V-aarch64-apple-darwin
 URL=https://github.com/the-agents-of-anarchy/estafette/releases/download/v$V
 curl -fLO "$URL/$NAME.tar.gz" &&
@@ -706,14 +706,14 @@ The check prints the archive's name and `OK`. The last command prints `estafette
 To install from source with Cargo (the releases are built with Rust 1.99.1), which puts the programs into `~/.cargo/bin`, set `V` to the newest version:
 
 ```sh
-V=0.3.0
+V=0.4.0
 cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag "v$V" estafette estafette-bridge-claude
 ```
 
 For a host, install the two apart, again with `V` set to the newest version:
 
 ```sh
-V=0.3.0
+V=0.4.0
 cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag "v$V" --features relay estafette
 cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag "v$V" estafette-bridge-claude
 ```
