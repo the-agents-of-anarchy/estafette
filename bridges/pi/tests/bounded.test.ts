@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdtemp, open, rm } from "node:fs/promises";
 import { type TestContext, test } from "node:test";
 
 import { endProcess, failuresOfEndings, Happening, killProcess, makePipe, run, until, within, writeIntoPipe } from "./bounded.ts";
 
 const SOON_MS = 300;
+const LATER_MS = 2_000;
 const LONG_ENOUGH_MS = 10_000;
 const LONG_TEXT = "x".repeat(1_000_000);
 const LARGEST_PIPE_OF_LINUX_BYTES = 1_048_576;
@@ -69,12 +71,16 @@ test("a pipe that nobody reads is given up, and nothing goes on writing into it"
   await wantNoneLeftWith(pipe);
 });
 
-test("a pipe whose reader holds it and never reads is given up, however long the text", async (t) => {
+test("a pipe whose reader holds it and reads no further is given up, however long the text", async (t) => {
   const pipe = await pipeOf(t);
-  const reader = spawn("sh", ["-c", 'exec 3< "$0"; read -r _', pipe], { stdio: ["pipe", "ignore", "ignore"] });
-  t.after(() => endProcess(reader, LONG_ENOUGH_MS));
+  const reader = await open(pipe, constants.O_RDWR | constants.O_NONBLOCK);
+  t.after(() => reader.close());
+  const firstByte = () => reader.read(Buffer.alloc(1)).then(() => true, () => undefined);
 
-  await assert.rejects(writeIntoPipe(SOON_MS, "ben reads", pipe, MORE_THAN_A_PIPE_HOLDS), { message: `not within ${SOON_MS} ms: ben reads` });
+  const givenUp = assert.rejects(writeIntoPipe(LATER_MS, "ben reads", pipe, MORE_THAN_A_PIPE_HOLDS), { message: `not within ${LATER_MS} ms: ben reads` });
+  await until(LONG_ENOUGH_MS, "the writer has begun", firstByte);
+  await givenUp;
+  await wantNoneLeftWith(pipe);
 });
 
 test("a long text goes through a pipe whole", async (t) => {

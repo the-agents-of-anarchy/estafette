@@ -4,6 +4,7 @@ import { setImmediate as nextTurnOfTheLoop } from "node:timers/promises";
 import { promisify } from "node:util";
 
 const KILLED = "SIGKILL";
+const WRITES_ITS_INPUT_INTO_A_FILE = 'process.stdin.pipe(require("node:fs").createWriteStream(process.argv[1]))';
 /** How many times the bound of one wait an ending may take, which may wait for an exit and then for the end by a kill. */
 const WAITS_OF_AN_ENDING = 3;
 
@@ -84,9 +85,9 @@ export async function makePipe(milliseconds: number, pipe: string): Promise<void
   await run(milliseconds, `the pipe ${pipe} is made`, ["mkfifo", pipe]);
 }
 
-/** Writes into a named pipe, and fails naming the wait where nothing reads it in time. */
+/** Writes a whole text into a named pipe, by a program of node's since some a system brings end well at a full pipe, and fails naming the wait where nothing reads it in time. */
 export async function writeIntoPipe(milliseconds: number, description: string, pipe: string, text: string): Promise<void> {
-  await run(milliseconds, description, ["sh", "-c", 'exec cat > "$0"', pipe], { input: text });
+  await run(milliseconds, description, [process.execPath, "-e", WRITES_ITS_INPUT_INTO_A_FILE, pipe], { input: text });
 }
 
 /** Ends a process by closing its input, and kills it and fails naming its command line where it does not exit in time. */
