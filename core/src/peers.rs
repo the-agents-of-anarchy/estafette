@@ -1808,6 +1808,34 @@ mod tests {
     }
 
     #[test]
+    fn doubled_key_decision_11_the_departure_of_a_later_session_stands_before_the_word_of_an_earlier_one_when_a_third_is_unreachable()
+     {
+        let mut table = PeerTable::new(OWN_CARD);
+
+        accept_presence(
+            &mut table,
+            &session_presence(Some(JOINED_LATER), NOW_MS - 4),
+            NOW_MS,
+        );
+        table
+            .admit_departure(&departure(PEER_CARD, NOW_MS - 1), NOW_MS)
+            .admitted();
+        accept_presence(
+            &mut table,
+            &session_presence(Some(JOINED_LATER + 1), NOW_MS),
+            NOW_MS,
+        );
+        let _effects = table.direct_contact_failed(PEER_CARD, NOW_MS, FailedContactKind::Send);
+
+        assert_eq!(
+            table
+                .admit_presence(&session_presence(Some(JOINED_FIRST), NOW_MS - 2), NOW_MS)
+                .dropped_by(),
+            PayloadDropRule::NotNewerThanDeparture
+        );
+    }
+
+    #[test]
     fn doubled_key_decision_11_a_card_known_by_a_message_alone_is_not_listed_again_by_a_presence_from_before_its_departure()
      {
         for joined in [None, Some(JOINED_FIRST), Some(JOINED_LATER)] {
