@@ -26,7 +26,7 @@ pub struct InboxReading {
     #[serde(skip_serializing_if = "Option::is_none")]
     more: Option<NonZeroU64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    note: Option<String>,
+    pub note: Option<String>,
 }
 
 /// One message as a reading tells it, with the time it arrived here.
@@ -55,28 +55,29 @@ impl MessageRead {
 }
 
 impl ReadingPlace {
-    /// Reads the oldest messages not told yet, or with a number looks back at that many of the newest, told before or not.
+    /// Reads the oldest messages not told yet, or with a number looks back at that many of the newest, told before or not, leaving the answer room for so many characters that its teller adds to the note.
     pub fn read(
         &self,
         inbox: &InboxSocket,
         last: Option<NonZeroU64>,
         zone: &TimeZone,
+        characters_to_add: usize,
     ) -> InboxReading {
         last.map_or_else(
-            || self.next(inbox, zone),
-            |last| look_back(inbox, last, zone),
+            || self.next(inbox, zone, characters_to_add),
+            |last| look_back(inbox, last, zone, characters_to_add),
         )
     }
 
-    /// Reads the oldest messages not told yet, as many as one answer holds, and moves the place past them.
-    fn next(&self, inbox: &InboxSocket, zone: &TimeZone) -> InboxReading {
+    /// Reads the oldest messages not told yet, as many as one answer holds beside the characters to add, and moves the place past them.
+    fn next(&self, inbox: &InboxSocket, zone: &TimeZone, characters_to_add: usize) -> InboxReading {
         let mut place = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (frames, newest) = inbox.next_frames(*place, MOST_NEW_MESSAGES);
         let before_the_first = frames
             .first()
             .map_or(*place, |first| first.seq().saturating_sub(1));
         let went_unread = NonZeroU64::new(before_the_first.saturating_sub(*place));
-        let messages = as_many_as_fit(frames, zone);
+        let messages = as_many_as_fit(frames, zone, characters_to_add);
         *place = before_the_first.saturating_add(count_of(&messages));
         InboxReading {
             more: NonZeroU64::new(newest.saturating_sub(*place)),
@@ -90,11 +91,16 @@ impl ReadingPlace {
     }
 }
 
-/// Reads that many of the newest messages, or the newest of them that one answer holds and the inbox keeps, with a note where those are fewer than all.
-fn look_back(inbox: &InboxSocket, last: NonZeroU64, zone: &TimeZone) -> InboxReading {
+/// Reads that many of the newest messages, or the newest of them that one answer holds beside the characters to add and the inbox keeps, with a note where those are fewer than all.
+fn look_back(
+    inbox: &InboxSocket,
+    last: NonZeroU64,
+    zone: &TimeZone,
+    characters_to_add: usize,
+) -> InboxReading {
     let (mut frames, newest) = inbox.newest_frames(last);
     frames.reverse();
-    let mut messages = as_many_as_fit(frames, zone);
+    let mut messages = as_many_as_fit(frames, zone, characters_to_add);
     messages.reverse();
     let told = count_of(&messages);
     InboxReading {
@@ -106,9 +112,15 @@ fn look_back(inbox: &InboxSocket, last: NonZeroU64, zone: &TimeZone) -> InboxRea
     }
 }
 
-/// The messages of the frames, from the first on, that one answer holds, the first whatever its length.
-fn as_many_as_fit(frames: Vec<InboxFrame>, zone: &TimeZone) -> Vec<MessageRead> {
-    let mut room = MOST_ANSWER_CHARACTERS.saturating_sub(CHARACTERS_AROUND_MESSAGES);
+/// The messages of the frames, from the first on, that one answer holds beside the characters to add, the first whatever its length.
+fn as_many_as_fit(
+    frames: Vec<InboxFrame>,
+    zone: &TimeZone,
+    characters_to_add: usize,
+) -> Vec<MessageRead> {
+    let mut room = MOST_ANSWER_CHARACTERS
+        .saturating_sub(CHARACTERS_AROUND_MESSAGES)
+        .saturating_sub(characters_to_add);
     frames
         .into_iter()
         .map(|frame| MessageRead::of(frame, zone))
@@ -171,7 +183,7 @@ mod tests {
     /// What the reading answers, as text, which must be what an agent gets.
     fn read(place: &ReadingPlace, inbox: &InboxSocket, last: Option<u64>) -> String {
         let zone = TimeZone::fixed(Offset::from_seconds(7_200).unwrap());
-        serde_json::to_string(&place.read(inbox, last.and_then(NonZeroU64::new), &zone)).unwrap()
+        serde_json::to_string(&place.read(inbox, last.and_then(NonZeroU64::new), &zone, 0)).unwrap()
     }
 
     fn json_of(reading: &str) -> Value {

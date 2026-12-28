@@ -393,14 +393,22 @@ impl Server {
         )))
     }
 
-    /// The messages that came since this tool last answered, or the last so many.
+    /// The messages that came since this tool last answered, or the last so many, noting why no more come to a superseded session.
     async fn inbox(&self, last: Option<NonZeroU64>) -> Result<ToolResult, ErrorCode> {
-        self.joined_node().await?;
-        Ok(ToolResult::Inbox(self.reading_place.read(
+        let node = self.joined_node().await?;
+        let superseded = node
+            .is_superseded()
+            .then(|| ErrorCode::Superseded.to_string());
+        let mut reading = self.reading_place.read(
             &self.effects.node.inbox,
             last,
             &(self.effects.time_zone)(),
-        )))
+            superseded
+                .as_deref()
+                .map_or(0, characters_as_a_further_note),
+        );
+        reading.note = in_one_note(reading.note.into_iter().chain(superseded));
+        Ok(ToolResult::Inbox(reading))
     }
 
     /// The node this session has joined with, for every tool but `join`, awaiting the join at the start and telling the first that asks why it was refused.
@@ -786,6 +794,14 @@ fn in_one_note(notes: impl IntoIterator<Item = String>) -> Option<String> {
         };
         format!("{told}{between}{next}")
     })
+}
+
+/// How many characters a note adds at most to an answer that holds another before it.
+fn characters_as_a_further_note(note: &str) -> usize {
+    [NOTES_SEPARATOR, note]
+        .map(|added| added.chars().count())
+        .iter()
+        .sum()
 }
 
 /// The answer as the one block of text a tool result holds.
@@ -6825,7 +6841,7 @@ mod tests {
     /// A session of amy's key on a clock that the test moves, with bob beside it and the voice of a later session of that key.
     struct BesideALaterSession {
         amy: Client,
-        _bob: Client,
+        bob: Client,
         voice: VoiceOfALaterSession,
         clock: StandingClock,
         events: mpsc::UnboundedReceiver<RecordedEvent>,
@@ -6872,7 +6888,7 @@ mod tests {
             let voice = VoiceOfALaterSession::beside(meeting.address_of(AMY_SEED)).await;
             Self {
                 amy,
-                _bob: bob,
+                bob,
                 voice,
                 clock,
                 events,
@@ -6934,6 +6950,90 @@ mod tests {
                 "{tool} {arguments}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_8_the_inbox_of_a_superseded_session_gives_what_came_before_and_notes_why_no_more_comes()
+     {
+        let _slot = node_slot().await;
+        let mut doubled = BesideALaterSession::joined("superseded-inbox").await;
+        let long = "x".repeat(30_000);
+        for text in ["first", &long, &long] {
+            let sent = doubled
+                .bob
+                .answer("send", json!({ "to": "amy", "message": text }))
+                .await;
+            assert_eq!(sent["delivered"], json!(true), "{sent}");
+        }
+        let texts = |read: &Value| -> Vec<String> {
+            let messages = read["messages"].as_array().unwrap();
+            messages
+                .iter()
+                .map(|message| message["message"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        doubled.amy_is_superseded().await;
+
+        let off_the_schema = doubled.amy.answer("inbox", json!({ "last": 0 })).await;
+        let first = doubled.amy.answer("inbox", json!({})).await;
+        let last_two = doubled.amy.answer("inbox", json!({ "last": 2 })).await;
+        let second = doubled.amy.answer("inbox", json!({})).await;
+        let nothing_new = doubled.amy.answer("inbox", json!({})).await;
+
+        assert_eq!(off_the_schema["code"], json!("bad_request"));
+        assert_eq!(texts(&first), ["first", &long]);
+        assert_eq!(first["more"], json!(1));
+        assert_eq!(first["note"], json!(SPEC_SUPERSEDED));
+        assert_eq!(texts(&last_two), [long.as_str()]);
+        assert_eq!(
+            last_two["note"],
+            json!(format!(
+                "not all of the last 2 could be given: these are the newest 1; {SPEC_SUPERSEDED}"
+            ))
+        );
+        assert_eq!(texts(&second), [long.as_str()]);
+        assert_eq!(second["note"], json!(SPEC_SUPERSEDED));
+        assert_eq!(
+            nothing_new,
+            json!({ "messages": [], "note": SPEC_SUPERSEDED })
+        );
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_12_an_inbox_answer_of_a_superseded_session_with_two_notes_holds_at_most_40000_characters()
+     {
+        const SPEC_MOST_CHARACTERS: usize = 40_000;
+        /// Two messages of this many characters, each with the comma before it, stand in one answer of a session that is not superseded.
+        const HALF_OF_WHAT_FITS: usize = 19_900;
+        let _slot = node_slot().await;
+        let mut doubled = BesideALaterSession::joined("superseded-full").await;
+        let around_a_text =
+            json!({ "from": "bob", "at": "2023-11-15T03:43:20+05:30", "message": "" })
+                .to_string()
+                .len()
+                + 1;
+        let text = "x".repeat(HALF_OF_WHAT_FITS - around_a_text);
+        for _message in 0..3 {
+            let sent = doubled
+                .bob
+                .answer("send", json!({ "to": "amy", "message": text }))
+                .await;
+            assert_eq!(sent["delivered"], json!(true), "{sent}");
+        }
+        let told_before = doubled.amy.answer("inbox", json!({ "last": 3 })).await;
+        doubled.amy_is_superseded().await;
+
+        let read = doubled.amy.call("inbox", json!({ "last": 3 })).await;
+
+        assert_eq!(told_before["messages"].as_array().unwrap().len(), 2);
+        let characters = read["content"][0]["text"].as_str().unwrap().chars().count();
+        assert!(characters <= SPEC_MOST_CHARACTERS, "{characters}");
+        assert_eq!(
+            json_of(&read)["note"],
+            json!(format!(
+                "not all of the last 3 could be given: these are the newest 1; {SPEC_SUPERSEDED}"
+            ))
+        );
     }
 
     #[tokio::test]
