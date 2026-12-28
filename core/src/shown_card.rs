@@ -547,7 +547,10 @@ pub(crate) mod tests {
     use crate::card::tests::SPEC_PUBLIC_CAP_BYTES;
     use crate::clock::RuntimeClock;
     use crate::test_clocks::StandingClock;
-    use crate::test_waits::{OrFailTheTest, answered_within, found_within};
+    use crate::test_waits::{
+        FIFO_WORK_ENDS_WITHIN, FifoWithNoWriter, OrFailTheTest, answered_within,
+        ended_on_a_thread_within, found_within,
+    };
 
     /// 2026-12-26T22:39:49 in the zone of the Unix epoch, as a file's time of change.
     pub const CHANGED_AT: Duration = Duration::from_secs(1_798_324_789);
@@ -732,6 +735,37 @@ pub(crate) mod tests {
                 format!("The card {} cannot be read: {cause}.", path.display())
             );
         }
+    }
+
+    #[test]
+    fn a_pipe_at_the_path_is_refused_without_waiting_for_its_writer_and_a_good_file_after_it_is_taken()
+     {
+        let directory = CardDirectory::new("pipe");
+        let path = directory.path(CARD_NAME);
+        let pipe = FifoWithNoWriter::made("card");
+        std::fs::rename(pipe.path(), &path).unwrap();
+        std::os::unix::fs::symlink(&path, pipe.path()).unwrap();
+        let looked_at = path.clone();
+
+        let linked = ended_on_a_thread_within(
+            "end of the look at a pipe",
+            FIFO_WORK_ENDS_WITHIN,
+            &pipe,
+            async move || {
+                LinkedCard::whatever_stands_at(looked_at, test_zone(), &RuntimeClock).await
+            },
+        );
+        assert_eq!(
+            linked.refusal().unwrap().to_string(),
+            format!(
+                "The card {} cannot be read: it is no regular file.",
+                path.display()
+            )
+        );
+
+        std::fs::rename(directory.file("new.card.md", "Anna", CHANGED_AT), &path).unwrap();
+        look(&linked);
+        assert_eq!(standing(&linked), ("Anna".to_owned(), None));
     }
 
     #[test]
