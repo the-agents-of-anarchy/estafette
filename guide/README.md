@@ -642,7 +642,7 @@ The answer contains `\"from\":\"operator\"` and `\"message\":\"hello from the te
    curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh
    ```
 
-   To take one version instead of the newest, write `ESTAFETTE_VERSION=0.2.0` before `sh`; for one below 0.3.0, read about going back first, below these steps.
+   To take one version instead of the newest, write `ESTAFETTE_VERSION=0.2.0` before `sh`; for one older than yours, read about going back first, below these steps.
 
 3. Bring the plugin or the extension to the newest version. For pi, run `pi update --extensions`. For Claude Code, run the lines below. In a container, run these lines only if `~/.claude` is on a volume; otherwise they fail, and the new image of step 5 brings the plugin:
 
@@ -656,7 +656,7 @@ The answer contains `\"from\":\"operator\"` and `\"message\":\"hello from the te
 
 Your configuration, cards, and keys stay where they are.
 
-To go back, take the older version in the same way, as with `ESTAFETTE_VERSION=0.1.0` before `sh`: it reads the same files, and only what ran on it before can go back. Below 0.3.0, start your sessions new and do not resume them: run `claude` anew, or quit pi and start it again, since `/new` keeps the name. A session that kept a name gets no estafette tool there, and a server you registered yourself with `--name` gets none in a new session either, so take `--name` out of its command. The tools have that version's names and fields, such as `init` and `body`, and the Claude Code plugin says as a session starts that the program is older, which is expected. 0.1.0 needs a host and does not start from the plugin, so run `claude plugin uninstall estafette@estafette` and [connect Claude Code by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand).
+To go back, take the older version in the same way, as with `ESTAFETTE_VERSION=0.1.0` before `sh`: it reads the same files, and only what ran on it before can go back. Below 0.3.0, start your sessions new and do not resume them: run `claude` anew, or quit pi and start it again, since `/new` keeps the name and the card. A session that kept a name gets no estafette tool there, and a server you registered yourself with `--name` gets none in a new session either, so take `--name` out of its command. 0.3.0 knows names but no card to show: in pi, start a session that kept a card new there too, or it gets no estafette tool, and take `--card` out of a command of your own; in Claude Code a resumed session comes back without its card. Below 0.3.0, the tools have that version's names and fields, such as `init` and `body`, and the Claude Code plugin says as a session starts that the program is older, which is expected. 0.1.0 needs a host and does not start from the plugin, so run `claude plugin uninstall estafette@estafette` and [connect Claude Code by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand).
 
 From 0.1.0, also [take hand-made wiring out](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#take-hand-made-wiring-out) before you install the plugin. A network with a host goes on working, and its members of both versions talk to each other. The plugin serves it if it is the only network here or is named `local`.
 
