@@ -162,8 +162,8 @@ impl PublicMapping {
     }
 
     /// The mapping as compact JSON bytes.
-    #[must_use]
-    pub fn json(&self) -> Vec<u8> {
+    #[cfg(test)]
+    pub(crate) fn json(&self) -> Vec<u8> {
         compact_json(&self.0)
     }
 
