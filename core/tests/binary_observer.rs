@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fs::Permissions;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -39,10 +40,12 @@ use bounded_command::{
     COMMAND_ENDS_WITHIN, OutputWithinBound, SIGNAL_COMMAND, reaped_within, wait_with_output_within,
 };
 use common::this_process_directory;
+use estafette_private_entry::OPEN_FILES_ENOUGH_FOR_A_LONG_SESSION;
 use member_events::{COUNTERS_EVENT, MemberEvents};
 use node_start::{NODE_START_MOMENT, is_counters_snapshot_of_moment};
 use process_limits::{
     CORE_LIMIT_WITHOUT_A_DUMP, RAISED_CORE_LIMIT, UNRAISABLE_CORE_LIMIT, under_core_limit,
+    under_ulimit,
 };
 use since_every_frame::SPEC_SINCE_EVERY_FRAME;
 use telling_ps::{CORE_LIMIT_TOLD_FILE, search_path_to_a_telling_ps};
@@ -70,6 +73,34 @@ const COMMAND_LABEL: &str = "the command";
 const PROCESS_ID_NOBODY_HAS: u32 = 4_000_000_000;
 /// A `ps` that ran and could not answer, its exit status neither "found" nor "absent".
 const PS_THAT_ENDS_BADLY: &str = "#!/bin/sh\nexit 2\n";
+/// The file of a test's scratch into which the `ps` that tells its limit of open files writes the soft and the hard one.
+const OPEN_FILE_LIMIT_TOLD_FILE: &str = "open-file-limit";
+/// The directory of a test's scratch that holds the `ps` that tells its limit of open files.
+const OPEN_FILE_TELLING_PS_DIRECTORY: &str = "tells-open-files";
+/// The options of `ulimit` that set the soft and the hard limit of open files.
+const BOTH_OPEN_FILE_LIMITS: &str = "-n";
+/// The options of `ulimit` that set the soft limit of open files alone.
+const SOFT_OPEN_FILE_LIMIT: &str = "-S -n";
+/// The soft limit of open files of a process that macOS starts from its desktop.
+const FEW_OPEN_FILES: &str = "256";
+/// A hard limit of open files below what a long session needs.
+const HARD_LIMIT_BELOW_ENOUGH: &str = "1000";
+/// A soft limit of open files above what a long session needs.
+const SOFT_LIMIT_ABOVE_ENOUGH: &str = "20000";
+/// A hard limit of open files above `SOFT_LIMIT_ABOVE_ENOUGH`.
+const HARD_LIMIT_ABOVE_ENOUGH: &str = "30000";
+/// The program of macOS that runs another under a profile of its sandbox.
+#[cfg(target_os = "macos")]
+const SANDBOX_EXECUTABLE: &str = "/usr/bin/sandbox-exec";
+/// The flag of `SANDBOX_EXECUTABLE` that takes the profile from the next argument.
+#[cfg(target_os = "macos")]
+const SANDBOX_PROFILE_FLAG: &str = "-p";
+/// The profiles under which macOS refuses a process the system call that reads its limits, `getrlimit`, number 194, and the one that sets them, `setrlimit`, number 195.
+#[cfg(target_os = "macos")]
+const PROFILES_THAT_REFUSE_A_LIMIT_CALL: [&str; 2] = [
+    "(version 1)(allow default)(deny syscall-unix (syscall-number 194))",
+    "(version 1)(allow default)(deny syscall-unix (syscall-number 195))",
+];
 const EXECUTABLE_MODE: u32 = 0o755;
 const NOT_EXECUTABLE_MODE: u32 = 0o644;
 const UNSEARCHABLE_MODE: u32 = 0o000;
@@ -822,27 +853,126 @@ fn binary_mcp_starts_where_a_killed_session_left_its_socket_and_the_process_tabl
     }
 }
 
-#[test]
-fn binary_mcp_runs_under_a_core_limit_with_which_a_crash_writes_none_of_its_memory() {
+/// What a `ps` that `estafette mcp` starts, found by `search_path_to_ps`, wrote into `told_file`, the session being run by the command that `started` makes of its own.
+fn told_by_what_mcp_starts(
+    test_name: &str,
+    search_path_to_ps: impl FnOnce(&Path) -> io::Result<OsString>,
+    told_file: &str,
+    started: impl FnOnce(&Command) -> Command,
+) -> io::Result<String> {
     let scratch = ScratchRemovedOnDrop {
-        path: short_scratch_root("mcp_core_limit").unwrap(),
+        path: short_scratch_root(test_name)?,
     };
     let root = scratch.path.as_path();
-    assert_eq!(create_network(root).unwrap().status.code(), Some(0));
-    let search_path = search_path_to_a_telling_ps(root).unwrap();
-    drop(UnixListener::bind(inbox_socket_of(root, PROCESS_ID_NOBODY_HAS).unwrap()).unwrap());
+    let created = create_network(root)?;
+    require(created.status.success(), &format!("{created:?}"))?;
+    let search_path = search_path_to_ps(root)?;
+    drop(UnixListener::bind(inbox_socket_of(
+        root,
+        PROCESS_ID_NOBODY_HAS,
+    )?)?);
     let mut session = binary(root);
     session
         .env("PATH", search_path)
         .args(["mcp", NETWORK, NO_DEBUG]);
 
-    let served = under_core_limit(RAISED_CORE_LIMIT, &session)
-        .output_within(COMMAND_ENDS_WITHIN)
-        .unwrap();
+    let served = started(&session).output_within(COMMAND_ENDS_WITHIN)?;
 
-    assert_eq!(served.status.code(), Some(0), "{served:?}");
-    let told = std::fs::read_to_string(root.join(CORE_LIMIT_TOLD_FILE)).unwrap();
-    assert_eq!(told.trim_end(), CORE_LIMIT_WITHOUT_A_DUMP);
+    require(served.status.success(), &format!("{served:?}"))?;
+    let told = std::fs::read_to_string(root.join(told_file))?;
+    Ok(told.trim_end().to_owned())
+}
+
+/// The soft and the hard limit of open files of what `estafette mcp` starts, the session being run by the command that `started` makes of its own.
+fn open_file_limit_of_what_mcp_starts(
+    test_name: &str,
+    started: impl FnOnce(&Command) -> Command,
+) -> io::Result<String> {
+    let telling_ps = |root: &Path| {
+        let script = format!(
+            "#!/bin/sh\necho \"$(ulimit -S -n) $(ulimit -H -n)\" >\"${{0%/*}}/../{OPEN_FILE_LIMIT_TOLD_FILE}\"\n"
+        );
+        directory_holding_ps(
+            root,
+            OPEN_FILE_TELLING_PS_DIRECTORY,
+            &script,
+            EXECUTABLE_MODE,
+        )
+        .map(OsString::from)
+    };
+    told_by_what_mcp_starts(test_name, telling_ps, OPEN_FILE_LIMIT_TOLD_FILE, started)
+}
+
+#[test]
+fn binary_mcp_runs_under_a_core_limit_with_which_a_crash_writes_none_of_its_memory() {
+    let told = told_by_what_mcp_starts(
+        "mcp_core_limit",
+        search_path_to_a_telling_ps,
+        CORE_LIMIT_TOLD_FILE,
+        |session| under_core_limit(RAISED_CORE_LIMIT, session),
+    )
+    .unwrap();
+
+    assert_eq!(told, CORE_LIMIT_WITHOUT_A_DUMP);
+}
+
+#[test]
+fn binary_mcp_started_with_few_open_files_runs_with_enough_for_a_long_session() {
+    let told = open_file_limit_of_what_mcp_starts("mcp_few_files", |session| {
+        under_ulimit(SOFT_OPEN_FILE_LIMIT, FEW_OPEN_FILES, session)
+    })
+    .unwrap();
+
+    let soft = told.split(' ').next().unwrap();
+    assert_eq!(
+        soft,
+        OPEN_FILES_ENOUGH_FOR_A_LONG_SESSION.to_string(),
+        "{told}"
+    );
+}
+
+#[test]
+fn binary_mcp_raises_its_limit_of_open_files_no_further_than_the_hard_one() {
+    let told = open_file_limit_of_what_mcp_starts("mcp_hard_files", |session| {
+        let few = under_ulimit(SOFT_OPEN_FILE_LIMIT, FEW_OPEN_FILES, session);
+        under_ulimit(BOTH_OPEN_FILE_LIMITS, HARD_LIMIT_BELOW_ENOUGH, &few)
+    })
+    .unwrap();
+
+    assert_eq!(
+        told,
+        format!("{HARD_LIMIT_BELOW_ENOUGH} {HARD_LIMIT_BELOW_ENOUGH}")
+    );
+}
+
+#[test]
+fn binary_mcp_keeps_a_limit_of_open_files_above_what_a_long_session_needs() {
+    let told = open_file_limit_of_what_mcp_starts("mcp_many_files", |session| {
+        let many = under_ulimit(SOFT_OPEN_FILE_LIMIT, SOFT_LIMIT_ABOVE_ENOUGH, session);
+        under_ulimit(BOTH_OPEN_FILE_LIMITS, HARD_LIMIT_ABOVE_ENOUGH, &many)
+    })
+    .unwrap();
+
+    assert_eq!(
+        told,
+        format!("{SOFT_LIMIT_ABOVE_ENOUGH} {HARD_LIMIT_ABOVE_ENOUGH}")
+    );
+}
+
+/// The exit code of the command, its standard output and its standard error.
+fn ending_of(command: &mut Command) -> io::Result<(Option<i32>, String, String)> {
+    let ended = command.output_within(COMMAND_ENDS_WITHIN)?;
+    Ok((
+        ended.status.code(),
+        String::from_utf8_lossy(&ended.stdout).into_owned(),
+        String::from_utf8_lossy(&ended.stderr).into_owned(),
+    ))
+}
+
+/// The ending of a program that was asked its version, told it alone and ended well.
+fn ending_with_the_version_alone() -> (Option<i32>, String, String) {
+    let version = format!("estafette {}\n", env!("CARGO_PKG_VERSION"));
+    (Some(0), version, String::new())
 }
 
 #[test]
@@ -850,16 +980,24 @@ fn binary_a_core_limit_it_may_not_raise_ends_no_command_and_adds_no_line() {
     let mut version = Command::new(BINARY);
     version.env_clear().arg("--version");
 
-    let told = under_core_limit(UNRAISABLE_CORE_LIMIT, &version)
-        .output_within(COMMAND_ENDS_WITHIN)
-        .unwrap();
+    let ending = ending_of(&mut under_core_limit(UNRAISABLE_CORE_LIMIT, &version)).unwrap();
 
-    assert_eq!(told.status.code(), Some(0), "{told:?}");
-    assert_eq!(
-        String::from_utf8_lossy(&told.stdout),
-        format!("estafette {}\n", env!("CARGO_PKG_VERSION"))
-    );
-    assert_eq!(String::from_utf8_lossy(&told.stderr), "");
+    assert_eq!(ending, ending_with_the_version_alone());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn binary_a_limit_of_open_files_the_system_will_not_tell_or_set_ends_no_command_and_adds_no_line() {
+    for profile in PROFILES_THAT_REFUSE_A_LIMIT_CALL {
+        let mut version = Command::new(SANDBOX_EXECUTABLE);
+        version
+            .env_clear()
+            .args([SANDBOX_PROFILE_FLAG, profile, BINARY, "--version"]);
+
+        let ending = ending_of(&mut version).unwrap();
+
+        assert_eq!(ending, ending_with_the_version_alone(), "{profile}");
+    }
 }
 
 #[test]

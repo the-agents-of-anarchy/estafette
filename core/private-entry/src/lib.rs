@@ -6,6 +6,7 @@ mod files;
 #[path = "../../tests/common/fresh_directory.rs"]
 mod fresh_directory;
 mod modes;
+mod open_files;
 #[cfg(test)]
 #[path = "../../tests/common/remove_scratch.rs"]
 mod remove_scratch;
@@ -28,4 +29,5 @@ pub use files::{
     remove_file_if_present, with_cleanup_outcome, write_atomically, write_new_file_atomically,
 };
 pub use modes::{OWNER_ONLY_FILE_MODE, PERMISSION_BITS_MASK};
+pub use open_files::{OPEN_FILES_ENOUGH_FOR_A_LONG_SESSION, raise_open_file_limit};
 pub use shell_word::shell_word;

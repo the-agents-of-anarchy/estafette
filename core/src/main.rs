@@ -60,7 +60,7 @@ use estafette::trace::{
     TraceEffects, TraceRefused, TraceStop,
 };
 use estafette::wire::Nonce;
-use estafette_private_entry::forbid_core_dumps;
+use estafette_private_entry::{forbid_core_dumps, raise_open_file_limit};
 use estafette_trace::{KEY_VARIABLE, Variable, process_variable, require_no_misplaced_secret_line};
 use iroh::dns::DnsResolver;
 use iroh::{RelayUrl, SecretKey};
@@ -266,6 +266,7 @@ impl CommandLineFailure {
 /// Runs the command the command line names and ends the process with its exit status.
 fn main() -> ExitCode {
     forbid_core_dumps();
+    raise_open_file_limit();
     let filesystem = match OperatingSystemFilesystem::of_this_process() {
         Ok(filesystem) => filesystem,
         Err(failure) => {
