@@ -1654,13 +1654,14 @@ mod tests {
         let mut answered = Vec::new();
 
         for seq in (NOW_MS..).take(MOST_PRESENCES_WATCHED) {
+            let receiver = 1 - sender;
             let came = presence(cards[sender], PEER_HANDLE, seq);
-            sender = 1 - sender;
-            let effects = tables[sender].admit_presence(&came, seq).admitted();
+            let effects = tables[receiver].admit_presence(&came, seq).admitted();
             answered.push(effects.contains(&Effect::AnnounceSelf));
             if answered.last() == Some(&false) {
                 break;
             }
+            sender = receiver;
         }
 
         assert_eq!(answered, [true, true, false]);

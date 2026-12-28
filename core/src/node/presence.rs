@@ -1818,7 +1818,7 @@ pub(super) mod tests {
         TWO_RECORDS_OF_A_HOST.saturating_sub(Duration::from_millis(1));
     /// How many stale seqs one exchange uses, so that no two exchanges share one.
     const STALE_SEQS_PER_EXCHANGE: u64 = 2;
-    /// A card listed anew, then three times back from gone, each a departure's seq and more after the one before.
+    /// A card listed anew, then three times back from gone, each seq above that of the Departure sent after the one before.
     const SEQS_OF_THE_RETURNS: [u64; 4] = [
         FROZEN_CLOCK_MS + 10,
         FROZEN_CLOCK_MS + 20,
