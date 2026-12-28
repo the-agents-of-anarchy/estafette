@@ -1236,6 +1236,7 @@ pub(crate) mod tests {
     use std::time::Duration;
 
     use iroh::EndpointAddr;
+    use iroh::protocol::ProtocolHandler;
 
     use super::*;
     use crate::clock::{MonotonicTime, RuntimeClock, WorldInstant, later_by};
@@ -4087,6 +4088,75 @@ pub(crate) mod tests {
         assert_eq!(
             neighbor_held_by_observer(&observation.host).await.addr,
             Some(before_the_move)
+        );
+        drop(lab);
+    }
+
+    /// Has the observation take a Presence, sent now, of the session of the neighbor's key that joined then, reached at the address.
+    fn take_presence_of_a_session(observation: &Observation, joined_ms: u64, addr: Addr) {
+        let Payload::Presence(presence) = neighbor_presence_announcing(addr) else {
+            panic!("the neighbor's Presence is another payload");
+        };
+        let seq = presence.seq;
+        observation.take_payload(
+            OpenedPayload::Presence(wire::Presence {
+                public: PublicMapping::of(NEIGHBOR_PUBLIC).json_of_a_session(joined_ms),
+                ..presence
+            }),
+            seq,
+        );
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_an_observers_introduce_that_the_leaving_session_refuses_is_answered_by_the_later_one()
+     {
+        let lab = Lab::new("leaving-refuses").await;
+        lab.write_network_config(&[FIRST_SEED]);
+        let (effects, _operator_effects) = lab.effects(Vec::new(), never_interrupted());
+        let mut observation = join_as_observer(&setup_of(&lab), effects).await.unwrap();
+        let sessions = bind_endpoint(secret_key(NEIGHBOR_SEED)).await;
+        let address = sessions.endpoint().wire_addr();
+        let introduces = Arc::new(Mutex::new(Vec::new()));
+        let later = DirectServer::new(
+            network_keys(),
+            RecordingNeighbor {
+                card: wire::WirePublicKey::from(sessions.endpoint().id()),
+                introduces: Arc::clone(&introduces),
+                announced: Arc::new(Mutex::new(address.clone())),
+            },
+            &sessions,
+        );
+        let earlier_joined_ms = wall_clock_ms();
+
+        take_presence_of_a_session(&observation, earlier_joined_ms, address.clone());
+        let asked_of_the_leaving_session = answered_within(
+            PAYLOAD_WAIT,
+            "dial of the observer to the leaving session",
+            sessions.endpoint().accept(),
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap();
+        take_presence_of_a_session(&observation, earlier_joined_ms + 1, address);
+        asked_of_the_leaving_session.refuse();
+        let acked = tokio::select! {
+            acked = ack_not_yet_applied(&mut observation) => acked,
+            never = async {
+                loop {
+                    let let_in = sessions.endpoint().accept().await.unwrap().await.unwrap();
+                    later.accept(let_in).await.unwrap();
+                }
+            } => never,
+        };
+        observation.take_loop_event(acked);
+
+        assert_eq!(introduces.lock().unwrap().len(), 1);
+        assert_eq!(
+            observation.host.rows.read(|table| table
+                .peers(wall_clock_ms())
+                .map(|peer| peer.status)
+                .collect::<Vec<_>>()),
+            [Status::Online]
         );
         drop(lab);
     }

@@ -1180,10 +1180,10 @@ impl Leaving {
     }
 }
 
-/// What the dial for a request does once something else than the peer's session has answered it, at an address the session left: it goes on, or it does so only past a leaving session whose refusal leaves the question a second try.
+/// What a request's dial does after an answer that is not the peer's session: dials again, or fails unless a leaving session refused and a second try is due.
 enum AnsweredByAnother<'dial, 'ask> {
     GoesOn,
-    GoesOnToALaterSession(&'dial mut SecondTry<'ask>),
+    FailsAtOnceUnlessALeavingSessionRefuses(&'dial mut SecondTry<'ask>),
 }
 
 /// The connection a request goes out on, whether it was held, and how what the request writes leaves by it.
@@ -1532,7 +1532,7 @@ impl DirectClient {
         )
     }
 
-    /// Sends the request over the held or a freshly dialed connection and returns the valid response when it is due, and says which connection carried it, or why none was in hand; a Message whose receiver's process was found gone meanwhile, or whose connection ended after it was held for an earlier request or by a rebind of this session, is sent once more, as a question is that a leaving session refused beside a later one.
+    /// Sends the request over the held or a freshly dialed connection and returns the valid response when it is due, and says which connection carried it, or why none was in hand; a Message whose receiver's process was found gone meanwhile, or whose connection ended after it was held for an earlier request or by a rebind of this session, is sent once more; a question that a leaving session refused is put once more where a later session is held.
     async fn exchange_over_a_connection(
         &self,
         to: EndpointId,
@@ -1570,9 +1570,10 @@ impl DirectClient {
                 }
             }
             Outgoing::Question(mut question, mut second_try) => {
-                let goes_on = AnsweredByAnother::GoesOnToALaterSession(&mut second_try);
+                let refused =
+                    AnsweredByAnother::FailsAtOnceUnlessALeavingSessionRefuses(&mut second_try);
                 let connected = self
-                    .in_hand_by(connection_due, self.connection_at_once(to, goes_on))
+                    .in_hand_by(connection_due, self.connection_at_once(to, refused))
                     .await?;
                 let ack_due = ack_due_from_now();
                 let first = self
@@ -1834,7 +1835,7 @@ impl DirectClient {
         Ok(dialed)
     }
 
-    /// A new connection to the peer: a path iroh holds to its card that leaves the first flight unanswered is given up, so the dial goes on to every known address; in a network without a host the peer's session is looked for at the ports of its card, from then on or once the dial has failed; where a host is named, a dial that goes on is made again after each answer under another key.
+    /// A new connection to the peer: a path iroh holds to its card that leaves the first flight unanswered is given up, so the dial goes on to every known address; in a network without a host the peer's session is looked for at the ports of its card, from then on or once the dial has failed; where a host is named, a dial that goes on is made again after each answer that is not the peer's session.
     async fn dialed(
         &self,
         to: EndpointId,
@@ -1843,7 +1844,9 @@ impl DirectClient {
         let endpoint = self.endpoint().ok_or(DirectError::Unreachable)?;
         let clock = &self.register.monotonic;
         let mut dial = Box::pin(async {
-            if let AnsweredByAnother::GoesOnToALaterSession(second_try) = answered_by_another {
+            if let AnsweredByAnother::FailsAtOnceUnlessALeavingSessionRefuses(second_try) =
+                answered_by_another
+            {
                 match endpoint.connect(to, DIRECT_ALPN).await {
                     Ok(connection) => return Some(connection),
                     Err(refusal)
@@ -1993,6 +1996,7 @@ pub(crate) mod tests {
 
     use iroh::SecretKey;
     use iroh::endpoint::ReadToEndError;
+    use iroh::protocol::IncomingFilterOutcome;
     use iroh_gossip::ALPN as GOSSIP_ALPN;
     use tokio::time::timeout;
 
@@ -5312,6 +5316,19 @@ pub(crate) mod tests {
     impl Asked {
         const EVERY: [Self; 2] = [Self::Probe, Self::Introduce];
 
+        /// How long after its connection was asked for the answer is due, where the dial takes no time.
+        const fn answer_due_within(self) -> Duration {
+            match self {
+                Self::Probe => SPEC_PROBE_TIMEOUT,
+                Self::Introduce => SPEC_ACK_TIMEOUT,
+            }
+        }
+
+        /// How long the question has been under way when a session refuses it, so late that a dial begun then may outlast its answer's time.
+        const fn refused_after(self) -> Duration {
+            self.answer_due_within().saturating_sub(REFUSED_BEFORE_DUE)
+        }
+
         /// The answer of a session that is there.
         fn answer(self) -> StreamScript {
             StreamScript::Reply(match self {
@@ -5447,6 +5464,7 @@ pub(crate) mod tests {
     pub struct ScriptedServer {
         script: Vec<StreamScript>,
         connections: Arc<AtomicUsize>,
+        connections_let_in: usize,
         streams: Arc<AtomicUsize>,
     }
 
@@ -5461,7 +5479,25 @@ pub(crate) mod tests {
             Self {
                 script,
                 connections: Arc::new(AtomicUsize::new(0)),
+                connections_let_in: usize::MAX,
                 streams: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+
+        /// A server that follows the script on the first connection and refuses every dial after it.
+        fn letting_in_once(script: Vec<StreamScript>) -> Self {
+            Self {
+                connections_let_in: 1,
+                ..Self::following(script)
+            }
+        }
+
+        /// What a router does with a dial for this server.
+        fn meets_a_dial(&self) -> IncomingFilterOutcome {
+            if self.connections() < self.connections_let_in {
+                IncomingFilterOutcome::Accept
+            } else {
+                IncomingFilterOutcome::Reject
             }
         }
 
@@ -7459,14 +7495,27 @@ pub(crate) mod tests {
     where
         Answering: Future<Output = Result<Answer, DirectError>> + Send + 'static,
     {
+        under_way_to_server(ScriptedServer::following(script), request).await
+    }
+
+    /// Makes the request to the server, and returns once the server has taken its stream.
+    async fn under_way_to_server<Answer: Send + 'static, Answering>(
+        server: ScriptedServer,
+        request: impl FnOnce(Arc<DirectClient>, EndpointId) -> Answering,
+    ) -> UnderWay<Answer>
+    where
+        Answering: Future<Output = Result<Answer, DirectError>> + Send + 'static,
+    {
         let clock = StandingClock::standing_now();
         let register = HeldConnections::new(clock.monotonic(), dropping_transport());
         let client_node = bind_node_holding(CLIENT_SEED, register.clone()).await;
         let server_node = bind_node(SERVER_SEED).await;
-        let server = ScriptedServer::following(script);
-        let router = server_node
-            .endpoint()
-            .start_router(|protocols| protocols.accept(DIRECT_ALPN, server.clone()));
+        let router = server_node.endpoint().start_router(|protocols| {
+            let meeting = server.clone();
+            protocols
+                .incoming_filter(Arc::new(move |_dial| meeting.meets_a_dial()))
+                .accept(DIRECT_ALPN, server.clone())
+        });
         client_node.replace_address(server_node.endpoint().addr());
         let peer = server_node.endpoint().id();
         let client = Arc::new(DirectClient::new(
@@ -7518,8 +7567,8 @@ pub(crate) mod tests {
 
     /// How long a Message has been under way when the news of its receiver's next process comes, about as long as a session takes to announce itself.
     const NEWS_COMES_AFTER: Duration = Duration::from_secs(3);
-    /// How long a question has been under way when it is refused, within every answer's time.
-    const REFUSED_AFTER: Duration = Duration::from_secs(1);
+    /// How long before its answer is due a question is refused, less than a dial may take.
+    const REFUSED_BEFORE_DUE: Duration = Duration::from_secs(1);
 
     #[tokio::test]
     async fn spec_3_10_a_message_sent_again_to_the_next_process_waits_no_longer_than_its_first_acknowledgement_was_due()
@@ -7548,10 +7597,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn doubled_key_decision_11_a_question_put_once_more_waits_no_longer_than_its_first_answer_was_due()
      {
-        for (asked, answer_due) in [
-            (Asked::Probe, SPEC_PROBE_TIMEOUT),
-            (Asked::Introduce, SPEC_ACK_TIMEOUT),
-        ] {
+        for asked in Asked::EVERY {
             let refuses = Arc::new(tokio::sync::Notify::new());
             let under_way = under_way_to(
                 vec![
@@ -7561,13 +7607,12 @@ pub(crate) mod tests {
                 |client, peer| async move { asked.put_to(peer, &client, true).await },
             )
             .await;
-            under_way.clock.move_forward(REFUSED_AFTER);
+            let answer_due = later_by(under_way.connected_at, asked.answer_due_within());
+            under_way.clock.move_forward(asked.refused_after());
 
             refuses.notify_one();
             streams_taken_by(&under_way.server, 2).await;
-            under_way
-                .clock
-                .move_late_past(under_way.connected_at.checked_add(answer_due).unwrap());
+            under_way.clock.move_late_past(answer_due);
             let answered = answered_within(
                 DIRECT_ANSWER_WAIT,
                 "the end of a question whose answer is overdue",
@@ -7578,6 +7623,48 @@ pub(crate) mod tests {
             .unwrap();
 
             assert_eq!(answered, Err(DirectError::Timeout), "{asked:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_a_question_let_in_once_and_refused_from_then_on_ends_when_its_first_answer_was_due()
+     {
+        for asked in Asked::EVERY {
+            let refuses = Arc::new(tokio::sync::Notify::new());
+            let under_way = under_way_to_server(
+                ScriptedServer::letting_in_once(vec![StreamScript::ResetOnceTold(Arc::clone(
+                    &refuses,
+                ))]),
+                |client, peer| async move { asked.put_to(peer, &client, true).await },
+            )
+            .await;
+            let answer_due = later_by(under_way.connected_at, asked.answer_due_within());
+            under_way.clock.move_forward(asked.refused_after());
+            let first_pause_over = later_by(
+                under_way.clock.now(),
+                Duration::from_millis(BUILT_GROWING_PAUSES_MS[0]),
+            );
+
+            refuses.notify_one();
+            under_way
+                .clock
+                .asked_to_wake(
+                    "the pause after the second dial was refused",
+                    first_pause_over,
+                )
+                .await;
+            under_way.clock.move_late_past(answer_due);
+            let answered = answered_within(
+                DIRECT_ANSWER_WAIT,
+                "end of a refused question whose first answer is overdue",
+                under_way.sending,
+            )
+            .await
+            .or_fail_the_test()
+            .unwrap();
+
+            assert_eq!(answered, Err(DirectError::Refused), "{asked:?}");
+            assert_eq!(under_way.server.streams_taken(), 1, "{asked:?}");
         }
     }
 

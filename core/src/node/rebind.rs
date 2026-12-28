@@ -5647,10 +5647,18 @@ pub(super) mod tests {
 
         /// Lets the member in and refuses every dial from then on, returning once iroh has the member's dials go to this session alone, with what makes it go.
         async fn lets_in_for_the_last_time(self, member: &BoundEndpoint) -> Refusing {
-            let (connected, arrived) = tokio::join!(
-                member.connect(secret_key(PEER_SEED).public(), DIRECT_ALPN),
-                async { self.endpoint.endpoint().accept().await.unwrap().await }
-            );
+            let (connected, arrived) = answered_within(
+                PAYLOAD_WAIT,
+                "connection of the member that the earlier session lets in",
+                async {
+                    tokio::join!(
+                        member.connect(secret_key(PEER_SEED).public(), DIRECT_ALPN),
+                        async { self.endpoint.endpoint().accept().await.unwrap().await }
+                    )
+                },
+            )
+            .await
+            .or_fail_the_test();
             let (connected, arrived) = (connected.unwrap(), arrived.unwrap());
             found_within(
                 PAYLOAD_WAIT,
@@ -5709,6 +5717,14 @@ pub(super) mod tests {
         }
     }
 
+    /// What is said under the peer's key: a Presence of the session that joined then, or what does not tell its session.
+    #[derive(Debug, Clone, Copy)]
+    enum Said {
+        PresenceOfTheOneJoinedAt(u64),
+        Departure,
+        Message,
+    }
+
     impl LoopListingAPeer {
         /// The loop, not yet running, that lists the peer by the word of its earlier session at the address.
         async fn of_the_earlier_session(scratch: &Scratch, addr: Addr) -> Self {
@@ -5718,6 +5734,76 @@ pub(super) mod tests {
                 session_introduction(EARLIER_JOINED_MS, addr),
             )
             .await
+        }
+
+        /// Has the loop take what is said under the peer's key at the address, sent at the wall clock's reading.
+        async fn hears(&mut self, said: Said, addr: &Addr) {
+            let now_ms = self.wall_clock.load(Ordering::SeqCst);
+            match said {
+                Said::PresenceOfTheOneJoinedAt(joined_ms) => {
+                    let Payload::Presence(presence) = presence_of_the_peer_at(addr.clone()) else {
+                        panic!("the peer's Presence is another payload");
+                    };
+                    let presence = OpenedPayload::Presence(Presence {
+                        public: session_introduction(joined_ms, addr.clone()).public,
+                        seq: now_ms,
+                        ..presence
+                    });
+                    self.presence_loop.take_payload(presence, now_ms).await;
+                }
+                Said::Departure => {
+                    let departure = OpenedPayload::Departure(Departure {
+                        v: Version::CURRENT,
+                        card: card(PEER_SEED),
+                        seq: now_ms,
+                        mac: ZERO_MAC,
+                        sig: ZERO_SIGNATURE,
+                    });
+                    self.presence_loop.take_payload(departure, now_ms).await;
+                }
+                Said::Message => {
+                    let message = Message {
+                        sent_at: now_ms,
+                        ..message_to(FIRST_SEED, PEER_HANDLE)
+                    };
+                    self.presence_loop
+                        .state
+                        .receive_message(card(PEER_SEED), message);
+                }
+            }
+        }
+
+        /// Has the loop hear each word the milliseconds after the one before, by the wall clock alone.
+        async fn hears_in_turn(&mut self, words: &[(u64, Said)], addr: &Addr) {
+            for (after_ms, said) in words {
+                self.wall_clock.fetch_add(*after_ms, Ordering::SeqCst);
+                self.hears(*said, addr).await;
+            }
+        }
+
+        /// Fails unless the peer is told of at the first refusal of the question, which makes as many reports of it in all.
+        async fn is_told_of_at_the_first_refusal(
+            &mut self,
+            (request, kind): (DirectRequest, DirectContact),
+            reports_in_all: usize,
+        ) {
+            self.presence_loop.send_requests(vec![request]);
+            let outcomes = self.answer_applied(kind).await;
+
+            assert_eq!(outcomes, [DirectOutcome::Failed], "{kind:?}");
+            assert_eq!(
+                self.said_of_the_peer(),
+                (Status::Unreachable, reports_in_all),
+                "{kind:?}"
+            );
+        }
+
+        /// Fails unless the question goes on past its first refusal and the peer is told of to nobody.
+        async fn goes_on_past_a_refusal(&self, (request, kind): (DirectRequest, DirectContact)) {
+            self.presence_loop.send_requests(vec![request]);
+            self.pauses_after_a_failure().await;
+
+            assert_eq!(self.said_of_the_peer(), (Status::Online, 0), "{kind:?}");
         }
 
         /// Has the loop take the word of the later session of the peer's key at the address.
@@ -5831,35 +5917,20 @@ pub(super) mod tests {
         }
     }
 
-    /// The longest an earlier session of a key can go on refusing once it was last heard beside a later one, in milliseconds: the 2500 within which the later one shows it another word, then the 5000 of a departure wait and the 5000 of a close.
-    const SPEC_EARLIER_SESSION_ENDS_WITHIN_MS: u64 = 12_500;
+    /// How long an earlier session of a key may go on refusing dials once it was last heard beside a later one, where it hears the later one no later than the asking member did, in milliseconds: the 2500 within which the later one shows it another word, then the 5000 of a departure wait and the 5000 of a close.
+    const SPEC_EARLIER_SESSION_MAY_REFUSE_FOR_MS: u64 = 12_500;
 
     #[tokio::test]
-    async fn doubled_key_decision_11_a_member_that_restarted_once_and_leaves_is_told_of_at_its_first_refusal_once_its_earlier_session_must_have_ended()
+    async fn doubled_key_decision_11_a_member_that_restarted_once_and_leaves_is_told_of_at_its_first_refusal_once_the_time_its_earlier_session_may_refuse_for_is_over()
      {
-        for (request, kind) in every_question() {
+        for question in every_question() {
             let scratch = Scratch::new("restarted-once").await;
-            let leaving = LeavingSession::bound().await;
-            let address = leaving.address.clone();
-            let mut listing =
-                LoopListingAPeer::of_the_earlier_session(&scratch, address.clone()).await;
-            listing.takes_the_word_of_the_later_session(address).await;
-            let _refusing = leaving
-                .lets_in_for_the_last_time(listing.presence_loop.endpoint.endpoint())
-                .await;
+            let (mut listing, _refusing, _address) = refused_beside_two_sessions(&scratch).await;
             listing
                 .wall_clock
-                .fetch_add(SPEC_EARLIER_SESSION_ENDS_WITHIN_MS, Ordering::SeqCst);
+                .fetch_add(SPEC_EARLIER_SESSION_MAY_REFUSE_FOR_MS, Ordering::SeqCst);
 
-            listing.presence_loop.send_requests(vec![request]);
-            let outcomes = listing.answer_applied(kind).await;
-
-            assert_eq!(outcomes, [DirectOutcome::Failed], "{kind:?}");
-            assert_eq!(
-                listing.said_of_the_peer(),
-                (Status::Unreachable, 1),
-                "{kind:?}"
-            );
+            listing.is_told_of_at_the_first_refusal(question, 1).await;
             drop(scratch);
         }
     }
@@ -5872,12 +5943,145 @@ pub(super) mod tests {
             let (listing, _refusing) = beside_a_later_session_out_of_reach(&scratch).await;
             listing
                 .wall_clock
-                .fetch_add(SPEC_EARLIER_SESSION_ENDS_WITHIN_MS - 1, Ordering::SeqCst);
+                .fetch_add(SPEC_EARLIER_SESSION_MAY_REFUSE_FOR_MS - 1, Ordering::SeqCst);
 
             listing.presence_loop.send_requests(vec![request]);
             listing.pauses_after_a_failure().await;
 
             assert_eq!(listing.said_of_the_peer(), (Status::Online, 0), "{kind:?}");
+            drop(scratch);
+        }
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_a_refused_question_goes_on_where_the_later_session_spoke_before_a_presence_of_the_earlier_one()
+     {
+        for question in every_question() {
+            let scratch = Scratch::new("later-spoke-first").await;
+            let earlier = LeavingSession::bound().await;
+            let address = earlier.address.clone();
+            let mut listing = LoopListingAPeer::told_by(
+                &scratch,
+                EndpointPlacement::default(),
+                session_introduction(LATER_JOINED_MS, address.clone()),
+            )
+            .await;
+            let _refusing = earlier
+                .lets_in_for_the_last_time(listing.presence_loop.endpoint.endpoint())
+                .await;
+            listing
+                .hears(Said::PresenceOfTheOneJoinedAt(EARLIER_JOINED_MS), &address)
+                .await;
+
+            listing.goes_on_past_a_refusal(question).await;
+            drop(scratch);
+        }
+    }
+
+    /// The loop that heard the earlier and then the later session of the peer's key at one instant, at an address where every dial is refused from now on.
+    async fn refused_beside_two_sessions(scratch: &Scratch) -> (LoopListingAPeer, Refusing, Addr) {
+        let leaving = LeavingSession::bound().await;
+        let address = leaving.address.clone();
+        let mut listing = LoopListingAPeer::of_the_earlier_session(scratch, address.clone()).await;
+        listing
+            .takes_the_word_of_the_later_session(address.clone())
+            .await;
+        let refusing = leaving
+            .lets_in_for_the_last_time(listing.presence_loop.endpoint.endpoint())
+            .await;
+        (listing, refusing, address)
+    }
+
+    /// The last millisecond in which an earlier session of the key may still be what refuses.
+    const LAST_MS_AN_EARLIER_SESSION_MAY_REFUSE: u64 = SPEC_EARLIER_SESSION_MAY_REFUSE_FOR_MS - 1;
+    /// How long two sessions of one key have run side by side when the earlier one is stopped.
+    const SIDE_BY_SIDE_FOR_MS: u64 = 60_000;
+    /// What the loop hears once the earlier of two sessions is stopped, whose Departure the later one answers.
+    const EARLIER_LEAVES_AND_LATER_ANSWERS: [(u64, Said); 2] = [
+        (SIDE_BY_SIDE_FOR_MS, Said::Departure),
+        (1, Said::PresenceOfTheOneJoinedAt(LATER_JOINED_MS)),
+    ];
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_the_time_an_earlier_session_may_refuse_for_starts_again_at_its_own_word()
+     {
+        for question in every_question() {
+            let scratch = Scratch::new("earlier-again").await;
+            let (mut listing, _refusing, address) = refused_beside_two_sessions(&scratch).await;
+            let earlier_again = Said::PresenceOfTheOneJoinedAt(EARLIER_JOINED_MS);
+            listing
+                .hears_in_turn(
+                    &[(LAST_MS_AN_EARLIER_SESSION_MAY_REFUSE, earlier_again)],
+                    &address,
+                )
+                .await;
+            listing
+                .wall_clock
+                .fetch_add(LAST_MS_AN_EARLIER_SESSION_MAY_REFUSE, Ordering::SeqCst);
+
+            listing.goes_on_past_a_refusal(question).await;
+            drop(scratch);
+        }
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_no_later_word_of_the_later_session_starts_the_time_an_earlier_one_may_refuse_for_again()
+     {
+        let later_again = (
+            LAST_MS_AN_EARLIER_SESSION_MAY_REFUSE,
+            Said::PresenceOfTheOneJoinedAt(LATER_JOINED_MS),
+        );
+        let [departure, answer] = EARLIER_LEAVES_AND_LATER_ANSWERS;
+        for words in [vec![later_again], vec![departure, answer, later_again]] {
+            for question in every_question() {
+                let scratch = Scratch::new("later-again").await;
+                let (mut listing, _refusing, address) = refused_beside_two_sessions(&scratch).await;
+                listing.hears_in_turn(&words, &address).await;
+                listing
+                    .wall_clock
+                    .fetch_add(LAST_MS_AN_EARLIER_SESSION_MAY_REFUSE, Ordering::SeqCst);
+
+                listing.is_told_of_at_the_first_refusal(question, 1).await;
+                drop(scratch);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_a_refused_question_goes_on_once_the_later_session_answered_the_departure_of_the_earlier_one()
+     {
+        let [departure, answer] = EARLIER_LEAVES_AND_LATER_ANSWERS;
+        for words in [
+            vec![departure, answer],
+            vec![departure, (1, Said::Message), answer],
+        ] {
+            for question in every_question() {
+                let scratch = Scratch::new("departure-answered").await;
+                let (mut listing, _refusing, address) = refused_beside_two_sessions(&scratch).await;
+                listing.hears_in_turn(&words, &address).await;
+                listing
+                    .wall_clock
+                    .fetch_add(LAST_MS_AN_EARLIER_SESSION_MAY_REFUSE, Ordering::SeqCst);
+
+                listing.goes_on_past_a_refusal(question).await;
+                drop(scratch);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_the_first_refusal_is_told_where_the_earlier_session_took_the_place_of_an_unreachable_later_one()
+     {
+        for question in every_question() {
+            let scratch = Scratch::new("earlier-held").await;
+            let (mut listing, _refusing, address) = refused_beside_two_sessions(&scratch).await;
+            let state = &listing.presence_loop.state;
+            state.contact_failed(card(PEER_SEED), state.words_taken());
+            listing
+                .hears(Said::PresenceOfTheOneJoinedAt(EARLIER_JOINED_MS), &address)
+                .await;
+
+            listing.is_told_of_at_the_first_refusal(question, 2).await;
             drop(scratch);
         }
     }

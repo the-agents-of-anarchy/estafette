@@ -305,7 +305,7 @@ impl BoundEndpoint {
         self.iroh.connect(target, alpn).await
     }
 
-    /// Dials the card under the ALPN at every address known for it; on an endpoint with no other way to look for the card's session it dials again after each answer under another key for as long as it is awaited, so the caller bounds it; none once a dial fails and is not made again.
+    /// Dials the card under the ALPN at every address known for it; on an endpoint with no other way to look for the card's session it dials again after each answer that is not that session for as long as it is awaited, so the caller bounds it; none once a dial fails and is not made again.
     pub(crate) async fn connect_to_card(
         &self,
         card: EndpointId,
@@ -315,7 +315,7 @@ impl BoundEndpoint {
         if self.session_finder.is_some() {
             self.connect(card, alpn).await.ok()
         } else {
-            self.connect_past_other_keys(card.into(), alpn, clock).await
+            self.connect_past_refusals(card.into(), alpn, clock).await
         }
     }
 
@@ -331,14 +331,14 @@ impl BoundEndpoint {
         before_deadline(&**clock, Some(look_ends_at), async {
             let socket = finder.socket_answering_as(card).await?;
             let address = EndpointAddr::from_parts(card, [TransportAddr::Ip(socket)]);
-            self.connect_past_other_keys(address, alpn, clock).await
+            self.connect_past_refusals(address, alpn, clock).await
         })
         .await
         .flatten()
     }
 
-    /// Dials the address, and again after a growing pause each time another key answers, at an address the card's session left, for as long as it is awaited; none once a dial fails any other way.
-    async fn connect_past_other_keys(
+    /// Dials the address, and again after a growing pause each time an answer ends the handshake, as another key's or a leaving session's does, for as long as it is awaited; none once a dial fails any other way.
+    async fn connect_past_refusals(
         &self,
         address: EndpointAddr,
         alpn: &[u8],
@@ -348,7 +348,7 @@ impl BoundEndpoint {
         loop {
             match self.connect(address.clone(), alpn).await {
                 Ok(connection) => return Some(connection),
-                Err(failure) if is_answer_under_another_key(&failure) => {
+                Err(failure) if is_a_handshake_ended_by_an_answer(&failure) => {
                     paused_for(&**clock, pauses.next()).await;
                 }
                 Err(_unanswered) => return None,
@@ -501,21 +501,21 @@ async fn ending_the_look<Ended>(
     end.await
 }
 
-/// Whether something else than the dialed card's session answered the dial, which ends a handshake before its timeout.
-fn is_answer_under_another_key(failure: &ConnectError) -> bool {
+/// Whether an answer ended the handshake of the dial, and not its timeout.
+fn is_a_handshake_ended_by_an_answer(failure: &ConnectError) -> bool {
     handshake_end_of(failure).is_some_and(|end| Close::of(end) != Close::IdleTimeout)
 }
 
 /// Whether what answered the dial closed the handshake itself before it showed any key, as a session that is leaving does, where another key fails this side's own check of it.
 pub(super) fn is_refusal_of_a_leaving_session(failure: &ConnectError) -> bool {
     handshake_end_of(failure).is_some_and(|end| match end {
-        ConnectionError::ApplicationClosed(_) => true,
         ConnectionError::ConnectionClosed(close) => [
             TransportErrorCode::CONNECTION_REFUSED,
             TransportErrorCode::APPLICATION_ERROR,
         ]
         .contains(&close.error_code),
-        ConnectionError::VersionMismatch
+        ConnectionError::ApplicationClosed(_)
+        | ConnectionError::VersionMismatch
         | ConnectionError::TransportError(_)
         | ConnectionError::Reset
         | ConnectionError::TimedOut

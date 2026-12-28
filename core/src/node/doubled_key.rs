@@ -20,8 +20,8 @@ pub(super) const SHOWS_LIFE_AGAIN_AFTER: Duration =
     FURTHER_WORD_SHOWS_LIFE_AFTER.saturating_add(UNEVEN_TRAVEL_ALLOWED);
 /// How much shorter than the time between their sending the time between the arrivals of two Presences may be.
 const UNEVEN_TRAVEL_ALLOWED: Duration = Duration::from_millis(500);
-/// The longest an earlier session goes on refusing dials once it was last heard beside a later one: within it the earlier one hears the later one again and closes its endpoint, or, told to stop meanwhile, ends its departure wait and the close behind it, the longer of the two.
-pub(super) const EARLIER_SESSION_ENDS_WITHIN: Duration =
+/// How long an earlier session may go on refusing dials once it was last heard beside a later one, where it hears the later one no later than this node did: the time in which it hears the later one again, then the longer of its two endings, a departure wait with the close behind it where it was told to stop meanwhile, or else the close alone.
+pub(super) const EARLIER_SESSION_MAY_REFUSE_FOR: Duration =
     SHOWS_LIFE_AGAIN_AFTER.saturating_add(PORT_LET_GO_WITHIN);
 /// How long a payload is known again, as long as others take it for a word of now.
 const PAYLOAD_KNOWN_AGAIN_FOR: Duration = Duration::from_millis(ANNOUNCEMENT_MAX_AGE_MS);

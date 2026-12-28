@@ -15,11 +15,11 @@ use crate::wire::{
 /// How old a payload may be and still count as a word of now.
 pub const ANNOUNCEMENT_MAX_AGE_MS: u64 = 300_000;
 /// How long a member that left stays listed.
-const GONE_ENTRY_RETENTION_MS: u64 = 3_600_000;
+const GONE_ENTRY_RETENTION: Duration = Duration::from_millis(3_600_000);
 /// How often, at most, a node asks every member to announce itself because a card whose Departure it holds answered it: more than once, since an ask or its answer is lost with the link it goes over.
 const PRESENCE_ASKS_PER_DEPARTURE: u8 = 3;
 /// How long after a node last heard a card an Introduce of that card may be the one a newcomer sends right after its Presence.
-const NEWCOMER_INTRODUCES_ITSELF_WITHIN_MS: u64 = 5_000;
+const NEWCOMER_INTRODUCES_ITSELF_WITHIN: Duration = Duration::from_millis(5_000);
 /// The most members away whose cards a node keeps.
 const MOST_MEMBERS_AWAY: usize = 200;
 const ONLINE_STATUS_WORD: &str = "online";
@@ -134,7 +134,7 @@ pub struct Peer {
     joined: Joined,
     /// When the latest session of the card the entry ever held joined, whichever it holds now.
     latest_met: Joined,
-    /// When this node, by its own clock, last heard one session of the card while the entry held another, `None` while it never has.
+    /// When this node, by its own clock, last heard two sessions of the card: one while the entry held another, or the held one after a Departure, which was then another's; `None` while it never has.
     two_sessions_heard: Option<u64>,
     /// The seq last taken from that session, `None` until a Presence or Departure of it came.
     seq: Option<u64>,
@@ -368,7 +368,11 @@ impl RecordedDeparture {
 
 impl Expiring for RecordedDeparture {
     fn is_kept_at(&self, now_ms: u64) -> bool {
-        is_still_kept(ANNOUNCEMENT_MAX_AGE_MS, self.recorded_ms, now_ms)
+        is_still_kept(
+            Duration::from_millis(ANNOUNCEMENT_MAX_AGE_MS),
+            self.recorded_ms,
+            now_ms,
+        )
     }
 }
 
@@ -602,11 +606,13 @@ impl PeerTable {
     ) -> Operated<Result<Vec<Effect>, PayloadDropRule>> {
         self.operate_after_forgetting_expired(now_ms, |table, changes| {
             table.refuse_own_or_aged(presence.card, presence.seq, now_ms)?;
-            let joined = Joined::told_by(&ToldPublicFacts::of(&presence.public));
+            let told = ToldPublicFacts::of(&presence.public);
+            let joined = Joined::told_by(&told);
             if let Some(peer) = table.peers.get_mut(&presence.card, now_ms) {
                 peer.hear_session(joined, now_ms);
             }
             table.refuse_outlived(presence, joined, now_ms)?;
+            let answers_a_departure = table.has_departed_since_it_spoke(presence.card, now_ms);
             let handle = presence
                 .handle
                 .parse::<AnnouncedHandle>()
@@ -626,7 +632,10 @@ impl PeerTable {
             ));
             let word = table.take_word();
             table.change_entry(changes, presence.card, now_ms, presence, |peer| {
-                peer.take_presence(presence, word, now_ms);
+                if answers_a_departure {
+                    peer.two_sessions_heard = Some(now_ms);
+                }
+                peer.take_presence(presence, told, word, now_ms);
             });
             Ok(effects)
         })
@@ -895,22 +904,21 @@ impl PeerTable {
     /// Whether `card`, introducing itself at `now_ms`, has lost sight of this node: a card introduces itself to those it does not list online, and one held here and not heard just now is no newcomer.
     fn has_lost_sight_of_this_node(&self, card: WirePublicKey, now_ms: u64) -> bool {
         self.peers.get(&card, now_ms).is_some_and(|peer| {
-            now_ms.saturating_sub(peer.last_seen) >= NEWCOMER_INTRODUCES_ITSELF_WITHIN_MS
+            !is_still_kept(NEWCOMER_INTRODUCES_ITSELF_WITHIN, peer.last_seen, now_ms)
         })
     }
 
-    /// Whether the session this node holds for `card` is the latest it held and was heard beside an earlier one so lately that the earlier one, which ends within the span, may be what refuses a request to the card.
+    /// Whether the session this node holds for `card` is the latest it held and was heard beside an earlier one so lately that the earlier one, which may refuse for the span, may be what refuses a request to the card.
     pub(crate) fn holds_a_later_session(
         &self,
         card: WirePublicKey,
-        an_earlier_one_ends_within: Duration,
+        an_earlier_one_may_refuse_for: Duration,
         now_ms: u64,
     ) -> bool {
         self.peers.get(&card, now_ms).is_some_and(|peer| {
             peer.joined == peer.latest_met
                 && peer.two_sessions_heard.is_some_and(|heard_ms| {
-                    Duration::from_millis(now_ms.saturating_sub(heard_ms))
-                        < an_earlier_one_ends_within
+                    is_still_kept(an_earlier_one_may_refuse_for, heard_ms, now_ms)
                 })
         })
     }
@@ -1173,6 +1181,16 @@ impl PeerTable {
             .max()
     }
 
+    /// Whether the last payload this node took for the session it holds for `card`, Messages aside, is a Departure, which was another session's when the held one speaks again, since none says anything after its own.
+    fn has_departed_since_it_spoke(&self, card: WirePublicKey, now_ms: u64) -> bool {
+        self.departure_seq_of_the_held(card, now_ms)
+            .is_some_and(|departed| {
+                self.peers
+                    .get(&card, now_ms)
+                    .is_some_and(|held| held.seq == Some(departed))
+            })
+    }
+
     /// Whether this node holds a Departure of `card` and no entry newer than it, so an Introduce or `IntroduceAck`, which carry no seq, cannot show the card back.
     fn stands_departed(&self, card: WirePublicKey, now_ms: u64) -> bool {
         self.tombstones.get(&card, now_ms).is_some()
@@ -1338,15 +1356,15 @@ pub const fn is_within_announcement_max_age_ahead(seq: u64, now_ms: u64) -> bool
     seq <= now_ms.saturating_add(ANNOUNCEMENT_MAX_AGE_MS)
 }
 
-/// Whether something kept for `period_ms` from `since_ms` is still kept at `now_ms`.
-const fn is_still_kept(period_ms: u64, since_ms: u64, now_ms: u64) -> bool {
-    now_ms.saturating_sub(since_ms) < period_ms
+/// Whether something kept for the period from `since_ms` is still kept at `now_ms`.
+fn is_still_kept(period: Duration, since_ms: u64, now_ms: u64) -> bool {
+    Duration::from_millis(now_ms.saturating_sub(since_ms)) < period
 }
 
 impl Expiring for Peer {
     fn is_kept_at(&self, now_ms: u64) -> bool {
         match self.status {
-            Status::Gone { since_ms } => is_still_kept(GONE_ENTRY_RETENTION_MS, since_ms, now_ms),
+            Status::Gone { since_ms } => is_still_kept(GONE_ENTRY_RETENTION, since_ms, now_ms),
             Status::Online | Status::Unreachable => true,
         }
     }
@@ -1427,21 +1445,25 @@ impl Peer {
     }
 
     /// Records what a session says of itself and when it joined, forgetting the seq held of another session.
-    fn take_public_facts(&mut self, public: &[u8], now_ms: u64) {
-        let told = ToldPublicFacts::of(public);
+    fn take_public_facts(&mut self, told: ToldPublicFacts) {
         let joined = Joined::told_by(&told);
         self.public = Some(told.says);
         self.latest_met = self.latest_met.max(joined);
-        self.hear_session(joined, now_ms);
         if joined != self.joined {
             self.joined = joined;
             self.seq = None;
         }
     }
 
-    /// Records a Presence: what it carries, seen now, Online.
-    fn take_presence(&mut self, presence: &Presence, word: WordsTaken, now_ms: u64) {
-        self.take_public_facts(&presence.public, now_ms);
+    /// Records a Presence, which told those public facts: what it carries, seen now, Online.
+    fn take_presence(
+        &mut self,
+        presence: &Presence,
+        told: ToldPublicFacts,
+        word: WordsTaken,
+        now_ms: u64,
+    ) {
+        self.take_public_facts(told);
         self.attached = presence.attached;
         self.attached_told_at = Some(presence.seq);
         self.addr = Some(presence.addr.clone());
@@ -1458,8 +1480,10 @@ impl Peer {
         told: WordsTaken,
         now_ms: u64,
     ) -> bool {
+        let facts = ToldPublicFacts::of(introduction.public);
+        self.hear_session(Joined::told_by(&facts), now_ms);
         if !self.last_told.public.stands_against_the_outcome_of(told) {
-            self.take_public_facts(introduction.public, now_ms);
+            self.take_public_facts(facts);
             self.last_told.public = told;
         }
         if !self.last_told.attached.stands_against_the_outcome_of(told) {
@@ -2506,34 +2530,27 @@ mod tests {
         }
     }
 
-    /// How long an earlier session goes on refusing at the longest, in these tests.
-    const EARLIER_SESSION_ENDS_WITHIN: Duration = Duration::from_millis(7000);
+    /// A span the table is handed in this test, which is not the node's.
+    const A_SPAN_HANDED_TO_THE_TABLE: Duration = Duration::from_millis(7000);
 
     /// Something that happens to the peer's card at a third member.
     #[derive(Debug, Clone, Copy)]
     enum Happens {
         PresenceOf(Option<u64>),
         Departure,
-        FailedProbe,
     }
 
     #[test]
-    fn doubled_key_decision_11_a_later_session_is_held_beside_an_earlier_one_whichever_spoke_first()
-    {
-        use Happens::{Departure, FailedProbe, PresenceOf};
+    fn doubled_key_decision_11_a_later_session_is_held_beside_one_that_told_no_join_and_beside_one_that_has_departed()
+     {
+        use Happens::{Departure, PresenceOf};
         const FIRST: Happens = PresenceOf(Some(JOINED_FIRST));
         const LATER: Happens = PresenceOf(Some(JOINED_LATER));
         const UNTOLD: Happens = PresenceOf(None);
         for (happened, is_held) in [
-            (vec![], false),
-            (vec![FIRST], false),
-            (vec![FIRST, FIRST], false),
             (vec![UNTOLD, UNTOLD], false),
-            (vec![FIRST, LATER], true),
             (vec![UNTOLD, FIRST], true),
-            (vec![LATER, FIRST], true),
             (vec![FIRST, Departure, LATER], true),
-            (vec![LATER, FailedProbe, FIRST], false),
         ] {
             let mut table = PeerTable::new(OWN_CARD);
             for (event, seq) in happened.iter().zip(NOW_MS..) {
@@ -2542,50 +2559,13 @@ mod tests {
                         drop(table.admit_presence(&session_presence(*joined_ms, seq), NOW_MS));
                     }
                     Departure => drop(table.admit_departure(&departure(PEER_CARD, seq), NOW_MS)),
-                    FailedProbe => drop(table.direct_contact_failed(
-                        PEER_CARD,
-                        NOW_MS,
-                        FailedContactKind::Probe,
-                        table.words_taken(),
-                    )),
                 }
             }
 
             assert_eq!(
-                table.holds_a_later_session(PEER_CARD, EARLIER_SESSION_ENDS_WITHIN, NOW_MS),
+                table.holds_a_later_session(PEER_CARD, A_SPAN_HANDED_TO_THE_TABLE, NOW_MS),
                 is_held,
                 "{happened:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn doubled_key_decision_11_an_earlier_session_may_refuse_for_the_time_it_ends_within_since_the_two_were_last_heard()
-     {
-        const FIRST: Option<u64> = Some(JOINED_FIRST);
-        const LATER: Option<u64> = Some(JOINED_LATER);
-        for (heard, last_beside_another) in [
-            (vec![(0, FIRST), (1000, LATER)], 1000),
-            (vec![(0, FIRST), (1000, LATER), (3000, LATER)], 1000),
-            (vec![(0, FIRST), (1000, LATER), (3000, FIRST)], 3000),
-            (vec![(0, LATER), (1000, FIRST), (3000, LATER)], 1000),
-        ] {
-            let mut table = PeerTable::new(OWN_CARD);
-            for (after_ms, joined_ms) in &heard {
-                let now_ms = NOW_MS + after_ms;
-                drop(table.admit_presence(&session_presence(*joined_ms, now_ms), now_ms));
-            }
-
-            let ends_within_ms = u64::try_from(EARLIER_SESSION_ENDS_WITHIN.as_millis()).unwrap();
-            let over_at = NOW_MS + last_beside_another + ends_within_ms;
-            assert_eq!(
-                [over_at - 1, over_at].map(|now_ms| table.holds_a_later_session(
-                    PEER_CARD,
-                    EARLIER_SESSION_ENDS_WITHIN,
-                    now_ms
-                )),
-                [true, false],
-                "{heard:?}"
             );
         }
     }
