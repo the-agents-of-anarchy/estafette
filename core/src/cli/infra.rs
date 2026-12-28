@@ -1205,6 +1205,8 @@ mod tests {
     const NEIGHBOR_UP_EVENT: &str = "gossip.neighbor_up";
     const TOPIC_CLOSED_EVENT: &str = "gossip.topic_closed";
     const TOPIC_END_TOLD_WITHIN: Duration = Duration::from_secs(60);
+    const PAST_THE_TOPIC_END_BOUND: Duration =
+        TOPIC_END_TOLD_WITHIN.saturating_add(Duration::from_secs(1));
     const SECOND_PEER_SEED: u8 = 126;
     const BIND_WAIT: Duration = Duration::from_secs(5);
     const KIND_FIELD: &str = "kind";
@@ -2870,29 +2872,66 @@ mod tests {
         told_through_the_failure.or_fail_the_test();
     }
 
+    #[tokio::test]
+    async fn observability_decision_14_a_hearing_whose_closed_topic_never_brings_the_awaited_line_misses_it_by_name()
+     {
+        let scratch = Scratch::new("closed-before");
+        scratch.configure_network();
+        scratch.certify(HOST_SEED);
+        let seen = Seen::default();
+        let (stop, stopped) = stopped_on_signal();
+        let (record, mut recorded) = recorded_events();
+        let plan = Plan {
+            stopped,
+            ..Plan::new(HOST_SEED)
+        };
+
+        let ((_printed, outcome), missed) =
+            tokio::join!(run_planned(&scratch, plan, &seen), async {
+                let host = bound_endpoint(&seen, 0).await;
+                let mut peer = Peer::joined_through_reporting(PEER_SEED, &host, record).await;
+                peer.gossip.shutdown().await.unwrap();
+                tokio::time::pause();
+                let (told, ()) = tokio::join!(
+                    told_while_hearing_until(&mut peer, &mut recorded, TOPIC_FAILED),
+                    tokio::time::advance(PAST_THE_TOPIC_END_BOUND),
+                );
+                tokio::time::resume();
+                stop.send(()).unwrap_or_default();
+                told.map_err(|missed| missed.to_string())
+            });
+
+        outcome.unwrap();
+        assert_eq!(
+            missed,
+            Err(format!(
+                "no {TOPIC_FAILED} told by the peer within {TOPIC_END_TOLD_WITHIN:?}"
+            ))
+        );
+    }
+
     /// The names the peer hands to its record as it hears its topic event by event, through the event that brings the awaited one.
     async fn told_while_hearing_until(
         peer: &mut Peer,
         recorded: &mut tokio::sync::mpsc::UnboundedReceiver<RecordedEvent>,
         awaited: &str,
     ) -> Result<Vec<&'static str>, WaitMissed> {
-        answered_within(
+        let mut told = Vec::new();
+        found_within(
             TOPIC_END_TOLD_WITHIN,
             &format!("{awaited} told by the peer"),
-            async {
-                let mut told = Vec::new();
-                while !told.contains(&awaited) {
-                    drop(peer.next_heard_event().await);
-                    told.extend(
-                        crate::net::direct::tests::recorded_so_far(recorded)
-                            .into_iter()
-                            .map(|(name, _fields)| name),
-                    );
-                }
-                told
+            async || {
+                drop(peer.next_heard_event().await);
+                told.extend(
+                    crate::net::direct::tests::recorded_so_far(recorded)
+                        .into_iter()
+                        .map(|(name, _fields)| name),
+                );
+                told.contains(&awaited).then_some(())
             },
         )
         .await
+        .map(|()| told)
     }
 
     /// Fails the test, naming the events, when one of the names is borne by none of them.
