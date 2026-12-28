@@ -327,6 +327,12 @@ export class StandInPi {
     };
   }
 
+  /** Moves back in the tree to before the last prompt, as pi does at once without a summary, also while a run's end is handled. */
+  goBackBeforeTheLastPrompt(): void {
+    const prompt = this.#branch().findLast((entry) => entry.type === "message" && entry.message.role === "user");
+    this.#leaf = prompt?.parentId ?? null;
+  }
+
   /** Gives the sections the extension adds to the system prompt of a run. */
   async sectionsOfARun(): Promise<Record<string, string>> {
     const sections: Record<string, string> = {};

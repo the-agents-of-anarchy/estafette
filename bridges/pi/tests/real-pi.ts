@@ -175,9 +175,8 @@ export class RealPi {
 
   /** Has a member send a message, waits until pi shows it, and gives the wait for what pi tells from there on. */
   async #shown({ from, to, body }: Message): Promise<ReturnType<RealPi["mark"]>> {
-    const shown = this.shown(body);
-    await from.send(to, body);
-    return shown;
+    const [after] = await Promise.all([this.shown(body), from.send(to, body)]);
+    return after;
   }
 }
 

@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { makePipe, wantFailure, writeIntoPipe } from "./bounded.ts";
 import { RealHome } from "./real-home.ts";
 import { EVENT_WITHIN_MS, type Member, type Message, type RealPi } from "./real-pi.ts";
-import { ASKS_TO_CLOSE, ASKS_TO_END } from "./slow-extension.ts";
+import { ASKS_TO_CLOSE, ASKS_TO_END, HOLDS_THE_CLOSE, HOLDS_THE_END } from "./slow-extension.ts";
 import { assertNamesAListedTool, HELD_ANSWER, type HeldRequest } from "./stand-in-model.ts";
 
 const WAKE =
@@ -13,6 +13,90 @@ const WAKE =
 
 /** What pi answers for a compaction that is cut short: the first in its own words, the other in those of pi 1.2.0's summary. */
 const COMPACTION_CUT_SHORT = /^pi refused compact: (Compaction cancelled|(Turn prefix s|S)ummarization failed: This operation was aborted)$/;
+
+type AfterAnEvent = ReturnType<RealPi["mark"]>;
+
+/** Gives the ways to end a run of pi, one of them with another extension that handles the end for as long as the test wants. */
+function endingsOf({ path: home, model }: RealHome, pi: RealPi) {
+  /** Waits until the other extension handles the end of a run, and gives the act that lets it finish, which waits until pi has settled that run. */
+  const holdTheEnd = async (ending: AfterAnEvent) => {
+    const question = await ending("extension_ui_request", ({ title }) => title === ASKS_TO_END);
+    return async () => {
+      pi.agree(question);
+      await ending("agent_settled");
+    };
+  };
+  /** Has a run end well, whose end the other extension handles until the act it gives. */
+  const endARunSlowly = async () => {
+    await writeFile(`${home}/${HOLDS_THE_END}`, "");
+    return holdTheEnd(await pi.begin("end a run"));
+  };
+  /** The ways a run is cut short, each as an act on one whose answer the model holds, which gives what is over once the run is. */
+  const cuts = {
+    "failed": async (held: HeldRequest) => held.refuse(),
+    "was stopped by Escape": async () => ({ over: pi.command("abort") }),
+    "was stopped by Escape once it was answered": async (held: HeldRequest, running: AfterAnEvent) => {
+      await writeFile(`${home}/${HOLDS_THE_CLOSE}`, "");
+      held.answer();
+      const question = await running("extension_ui_request", ({ title }) => title === ASKS_TO_CLOSE);
+      const over = pi.command("abort");
+      pi.agree(question);
+      return { over };
+    },
+  };
+  /** Begins a run with a prompt and brings it to such an end, giving the wait for what pi tells from there on and what is over once the run is. */
+  const endARun = async (prompt: string, end: keyof typeof cuts | "ended well") => {
+    const held = model.holdNext();
+    const running = await pi.begin(prompt);
+    await held.asked(prompt);
+    const ended = end === "ended well" ? held.answer() : await cuts[end](held, running);
+    return { running, over: ended?.over };
+  };
+  return { holdTheEnd, endARunSlowly, cuts, endARun };
+}
+
+test("the real pi wakes the session by how its last run ended, though the person went back in the tree behind another while the end was handled", async (t) => {
+  const machine = await RealHome.of(t);
+  const { path: home, model } = machine;
+  const pi = machine.startPi();
+  const { holdTheEnd, endARun } = endingsOf(machine, pi);
+  assert.match(await pi.call("mcp__estafette__join", { name: "ben", new: true }), /^{"joined":"ben"[,}]/);
+  const anna = await machine.member("anna");
+
+  for (const [older, last, wakes] of [
+    ["was stopped by Escape", "ended well", 1],
+    ["ended well", "was stopped by Escape", 0],
+    ["ended well", "failed", 0],
+    ["ended well", "was stopped by Escape once it was answered", 0],
+  ] as const) {
+    await t.test(`behind a run that ${older}, after one that ${last}: a message is shown and wakes the session ${wakes} times`, async () => {
+      const before = await endARun(`the older run ${older}`, older);
+      await before.running("agent_settled");
+      await before.over;
+      await pi.begin("/go-back-at-the-end");
+      await writeFile(`${home}/${HOLDS_THE_END}`, "");
+      const { running, over } = await endARun(`the last run ${last}`, last);
+      const finish = await holdTheEnd(running);
+      const asked = model.requests.length;
+
+      await pi.shows({ from: anna, to: "ben", body: `after it ${last}` });
+      const woken = pi.mark();
+      await finish();
+      await over;
+      if (wakes === 1) {
+        await woken("agent_start");
+        await woken("agent_settled");
+      }
+      await pi.answers({ from: anna, to: "ben", body: `long after it ${last}` });
+
+      assert.equal(model.requests.length, asked + wakes + 1);
+      const texts = model.requests.at(-1)!.messages.map(({ text }) => text);
+      assert.ok(texts.includes(`the older run ${older}`));
+      assert.ok(!texts.includes(`the last run ${last}`));
+      assert.equal(texts.filter((text) => text.includes(`\nafter it ${last}\n`)).length, 1);
+    });
+  }
+});
 
 test("the real pi shows the messages of a real member: idle, during a tool, at Escape, and with the server gone", async (t) => {
   const machine = await RealHome.of(t);
@@ -113,32 +197,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     await shownOnce("during the error");
   });
 
-  /** Waits until another extension handles the end of a run, and gives the act that lets it finish, which waits until pi has settled that run. */
-  const holdTheEnd = async (ending: ReturnType<RealPi["mark"]>) => {
-    const question = await ending("extension_ui_request", ({ title }) => title === ASKS_TO_END);
-    return async () => {
-      pi.agree(question);
-      await ending("agent_settled");
-    };
-  };
-  const endARunSlowly = async () => {
-    await writeFile(`${home}/run-end`, "");
-    return holdTheEnd(await pi.begin("end a run"));
-  };
-
-  /** The ways a run is cut short, each as an act on one whose answer the model holds, which gives what is over once the run is. */
-  const cuts = {
-    "failed": async (held: HeldRequest) => held.refuse(),
-    "was stopped by Escape": async () => ({ over: pi.command("abort") }),
-    "was stopped by Escape once it was answered": async (held: HeldRequest, running: ReturnType<RealPi["mark"]>) => {
-      await writeFile(`${home}/run-close`, "");
-      held.answer();
-      const question = await running("extension_ui_request", ({ title }) => title === ASKS_TO_CLOSE);
-      const over = pi.command("abort");
-      pi.agree(question);
-      return { over };
-    },
-  };
+  const { holdTheEnd, endARunSlowly, cuts } = endingsOf(machine, pi);
   for (const [cut, act] of Object.entries(cuts)) {
     await t.test(`messages while another extension handles the end of a run that ${cut} are shown and start no turn, and the next one brings them to the model`, async () => {
       const held = model.holdNext();
@@ -146,11 +205,9 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
       await held.asked("the answer of the run that is cut short");
       const asked = model.requests.length;
       await pi.holds(toBen(dave, `before it ${cut}`));
-      await writeFile(`${home}/run-end`, "");
-      const shown = pi.shown(`before it ${cut}`);
-      const stopped = await act(held, running);
+      await writeFile(`${home}/${HOLDS_THE_END}`, "");
+      const [stopped] = await Promise.all([act(held, running), pi.shown(`before it ${cut}`)]);
       const finish = await holdTheEnd(running);
-      await shown;
       await pi.shows(toBen(dave, `after it ${cut}`));
       await finish();
       await stopped?.over;

@@ -19,7 +19,7 @@ const STOPPED_ONCE_ANSWERED = "estafette-run-stopped";
 export class Delivery {
   readonly #pi: Pick<ExtensionAPI, "sendMessage" | "appendEntry">;
   readonly #session: Pick<ExtensionContext, "isIdle">;
-  readonly #sessionManager: Pick<ExtensionContext["sessionManager"], "getBranch">;
+  readonly #sessionManager: Pick<ExtensionContext["sessionManager"], "getBranch" | "getEntries">;
   readonly #waiting: PeerMessage[] = [];
   #isLeft = false;
 
@@ -55,23 +55,24 @@ export class Delivery {
   /** Starts a turn for the last message if it is unanswered and, where pi puts the wake off while it handles a run's end and asks again, only if it still is then and that run was not cut short. */
   wake(): void {
     const message = this.#findUnanswered(isPeerMessage);
-    if (message === undefined) return;
-    let isAskedAgain = false;
+    if (message === undefined || this.#isAnsweredOnABranchLeft(message)) return;
+    let hasSendReturned = false;
     const isWanted = () =>
-      !this.#isLeft && !(isAskedAgain && this.#isRunCutShort()) && this.#findUnanswered(({ id }) => id === message.id) !== undefined;
+      !this.#isLeft && !(hasSendReturned && this.#isRunCutShort()) && this.#findUnanswered(({ id }) => id === message.id) !== undefined;
     this.#pi.sendMessage(WAKE, {
       get triggerTurn() {
         return isWanted();
       },
     });
-    isAskedAgain = true;
+    hasSendReturned = true;
   }
 
-  /** Shows what waits as pi tells that a run is over, and wakes the session unless the run was cut short. */
+  /** Shows what waits as pi tells that a run is over, and wakes the session after one that ended well or notes a stop that no answer shows. */
   settle(isStopped: boolean): void {
     this.show();
-    if (isStopped && !this.#isRunCutShort()) this.#pi.appendEntry(STOPPED_ONCE_ANSWERED);
-    if (!this.#isRunCutShort()) this.wake();
+    if (this.#isRunCutShort()) return;
+    if (isStopped) this.#pi.appendEntry(STOPPED_ONCE_ANSWERED);
+    else this.wake();
   }
 
   /** Takes back a wake that pi has put off, since the session is left. */
@@ -86,10 +87,16 @@ export class Delivery {
     return isShowing || this.isUnanswered;
   }
 
-  /** Tells whether the last run on the branch failed or was stopped by the person. */
+  /** Tells whether the last run failed or was stopped by the person, by the order in which pi kept what happened, since the person can have left its branch. */
   #isRunCutShort(): boolean {
-    const end = this.#sessionManager.getBranch().findLast((entry) => isAnswer(entry) || isStopOnceAnswered(entry));
+    const end = this.#sessionManager.getEntries().findLast((entry) => isAnswer(entry) || isStopOnceAnswered(entry));
     return end !== undefined && (!isAnswer(end) || end.message.stopReason === "error" || end.message.stopReason === "aborted");
+  }
+
+  /** Tells whether the model answered after a message, though on a branch that the person left. */
+  #isAnsweredOnABranchLeft({ id }: SessionEntry): boolean {
+    const entries = this.#sessionManager.getEntries();
+    return entries.findLastIndex(isAnswer) > entries.findIndex((entry) => entry.id === id);
   }
 
   /** Finds the last such entry on the branch, unless the model answered after it. */

@@ -3,7 +3,7 @@ import { test, type TestContext } from "node:test";
 
 import { Happening } from "./bounded.ts";
 import { Scene, type StandInServer } from "./scene.ts";
-import { EVENT_WITHIN_MS, textOf } from "./stand-in-pi.ts";
+import { EVENT_WITHIN_MS, type StandInPi, textOf } from "./stand-in-pi.ts";
 
 const MANY_LOOKS = 5;
 const WAKE =
@@ -13,6 +13,17 @@ The build is green.
 Reply with the \`mcp__estafette__send\` tool.`;
 
 const NO_ANSWER_BEGAN = /^messages: shown as they arrive\. No answer began to the last: send any prompt and the model reads it\.$/m;
+
+/** The ways a run can be cut short. */
+const CUTS = {
+  "failed": (pi) => pi.failAnswer(),
+  "was stopped by Escape": (pi) => pi.escape(),
+  "was stopped by Escape in a tool": (pi) => pi.escapeTool(),
+  "was stopped by Escape once it was answered": (pi) => pi.escapeAnswered(),
+} as const satisfies Record<string, (pi: StandInPi) => Promise<void>>;
+
+/** The ways a run can end. */
+const ENDS = { ...CUTS, "ended well": (pi: StandInPi) => pi.finishAnswer() };
 
 interface Meeting {
   readonly scene: Scene;
@@ -41,11 +52,14 @@ async function wantShown({ scene }: Meeting, bodies: string[], requests: number,
   assert.deepEqual(scene.pi.refusals, refusals);
 }
 
-/** Has another extension take its time over the next such event of pi. */
-function slowly(scene: Scene, event: string): { reached: Promise<void>; finish: () => void } {
+/** Has another extension take its time over such an event of pi: the next one, or the one of a later turn. */
+function slowly(scene: Scene, event: string, turn = 1): { reached: Promise<void>; finish: () => void } {
   const reached = new Happening();
   const finished = new Happening();
+  let asked = 0;
   scene.pi.api.on(event as "agent_settled", () => {
+    asked += 1;
+    if (asked < turn) return undefined;
     reached.happen();
     return finished.within(EVENT_WITHIN_MS, `the test lets the extension finish ${event}`);
   });
@@ -64,6 +78,23 @@ async function meetingWithASlowEnd(t: TestContext, order: "before" | "after"): P
     if (order === "before") before = slowly(scene, "agent_settled");
   });
   return { m, ending: before ?? slowly(m.scene, "agent_settled") };
+}
+
+/** Has a run end, with a message meanwhile where there is one, and then another, whose end is still handled as the person goes back in the tree to before its prompt. */
+async function backInTheTree(t: TestContext, order: "before" | "after", older: keyof typeof ENDS, last: keyof typeof ENDS, ...meanwhile: string[]) {
+  let ending = { reached: Promise.resolve(), finish: () => {} };
+  const m = await meeting(t, (scene) => {
+    if (order === "before") ending = slowly(scene, "agent_settled", 2);
+  });
+  if (order === "after") ending = slowly(m.scene, "agent_settled", 2);
+  await m.scene.pi.prompt("build it");
+  await arrive(m, ...meanwhile);
+  await ENDS[older](m.scene.pi);
+  await m.scene.pi.prompt("and test it");
+  const ended = ENDS[last](m.scene.pi);
+  await ending.reached;
+  m.scene.pi.goBackBeforeTheLastPrompt();
+  return { m, last: { ended, finish: ending.finish } };
 }
 
 const requested = ({ scene }: Meeting, count: number) => scene.pi.until(`request ${count}`, () => scene.pi.requests.length === count);
@@ -469,14 +500,6 @@ test("the interrupted run not yet over: the message is shown and starts no turn"
   await wantShown(m, ["one"], 1);
 });
 
-/** The ways a run can be cut short. */
-const CUTS = {
-  "failed": (pi) => pi.failAnswer(),
-  "was stopped by Escape": (pi) => pi.escape(),
-  "was stopped by Escape in a tool": (pi) => pi.escapeTool(),
-  "was stopped by Escape once it was answered": (pi) => pi.escapeAnswered(),
-} as const satisfies Record<string, (pi: Meeting["scene"]["pi"]) => Promise<void>>;
-
 for (const [cut, end] of Object.entries(CUTS)) {
   for (const order of ["before", "after"] as const) {
     test(`the end of a run that ${cut} handled by an extension asked ${order} this one: what waited and what arrives is shown and starts no turn, and the next message wakes the session`, async (t) => {
@@ -501,20 +524,16 @@ for (const [cut, end] of Object.entries(CUTS)) {
   }
 }
 
-for (const [order, cut] of [
-  ["after", "failed"],
-  ["after", "was stopped by Escape"],
-  ["after", "was stopped by Escape in a tool"],
-  ["after", "was stopped by Escape once it was answered"],
-  ["before", "failed"],
-  ["before", "was stopped by Escape"],
-  ["before", "was stopped by Escape in a tool"],
-] as const) {
+/** The one end that a reload leaves told to nobody: pi keeps no word of the stop, and this extension was not asked yet. */
+const WAKES_ONCE_AFTER_A_RELOAD = "was stopped by Escape once it was answered, before";
+
+for (const [cut, end] of Object.entries(CUTS)) for (const order of ["before", "after"] as const) {
+  if (`${cut}, ${order}` === WAKES_ONCE_AFTER_A_RELOAD) continue;
   test(`a reload while the end of a run that ${cut} is handled by an extension asked ${order} this one: what waited and what arrives after it starts no turn`, async (t) => {
     const { m, ending } = await meetingWithASlowEnd(t, order);
     await m.scene.pi.prompt("build it");
     await arrive(m, "one");
-    const ended = CUTS[cut](m.scene.pi);
+    const ended = end(m.scene.pi);
     await ending.reached;
     await m.scene.look();
     await arrive(m, "two");
@@ -530,6 +549,44 @@ for (const [order, cut] of [
     await ended;
 
     await wantShown(m, ["one", "two", "three"], 1);
+  });
+}
+
+for (const order of ["before", "after"] as const) {
+  for (const [older, last, wakes] of [
+    ["was stopped by Escape", "ended well", 1],
+    ["failed", "ended well", 1],
+    ["was stopped by Escape once it was answered", "ended well", 1],
+    ["ended well", "failed", 0],
+    ["ended well", "was stopped by Escape", 0],
+    ["ended well", "was stopped by Escape once it was answered", 0],
+  ] as const) {
+    test(`the person back in the tree behind a run that ${older} while the end of one that ${last} is handled by an extension asked ${order} this one: a message is shown and wakes the session ${wakes} times`, async (t) => {
+      const { m, last: { ended, finish } } = await backInTheTree(t, order, older, last);
+
+      await arrive(m, "one");
+      finish();
+      if (wakes === 1) {
+        await requested(m, 3);
+        await m.scene.pi.finishAnswer();
+      }
+      await ended;
+      await wantShown(m, ["one"], 2 + wakes);
+
+      await arrive(m, "two");
+      await requested(m, 3 + wakes);
+      await m.scene.pi.finishAnswer();
+      await wantShown(m, ["one", "two"], 3 + wakes);
+    });
+  }
+
+  test(`the person back in the tree behind a message no answer began to while the end of a run that ended well is handled by an extension asked ${order} this one: nothing new came, and nothing wakes the session`, async (t) => {
+    const { m, last: { ended, finish } } = await backInTheTree(t, order, "was stopped by Escape", "ended well", "one");
+
+    finish();
+    await ended;
+
+    await wantShown(m, ["one"], 2);
   });
 }
 
