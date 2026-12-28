@@ -2,6 +2,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use crate::card::is_card_public;
 use crate::handle::{AnnouncedHandle, LocalHandle};
@@ -131,10 +132,10 @@ pub struct Peer {
     pub last_seen: u64,
     /// When the session last taken for the card's joined.
     joined: Joined,
-    /// When the latest session of the card this node met joined, whichever the entry holds now.
+    /// When the latest session of the card the entry ever held joined, whichever it holds now.
     latest_met: Joined,
-    /// When the earliest session of the card this node met joined, whichever the entry holds now.
-    earliest_met: Joined,
+    /// When this node, by its own clock, last heard one session of the card while the entry held another, `None` while it never has.
+    two_sessions_heard: Option<u64>,
     /// The seq last taken from that session, `None` until a Presence or Departure of it came.
     seq: Option<u64>,
     /// When the last Presence or Message whose `attached` the entry took was sent, by its sender's clock; an Introduce or `IntroduceAck` sets `attached` too and leaves this, since it carries no time.
@@ -245,14 +246,6 @@ impl Joined {
     /// Whether it is of a later session than the other; never so where the other is not yet told.
     fn is_later_than(self, other: Self) -> bool {
         other != Self::NotYetTold && self > other
-    }
-
-    /// The earlier of the two, the other where this one is not yet told.
-    fn or_earlier(self, other: Self) -> Self {
-        match self {
-            Self::NotYetTold => other,
-            Self::NeverTold | Self::At(_) => self.min(other),
-        }
     }
 }
 
@@ -609,10 +602,11 @@ impl PeerTable {
     ) -> Operated<Result<Vec<Effect>, PayloadDropRule>> {
         self.operate_after_forgetting_expired(now_ms, |table, changes| {
             table.refuse_own_or_aged(presence.card, presence.seq, now_ms)?;
+            let joined = Joined::told_by(&ToldPublicFacts::of(&presence.public));
             if let Some(peer) = table.peers.get_mut(&presence.card, now_ms) {
-                peer.meet_session(Joined::told_by(&ToldPublicFacts::of(&presence.public)));
+                peer.hear_session(joined, now_ms);
             }
-            table.refuse_outlived(presence, now_ms)?;
+            table.refuse_outlived(presence, joined, now_ms)?;
             let handle = presence
                 .handle
                 .parse::<AnnouncedHandle>()
@@ -885,7 +879,7 @@ impl PeerTable {
         let newcomers_introduce = self.insert_if_unseen(changes, card, handle, now_ms, request);
         let mut effects = Vec::new();
         self.change_entry(changes, card, now_ms, request, |peer| {
-            if peer.take_introduction(&introduction, told) {
+            if peer.take_introduction(&introduction, told, now_ms) {
                 effects = lookup_refresh_effects(card, introduction.addr);
             }
             peer.take_introduction_contact(word, now_ms);
@@ -905,11 +899,20 @@ impl PeerTable {
         })
     }
 
-    /// Whether the session this node holds for `card` joined after another of its key that this node met, so what refuses a request to the card may be the other one, leaving.
-    pub(crate) fn holds_a_later_session(&self, card: WirePublicKey, now_ms: u64) -> bool {
-        self.peers
-            .get(&card, now_ms)
-            .is_some_and(|peer| peer.joined.is_later_than(peer.earliest_met))
+    /// Whether the session this node holds for `card` is the latest it held and was heard beside an earlier one so lately that the earlier one, which ends within the span, may be what refuses a request to the card.
+    pub(crate) fn holds_a_later_session(
+        &self,
+        card: WirePublicKey,
+        an_earlier_one_ends_within: Duration,
+        now_ms: u64,
+    ) -> bool {
+        self.peers.get(&card, now_ms).is_some_and(|peer| {
+            peer.joined == peer.latest_met
+                && peer.two_sessions_heard.is_some_and(|heard_ms| {
+                    Duration::from_millis(now_ms.saturating_sub(heard_ms))
+                        < an_earlier_one_ends_within
+                })
+        })
     }
 
     /// Takes a validated Message from `card`, inserting an unseen sender Online and asking to introduce this node to it, unless a Departure held for the card was sent at or after the Message.
@@ -1110,9 +1113,13 @@ impl PeerTable {
         Ok(())
     }
 
-    /// Refuses a Presence of a session the held one stands against, and one that a Departure which stands for its session came after.
-    fn refuse_outlived(&self, presence: &Presence, now_ms: u64) -> Result<(), PayloadDropRule> {
-        let joined = Joined::told_by(&ToldPublicFacts::of(&presence.public));
+    /// Refuses a Presence of the session that joined then when the held one stands against it, or when a Departure which stands for its session came after it.
+    fn refuse_outlived(
+        &self,
+        presence: &Presence,
+        joined: Joined,
+        now_ms: u64,
+    ) -> Result<(), PayloadDropRule> {
         if self
             .peers
             .get(&presence.card, now_ms)
@@ -1375,7 +1382,7 @@ impl Peer {
             last_seen: now_ms,
             joined: Joined::NotYetTold,
             latest_met: Joined::NotYetTold,
-            earliest_met: Joined::NotYetTold,
+            two_sessions_heard: None,
             seq: None,
             attached_told_at: None,
             last_direct_contact_ms: None,
@@ -1412,18 +1419,20 @@ impl Peer {
         }
     }
 
-    /// Notes a session of the card that speaks, whether or not the entry holds it from then on.
-    fn meet_session(&mut self, joined: Joined) {
-        self.earliest_met = self.earliest_met.or_earlier(joined);
+    /// Notes when a session of the card speaks while the entry holds another, whether or not the entry holds it from then on.
+    fn hear_session(&mut self, joined: Joined, now_ms: u64) {
+        if self.joined != Joined::NotYetTold && self.joined != joined {
+            self.two_sessions_heard = Some(now_ms);
+        }
     }
 
     /// Records what a session says of itself and when it joined, forgetting the seq held of another session.
-    fn take_public_facts(&mut self, public: &[u8]) {
+    fn take_public_facts(&mut self, public: &[u8], now_ms: u64) {
         let told = ToldPublicFacts::of(public);
         let joined = Joined::told_by(&told);
         self.public = Some(told.says);
         self.latest_met = self.latest_met.max(joined);
-        self.meet_session(joined);
+        self.hear_session(joined, now_ms);
         if joined != self.joined {
             self.joined = joined;
             self.seq = None;
@@ -1432,7 +1441,7 @@ impl Peer {
 
     /// Records a Presence: what it carries, seen now, Online.
     fn take_presence(&mut self, presence: &Presence, word: WordsTaken, now_ms: u64) {
-        self.take_public_facts(&presence.public);
+        self.take_public_facts(&presence.public, now_ms);
         self.attached = presence.attached;
         self.attached_told_at = Some(presence.seq);
         self.addr = Some(presence.addr.clone());
@@ -1443,9 +1452,14 @@ impl Peer {
     }
 
     /// Records each thing an Introduce or `IntroduceAck` carries as told with so many words taken, unless the card told that thing since, returning whether it took the address.
-    fn take_introduction(&mut self, introduction: &Introduction<'_>, told: WordsTaken) -> bool {
+    fn take_introduction(
+        &mut self,
+        introduction: &Introduction<'_>,
+        told: WordsTaken,
+        now_ms: u64,
+    ) -> bool {
         if !self.last_told.public.stands_against_the_outcome_of(told) {
-            self.take_public_facts(introduction.public);
+            self.take_public_facts(introduction.public, now_ms);
             self.last_told.public = told;
         }
         if !self.last_told.attached.stands_against_the_outcome_of(told) {
@@ -2492,6 +2506,9 @@ mod tests {
         }
     }
 
+    /// How long an earlier session goes on refusing at the longest, in these tests.
+    const EARLIER_SESSION_ENDS_WITHIN: Duration = Duration::from_millis(7000);
+
     /// Something that happens to the peer's card at a third member.
     #[derive(Debug, Clone, Copy)]
     enum Happens {
@@ -2501,8 +2518,8 @@ mod tests {
     }
 
     #[test]
-    fn doubled_key_decision_11_a_later_session_is_held_beside_every_earlier_one_met_whichever_spoke_first()
-     {
+    fn doubled_key_decision_11_a_later_session_is_held_beside_an_earlier_one_whichever_spoke_first()
+    {
         use Happens::{Departure, FailedProbe, PresenceOf};
         const FIRST: Happens = PresenceOf(Some(JOINED_FIRST));
         const LATER: Happens = PresenceOf(Some(JOINED_LATER));
@@ -2535,9 +2552,40 @@ mod tests {
             }
 
             assert_eq!(
-                table.holds_a_later_session(PEER_CARD, NOW_MS),
+                table.holds_a_later_session(PEER_CARD, EARLIER_SESSION_ENDS_WITHIN, NOW_MS),
                 is_held,
                 "{happened:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn doubled_key_decision_11_an_earlier_session_may_refuse_for_the_time_it_ends_within_since_the_two_were_last_heard()
+     {
+        const FIRST: Option<u64> = Some(JOINED_FIRST);
+        const LATER: Option<u64> = Some(JOINED_LATER);
+        for (heard, last_beside_another) in [
+            (vec![(0, FIRST), (1000, LATER)], 1000),
+            (vec![(0, FIRST), (1000, LATER), (3000, LATER)], 1000),
+            (vec![(0, FIRST), (1000, LATER), (3000, FIRST)], 3000),
+            (vec![(0, LATER), (1000, FIRST), (3000, LATER)], 1000),
+        ] {
+            let mut table = PeerTable::new(OWN_CARD);
+            for (after_ms, joined_ms) in &heard {
+                let now_ms = NOW_MS + after_ms;
+                drop(table.admit_presence(&session_presence(*joined_ms, now_ms), now_ms));
+            }
+
+            let ends_within_ms = u64::try_from(EARLIER_SESSION_ENDS_WITHIN.as_millis()).unwrap();
+            let over_at = NOW_MS + last_beside_another + ends_within_ms;
+            assert_eq!(
+                [over_at - 1, over_at].map(|now_ms| table.holds_a_later_session(
+                    PEER_CARD,
+                    EARLIER_SESSION_ENDS_WITHIN,
+                    now_ms
+                )),
+                [true, false],
+                "{heard:?}"
             );
         }
     }

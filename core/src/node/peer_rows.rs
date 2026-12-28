@@ -10,6 +10,7 @@ use iroh::EndpointId;
 use super::direct_requests::DirectAnswer;
 #[cfg(test)]
 use super::direct_requests::{DirectContact, DirectExchange, DirectOutcome};
+use super::doubled_key::EARLIER_SESSION_ENDS_WITHIN;
 use super::payload_records::admission_record;
 #[cfg(test)]
 use crate::event::ShortId;
@@ -128,9 +129,10 @@ impl PeerRows {
         self.table().words_taken()
     }
 
-    /// Whether the table holds a later session of the card beside an earlier one it met.
+    /// Whether the table holds a later session of the card beside an earlier one that may still be ending.
     pub(crate) fn holds_a_later_session(&self, card: wire::WirePublicKey, now_ms: u64) -> bool {
-        self.table().holds_a_later_session(card, now_ms)
+        self.table()
+            .holds_a_later_session(card, EARLIER_SESSION_ENDS_WITHIN, now_ms)
     }
 
     /// Runs one operation on the locked table, returning what it gave once the lock is released.

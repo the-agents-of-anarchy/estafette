@@ -769,7 +769,7 @@ pub(super) mod tests {
     use std::collections::BTreeSet;
     use std::num::NonZeroU64;
     use std::ops::ControlFlow;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, PoisonError};
     use std::time::Duration;
 
@@ -4996,6 +4996,7 @@ pub(super) mod tests {
     struct LoopListingAPeer {
         presence_loop: Box<PresenceLoop>,
         clock: StandingClock,
+        wall_clock: Arc<AtomicU64>,
         kept: Arc<std::sync::Mutex<Vec<KeptEvent>>>,
     }
 
@@ -5017,10 +5018,12 @@ pub(super) mod tests {
             introduction: Introduce,
         ) -> Self {
             let clock = StandingClock::standing_now();
+            let (reads_the_wall_clock, wall_clock) = settable_clock(FROZEN_CLOCK_MS);
             let (report, kept) = events_kept();
             let mut presence_loop = idle_presence_loop(
                 scratch,
                 MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                    .with_clock(reads_the_wall_clock)
                     .with_monotonic(clock.monotonic())
                     .with_register(HeldConnections::new(
                         clock.monotonic(),
@@ -5034,6 +5037,7 @@ pub(super) mod tests {
             Self {
                 presence_loop,
                 clock,
+                wall_clock,
                 kept,
             }
         }
@@ -5421,6 +5425,7 @@ pub(super) mod tests {
         let LoopListingAPeer {
             presence_loop,
             clock,
+            wall_clock: _,
             kept,
         } = LoopListingAPeer::placed(
             &scratch,
@@ -5826,6 +5831,57 @@ pub(super) mod tests {
         }
     }
 
+    /// The longest an earlier session of a key can go on refusing once it was last heard beside a later one, in milliseconds: the 2500 within which the later one shows it another word, then the 5000 of a departure wait and the 5000 of a close.
+    const SPEC_EARLIER_SESSION_ENDS_WITHIN_MS: u64 = 12_500;
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_a_member_that_restarted_once_and_leaves_is_told_of_at_its_first_refusal_once_its_earlier_session_must_have_ended()
+     {
+        for (request, kind) in every_question() {
+            let scratch = Scratch::new("restarted-once").await;
+            let leaving = LeavingSession::bound().await;
+            let address = leaving.address.clone();
+            let mut listing =
+                LoopListingAPeer::of_the_earlier_session(&scratch, address.clone()).await;
+            listing.takes_the_word_of_the_later_session(address).await;
+            let _refusing = leaving
+                .lets_in_for_the_last_time(listing.presence_loop.endpoint.endpoint())
+                .await;
+            listing
+                .wall_clock
+                .fetch_add(SPEC_EARLIER_SESSION_ENDS_WITHIN_MS, Ordering::SeqCst);
+
+            listing.presence_loop.send_requests(vec![request]);
+            let outcomes = listing.answer_applied(kind).await;
+
+            assert_eq!(outcomes, [DirectOutcome::Failed], "{kind:?}");
+            assert_eq!(
+                listing.said_of_the_peer(),
+                (Status::Unreachable, 1),
+                "{kind:?}"
+            );
+            drop(scratch);
+        }
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_a_refused_question_goes_on_for_as_long_as_an_earlier_session_may_still_be_ending()
+     {
+        for (request, kind) in every_question() {
+            let scratch = Scratch::new("still-ending").await;
+            let (listing, _refusing) = beside_a_later_session_out_of_reach(&scratch).await;
+            listing
+                .wall_clock
+                .fetch_add(SPEC_EARLIER_SESSION_ENDS_WITHIN_MS - 1, Ordering::SeqCst);
+
+            listing.presence_loop.send_requests(vec![request]);
+            listing.pauses_after_a_failure().await;
+
+            assert_eq!(listing.said_of_the_peer(), (Status::Online, 0), "{kind:?}");
+            drop(scratch);
+        }
+    }
+
     /// The loop that holds the word of a later session of the peer's key which nothing reaches, while the earlier one refuses every dial.
     async fn beside_a_later_session_out_of_reach(
         scratch: &Scratch,
@@ -5937,6 +5993,7 @@ pub(super) mod tests {
             let LoopListingAPeer {
                 mut presence_loop,
                 clock,
+                wall_clock: _,
                 kept,
             } = LoopListingAPeer::at(scratch, stranger.endpoint().wire_addr()).await;
             answering_every_dial(stranger);
