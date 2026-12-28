@@ -1710,8 +1710,15 @@ mod tests {
         ) -> (Vec<Payload>, Result<Infrastructure, WaitMissed>) {
             let mut heard_before = Vec::new();
             let next_record = found_within(within, "host record heard at the peer", async || {
-                let Some(GossipEvent::Payload(payload)) = self.next_heard_event().await else {
-                    return None;
+                let payload = match self.next_heard_event().await {
+                    Some(GossipEvent::Payload(payload)) => payload,
+                    Some(
+                        GossipEvent::Joined
+                        | GossipEvent::JoinTimedOut
+                        | GossipEvent::NeighborUp(_)
+                        | GossipEvent::NeighborDown(_),
+                    )
+                    | None => return None,
                 };
                 match Payload::from(*payload) {
                     Payload::Infrastructure(record) => Some(record),
