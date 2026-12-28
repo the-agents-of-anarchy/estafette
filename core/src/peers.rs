@@ -266,7 +266,7 @@ impl RecordedDeparture {
     }
 
     /// Whether it stands for the session that joined then and came after its word of that seq.
-    fn outlives(&self, joined: Joined, seq: u64) -> bool {
+    fn came_after(&self, joined: Joined, seq: u64) -> bool {
         self.stands_for(joined) && seq <= self.seq
     }
 }
@@ -894,7 +894,7 @@ impl PeerTable {
             .get(&presence.card, now_ms)
             .is_some_and(|left| {
                 left.kept_at(now_ms)
-                    .any(|departure| departure.outlives(joined, presence.seq))
+                    .any(|departure| departure.came_after(joined, presence.seq))
             })
         {
             return Err(PayloadDropRule::NotNewerThanDeparture);

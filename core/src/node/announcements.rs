@@ -174,8 +174,8 @@ impl Announcer {
         self.last.as_ref().map(|last| last.seq)
     }
 
-    /// The instant from which the last Presence this node sent lies that long back, none before the first.
-    pub(super) fn last_lies_back_from(&self, span: Duration) -> Option<Instant> {
+    /// The instant that long after the last Presence this node sent, none before the first.
+    pub(super) fn after_the_last(&self, span: Duration) -> Option<Instant> {
         self.last.as_ref().map(|last| later_by(last.at, span))
     }
 

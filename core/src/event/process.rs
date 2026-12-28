@@ -211,7 +211,7 @@ pub enum ProcessEvent {
     InputEnded,
     /// A signal arrived: the first starts Stopping, a second exits at once.
     SignalReceived { signal: ShutdownSignal },
-    /// The stopping session handed its stop to the presence loop, which sends the Departure unless a later session of the key was heard, and refuses every Message from here on.
+    /// The stopping session, which refuses every Message from here on, handed its stop to the presence loop, which sends the Departure unless a later session of the key was heard.
     DepartureHandedOver,
     /// The stopping session released its card's sidecar lock.
     LockReleased,

@@ -1,4 +1,4 @@
-//! When a session leaves the network to another one that holds its key: the later joined of the two stays, and the earlier one goes once it has heard the later one for longer than the last word of a dead session is on its way.
+//! When a session leaves the network to another one that holds its key: the later joined of the two stays, and the earlier one goes once it has heard the later one for longer than the last word of a dead session is on its way. `word_of` ranks a payload by `Standing`, `OtherSessions::after` adds it to what was heard, and `living_successor` says when this session ends.
 
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -59,11 +59,11 @@ enum Word {
     /// A Presence, by its stamp, of a session this one gives way to, by when that one joined.
     Successor { joined_ms: u64, stamp: u64 },
     /// A request for presence, by its stamp, which does not tell when its session joined.
-    Untold { stamp: u64 },
+    Request { stamp: u64 },
     /// A Departure.
     Departed,
-    /// What no later session can have said, or no session says at all.
-    OfNoLaterOne,
+    /// A payload taken to tell nothing of a later session: a report, a host record, or a request stamped before this session joined.
+    TellsNothing,
 }
 
 /// What this session has heard of others that hold its key.
@@ -71,8 +71,8 @@ enum Word {
 enum OtherSessions {
     Unheard,
     GivingWay,
-    /// A word that does not tell when its session joined.
-    Untold {
+    /// A request for presence, by its stamp, which does not tell when its session joined.
+    Request {
         since: Instant,
         stamp: u64,
         has_asked: bool,
@@ -96,7 +96,7 @@ impl OtherSessions {
                 Word::Successor { joined_ms, .. },
             ) if joined_ms == known => self,
             (
-                Self::Untold {
+                Self::Request {
                     since,
                     stamp: earlier,
                     ..
@@ -108,47 +108,47 @@ impl OtherSessions {
                 has_asked: false,
             },
             (
-                Self::Unheard | Self::GivingWay | Self::Untold { .. } | Self::Successor { .. },
+                Self::Unheard | Self::GivingWay | Self::Request { .. } | Self::Successor { .. },
                 Word::Successor { joined_ms, .. },
             ) => Self::Successor {
                 joined_ms,
                 since: now,
                 has_asked: false,
             },
-            (Self::Unheard | Self::GivingWay | Self::Untold { .. }, Word::GivingWay) => {
+            (Self::Unheard | Self::GivingWay | Self::Request { .. }, Word::GivingWay) => {
                 Self::GivingWay
             }
-            (Self::Unheard, Word::Untold { stamp }) => Self::Untold {
+            (Self::Unheard, Word::Request { stamp }) => Self::Request {
                 since: now,
                 stamp,
                 has_asked: false,
             },
             (
-                Self::Untold {
+                Self::Request {
                     has_asked: true, ..
                 },
-                Word::Untold { stamp },
-            ) => Self::Untold {
+                Word::Request { stamp },
+            ) => Self::Request {
                 since: now,
                 stamp,
                 has_asked: true,
             },
             (
-                Self::Unheard | Self::GivingWay | Self::Untold { .. } | Self::Successor { .. },
+                Self::Unheard | Self::GivingWay | Self::Request { .. } | Self::Successor { .. },
                 Word::Departed,
             ) => Self::Unheard,
             (Self::Successor { .. }, Word::GivingWay)
             | (
-                Self::Unheard | Self::GivingWay | Self::Untold { .. } | Self::Successor { .. },
-                Word::OfNoLaterOne,
+                Self::Unheard | Self::GivingWay | Self::Request { .. } | Self::Successor { .. },
+                Word::TellsNothing,
             )
             | (
                 Self::GivingWay
-                | Self::Untold {
+                | Self::Request {
                     has_asked: false, ..
                 }
                 | Self::Successor { .. },
-                Word::Untold { .. },
+                Word::Request { .. },
             ) => self,
         }
     }
@@ -162,7 +162,7 @@ impl OtherSessions {
                 joined_ms,
                 heard_over: now.saturating_duration_since(since),
             }),
-            Self::Unheard | Self::GivingWay | Self::Untold { .. } | Self::Successor { .. } => None,
+            Self::Unheard | Self::GivingWay | Self::Request { .. } | Self::Successor { .. } => None,
         }
     }
 }
@@ -174,13 +174,13 @@ pub(super) struct LivingSuccessor {
     pub(super) heard_over: Duration,
 }
 
-/// What one payload told of another session of the key: nothing, the word of one that gives way to this one, or of one this one gives way to its word or that it lives.
+/// What one payload told of another session of the key: nothing, a word of one that gives way to this one, a word of a successor, or that a successor lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum HeardOfAnother {
     Nothing,
-    AnEarlierOne,
-    ItsWord,
-    ThatItLives(LivingSuccessor),
+    GivingWay,
+    ASuccessorsWord,
+    ALivingSuccessor(LivingSuccessor),
 }
 
 /// What a session knows of the others that hold its key, whose payloads it tells from its own by remembering its own.
@@ -246,7 +246,7 @@ impl DoubledKey {
             OpenedPayload::PresenceRequest(_) => (None, self.word_of_a_request(stamp)),
             OpenedPayload::Departure(_) => (None, Word::Departed),
             OpenedPayload::Unreachable(_) | OpenedPayload::Infrastructure(_) => {
-                (None, Word::OfNoLaterOne)
+                (None, Word::TellsNothing)
             }
         };
         let said = SaidUnderTheKey { facts, standing };
@@ -256,12 +256,12 @@ impl DoubledKey {
         self.remembers(said, now);
         self.others = self.others.after(word, now);
         match word {
-            Word::Successor { .. } => self
-                .others
-                .living_successor(now)
-                .map_or(HeardOfAnother::ItsWord, HeardOfAnother::ThatItLives),
-            Word::GivingWay => HeardOfAnother::AnEarlierOne,
-            Word::Untold { .. } | Word::Departed | Word::OfNoLaterOne => HeardOfAnother::Nothing,
+            Word::Successor { .. } => self.others.living_successor(now).map_or(
+                HeardOfAnother::ASuccessorsWord,
+                HeardOfAnother::ALivingSuccessor,
+            ),
+            Word::GivingWay => HeardOfAnother::GivingWay,
+            Word::Request { .. } | Word::Departed | Word::TellsNothing => HeardOfAnother::Nothing,
         }
     }
 
@@ -280,16 +280,16 @@ impl DoubledKey {
             .joined_ms
             .is_some_and(|joined_ms| stamp < joined_ms)
         {
-            Word::OfNoLaterOne
+            Word::TellsNothing
         } else {
-            Word::Untold { stamp }
+            Word::Request { stamp }
         }
     }
 
     /// When every member is due to be asked for a Presence, once, because no further word showed yet that the session heard lives.
     pub(super) fn ask_due(&self) -> Option<Instant> {
         match self.others {
-            OtherSessions::Untold {
+            OtherSessions::Request {
                 since,
                 has_asked: false,
                 ..
@@ -299,7 +299,7 @@ impl DoubledKey {
                 has_asked: false,
                 ..
             } => Some(later_by(since, FURTHER_WORD_SHOWS_LIFE_AFTER)),
-            OtherSessions::Untold {
+            OtherSessions::Request {
                 has_asked: true, ..
             }
             | OtherSessions::Successor {
@@ -313,7 +313,7 @@ impl DoubledKey {
     /// Whether the card stays in the network without this session, as far as it can tell: a later session was heard and has not departed, or one asked for presence since this one joined and did not show itself as earlier.
     pub(super) const fn has_heard_a_later_one(&self) -> bool {
         match self.others {
-            OtherSessions::Successor { .. } | OtherSessions::Untold { .. } => true,
+            OtherSessions::Successor { .. } | OtherSessions::Request { .. } => true,
             OtherSessions::Unheard | OtherSessions::GivingWay => false,
         }
     }
@@ -321,7 +321,7 @@ impl DoubledKey {
     /// Notes that every member was asked.
     pub(super) const fn asked(&mut self) {
         match &mut self.others {
-            OtherSessions::Untold { has_asked, .. }
+            OtherSessions::Request { has_asked, .. }
             | OtherSessions::Successor { has_asked, .. } => {
                 *has_asked = true;
             }
@@ -484,13 +484,17 @@ mod tests {
                 Payload::Unreachable(_) => (PAYLOAD_DROPPED, UNREACHABLE_KIND),
                 Payload::Infrastructure(_) => (PAYLOAD_ACCEPTED, INFRASTRUCTURE_KIND),
             };
+            let stamped = match &payload {
+                Payload::Unreachable(_) | Payload::Infrastructure(_) => TS,
+                Payload::Presence(_) | Payload::Departure(_) | Payload::PresenceRequest(_) => SEQ,
+            };
             self.witness.broadcast_as(FIRST_SEED, payload).await;
             recorded_until(
                 &mut self.events,
                 judged,
                 |fields| {
-                    names_payload(fields, kind, FIRST_SEED, seq)
-                        || fields.contains(&(TS, serde_json::Value::from(seq)))
+                    fields.contains(&(KIND, serde_json::Value::from(kind)))
+                        && fields.contains(&(stamped, serde_json::Value::from(seq)))
                 },
                 PAYLOAD_WAIT,
             )

@@ -560,7 +560,7 @@ impl NodeState {
         self.client.own_address()
     }
 
-    /// Starts refusing Messages and ignoring Probes and Introduces, ends the wait of every request for a connection, and hands the stop to the presence loop, which sends the Departure unless a later session of the key was heard, all of it unless this node has left the network to another session before; returns whether it stops.
+    /// Unless this node has left the network to another session before, starts refusing Messages and ignoring Probes and Introduces, ends the wait of every request for a connection, and hands the stop to the presence loop, which sends the Departure unless a later session of the key was heard; returns whether it stops.
     fn start_stopping(&self) -> bool {
         drop(self.ending.set(Ending::Stopping(Stop::just_begun())));
         if self.is_superseded() {
@@ -615,7 +615,7 @@ impl NodeState {
     }
 
     /// Waits until this node is a member no more, or not at all once it is none.
-    async fn stop_begun(&self) {
+    async fn membership_ended(&self) {
         self.ending.wait().await;
     }
 
@@ -1079,33 +1079,33 @@ impl PresenceLoop {
                 self.rebinding.heard(&payload, self.monotonic.world_now());
                 let heard = self.doubled_key.hears(&payload, self.monotonic.now());
                 self.take_payload(*payload, now_ms).await;
-                self.give_way(heard).await;
+                self.act_on_another_session(heard).await;
             }
         }
     }
 
-    /// Leaves the network to a session of this card that joined later and lives, once and for good, or ends the farewell of a stop at that session's first word.
-    async fn give_way(&mut self, heard: HeardOfAnother) {
+    /// Leaves the network to a successor that lives, ends a stop's farewell at a successor's word, and shows this session to one that gives way to it.
+    async fn act_on_another_session(&mut self, heard: HeardOfAnother) {
         match heard {
-            HeardOfAnother::ThatItLives(successor) => {
+            HeardOfAnother::ALivingSuccessor(successor) => {
                 if self.state.give_way_to_the_successor() {
                     self.leave_to(successor).await;
                 }
             }
-            HeardOfAnother::ItsWord => self.state.note_the_successor_of_a_stop(),
-            HeardOfAnother::AnEarlierOne => self.show_life_to_an_earlier_session().await,
+            HeardOfAnother::ASuccessorsWord => self.state.note_the_successor_of_a_stop(),
+            HeardOfAnother::GivingWay => self.show_life_to_an_earlier_session().await,
             HeardOfAnother::Nothing => {}
         }
     }
 
-    /// Announces this session once more since an earlier one of its key is heard, which leaves at the second Presence it hears of this one: at once or as soon as the last lies far enough back, and never later than an announcement that waits already.
+    /// Announces this session once more since an earlier one of its key is heard, which leaves at the second Presence it hears of this one, but for one of an older version: at once or as soon as the last lies far enough back, and never later than an announcement that waits already.
     async fn show_life_to_an_earlier_session(&mut self) {
         self.announcer.owe_presence();
         if self.announcer.put_off_until().is_some() {
             return;
         }
         let now = self.monotonic.now();
-        match self.announcer.last_lies_back_from(SHOWS_LIFE_AGAIN_AFTER) {
+        match self.announcer.after_the_last(SHOWS_LIFE_AGAIN_AFTER) {
             Some(due) if now < due => self.put_off_announcement_until(due, now),
             Some(_) | None => self.announce_presence().await,
         }

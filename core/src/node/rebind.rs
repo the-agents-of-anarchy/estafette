@@ -318,7 +318,7 @@ impl PresenceLoop {
         let probed_unless_stopped = async {
             tokio::select! {
                 probed = probing => probed,
-                () = state.stop_begun() => RelayAnswers::new(),
+                () = state.membership_ended() => RelayAnswers::new(),
             }
         };
         let ((), probed) = tokio::join!(self.close_for_rebind(cause), probed_unless_stopped);
@@ -5691,7 +5691,7 @@ pub(super) mod tests {
         presence_loop.state.start_stopping();
 
         for wait in ["first wait for the stop", "second wait for the stop"] {
-            answered_within(PAYLOAD_WAIT, wait, presence_loop.state.stop_begun())
+            answered_within(PAYLOAD_WAIT, wait, presence_loop.state.membership_ended())
                 .await
                 .or_fail_the_test();
         }
