@@ -254,6 +254,10 @@ mod a_port_for_one_test {
                 (1, READ_OR_PROBED_WHERE_BOUND),
             ),
             (
+                concat!("assert!(!UdpSocket::", "bind(socket).is_err());"),
+                (1, READ_OR_PROBED_WHERE_BOUND),
+            ),
+            (
                 concat!(
                     "let port = 20_000 + u16::try_from(std::process::",
                     "id() % 100).unwrap();"
