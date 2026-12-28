@@ -29,7 +29,7 @@ serde_json = "1"
 estafette-private-entry = { path = "private-entry" }
 estafette-trace = { path = "trace" }
 blake3 = "1"
-nix = { version = "=0.32.0", default-features = false, features = ["time"] }
+nix = { workspace = true, features = ["time"] }
 data-encoding = "2"
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 uuid = { version = "1", features = ["v7"] }

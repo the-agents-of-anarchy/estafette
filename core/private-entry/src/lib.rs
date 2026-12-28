@@ -1,3 +1,4 @@
+mod core_dump;
 mod directory;
 mod entry;
 mod files;
@@ -13,6 +14,7 @@ mod shell_word;
 #[path = "../../tests/common/this_process_directory.rs"]
 mod this_process_directory;
 
+pub use core_dump::forbid_core_dumps;
 pub use directory::{
     DirectoryFinding, ExistingDirectoryRefused, ITSELF_FROM_INSIDE, create_private_directory,
     is_directory_open_beyond_its_owner, is_unsafe_directory, refuse_unsafe_standing_directory,
