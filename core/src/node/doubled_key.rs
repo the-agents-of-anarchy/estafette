@@ -1160,6 +1160,8 @@ mod tests {
     const OLDER_FILES: u8 = 201;
     const NEWER_FILES: u8 = 202;
     const SESSION_STARTED_WITHIN: Duration = Duration::from_secs(20);
+    /// The longest a later Presence takes where the dials of a returned session close its one gossip link: the 15 s of silence, a rebind of 3.7 s, and as long again on a machine that runs other tests beside it.
+    const HEARD_AFTER_A_LOST_LINK_WITHIN: Duration = Duration::from_secs(38);
 
     /// Runs a member's session, a third member and, two hours of the world later, a second session of the member's key, and requires the older to leave and the third's next message to reach the newer, which stays.
     async fn the_older_gives_way(tag: &str, hosts: Hosts, older_offset_ms: i64) {
@@ -1331,7 +1333,7 @@ mod tests {
             SECOND_SEED,
             "later Presence of the next session taken by the third member",
             |peer| peer.attached && peer.status == Status::Online,
-            PAYLOAD_WAIT,
+            HEARD_AFTER_A_LOST_LINK_WITHIN,
         )
         .await
         .or_fail_the_test();
