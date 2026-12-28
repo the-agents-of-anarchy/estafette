@@ -330,7 +330,7 @@ mod tests {
         Witness, attached_client, broadcasts_of, card, client_asking_for_every_frame,
         client_of_the_card_reaching, departure_of, entry_meeting_within, frozen_clock,
         inbox_frames, joined_and_asked_for_presence, listed_within, member_reaching_all,
-        message_to, names_payload, presence_from, presence_request_from, settable_clock,
+        message_to, names_payload, next_presence_of, presence_request_from, settable_clock,
         spawn_member, start_witnessed,
     };
     use crate::node::{DEPARTURE_WAIT, Exit, Node, Session};
@@ -358,18 +358,6 @@ mod tests {
     const SHOWN_AGAIN_AFTER: Duration = Duration::from_millis(2500);
     const HALF_A_MINUTE: Duration = Duration::from_secs(30);
     const JUST_UNDER: Duration = Duration::from_millis(1);
-
-    /// The next Presence of the seed's card on the witness's topic.
-    async fn next_presence_of(witness: &mut Witness, seed: u8, within: Duration) -> Presence {
-        match witness
-            .payload_where(within, presence_from(seed))
-            .await
-            .or_fail_the_test()
-        {
-            Payload::Presence(presence) => presence,
-            other => panic!("the pick took {other:?} for a Presence"),
-        }
-    }
 
     /// The public facts as text.
     fn public_text(presence: &Presence) -> &str {

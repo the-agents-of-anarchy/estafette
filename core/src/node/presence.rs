@@ -6817,7 +6817,11 @@ pub(super) mod tests {
 
     /// What the next Presence of the first member that reaches the witness shows of it.
     async fn shown_next(witness: &mut Witness) -> String {
-        shown_by(&next_presence_heard(witness).await.public)
+        shown_by(
+            &next_presence_of(witness, FIRST_SEED, PAYLOAD_WAIT)
+                .await
+                .public,
+        )
     }
 
     /// What the public facts of a session show of its member, the time the session joined left out.
@@ -7298,19 +7302,23 @@ pub(super) mod tests {
                     SPEC_REANNOUNCE_INTERVAL,
                 )
                 .await;
-            next_presence_heard(&mut self.witness).await
+            next_presence_of(&mut self.witness, FIRST_SEED, PAYLOAD_WAIT).await
         }
     }
 
-    /// The next Presence of the first member that reaches the witness.
-    async fn next_presence_heard(witness: &mut Witness) -> Presence {
+    /// The next Presence of the seed's card on the witness's topic.
+    pub(in crate::node) async fn next_presence_of(
+        witness: &mut Witness,
+        seed: u8,
+        within: Duration,
+    ) -> Presence {
         match witness
-            .payload_where(PAYLOAD_WAIT, presence_from(FIRST_SEED))
+            .payload_where(within, presence_from(seed))
             .await
             .or_fail_the_test()
         {
             Payload::Presence(presence) => presence,
-            other => panic!("the witness picked {other:?} for a Presence"),
+            other => panic!("the pick took {other:?} for a Presence"),
         }
     }
 
@@ -7343,7 +7351,7 @@ pub(super) mod tests {
 
         peer.takes_an_introduce_of(&showing.member).await;
         let _client = attached_client(&showing.member).await;
-        let at_once = next_presence_heard(&mut showing.witness).await;
+        let at_once = next_presence_of(&mut showing.witness, FIRST_SEED, PAYLOAD_WAIT).await;
         peer.fails_the_introduce_of(&showing.member).await;
         let after_the_introduce = showing.presence_owed_since_the_introduce_ended().await;
 
@@ -7370,7 +7378,7 @@ pub(super) mod tests {
             effects: vec![Effect::SendIntroduce(card(WITNESS_SEED))],
         });
 
-        let announced = next_presence_heard(&mut showing.witness).await;
+        let announced = next_presence_of(&mut showing.witness, FIRST_SEED, PAYLOAD_WAIT).await;
         assert_ne!(announced.addr, showing.member.endpoint.wire_addr());
         assert_eq!(announced.addr, showing.member.node.state.own_addr());
         drop(scratch);

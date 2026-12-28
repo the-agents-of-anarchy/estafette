@@ -155,13 +155,12 @@ pub struct Card {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PublicMapping(Map<String, Value>);
 
-impl From<Map<String, Value>> for PublicMapping {
-    fn from(facts: Map<String, Value>) -> Self {
-        Self(facts)
-    }
-}
-
 impl PublicMapping {
+    /// The mapping of what a member says of itself, or the byte size of its compact JSON when that passes `OWN_PUBLIC_MAX_BYTES`.
+    pub(crate) fn of_a_member(facts: Map<String, Value>) -> Result<Self, usize> {
+        refuse_over_cap(facts).map(Self)
+    }
+
     /// The mapping as compact JSON bytes.
     #[must_use]
     pub fn json(&self) -> Vec<u8> {

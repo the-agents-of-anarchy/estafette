@@ -11,7 +11,6 @@ use super::*;
 use estafette::keys::render_secret_key;
 
 const KEY_VARIABLE: &str = "ESTAFETTE_KEY";
-const NAME_OPTION: &str = "--name";
 /// What the start says of a variable that holds something else than a key.
 const NO_KEY_REFUSAL: &str =
     "`ESTAFETTE_KEY` holds no key; 64 hexadecimal characters are wanted.\n";

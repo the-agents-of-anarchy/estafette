@@ -14,6 +14,9 @@ mod port_for_one_test;
 #[path = "common/remove_scratch.rs"]
 mod remove_scratch;
 #[cfg(test)]
+#[path = "common/rust_sources.rs"]
+mod rust_sources;
+#[cfg(test)]
 #[path = "common/this_process_directory.rs"]
 mod this_process_directory;
 
@@ -36,6 +39,7 @@ mod a_port_for_one_test {
         PORTS_NOBODY_ELSE_HANDS_OUT, port_for_one_test, ports_claimed_in,
     };
     use super::remove_scratch::remove_scratch;
+    use super::rust_sources::rust_sources_beneath;
     use super::this_process_directory::fresh_directory_of_this_process_in;
 
     /// The variable that makes a test of this file do the part of a child process, started by the test itself.
@@ -199,29 +203,12 @@ mod a_port_for_one_test {
             .collect()
     }
 
-    /// Every Rust source beneath the directory.
-    fn rust_sources_beneath(directory: &Path) -> Vec<PathBuf> {
-        fs::read_dir(directory)
-            .unwrap()
-            .flat_map(|entry| {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    rust_sources_beneath(&path)
-                } else if path.extension().is_some_and(|extension| extension == "rs") {
-                    vec![path]
-                } else {
-                    Vec::new()
-                }
-            })
-            .collect()
-    }
-
     #[test]
     fn no_source_does_either_of_the_two_things_the_search_refuses() {
         let package = Path::new(env!("CARGO_MANIFEST_DIR"));
         let sources = SEARCHED_DIRECTORIES
             .iter()
-            .flat_map(|searched| rust_sources_beneath(&package.join(searched)));
+            .flat_map(|searched| rust_sources_beneath(&package.join(searched)).unwrap());
 
         let (at_home, elsewhere): (Vec<String>, Vec<String>) = sources
             .flat_map(|source| {

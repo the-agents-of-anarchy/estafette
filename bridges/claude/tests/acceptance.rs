@@ -22,6 +22,7 @@ use estafette_private_entry::{OWNER_ONLY_FILE_MODE, create_unique_temporary_file
 use estafette_trace::{Program, TraceDirectory, VARIABLES, Variable, events_trace_file_name};
 use estafette_trace_reader::{WritingProcess, parse_trace_lines};
 use file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
+use rust_sources::rust_sources_beneath;
 use serde_json::{Value, json};
 
 #[path = "../../../core/tests/common/bounded_command.rs"]
@@ -30,6 +31,9 @@ mod common;
 #[cfg(test)]
 #[path = "../../../core/tests/support/file_growth.rs"]
 mod file_growth;
+#[cfg(test)]
+#[path = "../../../core/tests/common/rust_sources.rs"]
+mod rust_sources;
 #[path = "../src/seeded.rs"]
 mod seeded;
 
@@ -591,7 +595,6 @@ fn a_key_is_handed_in_point_5_what_the_bridge_starts_gets_no_member_key_and_the_
 }
 
 const BRIDGE_SOURCES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
-const RUST_EXTENSION: &str = "rs";
 /// The one source file of the bridge in which the search finds what it reads for.
 const HOME_OF_THE_COMMAND: &str = "child_command.rs";
 /// How often the search finds it there: at the import and at the one call.
@@ -616,30 +619,13 @@ fn writings_of_the_command(source: &str) -> usize {
         .count()
 }
 
-/// Every Rust source file under the directory, at any depth.
-fn rust_sources_under(directory: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut sources = Vec::new();
-    for entry in fs::read_dir(directory)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            sources.extend(rust_sources_under(&path)?);
-        } else if path
-            .extension()
-            .is_some_and(|extension| extension == RUST_EXTENSION)
-        {
-            sources.push(path);
-        }
-    }
-    Ok(sources)
-}
-
 /// Point 5: reads each source of the bridge for `Command::new`, `process::Command` and `Command` within `process::{…}`, and finds them in one file alone.
 #[test]
 fn a_key_is_handed_in_point_5_the_search_for_command_new_and_process_command_finds_one_source_of_the_bridge()
  {
     let sources = Path::new(BRIDGE_SOURCES);
 
-    let writing: BTreeMap<PathBuf, usize> = rust_sources_under(sources)
+    let writing: BTreeMap<PathBuf, usize> = rust_sources_beneath(sources)
         .unwrap()
         .into_iter()
         .map(|source| {
