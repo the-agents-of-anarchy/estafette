@@ -60,5 +60,5 @@ Carry `handle_in_use`, your own name, while the answer of `join` or `peers` show
 
 Leave the keys `network` and `public` off your member card, which this transport reads as its own; never write either.
 
-Leave the private key where estafette keeps it; never read, copy, or move it, since two sessions with one key are one member twice.
+Leave your private key where it is kept, by estafette or by whoever handed it to your session; never read, copy, or move it, since two sessions with one key are one member twice.
 </add-its-keys>
