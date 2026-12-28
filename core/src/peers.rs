@@ -4124,6 +4124,45 @@ mod tests {
     }
 
     #[test]
+    fn a_member_is_asked_one_question_at_a_time_though_a_probe_of_it_or_a_send_to_it_fails_spec_3_8()
+     {
+        for failed in [FailedContactKind::Probe, FailedContactKind::Send] {
+            let mut table = table_showing_the_first_card();
+            let differing = introduce(Some(PEER_HANDLE));
+            let fails = |table: &mut PeerTable, contact| {
+                let left = table.words_taken();
+                table
+                    .direct_contact_failed(PEER_CARD, NOW_MS, contact, left)
+                    .value
+            };
+            assert_eq!(
+                table.receive_introduce(PEER_CARD, &differing, NOW_MS).value,
+                introduction_effects(PEER_CARD)
+            );
+            drop(fails(&mut table, failed));
+
+            assert_eq!(
+                table.receive_introduce(PEER_CARD, &differing, NOW_MS).value,
+                lookup_only(PEER_CARD),
+                "{failed:?}"
+            );
+            assert_eq!(
+                fails(&mut table, failed),
+                [Effect::BroadcastUnreachable(PEER_CARD)],
+                "{failed:?}"
+            );
+            assert_eq!(
+                fails(&mut table, FailedContactKind::Introduce),
+                [
+                    Effect::BroadcastUnreachable(PEER_CARD),
+                    Effect::SendIntroduce(PEER_CARD),
+                ],
+                "{failed:?}"
+            );
+        }
+    }
+
+    #[test]
     fn an_introduce_ack_tells_no_attached_flag_where_a_message_told_one_since_its_introduce_left_spec_3_8()
      {
         let mut table = table_showing_the_first_card();
