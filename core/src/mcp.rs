@@ -7305,28 +7305,20 @@ pub mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn doubled_key_decision_8_calls_that_await_the_join_at_the_start_of_a_session_superseded_meanwhile_say_so_and_nothing_of_that_join()
-     {
-        let _slot = node_slot().await;
+    /// What the calls are answered that await the join at the start of a session which the others know by another name, superseded as it joins.
+    async fn answers_of_a_session_superseded_as_it_joins(
+        tag: &str,
+        calls: &[(&'static str, Value)],
+    ) -> Vec<Value> {
         let AmyAndBob {
             mut amy,
             mut bob,
             meeting,
             clock,
             events,
-        } = AmyAndBob::started_with("superseded-start", Some("amy")).await;
-
-        let calls = [
-            ("peers", json!({})),
-            ("send", json!({ "to": "amy-2", "message": MESSAGE_BODY })),
-            ("send", json!({ "to": "amy", "message": MESSAGE_BODY })),
-            ("broadcast", json!({ "to": [], "message": MESSAGE_BODY })),
-            ("inbox", json!({})),
-        ];
-
+        } = AmyAndBob::started_with(tag, Some("amy")).await;
         let (answers, bob_joined, ()) = tokio::join!(
-            amy.answers_of_calls_at_once(&calls),
+            amy.answers_of_calls_at_once(calls),
             bob.answer("join", json!({ "name": "amy" })),
             async {
                 LaterSession::beside(&meeting, clock, events)
@@ -7335,18 +7327,38 @@ pub mod tests {
                     .await;
             }
         );
-
         assert_eq!(bob_joined, json!({ "joined": "amy" }));
-        let superseded = told_of_a_superseded_session();
+        answers
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_8_calls_that_await_the_join_at_the_start_of_a_session_superseded_meanwhile_say_so()
+     {
+        let _slot = node_slot().await;
+        let calls = [
+            ("peers", json!({})),
+            ("send", json!({ "to": "amy-2", "message": MESSAGE_BODY })),
+            ("send", json!({ "to": "amy", "message": MESSAGE_BODY })),
+            ("broadcast", json!({ "to": [], "message": MESSAGE_BODY })),
+        ];
+
+        let answers = answers_of_a_session_superseded_as_it_joins("superseded-start", &calls).await;
+
+        assert_eq!(answers, calls.map(|_call| told_of_a_superseded_session()));
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_8_an_inbox_that_awaits_the_join_at_the_start_of_a_session_superseded_meanwhile_notes_nothing_of_that_join()
+     {
+        let _slot = node_slot().await;
+
+        let answers =
+            answers_of_a_session_superseded_as_it_joins("replaced-inbox", &[("inbox", json!({}))])
+                .await;
+
         assert_eq!(
             answers,
-            [
-                superseded.clone(),
-                superseded.clone(),
-                superseded.clone(),
-                superseded,
-                json!({ "messages": [], "note": SPEC_SUPERSEDED })
-            ]
+            [json!({ "messages": [], "note": SPEC_SUPERSEDED })]
         );
     }
 
