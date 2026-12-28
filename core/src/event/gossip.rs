@@ -142,7 +142,7 @@ fn stamp_field(stamp: PayloadStamp) -> (&'static str, Value) {
     }
 }
 
-/// What a node records of the gossip topic, its neighbors, the host records it learns from it and the counter of a host's own.
+/// What a node records of the gossip topic, its neighbors, the host records it learns from it and the counter of a host's own record.
 pub enum GossipEvent {
     /// A payload this node broadcast did not reach the topic.
     BroadcastFailed(GossipError),

@@ -173,7 +173,7 @@ pub enum ProcessEvent {
     ClockBeforeUnixEpoch,
     /// A join answered with the failure's own code.
     ClaimFailed(ClaimFailure),
-    /// The debug trace could not start, and the session goes on without it.
+    /// The debug trace could not start, and the session, the doctor or the host goes on without it.
     TraceNotStarted(TraceRefused),
     /// The writer of the debug trace's file named did not report within the drain bound at the stop that it took every queued line.
     TraceNotDrained {
@@ -445,9 +445,9 @@ impl AreaEvent for ProcessEvent {
                 left_to_do.as_line_end(network),
                 network = network.as_str()
             )),
-            Self::HostLineNotWritten(source) => {
-                Some(format!("cannot write the host address line: {source}"))
-            }
+            Self::HostLineNotWritten(source) => Some(format!(
+                "cannot write the host address line: {source}; the host goes on"
+            )),
             Self::ProxyPassedOver { variable } => Some(format!(
                 "estafette cannot use the proxy in {variable}, whose address names another kind of proxy than http://, and goes on without it: through the next proxy variable, or directly"
             )),

@@ -2153,7 +2153,7 @@ mod tests {
             format!("{}\n", counted_on.last().unwrap())
         );
         assert_eq!(
-            told_of_the_record_counter(&kept),
+            told_of(&kept, RECORD_COUNTER_EVENTS_PREFIX),
             [
                 (
                     "gossip.record_counter_not_saved",
@@ -2217,14 +2217,12 @@ mod tests {
         );
     }
 
-    /// The names of the events a host records of its record counter, with the lines they write.
-    fn told_of_the_record_counter(
-        kept: &Mutex<Vec<KeptEvent>>,
-    ) -> Vec<(&'static str, Option<String>)> {
+    /// The names that begin with the prefix among the events a run record kept, with the lines they write.
+    fn told_of(kept: &Mutex<Vec<KeptEvent>>, prefix: &str) -> Vec<(&'static str, Option<String>)> {
         kept.lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .filter(|(name, _fields, _line)| name.starts_with("gossip.record_counter"))
+            .filter(|(name, _fields, _line)| name.starts_with(prefix))
             .map(|(name, _fields, line)| (*name, line.clone()))
             .collect()
     }
@@ -3729,6 +3727,7 @@ mod tests {
     const OWN_RELAY_UNREACHED: &str = "transport.own_relay_unreached";
     #[cfg(feature = "relay")]
     const OWN_RELAY_EVENTS_PREFIX: &str = "transport.own_relay_";
+    const RECORD_COUNTER_EVENTS_PREFIX: &str = "gossip.record_counter";
     const UNTRUSTED_CERTIFICATE: &str = "invalid peer certificate: UnknownIssuer";
     /// The web proxy a host's environment names, which nothing answers at.
     const WEB_PROXY_ADDRESS: &str = "http://proxy.estafette.invalid:3128";
@@ -3966,17 +3965,6 @@ mod tests {
         .or_fail_the_test();
     }
 
-    /// The names of the events a host records of its own relay, with the lines they write.
-    #[cfg(feature = "relay")]
-    fn told_of_its_own_relay(kept: &Mutex<Vec<KeptEvent>>) -> Vec<(&'static str, Option<String>)> {
-        kept.lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .filter(|(name, _fields, _line)| name.starts_with(OWN_RELAY_EVENTS_PREFIX))
-            .map(|(name, _fields, line)| (*name, line.clone()))
-            .collect()
-    }
-
     /// Moves the host's clock one snapshot interval on twice, by whose second snapshot the host has gone round its loop with the clock past every wait it began before.
     #[cfg(feature = "relay")]
     async fn host_gone_round_past_its_waits(clock: &StandingClock, kept: &Mutex<Vec<KeptEvent>>) {
@@ -4024,7 +4012,9 @@ mod tests {
             found_within(
                 TOLD_WITHIN,
                 &format!("{times} events of the host's own relay"),
-                async || (told_of_its_own_relay(&self.kept).len() >= times).then_some(()),
+                async || {
+                    (told_of(&self.kept, OWN_RELAY_EVENTS_PREFIX).len() >= times).then_some(())
+                },
             )
             .await
             .or_fail_the_test();
@@ -4070,7 +4060,7 @@ mod tests {
         });
 
         outcome.unwrap();
-        told_of_its_own_relay(&host.kept)
+        told_of(&host.kept, OWN_RELAY_EVENTS_PREFIX)
     }
 
     #[cfg(feature = "relay")]
@@ -4079,7 +4069,7 @@ mod tests {
      {
         let told = told_by_a_host_at_its_relay("relay-lost", async |host| {
             host_gone_round_past_its_waits(&host.clock, &host.kept).await;
-            assert_eq!(told_of_its_own_relay(&host.kept), []);
+            assert_eq!(told_of(&host.kept, OWN_RELAY_EVENTS_PREFIX), []);
             host.relay.go_away();
             host.unreached_for_30_s().await;
             host.told_times(1).await;
@@ -4180,7 +4170,7 @@ mod tests {
             host.relay.answer();
             own_relay_connected(&host.endpoint, true).await;
             host_gone_round_past_its_waits(&host.clock, &host.kept).await;
-            assert_eq!(told_of_its_own_relay(&host.kept), []);
+            assert_eq!(told_of(&host.kept, OWN_RELAY_EVENTS_PREFIX), []);
             host.relay.go_away();
             host.unreached_for_30_s().await;
             host.told_times(1).await;
@@ -4256,7 +4246,10 @@ mod tests {
             [(
                 "process.host_line_not_written",
                 Vec::new(),
-                Some("cannot write the host address line: no storage space".to_owned())
+                Some(
+                    "cannot write the host address line: no storage space; the host goes on"
+                        .to_owned()
+                )
             )]
         );
     }
