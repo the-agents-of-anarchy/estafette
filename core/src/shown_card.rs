@@ -421,7 +421,7 @@ fn bytes_of(open_file: File) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The fault of a file too large to be read, of the size.
+/// The fault of a file of `size` bytes, too large to be read.
 fn too_large_to_read(size: u64) -> CardFault {
     CardFault::TooLargeToRead {
         bytes: usize::try_from(size).unwrap_or(usize::MAX),
@@ -744,8 +744,7 @@ pub(crate) mod tests {
         let directory = CardDirectory::new("pipe");
         let path = directory.path(CARD_NAME);
         let pipe = FifoWithNoWriter::made("card");
-        std::fs::rename(pipe.path(), &path).unwrap();
-        std::os::unix::fs::symlink(&path, pipe.path()).unwrap();
+        pipe.moved_to(&path);
         let looked_at = path.clone();
 
         let linked = ended_on_a_thread_within(
@@ -1240,10 +1239,11 @@ pub(crate) mod tests {
 
         zeros(SPEC_MOST_BYTES_READ + 1);
         let size = SPEC_MOST_BYTES_READ + 1;
+        let past_the_cap = size - SPEC_CARD_CAP_BYTES;
         assert_eq!(
             refusal_of(&path),
             format!(
-                "The card {} takes {size} bytes on its way and there is room for fewer than 3049; shorten it by more than 1045528.",
+                "The card {} takes {size} bytes on its way and there is room for fewer than {SPEC_CARD_CAP_BYTES}; shorten it by more than {past_the_cap}.",
                 path.display()
             )
         );

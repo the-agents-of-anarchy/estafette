@@ -462,6 +462,12 @@ impl FifoWithNoWriter {
         self.root.join(FIFO_NAME)
     }
 
+    /// Moves the FIFO to the path and leaves a link where it stood, so that the release on a run-out bound still reaches it.
+    pub fn moved_to(&self, path: &std::path::Path) {
+        std::fs::rename(self.path(), path).unwrap();
+        std::os::unix::fs::symlink(path, self.path()).unwrap();
+    }
+
     fn open_for_writing_to_free_a_reader_blocked_on_it(&self) {
         drop(
             std::fs::OpenOptions::new()
