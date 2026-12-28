@@ -144,6 +144,11 @@ export class StandInPi {
     return whileLoaded(this.#contextOfPi, this.#loading);
   }
 
+  /** Everything pi keeps of the session, on whatever branch. */
+  get kept(): readonly object[] {
+    return [...this.#entries];
+  }
+
   /** The messages of extensions that a person sees on the branch the session goes on with. */
   get shown(): SentMessage[] {
     return this.#branch().filter(isMessage).filter(({ display }) => display);

@@ -7,6 +7,7 @@ import { Scene } from "./scene.ts";
 import { EVENT_WITHIN_MS } from "./stand-in-pi.ts";
 
 const HANDED = { ESTAFETTE_KEY: "the-key-handed-to-pi", ESTAFETTE_INVITATION: "the-invitation-handed-to-pi" };
+const LONGER_THAN_A_START_MS = 10_001;
 /** A line of a shell script that writes, beside the script, the environment it was started with. */
 const WRITES_ITS_ENVIRONMENT = '/usr/bin/env > "$0.environment"';
 
@@ -47,4 +48,22 @@ test("the program asked its version is given no input to wait for", async (t) =>
   await within(EVENT_WITHIN_MS, "/estafette answers", () => scene.pi.type("estafette"));
 
   assert.match(scene.pi.notices[0]!.text, /^program: estafette 0\.2\.1, at /);
+});
+
+test("neither the key nor the invitation stands in a message, in the doctor's words, in the server's entry or in what pi keeps", async (t) => {
+  const scene = await Scene.of(t, { variables: HANDED });
+  const server = await scene.connected();
+  await scene.pi.answerCall("mcp__estafette__join", { name: "ben", new: true }, '{"joined":"ben"}');
+  server.deliver("anna", "one");
+  await scene.pi.until("a request to the model", () => scene.pi.requests.length === 1);
+  await scene.pi.type("estafette");
+  await server.end();
+  await scene.lookFor(LONGER_THAN_A_START_MS);
+  await scene.pi.type("estafette");
+
+  const { mcpServers, requests, notices, kept } = scene.pi;
+  const written = JSON.stringify([[...mcpServers], await scene.pi.sectionsOfARun(), requests, notices, kept]);
+
+  assert.match(written, /does not run[^]*"name":"ben"/);
+  assert.deepEqual(Object.values(HANDED).filter((handed) => written.includes(handed)), []);
 });
