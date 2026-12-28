@@ -27,7 +27,7 @@ use crate::cli::network::{
     ServingCommand, network_to_send_on_help, network_to_serve, network_to_serve_help,
 };
 use crate::cli::placement::{placement_of, registry_reader_at};
-use crate::clock::{MonotonicClock, MonotonicTime, deadline_reached};
+use crate::clock::{MonotonicClock, deadline_reached};
 use crate::config::ConfigError;
 use crate::crypto::GateKey;
 use crate::dirs::{CardsDirectoryOverride, Directories, FileTextReader};
@@ -53,8 +53,9 @@ use crate::node::{
 };
 use crate::payload::{DescribedPayload, OpenedPayload, ZERO_MAC};
 use crate::peers::{Effect, Peer, WordsTaken};
+use crate::session_keys::{KeyLockNotMade, KeyLockRefused, KeyLocks, MemberKey, TakenKey};
 use crate::session_start::SessionNetwork;
-use crate::sidecar::{HeldSidecar, SEED_BYTES, claim};
+use crate::sidecar::{SEED_BYTES, SidecarError, claim};
 use crate::wire::{self, Introduce, IntroduceAck, Message, Version, message_id_text};
 
 /// The name the command line parses the tail command by and its trace writes.
@@ -194,8 +195,9 @@ pub struct ObserverEffects {
     pub interrupted: Interrupted,
 }
 
-/// The side effects only a node that announces itself needs; `test-send` alone reads the nonce source and the inbox start, and the doctor reads the relay probe.
+/// The side effects only a node that announces itself needs; `test-send` alone reads the nonce source, the locks of the keys and the inbox start, and the doctor reads the relay probe.
 pub struct OperatorEffects {
+    pub key_locks: KeyLocks,
     pub fill_probe_nonce: ProbeNonceSource,
     pub probe_relay: RelayCheck,
     pub start_inbox: StartInbox,
@@ -220,6 +222,7 @@ enum Failure {
     },
     Card(CardFailure),
     CardNotMade(String),
+    KeyLockNotMade(KeyLockNotMade),
     Session(ErrorCode),
     NoPresentMember {
         network: Handle,
@@ -248,6 +251,7 @@ impl fmt::Display for Failure {
             Self::KeyFile { path, refusal } => write!(formatter, "{}: {refusal}", path.display()),
             Self::Card(source) => write!(formatter, "{source}"),
             Self::CardNotMade(refusal) => formatter.write_str(refusal),
+            Self::KeyLockNotMade(source) => write!(formatter, "{source}"),
             Self::Session(code) => write!(formatter, "the session did not take the node: {code}"),
             Self::TopicClosed => formatter.write_str("the gossip topic closed"),
             Self::RouterShutdown(source) => {
@@ -301,6 +305,7 @@ impl ObserverCommandError {
             | Failure::KeyFile { .. }
             | Failure::Card(_)
             | Failure::CardNotMade(_)
+            | Failure::KeyLockNotMade(_)
             | Failure::Session(_)
             | Failure::NoPresentMember { .. }
             | Failure::NotDelivered(_)
@@ -381,7 +386,8 @@ async fn run_command(
             let operator = claim_operator_card(
                 directories,
                 filesystem,
-                &*effects.monotonic,
+                &effects.monotonic,
+                &operator_effects.key_locks,
                 network,
                 &effects.fill_seed,
             )
@@ -465,10 +471,10 @@ pub(crate) async fn count_peers_seen(
         .map_err(ObserverCommandError)
 }
 
-/// The reserved operator card as claimed: its name, its held lock and its public mapping.
+/// The reserved operator card as claimed: its name, its key and its public mapping.
 struct OperatorCard {
     name: Handle,
-    held: HeldSidecar,
+    key: TakenKey,
     public: PublicMapping,
 }
 
@@ -493,8 +499,9 @@ async fn send_as_operator(
         fill_probe_nonce,
         probe_relay,
         start_inbox,
+        ..
     } = operator_effects;
-    let card_key = operator.held.secret_key().clone();
+    let card_key = operator.key.secret_key().clone();
     let endpoint = bind_for_network(bind_endpoint, &setup, card_key.clone(), &monotonic).await?;
     let inbox = start_inbox().map_err(Failure::Inbox)?;
     let node = Node::start(
@@ -523,7 +530,7 @@ async fn send_as_operator(
     .map_err(Failure::Node)?;
     let session = Session::new(Arc::clone(&report), monotonic);
     let node = session
-        .claim(operator.name, node, operator.held)
+        .claim(operator.name, node, operator.key)
         .map_err(Failure::Session)?;
     let delivery = node.send(to.as_str(), body).await;
     release_card(&session).await;
@@ -543,7 +550,8 @@ async fn send_as_operator(
 async fn claim_operator_card(
     directories: &Directories,
     filesystem: &(impl NetworkFilesystem + Sync),
-    clock: &dyn MonotonicTime,
+    clock: &MonotonicClock,
+    key_locks: &KeyLocks,
     network: &Handle,
     fill_seed: &SeedSource,
 ) -> Result<OperatorCard, Failure> {
@@ -565,15 +573,23 @@ async fn claim_operator_card(
     }
     let text = filesystem.read_text(&card_file).map_err(unreadable)?;
     let (card, public_key) = judge_card_text(&text, &card_file, network).map_err(Failure::Card)?;
-    let held = claim(&sidecar_file, public_key.as_bytes(), clock)
+    let key_file_refused = |problem: SidecarError| Failure::KeyFile {
+        refusal: key_file_refusal(&problem, directories, network, &name),
+        path: sidecar_file.clone(),
+    };
+    let key_file = claim(&sidecar_file, public_key.as_bytes(), &**clock)
         .await
-        .map_err(|problem| Failure::KeyFile {
-            refusal: key_file_refusal(&problem, directories, network, &name),
-            path: sidecar_file,
+        .map_err(key_file_refused)?;
+    let key = key_locks
+        .take(MemberKey::OfACard(key_file), clock)
+        .await
+        .map_err(|refused| match refused {
+            KeyLockRefused::HeldByAnother => key_file_refused(SidecarError::CardHeld),
+            KeyLockRefused::NotMade(failure) => Failure::KeyLockNotMade(failure),
         })?;
     Ok(OperatorCard {
         name,
-        held,
+        key,
         public: card.into_public(),
     })
 }
@@ -1550,6 +1566,10 @@ pub(crate) mod tests {
                 interrupted,
             };
             let operator_effects = OperatorEffects {
+                key_locks: KeyLocks::in_runtime_directory(
+                    Directories::clone(&self.directories),
+                    Arc::new(wall_clock_ms),
+                ),
                 fill_probe_nonce: Arc::new(|nonce: &mut Nonce| *nonce = PROBE_NONCE),
                 probe_relay: every_relay_answers(),
                 start_inbox: Box::new(move || {
@@ -2260,6 +2280,38 @@ pub(crate) mod tests {
             )
         );
         assert_eq!(String::from_utf8(output).unwrap(), "");
+        drop(lab);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_key_is_handed_in_point_1a_test_send_refuses_while_a_session_that_was_handed_the_operators_key_lives_by_it()
+     {
+        let lab = Lab::new("send-key-held").await;
+        lab.write_network_config(&[]);
+        let sidecar_file = register_operator_card(&lab);
+        let locks = KeyLocks::in_runtime_directory(
+            Directories::clone(&lab.directories),
+            Arc::new(wall_clock_ms),
+        );
+        let _holder = locks.taken_here(OPERATOR_SEED).await;
+
+        let refusal = run(
+            &operator_test_send(),
+            &lab.directories,
+            operating_system_filesystem(),
+            lab.effects(Vec::new(), never_interrupted()),
+            &mut Vec::new(),
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "{}: another running session or `estafette test-send` holds this card: run this again once it has ended",
+                sidecar_file.display()
+            )
+        );
         drop(lab);
     }
 

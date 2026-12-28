@@ -8,6 +8,7 @@ use crate::clock::{MonotonicTime, before_deadline, later_by};
 use crate::errors::ErrorCode;
 use crate::handle::Handle;
 use crate::net::direct::ACK_TIMEOUT;
+use crate::session_keys::KeySource;
 
 /// How long from its start a server asks for the name it was given while another session here has it, since a session is often started again before its old server has ended.
 pub const ASKS_FOR_A_NAME_FOR: Duration = Duration::from_secs(30);
@@ -24,8 +25,11 @@ pub struct JoinAtStart {
 
 /// Where the join at the start stands for the agent.
 enum Standing {
-    /// The join goes on, and a look at the name may have found it in use.
-    UnderWay { name: Handle, was_in_use: bool },
+    /// The join goes on, and a look at the key, which came from the source, may have found it in use.
+    UnderWay {
+        name: Handle,
+        found_in_use: Option<KeySource>,
+    },
     /// The join was refused, which the agent has been told or not yet.
     Refused {
         name: Handle,
@@ -58,17 +62,17 @@ impl JoinAtStart {
             standing: watch::Sender::new(name.map_or(Standing::Settled, |name| {
                 Standing::UnderWay {
                     name,
-                    was_in_use: false,
+                    found_in_use: None,
                 }
             })),
         }
     }
 
-    /// Notes that another session here had the name at a look.
-    pub fn name_was_in_use(&self) {
+    /// Notes that another session here had the key, which came from the source, at a look.
+    pub fn key_was_in_use(&self, key: KeySource) {
         self.standing.send_modify(|standing| {
-            if let Standing::UnderWay { was_in_use, .. } = standing {
-                *was_in_use = true;
+            if let Standing::UnderWay { found_in_use, .. } = standing {
+                *found_in_use = Some(key);
             }
         });
     }
@@ -125,12 +129,11 @@ impl JoinAtStart {
         before_deadline(clock, Some(waits_until), self.ended()).await;
         let mut told = Ok(());
         self.standing.send_if_modified(|standing| match standing {
-            Standing::UnderWay { name, was_in_use } => {
+            Standing::UnderWay { name, found_in_use } => {
                 let name = name.clone();
-                told = Err(if *was_in_use {
-                    ErrorCode::NameStillInUse { name }
-                } else {
-                    ErrorCode::StillJoining { name }
+                told = Err(match *found_in_use {
+                    Some(key) => ErrorCode::NameStillInUse { name, key },
+                    None => ErrorCode::StillJoining { name },
                 });
                 false
             }

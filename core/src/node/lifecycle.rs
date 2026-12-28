@@ -13,8 +13,7 @@ use crate::event::{ProcessEvent, RunRecord};
 use crate::handle::{Handle, LocalHandle};
 use crate::net::endpoint::SHUTDOWN_BOUND;
 use crate::node::presence::Node;
-use crate::session_keys::TakenKey;
-use crate::sidecar::ReleasedSidecar;
+use crate::session_keys::{ReleasedKeyLock, TakenKey};
 
 const STANDARD_INPUT_CHUNK_BYTES: usize = 8192;
 
@@ -59,14 +58,6 @@ impl DepartureWaitEnd {
     }
 }
 
-/// What a stopping session has left of its key, by which it can learn that another one goes on as the same member.
-enum KeyLetGo {
-    /// The key file of a card, whose lock another session takes, or the failure that left none to look at.
-    OfACard(io::Result<ReleasedSidecar>),
-    /// A handed key, of which no word comes yet that another session has it.
-    Handed,
-}
-
 /// The card this session claimed and the effective handle its node assigned itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimedCard {
@@ -108,13 +99,13 @@ impl Session {
     ///
     /// # Errors
     /// `ErrorCode::AlreadyJoined` when a card is claimed, `ErrorCode::SessionEnding` when the session is stopping.
-    pub fn claim(
+    pub(crate) fn claim(
         &self,
         card: Handle,
         node: Node,
-        key: impl Into<TakenKey>,
+        key: TakenKey,
     ) -> Result<Arc<Node>, ErrorCode> {
-        let (node, identity) = self.claimed_by(card, node, key.into())?;
+        let (node, identity) = self.claimed_by(card, node, key)?;
         self.record(ProcessEvent::Claimed(identity));
         Ok(node)
     }
@@ -230,7 +221,8 @@ impl Session {
         if claimed.node.start_stopping() {
             self.record(ProcessEvent::DepartureHandedOver);
         }
-        let let_go = self.let_go_of(claimed.key);
+        let let_go = claimed.key.release();
+        self.record(ProcessEvent::LockReleased);
         claimed.node.rewrite_configuration_if_newer();
         claimed.node.drop_held_connections();
         self.record(ProcessEvent::HeldConnectionsDropped);
@@ -248,24 +240,12 @@ impl Session {
             .await;
     }
 
-    /// Lets the key go, releasing the lock of the one that has a lock.
-    fn let_go_of(&self, key: TakenKey) -> KeyLetGo {
-        match key {
-            TakenKey::OfACard(lock) => {
-                let released = lock.release();
-                self.record(ProcessEvent::LockReleased);
-                KeyLetGo::OfACard(released)
-            }
-            TakenKey::Handed(_) => KeyLetGo::Handed,
-        }
-    }
-
     /// Waits the departure wait, or until another process has claimed the card or speaks under its key as one that joined later, whose connections this one's would stand in the way of, and says how long that took and which of the two ended it.
     async fn wait_to_depart(
         &self,
         successor_heard: impl Future<Output = ()>,
         departure_wait: Duration,
-        let_go: KeyLetGo,
+        let_go: io::Result<ReleasedKeyLock>,
     ) -> (Duration, DepartureWaitEnd) {
         let began = self.monotonic.now();
         let end = tokio::select! {
@@ -298,11 +278,11 @@ impl Session {
     }
 }
 
-/// Waits until another process goes on as the member of the key let go, for ever where none can be seen to: after a failed release or a failed look at the lock of a card, and with a handed key.
-async fn claimed_again(let_go: KeyLetGo, clock: &dyn MonotonicTime) {
+/// Waits until another process of this machine goes on as the member of the key let go, for ever where none can be seen to, after a failed release or a failed look at the lock.
+async fn claimed_again(let_go: io::Result<ReleasedKeyLock>, clock: &dyn MonotonicTime) {
     let is_claim_seen = match let_go {
-        KeyLetGo::OfACard(Ok(released)) => released.claimed_again(clock).await.is_ok(),
-        KeyLetGo::OfACard(Err(_)) | KeyLetGo::Handed => false,
+        Ok(released) => released.claimed_again(clock).await.is_ok(),
+        Err(_unreleased) => false,
     };
     if !is_claim_seen {
         std::future::pending::<()>().await;
@@ -395,7 +375,6 @@ mod tests {
     use crate::node::{Delivery, Undelivered};
     use crate::peers::{Peer, Status};
     use crate::port_for_one_test::port_for_one_test;
-    use crate::session_keys::tests::handed_key;
     use crate::sidecar;
     use crate::stream_items::join_all;
     use crate::test_clocks::{CLAIM_LOOK_WAITER, StandingClock};
@@ -915,20 +894,13 @@ mod tests {
             first,
             mut session,
             mut endpoint,
-            sidecar_path,
             ..
         } = second;
         let mut inbox_of_the_last = None;
         for start in 0..times {
             let stopping = run(&session, LONG_DEPARTURE_WAIT);
             stopping.input_ended.send(()).unwrap();
-            let lock = sidecar::claim(
-                &sidecar_path,
-                card(SECOND_SEED).as_bytes(),
-                &crate::clock::RuntimeClock,
-            )
-            .await
-            .unwrap();
+            let lock = scratch.key_locks().taken_here(SECOND_SEED).await;
             clock.moved_through_the_looks_that_tell_a_claim().await;
             let exit = answered_within(
                 CONNECTION_WAIT,
@@ -1123,13 +1095,7 @@ mod tests {
         let scratch = Scratch::new(tag).await;
         let stopping =
             stopping_with_an_unanswered_dial(&scratch, placement, LONG_DEPARTURE_WAIT).await;
-        let _claimed_by_another = sidecar::claim(
-            &stopping.second.sidecar_path,
-            card(SECOND_SEED).as_bytes(),
-            &RuntimeClock,
-        )
-        .await
-        .unwrap();
+        let _claimed_by_another = scratch.key_locks().taken_here(SECOND_SEED).await;
         stopping
             .clock
             .moved_through_the_looks_that_tell_a_claim()
@@ -1510,18 +1476,12 @@ mod tests {
 
         assert!(!sidecar::is_held(&second.sidecar_path).unwrap());
         assert!(!stopping.exit.is_finished());
-        sidecar::claim(
-            &second.sidecar_path,
-            card(SECOND_SEED).as_bytes(),
-            &crate::clock::RuntimeClock,
-        )
-        .await
-        .unwrap();
+        scratch.key_locks().taken_here(SECOND_SEED).await;
         drop(scratch);
     }
 
     #[tokio::test]
-    async fn a_key_is_handed_in_point_1_a_session_with_a_handed_key_stops_through_its_whole_departure_wait_and_lets_no_lock_go()
+    async fn a_key_is_handed_in_point_1a_a_session_with_a_handed_key_that_nobody_takes_again_lets_its_lock_go_and_stops_through_its_whole_departure_wait()
      {
         let scratch = Scratch::new("handed-key-stop").await;
         let (first, second) = start_pair(&scratch).await;
@@ -1535,7 +1495,7 @@ mod tests {
             .claim(
                 card_named(SECOND_CARD),
                 second.node,
-                TakenKey::Handed(handed_key(SECOND_SEED)),
+                scratch.key_locks().taken_here(SECOND_SEED).await,
             )
             .unwrap();
         recorded_so_far(&mut recorded);
@@ -1553,12 +1513,56 @@ mod tests {
             vec![
                 ("process.input_ended", vec![]),
                 ("process.departure_handed_over", vec![]),
+                ("process.lock_released", vec![]),
                 ("process.held_connections_dropped", vec![]),
                 (
                     "process.departure_wait_over",
                     vec![("wait_ms", serde_json::Value::from(SHORT_DEPARTURE_WAIT_MS))]
                 ),
             ]
+        );
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_key_is_handed_in_point_1a_a_stopping_session_takes_a_lock_on_the_key_file_of_its_card_for_no_claim_of_its_key()
+     {
+        let scratch = Scratch::new("key-file-lock").await;
+        let _apart_from_child_spawns =
+            crate::test_waits::kept_apart_from_child_spawns_across_awaits().await;
+        let (record, mut recorded) = recorded_events();
+        let (second, clock) = claimed_second_recording_to(&scratch, record).await;
+        let stopping = run(&second.session, TEST_DEPARTURE_WAIT);
+        stopping.input_ended.send(()).unwrap();
+        let _taken_by_an_older_version = sidecar::claim(
+            &second.sidecar_path,
+            card(SECOND_SEED).as_bytes(),
+            &RuntimeClock,
+        )
+        .await
+        .unwrap();
+
+        clock.moved_through_the_looks_that_tell_a_claim().await;
+        clock
+            .asked_to_wake(
+                CLAIM_LOOK_WAITER,
+                later_by(clock.now(), BUILT_CLAIM_LOOK_INTERVAL),
+            )
+            .await;
+        clock.move_forward(TEST_DEPARTURE_WAIT);
+        stopping.exit.await.unwrap();
+
+        assert_eq!(
+            recorded_so_far(&mut recorded).pop(),
+            Some((
+                DEPARTURE_WAIT_OVER,
+                vec![(
+                    "wait_ms",
+                    serde_json::Value::from(
+                        u64::try_from(TEST_DEPARTURE_WAIT.as_millis()).unwrap()
+                    )
+                )]
+            ))
         );
         drop(scratch);
     }
@@ -2936,7 +2940,7 @@ mod tests {
             session.wait_to_depart(
                 std::future::pending(),
                 TEST_DEPARTURE_WAIT,
-                KeyLetGo::OfACard(Err(io::Error::other("the lock was not let go"))),
+                Err(io::Error::other("the lock was not let go")),
             ),
             pass_the_departure_wait(&clock, TEST_DEPARTURE_WAIT),
         );
@@ -2955,9 +2959,7 @@ mod tests {
         let mut waiting = Box::pin(session.wait_to_depart(
             std::future::pending(),
             TEST_DEPARTURE_WAIT,
-            KeyLetGo::OfACard(Ok(
-                lock.release().unwrap().whose_looks_keep_the_lock_and_fail(),
-            )),
+            Ok(lock.release().unwrap().whose_looks_keep_the_lock_and_fail()),
         ));
 
         let (ended_at_the_failed_look, ()) = tokio::join!(

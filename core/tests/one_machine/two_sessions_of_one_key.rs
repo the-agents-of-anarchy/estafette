@@ -7,7 +7,7 @@ use std::time::Duration;
 use estafette::payload::seal_payload;
 use estafette::session_keys::HandedKey;
 use estafette::wire::{Addr, Payload, Presence, Version, WirePublicKey};
-use estafette_trace_reader::TraceLine;
+use estafette_trace_reader::{TraceLine, WallMs};
 use iroh::SecretKey;
 use serde_json::{Value, json};
 
@@ -17,6 +17,7 @@ use crate::events_lines::{
 };
 use crate::full_card::full_card;
 use crate::local_network::CAROL;
+use crate::mcp_server::{JOIN_TOOL, PRESENCE_WAIT, call_succeeded, here, join_arguments};
 use crate::member::Member;
 use crate::payload_placeholders::{UNSET_MAC, UNSIGNED, wall_clock_ms};
 use crate::scratch_machine::Card;
@@ -35,10 +36,14 @@ const FIRST_LINE_OF_THE_LATER: &str = "anna, on the server";
 const SUPERSEDED_EVENT: &str = "process.superseded";
 const JOINED_FIELD: &str = "joined";
 const PAYLOAD_BROADCAST_EVENT: &str = "gossip.payload_broadcast";
+/// The event a session records when its join is refused.
+const CLAIM_REFUSED_EVENT: &str = "process.claim_refused";
 /// The observer wait (3000 ms) and the 2000 ms over which the later session is heard, or, where the one gossip link is lost, the 15 s of silence and a rebind twice over, with slack.
 const LEFT_WITHIN: Duration = Duration::from_secs(60);
 /// The observer wait (3000 ms), or the 10 s between two looks at a card's file and between two states of it going out, with slack.
 const SHOWN_WITHIN: Duration = Duration::from_secs(40);
+/// How long after a second session was refused the first is asked whether it is still the member: past the 3 seconds in which it left to one that was let in.
+const STAYS_FOR: Duration = Duration::from_secs(5);
 
 /// A network with a host whose member anna is handed one key in each session it starts.
 struct AnnaInTwoSessions {
@@ -149,6 +154,15 @@ fn told_to_be_here_with(text: &str) -> (Value, Value) {
     (json!("here"), json!(text))
 }
 
+/// The names of the events recorded since the session bound an endpoint, which every later line names and without which nothing is dialed or sent.
+fn events_since_an_endpoint(lines: Vec<TraceLine>) -> Vec<String> {
+    lines
+        .into_iter()
+        .filter(|line| line.node.is_some())
+        .map(|line| line.event)
+        .collect()
+}
+
 /// The kinds of the payloads the session broadcast after it had left to the later one.
 fn broadcast_since_it_left(lines: Vec<TraceLine>) -> Vec<Value> {
     lines
@@ -170,6 +184,7 @@ fn a_key_is_handed_in_points_8_and_11_of_two_sessions_with_a_full_card_each_the_
 
     let mut earlier = anna.session_showing(&file_of_the_earlier);
     anna.is_shown_to(&mut carol, &card_of_the_earlier);
+    anna.network.network.move_to_another_runtime_directory();
     let later = anna.session_showing(&file_of_the_later);
     let left = earlier.wait_for_event(SUPERSEDED_EVENT, LEFT_WITHIN);
     anna.is_shown_to(&mut carol, &card_of_the_later);
@@ -191,4 +206,32 @@ fn a_key_is_handed_in_points_8_and_11_of_two_sessions_with_a_full_card_each_the_
     });
     assert_eq!(broadcast, Vec::<Value>::new());
     drop(later);
+}
+
+#[test]
+fn a_key_is_handed_in_point_1a_a_second_session_of_the_same_environment_is_refused_under_another_name_and_the_first_is_here_and_gets_a_message_five_seconds_later()
+ {
+    let (anna, mut carol) = AnnaInTwoSessions::beside_carol("onelock");
+    let mut first = anna.network.member_claiming(&anna.anna);
+    carol.server_mut().peer_within(ANNA, PRESENCE_WAIT, here);
+
+    let mut second = anna.network.network.start_member();
+    let refused = second
+        .server_mut()
+        .call(JOIN_TOOL, &join_arguments("helper"));
+    carol.wait_for_time_to_pass(WallMs(wall_clock_ms()), STAYS_FOR);
+    let listed = carol.server_mut().call("peers", &json!({}));
+    let sent = carol.server_mut().send(ANNA, "still here?");
+    let since_an_endpoint = second.wait_until(CLAIM_REFUSED_EVENT, PRESENCE_WAIT, |lines| {
+        lines
+            .iter()
+            .any(|line| line.event == CLAIM_REFUSED_EVENT)
+            .then(|| events_since_an_endpoint(lines))
+    });
+
+    assert_eq!(refused["code"], json!("name_in_use"), "{refused}");
+    assert_eq!(since_an_endpoint, Vec::<String>::new());
+    assert_eq!(listed["here"], json!([{ "name": ANNA }]), "{listed}");
+    assert!(call_succeeded(&sent), "{sent}");
+    first.wait_for_inbox_body("still here?", PRESENCE_WAIT);
 }

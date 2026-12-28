@@ -52,11 +52,11 @@ use estafette::net::placement::{EndpointNotBound, EndpointPlacement};
 use estafette::net::relay_check::{RelayCheck, relay_check_as_a_member};
 use estafette::net::way_to_relays::{WayOut, WayToRelays};
 use estafette::node::{DoctorCommand, Exit, Network, NodeEffects, NodeError, ShutdownSignal};
-use estafette::session_keys::{HandedKey, HandedKeyInvalid, SessionKeys};
+use estafette::session_keys::{HandedKey, HandedKeyInvalid, KeyLockNotMade, KeyLocks, SessionKeys};
 use estafette::session_start::{SessionNetwork, SessionStart};
 use estafette::trace::iroh_lines::{self, IrohLinesRefused};
 use estafette::trace::{
-    LOCATION_SALT_BYTES, LocationSalt, RUN_ID_BYTES, RunId, Trace, TraceBounds, TraceClocks,
+    Clock, LOCATION_SALT_BYTES, LocationSalt, RUN_ID_BYTES, RunId, Trace, TraceBounds, TraceClocks,
     TraceEffects, TraceRefused, TraceStop,
 };
 use estafette::wire::Nonce;
@@ -188,6 +188,7 @@ enum CommandLineFailure {
     HandedKey(HandedKeyInvalid),
     Runtime(io::Error),
     InboxSocket(InboxSocketError),
+    KeyLockNotMade(KeyLockNotMade),
     Observer(ObserverCommandError),
     SignalNotHeard {
         signal: &'static str,
@@ -216,6 +217,7 @@ impl fmt::Display for CommandLineFailure {
             Self::HandedKey(source) => write!(formatter, "{source}"),
             Self::Runtime(source) => write!(formatter, "cannot start the async runtime: {source}"),
             Self::InboxSocket(source) => write!(formatter, "{source}"),
+            Self::KeyLockNotMade(source) => write!(formatter, "{source}"),
             Self::Observer(source) => write!(formatter, "{source}"),
             Self::SignalNotHeard { signal, source } => write!(
                 formatter,
@@ -254,6 +256,7 @@ impl CommandLineFailure {
             | Self::NetworkRefused(_)
             | Self::Runtime(_)
             | Self::InboxSocket(_)
+            | Self::KeyLockNotMade(_)
             | Self::SignalNotHeard { .. }
             | Self::Doctor(_)
             | Self::RelayTrust(_)
@@ -974,8 +977,18 @@ fn serve_mcp(
             inbox_recorder(Arc::clone(&process.record)),
         )
         .map_err(CommandLineFailure::InboxSocket)?;
+        let key_locks = KeyLocks::in_runtime_directory(directories, wall_clock_of(&process))
+            .once_tried()
+            .map_err(CommandLineFailure::KeyLockNotMade)?;
         let signals = forward_shutdown_signals()?;
-        let effects = server_effects(Arc::new(inbox), process, placement, &start.keys, doctor)?;
+        let effects = server_effects(
+            Arc::new(inbox),
+            key_locks,
+            process,
+            placement,
+            &start.keys,
+            doctor,
+        )?;
         Ok(mcp::serve(
             tokio::io::stdin(),
             tokio::io::stdout(),
@@ -1055,9 +1068,10 @@ fn relay_check_of(process: &ProcessRecord) -> Result<RelayCheck, CommandLineFail
     .map_err(CommandLineFailure::RelayTrust)
 }
 
-/// The side effects of the MCP server and its node: the clocks, a secure random source, the question asked of relays, the endpoint binding where the placement says and recording its transport to the process, the run record, the command that checks the network, and the reading of every kept member's key where the session's own is kept beside them and the placement calls for it.
+/// The side effects of the MCP server and its node: the clocks, a secure random source, the question asked of relays, the locks of the keys, the endpoint binding where the placement says and recording its transport to the process, the run record, the command that checks the network, and the reading of every kept member's key where the session's own is kept beside them and the placement calls for it.
 fn server_effects(
     inbox: Arc<InboxSocket>,
+    key_locks: KeyLocks,
     process: ProcessRecord,
     placement: EndpointPlacement,
     keys: &SessionKeys,
@@ -1065,7 +1079,7 @@ fn server_effects(
 ) -> Result<ServerEffects, CommandLineFailure> {
     Ok(ServerEffects {
         node: NodeEffects {
-            clock: Arc::new(recording_wall_clock(Arc::clone(&process.record))),
+            clock: wall_clock_of(&process),
             monotonic: Arc::new(RuntimeClock),
             fill_probe_nonce: Arc::new(|nonce: &mut Nonce| fill_with_secure_random_bytes(nonce)),
             report: Arc::clone(&process.record),
@@ -1090,8 +1104,14 @@ fn server_effects(
                 &process,
             )
         }),
+        key_locks,
         time_zone: Arc::new(jiff::tz::TimeZone::system),
     })
+}
+
+/// The wall clock of the process, whose reading before the epoch goes to its run record.
+fn wall_clock_of(process: &ProcessRecord) -> Clock {
+    Arc::new(recording_wall_clock(Arc::clone(&process.record)))
 }
 
 /// The wall clock handed to a node: milliseconds since the Unix epoch, holding its last reading when the machine's clock is set back before the epoch.
@@ -1299,8 +1319,9 @@ fn observer_effects(
     let record = Arc::clone(&process.record);
     let accept_record = Arc::clone(&record);
     let process = process.clone();
+    let clock: Clock = Arc::new(clock);
     let effects = ObserverEffects {
-        clock: Arc::new(clock),
+        clock: Arc::clone(&clock),
         monotonic: Arc::new(RuntimeClock),
         fill_seed: Arc::new(|seed: &mut [u8; RANDOM_BYTES_PER_SECRET_KEY]| {
             fill_with_secure_random_bytes(seed);
@@ -1316,6 +1337,7 @@ fn observer_effects(
         interrupted,
     };
     let operator_effects = OperatorEffects {
+        key_locks: KeyLocks::in_runtime_directory(Directories::clone(&directories), clock),
         fill_probe_nonce: Arc::new(|nonce: &mut Nonce| fill_with_secure_random_bytes(nonce)),
         probe_relay,
         start_inbox: Box::new(move || {

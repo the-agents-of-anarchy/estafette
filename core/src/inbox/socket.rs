@@ -830,6 +830,33 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn a_key_is_handed_in_point_1a_a_start_that_clears_dead_sockets_leaves_the_lock_of_every_key_held_or_not()
+     {
+        let directories = scratch_directories("locks");
+        let dead = directories.inbox_socket_file(DEAD_PROCESS_ID);
+        fs::write(&dead, b"").unwrap();
+        let locks = [1, 2]
+            .map(|seed| iroh::SecretKey::from_bytes(&[seed; crate::crypto::KEY_LEN]).public())
+            .map(|public_key| directories.key_lock_file(&public_key));
+        let [held, _free] = locks
+            .each_ref()
+            .map(|path| fs::File::create_new(path).unwrap());
+        held.lock().unwrap();
+
+        let _socket = InboxSocket::start(
+            &directories,
+            OWN_PROCESS_ID,
+            &RunningProcesses(vec![OWN_PROCESS_ID]),
+            Arc::new(RuntimeClock),
+            |_failure| {},
+        )
+        .unwrap();
+
+        assert!(!dead.exists());
+        assert!(locks.iter().all(|path| path.exists()));
+    }
+
+    #[tokio::test]
     async fn spec_3_3_start_keeps_a_socket_it_may_not_connect_to_since_nothing_shows_it_is_dead() {
         let directories = scratch_directories("closed-to-us");
         let closed = directories.inbox_socket_file(DEAD_PROCESS_ID);

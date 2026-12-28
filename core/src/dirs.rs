@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::handle::Handle;
+use crate::keys::render_public_key;
 pub use estafette_private_entry::ProcessUserUnknown;
 use estafette_private_entry::{
     EntryFacts, ITSELF_FROM_INSIDE, is_unsafe_directory, process_user_id,
@@ -24,6 +25,7 @@ pub use estafette_trace::{
     TraceDirectory, TraceFileKind, TraceFiles, events_trace_file_name, raw_trace_file_name,
     rolled_over_trace_file, trace_file_of,
 };
+use iroh::PublicKey;
 
 const CONFIG_HOME_UNDER_HOME: &str = ".config";
 const SYSTEM_TEMPORARY_DIRECTORY: &str = "/tmp";
@@ -40,6 +42,9 @@ const CERTIFICATE_EXTENSION: &str = "cert";
 const LAST_RECORD_TIMESTAMP_EXTENSION: &str = "ts";
 const CERTIFICATE_CACHE_EXTENSION: &str = "certs";
 const INBOX_SOCKET_EXTENSION: &str = "sock";
+const KEY_LOCK_EXTENSION: &str = "lock";
+/// The name, which no key has, of the file that shows whether a lock can be made beside the inbox sockets.
+const KEY_LOCK_TRIAL: &str = "trial";
 
 /// The operations on directories that `Directories::establish` performs, supplied by the composition root.
 pub trait DirectoryFilesystem {
@@ -517,6 +522,23 @@ impl Directories {
     pub fn inbox_socket_file(&self, process_id: u32) -> PathBuf {
         self.runtime
             .join(format!("{process_id}.{INBOX_SOCKET_EXTENSION}"))
+    }
+
+    /// The file whose lock the one session of the member with the public key holds on this machine.
+    #[must_use]
+    pub(crate) fn key_lock_file(&self, public_key: &PublicKey) -> PathBuf {
+        self.key_lock_path(&render_public_key(public_key))
+    }
+
+    /// The file by whose lock a start tells whether one can be made.
+    #[must_use]
+    pub(crate) fn key_lock_trial_file(&self) -> PathBuf {
+        self.key_lock_path(KEY_LOCK_TRIAL)
+    }
+
+    /// The path of the lock file of the name in the runtime directory.
+    fn key_lock_path(&self, name: &str) -> PathBuf {
+        self.runtime.join(format!("{name}.{KEY_LOCK_EXTENSION}"))
     }
 
     /// The path of the card's file of the extension in the network's cards directory.

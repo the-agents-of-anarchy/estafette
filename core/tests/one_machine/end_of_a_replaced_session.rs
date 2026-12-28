@@ -45,6 +45,7 @@ fn doubled_key_decision_8_the_earlier_session_says_at_every_tool_that_it_left_an
 
     let key = HandedKey::of(network.card_key(&amy_card));
     network.set_variable(KEY_VARIABLE, key.text().into());
+    network.move_to_another_runtime_directory();
     let mut later = hosted.member_claiming(&amy_card);
     earlier.wait_for_event(SUPERSEDED_EVENT, SUPERSEDED_WITHIN);
 

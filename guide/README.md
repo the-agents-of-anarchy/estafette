@@ -211,7 +211,7 @@ The way back brings the key from the machine she is on, so the machine she left 
 
 ### Two sessions with one key
 
-End the old session before you start the new one. Two sessions that run with one key are one member.
+End the old session before you start the new one. Two sessions that run with one key are one member. On one machine the newer one is refused at its `join`; what follows is about two machines, or two containers that share no runtime directory.
 
 The older one, which is the one that joined first by its machine's clock, mostly leaves the network by itself within seconds. One that had been started less than a minute before the newer one, or whose machine slept meanwhile, may stay for minutes, and one with a single other member or host in reach does stay: a message to the member then reaches the one or the other, so none is lost.
 
@@ -745,7 +745,7 @@ If `curl https://relay.example.com/healthz` still reports a TLS error after some
 
 ### Try it without an agent
 
-These commands play the second agent, on one machine or on two. If no session has run here, you have joined no network here, and `ESTAFETTE_INVITATION` is not set, first run `estafette network create local`. Create a card, then start in a terminal the program that an agent would start. Where `ESTAFETTE_KEY` is set, as in a [container](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#run-sessions-in-containers), leave `create-card` out: the session needs no card. Where `ben` has a card already, as after [Name your agents](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#name-your-agents), `create-card` says that it `already exists` and leaves it: go on.
+These commands play the second agent, on one machine or on two. If no session has run here, you have joined no network here, and `ESTAFETTE_INVITATION` is not set, first run `estafette network create local`. Create a card, then start in a terminal the program that an agent would start. Where `ESTAFETTE_KEY` is set, as in a [container](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#run-sessions-in-containers), write `env -u ESTAFETTE_KEY estafette mcp local` for the second line, because the agent there already lives by that key, and a key has one session on a machine. Where `ben` has a card already, as after [Name your agents](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#name-your-agents), `create-card` says that it `already exists` and leaves it: go on.
 
 ```sh
 estafette create-card local ben

@@ -18,6 +18,7 @@ use crate::dirs::{
 };
 use crate::errors::{CardsKeptAway, DoctorCommand, ErrorCode};
 use crate::handle::Handle;
+use crate::session_keys::KeySource;
 use crate::sidecar::{self, HeldSidecar, SidecarError};
 
 /// Where a session gets the key of a name, new or kept, and what the others are shown with it.
@@ -115,7 +116,7 @@ impl CardFiles {
     /// The error code of a key file that could not be claimed: `name_in_use` for a lock still taken, `sidecar_invalid` for anything else.
     fn claim_refusal(&self, refusal: &SidecarError) -> ErrorCode {
         match refusal {
-            SidecarError::CardHeld => ErrorCode::NameInUse,
+            SidecarError::CardHeld => ErrorCode::NameInUse(KeySource::CardFile),
             SidecarError::Invalid(_) | SidecarError::Io(_) => ErrorCode::SidecarInvalid {
                 doctor: self.doctor_command(),
             },

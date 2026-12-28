@@ -268,6 +268,7 @@ mod tests {
     };
     use crate::payload::{OpenError, ZERO_SIGNATURE, open_request, seal_response};
     use crate::peers::Status;
+    use crate::session_keys::KeySource;
     use crate::test_waits::{
         OrFailTheTest, PROBE_NONCE, answered_at_once, answered_within, found_within,
         next_recorded_meeting, record_dropping_every_event, recorded_events, wall_clock_ms,
@@ -1348,7 +1349,8 @@ mod tests {
                 in_the_way: crate::dirs::InTheWay::TheOneNamed,
                 elsewhere: String::new(),
             }),
-            ErrorCode::NameInUse,
+            ErrorCode::NameInUse(KeySource::CardFile),
+            ErrorCode::NameInUse(KeySource::Handed),
             ErrorCode::CardInvalid {
                 doctor: doctor_of_the_default_cards("acme"),
             },

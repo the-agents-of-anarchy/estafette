@@ -198,6 +198,15 @@ impl LocalNetwork {
             .push((name, value));
     }
 
+    /// Gives every later run of the binary a runtime directory of its own, as a container has, where no session before it holds a key.
+    #[cfg(feature = "relay")]
+    pub fn move_to_another_runtime_directory(&self) {
+        const RUNTIME_DIRECTORY_VARIABLE: &str = "XDG_RUNTIME_DIR";
+        const ANOTHER_RUNTIME_DIRECTORY: &str = "r2";
+        let elsewhere = self.machine.root.join(ANOTHER_RUNTIME_DIRECTORY);
+        self.set_variable(RUNTIME_DIRECTORY_VARIABLE, elsewhere.into_os_string());
+    }
+
     /// Starts a node standing in for a bootstrap host under the key, homed on the relay.
     #[cfg(feature = "relay")]
     pub fn stand_in_host_at_relay(&self, key: SecretKey, relay: RelayUrl) -> ScriptedNode {

@@ -1683,6 +1683,7 @@ pub(super) mod tests {
     use crate::node::peer_rows::ANY_DIRECT_ANSWER_WITHIN;
     use crate::peers::Status;
     use crate::seeded_draws::Draws;
+    use crate::session_keys::{KeyLocks, TakenKey};
     use crate::shown_card::tests::{
         CARD_NAME, CHANGED_AT, CHANGED_AT_AS_TOLD_HERE, CardDirectory, HeldDisk, test_zone,
         write_changed_at,
@@ -1911,10 +1912,7 @@ pub(super) mod tests {
             }
         }
 
-        pub(in crate::node) async fn locked_card(
-            &self,
-            seed: u8,
-        ) -> (PathBuf, crate::sidecar::HeldSidecar) {
+        pub(in crate::node) async fn locked_card(&self, seed: u8) -> (PathBuf, TakenKey) {
             let sidecar_path = self.root.join(format!("{seed}-sidecar"));
             crate::sidecar::create_card(
                 &self.root.join(format!("{seed}-card.toml")),
@@ -1930,7 +1928,12 @@ pub(super) mod tests {
             )
             .await
             .unwrap();
-            (sidecar_path, held)
+            (sidecar_path, self.key_locks().taken_with(held).await)
+        }
+
+        /// The locks of this machine's keys, as every session here looks at them.
+        pub(in crate::node) fn key_locks(&self) -> KeyLocks {
+            KeyLocks::in_runtime_directory(self.directories.clone(), Arc::new(wall_clock_ms))
         }
 
         fn network_file(&self, seed: u8) -> PathBuf {

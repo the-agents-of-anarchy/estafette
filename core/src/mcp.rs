@@ -48,7 +48,7 @@ use crate::node::{
 };
 use crate::note::{Note, Notes};
 use crate::peers::{MetMember, Peer, Status};
-use crate::session_keys::{KeyAsked, KeyToTake, MemberToJoin, SessionKeys, TakenKey};
+use crate::session_keys::{KeyAsked, KeyLocks, KeyToTake, MemberToJoin, SessionKeys, TakenKey};
 use crate::session_start::{SessionNetwork, SessionStart};
 use crate::shown_card::{
     CARD_FIELD, CardOfAMember, CardRefused, LinkedCard, TimeZoneNow, WRITTEN_FIELD,
@@ -116,6 +116,8 @@ pub struct ServerEffects {
     pub node: NodeEffects,
     /// Binds the node's endpoint at the join.
     pub bind_endpoint: BindEndpoint,
+    /// The locks by which a key has one session on this machine.
+    pub key_locks: KeyLocks,
     /// The zone this machine tells its time in now.
     pub time_zone: TimeZoneNow,
 }
@@ -393,7 +395,8 @@ impl Server {
             | ErrorCode::NotJoinedAtStart { .. }
             | ErrorCode::CardNameUnknown { .. }
             | ErrorCode::CardsOutOfReach(_)
-            | ErrorCode::NameInUse
+            | ErrorCode::NameInUse(_)
+            | ErrorCode::KeyLockNotMade(_)
             | ErrorCode::CardInvalid { .. }
             | ErrorCode::CardNotCreated { .. }
             | ErrorCode::SidecarInvalid { .. }
@@ -513,7 +516,7 @@ impl Server {
             }
             Err(ErrorCode::NotJoined) => {
                 let member = member_to_join_as(&name, asked)?;
-                let key = member.take_key(&*self.effects.node.monotonic).await?;
+                let key = self.key_taken_of(&member).await?;
                 self.join_at_start.make_way().await;
                 self.refuse_a_second_name(&name)?;
                 let linked = match linked {
@@ -551,12 +554,12 @@ impl Server {
     ) -> Result<Result<Arc<Node>, Overruled>, JoinRefusal> {
         loop {
             let member = member_to_join_as(name, self.start.keys.of_a_kept_member())?;
-            match member.take_key(&*self.effects.node.monotonic).await {
-                Err(ErrorCode::NameInUse)
+            match self.key_taken_of(&member).await {
+                Err(ErrorCode::NameInUse(key))
                     if self.effects.node.monotonic.now() < asks_until
                         && !self.join_at_start.is_overruled() =>
                 {
-                    self.join_at_start.name_was_in_use();
+                    self.join_at_start.key_was_in_use(key);
                 }
                 taken => {
                     let key = taken?;
@@ -567,6 +570,13 @@ impl Server {
                 }
             }
         }
+    }
+
+    /// The member's key taken for this process, by the locks of this machine.
+    async fn key_taken_of(&self, member: &MemberToJoin<'_>) -> Result<TakenKey, ErrorCode> {
+        member
+            .take_key(&self.effects.key_locks, &self.effects.node.monotonic)
+            .await
     }
 
     /// The file at the path linked as this member's card, refused with what that leaves undone.
@@ -1837,6 +1847,7 @@ pub mod tests {
     use crate::payload::{ZERO_MAC, ZERO_SIGNATURE, open_request, seal_request, seal_response};
     use crate::port_for_one_test::port_for_one_test;
     use crate::seeded_draws::Draws;
+    use crate::session_keys::KeySource;
     use crate::session_keys::tests::handed_key;
     use crate::shown_card::CardFault;
     use crate::sidecar;
@@ -2460,6 +2471,10 @@ pub mod tests {
                 doctor: crate::errors::tests::doctor_of_the_default_cards(NETWORK),
             },
             bind_endpoint: plan.bind_endpoint,
+            key_locks: KeyLocks::in_runtime_directory(
+                machine.directories(),
+                Arc::new(wall_clock_ms),
+            ),
             time_zone: Arc::new(test_zone),
         };
         (start, effects)
@@ -4107,6 +4122,42 @@ pub mod tests {
                 "{tool}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_key_is_handed_in_point_1a_a_call_made_while_the_handed_key_is_in_use_tells_the_cause_and_no_other_name()
+     {
+        let machine = Machine::new("key-call-told");
+        let held = KeyLocks::in_runtime_directory(machine.directories(), Arc::new(wall_clock_ms));
+        let _held = held.taken_here(AMY_SEED).await;
+        let clock = StandingClockTellingAsks::standing_now();
+        let mut client = start_server(
+            &machine,
+            ServerPlan {
+                name: Some("amy"),
+                handed_key_seed: Some(AMY_SEED),
+                monotonic: clock.monotonic(),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        client.initialize().await;
+        clock.standing.moved_through_the_claim_pauses().await;
+
+        let (told, ()) = tokio::join!(
+            client.answer("peers", json!({})),
+            clock
+                .standing
+                .moved_by_the_span_a_waiter_waits("a call's wait", SPEC_CALL_WAITS_FOR),
+        );
+
+        assert_eq!(
+            told,
+            serde_json::to_value(ErrorCode::NameStillInUse {
+                name: "amy".parse().unwrap(),
+                key: KeySource::Handed,
+            })
+            .unwrap()
+        );
     }
 
     #[tokio::test]
@@ -7055,8 +7106,9 @@ pub mod tests {
         }
     }
 
-    /// The servers of amy, on a clock that the test moves, and of bob, which have not joined, and what amy records.
+    /// The servers of amy, on a clock that the test moves, and of bob, which have not joined, what amy records, and the machine that both take their keys on.
     struct AmyAndBob {
+        machine: Machine,
         amy: Client,
         bob: Client,
         meeting: Arc<Meeting>,
@@ -7103,6 +7155,7 @@ pub mod tests {
             amy.initialize().await;
             bob.initialize().await;
             Self {
+                machine,
                 amy,
                 bob,
                 meeting,
@@ -7114,6 +7167,7 @@ pub mod tests {
 
     /// A session of amy's key, reached at the address, with bob beside it and a later session of that key to come.
     struct BesideALaterSession {
+        _machine: Machine,
         amy: Client,
         amys_address: iroh::EndpointAddr,
         bob: Client,
@@ -7123,6 +7177,7 @@ pub mod tests {
     impl BesideALaterSession {
         async fn joined(tag: &str) -> Self {
             let AmyAndBob {
+                machine,
                 mut amy,
                 mut bob,
                 meeting,
@@ -7143,6 +7198,7 @@ pub mod tests {
             amy.peer_listed_within("bob", PEER_LISTED_WITHIN).await;
             bob.peer_listed_within("amy", PEER_LISTED_WITHIN).await;
             Self {
+                _machine: machine,
                 amy,
                 amys_address: meeting.address_of(AMY_SEED),
                 bob,
@@ -7278,6 +7334,7 @@ pub mod tests {
      {
         let _slot = node_slot().await;
         let BesideALaterSession {
+            _machine,
             mut amy,
             amys_address,
             bob: _bob,
@@ -7322,6 +7379,7 @@ pub mod tests {
      {
         let _slot = node_slot().await;
         let AmyAndBob {
+            machine: _machine,
             mut amy,
             mut bob,
             meeting,
@@ -7355,6 +7413,7 @@ pub mod tests {
         calls: &[(&'static str, Value)],
     ) -> Vec<Value> {
         let AmyAndBob {
+            machine: _machine,
             mut amy,
             mut bob,
             meeting,
@@ -7411,6 +7470,7 @@ pub mod tests {
      {
         let _slot = node_slot().await;
         let BesideALaterSession {
+            _machine,
             mut amy,
             amys_address,
             bob: _bob,
@@ -7453,6 +7513,7 @@ pub mod tests {
      {
         let _slot = node_slot().await;
         let BesideALaterSession {
+            _machine,
             mut amy,
             amys_address,
             bob: _bob,

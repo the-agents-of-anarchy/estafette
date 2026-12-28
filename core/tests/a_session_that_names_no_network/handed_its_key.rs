@@ -1,4 +1,4 @@
-//! A session handed its member's key in `ESTAFETTE_KEY`, points 1, 2, 3, 4, 5 and 7 of the specification "A key is handed in", through the shipped binary.
+//! A session handed its member's key in `ESTAFETTE_KEY`, points 1, 1a, 2, 3, 4, 5 and 7 of the specification "A key is handed in", through the shipped binary.
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -20,6 +20,12 @@ pub const CARDS_OF_LOCAL: &str = ".local/share/estafette/cards/local";
 /// A process id past every one that macOS and Linux give out.
 const ID_OF_NO_PROCESS: u32 = 4_194_305;
 const EXECUTABLE_MODE: u32 = 0o700;
+/// What a session is told that has a card file whose key another session here lives by.
+const NAME_IN_USE: &str = "Another running session here has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name.";
+/// What a session is told whose handed key another session here lives by.
+const HANDED_KEY_IN_USE: &str = "Another running session here has the key that this one was handed, so another name does not help. Do not end it yourself: tell your user, and if you are to be somebody else, ask to be started with `env -u ESTAFETTE_KEY` before the command. A session that died has already freed its key.";
+/// The way out of a runtime directory in which no lock can be made.
+const ANOTHER_RUNTIME_DIRECTORY: &str = "Is a directory (os error 21); give the runtime directory another place through XDG_RUNTIME_DIR";
 
 /// The key as the variable holds it.
 fn handed_text_of(key: &SecretKey) -> String {
@@ -58,20 +64,152 @@ impl Home {
             })
             .unwrap()
     }
+
+    /// The file whose lock the session of the key holds.
+    fn lock_file_of(&self, key: &SecretKey) -> PathBuf {
+        self.sockets_directory()
+            .join(format!("{}.lock", render_public_key(&key.public())))
+    }
+
+    /// A home that has the network `local` and the card anna in it, with the key of that card.
+    fn with_annas_card(tag: &str) -> (Self, SecretKey) {
+        let home = Self::with_a_network_and_no_card(tag);
+        let made = home.run(&["create-card", LOCAL, "anna"]);
+        assert!(made.status.success(), "{made:?}");
+        let key_file = home.root.join(CARDS_OF_LOCAL).join("anna.key");
+        let key = parse_secret_key(&fs::read_to_string(key_file).unwrap()).unwrap();
+        (home, key)
+    }
 }
 
 #[test]
-fn joins_under_a_name_that_has_no_card_and_makes_no_file_of_it() {
+fn joins_under_a_name_that_has_no_card_and_makes_no_file_of_it_but_an_empty_lock_that_stays() {
+    let key = SecretKey::generate();
     let home = Home::with_a_network_and_no_card("key-joins")
-        .with_the_key_variable_at(&handed_text_of(&SecretKey::generate()));
+        .with_the_key_variable_at(&handed_text_of(&key));
     let mut session = home.start_session("session", &[]);
     session.shake_hands();
-    let before = home.paths();
+    let mut with_the_lock = home.paths();
+    let lock_file = home.lock_file_of(&key);
+    with_the_lock.push(lock_file.clone());
+    with_the_lock.sort();
 
     session.join_as("anna");
 
-    assert_eq!(home.paths(), before);
+    assert_eq!(home.paths(), with_the_lock);
     assert_eq!(session.standard_error(), "");
+    session.child.kill().unwrap();
+    session.child.wait().unwrap();
+    assert_eq!(fs::read(lock_file).unwrap(), b"");
+}
+
+#[test]
+fn shares_its_key_with_no_session_that_has_the_card_file_of_it_whichever_came_first() {
+    for the_handed_one_is_first in [true, false] {
+        let (with_the_card, key) = Home::with_annas_card("key-both");
+        let mut of_the_card = with_the_card.start_session("card", &[]);
+        let handed_home = with_the_card.with_the_key_variable_at(&handed_text_of(&key));
+        let mut handed = handed_home.start_session("handed", &[]);
+        for session in [&mut of_the_card, &mut handed] {
+            session.shake_hands();
+        }
+        let (first, second, told) = if the_handed_one_is_first {
+            (&mut handed, &mut of_the_card, NAME_IN_USE)
+        } else {
+            (&mut of_the_card, &mut handed, HANDED_KEY_IN_USE)
+        };
+
+        first.join_as("anna");
+        let refused = second.call("join", &json!({"name": "anna"}));
+
+        assert_eq!(refused, json!({"code": "name_in_use", "message": told}));
+        assert_eq!(first.call("peers", &json!({}))["you"], json!("anna"));
+    }
+}
+
+/// Requires that a session started with a handed key and its name while another lives by that key goes on asking, tells of the key in use to a call that waits, and is met by a third once that one has ended so.
+fn comes_back_with_its_key_once_the_first_has_ended(tag: &str, end: impl FnOnce(&mut Session)) {
+    let (home, key) = Home::with_annas_card(tag);
+    let mut ben = home.start_session("ben", &[]);
+    ben.take_part_as("ben");
+    let home = home.with_the_key_variable_at(&handed_text_of(&key));
+    let mut first = home.start_session("first", &[NAME_OPTION, "anna"]);
+    first.shake_hands();
+    ben.wait_until_here("anna");
+    let mut second = home.start_session("second", &[NAME_OPTION, "anna"]);
+    second.shake_hands();
+    let told_while_it_asks = second.call("peers", &json!({}));
+
+    end(&mut first);
+    second.wait_until_here("ben");
+
+    ben.delivers_to(&mut second, "anna");
+    assert_eq!(told_while_it_asks["code"], json!("not_joined"));
+    assert!(
+        told_while_it_asks["message"]
+            .as_str()
+            .unwrap()
+            .contains("found the key it was handed in use"),
+        "{told_while_it_asks}"
+    );
+    assert_eq!(second.standard_error(), "");
+}
+
+#[test]
+fn is_met_with_the_key_of_a_session_that_was_killed() {
+    comes_back_with_its_key_once_the_first_has_ended("key-killed", |first| {
+        first.child.kill().unwrap();
+    });
+}
+
+#[test]
+fn is_met_with_the_key_of_a_session_that_was_closed() {
+    comes_back_with_its_key_once_the_first_has_ended("key-closed", |first| {
+        first.requests = None;
+    });
+}
+
+#[test]
+fn is_told_at_its_join_of_a_lock_that_cannot_be_made_and_of_another_runtime_directory() {
+    let key = SecretKey::generate();
+    let home = Home::with_a_network_and_no_card("key-no-lock")
+        .with_the_key_variable_at(&handed_text_of(&key));
+    let lock_file = home.lock_file_of(&key);
+    fs::create_dir(&lock_file).unwrap();
+    let mut session = home.start_session("session", &[]);
+    session.shake_hands();
+
+    let refused = session.call("join", &json!({"name": "anna"}));
+
+    assert_eq!(
+        refused,
+        json!({
+            "code": "unreachable",
+            "message": format!(
+                "This session did not join: cannot lock {}: {ANOTHER_RUNTIME_DIRECTORY}.",
+                lock_file.display()
+            )
+        })
+    );
+}
+
+#[test]
+fn does_not_start_in_a_runtime_directory_where_no_lock_can_be_made() {
+    let home = Home::with_a_network_and_no_card("key-no-locks");
+    let trial = home.sockets_directory().join("trial.lock");
+    fs::create_dir(&trial).unwrap();
+
+    let refused = home.run(&["mcp", NO_DEBUG]);
+
+    assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
+    assert_eq!(refused.stdout, b"");
+    assert_eq!(
+        String::from_utf8(refused.stderr).unwrap(),
+        format!(
+            "cannot lock {}: {ANOTHER_RUNTIME_DIRECTORY}\n",
+            trial.display()
+        )
+    );
 }
 
 #[test]
@@ -127,6 +265,19 @@ fn is_met_at_its_start_as_the_member_of_its_key_though_the_card_of_its_name_is_h
     ben.wait_until_here("anna");
     ben.delivers_to(&mut anna, "anna");
     assert_eq!(anna.standard_error(), "");
+}
+
+#[test]
+fn joins_under_the_name_its_agent_gives_while_it_joins_under_that_of_its_start() {
+    let home = Home::with_a_network_and_no_card("key-overruled")
+        .with_the_key_variable_at(&handed_text_of(&SecretKey::generate()));
+    let mut session = home.start_session("session", &[NAME_OPTION, "anna"]);
+    session.shake_hands();
+
+    session.join_as("ben");
+
+    assert_eq!(session.call("peers", &json!({}))["you"], json!("ben"));
+    assert_eq!(session.standard_error(), "");
 }
 
 #[test]

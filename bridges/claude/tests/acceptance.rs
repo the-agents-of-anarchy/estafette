@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, FileTimes};
 use std::io::{self, BufRead, Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -5406,12 +5406,19 @@ const ANOTHER_PROCESS_LISTENS: &str =
     "listens on the inbox socket, not the process it is named for";
 const BODY_OF_ANOTHER_SESSION: &str = "a message of another session";
 
+/// The ending of an inbox socket's name, beside which the lock of a member's key stands.
+const INBOX_SOCKET_EXTENSION: &str = "sock";
+
 /// The inbox socket of the one member the fixture runs.
 fn inbox_socket_of_the_only_member(fixture: &Fixture) -> io::Result<PathBuf> {
     fs::read_dir(runtime_directory_of(fixture)?)?
-        .next()
+        .map(|entry| entry.map(|entry| entry.path()))
+        .find(|path| {
+            !path
+                .as_ref()
+                .is_ok_and(|path| path.extension() != Some(OsStr::new(INBOX_SOCKET_EXTENSION)))
+        })
         .ok_or_else(|| io::Error::other("no member made an inbox socket"))?
-        .map(|entry| entry.path())
 }
 
 /// Listens in place of the socket at the path, sends each client a message, and forwards the line the client wrote, empty where it left without one.

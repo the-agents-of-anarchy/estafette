@@ -3,8 +3,10 @@ use crate::handle::{Handle, HandleError};
 use crate::join_at_start::ASKS_FOR_A_NAME_FOR;
 use crate::net::placement::HeldPort;
 use crate::node::PORT_LET_GO_WITHIN;
+use crate::session_keys::{KeyLockNotMade, KeySource};
 use crate::shown_card::CardRefused;
 use crate::wire::MESSAGE_BODY_LIMIT_BYTES;
+use estafette_trace::KEY_VARIABLE;
 use serde::Serialize;
 use serde::ser::Serializer;
 use std::borrow::Cow;
@@ -111,6 +113,7 @@ pub enum ErrorCode {
     /// The join under the name this server was started with goes on, and has found the name in use.
     NameStillInUse {
         name: Handle,
+        key: KeySource,
     },
     /// The join under the name this server was started with was refused for the reason.
     NotJoinedAtStart {
@@ -123,7 +126,10 @@ pub enum ErrorCode {
         near: Vec<Handle>,
     },
     CardsOutOfReach(CardsKeptAway),
-    NameInUse,
+    /// Another session of this machine lives by the key, which came to this one from the source.
+    NameInUse(KeySource),
+    /// The lock that keeps the key to one session of this machine cannot be made.
+    KeyLockNotMade(KeyLockNotMade),
     CardInvalid {
         doctor: DoctorCommand,
     },
@@ -272,7 +278,7 @@ impl ErrorCode {
             | Self::NameUnknown
             | Self::MemberUnknown
             | Self::NoHostAnswers(_) => "name_unknown",
-            Self::NameInUse => "name_in_use",
+            Self::NameInUse(_) => "name_in_use",
             Self::CardInvalid { .. } => "card_invalid",
             Self::CardNotCreated { .. } => "card_not_created",
             Self::SidecarInvalid { .. } => "sidecar_invalid",
@@ -280,6 +286,7 @@ impl ErrorCode {
             Self::MemberLeft
             | Self::Unreachable
             | Self::AnswerLost
+            | Self::KeyLockNotMade(_)
             | Self::NetworkUnopened { .. }
             | Self::OwnPortHeld { .. }
             | Self::OwnPortNotLetGo { .. } => "unreachable",
@@ -312,7 +319,8 @@ impl ErrorCode {
             | Self::NotJoinedAtStart { .. }
             | Self::CardNameUnknown { .. }
             | Self::CardsOutOfReach(_)
-            | Self::NameInUse
+            | Self::NameInUse(_)
+            | Self::KeyLockNotMade(_)
             | Self::CardInvalid { .. }
             | Self::CardNotCreated { .. }
             | Self::SidecarInvalid { .. }
@@ -350,19 +358,16 @@ impl ErrorCode {
                 "This session has not joined yet: it is joining as {}, the name it was started with. Call this again shortly.",
                 name.as_str()
             )),
-            Self::NameStillInUse { name } => Cow::Owned(format!(
-                "This session has not joined yet: it was started to join as {} and found that name in use by another running session here, as one that was just closed keeps it until it ends. It joins once the name is free, and asks for {} seconds from its start. Call this again shortly, or call `join` with another name.",
-                name.as_str(),
-                ASKS_FOR_A_NAME_FOR.as_secs()
-            )),
+            Self::NameStillInUse { name, key } => Cow::Owned(still_in_use_message(name, *key)),
             Self::NotJoinedAtStart { name, reason } => Cow::Owned(format!(
                 "This session was started to join as {} and did not: {reason} `join` is open to you.",
                 name.as_str()
             )),
             Self::CardNameUnknown { name, near } => Cow::Owned(name_unknown_message(name, near)),
-            Self::NameInUse => Cow::Borrowed(
-                "Another running session here has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name.",
-            ),
+            Self::NameInUse(key) => in_use_message(*key),
+            Self::KeyLockNotMade(failure) => {
+                Cow::Owned(format!("This session did not join: {failure}."))
+            }
             Self::CardInvalid { doctor } => Cow::Owned(format!(
                 "A card's file here cannot be read, is damaged, or is for another network. {doctor} in a shell names it."
             )),
@@ -454,6 +459,35 @@ fn not_joined_over(network: &Handle, port: &dyn fmt::Display) -> String {
     )
 }
 
+/// What a session is told whose key another session of this machine lives by, and what helps where the key came to it so.
+fn in_use_message(key: KeySource) -> Cow<'static, str> {
+    match key {
+        KeySource::CardFile => Cow::Borrowed(
+            "Another running session here has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name.",
+        ),
+        KeySource::Handed => Cow::Owned(format!(
+            "Another running session here has the key that this one was handed, so another name does not help. Do not end it yourself: tell your user, and if you are to be somebody else, ask to be started with `env -u {KEY_VARIABLE}` before the command. A session that died has already freed its key."
+        )),
+    }
+}
+
+/// What a session is told whose join at the start goes on and has found the key in use, and what it can do where the key came to it so.
+fn still_in_use_message(name: &Handle, key: KeySource) -> String {
+    let (found, once_free, act) = match key {
+        KeySource::CardFile => (
+            "that name in use",
+            "the name is free",
+            ", or call `join` with another name",
+        ),
+        KeySource::Handed => ("the key it was handed in use", "the key is free", ""),
+    };
+    format!(
+        "This session has not joined yet: it was started to join as {} and found {found} by another running session here, as one that was just closed keeps it until it ends. It joins once {once_free}, and asks for {} seconds from its start. Call this again shortly{act}.",
+        name.as_str(),
+        ASKS_FOR_A_NAME_FOR.as_secs()
+    )
+}
+
 /// What a session that has joined under the name is told when it asks for another.
 fn already_joined_message(name: &Handle) -> String {
     format!(
@@ -519,8 +553,26 @@ pub mod tests {
     #[test]
     fn an_error_prints_its_message_alone_for_the_operator() {
         assert_eq!(
-            ErrorCode::NameInUse.to_string(),
+            ErrorCode::NameInUse(KeySource::CardFile).to_string(),
             "Another running session here has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name."
+        );
+    }
+
+    #[test]
+    fn a_key_is_handed_in_point_1a_a_handed_key_in_use_is_told_with_the_way_to_be_somebody_else_and_no_other_name()
+     {
+        assert_renders(
+            &ErrorCode::NameInUse(KeySource::Handed),
+            "name_in_use",
+            "Another running session here has the key that this one was handed, so another name does not help. Do not end it yourself: tell your user, and if you are to be somebody else, ask to be started with `env -u ESTAFETTE_KEY` before the command. A session that died has already freed its key.",
+        );
+        assert_renders(
+            &ErrorCode::NameStillInUse {
+                name: "amy".parse().unwrap(),
+                key: KeySource::Handed,
+            },
+            "not_joined",
+            "This session has not joined yet: it was started to join as amy and found the key it was handed in use by another running session here, as one that was just closed keeps it until it ends. It joins once the key is free, and asks for 30 seconds from its start. Call this again shortly.",
         );
     }
 
@@ -611,7 +663,7 @@ pub mod tests {
                 "No card here has the name sara. Near it are: sarah, tara. If you were given sara and it is new, call `join` again with `new: true`, which makes its card.",
             ),
             (
-                ErrorCode::NameInUse,
+                ErrorCode::NameInUse(KeySource::CardFile),
                 "name_in_use",
                 "Another running session here has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name.",
             ),
