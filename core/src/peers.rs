@@ -1,6 +1,6 @@
 //! The peer table of spec 3.8: one entry per card, changed by pure operations that return the network effects they call for.
 
-use std::cmp::{Ordering, Reverse};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::card::is_card_public;
@@ -69,6 +69,17 @@ mod kept {
             self.0.insert(card, value);
         }
 
+        /// The value for `card` to change at `now_ms`, `absent` where none is kept.
+        pub fn get_or_insert_with(
+            &mut self,
+            card: WirePublicKey,
+            now_ms: u64,
+            absent: impl FnOnce() -> T,
+        ) -> &mut T {
+            drop(self.forget_expired(now_ms));
+            self.0.entry(card).or_insert_with(absent)
+        }
+
         /// Forgets every value whose time ran out by `now_ms`, returning them in card order.
         pub fn forget_expired(&mut self, now_ms: u64) -> Vec<T> {
             self.0
@@ -117,8 +128,8 @@ pub struct Peer {
     pub status: Status,
     /// When this node, by its own clock, last took a Presence, Introduce, `IntroduceAck` or Message from the card.
     pub last_seen: u64,
-    /// When the session last taken for the card's joined, by its own clock, `None` for one that does not tell.
-    joined_ms: Option<u64>,
+    /// When the session last taken for the card's joined.
+    joined: Joined,
     /// The seq last taken from that session, `None` until a Presence or Departure of it came.
     seq: Option<u64>,
     /// When the last Presence or Message whose `attached` the entry took was sent, by its sender's clock; an Introduce or `IntroduceAck` sets `attached` too and leaves this, since it carries no time.
@@ -208,38 +219,85 @@ pub enum Effect {
     AnnounceSelf,
 }
 
+/// When a session of a card joined, by its own clock, as far as this node was told, the later joined the greater.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Joined {
+    /// Not told yet, since the card is known by a Message or a Departure alone, which carry no public facts.
+    NotYetTold,
+    /// Public facts came without it, as an older version sends them.
+    NeverTold,
+    At(u64),
+}
+
+impl Joined {
+    /// What the public facts of a Presence or an introduction tell.
+    fn told_by(facts: &ToldPublicFacts) -> Self {
+        facts.joined_ms.map_or(Self::NeverTold, Self::At)
+    }
+}
+
 /// The session a node held for a card at one reading of its table and the highest seq it held of it, a later joined session standing above every seq of an earlier one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SeqHeld {
-    joined_ms: Option<u64>,
+    joined: Joined,
     seq: Option<u64>,
 }
 
-/// The session a Departure is held of: one of a card not listed then, which may be any, or the one listed.
-#[derive(Debug, Clone, Copy)]
-enum DepartedSession {
-    Unlisted,
-    Listed { joined_ms: Option<u64> },
-}
-
-/// The session an accepted Departure ended, its seq, when this node recorded it, and how often it may still ask for a Presence of the card.
+/// An accepted Departure: when the session it ended joined, not yet told for a session this node never knew by its public facts, its seq, and when this node recorded it.
 #[derive(Debug)]
-struct Tombstone {
-    departed: DepartedSession,
+struct RecordedDeparture {
+    joined: Joined,
     seq: u64,
     recorded_ms: u64,
+}
+
+impl RecordedDeparture {
+    /// Whether it may be of the session that joined then.
+    fn may_be_of(&self, joined: Joined) -> bool {
+        self.joined == Joined::NotYetTold || self.joined == joined
+    }
+
+    /// Whether it came after a word of that seq from a session that joined then, and that session joined no later than the one it ended.
+    fn outlives(&self, joined: Joined, seq: u64) -> bool {
+        (self.joined == Joined::NotYetTold || joined <= self.joined) && seq <= self.seq
+    }
+}
+
+impl Expiring for RecordedDeparture {
+    fn is_kept_at(&self, now_ms: u64) -> bool {
+        is_still_kept(ANNOUNCEMENT_MAX_AGE_MS, self.recorded_ms, now_ms)
+    }
+}
+
+/// The Departures accepted of a card, one for each of its sessions, and how often this node may still ask for a Presence of the card.
+#[derive(Debug)]
+struct Tombstone {
+    departures: Vec<RecordedDeparture>,
     presence_asks_left: u8,
 }
 
 impl Tombstone {
-    /// Whether the Departure may be of the session that joined then.
-    fn may_be_of(&self, joined_ms: Option<u64>) -> bool {
-        match self.departed {
-            DepartedSession::Unlisted => true,
-            DepartedSession::Listed {
-                joined_ms: departed,
-            } => departed == joined_ms,
+    /// A card none of whose sessions is known to have departed.
+    const fn empty() -> Self {
+        Self {
+            departures: Vec::new(),
+            presence_asks_left: 0,
         }
+    }
+
+    /// Records the Departure beside those of the card's other sessions that are still kept, and lets this node ask for a Presence anew.
+    fn record(&mut self, departure: RecordedDeparture, now_ms: u64) {
+        self.departures
+            .retain(|earlier| earlier.is_kept_at(now_ms) && earlier.joined != departure.joined);
+        self.departures.push(departure);
+        self.presence_asks_left = PRESENCE_ASKS_PER_DEPARTURE;
+    }
+
+    /// The Departures still kept at `now_ms`.
+    fn kept_at(&self, now_ms: u64) -> impl Iterator<Item = &RecordedDeparture> {
+        self.departures
+            .iter()
+            .filter(move |departure| departure.is_kept_at(now_ms))
     }
 
     /// Uses up one ask for a Presence of the card, or tells that none is left.
@@ -463,22 +521,15 @@ impl PeerTable {
         self.operate_after_forgetting_expired(now_ms, |table, changes| {
             table.refuse_own_or_aged(departure.card, departure.seq, now_ms)?;
             table.refuse_departure_told_before(departure, now_ms)?;
-            let departed = table.peers.get(&departure.card, now_ms).map_or(
-                DepartedSession::Unlisted,
-                |peer| DepartedSession::Listed {
-                    joined_ms: peer.joined_ms,
-                },
-            );
-            table.tombstones.insert(
-                departure.card,
-                Tombstone {
-                    departed,
-                    seq: departure.seq,
-                    recorded_ms: now_ms,
-                    presence_asks_left: PRESENCE_ASKS_PER_DEPARTURE,
-                },
-                now_ms,
-            );
+            let recorded = RecordedDeparture {
+                joined: table.seq_held(departure.card, now_ms).joined,
+                seq: departure.seq,
+                recorded_ms: now_ms,
+            };
+            table
+                .tombstones
+                .get_or_insert_with(departure.card, now_ms, Tombstone::empty)
+                .record(recorded, now_ms);
             table.change_entry(changes, departure.card, now_ms, departure, |peer| {
                 peer.take_departure(departure.seq, now_ms);
             });
@@ -599,7 +650,7 @@ impl PeerTable {
     pub(crate) fn seq_held(&self, card: WirePublicKey, now_ms: u64) -> SeqHeld {
         let held = self.peers.get(&card, now_ms);
         SeqHeld {
-            joined_ms: held.and_then(|peer| peer.joined_ms),
+            joined: held.map_or(Joined::NotYetTold, |peer| peer.joined),
             seq: held.and_then(|peer| peer.seq),
         }
     }
@@ -816,20 +867,23 @@ impl PeerTable {
         Ok(())
     }
 
-    /// Refuses a Presence of a session the held one stands against, and one that its own session's Departure came after.
+    /// Refuses a Presence of a session the held one stands against, and one that a Departure of its own or of a later joined session came after.
     fn refuse_outlived(&self, presence: &Presence, now_ms: u64) -> Result<(), PayloadDropRule> {
-        let joined_ms = ToldPublicFacts::of(&presence.public).joined_ms;
+        let joined = Joined::told_by(&ToldPublicFacts::of(&presence.public));
         if self
             .peers
             .get(&presence.card, now_ms)
-            .is_some_and(|held| held.stands_against(joined_ms, presence.seq))
+            .is_some_and(|held| held.stands_against(joined, presence.seq))
         {
             return Err(PayloadDropRule::NotNewerThanHeld);
         }
         if self
             .tombstones
             .get(&presence.card, now_ms)
-            .is_some_and(|left| left.may_be_of(joined_ms) && presence.seq <= left.seq)
+            .is_some_and(|left| {
+                left.kept_at(now_ms)
+                    .any(|departure| departure.outlives(joined, presence.seq))
+            })
         {
             return Err(PayloadDropRule::NotNewerThanDeparture);
         }
@@ -855,13 +909,15 @@ impl PeerTable {
         Ok(())
     }
 
-    /// The seq of the Departure held for `card` when it may be of the session listed, or whatever session it is of when none is listed.
+    /// The highest seq of the Departures held for `card` that may be of the session listed, or of any session when none is listed.
     fn departure_seq_of_the_held(&self, card: WirePublicKey, now_ms: u64) -> Option<u64> {
         let listed = self.peers.get(&card, now_ms);
         self.tombstones
-            .get(&card, now_ms)
-            .filter(|departed| listed.is_none_or(|peer| departed.may_be_of(peer.joined_ms)))
-            .map(|departed| departed.seq)
+            .get(&card, now_ms)?
+            .kept_at(now_ms)
+            .filter(|departure| listed.is_none_or(|peer| departure.may_be_of(peer.joined)))
+            .map(|departure| departure.seq)
+            .max()
     }
 
     /// Whether this node holds a Departure of `card` and no entry newer than it, so an Introduce or `IntroduceAck`, which carry no seq, cannot show the card back.
@@ -1045,7 +1101,7 @@ impl Expiring for Peer {
 
 impl Expiring for Tombstone {
     fn is_kept_at(&self, now_ms: u64) -> bool {
-        is_still_kept(ANNOUNCEMENT_MAX_AGE_MS, self.recorded_ms, now_ms)
+        self.kept_at(now_ms).next().is_some()
     }
 }
 
@@ -1071,7 +1127,7 @@ impl Peer {
             addr: None,
             status: Status::Online,
             last_seen: now_ms,
-            joined_ms: None,
+            joined: Joined::NotYetTold,
             seq: None,
             attached_told_at: None,
             last_direct_contact_ms: None,
@@ -1094,22 +1150,26 @@ impl Peer {
         matches!(self.status, Status::Gone { .. })
     }
 
-    /// Whether the entry stands against a Presence of that seq from the session that joined then: against an earlier joined session while it is Online and, once Gone, up to its Departure, against its own session up to the seq held, and never against a later joined one.
-    fn stands_against(&self, joined_ms: Option<u64>, seq: u64) -> bool {
+    /// Whether the entry stands against a Presence of that seq from the session that joined then: against an earlier joined session while it is Online and, once Gone, up to its Departure, against its own session up to the seq held, and never against a later joined one, which only an entry told when its session joined can know.
+    fn stands_against(&self, joined: Joined, seq: u64) -> bool {
         let is_not_newer = self.seq.is_some_and(|held| seq <= held);
-        match (joined_ms.cmp(&self.joined_ms), self.status) {
-            (Ordering::Less, Status::Online) => true,
-            (Ordering::Less, Status::Gone { .. }) | (Ordering::Equal, _) => is_not_newer,
-            (Ordering::Less, Status::Unreachable) | (Ordering::Greater, _) => false,
+        let is_of_a_later_one = self.joined != Joined::NotYetTold && joined > self.joined;
+        match self.status {
+            Status::Online if joined < self.joined => true,
+            Status::Unreachable if joined < self.joined => false,
+            Status::Online | Status::Unreachable | Status::Gone { .. } => {
+                is_not_newer && !is_of_a_later_one
+            }
         }
     }
 
     /// Records what a session says of itself and when it joined, forgetting the seq held of another session.
     fn take_public_facts(&mut self, public: &[u8]) {
-        let ToldPublicFacts { says, joined_ms } = ToldPublicFacts::of(public);
-        self.public = Some(says);
-        if joined_ms != self.joined_ms {
-            self.joined_ms = joined_ms;
+        let told = ToldPublicFacts::of(public);
+        let joined = Joined::told_by(&told);
+        self.public = Some(told.says);
+        if joined != self.joined {
+            self.joined = joined;
             self.seq = None;
         }
     }
@@ -1541,10 +1601,10 @@ mod tests {
         assert_eq!(only_peer(&table, NOW_MS).card, PEER_CARD);
     }
 
-    /// What a table holds of a session that does not tell when it joined, whose highest seq is that one.
+    /// What a table holds of a session of an older version, whose highest seq is that one.
     const fn seq_held_of_an_untold_session(seq: Option<u64>) -> SeqHeld {
         SeqHeld {
-            joined_ms: None,
+            joined: Joined::NeverTold,
             seq,
         }
     }
@@ -1713,6 +1773,55 @@ mod tests {
             held_session(&table),
             (Some(addr_of_session(Some(JOINED_FIRST))), Status::Online)
         );
+    }
+
+    #[test]
+    fn doubled_key_decision_11_no_word_from_before_either_of_two_departures_lists_the_card_again() {
+        let word_of_the_later = session_presence(Some(JOINED_LATER), NOW_MS - 4);
+        let word_of_the_earlier = session_presence(Some(JOINED_FIRST), NOW_MS - 2);
+        let mut table = PeerTable::new(OWN_CARD);
+
+        accept_presence(&mut table, &word_of_the_later, NOW_MS);
+        table
+            .admit_departure(&departure(PEER_CARD, NOW_MS - 3), NOW_MS)
+            .admitted();
+        accept_presence(&mut table, &word_of_the_earlier, NOW_MS);
+        table
+            .admit_departure(&departure(PEER_CARD, NOW_MS - 1), NOW_MS)
+            .admitted();
+
+        for (played_again, rule) in [
+            (&word_of_the_later, PayloadDropRule::NotNewerThanDeparture),
+            (&word_of_the_earlier, PayloadDropRule::NotNewerThanHeld),
+        ] {
+            assert_eq!(
+                table.admit_presence(played_again, NOW_MS).dropped_by(),
+                rule
+            );
+        }
+        assert!(only_peer(&table, NOW_MS).is_gone());
+    }
+
+    #[test]
+    fn doubled_key_decision_11_a_card_known_by_a_message_alone_is_not_listed_again_by_a_presence_from_before_its_departure()
+     {
+        for joined in [None, Some(JOINED_FIRST), Some(JOINED_LATER)] {
+            let mut table = PeerTable::new(OWN_CARD);
+            let _effects =
+                table.receive_message(PEER_CARD, &message_from(PEER_HANDLE, true), NOW_MS);
+            table
+                .admit_departure(&departure(PEER_CARD, NOW_MS + 1), NOW_MS)
+                .admitted();
+
+            assert_eq!(
+                table
+                    .admit_presence(&session_presence(joined, NOW_MS), NOW_MS)
+                    .dropped_by(),
+                PayloadDropRule::NotNewerThanHeld,
+                "{joined:?}"
+            );
+            accept_presence(&mut table, &session_presence(joined, NOW_MS + 2), NOW_MS);
+        }
     }
 
     #[test]
