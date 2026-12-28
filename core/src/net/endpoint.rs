@@ -1055,7 +1055,8 @@ pub(crate) mod tests {
     use crate::seeded_draws::Draws;
     use crate::test_clocks::StandingClock;
     use crate::test_waits::{
-        LOOPBACK_ANY_PORT, OrFailTheTest, answered_within, found_within, unexpectedly_found_within,
+        LOOPBACK_ANY_PORT, OrFailTheTest, answered_within, first_heard_from, found_within,
+        unexpectedly_found_within,
     };
 
     impl NodeEndpoint {
@@ -1432,19 +1433,6 @@ pub(crate) mod tests {
     const SECOND_NEVER_ANSWERING_CARD_SEED: u64 = 142;
     /// How long each step of a session that stops while it looks for another may take, more than iroh gives a dial nobody answers to drain.
     const STOP_WHILE_ASKING_WITHIN: Duration = Duration::from_secs(10);
-
-    /// Waits until a datagram from one of the senders reaches the socket, whatever any other process sends there, and gives its sender.
-    async fn first_heard_from(
-        socket: &tokio::net::UdpSocket,
-        senders: &[SocketAddr],
-    ) -> SocketAddr {
-        loop {
-            let (_bytes, from) = socket.recv_from(&mut [0]).await.unwrap();
-            if senders.contains(&from) {
-                return from;
-            }
-        }
-    }
 
     #[tokio::test]
     async fn a_program_that_waits_for_a_session_hears_no_stranger_that_sends_to_its_port_first() {

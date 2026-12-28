@@ -11,7 +11,7 @@ use crate::local_network::{AMY, BOB, CAROL, LocalNetwork, NETWORK};
 use crate::mcp_server::{
     JOIN_TOOL, PRESENCE_WAIT, PendingCall, call_succeeded, here, join_arguments,
 };
-use crate::member::{Member, internet_sockets_of};
+use crate::member::{Member, internet_sockets_of, ipv4_udp_ports_of};
 use crate::scratch_machine::bounded_command::{
     COMMAND_ENDS_WITHIN, OutputWithinBound, SIGNAL_COMMAND,
 };
@@ -172,13 +172,34 @@ fn network_on_one_machine_decision_7_a_session_of_a_network_with_a_host_dials_no
     let (_bob_card, in_place_of_bob) = card_with_held_ports(&network, BOB, silently_held);
     let amy_card = network.create_card(AMY);
 
-    let _amy = started_on(&network, &amy_card);
+    let amy = started_on(&network, &amy_card);
 
+    let amys_ports = amy.ipv4_udp_ports_held(NO_SOCKET_TO_DIAL_FROM);
     for held in in_place_of_bob {
-        held.set_nonblocking(true).unwrap();
-        let reached = held.recv_from(&mut [0]).map_err(|refusal| refusal.kind());
-        assert_eq!(reached, Err(ErrorKind::WouldBlock), "{held:?}");
+        let from_amy: Vec<SocketAddr> = senders_waiting_at(&held)
+            .into_iter()
+            .filter(|sender| amys_ports.contains(&sender.port()))
+            .collect();
+        assert_eq!(from_amy, Vec::<SocketAddr>::new(), "{held:?}");
     }
+}
+
+/// The failure of a session that holds no socket a dial could leave from.
+const NO_SOCKET_TO_DIAL_FROM: &str = "the session holds no IPv4 UDP socket";
+
+/// Who sent each datagram waiting at the socket, every one read until none is left.
+#[track_caller]
+fn senders_waiting_at(silent: &UdpSocket) -> Vec<SocketAddr> {
+    silent.set_nonblocking(true).unwrap();
+    let mut senders = Vec::new();
+    let none_left = loop {
+        match silent.recv_from(&mut [0; LARGEST_DATAGRAM_BYTES]) {
+            Ok((_length, sender)) => senders.push(sender),
+            Err(refusal) => break refusal.kind(),
+        }
+    };
+    assert_eq!(none_left, ErrorKind::WouldBlock, "{silent:?}");
+    senders
 }
 
 #[test]
@@ -318,16 +339,24 @@ fn stranger_at(sockets: &[SocketAddr], test_tag: &str) -> Option<(LocalNetwork, 
     call_succeeded(&claimed).then_some((network, stranger))
 }
 
-/// Waits until the dial that a session alone sends the silent socket comes at least the span after the start.
+/// Waits until a dial the session sends the silent socket comes at least the span after the start, whatever any other process sends there.
 #[track_caller]
-fn wait_for_a_dial_past(silent: &UdpSocket, start: Instant, span: Duration) {
+fn wait_for_a_dial_past(silent: &UdpSocket, session: &Member, start: Instant, span: Duration) {
+    let ports_of_the_session = session.ipv4_udp_ports_held(NO_SOCKET_TO_DIAL_FROM);
     silent.set_read_timeout(Some(NEXT_DIAL_WITHIN)).unwrap();
-    while start.elapsed() < span {
-        silent
+    loop {
+        let (_length, sender) = silent
             .recv_from(&mut [0; LARGEST_DATAGRAM_BYTES])
             .unwrap_or_else(|missed| {
                 panic!("no dial of the card within {NEXT_DIAL_WITHIN:?}: {missed}")
             });
+        if start.elapsed() >= span && ports_of_the_session.contains(&sender.port()) {
+            break;
+        }
+        assert!(
+            start.elapsed().saturating_sub(span) < NEXT_DIAL_WITHIN,
+            "no dial of the card by the session within {NEXT_DIAL_WITHIN:?} past {span:?}, last by {sender}"
+        );
     }
 }
 
@@ -350,7 +379,12 @@ fn network_on_one_machine_decision_4_two_sessions_meet_though_another_estafette_
                 let (_absent, silent) = card_with_held_ports(&network, CAROL, silently_held);
 
                 let mut amy = started_on(&network, &amy_card);
-                wait_for_a_dial_past(&silent[0], Instant::now(), SECOND_SESSION_STARTS_AFTER);
+                wait_for_a_dial_past(
+                    &silent[0],
+                    &amy,
+                    Instant::now(),
+                    SECOND_SESSION_STARTS_AFTER,
+                );
                 let mut bob = started_on(&network, &bob_card);
 
                 require_met((&mut amy, &amy_card.name), (&mut bob, &bob_card.name));
@@ -556,23 +590,32 @@ const QUIET_ONCE_NOBODY_DIALS: Duration = Duration::from_secs(7);
 /// How long the dials begun before a node met a session may go on at an absent card's port.
 const QUIET_REACHED_WITHIN: Duration = Duration::from_secs(60);
 
-/// Requires a node other than the session on the card to have dialed the silent socket, and every node to leave it quiet within the bound.
+/// Requires the other process to have dialed the silent socket, and it and the session to leave it quiet within the bound, whatever any other process sends there.
 #[track_caller]
-fn require_dialed_then_left_quiet(silent: &UdpSocket, session_on: &Card) {
-    let sockets_of_the_session = sockets_of(session_on);
+fn require_dialed_then_left_quiet(silent: &UdpSocket, other: &OwnedProcess, session: &Member) {
+    let ports_of_the_other = ipv4_udp_ports_of(other.child().id());
+    let ports_of_the_session = session.ipv4_udp_ports_held(NO_SOCKET_TO_DIAL_FROM);
     silent
         .set_read_timeout(Some(QUIET_ONCE_NOBODY_DIALS))
         .unwrap();
     let asked = Instant::now();
-    let mut dialed_by_another = false;
-    while let Ok((_length, dialer)) = silent.recv_from(&mut [0; LARGEST_DATAGRAM_BYTES]) {
-        dialed_by_another |= !sockets_of_the_session.contains(&dialer);
-        assert!(
-            asked.elapsed() < QUIET_REACHED_WITHIN,
-            "the absent card is still dialed after {QUIET_REACHED_WITHIN:?}, last by {dialer}"
-        );
+    let mut last_dialed = asked;
+    let mut dialed_by_the_other = false;
+    while last_dialed.elapsed() < QUIET_ONCE_NOBODY_DIALS {
+        let Ok((_length, sender)) = silent.recv_from(&mut [0; LARGEST_DATAGRAM_BYTES]) else {
+            break;
+        };
+        let by_the_other = ports_of_the_other.contains(&sender.port());
+        if by_the_other || ports_of_the_session.contains(&sender.port()) {
+            dialed_by_the_other |= by_the_other;
+            last_dialed = Instant::now();
+            assert!(
+                asked.elapsed() < QUIET_REACHED_WITHIN,
+                "the absent card is still dialed after {QUIET_REACHED_WITHIN:?}, last by {sender}"
+            );
+        }
     }
-    assert!(dialed_by_another, "nobody but the session dialed the card");
+    assert!(dialed_by_the_other, "the other process dialed no card");
 }
 
 #[test]
@@ -580,11 +623,11 @@ fn network_on_one_machine_decision_12_tail_dials_no_card_once_it_has_met_a_sessi
     let network = LocalNetwork::create("n12q", &KeptFilesPolicy::from_environment());
     let (_absent, silent) = card_with_held_ports(&network, CAROL, silently_held);
     let amy_card = network.create_card(AMY);
-    let _amy = started_on(&network, &amy_card);
+    let amy = started_on(&network, &amy_card);
 
-    let (_tail, _printed) = tail_that_met_amy_on(&network);
+    let (tail, _printed) = tail_that_met_amy_on(&network);
 
-    require_dialed_then_left_quiet(&silent[0], &amy_card);
+    require_dialed_then_left_quiet(&silent[0], &tail, &amy);
 }
 
 #[test]

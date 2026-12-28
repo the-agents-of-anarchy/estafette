@@ -1518,9 +1518,9 @@ pub(super) mod tests {
     use crate::test_vanished::Vanished;
     use crate::test_waits::{
         LOOPBACK_ANY_PORT, OrFailTheTest, PROBE_NONCE, RecordedEvent, TOPIC_JOINED, WaitMissed,
-        answered_within, found_within, next_recorded_described, next_recorded_meeting,
-        record_dropping_every_event, recorded_events, recorded_until, secret_key, short_id_field,
-        wall_clock_ms,
+        answered_within, first_heard_from, found_within, next_recorded_described,
+        next_recorded_meeting, record_dropping_every_event, recorded_events, recorded_until,
+        secret_key, short_id_field, wall_clock_ms,
     };
     use crate::wire::{Infrastructure, SignatureBytes};
     use estafette_trace::Variable;
@@ -2159,15 +2159,15 @@ pub(super) mod tests {
                 secret_key(MARKER_SEED).public(),
                 [iroh::TransportAddr::Ip(never_answers.local_addr().unwrap())],
             );
+            let dialed_from = endpoint.sockets_dialed_from();
             let dial = tokio::spawn(dial(endpoint, nobody));
             answered_within(
                 FIRST_PACKET_OF_A_DIAL_WITHIN,
                 "first packet of the dial nobody answers",
-                never_answers.recv_from(&mut [0]),
+                first_heard_from(&never_answers, &dialed_from),
             )
             .await
-            .or_fail_the_test()
-            .unwrap();
+            .or_fail_the_test();
             Self {
                 dial,
                 _never_answers: never_answers,
@@ -2214,11 +2214,13 @@ pub(super) mod tests {
             answered_within(
                 FIRST_PACKET_OF_A_DIAL_WITHIN,
                 "first packet of the Introduce to the silent card",
-                dialing.never_answers.recv_from(&mut [0]),
+                first_heard_from(
+                    &dialing.never_answers,
+                    &dialing.member.endpoint.sockets_dialed_from(),
+                ),
             )
             .await
-            .or_fail_the_test()
-            .unwrap();
+            .or_fail_the_test();
             dialing
         }
 

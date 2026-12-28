@@ -1,10 +1,12 @@
 //! The bounded waits a test of an in-process node uses in place of a sleep, on the events its run record was handed and on a condition it can look at, and the field those events name a card by.
 
+use std::net::SocketAddr;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use iroh::{PublicKey, SecretKey};
+use tokio::net::UdpSocket;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::crypto::KEY_LEN;
@@ -41,6 +43,16 @@ pub use crate::wall_clock::wall_clock_ms;
 
 /// The loopback address that asks the operating system for any free port.
 pub const LOOPBACK_ANY_PORT: &str = "127.0.0.1:0";
+
+/// Waits until a datagram from the port of one of the senders reaches the socket, whatever any other process sends there, and gives its sender.
+pub async fn first_heard_from(socket: &UdpSocket, senders: &[SocketAddr]) -> SocketAddr {
+    loop {
+        let (_bytes, from) = socket.recv_from(&mut [0]).await.unwrap();
+        if senders.iter().any(|sender| sender.port() == from.port()) {
+            return from;
+        }
+    }
+}
 
 /// A run record that drops every event.
 pub fn record_dropping_every_event() -> RunRecord {
