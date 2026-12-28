@@ -1009,6 +1009,8 @@ pub(crate) mod tests {
 
     /// The longest a held step of a test's disk waits to be let go, so that a test that fails leaves no thread behind.
     const HELD_AT_MOST: Duration = Duration::from_secs(20);
+    /// Longer than a look is held, so that a look never let go fails its test by its own name and not by this wait's.
+    const HELD_LOOK_ENDS_WITHIN: Duration = HELD_AT_MOST.saturating_mul(2);
 
     /// A step of a look on its way to the disk.
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1273,9 +1275,13 @@ pub(crate) mod tests {
         );
 
         disk.hold(false);
-        answered_within(HELD_AT_MOST, "end of the late look", linked.look_ended())
-            .await
-            .or_fail_the_test();
+        answered_within(
+            HELD_LOOK_ENDS_WITHIN,
+            "end of the late look",
+            linked.look_ended(),
+        )
+        .await
+        .or_fail_the_test();
         assert_eq!(standing(&linked), ("Anna".to_owned(), None));
     }
 }
