@@ -20,6 +20,10 @@ What breaks, and how you mend it:
 
 - `peers` with the name of a member that has left now tells of it for as long as your own session runs, where it forgot it after an hour.
 
+### Fixed
+
+- In pi, a session that the others knew as `ben-2`, and that had itself joined by that name, could not come back at its next start; it now comes back under the name of its card, `ben`.
+
 ## 0.3.0
 
 At the upgrade: [update the programs](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) on every machine, the host's too. Then update Claude Code's plugin with `claude plugin marketplace update estafette` and `claude plugin update estafette@estafette`. Then start each running session and host again, because a running one keeps the old program and plugin.
