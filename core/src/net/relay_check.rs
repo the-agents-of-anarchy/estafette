@@ -241,7 +241,7 @@ mod tests {
         let mut parameters = CertificateParams::new(vec![LOOPBACK_NAME.to_owned()]).unwrap();
         change(&mut parameters);
         let (certificate, server) = self_signed(&parameters);
-        let (relay, _listening) = web_server_presenting(server, "").await;
+        let relay = web_server_presenting(server, "").await;
         let ask = relay_check_as_a_member(
             &CaTlsConfig::custom_roots([certificate]),
             DnsResolver::new,

@@ -1361,29 +1361,28 @@ mod tests {
     const WEB_PAGE_ANSWER: &str =
         "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
-    /// An HTTPS server on this machine that holds no certificate for any name, and so refuses every handshake by an alert, with the socket listening for it.
-    async fn server_holding_no_certificate() -> (RelayUrl, Arc<TcpListener>) {
+    /// An HTTPS server on this machine that holds no certificate for any name, and so refuses every handshake by an alert.
+    async fn server_holding_no_certificate() -> RelayUrl {
         let server = rustls::ServerConfig::builder_with_provider(default_provider())
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()
             .with_cert_resolver(Arc::new(ResolvesServerCertUsingSni::new()));
-        let listener = Arc::new(TcpListener::bind((LOOPBACK_NAME, 0)).await.unwrap());
+        let listener = TcpListener::bind((LOOPBACK_NAME, 0)).await.unwrap();
         let url = https_url_at(listener.local_addr().unwrap());
         let acceptor = TlsAcceptor::from(Arc::new(server));
-        let serving = Arc::clone(&listener);
         tokio::spawn(async move {
-            while let Ok((stream, _from)) = serving.accept().await {
+            while let Ok((stream, _from)) = listener.accept().await {
                 acceptor.accept(stream).await.unwrap_err();
             }
         });
-        (url, listener)
+        url
     }
 
     #[tokio::test]
     async fn host_behind_a_proxy_decision_9_doctor_says_a_server_that_refuses_the_handshake_likely_holds_no_certificate()
      {
-        let (relay, _listening) = server_holding_no_certificate().await;
+        let relay = server_holding_no_certificate().await;
 
         let (status, verdict, detail) =
             relays_line_for("no-certificate-held", &relay, &CaTlsConfig::embedded()).await;
