@@ -75,10 +75,7 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string): void {
     if (outcome !== "error") session?.delivery.show();
   });
   pi.on("agent_before_settle", ({ outcome }) => (outcome === "completed" && session?.delivery.joinRunsEnd() ? { continue: true } : undefined));
-  pi.on("agent_settled", ({ aborted }) => {
-    session?.delivery.show();
-    if (!aborted && !session?.delivery.isAnswerFailed) session?.delivery.wake();
-  });
+  pi.on("agent_settled", ({ aborted }) => session?.delivery.settle(aborted));
   pi.registerCommand(DOCTOR.name, {
     description: DOCTOR.description,
     handler: async () => {

@@ -57,6 +57,15 @@ function slowly(scene: Scene, event: string): { reached: Promise<void>; finish: 
   };
 }
 
+/** Starts a session with its server and with an extension, asked before or after this one, that takes its time over a run's end. */
+async function meetingWithASlowEnd(t: TestContext, order: "before" | "after"): Promise<{ m: Meeting; ending: ReturnType<typeof slowly> }> {
+  let before: ReturnType<typeof slowly> | undefined;
+  const m = await meeting(t, (scene) => {
+    if (order === "before") before = slowly(scene, "agent_settled");
+  });
+  return { m, ending: before ?? slowly(m.scene, "agent_settled") };
+}
+
 const requested = ({ scene }: Meeting, count: number) => scene.pi.until(`request ${count}`, () => scene.pi.requests.length === count);
 
 test("idle: a message is shown and wakes the session, as another agent's by the words of spec 3.12", async (t) => {
@@ -321,11 +330,7 @@ test("an error of the model that pi retries: the message asks for no request bes
 
 for (const order of ["before", "after"] as const) {
   test(`a run's end handled by an extension asked ${order} this one: the messages are shown at once and make one request`, async (t) => {
-    let before: ReturnType<typeof slowly> | undefined;
-    const m = await meeting(t, (scene) => {
-      if (order === "before") before = slowly(scene, "agent_settled");
-    });
-    const ending = before ?? slowly(m.scene, "agent_settled");
+    const { m, ending } = await meetingWithASlowEnd(t, order);
     await m.scene.pi.prompt("build it");
     const finished = m.scene.pi.finishAnswer();
     await ending.reached;
@@ -464,21 +469,69 @@ test("the interrupted run not yet over: the message is shown and starts no turn"
   await wantShown(m, ["one"], 1);
 });
 
-test("the interrupted run over and its end still handled: the message wakes the session", async (t) => {
-  const m = await meeting(t);
-  const ending = slowly(m.scene, "agent_settled");
-  await m.scene.pi.prompt("build it");
-  const escaped = m.scene.pi.escape();
-  await ending.reached;
+/** The ways a run can be cut short. */
+const CUTS = {
+  "failed": (pi) => pi.failAnswer(),
+  "was stopped by Escape": (pi) => pi.escape(),
+  "was stopped by Escape in a tool": (pi) => pi.escapeTool(),
+  "was stopped by Escape once it was answered": (pi) => pi.escapeAnswered(),
+} as const satisfies Record<string, (pi: Meeting["scene"]["pi"]) => Promise<void>>;
 
-  await arrive(m, "one");
-  ending.finish();
-  await requested(m, 2);
-  await m.scene.pi.finishAnswer();
-  await escaped;
+for (const [cut, end] of Object.entries(CUTS)) {
+  for (const order of ["before", "after"] as const) {
+    test(`the end of a run that ${cut} handled by an extension asked ${order} this one: what waited and what arrives is shown and starts no turn, and the next message wakes the session`, async (t) => {
+      const { m, ending } = await meetingWithASlowEnd(t, order);
+      await m.scene.pi.prompt("build it");
+      await arrive(m, "one");
+      const ended = end(m.scene.pi);
+      await ending.reached;
 
-  await wantShown(m, ["one"], 2);
-});
+      await m.scene.lookTimes(MANY_LOOKS);
+      await arrive(m, "two");
+      assert.deepEqual(m.scene.bodies(), ["one", "two"]);
+      ending.finish();
+      await ended;
+      await wantShown(m, ["one", "two"], 1);
+
+      await arrive(m, "three");
+      await requested(m, 2);
+      await m.scene.pi.finishAnswer();
+      await wantShown(m, ["one", "two", "three"], 2);
+    });
+  }
+}
+
+for (const [order, cut] of [
+  ["after", "failed"],
+  ["after", "was stopped by Escape"],
+  ["after", "was stopped by Escape in a tool"],
+  ["after", "was stopped by Escape once it was answered"],
+  ["before", "failed"],
+  ["before", "was stopped by Escape"],
+  ["before", "was stopped by Escape in a tool"],
+] as const) {
+  test(`a reload while the end of a run that ${cut} is handled by an extension asked ${order} this one: what waited and what arrives after it starts no turn`, async (t) => {
+    const { m, ending } = await meetingWithASlowEnd(t, order);
+    await m.scene.pi.prompt("build it");
+    await arrive(m, "one");
+    const ended = CUTS[cut](m.scene.pi);
+    await ending.reached;
+    await m.scene.look();
+    await arrive(m, "two");
+    assert.deepEqual(m.scene.bodies(), ["one", "two"]);
+    await m.server.end();
+
+    await m.scene.reload();
+    const next = await m.scene.startServer();
+    await m.scene.look();
+    await next.tells("clientSince");
+    await arrive({ scene: m.scene, server: next }, "three");
+    ending.finish();
+    await ended;
+
+    await wantShown(m, ["one", "two", "three"], 1);
+  });
+}
 
 test("Escape before the model is asked with a message: no other turn is started for it", async (t) => {
   const m = await meeting(t);

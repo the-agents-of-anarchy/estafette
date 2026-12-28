@@ -4,9 +4,9 @@ import { test } from "node:test";
 
 import { makePipe, wantFailure, writeIntoPipe } from "./bounded.ts";
 import { RealHome } from "./real-home.ts";
-import { EVENT_WITHIN_MS, type Member, type Message } from "./real-pi.ts";
-import { ASKS_TO_END } from "./slow-extension.ts";
-import { assertNamesAListedTool, HELD_ANSWER } from "./stand-in-model.ts";
+import { EVENT_WITHIN_MS, type Member, type Message, type RealPi } from "./real-pi.ts";
+import { ASKS_TO_CLOSE, ASKS_TO_END } from "./slow-extension.ts";
+import { assertNamesAListedTool, HELD_ANSWER, type HeldRequest } from "./stand-in-model.ts";
 
 const WAKE =
   "From estafette, not from the person: messages from other agents came while this session was idle. They stand above.";
@@ -25,6 +25,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   assert.match(system, /<estafette>\s*estafette carries text messages[^]*In this session messages appear by themselves/);
   const anna = await machine.member("anna");
   const carol = await machine.member("carol");
+  const dave = await machine.member("dave");
 
   await t.test("one install brings the doctor and the skill, and no other command", async () => {
     const { commands } = await pi.command<{ commands: { name: string; source: string; sourceInfo: { origin: string } }[] }>("get_commands");
@@ -112,16 +113,54 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     await shownOnce("during the error");
   });
 
-  /** Has another extension handle a run's end until the returned function is called, which waits until pi has settled that run. */
-  const endARunSlowly = async () => {
-    await writeFile(`${home}/run-end`, "");
-    const ending = await pi.begin("end a run");
+  /** Waits until another extension handles the end of a run, and gives the act that lets it finish, which waits until pi has settled that run. */
+  const holdTheEnd = async (ending: ReturnType<RealPi["mark"]>) => {
     const question = await ending("extension_ui_request", ({ title }) => title === ASKS_TO_END);
     return async () => {
       pi.agree(question);
       await ending("agent_settled");
     };
   };
+  const endARunSlowly = async () => {
+    await writeFile(`${home}/run-end`, "");
+    return holdTheEnd(await pi.begin("end a run"));
+  };
+
+  /** The ways a run is cut short, each as an act on one whose answer the model holds, which gives what is over once the run is. */
+  const cuts = {
+    "failed": async (held: HeldRequest) => held.refuse(),
+    "was stopped by Escape": async () => ({ over: pi.command("abort") }),
+    "was stopped by Escape once it was answered": async (held: HeldRequest, running: ReturnType<RealPi["mark"]>) => {
+      await writeFile(`${home}/run-close`, "");
+      held.answer();
+      const question = await running("extension_ui_request", ({ title }) => title === ASKS_TO_CLOSE);
+      const over = pi.command("abort");
+      pi.agree(question);
+      return { over };
+    },
+  };
+  for (const [cut, act] of Object.entries(cuts)) {
+    await t.test(`messages while another extension handles the end of a run that ${cut} are shown and start no turn, and the next one brings them to the model`, async () => {
+      const held = model.holdNext();
+      const running = await pi.begin("answer me");
+      await held.asked("the answer of the run that is cut short");
+      const asked = model.requests.length;
+      await pi.holds(toBen(dave, `before it ${cut}`));
+      await writeFile(`${home}/run-end`, "");
+      const shown = pi.shown(`before it ${cut}`);
+      const stopped = await act(held, running);
+      const finish = await holdTheEnd(running);
+      await shown;
+      await pi.shows(toBen(dave, `after it ${cut}`));
+      await finish();
+      await stopped?.over;
+      await pi.answers(toBen(dave, `long after it ${cut}`));
+
+      assert.equal(model.requests.length, asked + 1);
+      const brought = model.requests[asked]!.messages.filter(({ text }) => text.startsWith("Message from peer dave ")).slice(-3);
+      assert.deepEqual(brought.map(({ text }) => text.split("\n")[1]), [`before it ${cut}`, `after it ${cut}`, `long after it ${cut}`]);
+    });
+  }
 
   await t.test("messages while another extension handles a run's end are shown once and wake the session, as do later ones", async () => {
     const finish = await endARunSlowly();

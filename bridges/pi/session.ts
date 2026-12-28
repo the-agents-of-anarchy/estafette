@@ -33,7 +33,7 @@ export class Session {
   readonly #closing = new AbortController();
   readonly #watch: ServerWatch;
 
-  constructor(pi: Pick<ExtensionAPI, "sendMessage" | "getActiveTools" | "getAllTools">, context: ExtensionContext, machine: Machine) {
+  constructor(pi: Pick<ExtensionAPI, "sendMessage" | "appendEntry" | "getActiveTools" | "getAllTools">, context: ExtensionContext, machine: Machine) {
     this.#pi = pi;
     this.#context = context;
     this.#machine = machine;

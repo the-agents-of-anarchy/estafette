@@ -12,15 +12,18 @@ const WAKE = {
   display: false,
 };
 
+/** The entry behind the last answer of a run that the person stopped once it was answered, which pi tells as the run ends and keeps nowhere. */
+const STOPPED_ONCE_ANSWERED = "estafette-run-stopped";
+
 /** Holds the messages pi was not handed yet, and asks pi for all else: whether it is idle, and whether the model answered. */
 export class Delivery {
-  readonly #pi: Pick<ExtensionAPI, "sendMessage">;
+  readonly #pi: Pick<ExtensionAPI, "sendMessage" | "appendEntry">;
   readonly #session: Pick<ExtensionContext, "isIdle">;
   readonly #sessionManager: Pick<ExtensionContext["sessionManager"], "getBranch">;
   readonly #waiting: PeerMessage[] = [];
   #isLeft = false;
 
-  constructor(pi: Pick<ExtensionAPI, "sendMessage">, session: Pick<ExtensionContext, "isIdle" | "sessionManager">) {
+  constructor(pi: Pick<ExtensionAPI, "sendMessage" | "appendEntry">, session: Pick<ExtensionContext, "isIdle" | "sessionManager">) {
     this.#pi = pi;
     this.#session = session;
     this.#sessionManager = session.sessionManager;
@@ -29,11 +32,6 @@ export class Delivery {
   /** Whether the model gave no answer since the last message on the branch, a failed or stopped one included. */
   get isUnanswered(): boolean {
     return this.#findUnanswered(isPeerMessage) !== undefined;
-  }
-
-  /** Whether the model's last answer on the branch is a failed one. */
-  get isAnswerFailed(): boolean {
-    return this.#sessionManager.getBranch().findLast(isAnswer)?.message.stopReason === "error";
   }
 
   /** Takes a message, to be shown at once in an idle session. */
@@ -54,16 +52,26 @@ export class Delivery {
     for (const message of this.#waiting.splice(0)) this.#pi.sendMessage(message, { triggerTurn: false });
   }
 
-  /** Starts a turn for the last message if it is unanswered, and still is when pi takes up a wake it put off, whatever came after it. */
+  /** Starts a turn for the last message if it is unanswered and, where pi puts the wake off while it handles a run's end and asks again, only if it still is then and that run was not cut short. */
   wake(): void {
     const message = this.#findUnanswered(isPeerMessage);
     if (message === undefined) return;
-    const isWanted = () => !this.#isLeft && this.#findUnanswered(({ id }) => id === message.id) !== undefined;
+    let isAskedAgain = false;
+    const isWanted = () =>
+      !this.#isLeft && !(isAskedAgain && this.#isRunCutShort()) && this.#findUnanswered(({ id }) => id === message.id) !== undefined;
     this.#pi.sendMessage(WAKE, {
       get triggerTurn() {
         return isWanted();
       },
     });
+    isAskedAgain = true;
+  }
+
+  /** Shows what waits as pi tells that a run is over, and wakes the session unless the run was cut short. */
+  settle(isStopped: boolean): void {
+    this.show();
+    if (isStopped && !this.#isRunCutShort()) this.#pi.appendEntry(STOPPED_ONCE_ANSWERED);
+    if (!this.#isRunCutShort()) this.wake();
   }
 
   /** Takes back a wake that pi has put off, since the session is left. */
@@ -78,6 +86,12 @@ export class Delivery {
     return isShowing || this.isUnanswered;
   }
 
+  /** Tells whether the last run on the branch failed or was stopped by the person. */
+  #isRunCutShort(): boolean {
+    const end = this.#sessionManager.getBranch().findLast((entry) => isAnswer(entry) || isStopOnceAnswered(entry));
+    return end !== undefined && (!isAnswer(end) || end.message.stopReason === "error" || end.message.stopReason === "aborted");
+  }
+
   /** Finds the last such entry on the branch, unless the model answered after it. */
   #findUnanswered(isSought: (entry: SessionEntry) => boolean): SessionEntry | undefined {
     const last = this.#sessionManager.getBranch().findLast((entry) => isAnswer(entry) || isSought(entry));
@@ -88,6 +102,11 @@ export class Delivery {
 /** Tells whether an entry of the session is an answer of the model. */
 function isAnswer(entry: SessionEntry): entry is Answer {
   return entry.type === "message" && entry.message.role === "assistant";
+}
+
+/** Tells whether an entry of the session notes that a run was stopped once it was answered. */
+function isStopOnceAnswered(entry: SessionEntry): boolean {
+  return entry.type === "custom" && entry.customType === STOPPED_ONCE_ANSWERED;
 }
 
 /** Tells whether an entry of the session is a message of another agent. */

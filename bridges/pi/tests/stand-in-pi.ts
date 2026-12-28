@@ -264,6 +264,12 @@ export class StandInPi {
     await this.settle(true);
   }
 
+  /** Interrupts a run as the Escape key does once the model has answered, while pi compacts or an extension handles the run's end. */
+  async escapeAnswered(): Promise<void> {
+    await this.#endTurn("stop", "completed");
+    await this.settle(true);
+  }
+
   /** Interrupts a tool as the Escape key does, whose turn pi ends as completed before it ends the run as interrupted. */
   async escapeTool(): Promise<void> {
     this.#steering = [];

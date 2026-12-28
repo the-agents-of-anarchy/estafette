@@ -1,23 +1,26 @@
 import { existsSync } from "node:fs";
 import { unlink } from "node:fs/promises";
 
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { within } from "./bounded.ts";
 
 const HANDLED_WITHIN_MS = 30_000;
 
-/** What this extension asks once it begins to handle a run's end, which it does until it is answered. */
+/** What this extension asks while a run could still go on, and what once it is over; it handles either until it is answered. */
+export const ASKS_TO_CLOSE = "May the run close?";
 export const ASKS_TO_END = "May the run end?";
 
-/** Stands in for another extension: where the file `run-end` stands in the home it takes that away and handles a run's end until the person answers its question, and on command reloads or goes back to the session's first entry with a summary. */
+/** Stands in for another extension: where the file `run-close` or `run-end` stands in the home it takes that away and handles what pi tells before or at a run's end until the person answers its question, and on command reloads or goes back to the session's first entry with a summary. */
 export default function (pi: ExtensionAPI): void {
-  const file = `${process.env["HOME"]}/run-end`;
-  pi.on("agent_settled", async (_, { ui }) => {
+  const holdUntilAnswered = async (name: string, question: string, ui: ExtensionContext["ui"]) => {
+    const file = `${process.env["HOME"]}/${name}`;
     if (!existsSync(file)) return;
     await unlink(file);
-    await within(HANDLED_WITHIN_MS, "the test lets this extension end the run", (givenUp) => ui.confirm(ASKS_TO_END, "", { signal: givenUp }));
-  });
+    await within(HANDLED_WITHIN_MS, `the test answers "${question}"`, (givenUp) => ui.confirm(question, "", { signal: givenUp }));
+  };
+  pi.on("agent_before_settle", (_, { ui }) => holdUntilAnswered("run-close", ASKS_TO_CLOSE, ui));
+  pi.on("agent_settled", (_, { ui }) => holdUntilAnswered("run-end", ASKS_TO_END, ui));
   pi.registerCommand("go-back", {
     handler: async (_, context) => {
       const [first] = context.sessionManager.getBranch().filter(({ type }) => type === "message");
