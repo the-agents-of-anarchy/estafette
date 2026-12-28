@@ -27,6 +27,10 @@ mod events_lines;
 #[path = "support/file_growth.rs"]
 mod file_growth;
 #[cfg(test)]
+#[cfg(feature = "relay")]
+#[path = "common/full_card.rs"]
+mod full_card;
+#[cfg(test)]
 #[path = "support/held_connections_of_a_dialer.rs"]
 mod held_connections_of_a_dialer;
 #[cfg(test)]
@@ -100,6 +104,10 @@ mod timed_step;
 #[cfg(test)]
 #[path = "one_machine/trace_events.rs"]
 mod trace_events;
+#[cfg(test)]
+#[cfg(feature = "relay")]
+#[path = "one_machine/two_sessions_of_one_key.rs"]
+mod two_sessions_of_one_key;
 #[cfg(test)]
 #[cfg(feature = "relay")]
 #[path = "one_machine/way_out_through_a_web_proxy.rs"]

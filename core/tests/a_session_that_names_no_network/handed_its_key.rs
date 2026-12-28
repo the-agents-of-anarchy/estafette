@@ -15,7 +15,7 @@ const KEY_VARIABLE: &str = "ESTAFETTE_KEY";
 const NO_KEY_REFUSAL: &str =
     "`ESTAFETTE_KEY` holds no key; 64 hexadecimal characters are wanted.\n";
 /// The cards directory of the network `local`, from the home.
-const CARDS_OF_LOCAL: &str = ".local/share/estafette/cards/local";
+pub const CARDS_OF_LOCAL: &str = ".local/share/estafette/cards/local";
 /// A process id past every one that macOS and Linux give out.
 const ID_OF_NO_PROCESS: u32 = 4_194_305;
 const EXECUTABLE_MODE: u32 = 0o700;
@@ -27,7 +27,7 @@ fn handed_text_of(key: &SecretKey) -> String {
 
 impl Home {
     /// This home with the text in the key's variable for every command from here on.
-    fn with_the_key_variable_at(mut self, text: &str) -> Self {
+    pub fn with_the_key_variable_at(mut self, text: &str) -> Self {
         self.variables.push((KEY_VARIABLE, text.to_owned()));
         self
     }

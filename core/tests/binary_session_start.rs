@@ -5,6 +5,9 @@ mod bounded_command;
 #[path = "common/fresh_directory.rs"]
 mod fresh_directory;
 #[cfg(test)]
+#[path = "common/full_card.rs"]
+mod full_card;
+#[cfg(test)]
 #[path = "common/port_for_one_test.rs"]
 mod port_for_one_test;
 #[cfg(test)]
@@ -28,6 +31,7 @@ mod a_session_that_names_no_network {
     use serde_json::{Value, json};
 
     use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
+    use super::full_card;
     use super::port_for_one_test::port_for_one_test;
     use super::remove_scratch::remove_scratch;
     use super::this_process_directory::fresh_directory_of_this_process_in;
@@ -70,6 +74,7 @@ mod a_session_that_names_no_network {
     mod given_its_name_at_the_start;
     mod handed_an_invitation;
     mod handed_its_key;
+    mod handed_its_key_and_its_card;
     mod on_a_disk_that_cannot_be_written;
 
     /// The option that gives a session its name.

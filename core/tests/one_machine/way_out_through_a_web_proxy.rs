@@ -184,10 +184,10 @@ fn url_past_every_proxy(name_of_this_machine: &str, front: &TlsFront) -> String 
 }
 
 /// A network whose one host is reached at its relay alone, and that relay through a web proxy by its name, or past every proxy.
-struct NetworkBehindAWebProxy {
+pub struct NetworkBehindAWebProxy {
     host_key: SecretKey,
-    host: ScriptedNode,
-    network: LocalNetwork,
+    pub host: ScriptedNode,
+    pub network: LocalNetwork,
     proxy: WebProxy,
     front: TlsFront,
     relay: RunningRelay,
@@ -200,7 +200,7 @@ impl NetworkBehindAWebProxy {
     }
 
     /// Starts the same network with its relay reached at a port of this machine, past every proxy.
-    fn start_reached_directly(test_tag: &str) -> Self {
+    pub fn start_reached_directly(test_tag: &str) -> Self {
         Self::with_its_relay_named(test_tag, THIS_MACHINE, |front| {
             url_past_every_proxy(THIS_MACHINE, front)
         })
@@ -298,14 +298,20 @@ impl NetworkBehindAWebProxy {
 
     /// Starts a member that claims the card, the host taking it in at its relay.
     #[track_caller]
-    fn member_claiming(&self, card: &Card) -> Member {
+    pub fn member_claiming(&self, card: &Card) -> Member {
         self.member_and_its_claim(card).0
     }
 
     /// Starts a member as `member_claiming` does, and returns with it the answer to its claim.
     #[track_caller]
     fn member_and_its_claim(&self, card: &Card) -> (Member, Value) {
-        let mut member = self.network.start_member();
+        self.member_started_with(card, &[])
+    }
+
+    /// Starts a member as `member_and_its_claim` does, the flags given after the network's name.
+    #[track_caller]
+    pub fn member_started_with(&self, card: &Card, flags: &[&str]) -> (Member, Value) {
+        let mut member = self.network.start_member_with(flags);
         let join = member
             .server_mut()
             .start_call(JOIN_TOOL, &join_arguments(&card.name));
