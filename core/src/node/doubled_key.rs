@@ -14,8 +14,11 @@ use crate::wire::{Addr, Payload, Presence, WirePublicKey};
 
 /// How long after the first word of another session a further one shows that it lives, since the last word of a dead one is on its way for moments.
 const FURTHER_WORD_SHOWS_LIFE_AFTER: Duration = Duration::from_millis(2000);
-/// How long after its last Presence a session shows an earlier one of its key another, more than the span after which that one leaves by as much as two words may differ on their way.
-pub(super) const SHOWS_LIFE_AGAIN_AFTER: Duration = Duration::from_millis(2500);
+/// How long after its last Presence a session shows an earlier one of its key another.
+pub(super) const SHOWS_LIFE_AGAIN_AFTER: Duration =
+    FURTHER_WORD_SHOWS_LIFE_AFTER.saturating_add(UNEVEN_TRAVEL_ALLOWED);
+/// How much shorter than the time between their sending the time between the arrivals of two Presences may be.
+const UNEVEN_TRAVEL_ALLOWED: Duration = Duration::from_millis(500);
 /// How long a payload is known again, as long as others take it for a word of now.
 const PAYLOAD_KNOWN_AGAIN_FOR: Duration = Duration::from_millis(ANNOUNCEMENT_MAX_AGE_MS);
 
