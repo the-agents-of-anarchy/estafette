@@ -64,9 +64,13 @@ kept_card_path_in_json_of_member() {
   cat "$card_paths_in_json_of_members_directory/$1" 2>/dev/null
 }
 
+input_of_the_call() {
+  from_the_input=${1#*'"tool_input":'}
+  printf '%s' "${from_the_input%%'"tool_response":'*}"
+}
+
 card_path_in_json_given_to_a_join() {
-  asked=${1#*'"tool_input":'}
-  asked=${asked%%'"tool_response":'*}
+  asked=$(input_of_the_call "$1")
   case "$asked" in
   *'"card":"'*) printf '%s' "${asked#*'"card":"'}" | sed -E 's/^(([^"\\]|\\.)*)".*/\1/' ;;
   esac
@@ -161,7 +165,7 @@ session_starts_after_a_clear() {
 }
 
 name_of_a_successful_join() {
-  asked=${1#*'"tool_input":{'}
+  asked=$(input_of_the_call "$1")
   asked=${asked#*'"name":"'}
   answer=${1#*'"tool_response":'}
   case "$answer" in

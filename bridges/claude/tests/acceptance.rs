@@ -4011,6 +4011,12 @@ fn a_member_shows_a_card_1_what_the_environment_holds_is_not_taken_for_what_the_
     );
 }
 
+/// Where the call's input stands within a hook's data is said by one function, which every reader asks.
+#[test]
+fn a_member_shows_a_card_1_the_script_says_once_where_the_calls_input_stands() {
+    assert_eq!(SHIPPED_PLUGIN_SCRIPT.matches("tool_input").count(), 1);
+}
+
 /// Answers nothing for as long as the standard input it was given stays open.
 const ESTAFETTE_THAT_NEVER_ANSWERS: &str = "#!/bin/sh\nexec cat >/dev/null\n";
 const LONGEST_WAIT_OF_A_SESSION_START_SECONDS: u64 = 10;
