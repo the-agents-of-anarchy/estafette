@@ -510,6 +510,11 @@ const VARIABLES_WITH_ANOTHER_RULE: [&str; 9] = [
     "no_proxy",
 ];
 
+/// The secret as the text of a member's key.
+fn member_key() -> String {
+    format!("estafette-key-1:{SECRET_DIGITS}")
+}
+
 /// Whether the text holds a part of the secret, in either case.
 fn holds_a_part_of_the_secret(text: &[u8]) -> bool {
     text.to_ascii_lowercase()
@@ -533,9 +538,13 @@ fn assert_no_part_of_the_secret_is_told(output: &Output, context: &str) {
 fn session_from_what_it_is_handed_decision_6_a_secret_line_in_any_variable_is_told_nowhere_and_refuses_the_run_and_the_doctor_by_its_name()
  {
     let harness_pid = exited_harness_pid().unwrap();
-    let line = format!("estafette-invite-1:0103{SECRET_DIGITS}");
+    let invitation = format!("estafette-invite-1:0103{SECRET_DIGITS}");
     for variable in VARIABLES.map(Variable::name) {
-        for text in [&line, &line.to_ascii_uppercase()] {
+        for (text, name) in [
+            (&invitation, "an invitation"),
+            (&invitation.to_ascii_uppercase(), "an invitation"),
+            (&member_key(), "a member's key"),
+        ] {
             for words in [
                 &["doctor"][..],
                 &["run", &harness_pid],
@@ -552,7 +561,9 @@ fn session_from_what_it_is_handed_decision_6_a_secret_line_in_any_variable_is_to
 
                 let context = format!("{variable} {words:?}");
                 assert_no_part_of_the_secret_is_told(&output, &context);
-                if VARIABLES_WITH_ANOTHER_RULE.contains(&variable) {
+                let is_a_key_in_its_own_variable =
+                    variable == Variable::MemberKey.name() && *text == member_key();
+                if VARIABLES_WITH_ANOTHER_RULE.contains(&variable) || is_a_key_in_its_own_variable {
                     continue;
                 }
                 assert_eq!(
@@ -562,7 +573,7 @@ fn session_from_what_it_is_handed_decision_6_a_secret_line_in_any_variable_is_to
                 );
                 let told = String::from_utf8(output.stderr).unwrap();
                 assert!(
-                    told.starts_with(&format!("{variable} holds an invitation, ")),
+                    told.starts_with(&format!("{variable} holds {name} where ")),
                     "{context}: {told}"
                 );
                 assert_eq!(told.lines().count(), 1, "{context}: {told}");
@@ -623,7 +634,7 @@ fn a_key_is_handed_in_point_5_what_the_bridge_starts_gets_no_member_key_and_the_
         let mut bridge = fixture.bridge();
         bridge
             .env("PATH", &stand_ins)
-            .env(Variable::MemberKey.name(), SECRET_DIGITS)
+            .env(Variable::MemberKey.name(), member_key())
             .args(words);
         bridge
     };
@@ -994,7 +1005,7 @@ fn a_key_is_handed_in_point_5_of_all_that_the_plugins_script_starts_the_server_a
         let search_path =
             search_path_of_stand_ins(&fixture, SHELL, &does_nothing, &programs).unwrap();
         let input = fixture.root.join(HOOK_INPUT_FILE);
-        let handed_in_key = format!("{SECRET_DIGITS} 'a quote\" and\na line end\n");
+        let handed_in_key = format!("{} 'a quote\" and\na line end\n", member_key());
         tell_the_stand_ins_of_the_key(&fixture, &handed_in_key).unwrap();
         let mut started = BTreeSet::new();
 
@@ -1059,7 +1070,7 @@ fn a_key_is_handed_in_point_5_the_hook_written_by_hand_starts_the_bridge_without
     for line in lines_of_the_hooks(&settings) {
         let mut hook = plugin_command(&fixture, line);
         hook.env("PATH", &search_path)
-            .env(Variable::MemberKey.name(), SECRET_DIGITS);
+            .env(Variable::MemberKey.name(), member_key());
         let ended = wait_with_output_within(hook.spawn().unwrap(), COMMAND_ENDS_WITHIN).unwrap();
 
         assert!(
@@ -1131,7 +1142,7 @@ fn a_key_is_handed_in_point_5_nothing_that_link_card_starts_gets_the_member_key(
         .env("XDG_CONFIG_HOME", fixture.root.join(common::CONFIG_HOME))
         .env("XDG_DATA_HOME", fixture.data_home())
         .env("TMPDIR", fixture.temporary_directory())
-        .env(Variable::MemberKey.name(), SECRET_DIGITS)
+        .env(Variable::MemberKey.name(), member_key())
         .output_within(COMMAND_ENDS_WITHIN)
         .unwrap();
 
@@ -4528,17 +4539,17 @@ fn a_key_is_handed_in_point_1_a_session_handed_its_key_comes_back_with_the_card_
     fixture
         .run_estafette_successfully(&["network", "create", NETWORK])
         .unwrap();
-    fixture.variables = vec![(Variable::MemberKey.name(), SECRET_DIGITS.into())];
+    fixture.variables = vec![(Variable::MemberKey.name(), member_key().into())];
     let mut member = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
     let mut machine = PluginMachine::new().unwrap();
     let card = machine.standing_card(ANNAS_CARD_PATH).unwrap();
     let asked = json!({"name": CARD, "card": card});
     let linked = member.call("join", &asked).unwrap();
     machine.persons_variables = vec![
-        (Variable::MemberKey.name(), SECRET_DIGITS.into()),
+        (Variable::MemberKey.name(), member_key().into()),
         (INVITATION_VARIABLE, AN_INVITATION.into()),
     ];
-    tell_the_stand_ins_of_the_key(&machine.fixture, SECRET_DIGITS).unwrap();
+    tell_the_stand_ins_of_the_key(&machine.fixture, &member_key()).unwrap();
     let does_nothing = system_program(A_PROGRAM_THAT_DOES_NOTHING).unwrap();
     install_stand_in(&machine.fixture, ESTAFETTE_PROGRAM, &does_nothing).unwrap();
 

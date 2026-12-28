@@ -2,7 +2,7 @@
 
 use super::full_card::full_card;
 use super::given_its_card_at_the_start::{CARD_OPTION, CARD_TEXT};
-use super::handed_its_key::CARDS_OF_LOCAL;
+use super::handed_its_key::{CARDS_OF_LOCAL, handed_text_of_the_card_file};
 use super::*;
 
 /// The name, which no card file here has, that a session handed ana's key joins under.
@@ -13,8 +13,8 @@ impl Home {
     /// This home with cleo taking part in it and ana's key, by whose card file cleo finds its member, handed to every session started from here on.
     fn beside_cleo_and_handed_anas_key(self) -> (Self, Session) {
         let cleo = self.cleo_where_ana_can_join();
-        let key = fs::read_to_string(self.root.join(CARDS_OF_LOCAL).join("ana.key")).unwrap();
-        (self.with_the_key_variable_at(key.trim_end()), cleo)
+        let key = handed_text_of_the_card_file(&self.root.join(CARDS_OF_LOCAL).join("ana.key"));
+        (self.with_the_key_variable_at(&key), cleo)
     }
 }
 

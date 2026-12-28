@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::fmt;
 
-use estafette_trace::{KEY_VARIABLE, Variable};
+use estafette_trace::{KEY_VARIABLE, MEMBER_KEY_PREFIX, Variable};
 use iroh::{PublicKey, SecretKey};
 
 use crate::card::PublicMapping;
@@ -11,7 +11,7 @@ use crate::card_files::CardFiles;
 use crate::clock::MonotonicTime;
 use crate::errors::ErrorCode;
 use crate::handle::Handle;
-use crate::keys::{HEX_CHARS_PER_KEY, parse_secret_key};
+use crate::keys::{HEX_CHARS_PER_KEY, decode_key_bytes, render_key_bytes};
 use crate::sidecar::HeldSidecar;
 
 /// What `join` notes to a session with card files in a network that names no host, in the words of spec/network-on-one-machine.md decision 15.
@@ -61,15 +61,37 @@ impl SessionKeys {
     }
 }
 
-/// A member's key handed to this process itself, which no debug text can show, since it has none.
+/// A member's key as it is handed to a session, in a text that says what it is; no debug text can show it, since it has none.
 #[derive(Clone)]
 pub struct HandedKey(SecretKey);
 
 impl HandedKey {
+    /// The key to be handed to a session.
+    #[must_use]
+    pub const fn of(key: SecretKey) -> Self {
+        Self(key)
+    }
+
+    /// The one text the key is handed over in.
+    #[must_use]
+    pub fn text(&self) -> String {
+        format!(
+            "{MEMBER_KEY_PREFIX}{}",
+            render_key_bytes(&self.0.to_bytes())
+        )
+    }
+
+    /// The key that the text hands over, none where it is any other text.
+    fn in_text(text: &str) -> Option<Self> {
+        let digits = text.strip_prefix(MEMBER_KEY_PREFIX)?;
+        let bytes = decode_key_bytes(digits).ok()?;
+        Some(Self(SecretKey::from_bytes(&bytes)))
+    }
+
     /// The key in the environment's variable for it, none where that is unset or empty.
     ///
     /// # Errors
-    /// `HandedKeyInvalid` where the variable holds anything but a key as a key file holds it.
+    /// `HandedKeyInvalid` where the variable holds anything but the text of a key.
     pub fn in_environment(
         environment: impl Fn(Variable) -> Option<OsString>,
     ) -> Result<Option<Self>, HandedKeyInvalid> {
@@ -77,8 +99,7 @@ impl HandedKey {
             .filter(|text| !text.is_empty())
             .map(|text| {
                 text.to_str()
-                    .and_then(|text| parse_secret_key(text).ok())
-                    .map(Self)
+                    .and_then(Self::in_text)
                     .ok_or(HandedKeyInvalid)
             })
             .transpose()
@@ -98,7 +119,7 @@ impl fmt::Display for HandedKeyInvalid {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "`{KEY_VARIABLE}` holds no key; {HEX_CHARS_PER_KEY} hexadecimal characters are wanted."
+            "`{KEY_VARIABLE}` holds no key: `{MEMBER_KEY_PREFIX}` and {HEX_CHARS_PER_KEY} hexadecimal digits are wanted, as `estafette make-key` prints them. A public key, as `estafette list-cards` prints it, is no key to join with."
         )
     }
 }
@@ -170,13 +191,42 @@ impl TakenKey {
 pub(crate) mod tests {
     use super::*;
     use crate::crypto::KEY_LEN;
-    use crate::keys::render_secret_key;
+    use crate::keys::render_public_key;
 
-    /// The key of the seed as a session takes it from its environment.
+    /// The key of the seed as a session is handed it.
     pub fn handed_key(seed: u8) -> HandedKey {
-        let key = SecretKey::from_bytes(&[seed; KEY_LEN]);
-        HandedKey::in_environment(|_variable| Some(render_secret_key(&key).into()))
-            .unwrap()
-            .unwrap()
+        HandedKey::of(SecretKey::from_bytes(&[seed; KEY_LEN]))
+    }
+
+    /// The public key of the member that the text in the key's variable makes a session, none where the text is refused.
+    fn member_of(text: &str) -> Option<PublicKey> {
+        HandedKey::in_environment(|_variable| Some(text.into()))
+            .ok()
+            .flatten()
+            .map(|key| key.public_key())
+    }
+
+    #[test]
+    fn a_key_is_handed_in_decision_4_a_key_is_taken_from_its_text_alone_and_no_public_key_is_one() {
+        for seed in 0..=u8::MAX {
+            let key = handed_key(seed);
+            let text = key.text();
+            let digits = text.strip_prefix(MEMBER_KEY_PREFIX).unwrap();
+            let in_capitals = format!("{MEMBER_KEY_PREFIX}{}", digits.to_uppercase());
+
+            assert_eq!(member_of(&text), Some(key.public_key()), "seed {seed}");
+            assert_eq!(
+                member_of(&in_capitals),
+                Some(key.public_key()),
+                "seed {seed}"
+            );
+            for refused in [
+                digits,
+                &render_public_key(&key.public_key()),
+                &format!("{text}\n"),
+            ] {
+                assert_eq!(member_of(refused), None, "seed {seed}");
+            }
+        }
     }
 }

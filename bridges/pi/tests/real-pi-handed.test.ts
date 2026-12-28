@@ -10,11 +10,15 @@ import type { RealPi } from "./real-pi.ts";
 /** What stands before the 32 bytes of a secret key in the PKCS8 form that node reads. */
 const BEFORE_THE_KEY_IN_PKCS8 = "302e020100300506032b657004220420";
 const PUBLIC_KEY_BYTES = 32;
+/** What a member's key begins with, before its digits. */
+const BEFORE_THE_DIGITS = "estafette-key-1:";
 const CARDS_OF_A_NETWORK = ".local/share/estafette/cards";
 
 /** Gives the public key that a card holds for a member of this secret key. */
 function publicKeyOf(key: string): string {
-  const secret = createPrivateKey({ key: Buffer.from(BEFORE_THE_KEY_IN_PKCS8 + key, "hex"), format: "der", type: "pkcs8" });
+  assert.ok(key.startsWith(BEFORE_THE_DIGITS), "the key does not say what it is");
+  const digits = key.slice(BEFORE_THE_DIGITS.length);
+  const secret = createPrivateKey({ key: Buffer.from(BEFORE_THE_KEY_IN_PKCS8 + digits, "hex"), format: "der", type: "pkcs8" });
   return createPublicKey(secret).export({ format: "der", type: "spki" }).subarray(-PUBLIC_KEY_BYTES).toString("hex");
 }
 
@@ -43,7 +47,7 @@ test("the real pi's server joins with the key in pi's environment, which nothing
   await pi.answers({ from: anna, to: "ben", body: "one" });
   assert.match((await pi.askDoctor()).message, /^program: estafette \S+, at .*\nserver: runs as process \d+\nmessages: shown as they arrive\n/);
 
-  await wantWrittenNowhere(machine, pi, key);
+  await wantWrittenNowhere(machine, pi, key.slice(BEFORE_THE_DIGITS.length));
 });
 
 test("the real pi's server is of the network of the invitation in pi's environment, which nothing writes down", async (t) => {

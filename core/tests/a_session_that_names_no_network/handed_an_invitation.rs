@@ -1384,20 +1384,61 @@ fn is_named_by_the_help_of_each_command_that_reads_it_decision_7() {
     }
 }
 
-/// Texts that hold a line with the secret in them, as a slip puts them where a path belongs.
-fn lines_put_where_a_path_belongs() -> Vec<String> {
+/// A text that holds a line with the secret in it, as a slip puts it where a path belongs, with what a refusal calls the line and the variable that takes it.
+struct MisplacedLine {
+    text: String,
+    name: &'static str,
+    variable: &'static str,
+}
+
+/// The lines that a slip puts where a path belongs.
+fn lines_put_where_a_path_belongs() -> Vec<MisplacedLine> {
     let line = line_of(&invitation());
     let [_, _, digits] = text_forms_of(&bytes_of(SECRET_SEED));
-    vec![
-        line.clone(),
-        line.get(..line.len() / 2).unwrap().to_owned(),
-        line.to_ascii_uppercase(),
-        wrapped_at(TERMINAL_WIDTHS[0], &line).join("\n"),
-        format!("/srv/{line}/cards"),
-        line.replace("invite-1:", "invite-2:"),
-        format!("estafette-owner-1:{digits}"),
-        format!("estafette-host-setup-1:{digits}"),
+    let key = format!("estafette-key-1:{digits}");
+    [
+        (
+            "an invitation",
+            "ESTAFETTE_INVITATION",
+            vec![
+                line.clone(),
+                line.get(..line.len() / 2).unwrap().to_owned(),
+                line.to_ascii_uppercase(),
+                wrapped_at(TERMINAL_WIDTHS[0], &line).join("\n"),
+                format!("/srv/{line}/cards"),
+                line.replace("invite-1:", "invite-2:"),
+            ],
+        ),
+        (
+            "an owner key line",
+            "ESTAFETTE_OWNER_KEY",
+            vec![format!("estafette-owner-1:{digits}")],
+        ),
+        (
+            "a setup line",
+            "ESTAFETTE_HOST_SETUP",
+            vec![format!("estafette-host-setup-1:{digits}")],
+        ),
+        (
+            "a member's key",
+            KEY_VARIABLE,
+            vec![
+                key.clone(),
+                key.get(..key.len() / 2).unwrap().to_owned(),
+                key.to_ascii_uppercase(),
+                format!("/srv/{key}/cards"),
+            ],
+        ),
     ]
+    .into_iter()
+    .flat_map(|(name, variable, texts)| {
+        texts.into_iter().map(move |text| MisplacedLine {
+            text,
+            name,
+            variable,
+        })
+    })
+    .collect()
 }
 
 /// The variable that holds the key of a session's member.
@@ -1417,9 +1458,10 @@ const VARIABLES_WITH_ANOTHER_RULE: [&str; 9] = [
     "no_proxy",
 ];
 
-/// What the refusal of a line says belongs in the variable, none where a line is not refused there.
-fn belongs_in(variable: &str) -> Option<&'static str> {
+/// What the refusal of the line says belongs in the variable, none where the line is not refused there.
+fn belongs_in(variable: &str, line: &MisplacedLine) -> Option<&'static str> {
     match variable {
+        own if own == line.variable => None,
         TOKEN_VARIABLE => Some("the session's token"),
         KEY_VARIABLE => Some("a member's key"),
         other => (!VARIABLES_WITH_ANOTHER_RULE.contains(&other)).then_some("a path"),
@@ -1429,12 +1471,12 @@ fn belongs_in(variable: &str) -> Option<&'static str> {
 #[test]
 fn put_into_any_other_variable_that_is_read_is_told_nowhere_and_refused_by_its_name_decision_6() {
     let secret = bytes_of(SECRET_SEED);
-    let texts = lines_put_where_a_path_belongs();
+    let lines = lines_put_where_a_path_belongs();
     for variable in VARIABLES.map(Variable::name) {
-        for (case, text) in texts.iter().enumerate() {
+        for (case, line) in lines.iter().enumerate() {
             let mut home = Home::empty("line-as-value");
-            home.variables = vec![(variable, text.clone())];
-            let refused_for = belongs_in(variable);
+            home.variables = vec![(variable, line.text.clone())];
+            let refused_for = belongs_in(variable, line);
             let commands: &[&[&str]] = match (variable, refused_for) {
                 (KEY_VARIABLE, _) => &[&["list-cards", LOCAL], &["show-peers"]],
                 (_, Some(_)) => &[&["mcp"], &["list-cards", LOCAL], &["doctor"]],
@@ -1453,7 +1495,8 @@ fn put_into_any_other_variable_that_is_read_is_told_nowhere_and_refused_by_its_n
                 assert_eq!(
                     told_by(&ended),
                     format!(
-                        "{variable} holds an invitation, a setup line or an owner key line where {belongs} belongs, so it is not shown and nothing was done; take the line out, and hand it over through ESTAFETTE_INVITATION, ESTAFETTE_HOST_SETUP or ESTAFETTE_OWNER_KEY\n"
+                        "{variable} holds {} where {belongs} belongs, so it is not shown and nothing was done; take it out, and hand it over through {}\n",
+                        line.name, line.variable
                     ),
                     "{context}"
                 );
@@ -1466,13 +1509,19 @@ fn put_into_any_other_variable_that_is_read_is_told_nowhere_and_refused_by_its_n
 #[test]
 fn put_into_the_key_variable_is_told_by_the_doctor_in_no_line_and_no_trace_decision_6() {
     let secret = bytes_of(SECRET_SEED);
-    for (case, text) in lines_put_where_a_path_belongs().into_iter().enumerate() {
+    let whole_key = format!("estafette-key-1:{}", text_forms_of(&secret)[2]);
+    for (case, line) in lines_put_where_a_path_belongs().into_iter().enumerate() {
         let mut home = Home::empty("line-as-key");
-        home.variables = vec![(KEY_VARIABLE, text)];
+        let verdict = if line.text == whole_key {
+            "pass"
+        } else {
+            "fail"
+        };
+        home.variables = vec![(KEY_VARIABLE, line.text)];
 
         let diagnosed = home.run(&["doctor"]);
 
-        assert_eq!(verdict_of(&diagnosed, "key").0, "fail", "text {case}");
+        assert_eq!(verdict_of(&diagnosed, "key").0, verdict, "text {case}");
         assert!(!home.trace_texts().is_empty(), "text {case}: no trace");
         home.assert_nothing_holds_the_secret(&secret, &diagnosed, &format!("text {case}"));
     }
@@ -1480,7 +1529,9 @@ fn put_into_the_key_variable_is_told_by_the_doctor_in_no_line_and_no_trace_decis
 
 #[test]
 fn put_where_a_path_or_a_name_belongs_on_the_command_line_is_refused_by_its_place_decision_6() {
-    for (case, text) in lines_put_where_a_path_belongs().into_iter().enumerate() {
+    for (case, MisplacedLine { text, name, .. }) in
+        lines_put_where_a_path_belongs().into_iter().enumerate()
+    {
         let home = Home::empty("line-as-argument");
         for arguments in [
             &["mcp", "--cards-dir", &text][..],
@@ -1492,9 +1543,8 @@ fn put_where_a_path_or_a_name_belongs_on_the_command_line_is_refused_by_its_plac
             let context = format!("text {case}, {}", arguments[0]);
             assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{context}");
             assert!(
-                told_by(&refused).contains(
-                    "--cards-dir holds an invitation, a setup line or an owner key line where a path belongs"
-                ),
+                told_by(&refused)
+                    .contains(&format!("--cards-dir holds {name} where a path belongs")),
                 "{context}"
             );
             home.assert_nothing_holds_the_secret(&bytes_of(SECRET_SEED), &refused, &context);
@@ -1628,6 +1678,7 @@ fn given_to_a_tool_as_a_name_is_refused_and_not_repeated_decision_6() {
 
     for text in lines_put_where_a_path_belongs()
         .into_iter()
+        .map(|line| line.text)
         .chain([uppercase, lowercase])
     {
         for call in [

@@ -226,16 +226,21 @@ fn binary_help_of_create_card_speaks_of_one_name_and_of_join_long_and_short_of_f
 }
 
 const MAKE_KEY: &str = "make-key";
+/// The text that tells a member's key from a public one.
+const KEY_BEGINNING: &str = "estafette-key-1:";
 const KEY_HEX_CHARACTERS: usize = 64;
 
-/// Whether the bytes are one key as a key file holds it: its lowercase hexadecimal characters and one line end.
+/// Whether the bytes are one key as it is handed over: its beginning, its lowercase hexadecimal digits and one line end.
 fn is_one_key_line(bytes: &[u8]) -> bool {
-    bytes.strip_suffix(b"\n").is_some_and(|key| {
-        key.len() == KEY_HEX_CHARACTERS
-            && key
-                .iter()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    })
+    bytes
+        .strip_prefix(KEY_BEGINNING.as_bytes())
+        .and_then(|rest| rest.strip_suffix(b"\n"))
+        .is_some_and(|digits| {
+            digits.len() == KEY_HEX_CHARACTERS
+                && digits
+                    .iter()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        })
 }
 
 #[test]
@@ -337,7 +342,7 @@ fn binary_help_of_make_key_says_who_holds_the_key_and_where_it_goes_and_lists_it
     assert!(short.starts_with(&format!("{about}\n\nUsage: ")), "{short}");
     assert!(
         long.starts_with(&format!(
-            "{about}.\nThe key is one line of 64 hexadecimal characters on standard output; no file is read or written.\n\nUsage: "
+            "{about}.\nThe key is one line on standard output, `estafette-key-1:` and 64 hexadecimal digits; no file is read or written.\n\nUsage: "
         )),
         "{long}"
     );
@@ -1262,7 +1267,31 @@ fn binary_mcp_join_refuses_a_public_nested_too_deep_for_the_parser_as_card_inval
 }
 
 #[test]
-fn binary_make_key_prints_a_key_that_a_key_file_holds_and_a_session_joins_with_of_a_key_is_handed_in_decision_4()
+fn binary_make_key_prints_the_key_that_the_variable_takes_of_a_key_is_handed_in_decision_4() {
+    let root = common::scratch_root(SCRATCH_PREFIX, "make_key_handed").unwrap();
+    let made = run_binary(&root, &[MAKE_KEY]).unwrap();
+    require_success(&made).unwrap();
+    let key_line = String::from_utf8(made.stdout).unwrap();
+    let digits = key_line.strip_prefix(KEY_BEGINNING).unwrap();
+    let public_key = render_public_key(&parse_secret_key(digits).unwrap().public());
+
+    let diagnosed = command_in_scratch_environment(BINARY, &root)
+        .args(["doctor", "--no-debug"])
+        .env("ESTAFETTE_KEY", key_line.trim_end())
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+
+    let report = String::from_utf8(diagnosed.stdout).unwrap();
+    assert!(
+        report.contains(&format!(
+            "\nkey\tpass\ta session started here is handed its key by `ESTAFETTE_KEY`; its public key is {public_key}\n"
+        )),
+        "{report}"
+    );
+}
+
+#[test]
+fn binary_make_key_prints_a_key_whose_digits_a_key_file_holds_and_a_session_joins_with_of_a_key_is_handed_in_decision_4()
  {
     let root = common::scratch_root(SCRATCH_PREFIX, "make_key_joins").unwrap();
     let made = run_binary(&root, &[MAKE_KEY]).unwrap();
@@ -1275,7 +1304,8 @@ fn binary_make_key_prints_a_key_that_a_key_file_holds_and_a_session_joins_with_o
         .create(&cards)
         .unwrap();
     let key_file = cards.join("anna.key");
-    std::fs::write(&key_file, &key_line).unwrap();
+    let digits = key_line.strip_prefix(KEY_BEGINNING).unwrap();
+    std::fs::write(&key_file, digits).unwrap();
     std::fs::set_permissions(&key_file, Permissions::from_mode(KEY_FILE_MODE)).unwrap();
 
     let carded = run_binary(&root, &["create-card", NETWORK, "anna"]).unwrap();
@@ -1290,7 +1320,7 @@ fn binary_make_key_prints_a_key_that_a_key_file_holds_and_a_session_joins_with_o
     };
     let answer = mcp_answer_to_a_join_of(&root, &short_runtime.path, "anna").unwrap();
 
-    let public_of_the_made_key = render_public_key(&parse_secret_key(&key_line).unwrap().public());
+    let public_of_the_made_key = render_public_key(&parse_secret_key(digits).unwrap().public());
     assert_eq!(
         String::from_utf8(carded.stdout).unwrap(),
         format!("{public_of_the_made_key}\n")

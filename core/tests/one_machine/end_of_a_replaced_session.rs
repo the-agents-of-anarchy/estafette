@@ -3,7 +3,7 @@
 use std::fs;
 use std::time::Duration;
 
-use estafette::keys::render_secret_key;
+use estafette::session_keys::HandedKey;
 use serde_json::{Value, json};
 
 use crate::local_network::{AMY, BOB};
@@ -43,8 +43,8 @@ fn doubled_key_decision_8_the_earlier_session_says_at_every_tool_that_it_left_an
     let to_the_earlier = bob.server_mut().send(AMY, "to the earlier");
     let listed_before = earlier.server_mut().call("peers", &json!({}));
 
-    let key = render_secret_key(&network.card_key(&amy_card));
-    network.set_variable(KEY_VARIABLE, key.trim_end().into());
+    let key = HandedKey::of(network.card_key(&amy_card));
+    network.set_variable(KEY_VARIABLE, key.text().into());
     let mut later = hosted.member_claiming(&amy_card);
     earlier.wait_for_event(SUPERSEDED_EVENT, SUPERSEDED_WITHIN);
 

@@ -13,7 +13,7 @@ use estafette_private_entry::{
     ITSELF_FROM_INSIDE, OWNER_ONLY_FILE_MODE, is_directory_open_beyond_its_owner,
     is_unsafe_directory,
 };
-use estafette_trace::{Variable, require_path_without_a_secret_line};
+use estafette_trace::{MEMBER_KEY_PREFIX, Variable, require_path_without_a_secret_line};
 use iroh::PublicKey;
 
 use crate::card::{Card, CardInvalid, CardUnusable};
@@ -26,7 +26,8 @@ use crate::dirs::{
 use crate::errors::CardsKeptAway;
 use crate::event::ExitStatus;
 use crate::handle::{Handle, HandleError};
-use crate::keys::{HEX_CHARS_PER_KEY, generate_secret_key, render_public_key, render_secret_key};
+use crate::keys::{HEX_CHARS_PER_KEY, generate_secret_key, render_public_key};
+use crate::session_keys::HandedKey;
 use crate::sidecar::{
     CARD_FILE_MODE, CreationError, InvalidSidecar, SEED_BYTES, SIDECAR_READ_LIMIT_BYTES,
     SidecarError, create_card,
@@ -59,7 +60,7 @@ fn create_card_long_about() -> String {
 /// The long help of the make-key command.
 fn make_key_long_about() -> String {
     format!(
-        "{MAKE_KEY_ABOUT}.\nThe key is one line of {HEX_CHARS_PER_KEY} hexadecimal characters on standard output; no file is read or written."
+        "{MAKE_KEY_ABOUT}.\nThe key is one line on standard output, `{MEMBER_KEY_PREFIX}` and {HEX_CHARS_PER_KEY} hexadecimal digits; no file is read or written."
     )
 }
 
@@ -352,7 +353,9 @@ fn execute(
             )?;
             tab_separated_line(&[&render_public_key(&public_key)])
         }
-        CardCommand::MakeKey => render_secret_key(&generate_secret_key(fill_seed)),
+        CardCommand::MakeKey => {
+            tab_separated_line(&[&HandedKey::of(generate_secret_key(fill_seed)).text()])
+        }
         CardCommand::ListCards { registry } => {
             let directories =
                 establish_directories(environment, filesystem, registry.cards_directory.cards_dir)?;

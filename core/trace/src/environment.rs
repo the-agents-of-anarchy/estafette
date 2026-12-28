@@ -101,10 +101,79 @@ pub const INVITATION_PREFIX: &str = "estafette-invite-1:";
 pub const OWNER_LINE_PREFIX: &str = "estafette-owner-1:";
 /// The text a setup line starts with.
 pub const SETUP_LINE_PREFIX: &str = "estafette-host-setup-1:";
-/// What each line that hands a secret over starts with.
-const SECRET_LINE_PREFIXES: [&str; 3] = [INVITATION_PREFIX, OWNER_LINE_PREFIX, SETUP_LINE_PREFIX];
+/// The text a member's key starts with where it is handed over, which no public key has.
+pub const MEMBER_KEY_PREFIX: &str = "estafette-key-1:";
+/// Every kind of line that hands a secret over.
+const SECRET_LINES: [SecretLine; 4] = [
+    SecretLine::Invitation,
+    SecretLine::OwnerKey,
+    SecretLine::HostSetup,
+    SecretLine::MemberKey,
+];
+/// The lines that a slip puts where a member's key belongs.
+const LINES_BESIDE_A_MEMBER_KEY: [SecretLine; 3] = [
+    SecretLine::Invitation,
+    SecretLine::OwnerKey,
+    SecretLine::HostSetup,
+];
 /// What stands between a line's version and its digits.
 const VERSION_END: char = ':';
+
+/// A line that hands a secret over, known by what it starts with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SecretLine {
+    Invitation,
+    OwnerKey,
+    HostSetup,
+    MemberKey,
+}
+
+impl SecretLine {
+    /// The text the line starts with.
+    const fn prefix(self) -> &'static str {
+        match self {
+            Self::Invitation => INVITATION_PREFIX,
+            Self::OwnerKey => OWNER_LINE_PREFIX,
+            Self::HostSetup => SETUP_LINE_PREFIX,
+            Self::MemberKey => MEMBER_KEY_PREFIX,
+        }
+    }
+
+    /// What a message calls the line.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Invitation => "an invitation",
+            Self::OwnerKey => "an owner key line",
+            Self::HostSetup => "a setup line",
+            Self::MemberKey => "a member's key",
+        }
+    }
+
+    /// The variable that takes the line.
+    const fn variable(self) -> Variable {
+        match self {
+            Self::Invitation => INVITATION_VARIABLE,
+            Self::OwnerKey => OWNER_KEY_VARIABLE,
+            Self::HostSetup => HOST_SETUP_VARIABLE,
+            Self::MemberKey => KEY_VARIABLE,
+        }
+    }
+
+    /// Whether the text holds the start of such a line, of any version and in any case.
+    fn starts_in(self, text: &str) -> bool {
+        text.to_ascii_lowercase()
+            .split(without_its_version(self.prefix()))
+            .skip(1)
+            .filter_map(|after_kind| after_kind.split_once(VERSION_END))
+            .any(|(version, digits)| {
+                !version.is_empty()
+                    && version.bytes().all(|byte| byte.is_ascii_digit())
+                    && digits
+                        .trim_start()
+                        .starts_with(|character: char| character.is_ascii_hexdigit())
+            })
+    }
+}
 
 /// What an environment variable holds when nothing is amiss.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,7 +182,7 @@ enum VariableContent {
     Path,
     /// The token of the harness's session.
     SessionToken,
-    /// The key of a session's member, which no prefix marks.
+    /// The key of a session's member, and no other line with a secret in it.
     MemberKey,
     /// A line with a secret in it, handed over on purpose.
     SecretLine,
@@ -134,6 +203,7 @@ pub fn process_variable(variable: Variable) -> Option<OsString> {
 /// A line with a secret in it stands where another thing belongs, told by its place alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MisplacedSecretLine {
+    line: SecretLine,
     place: &'static str,
     belongs: &'static str,
 }
@@ -142,8 +212,11 @@ impl fmt::Display for MisplacedSecretLine {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "{} holds an invitation, a setup line or an owner key line where {} belongs, so it is not shown and nothing was done; take the line out, and hand it over through {INVITATION_VARIABLE}, {HOST_SETUP_VARIABLE} or {OWNER_KEY_VARIABLE}",
-            self.place, self.belongs
+            "{} holds {} where {} belongs, so it is not shown and nothing was done; take it out, and hand it over through {}",
+            self.place,
+            self.line.name(),
+            self.belongs,
+            self.line.variable()
         )
     }
 }
@@ -159,19 +232,26 @@ pub fn require_path_without_a_secret_line(
     place: &'static str,
     path: &str,
 ) -> Result<(), MisplacedSecretLine> {
-    require_without_a_secret_line(place, "a path", path)
+    require_none_of(&SECRET_LINES, place, "a path", path)
 }
 
-/// Refuses a text that holds the start of a line with a secret in it at the place where another thing belongs.
-fn require_without_a_secret_line(
+/// Refuses a text that holds the start of one of the lines at the place where another thing belongs.
+fn require_none_of(
+    lines: &[SecretLine],
     place: &'static str,
     belongs: &'static str,
     text: &str,
 ) -> Result<(), MisplacedSecretLine> {
-    if holds_a_secret_line(text) {
-        return Err(MisplacedSecretLine { place, belongs });
-    }
-    Ok(())
+    lines
+        .iter()
+        .find(|line| line.starts_in(text))
+        .map_or(Ok(()), |&line| {
+            Err(MisplacedSecretLine {
+                line,
+                place,
+                belongs,
+            })
+        })
 }
 
 /// Refuses an environment where a line with a secret in it stands in a listed variable that takes another thing; a web proxy's variables have a rule of their own.
@@ -191,30 +271,13 @@ pub fn require_no_misplaced_secret_line(
         match variable.content() {
             VariableContent::Path => require_path_without_a_secret_line(place, &value),
             VariableContent::SessionToken => {
-                require_without_a_secret_line(place, "the session's token", &value)
+                require_none_of(&SECRET_LINES, place, "the session's token", &value)
             }
             VariableContent::MemberKey => {
-                require_without_a_secret_line(place, "a member's key", &value)
+                require_none_of(&LINES_BESIDE_A_MEMBER_KEY, place, "a member's key", &value)
             }
             VariableContent::SecretLine | VariableContent::WebProxy => Ok(()),
         }
-    })
-}
-
-/// Whether the text holds the start of a line that hands a secret over, of any version and in any case.
-fn holds_a_secret_line(text: &str) -> bool {
-    let text = text.to_ascii_lowercase();
-    SECRET_LINE_PREFIXES.into_iter().any(|prefix| {
-        text.split(without_its_version(prefix))
-            .skip(1)
-            .filter_map(|after_kind| after_kind.split_once(VERSION_END))
-            .any(|(version, digits)| {
-                !version.is_empty()
-                    && version.bytes().all(|byte| byte.is_ascii_digit())
-                    && digits
-                        .trim_start()
-                        .starts_with(|character: char| character.is_ascii_hexdigit())
-            })
     })
 }
 
@@ -267,7 +330,7 @@ mod tests {
     #[test]
     fn session_from_what_it_is_handed_decision_6_each_line_that_hands_a_secret_over_is_refused_by_the_prefix_it_is_written_with()
      {
-        for prefix in [INVITATION_PREFIX, OWNER_LINE_PREFIX, SETUP_LINE_PREFIX] {
+        for prefix in SECRET_LINES.map(SecretLine::prefix) {
             for version in ["1", "2", "10"] {
                 let line = prefix.replace('1', version);
 

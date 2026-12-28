@@ -8,21 +8,26 @@ use super::handed_an_invitation::{
     FIRST_RELAY, assert_no_text_holds_the_secret, invitation, line_of,
 };
 use super::*;
-use estafette::keys::render_secret_key;
+use estafette::session_keys::HandedKey;
 
 const KEY_VARIABLE: &str = "ESTAFETTE_KEY";
 /// What the start says of a variable that holds something else than a key.
-const NO_KEY_REFUSAL: &str =
-    "`ESTAFETTE_KEY` holds no key; 64 hexadecimal characters are wanted.\n";
+const NO_KEY_REFUSAL: &str = "`ESTAFETTE_KEY` holds no key: `estafette-key-1:` and 64 hexadecimal digits are wanted, as `estafette make-key` prints them. A public key, as `estafette list-cards` prints it, is no key to join with.\n";
 /// The cards directory of the network `local`, from the home.
 pub const CARDS_OF_LOCAL: &str = ".local/share/estafette/cards/local";
 /// A process id past every one that macOS and Linux give out.
 const ID_OF_NO_PROCESS: u32 = 4_194_305;
 const EXECUTABLE_MODE: u32 = 0o700;
 
-/// The key as the variable holds it, without the line end that its file has.
+/// The key as the variable holds it.
 fn handed_text_of(key: &SecretKey) -> String {
-    render_secret_key(key).trim_end().to_owned()
+    HandedKey::of(key.clone()).text()
+}
+
+/// The text that hands over the key of the card's file.
+pub fn handed_text_of_the_card_file(key_file: &Path) -> String {
+    let digits = fs::read_to_string(key_file).unwrap();
+    format!("estafette-key-1:{}", digits.trim_end())
 }
 
 impl Home {
@@ -106,13 +111,13 @@ fn is_met_at_its_start_as_the_member_of_its_key_though_the_card_of_its_name_is_h
     let made = home.run(&["create-card", LOCAL, "anna"]);
     assert!(made.status.success(), "{made:?}");
     let key_file = home.root.join(CARDS_OF_LOCAL).join("anna.key");
-    let key = fs::read_to_string(&key_file).unwrap();
+    let key = handed_text_of_the_card_file(&key_file);
     let held = File::open(&key_file).unwrap();
     held.lock().unwrap();
     fs::set_permissions(&key_file, Permissions::from_mode(CLOSED_FILE_MODE)).unwrap();
     let mut ben = home.start_session("ben", &[]);
     ben.take_part_as("ben");
-    home = home.with_the_key_variable_at(key.trim_end());
+    home = home.with_the_key_variable_at(&key);
 
     let mut anna = home.start_session("anna", &[NAME_OPTION, "anna"]);
     anna.shake_hands();
@@ -169,6 +174,7 @@ fn is_a_session_with_card_files_where_the_key_variable_is_empty() {
 fn does_not_start_on_anything_else_than_a_key_and_says_so_without_what_was_there() {
     let key = handed_text_of(&SecretKey::generate());
     let (all_but_one, _) = key.split_at(key.len() - 1);
+    let digits = key.strip_prefix("estafette-key-1:").unwrap();
     let no_utf_8 = OsStr::from_bytes(&[0xff; 64]);
     for (case, text) in [
         " ",
@@ -177,6 +183,13 @@ fn does_not_start_on_anything_else_than_a_key_and_says_so_without_what_was_there
         &format!("{all_but_one}g"),
         &format!(" {key}"),
         &format!("{key} "),
+        &format!("{key}\n"),
+        digits,
+        &format!("estafette-key-1:{key}"),
+        &format!("estafette-key-2:{digits}"),
+        &format!("ESTAFETTE-KEY-1:{digits}"),
+        &format!("estafette-owner-1:{digits}"),
+        "estafette-key-1:",
         "anna",
         &line_of(&invitation()),
     ]
@@ -212,6 +225,21 @@ fn does_not_start_on_anything_else_than_a_key_and_says_so_without_what_was_there
             );
         }
     }
+}
+
+#[test]
+fn does_not_start_on_a_public_key_as_list_cards_prints_it() {
+    let home = Home::with_a_network_and_no_card("key-public");
+    let made = home.run(&["create-card", LOCAL, "anna"]);
+    assert!(made.status.success(), "{made:?}");
+    let listed = String::from_utf8(home.run(&["list-cards", LOCAL]).stdout).unwrap();
+    let public_key = listed.trim_end().strip_prefix("anna	").unwrap();
+
+    let refused = home.with_the_key_variable_at(public_key).run(&["mcp"]);
+
+    assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE));
+    assert_eq!(refused.stdout, b"");
+    assert_eq!(String::from_utf8(refused.stderr).unwrap(), NO_KEY_REFUSAL);
 }
 
 #[test]
@@ -304,8 +332,8 @@ fn is_told_by_the_doctor_that_it_is_handed_its_key_and_shown_the_public_one_as_l
     assert!(made.status.success(), "{made:?}");
     let listed = String::from_utf8(home.run(&["list-cards", LOCAL]).stdout).unwrap();
     let public_key = listed.trim_end().strip_prefix("anna\t").unwrap();
-    let key = fs::read_to_string(home.root.join(CARDS_OF_LOCAL).join("anna.key")).unwrap();
-    home = home.with_the_key_variable_at(key.trim_end());
+    let key = handed_text_of_the_card_file(&home.root.join(CARDS_OF_LOCAL).join("anna.key"));
+    home = home.with_the_key_variable_at(&key);
 
     let (_, report) = home.diagnosed(&[]);
 
@@ -399,9 +427,11 @@ fn is_told_by_the_doctor_of_no_peers_where_no_host_is_named_though_a_session_wit
 fn has_the_doctor_fail_anything_else_than_a_key_in_the_words_of_the_start() {
     let key = handed_text_of(&SecretKey::generate());
     let (all_but_one, _) = key.split_at(key.len() - 1);
+    let public_key = render_public_key(&SecretKey::generate().public());
     let home = Home::empty("key-doctor-none");
     for (case, text) in [
         " ",
+        &public_key,
         all_but_one,
         &format!("{key} "),
         "anna",

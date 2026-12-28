@@ -4,8 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use estafette::keys::render_secret_key;
 use estafette::payload::seal_payload;
+use estafette::session_keys::HandedKey;
 use estafette::wire::{Addr, Payload, Presence, Version, WirePublicKey};
 use estafette_trace_reader::TraceLine;
 use iroh::SecretKey;
@@ -55,7 +55,7 @@ impl AnnaInTwoSessions {
         let key = SecretKey::generate();
         network
             .network
-            .set_variable(KEY_VARIABLE, render_secret_key(&key).trim_end().into());
+            .set_variable(KEY_VARIABLE, HandedKey::of(key.clone()).text().into());
         let anna = Card {
             name: ANNA.to_owned(),
             id: key.public(),
