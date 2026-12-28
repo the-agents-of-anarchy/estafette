@@ -5223,16 +5223,7 @@ pub(super) mod tests {
     #[tokio::test]
     async fn d20_a_living_member_asked_while_this_members_rebind_closes_its_endpoint_stays_online_told_of_to_nobody_and_answers_the_fresh_one()
      {
-        for (request, kind) in [
-            (
-                DirectRequest::SendProbe(card(PEER_SEED), Nonce::default()),
-                DirectContact::Probe,
-            ),
-            (
-                DirectRequest::SendIntroduce(card(PEER_SEED)),
-                DirectContact::Introduce,
-            ),
-        ] {
+        for (request, kind) in every_question() {
             let scratch = Scratch::new("asked-in-rebind").await;
             let peer = QuietNode::answering(PEER_SEED, &[]).await;
             let mut listing = LoopListingAPeer::at(&scratch, peer.introduction.clone()).await;
@@ -5278,18 +5269,10 @@ pub(super) mod tests {
     #[tokio::test]
     async fn a_request_that_runs_out_after_a_word_of_its_member_was_taken_tells_nobody_that_it_is_unreachable_spec_3_8()
      {
-        for (request, kind, timeout) in [
-            (
-                DirectRequest::SendProbe(card(PEER_SEED), Nonce::default()),
-                DirectContact::Probe,
-                SPEC_PROBE_TIMEOUT,
-            ),
-            (
-                DirectRequest::SendIntroduce(card(PEER_SEED)),
-                DirectContact::Introduce,
-                ClientTimeouts::SPEC.connect,
-            ),
-        ] {
+        for ((request, kind), timeout) in every_question()
+            .into_iter()
+            .zip([SPEC_PROBE_TIMEOUT, SPEC_CONNECT_TIMEOUT])
+        {
             let scratch = Scratch::new("overtaken-failure").await;
             let answers_nothing = tokio::net::UdpSocket::bind(LOOPBACK_ANY_PORT)
                 .await
