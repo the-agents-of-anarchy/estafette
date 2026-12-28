@@ -3529,14 +3529,14 @@ const SOCKETS: [Socket; 2] = [Socket::Given, Socket::Withheld];
 enum KeptName {
     Kept,
     KeptByAnotherKey,
-    KeptByACardFile,
+    KeptByACardFileAndAKeyAtHand,
     Unkept,
 }
 
 const KEPT_NAMES: [KeptName; 4] = [
     KeptName::Kept,
     KeptName::KeptByAnotherKey,
-    KeptName::KeptByACardFile,
+    KeptName::KeptByACardFileAndAKeyAtHand,
     KeptName::Unkept,
 ];
 
@@ -3582,7 +3582,9 @@ impl Situation {
                 Moment::StartsNew,
                 _,
                 _,
-                KeptName::Kept | KeptName::KeptByAnotherKey | KeptName::KeptByACardFile,
+                KeptName::Kept
+                | KeptName::KeptByAnotherKey
+                | KeptName::KeptByACardFileAndAKeyAtHand,
             ) => Some("a new session has no name yet"),
             (Moment::StartsNew, _, Server::Anothers, _) => Some("its server is its own"),
             (Moment::JoinAnswered | Moment::JoinRefused, Programs::Absent, _, _) => {
@@ -3621,7 +3623,9 @@ impl Situation {
             (
                 Moment::Forked,
                 Server::ItsOwn,
-                KeptName::Kept | KeptName::KeptByAnotherKey | KeptName::KeptByACardFile,
+                KeptName::Kept
+                | KeptName::KeptByAnotherKey
+                | KeptName::KeptByACardFileAndAKeyAtHand,
             ) => (Server::Anothers, KeptName::Unkept, OWN_NAME),
             (Moment::Forked, server, _) => (server, KeptName::Unkept, ANOTHERS_NAME),
             (_, server, name) => (server, name, ANOTHERS_NAME),
@@ -3634,15 +3638,15 @@ impl Situation {
                 KeptName::KeptByAnotherKey,
                 _,
             ) => Column::ConversationOfAnotherKey,
-            (Moment::JoinAnswered, Server::Anothers, KeptName::KeptByACardFile, _) => {
-                Column::ConversationOfACardFile
+            (Moment::JoinAnswered, Server::Anothers, KeptName::KeptByACardFileAndAKeyAtHand, _) => {
+                Column::ConversationOfACardFileAndAKeyAtHand
             }
             (
                 Moment::Resumed | Moment::Cleared | Moment::Compacted,
                 _,
-                KeptName::KeptByACardFile,
+                KeptName::KeptByACardFileAndAKeyAtHand,
                 _,
-            ) => Column::ConversationOfACardFile,
+            ) => Column::ConversationOfACardFileAndAKeyAtHand,
             (_, Server::Anothers, _, _) => Column::AnothersServer,
             (Moment::JoinAnswered, _, _, Socket::Withheld) => Column::NoSocket,
             (Moment::JoinAnswered, _, _, Socket::Given) => Column::OwnServer,
@@ -3664,14 +3668,14 @@ impl Situation {
             (_, Column::ConversationOfAnotherKey) => {
                 one_line(&[&told_of_a_conversation_of_another_key(OWN_NAME)])
             }
-            (Moment::JoinAnswered, Column::ConversationOfACardFile) => {
+            (Moment::JoinAnswered, Column::ConversationOfACardFileAndAKeyAtHand) => {
                 beside_an_answered_join(&[&told_of_a_card_files_conversation(
                     OWN_NAME,
                     Beside::AnothersServer,
                     None,
                 )])
             }
-            (_, Column::ConversationOfACardFile) => {
+            (_, Column::ConversationOfACardFileAndAKeyAtHand) => {
                 let beside = match server {
                     Server::Anothers => Beside::AnothersServer,
                     Server::ItsOwn | Server::Unnamed => Beside::AServerThatMayJoin,
@@ -3712,7 +3716,7 @@ impl Situation {
 #[derive(Clone, Copy, Debug)]
 enum Column {
     ConversationOfAnotherKey,
-    ConversationOfACardFile,
+    ConversationOfACardFileAndAKeyAtHand,
     AnothersServer,
     ServerWithoutAName,
     NoSocket,
@@ -3743,7 +3747,7 @@ impl PluginMachine {
     fn in_the_situation(situation: Situation) -> io::Result<Self> {
         let mut machine = Self::new()?;
         match situation.name {
-            KeptName::Kept | KeptName::KeptByACardFile => {
+            KeptName::Kept | KeptName::KeptByACardFileAndAKeyAtHand => {
                 machine.joined_as(SESSION, OWN_NAME)?;
             }
             KeptName::KeptByAnotherKey => {
@@ -3762,7 +3766,7 @@ impl PluginMachine {
                 machine.arguments_of_the_server_of(FOURTH_SESSION)?;
             }
         }
-        if matches!(situation.name, KeptName::KeptByACardFile) {
+        if matches!(situation.name, KeptName::KeptByACardFileAndAKeyAtHand) {
             machine.hands_the_key(Some(&member_key()));
         }
         machine.has_a_messaging_socket = matches!(situation.socket, Socket::Given);

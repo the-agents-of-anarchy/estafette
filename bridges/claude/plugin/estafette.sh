@@ -264,23 +264,21 @@ tell_a_session_that_its_conversation_is_of_another_key() {
   printf 'This conversation was `%s`, by a key that this Claude Code was not started with; do not call `join` or `send` here, since it would come from another member; ask the user to start it again the way it was started before.\n' "$1"
 }
 
-card_path_kept_without_a_handed_key() (
+card_path_in_json_kept_without_a_handed_key() (
   member_key_for_the_server=
-  path_in_json=$(kept_card_path_in_json_of_member_the_program_takes "$2")
-  a_file_stands_at_the_path_in_json "$path_in_json" || exit 0
-  if [ "$1" = join ]; then
-    printf '%s' "$path_in_json"
-  else
-    path_then_a_full_stop=$(text_of_a_json_string_then_a_full_stop "$path_in_json")
-    printf '%s' "${path_then_a_full_stop%.}"
-  fi
+  path_in_json=$(kept_card_path_in_json_of_member_the_program_takes "$1")
+  a_file_stands_at_the_path_in_json "$path_in_json" && printf '%s' "$path_in_json"
 )
 
 tell_a_session_to_join_only_with_a_key_known_to_be_its_members() {
   first_a_reconnect=
   [ -z "$3" ] || [ "$3" = "$2" ] || first_a_reconnect='ask the user to type `/mcp reconnect plugin:estafette:estafette`, since this server serves another session, and after that '
   the_card_to_join_with=
-  card_path=$(card_path_kept_without_a_handed_key "$1" "$2")
+  card_path=$(card_path_in_json_kept_without_a_handed_key "$2")
+  if [ "$1" != join ]; then
+    card_path=$(text_of_a_json_string_then_a_full_stop "$card_path")
+    card_path=${card_path%.}
+  fi
   [ -z "$card_path" ] || the_card_to_join_with=" and the card \`$card_path\`"
   printf 'This conversation was `%s`, by the key of its card, and this Claude Code was started with a key in `ESTAFETTE_KEY`; %scall `join` with the name `%s`%s only if the user or your own records say that this key is `%s`'\''s; else do not call `join` or `send` here, and ask the user to start it without that variable.\n' \
     "$2" "$first_a_reconnect" "$2" "$the_card_to_join_with" "$2"
@@ -310,8 +308,12 @@ tell_a_session_once_that_its_card_is_not_shown() {
   [ ! -e "$told_file_of_this_session" ] || printf ' Your card %s is not shown yet; call `join` again with `card` to show it.' "$1"
 }
 
+a_join_was_answered_on_the_sessions_own_server() {
+  [ "$1" = join ] && [ "$2" = "$3" ]
+}
+
 state_beside_the_session() {
-  if [ "$3 $1" != "join $2" ] && [ -n "$(name_kept_for_another_key "$CLAUDE_CODE_SESSION_ID")" ]; then
+  if ! a_join_was_answered_on_the_sessions_own_server "$3" "$1" "$2" && [ -n "$(name_kept_for_another_key "$CLAUDE_CODE_SESSION_ID")" ]; then
     printf 'of-another-key'
   elif [ -n "$2" ] && [ "$1" != "$2" ]; then
     printf 'another'
