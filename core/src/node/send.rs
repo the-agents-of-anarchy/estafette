@@ -3,7 +3,7 @@ use crate::net::direct::{DirectError, DirectHost};
 use crate::node::addresses::endpoint_id;
 use crate::node::presence::Node;
 use crate::payload::ZERO_MAC;
-use crate::peers::Peer;
+use crate::peers::{Peer, Status};
 use crate::stream_items::join_all;
 use crate::wire::{self, MESSAGE_BODY_LIMIT_BYTES, Message, MessageAck, MessageId, Nonce, Version};
 
@@ -68,15 +68,25 @@ pub struct BroadcastResult {
     pub outcome: Result<Delivery, Undelivered>,
 }
 
+/// Whom a name to send to stands for.
+enum Recipient {
+    /// The member listed under the name, by its card.
+    Listed(wire::WirePublicKey),
+    /// A member that left under the name and is listed no more.
+    Left,
+}
+
 impl Node {
     /// Sends the body to the one peer whose effective handle is `to`, by the send algorithm of spec 3.10.
     ///
     /// # Errors
     /// `Undelivered` naming why the message was not delivered, one of the codes of spec 3.10, with the message's id once one was minted.
     pub async fn send(&self, to: &str, body: &str) -> Result<Delivery, Undelivered> {
-        let recipient =
-            only_card(&cards_named(&self.peers(), to)).map_err(Undelivered::BeforeMint)?;
+        let recipient = self.recipient_named(to).map_err(Undelivered::BeforeMint)?;
         refuse_oversized(body).map_err(Undelivered::BeforeMint)?;
+        let Recipient::Listed(recipient) = recipient else {
+            return Err(Undelivered::BeforeMint(ErrorCode::MemberLeft));
+        };
         let message = self.message_for(recipient, body);
         let id = message.id;
         self.deliver(recipient, message)
@@ -93,6 +103,20 @@ impl Node {
             }
         }))
         .await
+    }
+
+    /// Whom the name stands for, or the code of a send to a name that stands for nobody or for several.
+    fn recipient_named(&self, to: &str) -> Result<Recipient, ErrorCode> {
+        match only_card(&cards_named(&self.peers(), to)) {
+            Err(ErrorCode::NameUnknown)
+                if self
+                    .member_met(to)
+                    .is_some_and(|met| matches!(met.status, Status::Gone { .. })) =>
+            {
+                Ok(Recipient::Left)
+            }
+            listed => listed.map(Recipient::Listed),
+        }
     }
 
     /// The Message that carries the body to the recipient under a fresh id stamped with its send time.
@@ -177,7 +201,7 @@ const fn only_card(matches: &[wire::WirePublicKey]) -> Result<wire::WirePublicKe
 }
 
 /// `too_large` when the body is over the message body limit.
-pub const fn refuse_oversized(body: &str) -> Result<(), ErrorCode> {
+const fn refuse_oversized(body: &str) -> Result<(), ErrorCode> {
     if body.len() > MESSAGE_BODY_LIMIT_BYTES {
         Err(ErrorCode::TooLarge)
     } else {
