@@ -313,13 +313,14 @@ mod tests {
     use crate::node::presence::tests::{
         DEPARTURE_KIND, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, FROZEN_CLOCK_MS, HOST_RELAY,
         HOST_SEED, KIND, MARKER_HANDLE, MARKER_PUBLIC, MARKER_SEED, Member, MemberOnItsOwnRuntime,
-        MemberPlan, PAYLOAD_BROADCAST, PAYLOAD_DROPPED, PAYLOAD_WAIT, PRESENCE_KIND,
-        PRESENCE_REQUEST_KIND, SECOND_HANDLE, SECOND_HOST_SEED, SECOND_PUBLIC, SECOND_SEED, SEQ,
-        SPEC_OBSERVER_WAIT, Scratch, WITNESS_SEED, Witness, attached_client, broadcasts_of, card,
-        client_asking_for_every_frame, client_of_the_card_reaching, departure_of,
-        entry_meeting_within, frozen_clock, inbox_frames, joined_and_asked_for_presence,
-        listed_within, member_reaching_all, message_to, names_payload, presence_from,
-        presence_request_from, settable_clock, spawn_member, start_witnessed,
+        MemberPlan, PAYLOAD_BROADCAST, PAYLOAD_DROPPED, PAYLOAD_WAIT, PRESENCE_DEFERRED,
+        PRESENCE_KIND, PRESENCE_REQUEST_KIND, SECOND_HANDLE, SECOND_HOST_SEED, SECOND_PUBLIC,
+        SECOND_SEED, SEQ, SPEC_OBSERVER_WAIT, SPEC_REANNOUNCE_INTERVAL, Scratch, WITNESS_SEED,
+        Witness, attached_client, broadcasts_of, card, client_asking_for_every_frame,
+        client_of_the_card_reaching, departure_of, entry_meeting_within, frozen_clock,
+        inbox_frames, joined_and_asked_for_presence, listed_within, member_reaching_all,
+        message_to, names_payload, presence_from, presence_request_from, settable_clock,
+        spawn_member, start_witnessed,
     };
     use crate::node::{DEPARTURE_WAIT, Exit, Node, Session};
     use crate::payload::{ZERO_MAC, ZERO_SIGNATURE};
@@ -736,6 +737,26 @@ mod tests {
             broadcasts_of(&right_after_its_last, PRESENCE_KIND),
             Vec::<crate::event::EventFields>::new()
         );
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_9_an_earlier_session_heard_puts_no_waiting_announcement_off_further()
+     {
+        let scratch = Scratch::new("waits-no-longer").await;
+        let mut doubled = BesideAnotherSession::started(&scratch).await;
+        let earlier = |seq| presence_of_a_session(Some(FROZEN_CLOCK_MS - 1), OTHER_ADDRESS, seq);
+        doubled.announces_itself().await;
+
+        doubled.member.owes_a_presence();
+        next_recorded(&mut doubled.events, PRESENCE_DEFERRED)
+            .await
+            .or_fail_the_test();
+        doubled.hears(earlier).await;
+        doubled.hears(earlier).await;
+        doubled.clock.move_forward(SPEC_REANNOUNCE_INTERVAL);
+
+        doubled.announces_itself().await;
         drop(scratch);
     }
 

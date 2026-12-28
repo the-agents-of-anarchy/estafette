@@ -1098,8 +1098,11 @@ impl PresenceLoop {
         }
     }
 
-    /// Announces this session once more since an earlier one of its key is heard, which leaves at the second Presence it hears of this one, at once or as soon as the last lies far enough back.
+    /// Announces this session once more since an earlier one of its key is heard, which leaves at the second Presence it hears of this one: at once or as soon as the last lies far enough back, and never later than an announcement that waits already.
     async fn show_life_to_an_earlier_session(&mut self) {
+        if self.announcer.put_off_until().is_some() {
+            return;
+        }
         let now = self.monotonic.now();
         self.announcer.owe_presence();
         match self.announcer.last_lies_back_from(SHOWS_LIFE_AGAIN_AFTER) {
@@ -2138,6 +2141,15 @@ pub(super) mod tests {
         pub(in crate::node) endpoint: BoundEndpoint,
         pub(in crate::node) inbox_path: PathBuf,
         pub(in crate::node) config_path: PathBuf,
+    }
+
+    impl Member {
+        /// Has the member owe everyone a Presence, as once what it says of itself has changed.
+        pub(in crate::node) fn owes_a_presence(&self) {
+            self.node.state.hand_to_loop(LoopEvent::Effects {
+                effects: vec![Effect::AnnounceSelf],
+            });
+        }
     }
 
     pub(in crate::node) async fn start_members(
@@ -5492,7 +5504,7 @@ pub(super) mod tests {
 
     pub(in crate::node) const PROPERTY_CASES: u64 = 500;
     const SPEC_REANNOUNCE_INTERVAL_MILLIS: u64 = 2000;
-    const SPEC_REANNOUNCE_INTERVAL: Duration =
+    pub(in crate::node) const SPEC_REANNOUNCE_INTERVAL: Duration =
         Duration::from_millis(SPEC_REANNOUNCE_INTERVAL_MILLIS);
     pub(in crate::node) const SPEC_RELAY_LOSS_WAIT: Duration = Duration::from_millis(500);
     pub(in crate::node) const RELAY_POOL: [&str; 3] = [
@@ -6279,8 +6291,7 @@ pub(super) mod tests {
     const RELAY_REMOVAL_FIRST_HOST_SEED: u8 = 100;
     #[cfg(feature = "relay")]
     const HOME_RELAY: &str = "transport.home_relay";
-    #[cfg(feature = "relay")]
-    const PRESENCE_DEFERRED: &str = "gossip.presence_deferred";
+    pub(in crate::node) const PRESENCE_DEFERRED: &str = "gossip.presence_deferred";
     /// The longest a member takes to announce once its handed clock reads the end of the reannounce interval.
     #[cfg(feature = "relay")]
     const ANNOUNCED_ONCE_THE_CLOCK_READS_IT_WITHIN: Duration = Duration::from_secs(5);
