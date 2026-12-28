@@ -5649,7 +5649,7 @@ mod tests {
                 .unwrap()
         }
 
-        /// Accepts amy's dial and acknowledges the introduction she sends over it.
+        /// Accepts amy's dial and acknowledges the introduction she sends over it, back once amy's side holds the whole acknowledgement, which a close before that would take back.
         async fn answer(&self, incoming: iroh::endpoint::Incoming) -> iroh::endpoint::Connection {
             let connection = incoming.await.unwrap();
             let (mut send, mut recv) = connection.accept_bi().await.unwrap();
@@ -5663,6 +5663,14 @@ mod tests {
                 .await
                 .unwrap();
             send.finish().unwrap();
+            answered_within(
+                RESPONSE_WAIT,
+                "amy's side holding the acknowledgement",
+                send.stopped(),
+            )
+            .await
+            .or_fail_the_test()
+            .unwrap();
             connection
         }
 
