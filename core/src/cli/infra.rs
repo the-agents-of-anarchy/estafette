@@ -2740,7 +2740,7 @@ mod tests {
                 let through_the_gate_closing =
                     recorded_until(&mut recorded, GATE_CLOSED_EVENT, |_| true, PEER_JOIN_WAIT)
                         .await;
-                stop.send(()).unwrap();
+                stop.send(()).unwrap_or_default();
                 through_the_gate_closing
             });
 
@@ -2777,7 +2777,7 @@ mod tests {
                 let through_the_gate_closing =
                     recorded_until(&mut recorded, GATE_CLOSED_EVENT, |_| true, PEER_JOIN_WAIT)
                         .await;
-                stop.send(()).unwrap();
+                stop.send(()).unwrap_or_default();
                 through_the_gate_closing
             });
 
@@ -2818,7 +2818,7 @@ mod tests {
                 drop(peer.next_heard_event().await);
                 let told_after_the_close =
                     crate::net::direct::tests::recorded_so_far(&mut recorded);
-                stop.send(()).unwrap();
+                stop.send(()).unwrap_or_default();
                 (told_through_the_close, told_after_the_close)
             });
 
@@ -2862,7 +2862,7 @@ mod tests {
                 flood_received_by(&peer.gossip).await;
                 let told_through_the_failure =
                     told_while_hearing_until(&mut peer, &mut recorded, TOPIC_FAILED).await;
-                stop.send(()).unwrap();
+                stop.send(()).unwrap_or_default();
                 told_through_the_failure
             });
 
@@ -2925,8 +2925,14 @@ mod tests {
             ..Plan::new(HOST_SEED).reporting_to(events.record_of(HOST_END))
         };
 
-        let ((_printed, outcome), (introduced, heard_after_the_introduce)) =
-            tokio::join!(run_planned(&scratch, plan, &seen), async {
+        let ((), (introduced, heard_after_the_introduce)) = tokio::join!(
+            async {
+                let (_printed, outcome) = run_planned(&scratch, plan, &seen).await;
+                outcome.unwrap_or_else(|failure| {
+                    panic!("the host's run ended in a failure: {failure}")
+                });
+            },
+            async {
                 let host = host_on_a_clock_standing_off_its_join_timeout(&seen, &clock).await;
                 let killed = peer_vanished_once_joined_through(PEER_SEED, &host).await;
                 let register = bound_host(&seen, 0).await.register;
@@ -2955,11 +2961,11 @@ mod tests {
                 clock_moved_to_the_next_record_due(&clock).await;
                 let heard = restarted.next_host_record(HOST_LEARNED_WAIT).await;
                 killed.forget().await;
-                stop.send(()).unwrap();
+                stop.send(()).unwrap_or_default();
                 (introduced, heard)
-            });
+            }
+        );
 
-        outcome.unwrap();
         assert!(introduced.is_ok(), "{:?}", introduced.err());
         heard_after_the_introduce.or_fail_the_test();
     }
