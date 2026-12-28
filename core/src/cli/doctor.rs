@@ -589,12 +589,12 @@ async fn sidecars_verdict(
 /// What the relays check found of the hosts that the network names.
 enum HostsFound {
     NoneNamed,
-    /// None answered as a relay, or the names could not be read.
+    /// None answered as a relay, or the known relays could not be read.
     NoneAnswering,
     SomeAnswering,
 }
 
-/// Gives the verdict for a network without a host where the network names none, and else fails naming each known relay that does not answer as a relay within the relay deadline, with what it did instead, and says which way it went to them, the way a member goes. Returns with it what it found of the hosts.
+/// Gives the given verdict where the network names no host, else passes when every known relay answers and fails naming each that does not, with the way taken, and tells which hosts were found.
 async fn known_relays_verdict(
     served: &NetworkToServe,
     without_a_host: Verdict,

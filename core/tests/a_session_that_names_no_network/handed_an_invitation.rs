@@ -1464,7 +1464,7 @@ fn put_into_any_other_variable_that_is_read_is_told_nowhere_and_refused_by_its_n
 }
 
 #[test]
-fn put_into_the_key_variable_is_told_by_the_doctor_in_no_line_and_no_trace() {
+fn put_into_the_key_variable_is_told_by_the_doctor_in_no_line_and_no_trace_decision_6() {
     let secret = bytes_of(SECRET_SEED);
     for (case, text) in lines_put_where_a_path_belongs().into_iter().enumerate() {
         let mut home = Home::empty("line-as-key");
