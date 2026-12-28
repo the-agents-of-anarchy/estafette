@@ -2530,7 +2530,7 @@ mod tests {
         }
     }
 
-    /// A span the table is handed in this test, which is not the node's.
+    /// A span the table is handed in these tests, which is not the node's.
     const A_SPAN_HANDED_TO_THE_TABLE: Duration = Duration::from_millis(7000);
 
     /// Something that happens to the peer's card at a third member.
@@ -2568,6 +2568,35 @@ mod tests {
                 "{happened:?}"
             );
         }
+    }
+
+    #[test]
+    fn doubled_key_decision_11_the_time_an_earlier_session_may_refuse_for_starts_again_at_its_answer_though_the_later_one_spoke_since()
+     {
+        let span_ms = u64::try_from(A_SPAN_HANDED_TO_THE_TABLE.as_millis()).unwrap();
+        let answered_ms = NOW_MS + span_ms - 1;
+        let mut table = PeerTable::new(OWN_CARD);
+        let earlier = session_presence(Some(JOINED_FIRST), NOW_MS);
+        accept_presence(&mut table, &earlier, NOW_MS);
+        let left = table.words_taken();
+        let later = session_presence(Some(JOINED_LATER), NOW_MS);
+        accept_presence(&mut table, &later, NOW_MS);
+        let answer_of_the_earlier = IntroduceAck {
+            public: public_of_session(Some(JOINED_FIRST)),
+            ..introduce_ack(Some(PEER_HANDLE))
+        };
+
+        drop(table.receive_introduce_ack(PEER_CARD, &answer_of_the_earlier, left, answered_ms));
+
+        let over_at = answered_ms + span_ms;
+        assert_eq!(
+            [over_at - 1, over_at].map(|now_ms| table.holds_a_later_session(
+                PEER_CARD,
+                A_SPAN_HANDED_TO_THE_TABLE,
+                now_ms
+            )),
+            [true, false]
+        );
     }
 
     #[test]
@@ -3399,6 +3428,34 @@ mod tests {
         let peer = only_peer(&table, NOW_MS);
         assert_eq!(peer.addr, Some(second_addr()));
         assert!(matches!(peer.question, Question::OutBeforeTheNext { .. }));
+    }
+
+    #[test]
+    fn a_card_at_the_address_its_introduce_named_is_announced_to_only_once_it_moves_on_though_an_older_answer_named_another_spec_3_8()
+     {
+        let mut table = table_showing_the_first_card();
+        let left = table.words_taken();
+        drop(table.receive_introduce(PEER_CARD, &introduce(Some(PEER_HANDLE)), NOW_MS));
+        let answer = IntroduceAck::from(introduce_of_the_first_card());
+        drop(table.receive_introduce_ack(PEER_CARD, &answer, left, NOW_MS));
+        let moved_on = Addr::from_endpoint_report(
+            [SECOND_RELAY.to_owned()],
+            [SECOND_DIRECT_AT_ANOTHER_PORT.parse().unwrap()],
+        );
+
+        let announced_to =
+            [(SECOND_SEQ, second_addr()), (RESTART_SEQ, moved_on)].map(|(seq, addr)| {
+                let came = Presence {
+                    addr,
+                    ..presence(PEER_CARD, PEER_HANDLE, seq)
+                };
+                table
+                    .admit_presence(&came, LATER_MS)
+                    .admitted()
+                    .contains(&Effect::AnnounceSelf)
+            });
+
+        assert_eq!(announced_to, [false, true]);
     }
 
     #[test]

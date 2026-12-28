@@ -793,7 +793,7 @@ pub(super) mod tests {
     use crate::config::{Host, HostOrigin};
     use crate::dirs::scratch::private_directory_creator_of_this_process;
     use crate::errors::ErrorCode;
-    use crate::event::{Event, EventFields, RunRecord, TransportEvent};
+    use crate::event::{Event, EventFields, RunRecord, ShortId, TransportEvent};
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN, IROH_DOCUMENTED_CLOSE_LATENCY, PAYLOAD_ACCEPTED,
         REQUEST_SENT, SPEC_CONNECT_TIMEOUT, SPEC_DEAF_TIMEOUT, SPEC_PROBE_TIMEOUT,
@@ -5449,6 +5449,67 @@ pub(super) mod tests {
         drop(scratch);
     }
 
+    /// Where the loop's endpoint looks for the peer's card once the loop has taken every event that waits.
+    async fn looks_for_the_peer_at(
+        presence_loop: &mut PresenceLoop,
+    ) -> Option<BTreeSet<TransportAddr>> {
+        while let Ok(event) = presence_loop.from_hosts.try_recv() {
+            presence_loop.take_loop_event(event).await;
+        }
+        addresses_looked_up(
+            presence_loop.endpoint.endpoint(),
+            secret_key(PEER_SEED).public(),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_card_is_looked_for_at_the_relay_its_introduce_named_and_not_at_a_known_hosts_relay_again_for_an_older_answer()
+     {
+        let scratch = Scratch::new("older-answer").await;
+        let mut listing = LoopListingAPeer::holding_the_peer_by_a_presence(&scratch).await;
+        let presence_loop = &mut listing.presence_loop;
+        presence_loop
+            .endpoint
+            .add_relay(
+                relay_url(LIVE_RELAY),
+                ShortId::from(secret_key(LIVE_HOST_SEED).public()),
+            )
+            .await;
+        let left = presence_loop.state.rows.words_taken();
+        let while_it_named_no_relay = looks_for_the_peer_at(presence_loop).await;
+        let names_its_own_relay =
+            peer_introduction(Addr::from_endpoint_report([DEAD_RELAY.to_owned()], []));
+        drop(
+            presence_loop
+                .state
+                .receive_introduce(card(PEER_SEED), names_its_own_relay),
+        );
+        let once_it_named_its_own = looks_for_the_peer_at(presence_loop).await;
+        let older_answer = LoopEvent::Answered {
+            answer: DirectAnswer::Introduce {
+                card: card(PEER_SEED),
+                words_taken_at_send: left,
+                told: None,
+                answer: Ok(IntroduceAck::from(peer_showing(PEER_PUBLIC))),
+            },
+        };
+
+        presence_loop.take_loop_event(older_answer).await;
+
+        let after_the_older_answer = looks_for_the_peer_at(presence_loop).await;
+        assert_eq!(
+            [
+                while_it_named_no_relay,
+                once_it_named_its_own,
+                after_the_older_answer
+            ],
+            [LIVE_RELAY, DEAD_RELAY, DEAD_RELAY]
+                .map(|relay| Some(BTreeSet::from([TransportAddr::Relay(relay_url(relay))])))
+        );
+        drop(scratch);
+    }
+
     /// The node of the loop, which rebinds at once and runs on after that.
     fn node_rebinding(presence_loop: Box<PresenceLoop>) -> Node {
         Node {
@@ -6174,6 +6235,33 @@ pub(super) mod tests {
                 (Status::Unreachable, 1),
                 "{kind:?}"
             );
+            drop(scratch);
+        }
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_a_question_the_leaving_session_refused_to_its_end_tells_nobody_of_a_later_one_that_spoke_since_it_left()
+     {
+        for ((request, kind), dial_ends_within) in every_question()
+            .into_iter()
+            .zip([SPEC_PROBE_TIMEOUT, SPEC_CONNECT_TIMEOUT])
+        {
+            let scratch = Scratch::new("spoke-since").await;
+            let (mut listing, _refusing) = beside_a_later_session_out_of_reach(&scratch).await;
+            let dial_ends_at = later_by(listing.clock.now(), dial_ends_within);
+            let out_of_reach = Addr::from_endpoint_report([], [LOOPBACK_ANY_PORT.parse().unwrap()]);
+
+            listing.presence_loop.send_requests(vec![request]);
+            listing.pauses_after_a_failure().await;
+            drop(listing.presence_loop.state.receive_introduce(
+                card(PEER_SEED),
+                session_introduction(LATER_JOINED_MS, out_of_reach),
+            ));
+            listing.clock.move_late_past(dial_ends_at);
+            let outcomes = listing.answer_applied(kind).await;
+
+            assert_eq!(outcomes, [DirectOutcome::Failed], "{kind:?}");
+            assert_eq!(listing.said_of_the_peer(), (Status::Online, 0), "{kind:?}");
             drop(scratch);
         }
     }
