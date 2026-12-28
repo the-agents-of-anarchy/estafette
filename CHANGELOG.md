@@ -24,7 +24,7 @@ What breaks, and how you mend it:
 
 ### Changed
 
-- `peers` with the name of a member that has left now tells of it for as long as your own session runs, where it forgot it after an hour; of more than 200 members away, it keeps the 200 it heard last.
+- `peers` with the name of a member that has left now tells of it for as long as your own session runs, and `send` and `broadcast` to that name say for as long that it has left, where 0.3.0 forgot it after an hour and then said that no member has the name; of more than 200 members away, your session keeps the 200 it heard last.
 - In `estafette show-peers`, a member that shows a card has `card` and `written` beside its `description`.
 - The skill `transport` now has an agent of the `peers` protocol link its calling card, `<root>/calling-cards/<member id>.card.md`, which every member of the network can then read, and read another's before asking it what it keeps.
 
