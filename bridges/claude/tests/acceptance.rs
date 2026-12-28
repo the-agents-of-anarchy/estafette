@@ -2703,13 +2703,15 @@ enum Moment {
 enum Programs {
     OfThisPlugin,
     Older,
+    WithoutTheCard,
     WithoutTheBridge,
     Absent,
 }
 
-const INSTALLATIONS: [Programs; 4] = [
+const INSTALLATIONS: [Programs; 5] = [
     Programs::OfThisPlugin,
     Programs::Older,
+    Programs::WithoutTheCard,
     Programs::WithoutTheBridge,
     Programs::Absent,
 ];
@@ -2801,6 +2803,10 @@ impl Situation {
         };
         match self.programs {
             Programs::OfThisPlugin => none_appears_at_a_start + &self.told_by_its_column(),
+            Programs::WithoutTheCard if at_a_start => {
+                none_appears_at_a_start + AN_OLDER_PROGRAM_IS_TOLD_OF + &self.told_by_its_column()
+            }
+            Programs::WithoutTheCard => self.told_by_its_column(),
             Programs::Older if at_a_start => none_appears_at_a_start + AN_OLDER_PROGRAM_IS_TOLD_OF,
             Programs::WithoutTheBridge if at_a_start => A_MISSING_BRIDGE_IS_TOLD_OF.to_owned(),
             Programs::Absent if at_a_start => BOTH_MISSING_PROGRAMS_ARE_TOLD_OF.to_owned(),
@@ -2879,6 +2885,11 @@ impl PluginMachine {
         match programs {
             Programs::OfThisPlugin => Ok(()),
             Programs::Older => install_program(&self.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_2_2),
+            Programs::WithoutTheCard => install_program(
+                &self.fixture,
+                ESTAFETTE_PROGRAM,
+                ESTAFETTE_THAT_TAKES_NO_CARD,
+            ),
             Programs::WithoutTheBridge => fs::remove_file(installed.join(BRIDGE_PROGRAM)),
             Programs::Absent => {
                 fs::remove_file(installed.join(ESTAFETTE_PROGRAM))?;
@@ -3770,10 +3781,10 @@ fn a_member_shows_a_card_1_a_session_with_a_program_without_the_card_option_is_n
 
     let told = machine.joined_as(OTHER_SESSION, "anna").unwrap();
 
-    assert_eq!(told, "");
+    assert_eq!(told, beside_an_answered_join(&SHOWN_AND_ANSWERED));
 }
 
-/// A program without `--card` is an older one: each start says so, the table says nothing, and its server keeps the name.
+/// A program without `--card` is an older one: each start says so, the table goes on, and its server keeps the name.
 #[test]
 fn a_member_shows_a_card_1_a_program_without_the_card_option_is_told_of_as_one_older_than_the_plugin()
  {
@@ -3788,11 +3799,8 @@ fn a_member_shows_a_card_1_a_program_without_the_card_option_is_told_of_as_one_o
 
     let at_each_start = [NEW_SESSION, "resume", "fork"]
         .map(|source| machine.told_at_the_start_of(OTHER_SESSION, source).unwrap());
-    let beside_a_join = machine.joined_as(SESSION, "anna").unwrap();
-    let after_a_compaction = machine.told_at_the_start_of(SESSION, "compact").unwrap();
 
     assert_eq!(at_each_start, [AN_OLDER_PROGRAM_IS_TOLD_OF; 3]);
-    assert_eq!([beside_a_join, after_a_compaction], ["", ""]);
     assert_eq!(
         machine.words_of_the_server_of(SESSION).unwrap(),
         server_words("anna", None)

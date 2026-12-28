@@ -34,8 +34,16 @@ session_has_a_messaging_socket_for_the_bridge() {
   [ -n "${CLAUDE_CODE_MESSAGING_SOCKET:-}" ] && [ -n "${CLAUDE_CODE_MESSAGING_TOKEN:-}" ]
 }
 
-estafette_is_older_than_this_plugin() {
-  ! estafette help mcp 2>/dev/null | grep -qF -- "$option_that_links_a_card <"
+estafette_names_in_the_help_of_its_server() {
+  estafette help mcp 2>/dev/null | grep -qF -- "$1"
+}
+
+estafette_takes_a_name() {
+  estafette_names_in_the_help_of_its_server "$option_that_names_a_session"
+}
+
+estafette_takes_a_card() {
+  estafette_names_in_the_help_of_its_server "$option_that_links_a_card <"
 }
 
 kept_name_of() {
@@ -56,7 +64,7 @@ sha256_of_standard_input() {
   if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi
 }
 
-name_of_the_network_of_this_session() {
+mark_of_the_invitation_of_this_session() {
   case ${ESTAFETTE_INVITATION:-} in
   *[![:space:]]*)
     digest=$(printf '%s' "$ESTAFETTE_INVITATION" | tr -d '[:space:]' | sha256_of_standard_input 2>/dev/null)
@@ -68,7 +76,7 @@ name_of_the_network_of_this_session() {
 }
 
 file_of_the_kept_card_path_of_member() {
-  network=$(name_of_the_network_of_this_session) && printf '%s' "$card_paths_in_json_of_members_of_networks_directory/$network/$1"
+  invitation_mark=$(mark_of_the_invitation_of_this_session) && printf '%s' "$card_paths_in_json_of_members_of_networks_directory/$invitation_mark/$1"
 }
 
 kept_card_path_in_json_of_member() {
@@ -89,7 +97,7 @@ card_path_in_json_given_to_a_join() {
 
 kept_card_path_in_json_of_member_the_program_takes() {
   kept_path_in_json=$(kept_card_path_in_json_of_member "$1")
-  if [ -n "$kept_path_in_json" ] && ! estafette_is_older_than_this_plugin; then printf '%s' "$kept_path_in_json"; fi
+  if [ -n "$kept_path_in_json" ] && estafette_takes_a_card; then printf '%s' "$kept_path_in_json"; fi
 }
 
 keep_card_path_in_json_of_member() {
@@ -233,7 +241,7 @@ state_beside_the_session() {
 
 what_a_session_is_told() {
   [ -z "$(missing_programs)" ] || return 0
-  ! estafette_is_older_than_this_plugin || return 0
+  estafette_takes_a_name || return 0
   case "$1 $(state_beside_the_session "$2" "$3")" in
   'clear no-socket') print_as_one_line "$why_no_message_appears_by_itself" ;;
   'clear no-socket-joined') print_as_one_line "$why_no_message_appears_by_itself" "$how_a_message_inbox_gives_is_answered" ;;
@@ -356,7 +364,7 @@ bridge)
   fi
   ;;
 tell-of-an-older-estafette)
-  if [ -z "$(missing_programs)" ] && estafette_is_older_than_this_plugin; then
+  if [ -z "$(missing_programs)" ] && ! estafette_takes_a_card; then
     give_claude_as_session_start_context 'estafette is installed but older than this plugin, which is made for a newer one'
   fi
   ;;
