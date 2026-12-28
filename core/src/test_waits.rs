@@ -1,5 +1,6 @@
-//! The bounded waits a test of an in-process node uses in place of a sleep, on the events its run record was handed and on a condition it can look at, and the field those events name a card by.
+//! The bounded waits a test of an in-process node uses in place of a sleep, on the events its run record was handed and on a condition it can look at, the field those events name a card by, and what a failing test is told of the events of its ends.
 
+use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -9,6 +10,7 @@ use iroh::{PublicKey, SecretKey};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
+use crate::clock::MonotonicClock;
 use crate::crypto::KEY_LEN;
 use crate::datagram_sender::came_from_one_of;
 use crate::event::{Event, EventFields, RunRecord};
@@ -427,6 +429,118 @@ pub async fn unexpectedly_found_within<Found>(
     looked_for_within(within, look).await
 }
 
+/// One event an end of a test handed to its run record, with how long after the keeping began it did.
+struct EndEvent {
+    after: Duration,
+    end: &'static str,
+    name: &'static str,
+    fields: EventFields,
+}
+
+impl std::fmt::Display for EndEvent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{:>10} ms  {:<6} {}",
+            self.after.as_millis(),
+            self.end,
+            self.name
+        )?;
+        self.fields
+            .iter()
+            .try_for_each(|(key, value)| write!(formatter, " {key}={value}"))
+    }
+}
+
+/// The most events a failing test is told, the latest ones.
+const MOST_EVENTS_TOLD: usize = 200;
+
+/// The latest events handed over since the keeping began, in that order, and how many went before them.
+struct KeptSpan {
+    since: tokio::time::Instant,
+    latest: VecDeque<EndEvent>,
+    earlier: usize,
+}
+
+impl KeptSpan {
+    /// Keeps the event as the latest, letting the oldest go and counting it once more stand than a failing test is told.
+    fn keep(&mut self, event: EndEvent) {
+        self.latest.push_back(event);
+        if self.latest.len() > MOST_EVENTS_TOLD {
+            self.latest.pop_front();
+            self.earlier = self.earlier.saturating_add(1);
+        }
+    }
+}
+
+impl std::fmt::Display for KeptSpan {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let count_line =
+            (self.earlier > 0).then(|| format!("{} earlier events are not shown", self.earlier));
+        let event_lines = self.latest.iter().map(ToString::to_string);
+        let lines: Vec<String> = count_line.into_iter().chain(event_lines).collect();
+        formatter.write_str(&lines.join("\n"))
+    }
+}
+
+/// The events the ends of a test hand to their run records, told in the order of their times when the test fails while it holds them.
+pub struct EventsOfEachEnd {
+    kept: Arc<Mutex<Option<KeptSpan>>>,
+    monotonic: MonotonicClock,
+    tell: Box<dyn Fn(&str)>,
+}
+
+impl EventsOfEachEnd {
+    /// Events timed by the clock and told through the sink if the test fails.
+    pub fn told_on_failure(monotonic: MonotonicClock, tell: impl Fn(&str) + 'static) -> Self {
+        Self {
+            kept: Arc::default(),
+            monotonic,
+            tell: Box::new(tell),
+        }
+    }
+
+    /// Keeps the events handed over from now on, forgetting any kept before, and times them from now.
+    pub fn keep_from_now(&self) {
+        *self.kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(KeptSpan {
+            since: self.monotonic.now(),
+            latest: VecDeque::new(),
+            earlier: 0,
+        });
+    }
+
+    /// The run record that keeps each event it is handed as the named end's.
+    pub fn record_of(&self, end: &'static str) -> RunRecord {
+        let kept = Arc::clone(&self.kept);
+        let monotonic = Arc::clone(&self.monotonic);
+        Arc::new(move |event: Event| {
+            if let Some(kept) = kept.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+                let after = monotonic.now().duration_since(kept.since);
+                kept.keep(EndEvent {
+                    after,
+                    end,
+                    name: event.name(),
+                    fields: event.fields(),
+                });
+            }
+        })
+    }
+}
+
+impl Drop for EventsOfEachEnd {
+    fn drop(&mut self) {
+        if std::thread::panicking()
+            && let Some(kept) = self
+                .kept
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+        {
+            (self.tell)(&kept.to_string());
+        }
+    }
+}
+
 /// The longest a test waits for work that a FIFO with no writer would stop.
 pub const FIFO_WORK_ENDS_WITHIN: Duration = Duration::from_secs(30);
 
@@ -574,6 +688,7 @@ mod tests {
     use super::*;
     use crate::event::{GossipEvent, ProcessEvent, ShortId};
     use crate::seeded_draws::Draws;
+    use crate::test_clocks::StandingClock;
     use crate::wire::WirePublicKey;
 
     const FIVE_BYTES_AS_HEX_CHARACTERS: usize = 10;
@@ -1048,6 +1163,119 @@ mod tests {
             message,
             format!("no card listed within {MISSED_WAIT_BOUND:?}")
         );
+    }
+
+    /// What was told of the events a test body held while it ran, none when nothing was told.
+    fn told_by_a_test_holding_events(
+        clock: &StandingClock,
+        body: impl FnOnce(&EventsOfEachEnd),
+    ) -> Option<String> {
+        let told = Arc::new(Mutex::new(None));
+        let telling = Arc::clone(&told);
+        let events = EventsOfEachEnd::told_on_failure(clock.monotonic(), move |lines| {
+            *telling.lock().unwrap() = Some(lines.to_owned());
+        });
+        drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            move || body(&events),
+        )));
+        told.lock().unwrap().take()
+    }
+
+    #[test]
+    fn observability_decision_14_a_failing_test_tells_the_events_of_each_end_in_the_order_of_their_times()
+     {
+        let clock = StandingClock::standing_now();
+
+        let told = told_by_a_test_holding_events(&clock, |events| {
+            let host = events.record_of("host");
+            let member = events.record_of("member");
+            events.keep_from_now();
+            clock.move_forward(Duration::from_millis(3));
+            member(GossipEvent::TopicJoined.into());
+            clock.move_forward(Duration::from_millis(4));
+            host(
+                GossipEvent::NeighborDown(ShortId::from(&WirePublicKey::from_bytes([1; 32])))
+                    .into(),
+            );
+            panic!("the wait ran out");
+        });
+
+        assert_eq!(
+            told.as_deref(),
+            Some(
+                "         3 ms  member gossip.topic_joined\n         7 ms  host   gossip.neighbor_down peer=\"0101010101\""
+            )
+        );
+    }
+
+    #[test]
+    fn a_test_that_does_not_fail_is_told_nothing() {
+        let clock = StandingClock::standing_now();
+
+        let told = told_by_a_test_holding_events(&clock, |events| {
+            events.keep_from_now();
+            events.record_of("host")(GossipEvent::TopicJoined.into());
+        });
+
+        assert_eq!(told, None);
+    }
+
+    #[test]
+    fn a_test_failing_before_the_events_are_kept_is_told_nothing() {
+        let clock = StandingClock::standing_now();
+
+        let told = told_by_a_test_holding_events(&clock, |events| {
+            events.record_of("host")(GossipEvent::TopicJoined.into());
+            panic!("the wait ran out");
+        });
+
+        assert_eq!(told, None);
+    }
+
+    #[test]
+    fn a_failing_test_is_told_only_the_events_handed_over_since_the_keeping_began_and_timed_from_it()
+     {
+        let clock = StandingClock::standing_now();
+
+        let told = told_by_a_test_holding_events(&clock, |events| {
+            let host = events.record_of("host");
+            host(ProcessEvent::ClockBeforeUnixEpoch.into());
+            clock.move_forward(Duration::from_millis(3));
+            events.keep_from_now();
+            clock.move_forward(Duration::from_millis(5));
+            host(GossipEvent::TopicJoined.into());
+            panic!("the wait ran out");
+        });
+
+        assert_eq!(
+            told.as_deref(),
+            Some("         5 ms  host   gossip.topic_joined")
+        );
+    }
+
+    #[test]
+    fn a_failing_test_is_told_the_latest_200_events_and_how_many_went_before_them() {
+        for (handed_over, earlier) in [(199, 0), (200, 0), (201, 1), (457, 257)] {
+            let clock = StandingClock::standing_now();
+
+            let told = told_by_a_test_holding_events(&clock, |events| {
+                let host = events.record_of("host");
+                events.keep_from_now();
+                for _event in 0..handed_over {
+                    clock.move_forward(Duration::from_millis(1));
+                    host(GossipEvent::TopicJoined.into());
+                }
+                panic!("the wait ran out");
+            })
+            .unwrap();
+
+            let count_line =
+                (earlier > 0).then(|| format!("{earlier} earlier events are not shown"));
+            let event_lines = (earlier + 1..=handed_over)
+                .map(|ms| format!("{ms:>10} ms  host   gossip.topic_joined"));
+            let expected: Vec<String> = count_line.into_iter().chain(event_lines).collect();
+            assert_eq!(told, expected.join("\n"), "{handed_over} events");
+        }
     }
 
     #[test]
