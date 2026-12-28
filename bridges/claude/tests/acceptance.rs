@@ -688,6 +688,8 @@ const PROGRAMS_OF_THE_PLUGIN_SCRIPT: [&str; 11] = [
 const A_PROGRAM_THAT_DOES_NOTHING: &str = "true";
 const STARTED_PROGRAMS_NOTE: &str = "programs-started";
 const PROGRAMS_GIVEN_THE_KEY_NOTE: &str = "programs-given-the-key";
+/// The file in the home directory against which a stand-in compares the key it was given.
+const KEY_HANDED_IN_FILE: &str = "key-handed-in";
 const SESSION_AFTER_A_CLEAR: &str = "0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9";
 /// Each way of the plugin's script, in an order in which each finds what an earlier one left, with the session Claude Code runs it for and the input it hands it.
 const WAYS_OF_THE_PLUGIN_SCRIPT: [(&str, &str, &str); 7] = [
@@ -716,7 +718,7 @@ fn system_program(name: &str) -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::other(format!("no {name} in {SYSTEM_PROGRAMS_PATH}")))
 }
 
-/// Installs under the name a stand-in that notes its start, notes its arguments too where anything in its environment holds the made-up key, and hands the run on.
+/// Installs under the name a stand-in that notes its start, notes its arguments too where anything in its environment holds the made-up key, with whether the key variable holds the very value handed in, and hands the run on.
 fn install_stand_in(fixture: &Fixture, name: &str, hands_on_to: &Path) -> io::Result<()> {
     install_program(
         fixture,
@@ -724,9 +726,13 @@ fn install_stand_in(fixture: &Fixture, name: &str, hands_on_to: &Path) -> io::Re
         &format!(
             "#!/bin/sh\n\
              printf '%s\\n' '{name}' >>\"$HOME/{STARTED_PROGRAMS_NOTE}\"\n\
-             if /usr/bin/env | /usr/bin/grep -qF -- '{SECRET_DIGITS}'; then printf '%s\\n' \"{name} $*\" >>\"$HOME/{PROGRAMS_GIVEN_THE_KEY_NOTE}\"; fi\n\
+             if /usr/bin/env | /usr/bin/grep -qF -- '{SECRET_DIGITS}'; then\n\
+             if printf '%s' \"${{{}-}}\" | /usr/bin/cmp -s - \"$HOME/{KEY_HANDED_IN_FILE}\"; then value=same; else value=other; fi\n\
+             printf '%s: %s\\n' \"{name} $*\" \"$value\" >>\"$HOME/{PROGRAMS_GIVEN_THE_KEY_NOTE}\"\n\
+             fi\n\
              [ \"{name} $*\" != 'estafette help mcp' ] || printf '      --name <NAME>\\n'\n\
              exec '{}' \"$@\"\n",
+            Variable::MemberKey.name(),
             hands_on_to.display()
         ),
     )
@@ -894,6 +900,15 @@ fn a_key_is_handed_in_point_5_of_all_that_the_plugins_script_starts_the_server_a
     )
     .unwrap();
     let input = fixture.root.join(HOOK_INPUT_FILE);
+    let handed_in_key = format!("{SECRET_DIGITS} 'a quote\" and\na line end\n");
+    fs::write(
+        fixture
+            .root
+            .join(common::HOME_DIRECTORY)
+            .join(KEY_HANDED_IN_FILE),
+        &handed_in_key,
+    )
+    .unwrap();
     let mut started = BTreeSet::new();
 
     for (way, session, handed_in) in WAYS_OF_THE_PLUGIN_SCRIPT {
@@ -901,7 +916,7 @@ fn a_key_is_handed_in_point_5_of_all_that_the_plugins_script_starts_the_server_a
         let mut command = command_of_the_way(&fixture, way).unwrap();
         command
             .env("PATH", &search_path)
-            .env(Variable::MemberKey.name(), SECRET_DIGITS)
+            .env(Variable::MemberKey.name(), &handed_in_key)
             .env(SESSION_ID, session)
             .env(PLUGIN_DATA, fixture.root.join("plugin-data"))
             .stdin(fs::File::open(&input).unwrap());
@@ -915,7 +930,7 @@ fn a_key_is_handed_in_point_5_of_all_that_the_plugins_script_starts_the_server_a
         assert!(!started_by_the_way.is_empty(), "{way} started nothing");
         started.extend(started_by_the_way);
         let given_the_key: &[&str] = if way == SERVER_WAY {
-            &["estafette mcp --name anna"]
+            &["estafette mcp --name anna: same"]
         } else {
             &[]
         };
