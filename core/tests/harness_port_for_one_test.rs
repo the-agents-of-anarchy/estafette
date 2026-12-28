@@ -110,7 +110,7 @@ mod a_port_for_one_test {
         "usize::try_from",
     ];
     /// The arithmetic that may follow a number.
-    const ARITHMETIC_AFTER_A_NUMBER: [&str; 14] = [
+    const ARITHMETIC_AFTER_A_NUMBER: [&str; 15] = [
         "+",
         "-",
         "*",
@@ -118,6 +118,7 @@ mod a_port_for_one_test {
         "%",
         "<<",
         ">>",
+        "^",
         ".wrapping_",
         ".checked_",
         ".saturating_",
@@ -127,7 +128,7 @@ mod a_port_for_one_test {
         ".pow(",
     ];
     /// The arithmetic operators that may precede a number.
-    const ARITHMETIC_BEFORE_A_NUMBER: [char; 5] = ['+', '-', '*', '/', '%'];
+    const ARITHMETIC_BEFORE_A_NUMBER: [char; 6] = ['+', '-', '*', '/', '%', '^'];
 
     /// The statements of the lines, each written without blanks, with the number of the line it starts at.
     fn statements_of(lines: &[&str]) -> Vec<(usize, String)> {
@@ -345,6 +346,10 @@ mod a_port_for_one_test {
             ),
             (
                 concat!("let port = lowest + std::process::", "id();"),
+                (1, MADE_FROM_A_PROCESS_ID),
+            ),
+            (
+                concat!("let drawn = clock ^ u64::from(std::process::", "id());"),
                 (1, MADE_FROM_A_PROCESS_ID),
             ),
         ];
