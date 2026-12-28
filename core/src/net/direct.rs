@@ -8003,6 +8003,46 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn doubled_key_decision_11_a_question_waits_out_the_news_of_a_later_session_on_a_link_heard_since_its_last_sample_and_goes_once_more_when_refused()
+     {
+        for asked in Asked::EVERY {
+            let refuses = Arc::new(tokio::sync::Notify::new());
+            let under_way = under_way_to(
+                vec![
+                    StreamScript::ResetOnceTold(Arc::clone(&refuses)),
+                    asked.answer(),
+                ],
+                |client, peer| async move { asked.put_to(peer, &client, true).await },
+            )
+            .await;
+            let link = connection_held_of(&under_way.register, card_of(SERVER_SEED));
+            a_datagram_from_the_peer_is_past_the_heard_count(
+                &under_way.register,
+                card_of(SERVER_SEED),
+                1,
+            )
+            .await;
+
+            under_way.clock.move_forward(SILENCE_OF_A_GONE_PROCESS);
+            under_way.register.close_silent_of(card_of(SERVER_SEED));
+            let closed_at_the_news = link.close_reason();
+            refuses.notify_one();
+            let answered = answered_within(
+                DIRECT_ANSWER_WAIT,
+                "answer of the later session to a question the earlier one refused",
+                under_way.sending,
+            )
+            .await
+            .or_fail_the_test()
+            .unwrap();
+
+            assert_eq!(closed_at_the_news, None, "{asked:?}");
+            assert_eq!(answered, Ok(()), "{asked:?}");
+            assert_eq!(under_way.server.streams_taken(), 2, "{asked:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn doubled_key_decision_11_a_question_let_in_once_and_refused_from_then_on_ends_when_its_first_answer_was_due()
      {
         for asked in Asked::EVERY {

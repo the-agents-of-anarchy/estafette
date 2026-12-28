@@ -836,7 +836,7 @@ pub(super) mod tests {
     };
     use crate::node::presence::{LoopEvent, Node, NodeState, RunningLoop, Wake, presence_request};
     use crate::payload::{OpenedPayload, ToldPublicFacts, ZERO_MAC, ZERO_SIGNATURE};
-    use crate::peers::{Effect, Status};
+    use crate::peers::{Effect, Status, WordsTaken};
     use crate::port_for_one_test::port_for_one_test;
     use crate::seeded_draws::Draws;
     use crate::test_clocks::{ShiftedClock, StandingClock};
@@ -6621,20 +6621,12 @@ pub(super) mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn d46_a_failed_request_told_after_a_member_stood_still_is_judged_once_the_payload_that_came_meanwhile_is_heard()
-     {
-        let scratch = Scratch::new("still-failed").await;
-        let clock = StandingClock::standing_now();
-        let (mut presence_loop, witness) = silent_loop_and_a_witness(&scratch, &clock).await;
-        member_neighbor_of(&mut presence_loop).await;
-        let (report, kept) = events_kept();
-        presence_loop.report = report;
-        let words_taken_at_send = presence_loop.state.rows.words_taken();
-        payload_waits_for(&presence_loop, &witness).await;
-        clock.move_forward(SPEC_DEAF_TIMEOUT);
-
-        let after_the_answer = answered_within(
+    /// The loop once it has taken the failure of a Probe of the peer, which left when so many words were taken and whose failure woke it.
+    async fn failed_probe_taken_by(
+        presence_loop: Box<PresenceLoop>,
+        words_taken_at_send: WordsTaken,
+    ) -> Box<PresenceLoop> {
+        answered_within(
             PAYLOAD_WAIT,
             "failed request taken by the loop",
             Box::pin(taken_through(
@@ -6652,13 +6644,59 @@ pub(super) mod tests {
             )),
         )
         .await
-        .or_fail_the_test();
+        .or_fail_the_test()
+    }
+
+    #[tokio::test]
+    async fn d46_a_failed_request_told_after_a_member_stood_still_is_judged_once_the_payload_that_came_meanwhile_is_heard()
+     {
+        let scratch = Scratch::new("still-failed").await;
+        let clock = StandingClock::standing_now();
+        let (mut presence_loop, witness) = silent_loop_and_a_witness(&scratch, &clock).await;
+        member_neighbor_of(&mut presence_loop).await;
+        let (report, kept) = events_kept();
+        presence_loop.report = report;
+        let words_taken_at_send = presence_loop.state.rows.words_taken();
+        payload_waits_for(&presence_loop, &witness).await;
+        clock.move_forward(SPEC_DEAF_TIMEOUT);
+
+        let after_the_answer = failed_probe_taken_by(presence_loop, words_taken_at_send).await;
 
         assert_eq!(
             status_listed(&after_the_answer.state.rows),
             Status::Unreachable
         );
         assert_eq!(unreachable_told(&kept), 1);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn d20_a_failed_request_to_a_member_whose_presence_came_while_this_one_stood_still_is_told_to_nobody()
+     {
+        let scratch = Scratch::new("still-present").await;
+        let clock = StandingClock::standing_now();
+        let (mut presence_loop, witness) = silent_loop_and_a_witness(&scratch, &clock).await;
+        member_neighbor_of(&mut presence_loop).await;
+        let (report, kept) = events_kept();
+        presence_loop.report = report;
+        let words_taken_at_send = presence_loop.state.rows.words_taken();
+        signed_payload_waits_for(
+            &presence_loop,
+            &witness,
+            PEER_SEED,
+            presence_of_the_peer_at(Addr::from_endpoint_report([LIVE_RELAY.to_owned()], [])),
+        )
+        .await;
+
+        let after_the_answer = failed_probe_taken_by(presence_loop, words_taken_at_send).await;
+
+        assert_eq!(
+            (
+                status_listed(&after_the_answer.state.rows),
+                unreachable_told(&kept)
+            ),
+            (Status::Online, 0)
+        );
         drop(scratch);
     }
 
@@ -6718,15 +6756,26 @@ pub(super) mod tests {
 
     /// Has the witness broadcast a payload of its own and waits until it lies unread in the loop's topic.
     async fn payload_waits_for(presence_loop: &PresenceLoop, witness: &Witness) {
-        let mut second_reader = second_reader_of(presence_loop).await;
         let received_before = presence_loop.gossip.metrics().msgs_data_recv.get();
         let seq_above_every_earlier_one = wall_clock_ms().saturating_add(received_before);
-        witness
-            .broadcast_as(
-                WITNESS_SEED,
-                presence_request(card(WITNESS_SEED), seq_above_every_earlier_one),
-            )
-            .await;
+        signed_payload_waits_for(
+            presence_loop,
+            witness,
+            WITNESS_SEED,
+            presence_request(card(WITNESS_SEED), seq_above_every_earlier_one),
+        )
+        .await;
+    }
+
+    /// Has the witness broadcast the payload signed by the seed's card and waits until it lies unread in the loop's topic.
+    async fn signed_payload_waits_for(
+        presence_loop: &PresenceLoop,
+        witness: &Witness,
+        signer_seed: u8,
+        payload: Payload,
+    ) {
+        let mut second_reader = second_reader_of(presence_loop).await;
+        witness.broadcast_as(signer_seed, payload).await;
         event_where(&mut second_reader, |event| {
             matches!(event, GossipEvent::Payload(_)).then_some(())
         })
