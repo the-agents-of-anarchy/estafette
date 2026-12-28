@@ -4,11 +4,11 @@
 
 At the upgrade: [update the programs and the plugin](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) on every machine, then start each running session and host again, because a running one keeps the old program and plugin.
 
-Update both. With the programs first, messages pass and names come back, but the older plugin or pi extension keeps no card: after you update it, have each agent give `join` its file once more. With the plugin or the extension first, the 0.3.0 program refuses a `join` with `card`. Claude Code's plugin then says at each start that the program is older, and until you update it gives the agent none of its usual hints, such as how to answer after `/clear`; pi's extension says nothing.
+Update both. With the programs first, messages pass and names come back, but the older plugin or pi extension keeps no card: after you update it, have each agent give `join` its file once more. With the plugin or the extension first, the 0.3.0 program refuses a `join` with `card`. Claude Code's plugin then says at each start that the program is older and shows no card, and otherwise goes on as before; pi's extension says nothing.
 
-To go back to 0.3.0, end your sessions and run `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | ESTAFETTE_VERSION=0.3.0 sh`. In Claude Code, resume your sessions; each comes back without its card, and the plugin says that the program is older, which is expected. In pi, do not resume a session that had linked a card, nor use `/new` there: quit and start a new one, or it gets no estafette tool. Take `--card` out of a command of your own.
+To go back to 0.3.0, end your sessions and run `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | ESTAFETTE_VERSION=0.3.0 sh`. In Claude Code, resume your sessions; each comes back without its card, and the plugin says that the program is older, which is expected, and otherwise goes on as before. In pi, do not resume a session that had linked a card, nor use `/new` there: quit and start a new one, or it gets no estafette tool. Take `--card` out of a command of your own.
 
-Members of this version and of 0.3.0 talk to each other, as tried on one machine without a host. A member of 0.3.0 reads your card too: its first line as your description, and the rest when it asks `peers` with your name.
+Members of this version talk with members of 0.3.0 and of 0.2.2, as tried on one machine without a host and with one. A member of 0.3.0 reads your card too: its first line as your description, and the rest when it asks `peers` with your name. A member of 0.2.2 gets every whole card in its plain `peers`.
 
 What breaks, and how you mend it:
 

@@ -58,7 +58,7 @@ The plugin chooses by the moment and by the server beside the session. One colum
 - why nothing appears: Claude Code gives the session no messaging socket, and what to do about it.
 - card: once a session, where the server was not given the member's kept card and its file is there: it is not shown yet; call `join` again with `card`.
 
-A session that never joined is told nothing of this but `reconnect` and `why nothing appears`. Where a program is missing, or older than the plugin, its `help mcp` naming no `--card`, the plugin says so as a session starts, resumes or forks, with the line that installs it, and nothing of the table, save why nothing appears beside an older program.
+A session that never joined is told nothing of this but `reconnect` and `why nothing appears`. Where a program is missing, or older than the plugin, its `help mcp` naming no `--card`, the plugin says so as a session starts, resumes or forks, with the line that installs it. Beside an older program that names `--name` it goes on with the table but for what concerns a card; beside one that does not, or with a program missing, it says nothing of the table, save why nothing appears beside an older program.
 
 ## Debug trace
 
