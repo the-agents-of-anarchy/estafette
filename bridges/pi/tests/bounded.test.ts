@@ -4,7 +4,7 @@ import { constants } from "node:fs";
 import { mkdtemp, open, rm } from "node:fs/promises";
 import { type TestContext, test } from "node:test";
 
-import { endOfProcess, endProcess, failuresOfEndings, Happening, killProcess, makePipe, nextEvent, run, undefinedAt, until, wantFailure, within, writeIntoPipe } from "./bounded.ts";
+import { endOfProcess, endProcess, failuresOfEndings, Happening, hasExited, killProcess, killWithAllItStarted, makePipe, nextEvent, run, undefinedAt, until, wantFailure, within, writeIntoPipe } from "./bounded.ts";
 
 const SOON_MS = 300;
 const LATER_MS = 2_000;
@@ -28,10 +28,10 @@ async function wantNoneLeftWith(text: string): Promise<void> {
   assert.deepEqual(processes.split("\n").filter((line) => line.includes(text)), []);
 }
 
-/** Starts a program, which its own handle kills after the test however that ends, and gives it once it has said a word. */
+/** Starts a program, which is killed with all it started after the test however that ends, and gives it once it has said a word. */
 async function started(t: TestContext, [program, ...parameters]: readonly [string, ...string[]]) {
   const child = spawn(program, parameters, { stdio: ["pipe", "pipe", "ignore"] });
-  t.after(() => child.kill("SIGKILL"));
+  t.after(() => (hasExited(child) ? undefined : killWithAllItStarted(LONG_ENOUGH_MS, child.pid!)));
   await nextEvent(LONG_ENOUGH_MS, `\`${program}\` runs`, child.stdout, "data");
   return child;
 }
