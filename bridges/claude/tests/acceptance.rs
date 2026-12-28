@@ -832,6 +832,7 @@ case "$1" in
 server)
   case "$2" in
   *'x'*) echo ;;
+  inner-second) echo ;;
   esac
   ;;
 # a comment (with brackets) that stands before a way
