@@ -5187,6 +5187,52 @@ pub(super) mod tests {
         drop(scratch);
     }
 
+    #[tokio::test]
+    async fn a_request_that_runs_out_after_a_word_of_its_member_was_taken_tells_nobody_that_it_is_unreachable_spec_3_8()
+     {
+        for (request, kind, timeout) in [
+            (
+                DirectRequest::SendProbe(card(PEER_SEED), Nonce::default()),
+                DirectContact::Probe,
+                SPEC_PROBE_TIMEOUT,
+            ),
+            (
+                DirectRequest::SendIntroduce(card(PEER_SEED)),
+                DirectContact::Introduce,
+                ClientTimeouts::SPEC.connect,
+            ),
+        ] {
+            let scratch = Scratch::new("overtaken-failure").await;
+            let answers_nothing = tokio::net::UdpSocket::bind(LOOPBACK_ANY_PORT)
+                .await
+                .unwrap();
+            let silent = Addr::from_endpoint_report([], [answers_nothing.local_addr().unwrap()]);
+            let mut listing = LoopListingAPeer::at(&scratch, silent.clone()).await;
+            listing.presence_loop.send_requests(vec![request]);
+            listing
+                .clock
+                .asked_to_wake(
+                    "the timeout of the request",
+                    later_by(listing.clock.now(), timeout),
+                )
+                .await;
+
+            drop(
+                listing
+                    .presence_loop
+                    .state
+                    .receive_introduce(card(PEER_SEED), peer_introduction(silent)),
+            );
+            listing.clock.move_forward(timeout);
+            let outcomes = listing.answer_applied(kind).await;
+
+            assert_eq!(outcomes, [DirectOutcome::Failed], "{kind:?}");
+            assert_eq!(listing.said_of_the_peer(), (Status::Online, 0), "{kind:?}");
+            drop(answers_nothing);
+            drop(scratch);
+        }
+    }
+
     /// The node of the loop, which rebinds at once and runs on after that.
     fn node_rebinding(presence_loop: Box<PresenceLoop>) -> Node {
         Node {

@@ -258,10 +258,10 @@ mod tests {
     use crate::node::direct_requests::{DirectContact, DirectOutcome};
     use crate::node::presence::tests::{
         DUPLICATE_KEY_PUBLIC, DialingASilentPeer, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED,
-        INTEGER_PAST_64_BITS_PUBLIC, INTRODUCE_ROUND_TRIP, LOOKUP_REPLACED, MARKER_HANDLE, Member,
-        MemberPlan, NEIGHBOR_UP, PAYLOAD_WAIT, PEER, ReplacedByAStranger, SECOND_HANDLE,
-        SECOND_PUBLIC, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch, THIRD_HANDLE, THIRD_SEED,
-        WITNESS_HANDLE, WITNESS_SEED, Witness, attached_client, bind, card,
+        INTEGER_PAST_64_BITS_PUBLIC, INTRODUCE_ROUND_TRIP, LOOKUP_REPLACED, MARKER_HANDLE,
+        MARKER_SEED, Member, MemberPlan, NEIGHBOR_UP, PAYLOAD_WAIT, PEER, ReplacedByAStranger,
+        SECOND_HANDLE, SECOND_PUBLIC, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch, THIRD_HANDLE,
+        THIRD_SEED, WITNESS_HANDLE, WITNESS_SEED, Witness, attached_client, bind, card,
         client_asking_for_every_frame, direct_answer_after, inbox_frames, keys, listed_within,
         lookup_entry, message_to, settled_direct_answers, short_peer_id, start_members,
         start_members_reaching, start_pair, start_third_through_second, status_within,
@@ -867,6 +867,40 @@ mod tests {
         assert_eq!(first.map_err(ErrorCode::from), Err(ErrorCode::Unreachable));
         assert!(!second_ended_with_the_first);
         assert_eq!(second.map_err(ErrorCode::from), Err(ErrorCode::Unreachable));
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_send_that_runs_out_after_a_presence_of_its_receiver_was_taken_leaves_it_listed_online_spec_3_8()
+     {
+        let scratch = Scratch::new("send-overtaken").await;
+        let dialing = DialingASilentPeer::started(&scratch, record_dropping_every_event())
+            .await
+            .past_its_introduce()
+            .await;
+        let is_listed_online = async || {
+            status_within(
+                &dialing.member,
+                MARKER_SEED,
+                "silent card listed online",
+                |status| status == Status::Online,
+                PAYLOAD_WAIT,
+            )
+            .await
+            .or_fail_the_test();
+        };
+        let mut sending = Box::pin(dialing.member.node.send(MARKER_HANDLE, BODY));
+        assert!(answered_at_once(&mut sending).await.is_none());
+
+        dialing.announce_the_silent_card().await;
+        is_listed_online().await;
+        dialing.clock.move_forward(SPEC_CONNECT_TIMEOUT);
+        let sent = answered_within(ANSWERED_ONCE_DUE_WITHIN, "answer of the send", sending)
+            .await
+            .or_fail_the_test();
+
+        assert_eq!(sent.map_err(ErrorCode::from), Err(ErrorCode::Unreachable));
+        is_listed_online().await;
         drop(scratch);
     }
 

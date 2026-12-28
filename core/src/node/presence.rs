@@ -2400,7 +2400,7 @@ pub(super) mod tests {
         }
 
         /// Has the witness broadcast the silent card's Presence of now, with the address that answers nothing.
-        async fn announce_the_silent_card(&self) {
+        pub(in crate::node) async fn announce_the_silent_card(&self) {
             let silent_address = self.never_answers.local_addr().unwrap();
             self.witness
                 .broadcast_as(
@@ -7539,6 +7539,69 @@ pub(super) mod tests {
             Witness::joined_through(MARKER_SEED, None, &showing.member.endpoint).await;
 
         assert_eq!(shown_next(&mut next_neighbor).await, moved);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn an_introduce_held_back_until_the_presence_of_a_new_card_was_taken_puts_no_old_card_back_spec_3_8()
+     {
+        let scratch = Scratch::new("introduce-held-back").await;
+        let (reader, shows_a_card) = start_pair(&scratch).await;
+        for (member, other) in [(&reader, SECOND_SEED), (&shows_a_card, FIRST_SEED)] {
+            listed_within(member, other, SPEC_OBSERVER_WAIT)
+                .await
+                .or_fail_the_test();
+            settled_direct_answers(member, other, DirectContact::Introduce).await;
+        }
+        let held_back = shows_a_card.node.state.introduction();
+        let new_card = ChangingCard::written("held-back", "Anna");
+        shows_a_card.node.show_card(new_card.linked().await);
+        let shows_the_new_card = |peer: &Peer| {
+            peer.public.as_deref().is_some_and(|public| {
+                CardOfAMember::shown_by(public).description.as_deref() == Some("Anna")
+            })
+        };
+        entry_meeting_within(
+            &reader,
+            SECOND_SEED,
+            "the new card listed",
+            shows_the_new_card,
+            PAYLOAD_WAIT,
+        )
+        .await
+        .or_fail_the_test();
+        let asked_before =
+            settled_direct_answers(&reader, SECOND_SEED, DirectContact::Introduce).await;
+
+        shows_a_card
+            .node
+            .client
+            .introduce_once_connected(endpoint_id(&card(FIRST_SEED)).unwrap(), || held_back)
+            .await
+            .unwrap();
+
+        let listed = listed_within(&reader, SECOND_SEED, PAYLOAD_WAIT)
+            .await
+            .or_fail_the_test();
+        assert!(shows_the_new_card(&listed), "{listed:?}");
+        direct_answer_after(
+            &reader,
+            SECOND_SEED,
+            DirectContact::Introduce,
+            asked_before,
+            DirectOutcome::Acknowledged,
+            PAYLOAD_WAIT,
+        )
+        .await;
+        let listed = listed_within(&reader, SECOND_SEED, PAYLOAD_WAIT)
+            .await
+            .or_fail_the_test();
+        assert!(shows_the_new_card(&listed), "{listed:?}");
+        assert_eq!(listed.status, Status::Online);
+        assert_eq!(
+            settled_direct_answers(&reader, SECOND_SEED, DirectContact::Introduce).await,
+            asked_before.saturating_add(1)
+        );
         drop(scratch);
     }
 
