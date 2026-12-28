@@ -368,11 +368,12 @@ impl PresenceLoop {
         self.close_endpoint().await;
     }
 
-    /// Strips the relays that did not answer the probe from the other members' addresses and joins the topic again on a fresh endpoint, stopping the loop when no endpoint or topic comes of it.
+    /// Holds each probed relay as it answered, strips those that did not from the other members' addresses and joins the topic again on a fresh endpoint, stopping the loop when no endpoint or topic comes of it.
     async fn rejoin_on_a_fresh_endpoint(
         self: Box<Self>,
         probed: RelayAnswers,
     ) -> ControlFlow<(), Box<Self>> {
+        self.endpoint.hold_relays_as_probed(&probed);
         let down = self.relays_found_down(probed);
         self.strip_relays_from_members(&down);
         let mut rebound = self.on_a_fresh_endpoint().await?;
@@ -776,7 +777,7 @@ pub(super) mod tests {
     use estafette_trace::Variable;
     use iroh::SecretKey;
     use iroh::dns::DnsResolver;
-    use iroh::{EndpointAddr, EndpointId};
+    use iroh::{EndpointAddr, EndpointId, TransportAddr};
     use iroh_gossip::ALPN as GOSSIP_ALPN;
     use iroh_relay::tls::CaTlsConfig;
     use rustls::pki_types::CertificateDer;
@@ -804,7 +805,7 @@ pub(super) mod tests {
         ClientTimeouts, DirectClient, DirectError, DirectHost, DirectServer, HeldConnections,
     };
     use crate::net::endpoint::tests::{
-        ROUTER_SHUTDOWN_FAILED_EVENT, router_shutdown_left_at_its_bound_line,
+        ROUTER_SHUTDOWN_FAILED_EVENT, addresses_looked_up, router_shutdown_left_at_its_bound_line,
         router_whose_shutdown_never_ends,
     };
     use crate::net::endpoint::{
@@ -870,6 +871,7 @@ pub(super) mod tests {
     const LIVE_HOST_SEED: u8 = 93;
     const DEAD_HOST_SEED: u8 = 94;
     const PEER_SEED: u8 = 95;
+    const NEVER_FED_SEED: u8 = 92;
     const KEPT_PEER_SEED: u8 = 96;
     const BARE_PEER_SEED: u8 = 97;
     const PEER_HANDLE: &str = "pat";
@@ -2798,7 +2800,7 @@ pub(super) mod tests {
             PEER_SEED,
             "peer's lookup entry without the dead relay",
             |entry| !relays_of(entry).contains(&DEAD_RELAY.to_owned()),
-            IROH_DOCUMENTED_CLOSE_LATENCY + SPEC_LOOK_BOUND + REBIND_SLACK,
+            REBINDS_JOIN_ONCE_DEAF_WITHIN,
         )
         .await
         .or_fail_the_test();
@@ -2822,6 +2824,73 @@ pub(super) mod tests {
                 .iter()
                 .any(|listed| listed.card == card(PEER_SEED))
         );
+        drop(scratch);
+    }
+
+    /// Spec 3.8: a relay silent at one rebind is left out of the look for a card until a later rebind's probe of it is answered.
+    #[tokio::test]
+    async fn spec_3_8_a_relay_a_rebind_found_down_is_left_out_of_the_look_for_a_card_never_fed_until_a_later_rebind_finds_it_answering()
+     {
+        let scratch = Scratch::new("look-past-down").await;
+        let clock = StandingClock::standing_an_hour_ahead();
+        let (record, mut events) = recorded_events();
+        let healed = Arc::new(AtomicBool::new(false));
+        let heals = Arc::clone(&healed);
+        let (_member_endpoint, starting) = spawn_member(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                .with_host_relays(&[(LIVE_HOST_SEED, LIVE_RELAY), (DEAD_HOST_SEED, DEAD_RELAY)])
+                .going_out(WayOut {
+                    relays: vec![relay_url(LIVE_RELAY), relay_url(DEAD_RELAY)],
+                    way_to_relays: Arc::default(),
+                })
+                .with_relay_probe(answered_by(move |relay| {
+                    let answers = relay == relay_url(LIVE_RELAY) || heals.load(Ordering::SeqCst);
+                    async move { answers }
+                }))
+                .with_monotonic(clock.monotonic())
+                .with_report(record),
+        )
+        .await;
+        let at = |relays: &[&str]| {
+            Some(
+                relays
+                    .iter()
+                    .map(|relay| TransportAddr::Relay(relay_url(relay)))
+                    .collect::<BTreeSet<_>>(),
+            )
+        };
+        let never_fed = secret_key(NEVER_FED_SEED).public();
+        clock
+            .moved_by_the_span_a_waiter_waits("the join timeout", SPEC_JOIN_TIMEOUT)
+            .await;
+        let member = starting.await.unwrap();
+        recorded_until(
+            &mut events,
+            STATE_COUNTERS,
+            |fields| was_taken_at(fields, REBOUND_MOMENT),
+            SNAPSHOT_AT_THE_REBIND_WITHIN,
+        )
+        .await
+        .or_fail_the_test();
+        let after_the_first_rebind =
+            addresses_looked_up(&member.node.client.endpoint().unwrap(), never_fed).await;
+
+        healed.store(true, Ordering::SeqCst);
+        clock.move_forward(SPEC_REBIND_INTERVAL);
+        recorded_until(
+            &mut events,
+            STATE_COUNTERS,
+            |fields| was_taken_at(fields, REBOUND_MOMENT),
+            SNAPSHOT_AT_THE_REBIND_WITHIN,
+        )
+        .await
+        .or_fail_the_test();
+        let after_the_second_rebind =
+            addresses_looked_up(&member.node.client.endpoint().unwrap(), never_fed).await;
+
+        assert_eq!(after_the_first_rebind, at(&[LIVE_RELAY]));
+        assert_eq!(after_the_second_rebind, at(&[LIVE_RELAY, DEAD_RELAY]));
         drop(scratch);
     }
 

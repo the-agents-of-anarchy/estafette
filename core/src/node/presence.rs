@@ -1673,6 +1673,7 @@ pub(super) mod tests {
         streams_taken_by, was_taken_at,
     };
     use crate::net::direct::{GONE_PROCESS_SILENCE, HEARING_SAMPLE_INTERVAL};
+    use crate::net::endpoint::tests::fed_address_looked_up;
     use crate::net::endpoint::{NodeEndpoint, TransportRecord};
     use crate::net::gossip::tests::SPEC_JOIN_TIMEOUT;
     use crate::net::placement::EndpointPlacement;
@@ -3747,16 +3748,13 @@ pub(super) mod tests {
         .await
     }
 
-    /// The entry the endpoint's address lookup holds for the seed's card, none for a missing entry or a failed resolve.
+    /// The entry the endpoint's address lookup was fed for the seed's card, none for a card never fed or a closed endpoint.
     pub(in crate::node) async fn lookup_entry(
         endpoint: &BoundEndpoint,
         seed: u8,
     ) -> Option<iroh::EndpointAddr> {
-        let lookup = endpoint.address_lookup().ok()?;
-        match lookup.resolve(secret_key(seed).public()).next().await {
-            Some(Ok(Ok(item))) => Some(item.into_endpoint_addr()),
-            _ => None,
-        }
+        let lookups = endpoint.address_lookup().ok()?;
+        fed_address_looked_up(lookups, secret_key(seed).public()).await
     }
 
     pub(in crate::node) async fn relay_map_holds(endpoint: &BoundEndpoint, relay: &str) -> bool {

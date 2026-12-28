@@ -3,10 +3,10 @@ use std::fmt;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use iroh::address_lookup::MemoryLookup;
+use iroh::address_lookup::{AddressLookup, Error as AddressLookupError, Item, MemoryLookup};
 use iroh::endpoint::{
     Builder, ConnectError, ConnectingError, Connection, ConnectionError, QuicTransportConfig,
     QuicTransportConfigBuilder, RelayStatus, Side, TransportErrorCode, VarInt, presets,
@@ -34,6 +34,7 @@ use super::way_to_relays::{WayOut, WayToRelays, WebProxy};
 use crate::clock::{MonotonicClock, MonotonicTime, before_deadline, later_by, paused_for};
 use crate::crypto::GateKey;
 use crate::event::{RunRecord, ShortId, TransportEvent};
+use crate::stream_items::BoxStream;
 use crate::trace::LocationSalt;
 use crate::wire::Addr;
 
@@ -91,14 +92,14 @@ pub struct NodeEndpoint {
     binding: Binding,
 }
 
-/// What every endpoint of the node is bound with, kept across rebinds: the card key, where it is placed, the ports the last one had unless its user chose one or it is on loopback alone, the address lookup the node feeds, the relay map it edits, the way to the relays, and the gate's key, nonce source, closing sink and connection register, the source and the sink shared with each gate a rebind builds.
+/// What every endpoint of the node is bound with, kept across rebinds: the card key, where it is placed, the ports the last one had unless its user chose one or it is on loopback alone, the address lookup the node feeds, the relays it holds in the relay map it edits, the way to the relays, and the gate's key, nonce source, closing sink and connection register, the source and the sink shared with each gate a rebind builds.
 #[derive(Clone)]
 pub(crate) struct Binding {
     secret_key: SecretKey,
     placement: EndpointPlacement,
     ports_had: PortsHad,
     address_lookup: MemoryLookup,
-    relay_map: RelayMap,
+    relays: HeldRelays,
     way_to_relays: Arc<WayToRelays>,
     gate_key: GateKey,
     fill_nonce: FillGateNonce,
@@ -107,7 +108,7 @@ pub(crate) struct Binding {
 }
 
 impl NodeEndpoint {
-    /// Binds an endpoint under the key where the placement says, with the relays of the way out and going out to them that way, the fed lookup as its only address source, and the network secret gate on every gossip connection, which hands each closing reason to the sink and holds every connection it lets through in the register.
+    /// Binds an endpoint under the key where the placement says, with the relays of the way out and going out to them that way, the fed lookup and the relays of the known hosts as its only address sources, and the network secret gate on every gossip connection, which hands each closing reason to the sink and holds every connection it lets through in the register.
     ///
     /// # Errors
     /// `EndpointNotBound` when another process holds the chosen port or no socket can be bound.
@@ -126,7 +127,7 @@ impl NodeEndpoint {
             placement,
             ports_had: PortsHad::default(),
             address_lookup: MemoryLookup::new(),
-            relay_map: known_relays.iter().cloned().collect(),
+            relays: HeldRelays::of(known_relays.iter().cloned().collect()),
             way_to_relays: way_out.way_to_relays,
             gate_key,
             fill_nonce: Arc::new(fill_nonce),
@@ -189,7 +190,7 @@ impl NodeEndpoint {
         &self.endpoint
     }
 
-    /// Replaces, never merges, the lookup entry of the address's card, so a dial by card id goes there alone.
+    /// Replaces, never merges, the fed entry of the address's card; a dial by card id goes there, and to the relays of the known hosts too where it names none.
     pub fn replace_address(&self, address: EndpointAddr) {
         self.binding.address_lookup.set_endpoint_info(address);
     }
@@ -213,16 +214,26 @@ impl NodeEndpoint {
 
     /// Adds the relay of the known host to the relay map unless the map already holds it, so a held relay keeps its entry, recording an addition.
     pub async fn add_relay(&self, relay: RelayUrl, host: ShortId) {
-        if !self.binding.relay_map.contains(&relay) {
+        if !self.binding.relays.relay_map.contains(&relay) {
             let entry = Arc::new(RelayConfig::from(relay.clone()));
             self.endpoint.iroh.insert_relay(relay.clone(), entry).await;
             self.record_relay_map_edit(RelayMapEdit::Added, Some(host), &relay);
         }
     }
 
+    /// Holds each probed relay for alive when it answered, and for down, so that no card is looked for at it, when it did not.
+    pub(crate) fn hold_relays_as_probed(&self, probed: &[(RelayUrl, bool)]) {
+        self.binding.relays.hold_as_probed(probed);
+    }
+
+    /// Holds the relay for alive, its host having been heard.
+    pub(crate) fn hold_relay_alive(&self, relay: &RelayUrl) {
+        self.binding.relays.hold_alive(relay);
+    }
+
     /// Removes the relay from the relay map, recording a removal when the map held it and naming the known host it belongs to, if any.
     pub async fn remove_relay(&self, relay: &RelayUrl, host: Option<ShortId>) {
-        if self.binding.relay_map.contains(relay) {
+        if self.binding.relays.relay_map.contains(relay) {
             self.endpoint.iroh.remove_relay(relay).await;
             self.record_relay_map_edit(RelayMapEdit::Removed, host, relay);
         }
@@ -620,7 +631,7 @@ impl Binding {
         }
     }
 
-    /// The builder of an endpoint with the key, gate, relay map and way to the known relays, and the lookup as its only address source, bound nowhere yet.
+    /// The builder of an endpoint with the key, gate, relay map and way to the known relays, and the fed lookup and the relays of the known hosts as its only address sources, bound nowhere yet.
     fn unplaced_builder(&self, known_relays: &BTreeSet<RelayUrl>) -> Builder {
         let gate = NetworkSecretGate::new(
             self.gate_key,
@@ -633,12 +644,91 @@ impl Binding {
             Endpoint::builder(presets::Minimal)
                 .secret_key(self.secret_key.clone())
                 .alpns(vec![DIRECT_ALPN.to_vec(), GOSSIP_ALPN.to_vec()])
-                .relay_mode(RelayMode::Custom(self.relay_map.clone()))
+                .relay_mode(RelayMode::Custom(self.relays.relay_map.clone()))
                 .transport_config(quic_transport_config().build())
                 .address_lookup(self.address_lookup.clone())
+                .address_lookup(RelaysOfTheKnownHosts {
+                    fed: self.address_lookup.clone(),
+                    relays: self.relays.clone(),
+                })
                 .hooks(gate),
             known_relays,
         )
+    }
+}
+
+/// The provenance of what the relays of the known hosts say of a card, which tells it from what the node was fed.
+const RELAYS_OF_THE_KNOWN_HOSTS_PROVENANCE: &str = "relays_of_the_known_hosts";
+
+/// The relay map, and of its relays those a rebind found down, none of which is alive until it answers a later rebind or its host is heard.
+#[derive(Debug, Clone)]
+struct HeldRelays {
+    relay_map: RelayMap,
+    found_down: Arc<Mutex<BTreeSet<RelayUrl>>>,
+}
+
+impl HeldRelays {
+    /// The relays of the map, none of them found down yet.
+    fn of(relay_map: RelayMap) -> Self {
+        Self {
+            relay_map,
+            found_down: Arc::default(),
+        }
+    }
+
+    /// The relays of the map that are held for alive now.
+    fn alive(&self) -> Vec<RelayUrl> {
+        let found_down = self.found_down();
+        let mut relays: Vec<RelayUrl> = self.relay_map.urls();
+        relays.retain(|relay| !found_down.contains(relay));
+        relays
+    }
+
+    /// Holds each probed relay for alive when it answered, and for down when it did not.
+    fn hold_as_probed(&self, probed: &[(RelayUrl, bool)]) {
+        let mut found_down = self.found_down();
+        for (relay, answered) in probed {
+            if *answered {
+                found_down.remove(relay);
+            } else {
+                found_down.insert(relay.clone());
+            }
+        }
+    }
+
+    /// Holds the relay for alive.
+    fn hold_alive(&self, relay: &RelayUrl) {
+        self.found_down().remove(relay);
+    }
+
+    /// The relays found down, locked for one operation.
+    fn found_down(&self) -> MutexGuard<'_, BTreeSet<RelayUrl>> {
+        self.found_down
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Names the relays of the known hosts for a card whose fed address names none, since a session tells others of itself before it knows its own relay.
+#[derive(Debug)]
+struct RelaysOfTheKnownHosts {
+    fed: MemoryLookup,
+    relays: HeldRelays,
+}
+
+impl AddressLookup for RelaysOfTheKnownHosts {
+    /// The relays held for alive now, as where the card may be reached, none when there is none or the fed address names a relay.
+    fn resolve(&self, card: EndpointId) -> Option<BoxStream<Result<Item, AddressLookupError>>> {
+        let fed = self.fed.get_endpoint_info(card).map(EndpointAddr::from);
+        let relays = self.relays.alive();
+        if relays.is_empty() || fed.is_some_and(|fed| fed.relay_urls().next().is_some()) {
+            return None;
+        }
+        let at_the_relays =
+            EndpointAddr::from_parts(card, relays.into_iter().map(TransportAddr::Relay));
+        let found = MemoryLookup::with_provenance(RELAYS_OF_THE_KNOWN_HOSTS_PROVENANCE);
+        found.add_endpoint_info(at_the_relays);
+        found.resolve(card)
     }
 }
 
@@ -1049,6 +1139,7 @@ pub(crate) mod tests {
     use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
+    use iroh::address_lookup::AddressLookupServices;
     use iroh::endpoint::{
         ConnectError, ConnectOptions, ConnectWithOptsError, ConnectingError, Connection,
         ConnectionError, EndpointHooks, ReadExactError, WriteError,
@@ -1076,6 +1167,7 @@ pub(crate) mod tests {
     use crate::net::placement::{AnnouncedAddress, HeldPort, bind_on_loopback_socket};
     use crate::port_for_one_test::port_for_one_test;
     use crate::seeded_draws::Draws;
+    use crate::stream_items::StreamExt;
     use crate::test_clocks::StandingClock;
     use crate::test_waits::{
         LOOPBACK_ANY_PORT, OrFailTheTest, answered_within, first_heard_from, found_within,
@@ -1085,7 +1177,7 @@ pub(crate) mod tests {
     impl NodeEndpoint {
         /// The relay map the endpoint dials through, shared, so a test reads each relay it gains or loses without editing it.
         pub(crate) fn relay_map(&self) -> RelayMap {
-            self.binding.relay_map.clone()
+            self.binding.relays.relay_map.clone()
         }
 
         /// The node bound again on that one socket alone, giving up a path it hears nothing on for the span.
@@ -1402,6 +1494,63 @@ pub(crate) mod tests {
         text.parse().unwrap()
     }
 
+    const LOOKUPS_END_WITHIN: Duration = Duration::from_secs(10);
+    const DIRECT_ADDRESS_NOBODY_HOLDS: SocketAddr =
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 7842);
+
+    /// The address the fed lookup, and no other, gives for the card, none when the card was never fed.
+    pub async fn fed_address_looked_up(
+        lookups: &AddressLookupServices,
+        card: EndpointId,
+    ) -> Option<EndpointAddr> {
+        let mut answers = std::pin::pin!(lookups.resolve(card));
+        while let Some(answer) = answers.next().await {
+            if let Ok(Ok(item)) = answer
+                && item.provenance() == MemoryLookup::PROVENANCE
+            {
+                return Some(item.into_endpoint_addr());
+            }
+        }
+        None
+    }
+
+    /// Every address the lookups of the endpoint find for the card once all have answered, none when no lookup answers for it.
+    pub async fn addresses_looked_up(
+        endpoint: &BoundEndpoint,
+        card: EndpointId,
+    ) -> Option<BTreeSet<TransportAddr>> {
+        let lookups = endpoint.address_lookup().unwrap();
+        let mut answers = std::pin::pin!(lookups.resolve(card));
+        answered_within(
+            LOOKUPS_END_WITHIN,
+            "end of the lookups of the card",
+            async {
+                let mut found: Option<BTreeSet<TransportAddr>> = None;
+                while let Some(answer) = answers.next().await {
+                    if let Ok(item) = answer {
+                        found
+                            .get_or_insert_default()
+                            .extend(item.unwrap().into_endpoint_addr().addrs);
+                    }
+                }
+                found
+            },
+        )
+        .await
+        .or_fail_the_test()
+    }
+
+    /// A node bound on loopback alone, with no relay, as a session of a network without a host is.
+    async fn bind_node_on_loopback_alone(seed: u8) -> NodeEndpoint {
+        Binding {
+            placement: EndpointPlacement::OnLoopbackAlone,
+            ..bind_node(seed, MEMBER_SECRET).await.released().await
+        }
+        .bind(&BTreeSet::new())
+        .await
+        .unwrap()
+    }
+
     async fn accept_next(acceptor: &Endpoint) -> Result<Connection, ConnectingError> {
         acceptor.accept().await.unwrap().await
     }
@@ -1499,16 +1648,7 @@ pub(crate) mod tests {
 
     impl AskingInVain {
         async fn started(session_seed: u8, card_seed: u64) -> Self {
-            let session = Binding {
-                placement: EndpointPlacement::OnLoopbackAlone,
-                ..bind_node(session_seed, MEMBER_SECRET)
-                    .await
-                    .released()
-                    .await
-            }
-            .bind(&BTreeSet::new())
-            .await
-            .unwrap();
+            let session = bind_node_on_loopback_alone(session_seed).await;
             let card = card_with_ports_of_its_own(card_seed).public();
             let first_port = crate::net::loopback::loopback_ports_of(&card)[0].socket();
             let never_answers = tokio::net::UdpSocket::bind(first_port).await.unwrap();
@@ -2049,7 +2189,133 @@ pub(crate) mod tests {
                 ..
             })
         ));
-        assert_eq!(member.endpoint.address_lookup().unwrap().len(), 1);
+        assert_eq!(member.endpoint.address_lookup().unwrap().len(), 2);
+        assert_eq!(
+            addresses_looked_up(&member.endpoint, unfed.endpoint.id()).await,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn spec_3_6_a_card_whose_fed_address_names_no_relay_is_looked_for_at_the_relays_of_the_known_hosts()
+     {
+        let known = relay_url(FIRST_HOST_RELAY);
+        let direct = TransportAddr::Ip(DIRECT_ADDRESS_NOBODY_HOLDS);
+        let at_the_known_relay = TransportAddr::Relay(known.clone());
+        let at_its_own_relay = TransportAddr::Relay(relay_url(SECOND_HOST_RELAY));
+        let both_known = vec![known.clone(), relay_url(SECOND_HOST_RELAY)];
+        let at_both_known_relays = vec![at_the_known_relay.clone(), at_its_own_relay.clone()];
+        for (fed, known_relays, found) in [
+            (
+                vec![],
+                vec![known.clone()],
+                vec![at_the_known_relay.clone()],
+            ),
+            (
+                vec![direct.clone()],
+                vec![known.clone()],
+                vec![direct.clone(), at_the_known_relay],
+            ),
+            (
+                vec![at_its_own_relay.clone()],
+                vec![known],
+                vec![at_its_own_relay],
+            ),
+            (vec![direct.clone()], vec![], vec![direct]),
+            (vec![], both_known, at_both_known_relays),
+        ] {
+            let member = bind_node_with_relays(MEMBER_SEED, MEMBER_SECRET, known_relays).await;
+            if !fed.is_empty() {
+                member.replace_address(EndpointAddr::from_parts(tested_peer(), fed.clone()));
+            }
+
+            assert_eq!(
+                addresses_looked_up(&member.endpoint, tested_peer()).await,
+                Some(found.into_iter().collect()),
+                "fed: {fed:?}"
+            );
+            assert_eq!(
+                fed_address_looked_up(member.endpoint.address_lookup().unwrap(), tested_peer())
+                    .await,
+                (!fed.is_empty()).then(|| EndpointAddr::from_parts(tested_peer(), fed.clone())),
+                "fed: {fed:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_3_6_a_card_is_looked_for_at_the_relays_the_map_holds_when_it_is_looked_for() {
+        let held_at_binding = relay_url(FIRST_HOST_RELAY);
+        let learned_later = relay_url(SECOND_HOST_RELAY);
+        let member =
+            bind_node_with_relays(MEMBER_SEED, MEMBER_SECRET, vec![held_at_binding.clone()]).await;
+        assert_eq!(
+            addresses_looked_up(&member.endpoint, tested_peer()).await,
+            Some(BTreeSet::from([TransportAddr::Relay(
+                held_at_binding.clone()
+            )]))
+        );
+
+        member.remove_relay(&held_at_binding, None).await;
+        assert_eq!(
+            addresses_looked_up(&member.endpoint, tested_peer()).await,
+            None
+        );
+
+        member
+            .add_relay(learned_later.clone(), ShortId::from(tested_peer()))
+            .await;
+        assert_eq!(
+            addresses_looked_up(&member.endpoint, tested_peer()).await,
+            Some(BTreeSet::from([TransportAddr::Relay(learned_later)]))
+        );
+    }
+
+    #[tokio::test]
+    async fn spec_3_6_a_relay_held_down_is_left_out_of_the_look_until_it_answers_a_probe() {
+        let first = relay_url(FIRST_HOST_RELAY);
+        let second = relay_url(SECOND_HOST_RELAY);
+        let member = bind_node_with_relays(
+            MEMBER_SEED,
+            MEMBER_SECRET,
+            vec![first.clone(), second.clone()],
+        )
+        .await;
+        let at = |relays: &[&RelayUrl]| {
+            Some(
+                relays
+                    .iter()
+                    .map(|relay| TransportAddr::Relay((*relay).clone()))
+                    .collect::<BTreeSet<_>>(),
+            )
+        };
+
+        member.hold_relays_as_probed(&[(second.clone(), false)]);
+        let while_down = addresses_looked_up(&member.endpoint, tested_peer()).await;
+        member.hold_relays_as_probed(&[(second.clone(), true)]);
+        let once_it_answers = addresses_looked_up(&member.endpoint, tested_peer()).await;
+
+        assert_eq!(while_down, at(&[&first]));
+        assert_eq!(once_it_answers, at(&[&first, &second]));
+    }
+
+    #[tokio::test]
+    async fn spec_3_6_a_session_of_a_network_without_a_host_looks_for_a_card_never_fed_nowhere() {
+        let session = bind_node_on_loopback_alone(MEMBER_SEED).await;
+
+        assert_eq!(
+            addresses_looked_up(&session.endpoint, tested_peer()).await,
+            None
+        );
+        let dialed = session.endpoint.connect(tested_peer(), DIRECT_ALPN).await;
+
+        assert!(matches!(
+            dialed,
+            Err(ConnectError::Connect {
+                source: ConnectWithOptsError::NoAddress { .. },
+                ..
+            })
+        ));
     }
 
     #[tokio::test]

@@ -205,6 +205,7 @@ impl KnownHosts {
         }
         match relay {
             RelayOfRecord::AddToRelayMap => {
+                endpoint.hold_relay_alive(valid.relay());
                 endpoint
                     .add_relay(valid.relay().clone(), ShortId::from(&valid.record().host))
                     .await;
@@ -320,6 +321,7 @@ const fn seconds_of(milliseconds: u64) -> u64 {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::net::endpoint::tests::addresses_looked_up;
     use crate::node::presence::tests::{
         FIRST_SEED, FROZEN_CLOCK_MS, HOST_RELAY, HOST_SEED, NETWORK_FILE_NAME, OWNER_SEED,
         PROPERTY_CASES, bind, card, config_with_hosts, infrastructure_of, keys, relay_url,
@@ -327,6 +329,7 @@ pub(super) mod tests {
     use crate::payload::OpenedPayload;
     use crate::seeded_draws::Draws;
     use crate::test_waits::secret_key;
+    use std::collections::BTreeSet;
     use std::num::NonZeroU64;
     use std::path::PathBuf;
 
@@ -335,6 +338,7 @@ pub(super) mod tests {
     const NOT_A_NODE_ID: wire::WirePublicKey =
         wire::WirePublicKey::from_bytes([NOT_A_NODE_ID_BYTE; crate::crypto::KEY_LEN]);
     const NOT_A_RELAY_URL: &str = "not a relay url";
+    const NEVER_FED_SEED: u8 = 92;
     const PLAIN_HTTP_RELAY: &str = "http://relay-plain.estafette.invalid/";
     const SPEC_REFUSAL_ACCEPTED: &str =
         "64 lowercase hexadecimal characters and a relay of an https URL of at most 128 bytes";
@@ -655,5 +659,42 @@ pub(super) mod tests {
                 "{relay_of_record:?}"
             );
         }
+    }
+
+    /// Spec 3.8: an accepted record of a host, and no refused one, brings back the look at a relay held down, though the relay map held that relay all along.
+    #[tokio::test]
+    async fn spec_3_8_a_relay_held_down_is_looked_at_again_once_a_record_of_its_host_is_taken() {
+        let endpoint = bind(FIRST_SEED).await;
+        let known_hosts = KnownHosts::new(config_with_hosts(Vec::new()), PathBuf::new());
+        let first_ts = FROZEN_CLOCK_MS / MILLIS_PER_SECOND;
+        let take_record_of = async |ts| {
+            known_hosts
+                .take_infrastructure(
+                    &valid_record(opened_record(HOST_SEED, HOST_RELAY, ts).unwrap()),
+                    FROZEN_CLOCK_MS,
+                    &endpoint,
+                    RelayOfRecord::AddToRelayMap,
+                    &|_event| {},
+                )
+                .await
+        };
+        let never_fed = secret_key(NEVER_FED_SEED).public();
+        take_record_of(first_ts).await;
+        endpoint.hold_relays_as_probed(&[(relay_url(HOST_RELAY), false)]);
+        let while_down = addresses_looked_up(endpoint.endpoint(), never_fed).await;
+        take_record_of(first_ts).await;
+        let after_a_refused_record = addresses_looked_up(endpoint.endpoint(), never_fed).await;
+
+        take_record_of(first_ts + 1).await;
+        let once_its_host_is_heard = addresses_looked_up(endpoint.endpoint(), never_fed).await;
+
+        assert_eq!(while_down, None);
+        assert_eq!(after_a_refused_record, None);
+        assert_eq!(
+            once_its_host_is_heard,
+            Some(BTreeSet::from([TransportAddr::Relay(relay_url(
+                HOST_RELAY
+            ))]))
+        );
     }
 }

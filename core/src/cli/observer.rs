@@ -1255,7 +1255,7 @@ pub(crate) mod tests {
     };
     use crate::net::direct::{DirectServer, HeldConnections};
     use crate::net::endpoint::tests::{
-        router_whose_shutdown_never_ends, router_whose_shutdown_panics,
+        fed_address_looked_up, router_whose_shutdown_never_ends, router_whose_shutdown_panics,
     };
     use crate::net::endpoint::{ConnectionId, Direction, SHUTDOWN_BOUND, StartedRouter};
     use crate::net::gossip::tests::{SPEC_JOIN_TIMEOUT, flood_received_by, presence_flood_below};
@@ -1263,7 +1263,6 @@ pub(crate) mod tests {
     use crate::node::{DirectContact, Identity, Network, Node, NodeEffects};
     use crate::payload::ZERO_SIGNATURE;
     use crate::peers::{FailedContactKind, PeerTable, Status};
-    use crate::stream_items::StreamExt;
     use crate::test_clocks::{LeapingClock, StandingClock};
     use crate::test_relays::every_relay_answers;
     use crate::test_waits::{
@@ -3998,10 +3997,7 @@ pub(crate) mod tests {
             .iter()
             .find(|peer| peer.card == wire::WirePublicKey::from(neighbor));
         let lookup = match endpoint.address_lookup() {
-            Ok(lookup) => match lookup.resolve(neighbor).next().await {
-                Some(Ok(Ok(item))) => Some(item.into_endpoint_addr()),
-                _ => None,
-            },
+            Ok(lookups) => fed_address_looked_up(lookups, neighbor).await,
             Err(_closed) => None,
         };
         HeldNeighbor {

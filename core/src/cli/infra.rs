@@ -1151,7 +1151,7 @@ mod tests {
         ClientTimeouts, DirectClient, HEARING_SAMPLE_INTERVAL, HeldConnections,
     };
     use crate::net::endpoint::tests::{
-        ROUTER_SHUTDOWN_FAILED_EVENT, assert_ended_at_the_shutdown_bound,
+        ROUTER_SHUTDOWN_FAILED_EVENT, assert_ended_at_the_shutdown_bound, fed_address_looked_up,
         router_shutdown_left_at_its_bound_line, router_whose_shutdown_never_ends,
     };
     use crate::net::endpoint::{LocationHash, NodeEndpoint, SHUTDOWN_BOUND};
@@ -1161,7 +1161,6 @@ mod tests {
     use crate::net::relay_check::{RelayAnswer, relay_check_as_a_member};
     use crate::net::way_to_relays::{WayOut, WayToRelays};
     use crate::node::{Identity, Node, NodeEffects};
-    use crate::stream_items::StreamExt;
     use crate::test_clocks::StandingClock;
     #[cfg(feature = "relay")]
     use crate::test_relays::RelayBehindAPort;
@@ -3031,15 +3030,11 @@ mod tests {
     }
 
     async fn lookup_relays(endpoint: &BoundEndpoint, seed: u8) -> Vec<String> {
-        let lookup = endpoint.address_lookup().unwrap();
-        match lookup.resolve(secret_key(seed).public()).next().await {
-            Some(Ok(Ok(item))) => item
-                .into_endpoint_addr()
-                .relay_urls()
-                .map(ToString::to_string)
-                .collect(),
-            _ => Vec::new(),
-        }
+        let lookups = endpoint.address_lookup().unwrap();
+        fed_address_looked_up(lookups, secret_key(seed).public())
+            .await
+            .map(|fed| fed.relay_urls().map(ToString::to_string).collect())
+            .unwrap_or_default()
     }
 
     /// Whether the event's fields are those of an Infrastructure record the second host signed.
