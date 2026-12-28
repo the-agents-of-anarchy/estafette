@@ -23,6 +23,11 @@ interface DoctorsAnswer {
   readonly leftOutByLimits: number;
 }
 
+/** The command line of a process. */
+export async function commandOf(pid: number): Promise<string> {
+  return (await run(EVENT_WITHIN_MS, `the command line of process ${pid}`, ["/bin/ps", "-o", "args=", "-p", String(pid)])).trim();
+}
+
 /** The first line of the body in the text that pi shows of a message of another agent, which stands on that text's second line. */
 function firstLineOfBody(content: unknown): string | undefined {
   return String(content).split("\n")[1];

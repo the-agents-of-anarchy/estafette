@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { rename, writeFile } from "node:fs/promises";
-import { test } from "node:test";
+import { rename, unlink, writeFile } from "node:fs/promises";
+import { test, type TestContext } from "node:test";
 
+import { BEFORE_THE_DIGITS } from "./key-text.ts";
 import { type JoinAnswer, Scene } from "./scene.ts";
 import { StandInPi } from "./stand-in-pi.ts";
+import { TOLD_OF_ANOTHER_KEY, toldOfACardFilesConversation } from "./told-of-a-key.ts";
 
 const JOIN = "mcp__estafette__join";
 const BEN_KNOWN_AS_BEN_2 =
@@ -376,4 +378,145 @@ test("a name that an older version of the extension kept without a card is taken
   await scene.reload();
 
   assert.deepEqual(serverParameters(scene), ["mcp", "--name", "ben", "--card", card]);
+});
+
+const BENS_KEY = `${BEFORE_THE_DIGITS}0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0`;
+const ANNAS_KEY = `${BEFORE_THE_DIGITS}6e7a1cdd29b0b78fd13af4c5598feff4ef2a97166e3ca6f2e4fbfccd80505bf1`;
+
+/** Whether the model reads a sentence in a run. */
+async function isTold(scene: Scene, sentence: string): Promise<boolean> {
+  return (await scene.pi.sectionsOfARun())["estafette"]!.includes(sentence);
+}
+
+/** Whether the model reads in a run that the conversation was ben's by another key, in either form. */
+async function isToldOfAnotherKey(scene: Scene): Promise<boolean> {
+  return (await scene.pi.sectionsOfARun())["estafette"]!.includes("This conversation was `ben`, by ");
+}
+
+/** Where ben's card stands. */
+function bensCard({ home }: Scene): string {
+  return `${home}/ben.card.md`;
+}
+
+/** What the model reads of ben's card file's conversation while his card stands. */
+function toldOfBensCardFile(scene: Scene): string {
+  return toldOfACardFilesConversation("ben", bensCard(scene));
+}
+
+/** Ends the pi of the session and goes on with the session in one started with this key, or with none. */
+async function takeUpWith(scene: Scene, key: string | undefined): Promise<void> {
+  await scene.pi.unload("quit");
+  scene.handsKey(key);
+  await scene.startSession("resume");
+}
+
+/** A session in a pi started with this key, or with none, that joined as ben with his card. */
+async function bensSession(test: TestContext, key: string | undefined): Promise<Scene> {
+  const scene = await Scene.of(test);
+  scene.handsKey(key);
+  await scene.startSession();
+  await scene.pi.answerCall(JOIN, { name: "ben", card: await cardIn(scene, "ben") }, '{"joined":"ben"}');
+  return scene;
+}
+
+/** The parameters of a server started as ben with his card. */
+function benWithHisCard(scene: Scene): string[] {
+  return ["mcp", "--name", "ben", "--card", bensCard(scene)];
+}
+
+for (const [what, joinedBy, takenUpBy, told] of [
+  ["by his card file, with a key at hand", undefined, ANNAS_KEY, toldOfBensCardFile],
+  ["by a handed key, without it", BENS_KEY, undefined, () => TOLD_OF_ANOTHER_KEY],
+  ["by a handed key, with anna's", BENS_KEY, ANNAS_KEY, () => TOLD_OF_ANOTHER_KEY],
+] as const) {
+  test(`ben's conversation joined ${what}, joins as nobody for as long as it stays so, and is ben's again as before`, async (t) => {
+    const scene = await bensSession(t, joinedBy);
+    assert.ok(!(await isToldOfAnotherKey(scene)));
+
+    await takeUpWith(scene, takenUpBy);
+
+    assert.deepEqual(serverParameters(scene), ["mcp"]);
+    assert.ok(await isTold(scene, told(scene)));
+    assert.ok(await isTold(scene, told(scene)));
+    await takeUpWith(scene, joinedBy);
+    assert.deepEqual(serverParameters(scene), benWithHisCard(scene));
+    assert.ok(!(await isToldOfAnotherKey(scene)));
+  });
+}
+
+for (const [what, joinedBy, takenUpBy] of [
+  ["a key that is set and empty is none", undefined, ""],
+  ["a key that was set and empty is none", "", undefined],
+  ["a line end after a key makes no other key", BENS_KEY, `${BENS_KEY}\n`],
+  ["a line end that a key had makes no other key", `${BENS_KEY}\n`, BENS_KEY],
+] as const) {
+  test(what, async (t) => {
+    const scene = await bensSession(t, joinedBy);
+
+    await takeUpWith(scene, takenUpBy);
+
+    assert.deepEqual(serverParameters(scene), benWithHisCard(scene));
+  });
+}
+
+for (const [reason, successor] of [
+  ["new", () => new StandInPi()],
+  ["fork", (replaced: StandInPi) => new StandInPi({ copiedFrom: replaced })],
+] as const) {
+  test(`/${reason} hands the key that the conversation joined by on with the name`, async (t) => {
+    const scene = await bensSession(t, BENS_KEY);
+    await takeUpWith(scene, ANNAS_KEY);
+
+    await scene.replaceSession(reason, successor(scene.pi));
+
+    assert.deepEqual(serverParameters(scene), ["mcp"]);
+    assert.ok(await isToldOfAnotherKey(scene));
+    await takeUpWith(scene, BENS_KEY);
+    assert.deepEqual(serverParameters(scene), benWithHisCard(scene));
+  });
+}
+
+test("an answered join keeps the name by the key at hand, without the card of another key", async (t) => {
+  const scene = await bensSession(t, BENS_KEY);
+  await takeUpWith(scene, ANNAS_KEY);
+
+  await scene.pi.answerCall(JOIN, { name: "ben" }, '{"joined":"ben"}');
+
+  assert.ok(!(await isToldOfAnotherKey(scene)));
+  await scene.reload();
+  assert.deepEqual(serverParameters(scene), ["mcp", "--name", "ben"]);
+  await takeUpWith(scene, BENS_KEY);
+  assert.deepEqual(serverParameters(scene), ["mcp"]);
+});
+
+test("a join by the card that the second form names brings name and card back with that key", async (t) => {
+  const scene = await bensSession(t, undefined);
+  await takeUpWith(scene, ANNAS_KEY);
+  assert.ok(await isTold(scene, toldOfBensCardFile(scene)));
+
+  await scene.pi.answerCall(JOIN, { name: "ben", card: bensCard(scene) }, '{"joined":"ben"}');
+
+  assert.ok(!(await isToldOfAnotherKey(scene)));
+  await takeUpWith(scene, ANNAS_KEY);
+  assert.deepEqual(serverParameters(scene), benWithHisCard(scene));
+});
+
+test("a card kept for a conversation is not named to the model once its file is gone", async (t) => {
+  const scene = await bensSession(t, undefined);
+  await unlink(bensCard(scene));
+
+  await takeUpWith(scene, ANNAS_KEY);
+
+  assert.ok(await isTold(scene, toldOfACardFilesConversation("ben")));
+});
+
+test("a name that an older version of the extension kept is not given to a handed key", async (t) => {
+  const scene = await Scene.of(t);
+  scene.pi.api.appendEntry("estafette-name", { name: "ben", session: scene.pi.id });
+  scene.handsKey(ANNAS_KEY);
+
+  await scene.startSession();
+
+  assert.deepEqual(serverParameters(scene), ["mcp"]);
+  assert.ok(await isTold(scene, toldOfACardFilesConversation("ben")));
 });

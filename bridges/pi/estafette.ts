@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import { setTimeout as pause } from "node:timers/promises";
 
 import { type ExtensionAPI, VERSION } from "@earendil-works/pi-coding-agent";
@@ -18,9 +19,19 @@ export default function (pi: ExtensionAPI): void {
     leftMembers: leftMembersOfThisProcess(),
     now: () => performance.now(),
     pause: (milliseconds) => pause(milliseconds),
+    isFile,
     giveUpAfter: (milliseconds) => AbortSignal.timeout(milliseconds),
     every: repeatEvery,
   });
+}
+
+/** Tells whether a file stands at a path, through links, and no where the system refuses to say. */
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
 }
 
 /** Gives the one place of this process for left members, whichever load of the extension asks. */

@@ -2,15 +2,9 @@ import assert from "node:assert/strict";
 import { copyFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { test } from "node:test";
 
-import { run } from "./bounded.ts";
 import { RealHome } from "./real-home.ts";
-import { EVENT_WITHIN_MS } from "./real-pi.ts";
+import { commandOf } from "./real-pi.ts";
 import { assertNamesAListedTool } from "./stand-in-model.ts";
-
-/** The command line of a process. */
-async function commandOf(pid: number): Promise<string> {
-  return (await run(EVENT_WITHIN_MS, `the command line of process ${pid}`, ["/bin/ps", "-o", "args=", "-p", String(pid)])).trim();
-}
 
 test("ben is known to the others under his name however pi starts his session again, with no act of his agent", async (t) => {
   const home = await RealHome.of(t);

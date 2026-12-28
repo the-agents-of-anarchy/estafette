@@ -13,6 +13,8 @@ export interface Machine {
   /** Gives a time in milliseconds that only grows. */
   now(): number;
   pause(milliseconds: number): Promise<void>;
+  /** Tells whether a file stands at a path, through links. */
+  isFile(path: string): boolean;
   /** Gives a signal that aborts once a time has passed. */
   giveUpAfter(milliseconds: number): AbortSignal;
   /** Repeats an act, never beside itself, until the returned function is called. */

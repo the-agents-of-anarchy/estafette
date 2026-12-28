@@ -11,6 +11,7 @@ use estafette_trace::{Program, TraceDirectory, TraceFileKind, Variable, trace_fi
 use estafette_trace_reader::{TraceLine, WallMs, WritingProcess, parse_trace_lines};
 use serde_json::{Value, json};
 
+use crate::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use crate::file_growth::GrowthWatch;
 
 pub const BRIDGE: &str = env!("CARGO_BIN_EXE_estafette-bridge-claude");
@@ -86,17 +87,25 @@ impl Fixture {
         })
     }
 
-    fn binary_path() -> PathBuf {
+    /// The `estafette` that was built beside the bridge.
+    pub fn binary_path() -> PathBuf {
         Path::new(BRIDGE).with_file_name(BINARY_NAME)
+    }
+
+    /// The variables by which a program finds the fixture's own configuration, data and sockets.
+    pub fn own_directories(&self) -> [(&'static str, OsString); 3] {
+        [
+            ("XDG_CONFIG_HOME", self.root.join(CONFIG_HOME).into()),
+            (DATA_HOME_VARIABLE, self.data_home().into()),
+            ("XDG_RUNTIME_DIR", self.root.join(RUNTIME_DIRECTORY).into()),
+        ]
     }
 
     fn estafette(&self) -> Command {
         let mut command = Command::new(Self::binary_path());
         command
             .env_clear()
-            .env("XDG_CONFIG_HOME", self.root.join(CONFIG_HOME))
-            .env(DATA_HOME_VARIABLE, self.data_home())
-            .env("XDG_RUNTIME_DIR", self.root.join(RUNTIME_DIRECTORY))
+            .envs(self.own_directories())
             .envs(self.variables.iter().cloned());
         command
     }
@@ -120,10 +129,8 @@ impl Fixture {
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", self.root.join(HOME_DIRECTORY))
-            .env("XDG_CONFIG_HOME", self.root.join(CONFIG_HOME))
-            .env(DATA_HOME_VARIABLE, self.data_home())
+            .envs(self.own_directories())
             .env("TMPDIR", self.temporary_directory())
-            .env("XDG_RUNTIME_DIR", self.root.join(RUNTIME_DIRECTORY))
             .env("CLAUDE_CODE_MESSAGING_SOCKET", &self.messaging_socket)
             .env("CLAUDE_CODE_MESSAGING_TOKEN", &self.messaging_token)
             .envs(self.variables.iter().cloned())
@@ -135,7 +142,9 @@ impl Fixture {
     }
 
     pub fn run_estafette(&self, arguments: &[&str]) -> io::Result<Output> {
-        self.estafette().args(arguments).output()
+        self.estafette()
+            .args(arguments)
+            .output_within(COMMAND_ENDS_WITHIN)
     }
 
     pub fn run_estafette_successfully(&self, arguments: &[&str]) -> io::Result<()> {
@@ -161,23 +170,11 @@ impl Fixture {
         card: &str,
         data_home: &Path,
     ) -> Outcome<Member> {
-        let mut process = Spawned(
+        let mut member = Member::over(
             self.estafette()
                 .env(DATA_HOME_VARIABLE, data_home)
-                .args(["mcp", network])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()?,
-        );
-        let mut member = Member {
-            claimed: Value::Null,
-            input: process.0.stdin.take().ok_or(MISSING_PIPE)?,
-            answers: forward_json_lines(process.0.stdout.take().ok_or(MISSING_PIPE)?),
-            next_request_id: FIRST_REQUEST_ID,
-            _process: process,
-        };
-        member.shake_hands()?;
+                .args(["mcp", network]),
+        )?;
         member.claimed = member.call("join", &json!({"name": card}))?;
         Ok(member)
     }
@@ -217,6 +214,26 @@ pub struct Member {
 }
 
 impl Member {
+    /// Starts the command as an MCP server and completes the handshake with it.
+    pub fn over(server: &mut Command) -> Outcome<Self> {
+        let mut process = Spawned(
+            server
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()?,
+        );
+        let mut member = Self {
+            claimed: Value::Null,
+            input: process.0.stdin.take().ok_or(MISSING_PIPE)?,
+            answers: forward_json_lines(process.0.stdout.take().ok_or(MISSING_PIPE)?),
+            next_request_id: FIRST_REQUEST_ID,
+            _process: process,
+        };
+        member.shake_hands()?;
+        Ok(member)
+    }
+
     /// Completes the MCP handshake.
     fn shake_hands(&mut self) -> Outcome<()> {
         self.request(

@@ -3,7 +3,8 @@ import { promisify } from "node:util";
 
 import type { Machine } from "./machine.ts";
 
-const KEY_VARIABLE = "ESTAFETTE_KEY";
+/** The variable by which a member's key is handed to pi. */
+export const KEY_VARIABLE = "ESTAFETTE_KEY";
 
 /** Runs a program for no longer than the patience lasts, with pi's environment less the member's key, which is for the server alone, and gives what it printed. */
 export async function runWithoutKey(

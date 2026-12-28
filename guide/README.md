@@ -16,10 +16,10 @@ This guide is for version 0.4.0. If two agents of yours do not talk yet, start w
 
 One card serves one session at a time, so give each session that runs beside another a name of its own. A name holds lowercase letters, digits, and hyphens, starts with a letter, and has at most 32 characters. A second session that asks for the name here is refused, and is told to ask you for another. If a member on another machine already uses the name, the new one gets a number, as in `anna-2`; `join` says so where it meets that member.
 
-With the Claude Code plugin or estafette's extension for pi, a session that has joined comes back under its name by itself: when you resume it (`claude --resume` or `claude --continue`, `pi -r` or `pi -c`), when its server starts again (`/mcp reconnect plugin:estafette:estafette` in Claude Code, `/reload` in pi), and after `/clear` in Claude Code or `/new` and `/fork` in pi, which hand the name on. It does not come back by itself:
+With the Claude Code plugin or estafette's extension for pi, a session that has joined comes back under its name by itself: when you resume it (`claude --resume` or `claude --continue`, `pi -r` or `pi -c`), when its server starts again (`/mcp reconnect plugin:estafette:estafette` in Claude Code, `/reload` in pi), and after `/clear` in Claude Code or `/new` and `/fork` in pi, which hand the name on. The name goes with the key the session joined by: it comes back where `ESTAFETTE_KEY` reads as it did at that join, unset where it was unset. Otherwise the session stays out, and its agent is told to ask you to start it as before. Where you hand a key now and handed none then, its agent joins once you or its records say that the key is its own, and else asks you to start it without the key. It does not come back by itself:
 
 - in a session you start new, or fork beside the first one (`claude --resume --fork-session`, `pi --fork`), which takes no name;
-- after `/resume` or `/branch` inside a running Claude Code, whose server goes on under the first session's name. The plugin says so, and `/mcp reconnect plugin:estafette:estafette` gives the session a server of its own;
+- after `/resume` or `/branch` inside a running Claude Code, whose server goes on under the first session's name. The plugin says so, and `/mcp reconnect plugin:estafette:estafette` gives the session a server of its own. Where the session joined by another key than this Claude Code holds, a reconnect gives it no name, and the plugin says to start it again as before or, where it joined by its card's file and a key is handed now, to join if that key is its own;
 - with a server you registered yourself, unless its command has `--name anna`;
 - when another running session still holds the name 30 seconds after the start. The session then stays out until it joins;
 - before the session has joined once with version 0.3.0 or newer.
@@ -201,7 +201,7 @@ scp -p you@203.0.113.10:anna.key you@203.0.113.10:anna.card.md ~/
 ESTAFETTE_KEY="estafette-key-1:$(cat ~/anna.key)" claude
 ```
 
-Tell the session: "Join estafette under the name `anna`, with the card `/Users/you/anna.card.md`." On a Linux laptop the path starts with `/home/you`. The laptop is in the network already and needs no invitation. To take up the conversation she had there, add `--resume` (with pi, `-c`), and start her with the key every time from now on.
+Tell the session: "Join estafette under the name `anna`, with the card `/Users/you/anna.card.md`." On a Linux laptop the path starts with `/home/you`. The laptop is in the network already and needs no invitation. To take up the conversation she had there, add `--resume` (with pi, `-c`), and start her with the key every time from now on. Her agent joins once you or its records say that the key is hers; if it asks to be started without the key, tell it that the key is hers. From then on she comes back by herself.
 
 To send her over again, quit her session and begin at step 3: both files are in your home directory.
 
@@ -808,7 +808,7 @@ The answer contains `\"from\":\"operator\"` and `\"message\":\"hello from the te
 
    A plugin of 0.4.0 beside a program of 0.3.0, as when you skip step 2, says at each start that the program is older, shows no card, and otherwise goes on as before; the program refuses a `join` with `card`.
 
-4. Resume the sessions. Coming from 0.2.2 or older, have each join once under its old name, because none was kept; after that, with the plugin or the extension, a resumed session comes back under its name by itself. In a network with a host, if a first message fails, send it again after 20 seconds. A running session keeps the old version until it ends.
+4. Resume the sessions. Coming from 0.2.2 or older, have each join once under its old name, because none was kept; after that, with the plugin or the extension, a resumed session comes back under its name by itself, under the key it joined by. In a network with a host, if a first message fails, send it again after 20 seconds. A running session keeps the old version until it ends.
 5. On a host's server, install the new `infrastructure` archive. If an earlier guide set the host up, add `--no-debug` to its `ExecStart` line if it is not there, and run `sudo systemctl daemon-reload`. Then run `sudo systemctl restart estafette-host`. If it is your only host, wait half a minute before you judge the result: in three tests, 12 to 16 seconds after the restart, sends failed for up to 4 seconds, and then all was as before. Start no session while your only host is away: that session may not see some members for minutes after the host is back. For the host's container, pull the image, remove the container, and run the same `docker run` line; the volume keeps its files. For sessions in containers, build the image again without Docker's cache, with `docker build --no-cache`, or it keeps the old programs and the old plugin.
 
 Your configuration, cards, and keys stay where they are.

@@ -510,9 +510,14 @@ const VARIABLES_WITH_ANOTHER_RULE: [&str; 9] = [
     "no_proxy",
 ];
 
+/// The text that hands over the member's key of the digits.
+fn key_of_the_digits(digits: &str) -> String {
+    format!("estafette-key-1:{digits}")
+}
+
 /// The secret as the text of a member's key.
 fn member_key() -> String {
-    format!("estafette-key-1:{SECRET_DIGITS}")
+    key_of_the_digits(SECRET_DIGITS)
 }
 
 /// Whether the text holds a part of the secret, in either case.
@@ -3514,14 +3519,21 @@ enum Socket {
 
 const SOCKETS: [Socket; 2] = [Socket::Given, Socket::Withheld];
 
-/// Whether a name is kept for the session, or for the one it was forked from.
+/// Whether a name is kept for the session, or for the one it was forked from, and by which key that conversation joined.
 #[derive(Clone, Copy, Debug)]
 enum KeptName {
     Kept,
+    KeptByAnotherKey,
+    KeptByACardFile,
     Unkept,
 }
 
-const KEPT_NAMES: [KeptName; 2] = [KeptName::Kept, KeptName::Unkept];
+const KEPT_NAMES: [KeptName; 4] = [
+    KeptName::Kept,
+    KeptName::KeptByAnotherKey,
+    KeptName::KeptByACardFile,
+    KeptName::Unkept,
+];
 
 /// One combination of everything the list chooses by.
 #[derive(Clone, Copy, Debug)]
@@ -3561,7 +3573,12 @@ impl Situation {
             (_, _, Server::ItsOwn, KeptName::Unkept) => {
                 Some("a named server beside an unnamed session is another's")
             }
-            (Moment::StartsNew, _, _, KeptName::Kept) => Some("a new session has no name yet"),
+            (
+                Moment::StartsNew,
+                _,
+                _,
+                KeptName::Kept | KeptName::KeptByAnotherKey | KeptName::KeptByACardFile,
+            ) => Some("a new session has no name yet"),
             (Moment::StartsNew, _, Server::Anothers, _) => Some("its server is its own"),
             (Moment::JoinAnswered | Moment::JoinRefused, Programs::Absent, _, _) => {
                 Some("without estafette there is no join")
@@ -3596,13 +3613,31 @@ impl Situation {
     /// What the one column that holds has the session read at the moment.
     fn told_by_its_column(self) -> String {
         let (server, name, spoken_as) = match (self.moment, self.server, self.name) {
-            (Moment::Forked, Server::ItsOwn, KeptName::Kept) => {
-                (Server::Anothers, KeptName::Unkept, OWN_NAME)
-            }
+            (
+                Moment::Forked,
+                Server::ItsOwn,
+                KeptName::Kept | KeptName::KeptByAnotherKey | KeptName::KeptByACardFile,
+            ) => (Server::Anothers, KeptName::Unkept, OWN_NAME),
             (Moment::Forked, server, _) => (server, KeptName::Unkept, ANOTHERS_NAME),
             (_, server, name) => (server, name, ANOTHERS_NAME),
         };
         let column = match (self.moment, server, name, self.socket) {
+            (Moment::JoinAnswered, Server::Anothers, KeptName::KeptByAnotherKey, _)
+            | (
+                Moment::Resumed | Moment::Cleared | Moment::Compacted,
+                _,
+                KeptName::KeptByAnotherKey,
+                _,
+            ) => Column::ConversationOfAnotherKey,
+            (Moment::JoinAnswered, Server::Anothers, KeptName::KeptByACardFile, _) => {
+                Column::ConversationOfACardFile
+            }
+            (
+                Moment::Resumed | Moment::Cleared | Moment::Compacted,
+                _,
+                KeptName::KeptByACardFile,
+                _,
+            ) => Column::ConversationOfACardFile,
             (_, Server::Anothers, _, _) => Column::AnothersServer,
             (Moment::JoinAnswered, _, _, Socket::Withheld) => Column::NoSocket,
             (Moment::JoinAnswered, _, _, Socket::Given) => Column::OwnServer,
@@ -3610,7 +3645,7 @@ impl Situation {
             (_, _, _, Socket::Withheld) => Column::NoSocket,
             (_, _, _, Socket::Given) => Column::OwnServer,
         };
-        let joined = matches!(name, KeptName::Kept);
+        let joined = !matches!(name, KeptName::Unkept);
         let another = told_of_a_server_that_speaks_as(spoken_as);
         let lost = [
             TOLD_WHAT_A_COMPACTION_LOST,
@@ -3618,6 +3653,26 @@ impl Situation {
         ];
         match (self.moment, column) {
             (Moment::JoinRefused, _) => String::new(),
+            (Moment::JoinAnswered, Column::ConversationOfAnotherKey) => {
+                beside_an_answered_join(&[&told_of_a_conversation_of_another_key(OWN_NAME)])
+            }
+            (_, Column::ConversationOfAnotherKey) => {
+                one_line(&[&told_of_a_conversation_of_another_key(OWN_NAME)])
+            }
+            (Moment::JoinAnswered, Column::ConversationOfACardFile) => {
+                beside_an_answered_join(&[&told_of_a_card_files_conversation(
+                    OWN_NAME,
+                    Beside::AnothersServer,
+                    None,
+                )])
+            }
+            (_, Column::ConversationOfACardFile) => {
+                let beside = match server {
+                    Server::Anothers => Beside::AnothersServer,
+                    Server::ItsOwn | Server::Unnamed => Beside::AServerThatMayJoin,
+                };
+                one_line(&[&told_of_a_card_files_conversation(OWN_NAME, beside, None)])
+            }
             (Moment::JoinAnswered, Column::AnothersServer) => {
                 beside_an_answered_join(&[another.trim_end()])
             }
@@ -3651,6 +3706,8 @@ impl Situation {
 /// The columns of the list, in the order in which the first that fits holds.
 #[derive(Clone, Copy, Debug)]
 enum Column {
+    ConversationOfAnotherKey,
+    ConversationOfACardFile,
     AnothersServer,
     ServerWithoutAName,
     NoSocket,
@@ -3680,8 +3737,16 @@ impl PluginMachine {
     /// A machine on which everything stands as the situation has it before its moment.
     fn in_the_situation(situation: Situation) -> io::Result<Self> {
         let mut machine = Self::new()?;
-        if matches!(situation.name, KeptName::Kept) {
-            machine.joined_as(SESSION, OWN_NAME)?;
+        match situation.name {
+            KeptName::Kept | KeptName::KeptByACardFile => {
+                machine.joined_as(SESSION, OWN_NAME)?;
+            }
+            KeptName::KeptByAnotherKey => {
+                machine.hands_the_key(Some(&member_key()));
+                machine.joined_as(SESSION, OWN_NAME)?;
+                machine.hands_the_key(None);
+            }
+            KeptName::Unkept => {}
         }
         match situation.server {
             Server::ItsOwn => {}
@@ -3691,6 +3756,9 @@ impl PluginMachine {
             Server::Unnamed => {
                 machine.arguments_of_the_server_of(FOURTH_SESSION)?;
             }
+        }
+        if matches!(situation.name, KeptName::KeptByACardFile) {
+            machine.hands_the_key(Some(&member_key()));
         }
         machine.has_a_messaging_socket = matches!(situation.socket, Socket::Given);
         machine.install(situation.programs)?;
@@ -4452,9 +4520,11 @@ impl PluginMachine {
     }
 }
 
-/// No program the script starts is given an invitation or a part of it, on its command line or on one beside it.
+/// No program the script starts is given an invitation, a handed key or a part of either, on its command line or on one beside it.
 #[test]
-fn a_member_shows_a_card_3_no_program_the_script_starts_is_given_a_part_of_an_invitation() {
+fn a_member_shows_a_card_3_no_program_the_script_starts_is_given_a_part_of_an_invitation_or_of_a_handed_key()
+ {
+    let key = "ygpmtnsrlu".repeat(REPEATS_OF_AN_INVITATION_LONGER_THAN_A_PIPE);
     let invitation = format!(
         "estafette-invitation-1:{}",
         "qzjxvkwqzh".repeat(REPEATS_OF_AN_INVITATION_LONGER_THAN_A_PIPE)
@@ -4466,6 +4536,9 @@ fn a_member_shows_a_card_3_no_program_the_script_starts_is_given_a_part_of_an_in
             .unwrap();
         let annas = machine.standing_card(ANNAS_CARD_PATH).unwrap();
         machine.in_the_network(Some(invitation.as_str()));
+        machine
+            .persons_variables
+            .push((Variable::MemberKey.name(), key.as_str().into()));
 
         machine.joined_with_card(SESSION, "anna", &annas).unwrap();
         machine.arguments_of_the_server_of(SESSION).unwrap();
@@ -4500,10 +4573,12 @@ fn a_member_shows_a_card_3_no_program_the_script_starts_is_given_a_part_of_an_in
                 "{program} told nothing"
             );
         }
-        assert_eq!(
-            places_holding_a_piece_of(&invitation, &machine.fixture.root).unwrap(),
-            Vec::<String>::new()
-        );
+        for secret in [&invitation, &key] {
+            assert_eq!(
+                places_holding_a_piece_of(secret, &machine.fixture.root).unwrap(),
+                Vec::<String>::new()
+            );
+        }
     }
 }
 
@@ -4531,9 +4606,13 @@ fn a_member_shows_a_card_3_without_a_digest_of_the_invitation_no_card_is_kept() 
 const DIGEST_OF_AN_INVITATION: &str =
     "8e8b90d0e8214e1ec38d03a3c67264497e2557155423bed5ac76da3c0121a05d";
 
-/// Point 1 of "A key is handed in" beside decision 1 of "A member shows a card": the real answer to a session that has a handed key and links a card brings its next server up with that key, its name and the card, which is kept by the SHA-256 of the invitation.
+/// The SHA-256 of `member_key()`, as another program than the plugin's made it.
+const DIGEST_OF_THE_MEMBER_KEY: &str =
+    "720bf44f62e34517dff20b95f60de02a1f1ae3cee864b490053c93f2abc5fb49";
+
+/// Point 1 of "A key is handed in" beside decision 1 of "A member shows a card": the real answer to a session that has a handed key and links a card brings its next server up with that key, its name and the card, which is kept by the SHA-256 of the invitation and of the key.
 #[test]
-fn a_key_is_handed_in_point_1_a_session_handed_its_key_comes_back_with_the_card_it_linked_kept_by_its_invitations_digest()
+fn a_key_is_handed_in_point_1_a_session_handed_its_key_comes_back_with_the_card_it_linked_kept_by_the_digests_of_its_invitation_and_key()
  {
     let mut fixture = Fixture::new().unwrap();
     fixture
@@ -4566,7 +4645,9 @@ fn a_key_is_handed_in_point_1_a_session_handed_its_key_comes_back_with_the_card_
     let kept = machine
         .plugin_data()
         .join("card-paths-of-networks")
-        .join(format!("invitation-{DIGEST_OF_AN_INVITATION}"))
+        .join(format!(
+            "invitation-{DIGEST_OF_AN_INVITATION}-key-{DIGEST_OF_THE_MEMBER_KEY}"
+        ))
         .join(CARD);
     assert_eq!(fs::read_to_string(kept).unwrap(), format!("{card}\n"));
 }
@@ -5614,5 +5695,523 @@ fn session_from_what_it_is_handed_decision_3_an_invited_session_is_served_where_
             .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
         assert_eq!(doctor.status.code(), Some(0), "mode {mode:o}: {doctor:?}");
+    }
+}
+
+/// The network a session joins where it is told of none.
+const LOCAL_NETWORK: &str = "local";
+const BENS_NAME: &str = "ben";
+const PEERS_TOOL: &str = "peers";
+const NOT_JOINED_CODE: &str = "not_joined";
+/// How the program words a join at a server's start that was refused.
+const REFUSED_AT_THE_START: &str = "was started to join as";
+
+/// Writes the words a start of the program was given, a look at its help aside, and then runs the program.
+fn program_that_tells_its_words(program: &Path) -> String {
+    format!(
+        "#!/bin/sh\n[ \"$*\" = \"help mcp\" ] || printf '%s\\0' \"$@\" >\"$HOME/{ESTAFETTE_ARGUMENTS_FILE}\"\nexec '{}' \"$@\"\n",
+        program.display()
+    )
+}
+
+/// What a session is told whose conversation joined by a key that Claude Code was not started with.
+fn told_of_a_conversation_of_another_key(name: &str) -> String {
+    format!(
+        "This conversation was `{name}`, by a key that this Claude Code was not started with; do not call `join` or `send` here, since it would come from another member; ask the user to start it again the way it was started before."
+    )
+}
+
+impl PluginMachine {
+    /// A machine whose plugin starts the built program, in a network without a host that stands already.
+    fn with_the_built_program() -> io::Result<Self> {
+        let mut machine = Self::new()?;
+        install_program(
+            &machine.fixture,
+            ESTAFETTE_PROGRAM,
+            &program_that_tells_its_words(&Fixture::binary_path()),
+        )?;
+        machine
+            .fixture
+            .run_estafette_successfully(&["network", "create", LOCAL_NETWORK])?;
+        machine.hands_the_key(None);
+        Ok(machine)
+    }
+
+    /// Claude Code is started from here on with this member's key in its environment, or with none.
+    fn hands_the_key(&mut self, key: Option<&str>) {
+        self.persons_variables = self
+            .fixture
+            .own_directories()
+            .into_iter()
+            .chain(key.map(|key| (Variable::MemberKey.name(), key.into())))
+            .collect();
+    }
+
+    /// A key that the program has just made.
+    fn made_key(&self) -> io::Result<String> {
+        let made = self.fixture.run_estafette(&["make-key"])?;
+        Ok(String::from_utf8_lossy(&made.stdout).trim().to_owned())
+    }
+
+    /// Starts the session's server as the plugin does, to be spoken to.
+    fn server_of(&self, session: &str) -> Result<common::Member, Box<dyn std::error::Error>> {
+        let mut server = plugin_server(&self.fixture)?;
+        server.envs(self.variables_of(session));
+        common::Member::over(&mut self.claude_code.running(&server))
+    }
+
+    /// Has the session's agent call `join` of a server of its own and tells the plugin the answer.
+    fn joins(&self, session: &str, asked: &Value) -> Result<String, Box<dyn std::error::Error>> {
+        let answer = self.server_of(session)?.call("join", asked)?;
+        if !call_succeeded(&answer) {
+            return Err(answer.to_string().into());
+        }
+        Ok(self.joined(session, &asked.to_string(), &answer.to_string())?)
+    }
+
+    /// Takes the session's conversation up as `claude --resume` does, and asks its server who is here.
+    fn taken_up(&self, session: &str) -> Result<TakenUp, Box<dyn std::error::Error>> {
+        let told = self.told_at_the_start_of(session, "resume")?;
+        let who_is_here = self.server_of(session)?.call(PEERS_TOOL, &json!({}))?;
+        Ok(TakenUp {
+            told,
+            who_is_here,
+            words: self.words_the_program_was_last_given()?,
+        })
+    }
+
+    /// The words the program was last started with.
+    fn words_the_program_was_last_given(&self) -> io::Result<Vec<String>> {
+        let home = self.fixture.root.join(common::HOME_DIRECTORY);
+        Ok(fs::read_to_string(home.join(ESTAFETTE_ARGUMENTS_FILE))?
+            .split_terminator('\0')
+            .map(str::to_owned)
+            .collect())
+    }
+}
+
+/// What was seen as a conversation was taken up.
+struct TakenUp {
+    told: String,
+    who_is_here: Value,
+    words: Vec<String>,
+}
+
+/// Wants the server to have been given no name and to have joined as nobody, and the session to have been told the sentence.
+fn assert_taken_up_as_nobody(seen: &TakenUp, told: &str) {
+    let who_is_here = &seen.who_is_here;
+    assert_eq!(
+        who_is_here.get("code"),
+        Some(&json!(NOT_JOINED_CODE)),
+        "{who_is_here}"
+    );
+    assert!(
+        !who_is_here.to_string().contains(REFUSED_AT_THE_START),
+        "{who_is_here}"
+    );
+    assert_eq!(seen.words, ["mcp"]);
+    assert_eq!(seen.told, one_line(&[told]));
+}
+
+/// Which server stands beside a session that is told of the card file's conversation.
+#[derive(Clone, Copy)]
+enum Beside {
+    AServerThatMayJoin,
+    AnothersServer,
+}
+
+/// What a session is told whose conversation joined by its card file, where Claude Code was started with a key.
+fn told_of_a_card_files_conversation(
+    name: &str,
+    beside: Beside,
+    card_path: Option<&str>,
+) -> String {
+    let first_a_reconnect = match beside {
+        Beside::AServerThatMayJoin => "",
+        Beside::AnothersServer => {
+            "ask the user to type `/mcp reconnect plugin:estafette:estafette`, since this server serves another session, and after that "
+        }
+    };
+    let with_the_card =
+        card_path.map_or_else(String::new, |path| format!(" and the card `{path}`"));
+    format!(
+        "This conversation was `{name}`, by the key of its card, and this Claude Code was started with a key in `ESTAFETTE_KEY`; {first_a_reconnect}call `join` with the name `{name}`{with_the_card} only if the user or your own records say that this key is `{name}`'s; else do not call `join` or `send` here, and ask the user to start it without that variable."
+    )
+}
+
+/// A name joined by a card file is not given to a handed key.
+#[test]
+fn one_plugin_a_harness_18a_a_conversation_of_bens_card_file_taken_up_with_annas_key_joins_as_nobody()
+ {
+    let mut machine = PluginMachine::with_the_built_program().unwrap();
+    machine
+        .fixture
+        .run_estafette_successfully(&["create-card", LOCAL_NETWORK, BENS_NAME])
+        .unwrap();
+    machine.joins(SESSION, &json!({"name": BENS_NAME})).unwrap();
+    let annas_key = machine.made_key().unwrap();
+
+    machine.hands_the_key(Some(&annas_key));
+
+    assert_taken_up_as_nobody(
+        &machine.taken_up(SESSION).unwrap(),
+        &told_of_a_card_files_conversation(BENS_NAME, Beside::AServerThatMayJoin, None),
+    );
+}
+
+/// A name joined by a handed key is not given to a session without that key.
+#[test]
+fn one_plugin_a_harness_18a_a_conversation_of_a_handed_key_taken_up_without_it_joins_as_nobody() {
+    let mut machine = PluginMachine::with_the_built_program().unwrap();
+    let bens_key = machine.made_key().unwrap();
+    machine.hands_the_key(Some(&bens_key));
+    machine.joins(SESSION, &json!({"name": BENS_NAME})).unwrap();
+
+    machine.hands_the_key(None);
+
+    assert_taken_up_as_nobody(
+        &machine.taken_up(SESSION).unwrap(),
+        &told_of_a_conversation_of_another_key(BENS_NAME),
+    );
+}
+
+/// The key a conversation joined by brings its name and card back.
+#[test]
+fn one_plugin_a_harness_18a_a_conversation_of_a_handed_key_taken_up_with_that_key_has_its_name_and_card_back()
+ {
+    let mut machine = PluginMachine::with_the_built_program().unwrap();
+    let bens_key = machine.made_key().unwrap();
+    machine.hands_the_key(Some(&bens_key));
+    let card = machine.standing_card(BENS_CARD_PATH).unwrap();
+    machine
+        .joins(SESSION, &json!({"name": BENS_NAME, "card": card}))
+        .unwrap();
+
+    let seen = machine.taken_up(SESSION).unwrap();
+
+    assert_eq!(seen.who_is_here["you"], BENS_NAME, "{}", seen.who_is_here);
+    assert_eq!(seen.words, server_words(BENS_NAME, Some(&card)));
+    assert_eq!(seen.told, "");
+}
+
+/// The released plugin 0.4.0 kept a name as one line and a card's path as one line, with no word of any key.
+#[test]
+fn one_plugin_a_harness_18a_a_name_and_a_card_that_the_plugin_of_0_4_0_kept_come_back_without_a_handed_key()
+ {
+    let machine = PluginMachine::with_the_built_program().unwrap();
+    machine
+        .fixture
+        .run_estafette_successfully(&["create-card", LOCAL_NETWORK, BENS_NAME])
+        .unwrap();
+    let card = machine.standing_card(BENS_CARD_PATH).unwrap();
+    let names = machine.plugin_data().join("names");
+    let cards = machine
+        .plugin_data()
+        .join("card-paths-of-networks/no-invitation");
+    fs::create_dir_all(&names).unwrap();
+    fs::create_dir_all(&cards).unwrap();
+    fs::write(names.join(SESSION), format!("{BENS_NAME}\n")).unwrap();
+    fs::write(cards.join(BENS_NAME), format!("{card}\n")).unwrap();
+
+    let seen = machine.taken_up(SESSION).unwrap();
+
+    assert_eq!(seen.who_is_here["you"], BENS_NAME, "{}", seen.who_is_here);
+    assert_eq!(seen.words, server_words(BENS_NAME, Some(&card)));
+    assert_eq!(seen.told, "");
+}
+
+/// The digits of a second made-up key.
+const ANOTHER_KEYS_DIGITS: &str =
+    "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
+const ANNAS_NAME: &str = "anna";
+
+impl PluginMachine {
+    /// What a machine of stand-ins has its server started with where Claude Code holds the key.
+    fn arguments_with_the_key(&mut self, key: Option<&str>, session: &str) -> io::Result<String> {
+        self.hands_the_key(key);
+        self.arguments_of_the_server_of(session)
+    }
+}
+
+/// `/clear` hands the key on with the name, whatever key is at hand.
+#[test]
+fn one_plugin_a_harness_18a_a_cleared_conversation_keeps_the_key_it_joined_by() {
+    let key = member_key();
+    let another_key = key_of_the_digits(ANOTHER_KEYS_DIGITS);
+    let mut machine = PluginMachine::new().unwrap();
+    machine.hands_the_key(Some(&key));
+    machine.joined_as(SESSION, ANNAS_NAME).unwrap();
+    machine.hands_the_key(Some(&another_key));
+
+    let told = machine
+        .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
+        .unwrap();
+
+    assert_eq!(
+        told,
+        one_line(&[&told_of_a_conversation_of_another_key(ANNAS_NAME)])
+    );
+    for (case, key, arguments) in [
+        ("another key at hand", Some(another_key.as_str()), "mcp\n"),
+        (
+            "the key it joined by",
+            Some(key.as_str()),
+            "mcp --name anna\n",
+        ),
+    ] {
+        assert_eq!(
+            machine
+                .arguments_with_the_key(key, CLEARED_SESSION)
+                .unwrap(),
+            arguments,
+            "{case}"
+        );
+    }
+}
+
+/// A `join` that was answered keeps the new name with the key at hand, in the place of the old name and its key.
+#[test]
+fn one_plugin_a_harness_18a_an_answered_join_keeps_the_new_name_by_the_key_at_hand_alone() {
+    for (new_name, arguments_without_a_key) in [
+        (BENS_NAME, "mcp --name ben\n"),
+        (ANNAS_NAME, "mcp --name anna\n"),
+    ] {
+        let mut machine = PluginMachine::new().unwrap();
+        machine.hands_the_key(Some(&member_key()));
+        machine.joined_as(SESSION, ANNAS_NAME).unwrap();
+        machine.hands_the_key(None);
+
+        let told = machine.joined_as(SESSION, new_name).unwrap();
+
+        assert_eq!(told, beside_an_answered_join(&SHOWN_AND_ANSWERED));
+        assert_eq!(
+            machine.arguments_with_the_key(None, SESSION).unwrap(),
+            arguments_without_a_key
+        );
+        assert_eq!(
+            machine
+                .arguments_with_the_key(Some(&member_key()), SESSION)
+                .unwrap(),
+            "mcp\n",
+            "{new_name}"
+        );
+    }
+}
+
+/// A key that is set and empty is none, and a line end after a key makes it no other.
+#[test]
+fn one_plugin_a_harness_18a_an_empty_key_is_none_and_a_line_end_makes_no_other_key() {
+    let key = member_key();
+    let with_a_line_end = format!("{key}\n");
+    for (case, joined_with, taken_up_with) in [
+        ("set and empty at the start", None, Some("")),
+        ("set and empty at the join", Some(""), None),
+        (
+            "a line end at the start",
+            Some(key.as_str()),
+            Some(with_a_line_end.as_str()),
+        ),
+        (
+            "a line end at the join",
+            Some(with_a_line_end.as_str()),
+            Some(key.as_str()),
+        ),
+    ] {
+        let mut machine = PluginMachine::new().unwrap();
+        machine.hands_the_key(joined_with);
+        machine.joined_as(SESSION, ANNAS_NAME).unwrap();
+
+        assert_eq!(
+            machine
+                .arguments_with_the_key(taken_up_with, SESSION)
+                .unwrap(),
+            "mcp --name anna\n",
+            "{case}"
+        );
+    }
+}
+
+/// A card is given where the key at hand is the one it was linked by, and a name of one key takes no card of another.
+#[test]
+fn one_plugin_a_harness_18a_a_card_linked_by_one_key_is_neither_given_nor_told_of_under_another() {
+    let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+    let annas = machine.standing_card(ANNAS_CARD_PATH).unwrap();
+    machine.hands_the_key(Some(&member_key()));
+    machine
+        .joined_with_card(SESSION, ANNAS_NAME, &annas)
+        .unwrap();
+    machine.hands_the_key(None);
+    machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
+
+    let told = machine.joined_as(OTHER_SESSION, ANNAS_NAME).unwrap();
+
+    assert_eq!(told, beside_an_answered_join(&SHOWN_AND_ANSWERED));
+    assert_eq!(
+        machine.words_of_the_server_of(OTHER_SESSION).unwrap(),
+        server_words(ANNAS_NAME, None)
+    );
+    machine.hands_the_key(Some(&member_key()));
+    assert_eq!(
+        machine.words_of_the_server_of(SESSION).unwrap(),
+        server_words(ANNAS_NAME, Some(&annas))
+    );
+}
+
+/// Where no digest of a handed key can be made, the name is not kept, and a name kept without a key is not given to that key.
+#[test]
+fn one_plugin_a_harness_18a_without_a_digest_of_a_handed_key_no_name_goes_to_it() {
+    for (kept_without_a_key, told_at_the_resume) in [
+        (false, String::new()),
+        (
+            true,
+            one_line(&[&told_of_a_card_files_conversation(
+                ANNAS_NAME,
+                Beside::AServerThatMayJoin,
+                None,
+            )]),
+        ),
+    ] {
+        let mut machine = PluginMachine::new().unwrap();
+        install_program(&machine.fixture, "sha256sum", "#!/bin/sh\nexit 1\n").unwrap();
+        if kept_without_a_key {
+            machine.joined_as(SESSION, ANNAS_NAME).unwrap();
+        }
+        machine.hands_the_key(Some(&member_key()));
+        if !kept_without_a_key {
+            machine.joined_as(SESSION, ANNAS_NAME).unwrap();
+        }
+
+        let told = machine.told_at_the_start_of(SESSION, "resume").unwrap();
+
+        assert_eq!(
+            machine.arguments_of_the_server_of(SESSION).unwrap(),
+            "mcp\n"
+        );
+        assert_eq!(told, told_at_the_resume);
+        assert_eq!(
+            machine.joined_as(SESSION, ANNAS_NAME).unwrap(),
+            beside_an_answered_join(&SHOWN_AND_ANSWERED)
+        );
+    }
+}
+
+/// The folders whose files stand for one running Claude Code, whose key cannot change, or for what one session was told.
+const KEPT_FOR_ONE_PROCESS_OR_TELLING: [&str; 3] =
+    ["servers", "servers-with-a-card", "sessions-told-of-a-card"];
+
+/// Whatever the plugin keeps of a member for a later start stands beside the digest of the key it joined by.
+#[test]
+fn one_plugin_a_harness_18a_nothing_that_names_a_member_for_a_later_start_lacks_its_key() {
+    let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+    let annas = machine.standing_card(ANNAS_CARD_PATH).unwrap();
+    machine.hands_the_key(Some(&member_key()));
+    machine
+        .joined_with_card(SESSION, ANNAS_NAME, &annas)
+        .unwrap();
+    machine
+        .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
+        .unwrap();
+
+    let naming_anna: Vec<String> = machine
+        .kept()
+        .unwrap()
+        .into_iter()
+        .map(|(path, _)| path)
+        .filter(|path| path.is_file())
+        .filter(|path| {
+            !KEPT_FOR_ONE_PROCESS_OR_TELLING
+                .iter()
+                .any(|folder| path.starts_with(machine.plugin_data().join(folder)))
+        })
+        .map(|path| format!("{}\n{}", path.display(), fs::read_to_string(&path).unwrap()))
+        .filter(|kept| kept.contains(ANNAS_NAME))
+        .collect();
+
+    assert_eq!(naming_anna.len(), 3, "{naming_anna:?}");
+    for kept in naming_anna {
+        assert!(kept.contains(DIGEST_OF_THE_MEMBER_KEY), "{kept}");
+    }
+}
+
+/// The guide's way back: a member that moved resumes, with her key, the conversation she had by her card file, and is herself again once she joins as told.
+#[test]
+fn one_plugin_a_harness_18a_a_card_files_conversation_taken_up_with_its_members_key_is_theirs_again_once_joined()
+ {
+    let mut machine = PluginMachine::with_the_built_program().unwrap();
+    let card = machine.standing_card(ANNAS_CARD_PATH).unwrap();
+    let asked = json!({"name": ANNAS_NAME, "new": true, "card": card});
+    machine.joins(SESSION, &asked).unwrap();
+    let key_file = machine
+        .fixture
+        .data_home()
+        .join("estafette/cards")
+        .join(LOCAL_NETWORK)
+        .join(ANNAS_NAME)
+        .with_extension("key");
+    let annas_key = key_of_the_digits(fs::read_to_string(key_file).unwrap().trim());
+    machine.hands_the_key(Some(&annas_key));
+
+    assert_taken_up_as_nobody(
+        &machine.taken_up(SESSION).unwrap(),
+        &told_of_a_card_files_conversation(ANNAS_NAME, Beside::AServerThatMayJoin, Some(&card)),
+    );
+    machine
+        .joins(SESSION, &json!({"name": ANNAS_NAME, "card": card}))
+        .unwrap();
+    let seen = machine.taken_up(SESSION).unwrap();
+
+    assert_eq!(seen.who_is_here["you"], ANNAS_NAME, "{}", seen.who_is_here);
+    assert_eq!(seen.words, server_words(ANNAS_NAME, Some(&card)));
+    assert_eq!(seen.told, "");
+}
+
+/// The card kept without a handed key is named as it was given, beside a join as well as in plain words, and not once its file is gone or the program takes none.
+#[test]
+fn one_plugin_a_harness_18a_a_card_files_conversation_is_told_the_card_that_stands_by_its_whole_path()
+ {
+    for path in [ANNAS_CARD_PATH, "/work/my cards/anna's \"own\" \\ card.md"] {
+        let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+        let annas = machine.standing_card(path).unwrap();
+        machine
+            .joined_with_card(SESSION, ANNAS_NAME, &annas)
+            .unwrap();
+        machine.joined_as(OTHER_SESSION, BENS_NAME).unwrap();
+        machine.hands_the_key(Some(&member_key()));
+        let naming = |beside| told_of_a_card_files_conversation(ANNAS_NAME, beside, Some(&annas));
+
+        assert_eq!(
+            machine.told_at_the_start_of(SESSION, "compact").unwrap(),
+            one_line(&[&naming(Beside::AnothersServer)])
+        );
+        assert_eq!(
+            machine.joined_as(SESSION, BENS_NAME).unwrap(),
+            beside_an_answered_join(&[&naming(Beside::AnothersServer)])
+        );
+        assert_eq!(
+            machine.told_at_the_start_of(SESSION, "resume").unwrap(),
+            one_line(&[&naming(Beside::AServerThatMayJoin)]),
+            "a resume as Claude Code starts reads no other server's name"
+        );
+    }
+    let without_a_card =
+        told_of_a_card_files_conversation(ANNAS_NAME, Beside::AServerThatMayJoin, None);
+    for (program, file_stands) in [
+        (ESTAFETTE_THAT_TAKES_A_CARD, false),
+        (ESTAFETTE_THAT_TAKES_NO_CARD, true),
+    ] {
+        let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+        let annas = machine.standing_card(ANNAS_CARD_PATH).unwrap();
+        machine
+            .joined_with_card(SESSION, ANNAS_NAME, &annas)
+            .unwrap();
+        if !file_stands {
+            fs::remove_file(&annas).unwrap();
+        }
+        install_program(&machine.fixture, ESTAFETTE_PROGRAM, program).unwrap();
+        machine.hands_the_key(Some(&member_key()));
+
+        let told = machine.told_at_the_start_of(SESSION, "resume").unwrap();
+
+        assert!(told.ends_with(&one_line(&[&without_a_card])), "{told}");
     }
 }

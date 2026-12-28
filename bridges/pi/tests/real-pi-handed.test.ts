@@ -4,14 +4,13 @@ import { access, readdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { test } from "node:test";
 
+import { BEFORE_THE_DIGITS } from "./key-text.ts";
 import { RealHome } from "./real-home.ts";
 import type { RealPi } from "./real-pi.ts";
 
 /** What stands before the 32 bytes of a secret key in the PKCS8 form that node reads. */
 const BEFORE_THE_KEY_IN_PKCS8 = "302e020100300506032b657004220420";
 const PUBLIC_KEY_BYTES = 32;
-/** What a member's key begins with, before its digits. */
-const BEFORE_THE_DIGITS = "estafette-key-1:";
 const CARDS_OF_A_NETWORK = ".local/share/estafette/cards";
 
 /** Gives the public key that a card holds for a member of this secret key. */

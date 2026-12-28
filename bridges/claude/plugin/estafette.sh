@@ -14,6 +14,8 @@ sessions_left_directory=${CLAUDE_PLUGIN_DATA:-}/sessions-left
 days_before_what_is_kept_is_looked_at=30
 option_that_names_a_session=--name
 option_that_links_a_card=--card
+end_of_line='
+'
 that_messages_appear_by_themselves='Messages appear here by themselves.'
 how_a_message_is_answered="Answer a message the way it came: \`from\` absent, \`mcp__plugin_estafette_estafette__send\` to \`from-name\`; \`from\` present, \`SendMessage\`."
 how_a_shown_message_comes_and_is_answered="$that_messages_appear_by_themselves $how_a_message_is_answered"
@@ -48,8 +50,16 @@ estafette_takes_a_card() {
   estafette_names_in_the_help_of_its_server "$option_that_links_a_card <"
 }
 
-kept_name_of() {
+kept_record_of() {
   cat "$names_directory/$1" 2>/dev/null
+}
+
+name_in_record() {
+  printf '%s' "${1%%"$end_of_line"*}"
+}
+
+kept_name_of() {
+  name_in_record "$(kept_record_of "$1")"
 }
 
 keep_whole_or_not_at_all() (
@@ -58,27 +68,56 @@ keep_whole_or_not_at_all() (
   mkdir -p "${1%/*}" && printf '%s\n' "$2" >"$1.$$" && mv -f "$1.$$" "$1" || rm -f "$1.$$" || :
 ) 2>/dev/null
 
-keep_name_of_this_session() {
+keep_record_of_this_session() {
   [ -z "$1" ] || keep_whole_or_not_at_all "$names_directory/$CLAUDE_CODE_SESSION_ID" "$1"
+}
+
+keep_name_of_this_session() {
+  keep_record_of_this_session "$(record_of_the_name_by_the_key_at_hand "$1")"
 }
 
 sha256_of_standard_input() {
   if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi
 }
 
-mark_of_the_invitation_of_this_session() {
-  case ${ESTAFETTE_INVITATION:-} in
+mark_of_a_secret() {
+  case $2 in
   *[![:space:]]*)
-    digest=$(printf '%s' "$ESTAFETTE_INVITATION" | tr -d '[:space:]' | sha256_of_standard_input 2>/dev/null)
+    digest=$(printf '%s' "$2" | tr -d '[:space:]' | sha256_of_standard_input 2>/dev/null)
     digest=${digest%% *}
-    [ -n "$digest" ] && printf 'invitation-%s' "$digest"
+    [ -n "$digest" ] && printf '%s-%s' "$1" "$digest"
     ;;
-  *) printf 'no-invitation' ;;
   esac
 }
 
+mark_of_the_invitation_of_this_session() {
+  invitation_mark=$(mark_of_a_secret invitation "${ESTAFETTE_INVITATION:-}") && printf '%s' "${invitation_mark:-no-invitation}"
+}
+
+mark_of_the_key_at_hand() {
+  mark_of_a_secret key "$member_key_for_the_server"
+}
+
+record_of_the_name_by_the_key_at_hand() {
+  key_mark=$(mark_of_the_key_at_hand) && printf '%s' "$1${key_mark:+$end_of_line$key_mark}"
+}
+
+the_record_is_of_the_key_at_hand() {
+  [ "$(record_of_the_name_by_the_key_at_hand "$(name_in_record "$1")")" = "$1" ]
+}
+
+name_kept_for_the_key_at_hand() {
+  record=$(kept_record_of "$1")
+  ! the_record_is_of_the_key_at_hand "$record" || name_in_record "$record"
+}
+
+name_kept_for_another_key() {
+  record=$(kept_record_of "$1")
+  the_record_is_of_the_key_at_hand "$record" || name_in_record "$record"
+}
+
 file_of_the_kept_card_path_of_member() {
-  invitation_mark=$(mark_of_the_invitation_of_this_session) && printf '%s' "$card_paths_in_json_of_members_of_networks_directory/$invitation_mark/$1"
+  invitation_mark=$(mark_of_the_invitation_of_this_session) && key_mark=$(mark_of_the_key_at_hand) && printf '%s' "$card_paths_in_json_of_members_of_networks_directory/$invitation_mark${key_mark:+-$key_mark}/$1"
 }
 
 kept_card_path_in_json_of_member() {
@@ -214,6 +253,41 @@ tell_a_session_under_whose_name_it_speaks() {
     "Before you send or call \`join\`, ask the user to type \`/mcp reconnect plugin:estafette:estafette\`: it gives this session its own server."
 }
 
+tell_a_session_that_its_conversation_is_of_another_key() {
+  printf 'This conversation was `%s`, by a key that this Claude Code was not started with; do not call `join` or `send` here, since it would come from another member; ask the user to start it again the way it was started before.\n' "$1"
+}
+
+card_path_kept_without_a_handed_key() (
+  member_key_for_the_server=
+  path_in_json=$(kept_card_path_in_json_of_member_the_program_takes "$2")
+  a_file_stands_at_the_path_in_json "$path_in_json" || exit 0
+  if [ "$1" = join ]; then
+    printf '%s' "$path_in_json"
+  else
+    path_then_a_full_stop=$(text_of_a_json_string_then_a_full_stop "$path_in_json")
+    printf '%s' "${path_then_a_full_stop%.}"
+  fi
+)
+
+tell_a_session_to_join_only_with_a_key_known_to_be_its_members() {
+  first_a_reconnect=
+  [ -z "$3" ] || [ "$3" = "$2" ] || first_a_reconnect='ask the user to type `/mcp reconnect plugin:estafette:estafette`, since this server serves another session, and after that '
+  the_card_to_join_with=
+  card_path=$(card_path_kept_without_a_handed_key "$1" "$2")
+  [ -z "$card_path" ] || the_card_to_join_with=" and the card \`$card_path\`"
+  printf 'This conversation was `%s`, by the key of its card, and this Claude Code was started with a key in `ESTAFETTE_KEY`; %scall `join` with the name `%s`%s only if the user or your own records say that this key is `%s`'\''s; else do not call `join` or `send` here, and ask the user to start it without that variable.\n' \
+    "$2" "$first_a_reconnect" "$2" "$the_card_to_join_with" "$2"
+}
+
+tell_of_a_conversation_kept_for_another_key() {
+  record=$(kept_record_of "$CLAUDE_CODE_SESSION_ID")
+  if [ "$record" = "$(name_in_record "$record")" ]; then
+    tell_a_session_to_join_only_with_a_key_known_to_be_its_members "$@"
+  else
+    tell_a_session_that_its_conversation_is_of_another_key "$2"
+  fi
+}
+
 tell_a_named_session_to_join_as() {
   printf 'Other agents reach this session once you call the estafette tool `join` with the name `%s`.\n' "$1"
 }
@@ -230,7 +304,9 @@ tell_a_session_once_that_its_card_is_not_shown() {
 }
 
 state_beside_the_session() {
-  if [ -n "$2" ] && [ "$1" != "$2" ]; then
+  if [ "$3 $1" != "join $2" ] && [ -n "$(name_kept_for_another_key "$CLAUDE_CODE_SESSION_ID")" ]; then
+    printf 'of-another-key'
+  elif [ -n "$2" ] && [ "$1" != "$2" ]; then
     printf 'another'
   elif [ -n "$1" ] && [ -z "$2" ]; then
     printf 'nameless'
@@ -244,7 +320,7 @@ state_beside_the_session() {
 what_a_session_is_told() {
   [ -z "$(missing_programs)" ] || return 0
   estafette_takes_a_name || return 0
-  case "$1 $(state_beside_the_session "$2" "$3")" in
+  case "$1 $(state_beside_the_session "$2" "$3" "$1")" in
   'clear no-socket') print_as_one_line "$why_no_message_appears_by_itself" ;;
   'clear no-socket-joined') print_as_one_line "$why_no_message_appears_by_itself" "$how_a_message_inbox_gives_is_answered" ;;
   'join no-socket-joined') print_as_one_line "$how_a_message_inbox_gives_is_answered" ;;
@@ -252,6 +328,7 @@ what_a_session_is_told() {
   'join own') print_as_one_line "$how_a_shown_message_comes_and_is_answered$(tell_a_session_once_that_its_card_is_not_shown "$4")" ;;
   'clear own') print_as_one_line "$how_a_shown_message_comes_and_is_answered" ;;
   'compaction own') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" "$how_a_shown_message_comes_and_is_answered" ;;
+  *' of-another-key') tell_of_a_conversation_kept_for_another_key "$1" "$2" "$3" ;;
   *' another') tell_a_session_under_whose_name_it_speaks "$3" ;;
   *' nameless') tell_a_named_session_to_join_as "$2" ;;
   esac
@@ -308,7 +385,7 @@ fi
 
 case "$1" in
 server)
-  name=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
+  name=$(name_kept_for_the_key_at_hand "$CLAUDE_CODE_SESSION_ID")
   card_path_in_json=$(kept_card_path_in_json_of_member_the_program_takes "$name")
   keep_name_of_the_server_of_claude_code "$PPID" "$name"
   keep_member_and_card_path_in_json_given_to_the_server_of_claude_code "$PPID" "$name" "$card_path_in_json"
@@ -329,7 +406,7 @@ keep-the-name-of-a-join)
     fi
     name_of_the_session=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
     name_of_the_server=$(name_of_the_server_of_claude_code "$2")
-    if [ "$name" != "$name_of_the_server" ]; then
+    if [ "$name" != "$name_of_the_server" ] || [ "$name" = "$name_of_the_session" ]; then
       keep_name_of_this_session "$name"
       keep_name_of_the_server_of_claude_code "$2" "$name"
       name_of_the_session=$name name_of_the_server=$name
@@ -343,15 +420,15 @@ note-the-session-left)
   ;;
 enter-a-session)
   left=$(take_the_session_left_by_claude_code "$2")
-  [ -n "$left" ] || exit 0
   input=$(cat)
   moment=entry
-  if session_starts_after_a_clear "$input"; then
+  if [ -n "$left" ] && session_starts_after_a_clear "$input"; then
     moment=clear
-    keep_name_of_this_session "$(kept_name_of "$left")"
+    keep_record_of_this_session "$(kept_record_of "$left")"
     forget_sessions_claude_code_has_deleted "$input" "$left"
   fi
-  what_a_session_is_told "$moment" "$(kept_name_of "$CLAUDE_CODE_SESSION_ID")" "$(name_of_the_server_of_claude_code "$2")"
+  [ -n "$left$(name_kept_for_another_key "$CLAUDE_CODE_SESSION_ID")" ] || exit 0
+  what_a_session_is_told "$moment" "$(kept_name_of "$CLAUDE_CODE_SESSION_ID")" "${left:+$(name_of_the_server_of_claude_code "$2")}"
   ;;
 tell-of-messages-before-a-compaction)
   what_a_session_is_told compaction "$(kept_name_of "$CLAUDE_CODE_SESSION_ID")" "$(name_of_the_server_of_claude_code "$2")"

@@ -15,6 +15,8 @@ use estafette_trace_reader::TraceLine;
 use file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
 use serde_json::Value;
 
+#[path = "../../../core/tests/common/bounded_command.rs"]
+mod bounded_command;
 mod common;
 #[cfg(test)]
 #[path = "../../../core/tests/support/file_growth.rs"]

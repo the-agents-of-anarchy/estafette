@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { constants } from "node:fs";
+import { constants, statSync } from "node:fs";
 import { mkdir, mkdtemp, open, readFile, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import type { TestContext } from "node:test";
@@ -88,7 +88,7 @@ export class StandInServer {
 export class Scene {
   pi = new StandInPi();
   readonly home: string;
-  readonly machine: Machine;
+  machine: Machine;
   /** What happens on the machine during each pause of the extension. */
   onPause: () => void = () => {};
   #now = 0;
@@ -113,6 +113,7 @@ export class Scene {
         this.pass(milliseconds);
         this.onPause();
       },
+      isFile: (path) => statSync(path, { throwIfNoEntry: false })?.isFile() === true,
       every: (_, act) => {
         this.#looks.add(act);
         return () => {
@@ -150,6 +151,11 @@ export class Scene {
   async #end(): Promise<void> {
     const failures = await failuresOfEndings(EVENT_WITHIN_MS, this.#endings);
     assert.deepEqual([...failures, ...[...this.#left, this.pi].flatMap((pi) => pi.failures)], []);
+  }
+
+  /** pi is started from here on with this member's key in its environment, or with none. */
+  handsKey(key: string | undefined): void {
+    this.machine = { ...this.machine, environment: { ...this.machine.environment, ESTAFETTE_KEY: key } };
   }
 
   /** Loads the extension and starts a session, as pi does. */

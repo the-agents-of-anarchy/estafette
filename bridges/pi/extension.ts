@@ -49,7 +49,7 @@ function tellFault(pi: ExtensionAPI, fault: string): void {
 function serve(pi: ExtensionAPI, machine: Machine, program: string): void {
   let session: Session | undefined;
   const instructions = new Instructions(pi, machine);
-  const keptMember = new KeptMember(pi, machine.leftMembers);
+  const keptMember = new KeptMember(pi, machine);
   pi.registerMessageRenderer(MESSAGE_TYPE, drawMessage);
   pi.on("session_start", (_, context) => {
     const args = ["mcp", ...optionsOf(keptMember.take(context.sessionManager))];
@@ -68,8 +68,8 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string): void {
     keptMember.leave(end, context.sessionManager);
     if (end.reason === "quit") await endRun(context, machine);
   });
-  pi.on("before_agent_start", async (run) => {
-    const section = await instructions.section();
+  pi.on("before_agent_start", async (run, { sessionManager }) => {
+    const section = await instructions.section(keptMember.memberKeptForAnotherKey(sessionManager));
     if (section !== undefined) run.systemPromptOptions.sections[SECTION_NAME] = section;
     session?.delivery.show();
   });
