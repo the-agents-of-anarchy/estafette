@@ -3518,17 +3518,16 @@ fn a_member_shows_a_card_3_a_session_is_told_of_a_kept_card_in_the_network_it_wa
     for linked_in in NETWORKS {
         for joined_in in NETWORKS {
             let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+            let annas = machine.standing_card(ANNAS_CARD_PATH).unwrap();
             machine.in_the_network(linked_in);
-            machine
-                .joined_with_card(SESSION, "anna", ANNAS_CARD_PATH)
-                .unwrap();
+            machine.joined_with_card(SESSION, "anna", &annas).unwrap();
             machine.in_the_network(joined_in);
             machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
 
             let told = machine.joined_as(OTHER_SESSION, "anna").unwrap();
 
             let expected = if joined_in == linked_in {
-                beside_a_join_whose_card_is_not_shown(ANNAS_CARD_PATH)
+                beside_a_join_whose_card_is_not_shown(&annas)
             } else {
                 beside_an_answered_join(&SHOWN_AND_ANSWERED)
             };
@@ -3565,9 +3564,8 @@ fn a_member_shows_a_card_3_blanks_around_an_invitation_make_no_other_network() {
 fn a_member_shows_a_card_3_no_file_the_plugin_keeps_names_or_holds_a_part_of_an_invitation() {
     let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
     machine.in_the_network(NETWORKS[1]);
-    machine
-        .joined_with_card(SESSION, "anna", ANNAS_CARD_PATH)
-        .unwrap();
+    let annas = machine.standing_card(ANNAS_CARD_PATH).unwrap();
+    machine.joined_with_card(SESSION, "anna", &annas).unwrap();
     machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
     machine.joined_as(OTHER_SESSION, "anna").unwrap();
 
@@ -3610,7 +3608,8 @@ fn a_member_shows_a_card_3_a_path_kept_by_the_name_alone_is_not_read() {
     let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
     let kept_by_the_name_alone = machine.plugin_data().join("card-paths");
     fs::create_dir_all(&kept_by_the_name_alone).unwrap();
-    fs::write(kept_by_the_name_alone.join("anna"), ANNAS_CARD_PATH).unwrap();
+    let annas = machine.standing_card(ANNAS_CARD_PATH).unwrap();
+    fs::write(kept_by_the_name_alone.join("anna"), annas).unwrap();
 
     let told = machine.joined_as(SESSION, "anna").unwrap();
 
@@ -3627,19 +3626,30 @@ fn told_that_the_card_is_not_shown(path: &str) -> String {
 }
 
 impl PluginMachine {
-    /// A machine on which anna has linked the card at the path and the server of the other session was started without a name.
-    fn with_annas_card_kept_and_another_session_started(path: &str) -> io::Result<Self> {
+    /// Writes a card's file at the path beneath the machine's root and gives where it stands.
+    fn standing_card(&self, path: &str) -> io::Result<String> {
+        let file = format!("{}{path}", self.fixture.root.display());
+        if let Some(directory) = Path::new(&file).parent() {
+            fs::create_dir_all(directory)?;
+        }
+        fs::write(&file, "anna")?;
+        Ok(file)
+    }
+
+    /// A machine on which anna has linked a card that stands at the path, which it gives, and the server of the other session was started without a name.
+    fn with_annas_card_kept_and_another_session_started(path: &str) -> io::Result<(Self, String)> {
         let machine = Self::with_a_program_that_takes_a_card()?;
-        machine.joined_with_card(SESSION, "anna", path)?;
+        let annas = machine.standing_card(path)?;
+        machine.joined_with_card(SESSION, "anna", &annas)?;
         machine.arguments_of_the_server_of(OTHER_SESSION)?;
-        Ok(machine)
+        Ok((machine, annas))
     }
 }
 
 /// An answered `join` says that the kept card is not shown where the server was not given it.
 #[test]
 fn a_member_shows_a_card_1_a_session_whose_server_lacks_the_kept_card_is_told_so_beside_its_join() {
-    let machine =
+    let (machine, annas) =
         PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD_PATH).unwrap();
 
     let told = machine.joined_as(OTHER_SESSION, "anna").unwrap();
@@ -3649,7 +3659,7 @@ fn a_member_shows_a_card_1_a_session_whose_server_lacks_the_kept_card_is_told_so
         beside_an_answered_join(&[
             TOLD_THAT_MESSAGES_APPEAR,
             TOLD_HOW_TO_ANSWER,
-            &told_that_the_card_is_not_shown(ANNAS_CARD_PATH),
+            &told_that_the_card_is_not_shown(&annas),
         ])
     );
 }
@@ -3657,7 +3667,7 @@ fn a_member_shows_a_card_1_a_session_whose_server_lacks_the_kept_card_is_told_so
 /// A second `join` of one session says nothing more of the card.
 #[test]
 fn a_member_shows_a_card_1_a_session_is_told_once_that_its_card_is_not_shown() {
-    let machine =
+    let (machine, annas) =
         PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD_PATH).unwrap();
     machine.joined_as(OTHER_SESSION, "anna").unwrap();
 
@@ -3668,7 +3678,27 @@ fn a_member_shows_a_card_1_a_session_is_told_once_that_its_card_is_not_shown() {
     assert_eq!(told, beside_an_answered_join(&SHOWN_AND_ANSWERED));
     assert_eq!(
         another_session,
-        beside_a_join_whose_card_is_not_shown(ANNAS_CARD_PATH)
+        beside_a_join_whose_card_is_not_shown(&annas)
+    );
+}
+
+/// A card taken back is not asked for, and one that stands again is.
+#[test]
+fn a_member_shows_a_card_3_a_kept_card_whose_file_is_gone_is_not_asked_for() {
+    let (machine, annas) =
+        PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD_PATH).unwrap();
+    fs::remove_file(&annas).unwrap();
+    let while_it_is_gone = machine.joined_as(OTHER_SESSION, "anna").unwrap();
+    machine.standing_card(ANNAS_CARD_PATH).unwrap();
+
+    let once_it_stands_again = machine.joined_as(OTHER_SESSION, "anna").unwrap();
+
+    assert_eq!(
+        [while_it_is_gone, once_it_stands_again],
+        [
+            beside_an_answered_join(&SHOWN_AND_ANSWERED),
+            beside_a_join_whose_card_is_not_shown(&annas)
+        ]
     );
 }
 
@@ -3676,7 +3706,7 @@ fn a_member_shows_a_card_1_a_session_is_told_once_that_its_card_is_not_shown() {
 #[test]
 fn a_member_shows_a_card_1_the_path_told_beside_a_join_reads_as_the_path_that_was_given() {
     for path in CARD_PATHS_HARD_TO_HAND_ON {
-        let machine =
+        let (machine, annas) =
             PluginMachine::with_annas_card_kept_and_another_session_started(path).unwrap();
 
         let told = machine.joined_as(OTHER_SESSION, "anna").unwrap();
@@ -3687,7 +3717,7 @@ fn a_member_shows_a_card_1_the_path_told_beside_a_join_reads_as_the_path_that_wa
             told.pointer("/hookSpecificOutput/additionalContext"),
             Some(&json!(format!(
                 "{TOLD_THAT_MESSAGES_APPEAR} {TOLD_HOW_TO_ANSWER} {}",
-                told_that_the_card_is_not_shown(path)
+                told_that_the_card_is_not_shown(&annas)
             ))),
             "{path:?}"
         );
@@ -3703,9 +3733,8 @@ fn a_member_shows_a_card_1_the_path_told_beside_a_join_reads_as_the_path_that_wa
 #[test]
 fn a_member_shows_a_card_1_a_session_whose_server_has_the_card_is_not_told_that_it_is_not_shown() {
     let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
-    let giving_it = machine
-        .joined_with_card(SESSION, "anna", ANNAS_CARD_PATH)
-        .unwrap();
+    let annas = machine.standing_card(ANNAS_CARD_PATH).unwrap();
+    let giving_it = machine.joined_with_card(SESSION, "anna", &annas).unwrap();
     let given_at_a_join = machine.joined_as(SESSION, "anna").unwrap();
     machine.arguments_of_the_server_of(SESSION).unwrap();
     let given_at_the_start = machine.joined_as(SESSION, "anna").unwrap();
@@ -3730,7 +3759,7 @@ fn a_member_shows_a_card_1_a_session_whose_server_has_the_card_is_not_told_that_
 #[test]
 fn a_member_shows_a_card_1_a_session_with_a_program_without_the_card_option_is_not_told_to_show_one()
  {
-    let machine =
+    let (machine, _) =
         PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD_PATH).unwrap();
     install_program(
         &machine.fixture,
@@ -3773,7 +3802,7 @@ fn a_member_shows_a_card_1_a_program_without_the_card_option_is_told_of_as_one_o
 /// Without a messaging socket an answered `join` says nothing of the card.
 #[test]
 fn a_member_shows_a_card_1_a_session_without_a_messaging_socket_is_told_nothing_of_its_card() {
-    let mut machine =
+    let (mut machine, _) =
         PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD_PATH).unwrap();
     machine.has_a_messaging_socket = false;
 
@@ -3788,7 +3817,7 @@ fn a_member_shows_a_card_1_a_session_without_a_messaging_socket_is_told_nothing_
 /// Beside another session's server an answered `join` says nothing of the card.
 #[test]
 fn a_member_shows_a_card_1_a_session_beside_anothers_server_is_told_nothing_of_its_card() {
-    let machine =
+    let (machine, _) =
         PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD_PATH).unwrap();
     machine.joined_as(OTHER_SESSION, "ben").unwrap();
     machine.arguments_of_the_server_of(FOURTH_SESSION).unwrap();
@@ -3809,7 +3838,7 @@ fn a_member_shows_a_card_1_a_session_beside_anothers_server_is_told_nothing_of_i
 #[test]
 fn a_member_shows_a_card_1_that_a_session_was_told_is_forgotten_once_claude_code_has_long_deleted_it()
  {
-    let machine =
+    let (machine, _) =
         PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD_PATH).unwrap();
     machine.joined_as(OTHER_SESSION, "anna").unwrap();
     let record = machine
@@ -3872,9 +3901,11 @@ impl PluginMachine {
     /// A machine on which anna and ben have linked cards in another Claude Code, and this one's server was started with anna's.
     fn with_a_server_given_annas_card() -> io::Result<Self> {
         let mut machine = Self::with_a_program_that_takes_a_card()?;
+        let annas = machine.standing_card(ANNAS_CARD_PATH)?;
+        let bens = machine.standing_card(BENS_CARD_PATH)?;
         machine.claude_code = ClaudeCode::AnotherProcess;
-        machine.joined_with_card(SESSION, "anna", ANNAS_CARD_PATH)?;
-        machine.joined_with_card(OTHER_SESSION, "ben", BENS_CARD_PATH)?;
+        machine.joined_with_card(SESSION, "anna", &annas)?;
+        machine.joined_with_card(OTHER_SESSION, "ben", &bens)?;
         machine.claude_code = ClaudeCode::ThisProcess;
         machine.arguments_of_the_server_of(SESSION)?;
         Ok(machine)
@@ -3903,26 +3934,31 @@ fn a_member_shows_a_card_1_a_server_given_a_card_is_silent_of_that_member_and_pa
     let bens = PluginMachine::with_a_server_given_annas_card().unwrap();
     assert_eq!(
         bens.joined_as(SESSION, "ben").unwrap(),
-        beside_a_join_whose_card_is_not_shown(BENS_CARD_PATH),
+        beside_a_join_whose_card_is_not_shown(&bens.standing_card(BENS_CARD_PATH).unwrap()),
         "ben joins"
     );
 
     let mut newer = PluginMachine::with_a_server_given_annas_card().unwrap();
+    let anew = newer.standing_card(ANNAS_NEWER_CARD_PATH).unwrap();
     newer.claude_code = ClaudeCode::AnotherProcess;
     newer
-        .joined_with_card(FOURTH_SESSION, "anna", ANNAS_NEWER_CARD_PATH)
+        .joined_with_card(FOURTH_SESSION, "anna", &anew)
         .unwrap();
     newer.claude_code = ClaudeCode::ThisProcess;
     assert_eq!(
         newer.joined_as(SESSION, "anna").unwrap(),
-        beside_a_join_whose_card_is_not_shown(ANNAS_NEWER_CARD_PATH),
+        beside_a_join_whose_card_is_not_shown(&anew),
         "anna joins after another session kept a newer path"
     );
 
     let with_his_own = PluginMachine::with_a_server_given_annas_card().unwrap();
     assert_eq!(
         with_his_own
-            .joined_with_card(SESSION, "ben", BENS_CARD_PATH)
+            .joined_with_card(
+                SESSION,
+                "ben",
+                &with_his_own.standing_card(BENS_CARD_PATH).unwrap()
+            )
             .unwrap(),
         beside_an_answered_join(&SHOWN_AND_ANSWERED),
         "ben joins with a card"
@@ -3933,15 +3969,15 @@ fn a_member_shows_a_card_1_a_server_given_a_card_is_silent_of_that_member_and_pa
 #[test]
 fn a_member_shows_a_card_1_a_card_given_at_a_join_silences_that_member_alone() {
     let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+    let annas = machine.standing_card(ANNAS_CARD_PATH).unwrap();
+    let bens = machine.standing_card(BENS_CARD_PATH).unwrap();
     machine.claude_code = ClaudeCode::AnotherProcess;
     machine
-        .joined_with_card(OTHER_SESSION, "ben", BENS_CARD_PATH)
+        .joined_with_card(OTHER_SESSION, "ben", &bens)
         .unwrap();
     machine.claude_code = ClaudeCode::ThisProcess;
     machine.arguments_of_the_server_of(SESSION).unwrap();
-    machine
-        .joined_with_card(SESSION, "anna", ANNAS_CARD_PATH)
-        .unwrap();
+    machine.joined_with_card(SESSION, "anna", &annas).unwrap();
 
     assert_eq!(
         machine.joined_as(SESSION, "anna").unwrap(),
@@ -3950,7 +3986,7 @@ fn a_member_shows_a_card_1_a_card_given_at_a_join_silences_that_member_alone() {
     );
     assert_eq!(
         machine.joined_as(SESSION, "ben").unwrap(),
-        beside_a_join_whose_card_is_not_shown(BENS_CARD_PATH),
+        beside_a_join_whose_card_is_not_shown(&bens),
         "then ben joins"
     );
 }
@@ -3983,7 +4019,7 @@ fn a_member_shows_a_card_1_nothing_is_taken_from_a_refused_join() {
         server_words("anna", None)
     );
 
-    let machine =
+    let (machine, annas) =
         PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD_PATH).unwrap();
     machine
         .joined(OTHER_SESSION, &refused, CARD_REFUSED)
@@ -3991,7 +4027,7 @@ fn a_member_shows_a_card_1_nothing_is_taken_from_a_refused_join() {
 
     assert_eq!(
         machine.joined_as(OTHER_SESSION, "anna").unwrap(),
-        beside_a_join_whose_card_is_not_shown(ANNAS_CARD_PATH)
+        beside_a_join_whose_card_is_not_shown(&annas)
     );
 }
 
@@ -4063,6 +4099,7 @@ fn a_member_shows_a_card_1_a_path_outside_ascii_is_kept_whatever_the_locale_of_t
             std::os::unix::fs::symlink(machine.fixture.root.join(common::HOME_DIRECTORY), &home)
                 .unwrap();
             machine.persons_variables = vec![(variable, locale.into()), (HOME, home.into())];
+            let card_path = &machine.standing_card(card_path).unwrap();
 
             machine
                 .joined_with_card(SESSION, "anna", card_path)
@@ -4087,19 +4124,18 @@ fn a_member_shows_a_card_1_a_path_outside_ascii_is_kept_whatever_the_locale_of_t
 #[test]
 fn a_member_shows_a_card_1_a_path_two_members_linked_is_not_taken_for_the_others() {
     let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+    let annas = machine.standing_card(ANNAS_CARD_PATH).unwrap();
     machine.claude_code = ClaudeCode::AnotherProcess;
+    machine.joined_with_card(SESSION, "anna", &annas).unwrap();
     machine
-        .joined_with_card(SESSION, "anna", ANNAS_CARD_PATH)
-        .unwrap();
-    machine
-        .joined_with_card(OTHER_SESSION, "ben", ANNAS_CARD_PATH)
+        .joined_with_card(OTHER_SESSION, "ben", &annas)
         .unwrap();
     machine.claude_code = ClaudeCode::ThisProcess;
     machine.arguments_of_the_server_of(SESSION).unwrap();
 
     assert_eq!(
         machine.joined_as(SESSION, "ben").unwrap(),
-        beside_a_join_whose_card_is_not_shown(ANNAS_CARD_PATH)
+        beside_a_join_whose_card_is_not_shown(&annas)
     );
 }
 
@@ -4129,7 +4165,7 @@ fn a_member_shows_a_card_1_what_a_server_was_given_is_forgotten_once_its_claude_
 /// A session of which it cannot be kept that it was told is not told, lest it be told at every `join`.
 #[test]
 fn a_member_shows_a_card_1_a_session_whose_telling_cannot_be_kept_is_not_told_of_its_card() {
-    let machine =
+    let (machine, _) =
         PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD_PATH).unwrap();
     let records = machine.plugin_data().join("sessions-told-of-a-card");
     fs::create_dir(&records).unwrap();
@@ -4164,9 +4200,8 @@ fn a_member_shows_a_card_1_what_the_environment_holds_is_not_taken_for_what_the_
         .map(|name| (name, FROM_THE_ENVIRONMENT.into()))
         .collect();
 
-    let giving_a_card = machine
-        .joined_with_card(SESSION, "anna", ANNAS_CARD_PATH)
-        .unwrap();
+    let annas = machine.standing_card(ANNAS_CARD_PATH).unwrap();
+    let giving_a_card = machine.joined_with_card(SESSION, "anna", &annas).unwrap();
     let giving_none = machine.joined_as(SESSION, "anna").unwrap();
     let cleared = machine
         .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
@@ -4181,10 +4216,7 @@ fn a_member_shows_a_card_1_what_the_environment_holds_is_not_taken_for_what_the_
             one_line(&SHOWN_AND_ANSWERED)
         ]
     );
-    assert_eq!(
-        server_words_after,
-        server_words("anna", Some(ANNAS_CARD_PATH))
-    );
+    assert_eq!(server_words_after, server_words("anna", Some(&annas)));
 }
 
 /// Where the call's input stands within a hook's data is said by one function, which every reader asks.

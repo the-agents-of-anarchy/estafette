@@ -162,8 +162,14 @@ keep_member_and_card_path_in_json_given_to_the_server_of_claude_code() {
   keep_or_forget "$(member_and_card_path_in_json_given_to_server_file_of_claude_code "$1")" "${3:+$(member_and_card_path_in_json "$2" "$3")}"
 }
 
+a_file_stands_at_the_path_in_json() {
+  path_then_a_full_stop=$(text_of_a_json_string_then_a_full_stop "$1")
+  [ -f "${path_then_a_full_stop%.}" ]
+}
+
 card_path_in_json_the_server_lacks() {
   kept_path_in_json=$(kept_card_path_in_json_of_member_the_program_takes "$2")
+  a_file_stands_at_the_path_in_json "$kept_path_in_json" || return 0
   member_and_card_path_in_json_given_to_the_server=$(cat "$(member_and_card_path_in_json_given_to_server_file_of_claude_code "$1")" 2>/dev/null)
   [ "$member_and_card_path_in_json_given_to_the_server" = "$(member_and_card_path_in_json "$2" "$kept_path_in_json")" ] || printf '%s' "$kept_path_in_json"
 }
