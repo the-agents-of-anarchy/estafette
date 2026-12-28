@@ -162,7 +162,7 @@ A container needs two strings and a way out to the web. The invitation brings it
    (set -C && umask 077 && printf 'ESTAFETTE_KEY=%s\n' "$KEY" > ~/estafette-ben.env)
    ```
 
-   Only you can read the file, and the command does not write over one that is there. Keep a copy where you keep your passwords. The key is the member: with the key and the invitation anybody is `ben`, and without the key `ben` is gone.
+   Only you can read the file, and the command does not write over one that is there. Keep a copy where you keep your passwords. The key is the member: with the key and the invitation anybody is `ben`, and without the key `ben` is gone. [A tool that keeps secrets](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#keep-the-key-in-a-tool-for-secrets) can hold it in place of the file.
 
 4. Hand the invitation and the key to the container. Put your image's name in place of `your-image`:
 
@@ -211,6 +211,29 @@ The key and the invitation bring back who the member is, and nothing else:
 - A card the member [showed](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#show-the-others-a-card). It is a file: give its path to `join` again.
 
 Run one container with a key at a time: **end the old one before you start the new one**. Two living containers with one key are one member. The one that joined first, by its machine's clock, leaves the network: it gets no more messages and sends none. Where no other member is there, both may stay, and each message reaches one of them.
+
+### Keep the key in a tool for secrets
+
+The file of step 3 holds the key in the clear. A tool that keeps a secret and sets it as a variable for one program can hold it instead: `op run` of 1Password, `sops exec-env`, `envchain`, `secretspec`, `fnox`, and `bws run` of Bitwarden. We tried [`sops`](https://github.com/getsops/sops) 3.13.3 with a key of [`age`](https://github.com/FiloSottile/age). Install both. Make the `age` key once, and keep it as you keep your passwords:
+
+```sh
+age-keygen -o ~/estafette-age.txt
+```
+
+Encrypt the file of step 3:
+
+```sh
+(set -C && sops encrypt --age "$(age-keygen -y ~/estafette-age.txt)" ~/estafette-ben.env > ~/estafette-ben.enc.env)
+```
+
+Then delete `~/estafette-ben.env`, and in place of step 4 start the container through `sops`, which sets the key for that one command:
+
+```sh
+INVITATION=$(estafette network show-invitation local) &&
+SOPS_AGE_KEY_FILE=~/estafette-age.txt ESTAFETTE_INVITATION="$INVITATION" sops exec-env ~/estafette-ben.enc.env 'docker run -it -e ESTAFETTE_KEY -e ESTAFETTE_INVITATION your-image'
+```
+
+Where Docker needs `sudo`, write `sudo --preserve-env=ESTAFETTE_KEY,ESTAFETTE_INVITATION docker` in place of `docker` in that line.
 
 ### Go out through a web proxy
 
