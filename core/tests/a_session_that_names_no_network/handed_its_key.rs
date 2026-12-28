@@ -462,6 +462,23 @@ fn has_the_doctor_say_of_relays_and_peers_what_it_says_with_card_files_where_the
 }
 
 #[test]
+fn has_the_doctor_say_of_a_named_host_what_it_says_with_card_files_where_the_variable_holds_no_key()
+{
+    let home = Home::empty("key-none-hosted").handed(&line_of(&invitation()));
+    let (_, unset) = home.diagnosed(&[]);
+    let home = home.with_the_key_variable_at("anna");
+
+    let (_, report) = home.diagnosed(&[]);
+
+    let relays = line_on(&report, "relays");
+    assert_eq!(relays, line_on(&unset, "relays"));
+    assert!(
+        relays.is_some_and(|line| line.starts_with(&format!("relays\tfail\t{FIRST_RELAY} "))),
+        "{report}"
+    );
+}
+
+#[test]
 fn is_told_by_the_doctor_of_its_key_and_that_it_meets_nobody_before_any_network_is_here() {
     let key = SecretKey::generate();
     let home = Home::empty("key-doctor-first").with_the_key_variable_at(&handed_text_of(&key));
