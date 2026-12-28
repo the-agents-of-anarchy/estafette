@@ -18,7 +18,7 @@ export interface Ending {
 }
 
 /** The failure of a wait that ran out, which is never what a test expects of what it waited for. */
-export class NotInTime extends Error {
+class NotInTime extends Error {
   constructor(milliseconds: number, description: string) {
     super(`not within ${milliseconds} ms: ${description}`);
   }
