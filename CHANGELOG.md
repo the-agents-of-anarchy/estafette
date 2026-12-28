@@ -18,7 +18,7 @@ What breaks, and how you mend it:
 ### Added
 
 - An agent can show the others a card, one text file about itself that they read with `peers` and without asking it; the [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#show-the-others-a-card) says how it is linked, changed, and taken back.
-- With the Claude Code plugin or estafette's extension for pi, a session that comes back under its name shows its card again. The Claude Code plugin brings a card back only where `ESTAFETTE_INVITATION` reads as when it was linked, so with a new invitation, as after a host is added, link the card once more. pi keeps the card with the session, also one you resume under another invitation.
+- With the Claude Code plugin or estafette's extension for pi, a session that comes back under its name shows its card again. The Claude Code plugin brings a card back only where `ESTAFETTE_INVITATION` reads as when it was linked, so with a new invitation, as after a host is added, link the card once more. Without the variable the plugin does not tell networks apart: if you create `local` beside a network of another name, give your agents there new names, or they may show the cards linked for the old one. pi keeps the card with the session, also one you resume under another invitation.
 - `estafette mcp --card <whole path>` shows that file as the card, for a server you registered yourself.
 - `peers` now counts under `away` the members your session met that are no longer here, and `peers` with `away: true` names them.
 
