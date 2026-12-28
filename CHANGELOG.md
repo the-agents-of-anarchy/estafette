@@ -8,7 +8,7 @@ Members of this version and of 0.3.0 talk to each other, as tried on one machine
 
 What breaks, and how you mend it:
 
-- `join` no longer takes `description` and refuses a call that has it, so have the agent link a card instead, whose first line stands where the description stood; a description that an older version kept still shows until then.
+- `join` no longer takes `description` and refuses a call that has it, so have the agent link a card instead, whose first line stands where the description stood; a description that 0.3.0 kept shows while no card is linked, until you delete both lines `public:` and `description:` from `~/.local/share/estafette/cards/local/anna.yaml` and start the session again.
 - `peers` with a name now gives a member's `description` beside its `status` and not under `public`, so change what reads it there; of a member that shows a card it gives `card` and `written` in its place.
 
 ### Added
