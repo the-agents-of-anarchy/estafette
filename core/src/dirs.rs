@@ -306,11 +306,12 @@ pub enum UnwritableBase {
     IsDoneWithout,
 }
 
-/// What a config or a data directory that cannot be written does to a command; without a runtime directory none starts.
+/// What each of the three base directories does to a command where it cannot be written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnwritableBases {
     pub config: UnwritableBase,
     pub data: UnwritableBase,
+    pub runtime: UnwritableBase,
 }
 
 /// The option that gives a command the cards directory, as it is typed after that command.
@@ -367,6 +368,7 @@ impl Directories {
             UnwritableBases {
                 config: UnwritableBase::EndsTheCommand,
                 data: UnwritableBase::EndsTheCommand,
+                runtime: UnwritableBase::EndsTheCommand,
             },
         )
     }
@@ -407,7 +409,7 @@ impl Directories {
         create_base_directory_where_writable(filesystem, &data, unwritable.data)?;
         let runtime =
             runtime_parent(&environment).join(format!("{PRODUCT_NAME}-{}", filesystem.user_id()));
-        create_runtime_directory(filesystem, &runtime)?;
+        create_runtime_directory(filesystem, &runtime, unwritable.runtime)?;
         Ok(Self {
             cards: named_cards.unwrap_or_else(|| data.join(CARDS_SUBDIRECTORY)),
             cards_are_named_by_the_flag,
@@ -576,16 +578,19 @@ fn create_base_directory_where_writable(
     }
 }
 
-/// Creates the runtime directory, naming the variable that gives it another place where the disk cannot take it; one that stands and is not private is refused as every base directory is.
+/// Creates the runtime directory as every base directory is created, its refusal naming the variable that gives it another place where the disk cannot take it.
 fn create_runtime_directory(
     filesystem: &impl DirectoryFilesystem,
     path: &Path,
+    unwritable: UnwritableBase,
 ) -> Result<(), DirectoriesError> {
-    create_base_directory(filesystem, path).map_err(|failure| match failure {
-        DirectoriesError::CreationFailed { path, source } if !is_unsafe_directory(&source) => {
-            DirectoriesError::RuntimeCreationFailed { path, source }
+    create_base_directory_where_writable(filesystem, path, unwritable).map_err(|failure| {
+        match failure {
+            DirectoriesError::CreationFailed { path, source } if !is_unsafe_directory(&source) => {
+                DirectoriesError::RuntimeCreationFailed { path, source }
+            }
+            refused => refused,
         }
-        refused => refused,
     })
 }
 

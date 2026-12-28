@@ -617,7 +617,7 @@ impl TracedCommand {
         }
     }
 
-    /// The base directories the command does without where they cannot be written: the config directory where an invitation stands in for the network's file, and the data directory in a session, a host and the doctor.
+    /// The base directories the command does without where they cannot be written: the config directory where an invitation stands in for the network's file, the data directory in a session, a host and the doctor, and the runtime directory in a host, which makes no inbox socket.
     const fn unwritable_bases(self, handed: Option<&HandedInvitation>) -> UnwritableBases {
         UnwritableBases {
             config: match (self, handed) {
@@ -636,6 +636,11 @@ impl TracedCommand {
                 Self::RunningAHost(_) => UnwritableBase::IsDoneWithout,
                 Self::Serving(ServingCommand::ShowPeers | ServingCommand::TestSend)
                 | Self::NamingItsNetwork(_) => UnwritableBase::EndsTheCommand,
+            },
+            runtime: match self {
+                Self::Serving(_) | Self::NamingItsNetwork(_) => UnwritableBase::EndsTheCommand,
+                #[cfg(feature = "relay")]
+                Self::RunningAHost(_) => UnwritableBase::IsDoneWithout,
             },
         }
     }
@@ -3112,6 +3117,84 @@ mod tests {
             "{no_relay}"
         );
         assert!(run.printed.starts_with("estafette-host-1:"));
+        assert_eq!(run.status, 1);
+    }
+
+    /// Runs `run-infrastructure` for a new network `lab` with a runtime base of its own, once `lay_out` has left it as the test wants it.
+    #[cfg(feature = "relay")]
+    fn host_run_with_a_runtime_base(prefix: &str, lay_out: impl FnOnce(&Path)) -> HostRun {
+        let (scratch, scratch_variables) = scratch_environment(prefix);
+        run_on_scratch_network(&scratch_variables, &["network", "create", "lab"]);
+        let runtime_base = scratch.0.join("runtime-base");
+        std::fs::create_dir(&runtime_base).unwrap();
+        lay_out(&runtime_base);
+        let environment = |variable: Variable| match variable {
+            Variable::RuntimeDirectory => Some(runtime_base.clone().into_os_string()),
+            _ => scratch_variables(variable),
+        };
+        host_run_on(
+            &TraceEffects::of_the_operating_system(trace_clocks_started_now()),
+            |printed, told, setup| {
+                run_infrastructure_command(
+                    run_infrastructure_of_lab(),
+                    environment,
+                    printed,
+                    told,
+                    setup,
+                )
+            },
+        )
+    }
+
+    /// Sets the permission bits of the directory.
+    #[cfg(feature = "relay")]
+    fn set_mode(directory: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+
+        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(feature = "relay")]
+    #[test]
+    fn spec_3_3_a_host_whose_runtime_directory_cannot_be_made_starts_without_it() {
+        const SCRATCH_PREFIX: &str = "estafette-host-without-a-runtime-directory";
+
+        let run = host_run_with_a_runtime_base(SCRATCH_PREFIX, |runtime_base| {
+            set_mode(runtime_base, 0o500);
+        });
+
+        assert!(
+            run.told
+                .last()
+                .is_some_and(|line| line.contains("holds no certificate")),
+            "{:?}",
+            run.told
+        );
+        assert!(run.printed.starts_with("estafette-host-1:"));
+    }
+
+    #[cfg(feature = "relay")]
+    #[test]
+    fn spec_3_3_a_host_whose_runtime_directory_others_can_enter_is_refused_before_it_serves() {
+        use estafette::dirs::DirectoryFilesystem;
+
+        const SCRATCH_PREFIX: &str = "estafette-host-with-an-open-runtime-directory";
+
+        let run = host_run_with_a_runtime_base(SCRATCH_PREFIX, |runtime_base| {
+            let user_id = filesystem_of_this_process().user_id();
+            let standing = runtime_base.join(format!("estafette-{user_id}"));
+            std::fs::create_dir(&standing).unwrap();
+            set_mode(&standing, 0o755);
+        });
+
+        assert!(
+            run.told.last().is_some_and(
+                |line| line.contains("mode 0755, which grants access to group or other")
+            ),
+            "{:?}",
+            run.told
+        );
+        assert_eq!(run.printed, "");
         assert_eq!(run.status, 1);
     }
 
