@@ -98,7 +98,7 @@ export class Happening {
 }
 
 /** Runs a program to its end with a text as its input and gives its output, and kills it with all it started and fails naming it where it does not end in time. */
-export function run(
+export async function run(
   milliseconds: number,
   description: string,
   [program, ...parameters]: readonly [string, ...string[]],

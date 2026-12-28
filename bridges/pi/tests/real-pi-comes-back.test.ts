@@ -66,7 +66,7 @@ test("ben is known to the others under his name however pi starts his session ag
   await t.test("after /fork and /clone", async () => {
     await pi.command("switch_session", { sessionPath: file });
     const { messages } = await pi.command<{ messages: { entryId: string }[] }>("get_fork_messages");
-    await comeBackAfter(() => pi.command("fork", { entryId: messages.at(-1)!.entryId }));
+    await comeBackAfter(async () => pi.command("fork", { entryId: messages.at(-1)!.entryId }));
     await wantBenReached("after the fork");
     await comeBackAfter(() => pi.command("clone"));
     await wantBenReached("after the clone");
