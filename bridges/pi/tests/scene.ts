@@ -98,14 +98,14 @@ export class Scene {
   readonly #left: StandInPi[] = [];
   readonly #endings: Ending[] = [];
 
-  private constructor(home: string, machine: Partial<Machine>) {
+  private constructor(home: string, machine: Partial<Machine>, variables: Machine["environment"]) {
     this.home = home;
     this.#endings.push({ of: home, end: () => rm(home, { recursive: true }) });
     this.machine = {
       piVersion: "1.12.0",
       pid: process.pid,
       uid: process.getuid?.(),
-      environment: { HOME: home, PATH: `${home}/bin:${process.env["PATH"]}`, XDG_RUNTIME_DIR: home },
+      environment: { HOME: home, PATH: `${home}/bin:${process.env["PATH"]}`, XDG_RUNTIME_DIR: home, ...variables },
       processTree: process.platform === "linux" ? "/proc" : undefined,
       leftMembers: new Map(),
       now: () => this.#now,
@@ -128,19 +128,20 @@ export class Scene {
     };
   }
 
-  /** Sets up a machine, with the stand-in for estafette where the installer puts the program unless told otherwise, and with a tree of processes of its own where that is wanted. */
+  /** Sets up a machine, with the stand-in for estafette where the installer puts the program unless told otherwise, with further variables in pi's environment, and with a tree of processes of its own where that is wanted. */
   static async of(
     test: TestContext,
     {
       installedIn = ".local/bin",
       showsProcessesAsFiles = false,
+      variables = {},
       ...machine
-    }: Partial<Machine> & { installedIn?: string | undefined; showsProcessesAsFiles?: boolean } = {},
+    }: Partial<Machine> & { installedIn?: string | undefined; showsProcessesAsFiles?: boolean; variables?: Machine["environment"] } = {},
   ): Promise<Scene> {
     const home = await mkdtemp("/tmp/estafette-pi-");
     await mkdir(`${home}/${installedIn}`, { recursive: true });
     await symlink(STAND_IN_ESTAFETTE, `${home}/${installedIn}/estafette`);
-    const scene = new Scene(home, showsProcessesAsFiles ? { ...machine, processTree: `${home}/proc` } : machine);
+    const scene = new Scene(home, showsProcessesAsFiles ? { ...machine, processTree: `${home}/proc` } : machine, variables);
     test.after(() => scene.#end());
     return scene;
   }

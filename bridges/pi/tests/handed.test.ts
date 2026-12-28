@@ -1,0 +1,27 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { test } from "node:test";
+
+import { Scene } from "./scene.ts";
+
+const HANDED = { ESTAFETTE_KEY: "the-key-handed-to-pi", ESTAFETTE_INVITATION: "the-invitation-handed-to-pi" };
+/** A line of a shell script that writes, beside the script, the environment it was started with. */
+const WRITES_ITS_ENVIRONMENT = '/usr/bin/env > "$0.environment"';
+
+/** Wants the environment that a program wrote to be pi's, less the member's key. */
+async function wantAllButTheKey(scene: Scene, written: string): Promise<void> {
+  const lines = (await readFile(written, "utf8")).split("\n");
+  const handed = new Map(lines.map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
+  const { ESTAFETTE_KEY: _, ...rest } = scene.machine.environment;
+  assert.ok(!handed.has("ESTAFETTE_KEY"), "the program was handed the member's key");
+  assert.deepEqual(Object.fromEntries(Object.keys(rest).map((name) => [name, handed.get(name)])), rest);
+}
+
+test("`ps` is handed pi's environment without the member's key", async (t) => {
+  const scene = await Scene.of(t, { variables: HANDED, processTree: undefined });
+  await scene.psDoes(`${WRITES_ITS_ENVIRONMENT}\nexec /bin/ps "$@"`);
+
+  await scene.connected();
+
+  await wantAllButTheKey(scene, `${scene.home}/bin/ps.environment`);
+});

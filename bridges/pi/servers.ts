@@ -1,9 +1,8 @@
-import { execFile } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { promisify } from "node:util";
 
 import type { Machine } from "./machine.ts";
+import { runWithoutKey } from "./run-without-key.ts";
 
 const SYSTEM_TEMPORARY_DIRECTORY = "/tmp";
 const SOCKET_NAME = /^(\d+)\.sock$/;
@@ -110,11 +109,9 @@ async function readTree(tree: string, pids: readonly number[]): Promise<Answers>
 /** Asks `ps` for processes and for this one too, without which its list is no answer, as with a line that cannot be read. */
 async function askPs({ pid: piPid, environment }: MachineOfServers, pids: readonly number[], patience: AbortSignal): Promise<Answers> {
   const parameters = ["-o", "pid=,ppid=,args=", "-p", [piPid, ...pids].join(",")];
-  const { stdout } = await promisify(execFile)("ps", parameters, { env: environment, signal: patience, killSignal: "SIGKILL" }).catch(
-    (failure: Error & { stderr?: string }) => {
-      throw new Error(failure.stderr?.trim() || failure.message.trim());
-    },
-  );
+  const stdout = await runWithoutKey("ps", parameters, environment, patience).catch((failure: Error & { stderr?: string }) => {
+    throw new Error(failure.stderr?.trim() || failure.message.trim());
+  });
   const lines = stdout.split("\n").filter((line) => line !== "");
   const listed = new Map<number | undefined, Process>(lines.map(processOf));
   if (listed.has(undefined) || !listed.has(piPid)) throw new Error("`ps` gave no list that can be read");
