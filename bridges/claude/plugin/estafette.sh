@@ -4,7 +4,7 @@ export LC_ALL=C
 [ -n "${HOME:-}" ] && PATH="$HOME/.local/bin${PATH:+:$PATH}"
 
 names_directory=${CLAUDE_PLUGIN_DATA:-}/names
-card_paths_in_json_of_members_directory=${CLAUDE_PLUGIN_DATA:-}/card-paths
+card_paths_in_json_of_members_of_networks_directory=${CLAUDE_PLUGIN_DATA:-}/card-paths-of-networks
 sessions_told_of_a_card_directory=${CLAUDE_PLUGIN_DATA:-}/sessions-told-of-a-card
 servers_directory=${CLAUDE_PLUGIN_DATA:-}/servers
 card_paths_in_json_given_to_servers_directory=${CLAUDE_PLUGIN_DATA:-}/servers-with-a-card
@@ -60,8 +60,27 @@ keep_name_of_this_session() {
   [ -z "$1" ] || keep_whole_or_not_at_all "$names_directory/$CLAUDE_CODE_SESSION_ID" "$1"
 }
 
+sha256_of_standard_input() {
+  if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi
+}
+
+name_of_the_network_of_this_session() {
+  case ${ESTAFETTE_INVITATION:-} in
+  *[![:space:]]*)
+    digest=$(printf '%s' "$ESTAFETTE_INVITATION" | tr -d '[:space:]' | sha256_of_standard_input 2>/dev/null)
+    digest=${digest%% *}
+    [ -n "$digest" ] && printf 'invitation-%s' "$digest"
+    ;;
+  *) printf 'no-invitation' ;;
+  esac
+}
+
+file_of_the_kept_card_path_of_member() {
+  network=$(name_of_the_network_of_this_session) && printf '%s' "$card_paths_in_json_of_members_of_networks_directory/$network/$1"
+}
+
 kept_card_path_in_json_of_member() {
-  cat "$card_paths_in_json_of_members_directory/$1" 2>/dev/null
+  file=$(file_of_the_kept_card_path_of_member "$1") && cat "$file" 2>/dev/null
 }
 
 input_of_the_call() {
@@ -82,7 +101,7 @@ kept_card_path_in_json_of_member_the_program_takes() {
 }
 
 keep_card_path_in_json_of_member() {
-  keep_whole_or_not_at_all "$card_paths_in_json_of_members_directory/$1" "$2"
+  file=$(file_of_the_kept_card_path_of_member "$1") && keep_whole_or_not_at_all "$file" "$2"
 }
 
 claude_code_has_a_transcript() {

@@ -3471,6 +3471,156 @@ fn a_member_shows_a_card_1_a_cleared_session_keeps_the_card_and_a_forked_one_get
     );
 }
 
+const INVITATION_VARIABLE: &str = "ESTAFETTE_INVITATION";
+
+/// What tells the networks of one machine apart: the variable unset, and set to each of two invitations.
+const NETWORKS: [Option<&str>; 3] = [
+    None,
+    Some("estafette-invitation-1:of-one-network"),
+    Some("estafette-invitation-1:of-another-network"),
+];
+
+impl PluginMachine {
+    /// Claude Code is started from here on with the invitation in its environment, or with none.
+    fn in_the_network(&mut self, invitation: Option<&str>) {
+        self.persons_variables = invitation
+            .map(|invitation| (INVITATION_VARIABLE, invitation.into()))
+            .into_iter()
+            .collect();
+    }
+}
+
+/// A card is given where it was linked: under the same invitation, or under none where there was none.
+#[test]
+fn a_member_shows_a_card_3_a_kept_card_is_given_in_the_network_it_was_linked_in_and_in_no_other() {
+    for linked_in in NETWORKS {
+        let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+        machine.in_the_network(linked_in);
+        machine
+            .joined_with_card(SESSION, "anna", ANNAS_CARD_PATH)
+            .unwrap();
+
+        for served_in in NETWORKS {
+            machine.in_the_network(served_in);
+            assert_eq!(
+                machine.words_of_the_server_of(SESSION).unwrap(),
+                server_words("anna", (served_in == linked_in).then_some(ANNAS_CARD_PATH)),
+                "linked in {linked_in:?}, served in {served_in:?}"
+            );
+        }
+    }
+}
+
+/// A session is told of a kept card in the network it was linked in, and in no other.
+#[test]
+fn a_member_shows_a_card_3_a_session_is_told_of_a_kept_card_in_the_network_it_was_linked_in_alone()
+{
+    for linked_in in NETWORKS {
+        for joined_in in NETWORKS {
+            let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+            machine.in_the_network(linked_in);
+            machine
+                .joined_with_card(SESSION, "anna", ANNAS_CARD_PATH)
+                .unwrap();
+            machine.in_the_network(joined_in);
+            machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
+
+            let told = machine.joined_as(OTHER_SESSION, "anna").unwrap();
+
+            let expected = if joined_in == linked_in {
+                beside_a_join_whose_card_is_not_shown(ANNAS_CARD_PATH)
+            } else {
+                beside_an_answered_join(&SHOWN_AND_ANSWERED)
+            };
+            assert_eq!(
+                told, expected,
+                "linked in {linked_in:?}, joined in {joined_in:?}"
+            );
+        }
+    }
+}
+
+/// The server reads its invitation without the blanks around it, and a blank variable as unset.
+#[test]
+fn a_member_shows_a_card_3_blanks_around_an_invitation_make_no_other_network() {
+    const PADDED: &str = "  estafette-invitation-1:of-one-network\n";
+    for (linked_in, served_in) in [(NETWORKS[1], Some(PADDED)), (NETWORKS[0], Some(" \n"))] {
+        let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+        machine.in_the_network(linked_in);
+        machine
+            .joined_with_card(SESSION, "anna", ANNAS_CARD_PATH)
+            .unwrap();
+        machine.in_the_network(served_in);
+
+        assert_eq!(
+            machine.words_of_the_server_of(SESSION).unwrap(),
+            server_words("anna", Some(ANNAS_CARD_PATH)),
+            "served in {served_in:?}"
+        );
+    }
+}
+
+/// Nothing the plugin keeps names or holds an invitation or a part of it.
+#[test]
+fn a_member_shows_a_card_3_no_file_the_plugin_keeps_names_or_holds_a_part_of_an_invitation() {
+    let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+    machine.in_the_network(NETWORKS[1]);
+    machine
+        .joined_with_card(SESSION, "anna", ANNAS_CARD_PATH)
+        .unwrap();
+    machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
+    machine.joined_as(OTHER_SESSION, "anna").unwrap();
+
+    for (path, _mode) in machine.kept().unwrap() {
+        let held = if path.is_file() {
+            fs::read_to_string(&path).unwrap()
+        } else {
+            String::new()
+        };
+        for part in ["estafette-invitation", "of-one-network"] {
+            assert!(!path.display().to_string().contains(part), "{path:?}");
+            assert!(!held.contains(part), "{path:?}");
+        }
+    }
+}
+
+/// Where no digest of an invitation can be made, its card is kept nowhere that another network reads.
+#[test]
+fn a_member_shows_a_card_3_without_a_digest_of_the_invitation_no_card_is_kept() {
+    let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+    install_program(&machine.fixture, "sha256sum", "#!/bin/sh\nexit 1\n").unwrap();
+    machine.in_the_network(NETWORKS[1]);
+    machine
+        .joined_with_card(SESSION, "anna", ANNAS_CARD_PATH)
+        .unwrap();
+
+    for served_in in NETWORKS {
+        machine.in_the_network(served_in);
+        assert_eq!(
+            machine.words_of_the_server_of(SESSION).unwrap(),
+            server_words("anna", None),
+            "served in {served_in:?}"
+        );
+    }
+}
+
+/// A path that a trial build kept by the name alone is read by nothing.
+#[test]
+fn a_member_shows_a_card_3_a_path_kept_by_the_name_alone_is_not_read() {
+    let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+    let kept_by_the_name_alone = machine.plugin_data().join("card-paths");
+    fs::create_dir_all(&kept_by_the_name_alone).unwrap();
+    fs::write(kept_by_the_name_alone.join("anna"), ANNAS_CARD_PATH).unwrap();
+
+    let told = machine.joined_as(SESSION, "anna").unwrap();
+
+    assert_eq!(told, beside_an_answered_join(&SHOWN_AND_ANSWERED));
+    assert_eq!(
+        machine.words_of_the_server_of(SESSION).unwrap(),
+        server_words("anna", None)
+    );
+}
+
 /// What a session is told whose member has a card that the running server was not given.
 fn told_that_the_card_is_not_shown(path: &str) -> String {
     format!("Your card {path} is not shown yet; call `join` again with `card` to show it.")
