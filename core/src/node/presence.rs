@@ -1647,7 +1647,8 @@ pub(super) mod tests {
         BUILT_PATH_ANSWERED_WITHIN, INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN, PAYLOAD_ACCEPTED,
         SPEC_CONNECT_TIMEOUT, SPEC_DEAF_TIMEOUT, SPEC_PROBE_TIMEOUT, SPEC_STATE_SNAPSHOT_INTERVAL,
         STATE_COUNTERS, ScriptedServer, closed_within_the_documented_latency,
-        connections_open_with, recorded_until_introduce_sent_to, streams_taken_by, was_taken_at,
+        connections_open_with, recorded_until_introduce_sent_to, register_recording_to,
+        streams_taken_by, was_taken_at,
     };
     use crate::net::direct::{GONE_PROCESS_SILENCE, HEARING_SAMPLE_INTERVAL};
     use crate::net::endpoint::{NodeEndpoint, TransportRecord};
@@ -8704,11 +8705,6 @@ pub(super) mod tests {
             as_the_presence_told
         );
         drop(scratch);
-    }
-
-    /// A register on the runtime's clock whose transport events reach the record.
-    fn register_recording_to(record: RunRecord) -> HeldConnections {
-        register_on(Arc::new(RuntimeClock), record)
     }
 
     /// A register on the clock whose transport events reach the record.
