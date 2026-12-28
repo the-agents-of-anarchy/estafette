@@ -679,6 +679,25 @@ mod network_commands {
     }
 
     #[test]
+    fn a_key_is_handed_in_decision_4_blanks_around_the_invitation_given_to_join_count_for_nothing()
+    {
+        let owner = Owner::with_one_host("joined-blanks");
+        for (case, around) in [("", "\n"), (" \t", "\r\n")].into_iter().enumerate() {
+            let elsewhere = Machine::fresh(&format!("joined-blanks-elsewhere-{case}"));
+            let (before, after) = around;
+
+            let joined = elsewhere.run(&[
+                "network",
+                "join",
+                &format!("{before}{}{after}", owner.invitation),
+            ]);
+
+            assert_eq!(joined.status.code(), Some(0), "case {case}");
+            assert!(elsewhere.config_file(NETWORK).exists(), "case {case}");
+        }
+    }
+
+    #[test]
     fn host_from_one_line_decision_14_blanks_around_the_owner_key_count_for_nothing() {
         let owner = Owner::with_one_host("handed-key-blanks");
         let elsewhere = Machine::fresh("handed-key-blanks-elsewhere");
