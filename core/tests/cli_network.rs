@@ -3298,6 +3298,77 @@ mod network_commands {
     }
 
     #[test]
+    fn spec_3_14_a_prepared_host_is_refused_beside_a_held_network_file_and_goes_on_past_one_that_takes_no_write()
+     {
+        let owner = Machine::fresh("prepared-beside-a-file");
+        let host = Machine::fresh("prepared-host-beside-a-file");
+        let on_the_owners_disk = OperatingSystemFilesystem::of_this_process().unwrap();
+        let another_host = host_line(&host_address(MOVED_HOST_SEED, OLD_RELAY));
+        line_of(&owner, &on_the_owners_disk, &["create", NETWORK]);
+        line_of(
+            &owner,
+            &on_the_owners_disk,
+            &["add-host", NETWORK, &another_host],
+        );
+        let invitation = line_of(&owner, &on_the_owners_disk, &["show-invitation", NETWORK]);
+        line_of(&host, &on_the_owners_disk, &["join", &invitation]);
+        let setup_line = line_of(
+            &owner,
+            &on_the_owners_disk,
+            &["prepare-host", NETWORK, PREPARED_DOMAIN],
+        );
+        let prepared = prepared_host_in(Some(&setup_line)).ok().unwrap();
+        let config_file = host.config_file(NETWORK);
+        let standing = fs::read_to_string(&config_file).unwrap();
+        let clock = ClockMovedByPauses::doing(&|| {});
+        let disk = WatchedDisk {
+            clock: Some(&clock),
+            ..WatchedDisk::acting(&|_config_file| {})
+        };
+        let networks = config_file.parent().unwrap();
+
+        let holder = fs::File::open(&config_file).unwrap();
+        holder.lock().unwrap();
+        let beside_a_held_file = write_host_files(
+            &prepared,
+            &directories_of(&host),
+            &disk,
+            ADDED_AT_SECONDS,
+            &nothing_to_tell(),
+        );
+        drop(holder);
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let telling: RunRecord = {
+            let told = Arc::clone(&told);
+            Arc::new(move |event| told.lock().unwrap().extend(event.run_record_line()))
+        };
+        fs::set_permissions(networks, fs::Permissions::from_mode(0o500)).unwrap();
+        let beside_an_unwritable_file = write_host_files(
+            &prepared,
+            &directories_of(&host),
+            &disk,
+            ADDED_AT_SECONDS,
+            &telling,
+        );
+        fs::set_permissions(networks, fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert_eq!(
+            beside_a_held_file.unwrap_err().to_string(),
+            format!("{}: another program holds the file", config_file.display())
+        );
+        assert_eq!(clock.paused.get(), SPEC_COMMAND_WAIT);
+        beside_an_unwritable_file.unwrap();
+        assert_eq!(
+            *told.lock().unwrap(),
+            [format!(
+                "cannot write this host into {}: Permission denied (os error 13); the host goes on",
+                config_file.display()
+            )]
+        );
+        assert_eq!(fs::read_to_string(&config_file).unwrap(), standing);
+    }
+
+    #[test]
     fn spec_3_3_every_write_over_a_networks_file_is_made_under_its_lock_and_no_making_of_one_asks_for_it()
      {
         let disk = WatchedDisk::acting(&|config_file| {
