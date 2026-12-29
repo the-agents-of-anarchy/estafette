@@ -56,6 +56,8 @@ mod telling_ps;
 const NETWORK: &str = "lab";
 const CARD: &str = "ana";
 const DOCTOR_CHECK_COUNT: usize = 5;
+/// The event a later bridge of a session records as it leaves the session to the one that serves it.
+const ALREADY_SERVED_EVENT: &str = "process.already_served";
 /// The event the bridge records when it connects to a member's inbox.
 const INBOX_CONNECTED_EVENT: &str = "inbox.connected";
 /// Taken by each test that serves this test process's pid, since of two bridges for one harness one ends.
@@ -2693,16 +2695,18 @@ fn one_plugin_a_harness_18_the_hook_a_person_writes_into_the_settings_runs_at_th
     );
 }
 
-/// Runs each hook it reads as Claude Code does, one line saying whether to go on beside it and the next holding its command, and ends once no more can come.
+/// Runs each hook it reads as Claude Code does, one line saying whether to go on beside it and the next holding its command, says in its turn each line it is told to, and ends once no more can come.
 const STAND_IN_FOR_CLAUDE_CODE: &str = r#"
 while read -r way && IFS= read -r line; do
   case $way in
   async) sh -c "$line" & ;;
   waited-for) sh -c "$line" </dev/null ;;
+  say) printf '%s\n' "$line" ;;
   esac
 done
 "#;
 const WHAT_THE_MODEL_READS: &str = "what-the-model-reads";
+const THE_FIRST_PROMPT: &str = "the first prompt";
 
 /// A session of a stand-in for Claude Code that has the hooks of one shipped file, with the programs built beside this test.
 struct StandInSession {
@@ -2761,6 +2765,43 @@ impl StandInSession {
         Ok(())
     }
 
+    /// What the model has read once the hooks let the session go on to its first prompt.
+    fn read_by_the_model_up_to_the_first_prompt(&mut self) -> Result<String, String> {
+        let read_file = self.fixture.root.join(WHAT_THE_MODEL_READS);
+        let mut watch = GrowthWatch::of_path(&read_file)?;
+        self.hooks
+            .as_mut()
+            .ok_or("the session has ended")
+            .and_then(|hooks| {
+                writeln!(hooks, "say\n{THE_FIRST_PROMPT}").map_err(|_closed| "the session is gone")
+            })?;
+        first_found_as_files_grow(
+            &mut watch,
+            COMMAND_ENDS_WITHIN,
+            Instant::now,
+            || {},
+            |_watch| {
+                fs::read_to_string(&read_file)
+                    .ok()
+                    .filter(|read| read.contains(THE_FIRST_PROMPT))
+            },
+        )
+        .map_err(|ending| match ending {
+            WaitEnded::RanOut => {
+                format!("the session reached no prompt within {COMMAND_ENDS_WITHIN:?} of its start")
+            }
+            WaitEnded::Watcher(ending) => ending.to_string(),
+        })
+    }
+
+    fn bridges(&self) -> Result<BTreeSet<Pid>, ProcessTableError> {
+        Ok(other_bridges_of(
+            self.pid(),
+            self.pid(),
+            &SystemProcessTable.list()?,
+        ))
+    }
+
     /// The parents, nearest first, of each bridge that serves the session.
     fn parents_of_its_bridges(&self) -> Result<Vec<Vec<Pid>>, ProcessTableError> {
         let entries = SystemProcessTable.list()?;
@@ -2768,6 +2809,57 @@ impl StandInSession {
             .into_iter()
             .map(|bridge| line_of_parents(&entries, bridge))
             .collect())
+    }
+
+    /// Waits until as many later bridges as given have said that the session is served already.
+    fn wait_until_bridges_have_yielded(&self, yielded: usize) -> Result<(), String> {
+        let traces = self
+            .fixture
+            .traces_directory()
+            .map_err(|failure| failure.to_string())?;
+        let mut watch = GrowthWatch::of_path(&traces)?;
+        first_found_as_files_grow(
+            &mut watch,
+            BRIDGE_START_DEADLINE,
+            Instant::now,
+            || {},
+            |watch| {
+                watch_each_file_in(&traces, watch).ok()?;
+                let lines = bridge_events_lines(&traces).ok()?;
+                let already_served = lines
+                    .iter()
+                    .filter(|line| line.event == ALREADY_SERVED_EVENT);
+                (already_served.count() == yielded).then_some(())
+            },
+        )
+        .map_err(|ending| match ending {
+            WaitEnded::RanOut => {
+                format!("{yielded} later bridges did not yield within {BRIDGE_START_DEADLINE:?}")
+            }
+            WaitEnded::Watcher(ending) => ending.to_string(),
+        })
+    }
+
+    /// Asks the process table until the bridges given alone serve the session, within the time in which a bridge must end.
+    fn wait_until_its_bridges_are(&self, awaited: &BTreeSet<Pid>) -> Result<(), String> {
+        let began = Instant::now();
+        loop {
+            let bridges = self.bridges().map_err(|fault| fault.to_string())?;
+            if bridges == *awaited {
+                return Ok(());
+            }
+            if began.elapsed() > BRIDGE_EXIT_DEADLINE {
+                return Err(format!(
+                    "the bridges {bridges:?} and not {awaited:?} ran {BRIDGE_EXIT_DEADLINE:?} later"
+                ));
+            }
+        }
+    }
+
+    /// Ends the stand-in as a session ends, with nothing told to its bridge.
+    fn ends(&mut self) -> io::Result<ExitStatus> {
+        drop(self.hooks.take());
+        self.process.wait()
     }
 }
 
@@ -2812,6 +2904,57 @@ fn the_bridge_that_a_shipped_hook_starts_is_a_child_of_its_claude_code() {
     }
 }
 
+#[test]
+fn a_session_goes_on_beside_its_bridge_which_gives_the_model_nothing_to_read() {
+    for shipped_file in [SHIPPED_PLUGIN_HOOKS, SHIPPED_HOOK_BY_HAND] {
+        let mut session = StandInSession::with_the_hooks_of(shipped_file).unwrap();
+        session.starts_by(NEW_SESSION).unwrap();
+        wait_until_the_bridge_serves(&session.fixture, session.pid()).unwrap();
+
+        let read = session.read_by_the_model_up_to_the_first_prompt().unwrap();
+
+        assert_eq!(read, format!("{THE_FIRST_PROMPT}\n"), "{shipped_file}");
+        assert_eq!(session.parents_of_its_bridges().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn every_later_start_in_a_session_leaves_the_bridge_of_its_first() {
+    for shipped_file in [SHIPPED_PLUGIN_HOOKS, SHIPPED_HOOK_BY_HAND] {
+        let mut session = StandInSession::with_the_hooks_of(shipped_file).unwrap();
+        session.starts_by(NEW_SESSION).unwrap();
+        wait_until_the_bridge_serves(&session.fixture, session.pid()).unwrap();
+        let first = session.bridges().unwrap();
+        assert_eq!(first.len(), 1, "{first:?}");
+
+        let mut later_bridges = 0;
+        for (start, bridges) in BRIDGES_OF_EACH_START {
+            session.starts_by(start).unwrap();
+            later_bridges += bridges;
+        }
+        session
+            .wait_until_bridges_have_yielded(later_bridges)
+            .unwrap();
+
+        session.wait_until_its_bridges_are(&first).unwrap();
+    }
+}
+
+#[test]
+fn a_bridge_ends_within_ten_seconds_of_its_session() {
+    for shipped_file in [SHIPPED_PLUGIN_HOOKS, SHIPPED_HOOK_BY_HAND] {
+        let mut session = StandInSession::with_the_hooks_of(shipped_file).unwrap();
+        session.starts_by(NEW_SESSION).unwrap();
+        wait_until_the_bridge_serves(&session.fixture, session.pid()).unwrap();
+
+        session.ends().unwrap();
+
+        session
+            .wait_until_its_bridges_are(&BTreeSet::new())
+            .unwrap();
+    }
+}
+
 const ESTAFETTE_ARGUMENTS_FILE: &str = "estafette-arguments";
 /// Names `--name` and `--card` when asked for `help mcp`, and writes the arguments of each start as a line of a file in the home directory.
 const ESTAFETTE_THAT_TELLS_ITS_ARGUMENTS: &str = r#"#!/bin/sh
@@ -2851,10 +2994,15 @@ fn claude_code_plugin_5_where_no_program_is_installed_both_are_told_of_as_missin
 }
 
 #[test]
-fn claude_code_plugin_5_a_server_that_could_not_start_for_want_of_its_program_is_told_how_its_tools_come_back()
+fn claude_code_plugin_5_a_server_that_could_not_start_for_want_of_its_program_is_told_how_its_tools_come_back_and_no_bridge_starts()
  {
     let fixture = Fixture::new().unwrap();
-    install_program(&fixture, BRIDGE_PROGRAM, BRIDGE_THAT_TELLS_ITS_ARGUMENTS).unwrap();
+    install_program(
+        &fixture,
+        BRIDGE_PROGRAM,
+        BRIDGE_THAT_WRITES_AMONG_THE_HOOKS_WORDS,
+    )
+    .unwrap();
 
     assert_eq!(
         told_by_the_plugin_at_session_start(&fixture).unwrap(),
