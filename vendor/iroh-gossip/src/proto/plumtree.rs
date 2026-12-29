@@ -502,8 +502,9 @@ impl<PI: PeerIdentity> State<PI> {
         // if we already received this message: move peer to lazy set
         // and notify peer about this.
         if self.received_messages.contains_key(&message.id) {
-            self.add_lazy(sender);
-            io.push(OutEvent::SendMessage(sender, Message::Prune));
+            if self.make_neighbor_lazy(sender) {
+                io.push(OutEvent::SendMessage(sender, Message::Prune));
+            }
         // otherwise store the message, emit to application and forward to peers
         } else {
             if let DeliveryScope::Swarm(prev_round) = message.scope {
@@ -566,24 +567,26 @@ impl<PI: PeerIdentity> State<PI> {
             if (ihave_round < round) && (round - ihave_round) >= self.config.optimization_threshold
             {
                 // Graft the sender of the IHave, but only if it's not already eager.
-                if !self.eager_push_peers.contains(&ihave_peer) {
+                if !self.eager_push_peers.contains(&ihave_peer)
+                    && self.make_neighbor_eager(ihave_peer)
+                {
                     let message = Message::Graft(Graft {
                         id: None,
                         round: ihave_round,
                     });
-                    self.add_eager(ihave_peer);
                     io.push(OutEvent::SendMessage(ihave_peer, message));
                 }
                 // Prune the sender of the Gossip.
-                self.add_lazy(*gossip_sender);
-                io.push(OutEvent::SendMessage(*gossip_sender, Message::Prune));
+                if self.make_neighbor_lazy(*gossip_sender) {
+                    io.push(OutEvent::SendMessage(*gossip_sender, Message::Prune));
+                }
             }
         }
     }
 
     /// Handle receiving a [`Message::Prune`].
     fn on_prune(&mut self, sender: PI) {
-        self.add_lazy(sender);
+        self.make_neighbor_lazy(sender);
     }
 
     /// Handle receiving a [`Message::IHave`].
@@ -627,7 +630,7 @@ impl<PI: PeerIdentity> State<PI> {
             .get_mut(&id)
             .and_then(|entries| entries.pop_front());
         if let Some((peer, round)) = entry {
-            self.add_eager(peer);
+            self.make_neighbor_eager(peer);
             let message = Message::Graft(Graft {
                 id: Some(id),
                 round,
@@ -647,7 +650,7 @@ impl<PI: PeerIdentity> State<PI> {
 
     /// Handle receiving a [`Message::Graft`].
     fn on_graft(&mut self, sender: PI, details: Graft, io: &mut impl IO<PI>) {
-        self.add_eager(sender);
+        self.make_neighbor_eager(sender);
         if let Some(id) = details.id {
             if let Some(message) = self.cache.get(&id) {
                 io.push(OutEvent::SendMessage(
@@ -662,7 +665,8 @@ impl<PI: PeerIdentity> State<PI> {
 
     /// Handle a [`InEvent::NeighborUp`] when a peer joins the topic.
     fn on_neighbor_up(&mut self, peer: PI) {
-        self.add_eager(peer);
+        self.lazy_push_peers.remove(&peer);
+        self.eager_push_peers.insert(peer);
     }
 
     /// Handle a [`InEvent::NeighborDown`] when a peer leaves the topic.
@@ -687,16 +691,20 @@ impl<PI: PeerIdentity> State<PI> {
         ));
     }
 
-    /// Moves peer into eager set.
-    fn add_eager(&mut self, peer: PI) {
-        self.lazy_push_peers.remove(&peer);
-        self.eager_push_peers.insert(peer);
+    /// Moves the peer into the eager set if it is a neighbor, and returns whether it is.
+    fn make_neighbor_eager(&mut self, peer: PI) -> bool {
+        if self.lazy_push_peers.remove(&peer) {
+            self.eager_push_peers.insert(peer);
+        }
+        self.eager_push_peers.contains(&peer)
     }
 
-    /// Moves peer into lazy set.
-    fn add_lazy(&mut self, peer: PI) {
-        self.eager_push_peers.remove(&peer);
-        self.lazy_push_peers.insert(peer);
+    /// Moves the peer into the lazy set if it is a neighbor, and returns whether it is.
+    fn make_neighbor_lazy(&mut self, peer: PI) -> bool {
+        if self.eager_push_peers.remove(&peer) {
+            self.lazy_push_peers.insert(peer);
+        }
+        self.lazy_push_peers.contains(&peer)
     }
 
     /// Immediately sends message to eager peers.
@@ -738,12 +746,18 @@ impl<PI: PeerIdentity> State<PI> {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::proto::topic;
+
     #[test]
     fn optimize_tree() {
         let mut io = VecDeque::new();
         let config: Config = Default::default();
         let mut state = State::new(1, config.clone(), 1024);
         let now = Instant::now();
+        for neighbor in [2, 3] {
+            state.handle(InEvent::NeighborUp(neighbor), now, &mut io);
+        }
+        state.handle(InEvent::RecvMessage(2, Message::Prune), now, &mut io);
 
         // we receive an IHave message from peer 2
         // it has `round: 2` which means that the the peer that sent us the IHave was
@@ -882,6 +896,116 @@ mod test {
         state.handle(InEvent::RecvMessage(2, message), now, &mut io);
         let expected = VecDeque::new();
         assert_eq!(io, expected);
+    }
+
+    const NEIGHBOR: u32 = 2;
+    const FORMER_NEIGHBOR: u32 = 3;
+
+    /// A member that knows one message, with one neighbor left of two.
+    fn member_that_lost_a_neighbor(now: Instant) -> (State<u32>, Gossip) {
+        let mut state = State::new(1, Config::default(), 1024);
+        let mut io = VecDeque::new();
+        for peer in [NEIGHBOR, FORMER_NEIGHBOR] {
+            state.handle(InEvent::NeighborUp(peer), now, &mut io);
+        }
+        let content = Bytes::from_static(b"known");
+        let known = Gossip {
+            id: MessageId::from_content(&content),
+            content,
+            scope: DeliveryScope::Swarm(Round(1)),
+        };
+        let heard = InEvent::RecvMessage(NEIGHBOR, Message::Gossip(known.clone()));
+        state.handle(heard, now, &mut io);
+        state.handle(InEvent::NeighborDown(FORMER_NEIGHBOR), now, &mut io);
+        (state, known)
+    }
+
+    /// Every message the member sends to the peer as it takes in the event and lets each timer it sets run out at once.
+    fn sent_to(
+        peer: u32,
+        state: &mut State<u32>,
+        event: InEvent<u32>,
+        now: Instant,
+    ) -> Vec<Message> {
+        let mut due = VecDeque::from([event]);
+        let mut sent = Vec::new();
+        while let Some(event) = due.pop_front() {
+            let mut io = VecDeque::new();
+            state.handle(event, now, &mut io);
+            for out in io {
+                match out {
+                    topic::OutEvent::SendMessage(to, topic::Message::Gossip(message))
+                        if to == peer =>
+                    {
+                        sent.push(message);
+                    }
+                    topic::OutEvent::ScheduleTimer(_, topic::Timer::Gossip(timer))
+                        if timer != Timer::EvictCache =>
+                    {
+                        due.push_back(InEvent::TimerExpired(timer));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        sent
+    }
+
+    #[test]
+    fn a_late_word_of_a_former_neighbor_has_no_broadcast_sent_to_it() {
+        let now = Instant::now();
+        let (_, known) = member_that_lost_a_neighbor(now);
+        let asks_for = |id| {
+            Message::Graft(Graft {
+                id,
+                round: Round(1),
+            })
+        };
+        let late_words = [
+            Message::Prune,
+            asks_for(None),
+            asks_for(Some(known.id)),
+            Message::Gossip(known),
+        ];
+        for late_word in late_words {
+            let (mut state, _) = member_that_lost_a_neighbor(now);
+            let hears = InEvent::RecvMessage(FORMER_NEIGHBOR, late_word.clone());
+            state.handle(hears, now, &mut VecDeque::new());
+
+            let broadcast = InEvent::Broadcast(Bytes::from_static(b"new"), Scope::Swarm);
+            let sent = sent_to(FORMER_NEIGHBOR, &mut state, broadcast, now);
+
+            assert_eq!(sent, vec![], "after {late_word:?}");
+        }
+    }
+
+    #[test]
+    fn a_message_a_former_neighbor_repeats_is_not_answered() {
+        let now = Instant::now();
+        let (mut state, known) = member_that_lost_a_neighbor(now);
+
+        let repeats = InEvent::RecvMessage(FORMER_NEIGHBOR, Message::Gossip(known));
+        let sent = sent_to(FORMER_NEIGHBOR, &mut state, repeats, now);
+
+        assert_eq!(sent, vec![]);
+    }
+
+    #[test]
+    fn a_former_neighbor_gets_the_message_it_asks_for() {
+        let now = Instant::now();
+        let (mut state, known) = member_that_lost_a_neighbor(now);
+        let asks = Message::Graft(Graft {
+            id: Some(known.id),
+            round: Round(1),
+        });
+
+        let asked = InEvent::RecvMessage(FORMER_NEIGHBOR, asks);
+        let sent = sent_to(FORMER_NEIGHBOR, &mut state, asked, now);
+
+        assert!(
+            matches!(&sent[..], [Message::Gossip(gossip)] if gossip.content == known.content),
+            "{sent:?}"
+        );
     }
 
     #[test]
