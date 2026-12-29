@@ -2,7 +2,7 @@ at_github_status_without_answer := "97"
 at_github_seconds_between_asks := "10"
 at_github_seconds_waited_for_answer := "2340"
 
-[doc("Run a recipe of this project on GitHub's Linux machines over this worktree's tree as it stands and end with the exit status it had there, by just at-github <recipe> <arguments>: reads the current branch and the worktree, uncommitted changes and new files that git does not ignore included; pushes by force to origin, which is public, one commit of that tree as try/<branch>, leaving index, branch and worktree as they are; waits for the answer in tried/<branch> and prints its log; refuses a HEAD on no branch; and, where it refuses, where origin refuses the push, where a later push takes try/<branch> or where no answer comes in time, says what stands and ends with a status that no recipe uses")]
+[doc("Run a recipe of this project on GitHub's Linux machines over the tracked and staged files of this worktree as they stand and end with the exit status it had there, by just at-github <recipe> <arguments>: reads the current branch, the tracked files with their uncommitted changes and the new files that are staged, and sends no untracked file; pushes by force to origin, which is public, one commit of that tree as try/<branch>, leaving index, branch and worktree as they are; waits for the answer in tried/<branch> and prints its log; refuses a HEAD on no branch, and untracked files that git does not ignore, naming them, so stage what the check needs and ignore the rest; and, where it refuses, where origin refuses the push, where a later push takes try/<branch> or where no answer comes in time, says what stands and ends with a status that no recipe uses")]
 [group('verify')]
 [no-exit-message]
 [positional-arguments]
@@ -12,10 +12,13 @@ at-github recipe *arguments:
     end_without_answer() { printf 'at-github: %s\n' "$1" >&2; exit {{ at_github_status_without_answer }}; }
     branch="$(git branch --show-current)"
     [[ -n "$branch" ]] || end_without_answer "HEAD is on no branch, so there is no try/ branch to push to; nothing was pushed"
+    untracked_files="$(git ls-files --others --exclude-standard)"
+    [[ -z "$untracked_files" ]] || end_without_answer "nothing was pushed, since these files are untracked; stage what the check needs and ignore the rest:
+    $untracked_files"
     index="$(mktemp)"
     trap 'rm -f "$index"' EXIT
     cp "$(git rev-parse --git-path index)" "$index"
-    GIT_INDEX_FILE="$index" git add --all
+    GIT_INDEX_FILE="$index" git add --update
     tree="$(GIT_INDEX_FILE="$index" git write-tree)"
     words="$(printf '%s\0' "$@" | base64 | tr -d '\n')"
     commit="$(git commit-tree "$tree" -p HEAD -m "just $1, run at GitHub" -m "$words")"
