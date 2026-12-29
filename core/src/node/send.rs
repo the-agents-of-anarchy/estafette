@@ -89,16 +89,11 @@ enum Carried<'send> {
 }
 
 impl Carried<'_> {
-    /// `too_large` when what is carried is over the limit of a message.
+    /// `too_large` when a text is over the limit of a message; a file was judged as it was read.
     const fn refuse_oversized(&self) -> Result<(), ErrorCode> {
-        let bytes = match self {
-            Self::Text(body) => body.len(),
-            Self::File(file) => file.contents.len(),
-        };
-        if bytes > MESSAGE_BODY_LIMIT_BYTES {
-            Err(ErrorCode::TooLarge)
-        } else {
-            Ok(())
+        match self {
+            Self::Text(body) if body.len() > MESSAGE_BODY_LIMIT_BYTES => Err(ErrorCode::TooLarge),
+            Self::Text(_) | Self::File(_) => Ok(()),
         }
     }
 }
@@ -180,17 +175,20 @@ impl Node {
                 body: body.to_owned(),
                 mac: ZERO_MAC,
             }),
-            Carried::File(FileToSend { name, contents }) => Transfer::File(SentFile {
-                v: Version::CURRENT,
-                id,
-                to,
-                handle,
-                attached,
-                sent_at,
-                name: name.into(),
-                contents,
-                mac: ZERO_MAC,
-            }),
+            Carried::File(file) => {
+                let (name, contents) = file.into_name_and_contents();
+                Transfer::File(SentFile {
+                    v: Version::CURRENT,
+                    id,
+                    to,
+                    handle,
+                    attached,
+                    sent_at,
+                    name: name.into(),
+                    contents,
+                    mac: ZERO_MAC,
+                })
+            }
         }
     }
 

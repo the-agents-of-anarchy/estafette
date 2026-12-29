@@ -12,11 +12,11 @@ use crate::errors::NOTHING_WAS_SENT;
 use crate::file_name::{FileName, NoNameOfAFile};
 use crate::wire::MESSAGE_BODY_LIMIT_BYTES;
 
-/// A file read whole, which goes to a member under its name.
+/// A file read whole, no larger than one that goes to a member, and the name it goes under.
 #[derive(Debug)]
 pub struct FileToSend {
-    pub(crate) name: FileName,
-    pub(crate) contents: Vec<u8>,
+    name: FileName,
+    contents: Vec<u8>,
 }
 
 /// A file that is not sent, and why; its text is the sentence an agent is told.
@@ -63,6 +63,11 @@ impl FileToSend {
     /// `FileNotSent` where a member takes no such file or it cannot be read.
     pub(crate) fn at(path: PathBuf) -> Result<Self, FileNotSent> {
         read_whole(&path).map_err(|fault| FileNotSent { path, fault })
+    }
+
+    /// The name and the contents, given away.
+    pub(crate) fn into_name_and_contents(self) -> (FileName, Vec<u8>) {
+        (self.name, self.contents)
     }
 }
 
