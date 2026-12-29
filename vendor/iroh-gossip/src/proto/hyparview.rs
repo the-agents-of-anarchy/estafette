@@ -36,7 +36,7 @@ pub enum InEvent<PI> {
     TimerExpired(Timer<PI>),
     /// A peer was disconnected on the IO layer.
     PeerDisconnected(PI),
-    /// A peer wrote what is written to neighbors alone.
+    /// A peer wrote a gossip message, as one does that lists us.
     ListedBy(PI),
     /// Send a join request to a peer.
     RequestJoin(PI),
@@ -262,7 +262,7 @@ enum LastWord {
     },
 }
 
-/// A last word, and the number that tells it from every other.
+/// A last word, and its number, which no other has within one stay in the topic.
 #[derive(Debug)]
 struct Written {
     word: LastWord,
