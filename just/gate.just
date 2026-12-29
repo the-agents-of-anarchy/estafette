@@ -3,6 +3,7 @@ set working-directory := '..'
 
 heavy_evidence_script := source_directory() + '/heavy-evidence.py'
 no_test_sleeps_script := source_directory() + '/no-test-sleeps.py'
+audit_lock_script := source_directory() + '/audit-lock.py'
 test_parts_script := source_directory() + '/test-parts.py'
 every_test := "--workspace --features estafette/relay"
 tests_at_once_in_a_part := "8"
@@ -93,10 +94,10 @@ clippy-environment:
     cargo clippy --lib --bins -- -D warnings -D clippy::disallowed_methods
     cargo clippy --lib --bins --features relay -- -D warnings -D clippy::disallowed_methods
 
-[doc("Fail on any RustSec advisory against Cargo.lock, with cargo-audit held at its pinned version")]
+[doc("Fail on any RustSec advisory against Cargo.lock, each crate patched from vendor/ judged as the release it was published as, with cargo-audit held at its pinned version")]
 [group('verify')]
 audit: audit-pin-held
-    cargo audit
+    python3 -I {{ quote(audit_lock_script) }}
 
 [doc("Fail unless the installed cargo-audit is the pinned version")]
 [private]
