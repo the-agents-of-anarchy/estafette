@@ -10,6 +10,11 @@ export type Reach =
   | { readonly kind: "unseen"; readonly cause: string }
   | { readonly kind: "not connected"; readonly pid: number; readonly cause: string };
 
+/** Tells whether a server is known to run, though its messages may not be shown. */
+export function isServerRunning({ kind }: Reach): boolean {
+  return kind === "shown" || kind === "not connected";
+}
+
 /** Says what keeps the messages of the servers from being shown and what to do, or nothing. */
 export function faultOfReach(reach: Reach): string | undefined {
   if (reach.kind === "shown") return undefined;

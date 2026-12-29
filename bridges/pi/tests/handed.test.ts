@@ -31,8 +31,11 @@ test("`ps` is handed pi's environment without the member's key", async (t) => {
 
 const HOW_TO_INSTALL =
   "the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, and `/reload` must follow it.";
-const OLDER_THAN_HANDED_KEYS = `estafette is installed but older than handed keys: it would pass over the key in \`ESTAFETTE_KEY\` and make this session another member, so it was not started. A newer one is needed; ${HOW_TO_INSTALL}`;
-const UNKNOWN_TO_TAKE_A_KEY = `estafette gave no answer to \`estafette help mcp\`: it may be older than handed keys, pass over the key in \`ESTAFETTE_KEY\` and make this session another member, so it was not started. \`/reload\` asks it again; where that does not help, ${HOW_TO_INSTALL}`;
+const OLDER_THAN_HANDED_KEYS = `estafette is installed but older than handed keys: it would pass over the key in \`ESTAFETTE_KEY\` and make this session another member, so this extension did not start it. A newer one is needed; ${HOW_TO_INSTALL}`;
+const UNKNOWN_TO_TAKE_A_KEY = `estafette gave no answer to \`estafette help mcp\`: it may be older than handed keys, pass over the key in \`ESTAFETTE_KEY\` and make this session another member, so this extension did not start it. \`/reload\` asks it again; where that does not help, ${HOW_TO_INSTALL}`;
+
+const PERSONS_SERVER_HAS_THE_KEY =
+  "A server that you registered yourself runs here and has the key too: where its program is older than handed keys, it can make this session another member. Have its command start a newer one, or take it out by `pi mcp remove` and the name you gave it; `/reload` must follow.";
 
 /** A machine whose program is older than the key handed to pi. */
 async function sceneOfAnOlderProgram(t: TestContext): Promise<Scene> {
@@ -96,7 +99,7 @@ test("beside a handed key and an older program, the person is told of it at the 
   assert.deepEqual(scene.warnings(), [OLDER_THAN_HANDED_KEYS]);
 });
 
-test("beside a handed key and an older program, /estafette names that before how the messages of the person's own server fare", async (t) => {
+test("beside a handed key and an older program, /estafette says that the server the person registered has the key too, before how its messages fare", async (t) => {
   const scene = await sceneOfAnOlderProgram(t);
   await scene.startSession();
   const server = await scene.startServerThePersonRegistered();
@@ -105,7 +108,7 @@ test("beside a handed key and an older program, /estafette names that before how
   await scene.pi.type("estafette");
 
   const { text = "", level } = scene.pi.notices.at(-1) ?? {};
-  assert.ok(text.startsWith(`${OLDER_THAN_HANDED_KEYS}\nprogram: `), text);
+  assert.ok(text.startsWith(`${OLDER_THAN_HANDED_KEYS}\n${PERSONS_SERVER_HAS_THE_KEY}\nprogram: `), text);
   assert.match(text, new RegExp(`\nserver: runs as process ${server.pid}\nmessages: shown as they arrive\n`));
   assert.equal(level, "warning");
 });
@@ -123,6 +126,8 @@ test("beside a handed key and an older program, the person is told once their ow
   const [, gone = "", ...more] = scene.warnings();
   assert.match(gone, /^No message from other agents can be shown: the estafette server does not run\. /);
   assert.deepEqual(more, []);
+  await scene.pi.type("estafette");
+  assert.ok(scene.warnings().at(-1)!.startsWith(`${OLDER_THAN_HANDED_KEYS}\nprogram: `));
 });
 
 test("beside a handed key the program is asked for its help once, with pi's environment without that key", async (t) => {

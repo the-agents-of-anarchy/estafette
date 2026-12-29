@@ -7,7 +7,7 @@ import type { Frame } from "./inbox.ts";
 import { Limits, LIMITS_IN_WORDS } from "./limits.ts";
 import type { Machine } from "./machine.ts";
 import { peerMessage } from "./message.ts";
-import { faultOfReach } from "./reach.ts";
+import { faultOfReach, isServerRunning } from "./reach.ts";
 import { isSendToolOfAnotherServer, SEND_TOOL } from "./tools.ts";
 import { ServerWatch } from "./watch.ts";
 
@@ -56,7 +56,7 @@ export class Session {
       await this.#watch.look();
       if (this.#closing.signal.aborted) return;
       const reach = this.#watch.reach();
-      this.#isAServerDue ||= reach.kind === "shown" || reach.kind === "not connected";
+      this.#isAServerDue ||= isServerRunning(reach);
       alarm.hear(this.#isAServerDue ? faultOfReach(reach) : undefined, machine.now());
     });
     this.#closing.signal.addEventListener("abort", stopDelivering);

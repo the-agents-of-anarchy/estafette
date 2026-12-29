@@ -15,10 +15,10 @@ export const HOW_TO_INSTALL =
 export const NOT_INSTALLED = `estafette is not installed; ${HOW_TO_INSTALL}`;
 
 /** What a person is told of a program that knows of no key in the environment. */
-const OLDER_THAN_HANDED_KEYS = `estafette is installed but older than handed keys: it would pass over the key in \`${KEY_VARIABLE}\` and make this session another member, so it was not started. A newer one is needed; ${HOW_TO_INSTALL}`;
+const OLDER_THAN_HANDED_KEYS = `estafette is installed but older than handed keys: it would pass over the key in \`${KEY_VARIABLE}\` and make this session another member, so this extension did not start it. A newer one is needed; ${HOW_TO_INSTALL}`;
 
 /** What a person is told of a program of which it cannot be known whether it takes a key in the environment. */
-const UNKNOWN_TO_TAKE_A_KEY = `estafette gave no answer to \`estafette help mcp\`: it may be older than handed keys, pass over the key in \`${KEY_VARIABLE}\` and make this session another member, so it was not started. \`/reload\` asks it again; where that does not help, ${HOW_TO_INSTALL}`;
+const UNKNOWN_TO_TAKE_A_KEY = `estafette gave no answer to \`estafette help mcp\`: it may be older than handed keys, pass over the key in \`${KEY_VARIABLE}\` and make this session another member, so this extension did not start it. \`/reload\` asks it again; where that does not help, ${HOW_TO_INSTALL}`;
 
 /** Finds the program in `~/.local/bin`, where the installer puts it, or else in `PATH`. */
 export function findProgram({ HOME, PATH }: Machine["environment"]): string | undefined {
