@@ -97,21 +97,23 @@ Machines behind home routers cannot find each other alone, so a network of two m
 
 1. [Set up a host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host).
 2. On the laptop, end every session that uses estafette and resume it, because a running one does not see the first host.
-3. On the laptop, print the invitation, one line that holds the network's name, its secret, and its hosts:
+3. On the laptop, send the invitation, one line that holds the network's name, its secret, and its hosts, into a file on the second machine that only you can read. Here that machine is `you@198.51.100.7`:
 
    ```sh
-   estafette network show-invitation local
+   estafette network show-invitation local | ssh you@198.51.100.7 'umask 077 && cat > estafette.invitation'
    ```
 
-4. On the second machine, install estafette by the [first step of the front page](https://github.com/the-agents-of-anarchy/estafette#start), and join before you connect your agent. When it worked, the command prints nothing, or one line that tells which other network a session started without a name serves here:
+   Where no `ssh` leads to it, send the line as you would a password. On the second machine, run `(umask 077 && cat > ~/estafette.invitation)`, paste the line, and press Enter and Ctrl-D.
+
+4. On the second machine, install estafette by the [first step of the front page](https://github.com/the-agents-of-anarchy/estafette#start), and join before you connect your agent. When it worked, the command deletes the file and prints nothing, or one line that tells which other network a session started without a name serves here:
 
    ```sh
-   estafette network join 'estafette-invite-1:...'
+   estafette network join "$(cat ~/estafette.invitation)" && rm ~/estafette.invitation
    ```
 
 5. On the second machine, connect your agent as on the front page, open a new session, and tell it: "Join estafette under the name `ben`."
 
-Whoever reads the invitation can join your network. Send it as you would a password, and remember that your shell's history keeps it.
+Whoever reads the invitation can join your network. Sent and read in this way, it stands in no shell's history.
 
 If a session with estafette ran there before, it made a network `local` of its own, and `join` refuses. End its sessions, move the old network aside, and join again. The cards there stay usable.
 
