@@ -455,6 +455,8 @@ Make `estafette-host-relay.example.com.env` as in step 2 above and send it to th
 docker run -d --name estafette-host --restart unless-stopped --env-file ~/estafette-host-relay.example.com.env -v estafette-host:/data -p 127.0.0.1:8080:8080 ghcr.io/the-agents-of-anarchy/estafette-host:latest
 ```
 
+Make no image of this container: its settings hold the setup line.
+
 With Caddy as the proxy, this is its whole entry:
 
 ```
