@@ -2,6 +2,7 @@
 just/__pycache__/
 node_modules/
 /docs/orchestration_log/recon/
+/.claude/work-silently
 
 # secrets and lab material (audit 2026-11-09)
 .env
