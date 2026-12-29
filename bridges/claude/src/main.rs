@@ -743,10 +743,11 @@ where
         bridge
             .session
             .record_dropped_frames(DroppedFrames::default());
+        let mut told_causes = BTreeSet::new();
         follow_binary_sockets(
             harness_pid,
             &bridge.runtime_inputs,
-            &mut || bridge.socket_files(),
+            &mut || bridge.socket_files(&mut told_causes),
             &mut |asked| {
                 processes
                     .entries(
@@ -792,21 +793,28 @@ where
         }
     }
 
-    /// Lists the inbox sockets in the runtime directory, and none where it cannot be read, which it tells.
-    fn socket_files(&self) -> Vec<SocketFile> {
+    /// Lists the inbox sockets in the runtime directory, and none where it cannot be read, telling each cause once until it can be read again.
+    fn socket_files(&self, told_causes: &mut BTreeSet<String>) -> Vec<SocketFile> {
         let directory = runtime_directory(&self.runtime_inputs);
-        self.session
-            .files
-            .socket_files(&directory)
-            .unwrap_or_else(|source| {
-                (self.session.record)(BridgeEvent::CommandFailed(
-                    CommandError::RuntimeDirectoryRefused(RuntimeDirectoryProblem::Uninspectable {
-                        path: directory,
-                        source,
-                    }),
-                ));
+        match self.session.files.socket_files(&directory) {
+            Ok(socket_files) => {
+                told_causes.clear();
+                socket_files
+            }
+            Err(source) => {
+                if told_causes.insert(source.to_string()) {
+                    (self.session.record)(BridgeEvent::CommandFailed(
+                        CommandError::RuntimeDirectoryRefused(
+                            RuntimeDirectoryProblem::Uninspectable {
+                                path: directory,
+                                source,
+                            },
+                        ),
+                    ));
+                }
                 Vec::new()
-            })
+            }
+        }
     }
 
     /// Forgets the sockets that are gone, then starts a follower for each running binary socket not followed yet, stopping at the first start the runtime directory no longer allows.
@@ -2223,6 +2231,28 @@ mod tests {
         assert_eq!(
             *lock(&wiring.factory_paths),
             [PathBuf::from("/run/user/1000/estafette-1000/101.sock")]
+        );
+    }
+
+    #[test]
+    fn a_runtime_directory_that_cannot_be_read_is_told_once_for_each_cause_until_it_can_be_read() {
+        let wiring = wiring();
+        let (denied, interrupted) = (io::ErrorKind::PermissionDenied, io::ErrorKind::Interrupted);
+        wiring.effects.files.show_sockets([
+            Err(denied),
+            Err(interrupted),
+            Err(denied),
+            Ok(Vec::new()),
+            Err(denied),
+        ]);
+        let polls = polls_over_a_minute(vec![harness_entry()], vec![harness_entry()]);
+
+        ServingBridge::serve(HARNESS_PID, wiring.effects, &polls).expect("bridge runs");
+
+        assert_eq!(
+            *lock(&wiring.errors),
+            [denied, interrupted, denied]
+                .map(|cause| format!("cannot inspect {RUNTIME_DIRECTORY_OF_WIRING}: {cause}"))
         );
     }
 
