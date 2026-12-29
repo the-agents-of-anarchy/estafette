@@ -4699,17 +4699,136 @@ pub(crate) mod tests {
             .is_some_and(|held_connection| held_connection.doubt != Doubt::None)
     }
 
+    /// Runs the client's node on a runtime of its own until it has accepted one dial from these sockets, leaves it standing until told to run, then sends one byte on that connection and runs on until the sender of that word is dropped.
+    fn run_a_peer_that_stands_still_once_it_accepted(
+        dialed_from: &[std::net::SocketAddr],
+        bound_at: tokio::sync::oneshot::Sender<iroh::EndpointAddr>,
+        standing: tokio::sync::oneshot::Sender<()>,
+        told_to_run: &std::sync::mpsc::Receiver<tokio::sync::oneshot::Receiver<()>>,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (node, accepted) = runtime.block_on(async {
+            let node = bind_node(CLIENT_SEED).await;
+            bound_at.send(node.endpoint().addr()).unwrap();
+            let accepted = answered_within(SETTLED_WAIT, "dial accepted by the peer", async {
+                let incoming = node.endpoint().next_dial_from(dialed_from).await.unwrap();
+                incoming.accept().unwrap().await.unwrap()
+            })
+            .await
+            .or_fail_the_test();
+            (node, accepted)
+        });
+        standing.send(()).unwrap();
+        if let Ok(until_dropped) = told_to_run.recv() {
+            runtime.block_on(async {
+                let mut from_the_peer = accepted.open_uni().await.unwrap();
+                from_the_peer.write_all(&[0]).await.unwrap();
+                drop(until_dropped.await);
+            });
+        }
+        drop(runtime);
+        drop((node, accepted));
+    }
+
+    /// A gossip connection this node dialed, held by a register on a clock the test moves, whose peer stands still until told to run, every datagram it sent having reached this node.
+    struct DialedToAStandingPeer {
+        clock: StandingClock,
+        register: HeldConnections,
+        dialed: Connection,
+        tell_the_peer_to_run: std::sync::mpsc::Sender<tokio::sync::oneshot::Receiver<()>>,
+        _this_node: NodeEndpoint,
+        _router: StartedRouter,
+    }
+
+    /// The connection to a peer brought to a stand, failing by the state's name when the peer does not stand or what it sent does not reach this node within the wait.
+    async fn dialed_to_a_peer_standing_still() -> DialedToAStandingPeer {
+        let clock = StandingClock::standing_now();
+        let register = HeldConnections::new(clock.monotonic(), dropping_transport());
+        let this_node = bind_node_holding(SERVER_SEED, register.clone()).await;
+        let router = serving_the_direct_protocol(&this_node, SERVER_SEED);
+        let (bound_at, peer_bound_at) = tokio::sync::oneshot::channel();
+        let (standing, peer_standing) = tokio::sync::oneshot::channel();
+        let (tell_the_peer_to_run, told_to_run) = std::sync::mpsc::channel();
+        let dialed_from = this_node.endpoint().sockets_dialed_from();
+        tokio::task::spawn_blocking(move || {
+            run_a_peer_that_stands_still_once_it_accepted(
+                &dialed_from,
+                bound_at,
+                standing,
+                &told_to_run,
+            );
+        });
+        let peer_address = peer_bound_at.await.unwrap();
+        let peer_id = peer_address.id;
+        this_node.replace_address(peer_address);
+        let dialed = this_node
+            .endpoint()
+            .connect(peer_id, GOSSIP_ALPN)
+            .await
+            .unwrap();
+        answered_within(
+            SETTLED_WAIT,
+            "peer standing still once it accepted the dial",
+            peer_standing,
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap();
+        answered_within(
+            SETTLED_WAIT,
+            "every datagram the standing peer sent having reached this node",
+            every_datagram_sent_before_has_reached(this_node.endpoint().addr()),
+        )
+        .await
+        .or_fail_the_test();
+        DialedToAStandingPeer {
+            clock,
+            register,
+            dialed,
+            tell_the_peer_to_run,
+            _this_node: this_node,
+            _router: router,
+        }
+    }
+
+    /// Waits until the register has sampled its one connection to or from the card at the reading, failing by the sample's name when it has not within the wait.
+    async fn the_one_of_is_sampled_at(
+        register: &HeldConnections,
+        card: wire::WirePublicKey,
+        reading: tokio::time::Instant,
+    ) {
+        found_within(
+            SETTLED_WAIT,
+            "sample of the held connection at the clock's reading",
+            async || {
+                register
+                    .held()
+                    .get(&card)
+                    .and_then(|of_card| of_card.connections.first())
+                    .filter(|held_connection| held_connection.last_sampled == reading)
+                    .map(|_| ())
+            },
+        )
+        .await
+        .or_fail_the_test();
+    }
+
     #[tokio::test]
     async fn spec_3_8_a_connection_is_doubted_at_the_news_when_a_sample_and_a_failed_request_after_a_pause_read_it_before_what_arrived_in_the_pause_was_counted()
      {
-        let mut link = heard_since_the_last_sample().await;
+        let link = dialed_to_a_peer_standing_still().await;
         let card = card_of(CLIENT_SEED);
         link.register.hear_what_reached(card);
         link.clock.move_forward(PAUSE_BEFORE_A_SAMPLE);
-        sampled_at_the_clocks_reading(&link.clock, 1).await;
+        the_one_of_is_sampled_at(&link.register, card, link.clock.now()).await;
         let was_heard_in_the_pause = link.register.has_heard(card, link.clock.now());
 
-        link.peer_heard_once_more(2).await;
+        let (_runs_until_the_test_ends, until_dropped) = tokio::sync::oneshot::channel();
+        link.tell_the_peer_to_run.send(until_dropped).unwrap();
+        a_datagram_from_the_peer_is_past_the_heard_count(&link.register, card, 1).await;
         link.register.close_silent_of(card);
 
         assert!(
