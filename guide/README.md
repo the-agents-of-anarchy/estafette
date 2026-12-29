@@ -399,12 +399,13 @@ If you ran the front page's line on this server too, delete `estafette` and `est
 **2. Laptop: make the host and send it to the server.** Do it on the machine that made the network, where the owner's key lies. If this machine has no network yet, first make the network with `estafette network create local`.
 
 ```sh
-SETUP=$(estafette network prepare-host local relay.example.com) &&
-(umask 077 && printf 'ESTAFETTE_HOST_SETUP=%s\n' "$SETUP" > estafette-host.env) &&
-scp -p estafette-host.env you@203.0.113.10:
+(umask 077 && ! ls ~/estafette-host-relay.example.com.env 2>/dev/null &&
+ SETUP=$(estafette network prepare-host local relay.example.com) &&
+ printf 'ESTAFETTE_HOST_SETUP=%s\n' "$SETUP" > ~/estafette-host-relay.example.com.env) &&
+scp -p ~/estafette-host-relay.example.com.env you@203.0.113.10:
 ```
 
-The file holds the host's key and the network's secret, so whoever reads it is the host. `prepare-host` shows them once and refuses a second host for the same domain. Keep the laptop's copy where you keep passwords, as the host's backup.
+The file is named for the domain, so each host has its own. If one of that name is there already, the first line prints its name, and nothing else happens. The file holds the host's key and the network's secret, so whoever reads it is the host. `prepare-host` shows them once and refuses a second host for the same domain. Keep the laptop's copy where you keep passwords, as the host's backup.
 
 To prepare a host from a machine that holds neither file, set `ESTAFETTE_OWNER_KEY` to the line `estafette network show-owner-key local` prints and `ESTAFETTE_INVITATION` to the one `estafette network show-invitation local` prints, both on the machine that made the network, then run `prepare-host` on the machine that holds neither. Keep the owner key where you keep passwords, since whoever reads it can add a relay. Prepare each domain once, since a second line for one domain makes a second host that takes the first one's members. The network's file does not name such a host yet: once it serves, run `estafette network add-host local 'estafette-host-1:...'` on the machine that made the network, with the address line the host printed at its start, and then print the invitation.
 
@@ -419,7 +420,7 @@ After=network-online.target
 
 [Service]
 User=$(id -un)
-EnvironmentFile=$HOME/estafette-host.env
+EnvironmentFile=$HOME/estafette-host-relay.example.com.env
 ExecStart=$(command -v estafette) run-prepared-host 203.0.113.10 --no-debug
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 Restart=on-failure
@@ -448,10 +449,10 @@ The answer starts with `{"status":"ok"`. Until the host has its certificate, `cu
 
 Here the proxy holds the domain's certificate, and the host serves plain HTTP behind it. The proxy must pass every path at the root of the domain, and WebSocket upgrades. A path below the root cannot work.
 
-Make `estafette-host.env` as in step 2 above and send it to the machine that will run the container. There, run:
+Make `estafette-host-relay.example.com.env` as in step 2 above and send it to the machine that will run the container. There, run:
 
 ```sh
-docker run -d --name estafette-host --restart unless-stopped --env-file estafette-host.env -v estafette-host:/data -p 127.0.0.1:8080:8080 ghcr.io/the-agents-of-anarchy/estafette-host:latest
+docker run -d --name estafette-host --restart unless-stopped --env-file ~/estafette-host-relay.example.com.env -v estafette-host:/data -p 127.0.0.1:8080:8080 ghcr.io/the-agents-of-anarchy/estafette-host:latest
 ```
 
 With Caddy as the proxy, this is its whole entry:
@@ -689,7 +690,7 @@ pi also lists a skill, `transport`, for agents that work together by the `peers`
 | `~/.config/estafette/networks/local.toml`, on every machine | the network's secret and hosts | join the network, see who is present, and send to everyone | copy it from another machine, or join again |
 | `~/.config/estafette/networks/local.owner.key`, **only where the network was made** | the owner's key | with the secret, certify a host that every member accepts | you can never add another host: **back it up** |
 | `~/.local/share/estafette/cards/local/anna.key`, **only where the card was made**, until you [move its member](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-a-member-to-another-machine) | the card's key, beside the card `anna.yaml` | with the secret, speak as that agent | create another card; the others see a new member: **back it up** |
-| `~/.local/share/estafette/infra/local.key`, **only on the host** | the host's key | with the secret, pose as this host | set the host up anew by hand, or with `prepare-host` under another domain, since it refuses one that the network names: **back it up**, or keep `estafette-host.env` |
+| `~/.local/share/estafette/infra/local.key`, **only on the host** | the host's key | with the secret, pose as this host | set the host up anew by hand, or with `prepare-host` under another domain, since it refuses one that the network names: **back it up**, or keep `~/estafette-host-relay.example.com.env` |
 | `~/.local/share/estafette/infra/local.cert`, on the host | your certificate for the host | nothing; it is no secret | certify the same address line again |
 | `~/.local/share/estafette/infra/local.certs/`, on the host, unless it is behind a proxy | the TLS certificate and its key | pose as the domain | the host orders a new one |
 | `~/.local/share/estafette/traces/` | debug files, cut back to 1 GiB at each start | in `*.raw.jsonl`, read your real addresses | nothing |
