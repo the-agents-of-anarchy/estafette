@@ -2,7 +2,7 @@ at_github_status_without_answer := "97"
 at_github_seconds_between_asks := "10"
 at_github_seconds_waited_for_answer := "2340"
 
-[doc("Run a recipe of this project on GitHub's Linux machines over this worktree's tree as it stands, and end with the exit status it had there: just at-github <recipe> <arguments>. Reads the worktree, uncommitted changes and new files that git does not ignore included, and the current branch. Pushes by force to origin, which is public, one commit of that tree as try/<branch>, leaving index, branch and worktree as they are; waits for the answer in tried/<branch> and prints its log. Refuses a HEAD on no branch; where it refuses, where origin refuses the push, where a later push takes try/<branch> and where no answer comes in time, it says what stands and ends with a status that no recipe uses")]
+[doc("Run a recipe of this project on GitHub's Linux machines over this worktree's tree as it stands and end with the exit status it had there, by just at-github <recipe> <arguments>: reads the current branch and the worktree, uncommitted changes and new files that git does not ignore included; pushes by force to origin, which is public, one commit of that tree as try/<branch>, leaving index, branch and worktree as they are; waits for the answer in tried/<branch> and prints its log; refuses a HEAD on no branch; and, where it refuses, where origin refuses the push, where a later push takes try/<branch> or where no answer comes in time, says what stands and ends with a status that no recipe uses")]
 [group('verify')]
 [no-exit-message]
 [positional-arguments]
