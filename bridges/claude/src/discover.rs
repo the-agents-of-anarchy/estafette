@@ -1,13 +1,13 @@
-#[cfg(any(target_os = "macos", test))]
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fmt;
-#[cfg(any(target_os = "linux", test))]
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::num::ParseIntError;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
+#[cfg(target_os = "macos")]
+use std::process::Output;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -17,7 +17,7 @@ use estafette_private_entry::same_entry;
 #[cfg(target_os = "macos")]
 use crate::child_command::command_without_the_member_key;
 
-/// The pause `follow_binary_sockets` waits between two polls of the process table.
+/// The pause `follow_binary_sockets` waits between two looks for the session's servers.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(2000);
 const BINARY_EXECUTABLE_NAME: &str = "estafette";
 const MCP_MODE_ARGUMENT: &str = "mcp";
@@ -26,6 +26,10 @@ const SOCKET_FILE_SUFFIX: &str = ".sock";
 const PS_PROGRAM: &str = "ps";
 #[cfg(target_os = "macos")]
 const PS_ALL_PROCESSES_FLAG: &str = "-A";
+#[cfg(target_os = "macos")]
+const PS_ONE_PROCESS_FLAG: &str = "-p";
+#[cfg(target_os = "macos")]
+const PS_EXIT_CODE_WHERE_NONE_IS_LISTED: i32 = 1;
 #[cfg(target_os = "macos")]
 const PS_OUTPUT_FORMAT_FLAG: &str = "-o";
 #[cfg(target_os = "macos")]
@@ -44,6 +48,11 @@ const COMMAND_LINE_FILE_NAME: &str = "cmdline";
 #[cfg(any(target_os = "linux", test))]
 const STATUS_FILE_NAME: &str = "stat";
 #[cfg(any(target_os = "linux", test))]
+const THREAD_STATUS_FILE_NAME: &str = "status";
+/// How the line begins in which a thread's status names the process it belongs to.
+#[cfg(any(target_os = "linux", test))]
+const PROCESS_OF_A_THREAD_LABEL: &str = "Tgid:";
+#[cfg(any(target_os = "linux", test))]
 const COMMAND_NAME_CLOSER: char = ')';
 #[cfg(any(target_os = "linux", test))]
 const PARENT_PID_FIELD_AFTER_COMMAND_NAME: usize = 1;
@@ -51,6 +60,8 @@ const PARENT_PID_FIELD_AFTER_COMMAND_NAME: usize = 1;
 const NO_SUCH_PROCESS_ERROR_NUMBER: i32 = 3;
 #[cfg(any(target_os = "linux", test))]
 const ARGUMENT_TERMINATOR: u8 = 0;
+/// The parent the system gives a process that no other one started.
+const NO_PROCESS: Pid = Pid(0);
 
 /// An operating system process id.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -170,25 +181,112 @@ impl ProcessTable for SystemProcessTable {
 
     #[cfg(target_os = "macos")]
     fn list(&self) -> Result<Vec<ProcessEntry>, ProcessTableError> {
-        let command_lines = run_ps(PS_COMMAND_LINE_COLUMNS)?;
-        let executables = executables_from_listing(&run_ps(PS_EXECUTABLE_PATH_COLUMNS)?)?;
+        let command_lines = list_every_process(PS_COMMAND_LINE_COLUMNS)?;
+        let executables =
+            executables_from_listing(&list_every_process(PS_EXECUTABLE_PATH_COLUMNS)?)?;
         entries_from_command_lines(&command_lines, &executables)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn list_lineages(
+        &self,
+        harness_pid: Pid,
+        pids: &BTreeSet<Pid>,
+    ) -> Result<Vec<ProcessEntry>, ProcessTableError> {
+        lineages(harness_pid, pids, |pid| {
+            entry_of_process(Path::new(PROC_DIRECTORY), pid)
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn list_lineages(
+        &self,
+        harness_pid: Pid,
+        pids: &BTreeSet<Pid>,
+    ) -> Result<Vec<ProcessEntry>, ProcessTableError> {
+        lineages(harness_pid, pids, entry_told_by_ps)
     }
 }
 
-/// Runs `ps` over every process with the given output columns and gives its standard output as text.
+/// Lists the harness process, and with it each process asked for that runs and the ancestors of each, asking the system for one process at a time and for none twice.
+fn lineages(
+    harness_pid: Pid,
+    pids: &BTreeSet<Pid>,
+    ask_for_process: impl Fn(Pid) -> Result<Option<ProcessEntry>, ProcessTableError>,
+) -> Result<Vec<ProcessEntry>, ProcessTableError> {
+    let Some(harness) = ask_for_process(harness_pid)? else {
+        return Ok(Vec::new());
+    };
+    let mut told = BTreeMap::from([(NO_PROCESS, None), (harness_pid, Some(harness))]);
+    for pid in pids {
+        let mut next = Some(*pid);
+        while let Some(pid) = next.filter(|pid| !told.contains_key(pid)) {
+            let process = ask_for_process(pid)?;
+            next = process.as_ref().map(|process| process.parent_pid);
+            told.insert(pid, process);
+        }
+    }
+    Ok(told.into_values().flatten().collect())
+}
+
+/// Runs `ps` over the processes its words select, with the given output columns.
 #[cfg(target_os = "macos")]
-fn run_ps(columns: &str) -> Result<String, ProcessTableError> {
-    let listing = command_without_the_member_key(PS_PROGRAM)
-        .args([PS_ALL_PROCESSES_FLAG, PS_OUTPUT_FORMAT_FLAG, columns])
+fn run_ps(selection: &[&str], columns: &str) -> Result<Output, ProcessTableError> {
+    command_without_the_member_key(PS_PROGRAM)
+        .args(selection)
+        .args([PS_OUTPUT_FORMAT_FLAG, columns])
         .output()
-        .map_err(ProcessTableError::ListingFailed)?;
+        .map_err(ProcessTableError::ListingFailed)
+}
+
+/// Gives the text of a listing that `ps` took.
+#[cfg(target_os = "macos")]
+fn text_of_listing(listing: &Output) -> Result<String, ProcessTableError> {
     if !listing.status.success() {
         return Err(ProcessTableError::ListingExitedUnsuccessfully(
             listing.status,
         ));
     }
     Ok(String::from_utf8_lossy(&listing.stdout).into_owned())
+}
+
+/// Lists every process with the given output columns.
+#[cfg(target_os = "macos")]
+fn list_every_process(columns: &str) -> Result<String, ProcessTableError> {
+    text_of_listing(&run_ps(&[PS_ALL_PROCESSES_FLAG], columns)?)
+}
+
+/// Lists one process with the given output columns, giving none for one that ended, which `ps` tells as it does a failure without a word, so that it must still list this process.
+#[cfg(target_os = "macos")]
+fn list_one_process(pid: Pid, columns: &str) -> Result<Option<String>, ProcessTableError> {
+    let list = |pid: Pid| run_ps(&[PS_ONE_PROCESS_FLAG, &pid.to_string()], columns);
+    let listing = list(pid)?;
+    let is_silent = listing.stdout.is_empty() && listing.stderr.is_empty();
+    if is_silent && listing.status.code() == Some(PS_EXIT_CODE_WHERE_NONE_IS_LISTED) {
+        return text_of_listing(&list(Pid(std::process::id()))?).map(|_this_process| None);
+    }
+    text_of_listing(&listing).map(Some)
+}
+
+/// Asks `ps` for one process, and for its executable only where its command line can be the binary's.
+#[cfg(target_os = "macos")]
+fn entry_told_by_ps(pid: Pid) -> Result<Option<ProcessEntry>, ProcessTableError> {
+    let Some(command_line) = list_one_process(pid, PS_COMMAND_LINE_COLUMNS)? else {
+        return Ok(None);
+    };
+    let can_be_the_binary =
+        command_line.contains(&format!("{BINARY_EXECUTABLE_NAME} {MCP_MODE_ARGUMENT}"));
+    let executable = if can_be_the_binary {
+        list_one_process(pid, PS_EXECUTABLE_PATH_COLUMNS)?.unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let entries =
+        entries_from_command_lines(&command_line, &executables_from_listing(&executable)?)?;
+    match entries.into_iter().next() {
+        Some(entry) if entry.pid == pid => Ok(Some(entry)),
+        _ => Err(ProcessTableError::MalformedListingLine),
+    }
 }
 
 /// Reads the `pid path` lines of a process listing into executables, leaving out a process whose path is empty.
@@ -229,6 +327,33 @@ fn entries_under_proc_directory(
         entries.extend(entry_of_process_directory(&directory.path(), pid)?);
     }
     Ok(entries)
+}
+
+/// Reads one process by its pid from a process table laid out as `/proc` is, giving none for a process that ended or whose status is withheld, and none for the pid of a mere thread, which such a table shows only to who asks for it.
+#[cfg(any(target_os = "linux", test))]
+fn entry_of_process(
+    proc_directory: &Path,
+    pid: Pid,
+) -> Result<Option<ProcessEntry>, ProcessTableError> {
+    let process_directory = proc_directory.join(pid.to_string());
+    let status = bytes_unless_ended_or_withheld(&process_directory.join(THREAD_STATUS_FILE_NAME))?
+        .unwrap_or_default();
+    if process_in_thread_status(&status) == Some(pid) {
+        entry_of_process_directory(&process_directory, pid)
+    } else {
+        Ok(None)
+    }
+}
+
+/// Reads which process a thread belongs to from the lines of its status.
+#[cfg(any(target_os = "linux", test))]
+fn process_in_thread_status(status: &[u8]) -> Option<Pid> {
+    String::from_utf8_lossy(status)
+        .lines()
+        .find_map(|line| line.strip_prefix(PROCESS_OF_A_THREAD_LABEL))?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// Reads one process from its directory, giving none for a process that ended or whose status is withheld.
@@ -418,6 +543,17 @@ pub trait ProcessTable {
     /// # Errors
     /// Returns a `ProcessTableError` when the listing cannot be taken or read.
     fn list(&self) -> Result<Vec<ProcessEntry>, ProcessTableError>;
+
+    /// Lists at least the harness process, each process asked for and the ancestors of each, of those that run, which a table that cannot be asked for one process answers with every one.
+    /// # Errors
+    /// Returns a `ProcessTableError` when a process cannot be asked for or its answer read.
+    fn list_lineages(
+        &self,
+        _harness_pid: Pid,
+        _pids: &BTreeSet<Pid>,
+    ) -> Result<Vec<ProcessEntry>, ProcessTableError> {
+        self.list()
+    }
 }
 
 /// What the runtime directory of the inbox sockets is derived from.
@@ -448,22 +584,107 @@ impl BinarySocket {
     }
 }
 
-/// Reports the inbox sockets of the binary's MCP-mode processes under the harness at every poll, until the harness exits.
+/// Which file a socket's name leads to, told from every file that had the name before or takes it later.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FileIdentity {
+    device: u64,
+    inode: u64,
+    changed_at: (i64, i64),
+}
+
+/// An inbox socket as the runtime directory has it: the pid it is named for, which made it, and the file it is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SocketFile {
+    pub pid: Pid,
+    pub file: FileIdentity,
+}
+
+/// Lists the inbox sockets in the runtime directory, and none where it does not exist.
+/// # Errors
+/// Returns the `io::Error` of a directory that cannot be read or a socket that cannot be looked at.
+pub fn socket_files_in(runtime_dir: &Path) -> io::Result<Vec<SocketFile>> {
+    let names = match std::fs::read_dir(runtime_dir) {
+        Err(missing) if missing.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        names => names?,
+    };
+    let mut socket_files = Vec::new();
+    for name in names {
+        let name = name?;
+        let Some(pid) = pid_in_socket_name(&name.file_name()) else {
+            continue;
+        };
+        match name.metadata() {
+            Ok(metadata) => socket_files.push(SocketFile {
+                pid,
+                file: FileIdentity {
+                    device: metadata.dev(),
+                    inode: metadata.ino(),
+                    changed_at: (metadata.ctime(), metadata.ctime_nsec()),
+                },
+            }),
+            Err(removed) if removed.kind() == ErrorKind::NotFound => {}
+            Err(failure) => return Err(failure),
+        }
+    }
+    Ok(socket_files)
+}
+
+/// Reads the pid an inbox socket is named for.
+fn pid_in_socket_name(name: &OsStr) -> Option<Pid> {
+    name.to_str()?
+        .strip_suffix(SOCKET_FILE_SUFFIX)?
+        .parse()
+        .ok()
+}
+
+/// Reports the inbox sockets of the binary's MCP-mode processes under the harness at every look, until the harness exits, asking for the servers of the last look and the makers of the sockets alone, and for no maker again that was a stranger.
 pub fn follow_binary_sockets(
     harness_pid: Pid,
     runtime_inputs: &RuntimeDirectoryInputs,
-    list_processes: &mut impl FnMut() -> Vec<ProcessEntry>,
-    wait_for_next_poll: &mut impl FnMut(Duration),
+    list_socket_files: &mut impl FnMut() -> Vec<SocketFile>,
+    list_processes: &mut impl FnMut(&BTreeSet<Pid>) -> Vec<ProcessEntry>,
+    wait_for_next_look: &mut impl FnMut(Duration),
     report_sockets: &mut impl FnMut(&[BinarySocket]),
 ) {
+    let mut servers: BTreeSet<Pid> = BTreeSet::new();
+    let mut made_by_strangers: Vec<SocketFile> = Vec::new();
     loop {
-        let entries = list_processes();
+        let (known_strangers, to_judge): (Vec<SocketFile>, Vec<SocketFile>) = list_socket_files()
+            .into_iter()
+            .partition(|socket_file| made_by_strangers.contains(socket_file));
+        let asked = to_judge
+            .iter()
+            .map(|socket_file| socket_file.pid)
+            .chain(servers)
+            .collect();
+        let entries = list_processes(&asked);
         if !is_running(harness_pid, &entries) {
             return;
         }
-        report_sockets(&binary_sockets_under(harness_pid, runtime_inputs, &entries));
-        wait_for_next_poll(POLL_INTERVAL);
+        let sockets = binary_sockets_under(harness_pid, runtime_inputs, &entries);
+        servers = sockets.iter().map(BinarySocket::pid).collect();
+        made_by_strangers = known_strangers;
+        made_by_strangers.extend(
+            to_judge
+                .into_iter()
+                .filter(|judged| is_a_stranger(judged.pid, harness_pid, &entries)),
+        );
+        report_sockets(&sockets);
+        wait_for_next_look(POLL_INTERVAL);
     }
+}
+
+/// Tells whether a process has ended, or runs and descends from the first one by ancestors that all run and are not the harness, so that whatever socket it made is never one of the harness's servers.
+fn is_a_stranger(pid: Pid, harness_pid: Pid, entries: &[ProcessEntry]) -> bool {
+    let entry_of = |pid: Pid| entries.iter().find(|entry| entry.pid == pid);
+    let ancestry: Vec<&ProcessEntry> =
+        std::iter::successors(entry_of(pid), |entry| entry_of(entry.parent_pid))
+            .take(entries.len())
+            .collect();
+    ancestry.iter().all(|entry| entry.pid != harness_pid)
+        && ancestry
+            .last()
+            .is_none_or(|eldest| eldest.parent_pid == NO_PROCESS)
 }
 
 /// Lists the inbox sockets of the binary's MCP-mode processes among the descendants of the harness process.
@@ -549,18 +770,83 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Instant;
 
-    struct SnapshotSequence(RefCell<Vec<Vec<ProcessEntry>>>);
-
-    impl ProcessTable for SnapshotSequence {
-        fn list(&self) -> Result<Vec<ProcessEntry>, ProcessTableError> {
-            let mut remaining = self.0.borrow_mut();
-            let snapshot = if remaining.len() > 1 {
-                remaining.remove(0)
-            } else {
-                remaining.first().cloned().unwrap_or_default()
-            };
-            Ok(snapshot)
+    /// The socket of a process as the runtime directory has it, made at the moment.
+    fn socket_file(pid: u32, made_at: i64) -> SocketFile {
+        SocketFile {
+            pid: Pid(pid),
+            file: FileIdentity {
+                device: 1,
+                inode: u64::from(pid),
+                changed_at: (made_at, 0),
+            },
         }
+    }
+
+    /// What the system shows at one look: the processes that run and the sockets in the runtime directory.
+    #[derive(Clone, Default)]
+    struct Shown {
+        processes: Vec<ProcessEntry>,
+        sockets: Vec<SocketFile>,
+    }
+
+    impl Shown {
+        /// Shows the processes, each with a socket.
+        fn each_with_a_socket(processes: Vec<ProcessEntry>) -> Self {
+            let sockets = processes
+                .iter()
+                .map(|process| socket_file(process.pid.0, 0))
+                .collect();
+            Self { processes, sockets }
+        }
+    }
+
+    /// What following the sockets of a harness did at each look.
+    #[derive(Default)]
+    struct Followed {
+        reports: Vec<Vec<BinarySocket>>,
+        /// The pids asked of the system, in their order.
+        asked: Vec<Vec<u32>>,
+        waited: Vec<Duration>,
+    }
+
+    /// Follows the sockets of a harness over a system that answers for one process at a time and shows one thing after another, and nothing in the end.
+    fn followed(harness_pid: u32, inputs: &RuntimeDirectoryInputs, shown: Vec<Shown>) -> Followed {
+        let mut followed = Followed::default();
+        let looks_until_the_end = shown.len();
+        let mut looks = shown.into_iter();
+        let now = RefCell::new(Shown::default());
+        follow_binary_sockets(
+            Pid(harness_pid),
+            inputs,
+            &mut || {
+                now.replace(looks.next().unwrap_or_default());
+                now.borrow().sockets.clone()
+            },
+            &mut |pids| {
+                let asked = RefCell::default();
+                let entries = lineages(Pid(harness_pid), pids, |pid| {
+                    Vec::push(&mut asked.borrow_mut(), pid.0);
+                    let shown = now.borrow();
+                    Ok(shown
+                        .processes
+                        .iter()
+                        .find(|entry| entry.pid == pid)
+                        .cloned())
+                })
+                .expect("the system answers");
+                followed.asked.push(asked.into_inner());
+                entries
+            },
+            &mut |pause| {
+                followed.waited.push(pause);
+                assert!(
+                    followed.waited.len() <= looks_until_the_end,
+                    "kept looking after the harness exited"
+                );
+            },
+            &mut |sockets| followed.reports.push(sockets.to_vec()),
+        );
+        followed
     }
 
     #[cfg(target_os = "linux")]
@@ -960,18 +1246,167 @@ mod tests {
         inputs: &RuntimeDirectoryInputs,
         snapshots: Vec<Vec<ProcessEntry>>,
     ) -> Vec<Vec<BinarySocket>> {
-        let table = SnapshotSequence(RefCell::new(snapshots));
-        let mut reports = Vec::new();
-        follow_binary_sockets(
-            Pid(harness_pid),
-            inputs,
-            &mut || table.list().expect("the table never fails"),
-            &mut |_| {},
-            &mut |sockets| {
-                reports.push(sockets.to_vec());
-            },
+        let shown = snapshots
+            .into_iter()
+            .map(Shown::each_with_a_socket)
+            .collect();
+        followed(harness_pid, inputs, shown).reports
+    }
+
+    /// A pid that no process has any more.
+    const ENDED: u32 = 301;
+
+    #[test]
+    fn a_look_asks_for_the_harness_its_servers_and_the_makers_of_new_sockets_and_for_no_stranger_twice()
+     {
+        let processes = vec![
+            ProcessEntry::from_plain_values(1, 0, "/sbin/init", &[]),
+            ProcessEntry::from_plain_values(100, 1, "/usr/bin/claude", &[]),
+            ProcessEntry::from_plain_values(101, 100, "/usr/bin/estafette", &["mcp"]),
+            ProcessEntry::from_plain_values(200, 1, "/usr/bin/claude", &[]),
+            ProcessEntry::from_plain_values(201, 200, "/usr/bin/estafette", &["mcp"]),
+            ProcessEntry::from_plain_values(300, 1, "/bin/sh", &[]),
+        ];
+        let sockets_named_for = |pids: &[u32]| Shown {
+            processes: processes.clone(),
+            sockets: pids.iter().map(|pid| socket_file(*pid, 0)).collect(),
+        };
+
+        let followed = followed(
+            100,
+            &runtime_inputs(),
+            vec![
+                sockets_named_for(&[101, 201, ENDED]),
+                sockets_named_for(&[101, 201, ENDED]),
+                sockets_named_for(&[101, 201]),
+                sockets_named_for(&[101, 201, ENDED]),
+            ],
         );
-        reports
+
+        assert_eq!(
+            followed.asked,
+            [
+                vec![100, 101, 201, 200, 1, ENDED],
+                vec![100, 101],
+                vec![100, 101],
+                vec![100, 101, ENDED],
+                vec![100],
+            ]
+        );
+        assert_eq!(
+            followed.reports,
+            vec![vec![binary_socket(XDG_RUNTIME_DIRECTORY, 101)]; 4]
+        );
+    }
+
+    #[test]
+    fn a_server_that_takes_the_pid_and_so_the_socket_name_of_a_stranger_is_found_by_its_own_socket()
+    {
+        let harness = ProcessEntry::from_plain_values(100, 0, "/usr/bin/claude", &[]);
+        let before = Shown {
+            processes: vec![harness.clone()],
+            sockets: vec![socket_file(101, 0)],
+        };
+        let after = Shown {
+            processes: vec![
+                harness,
+                ProcessEntry::from_plain_values(101, 100, "/usr/bin/estafette", &["mcp"]),
+            ],
+            sockets: vec![socket_file(101, 1)],
+        };
+
+        assert_eq!(
+            followed(100, &runtime_inputs(), vec![before, after]).reports,
+            [vec![], vec![binary_socket(XDG_RUNTIME_DIRECTORY, 101)]]
+        );
+    }
+
+    #[test]
+    fn a_server_whose_ancestor_ended_between_two_questions_is_asked_for_again() {
+        let harness = ProcessEntry::from_plain_values(100, 0, "/usr/bin/claude", &[]);
+        let server_under = |parent_pid| Shown {
+            processes: vec![
+                harness.clone(),
+                ProcessEntry::from_plain_values(102, parent_pid, "/usr/bin/estafette", &["mcp"]),
+            ],
+            sockets: vec![socket_file(102, 0)],
+        };
+
+        assert_eq!(
+            followed(
+                100,
+                &runtime_inputs(),
+                vec![server_under(ENDED), server_under(100)]
+            )
+            .reports,
+            [vec![], vec![binary_socket(XDG_RUNTIME_DIRECTORY, 102)]]
+        );
+    }
+
+    #[test]
+    fn a_server_whose_socket_file_is_gone_is_found_as_long_as_it_runs() {
+        let mut without_the_file = Shown::each_with_a_socket(single_binary_under_harness());
+        let with_the_file = without_the_file.clone();
+        without_the_file.sockets.clear();
+
+        assert_eq!(
+            followed(
+                100,
+                &runtime_inputs(),
+                vec![with_the_file, without_the_file]
+            )
+            .reports,
+            vec![vec![binary_socket(XDG_RUNTIME_DIRECTORY, 101)]; 2]
+        );
+    }
+
+    #[test]
+    fn the_sockets_of_a_runtime_directory_are_told_apart_by_file_and_what_is_no_socket_name_is_passed_over()
+     {
+        let directory = crate::this_process_directory::fresh_directory_of_this_process_in(
+            &std::env::temp_dir(),
+            "estafette-discover-sockets",
+        )
+        .unwrap();
+        for name in ["101.sock", "102.sock.bak", "anna.sock", "103"] {
+            std::fs::write(directory.join(name), "").unwrap();
+        }
+
+        let first = socket_files_in(&directory).unwrap();
+        let again = socket_files_in(&directory).unwrap();
+        std::fs::rename(directory.join("103"), directory.join("101.sock")).unwrap();
+        let replaced = socket_files_in(&directory).unwrap();
+        let of_no_directory = socket_files_in(&directory.join("absent")).unwrap();
+        crate::scratch_removal::remove_when_the_test_ends(&directory);
+
+        let pids = |files: &[SocketFile]| files.iter().map(|file| file.pid).collect::<Vec<_>>();
+        assert_eq!(pids(&first), [Pid(101)]);
+        assert_eq!(first, again);
+        assert_eq!(pids(&replaced), [Pid(101)]);
+        assert_ne!(first, replaced);
+        assert_eq!(of_no_directory, []);
+    }
+
+    #[test]
+    fn a_process_asked_for_by_its_pid_is_read_and_a_thread_or_an_ended_one_is_none() {
+        let proc = FakeProc::new();
+        for (pid, process_of_the_thread) in [(101, 101), (102, 101)] {
+            proc.process(pid, 100, "/usr/bin/estafette", b"estafette\0mcp\0");
+            std::fs::write(
+                proc.0.join(format!("{pid}/status")),
+                format!("Name:\testafette\nTgid:\t{process_of_the_thread}\nPid:\t{pid}\n"),
+            )
+            .unwrap();
+        }
+        let parent_of = |pid| {
+            entry_of_process(&proc.0, Pid(pid))
+                .unwrap()
+                .map(|entry| (entry.pid, entry.parent_pid))
+        };
+
+        assert_eq!(parent_of(101), Some((Pid(101), Pid(100))));
+        assert_eq!(parent_of(102), None);
+        assert_eq!(parent_of(103), None);
     }
 
     #[test]
@@ -1043,58 +1478,39 @@ mod tests {
             without_binary,
             vec![],
         ];
-        let table = SnapshotSequence(RefCell::new(snapshots));
-        let mut reports = Vec::new();
-        let mut waited = Vec::new();
-        follow_binary_sockets(
-            Pid(100),
+        let followed = followed(
+            100,
             &runtime_inputs(),
-            &mut || table.list().expect("the table never fails"),
-            &mut |duration| waited.push(duration),
-            &mut |sockets| reports.push(sockets.to_vec()),
+            snapshots
+                .into_iter()
+                .map(Shown::each_with_a_socket)
+                .collect(),
         );
         assert_eq!(
-            reports,
+            followed.reports,
             vec![
                 vec![],
                 vec![binary_socket(XDG_RUNTIME_DIRECTORY, 101)],
                 vec![],
             ]
         );
-        assert_eq!(waited, [Duration::from_millis(2000); 3]);
+        assert_eq!(followed.waited, [Duration::from_millis(2000); 3]);
     }
 
     #[test]
     fn spec_3_12_step_6_returns_after_exactly_the_polls_made_while_harness_ran() {
         const MOST_POLLS_WHILE_HARNESS_RUNS: usize = 4;
         for polls_while_harness_runs in 0..=MOST_POLLS_WHILE_HARNESS_RUNS {
-            let mut snapshots: Vec<Vec<ProcessEntry>> = (0..polls_while_harness_runs)
-                .map(|_| single_binary_under_harness())
-                .collect();
-            snapshots.push(vec![ProcessEntry::from_plain_values(
-                101,
-                1,
-                "/usr/bin/estafette",
-                &["mcp"],
-            )]);
-            let table = SnapshotSequence(RefCell::new(snapshots));
-            let mut polls = 0_usize;
-            let mut waits = 0_usize;
-            follow_binary_sockets(
-                Pid(100),
-                &runtime_inputs(),
-                &mut || table.list().expect("the table never fails"),
-                &mut |_| {
-                    waits = waits.saturating_add(1);
-                    assert!(
-                        waits <= polls_while_harness_runs,
-                        "kept polling after the harness exited"
-                    );
-                },
-                &mut |_| polls = polls.saturating_add(1),
-            );
+            let mut shown = vec![
+                Shown::each_with_a_socket(single_binary_under_harness());
+                polls_while_harness_runs
+            ];
+            shown.push(Shown::each_with_a_socket(vec![
+                ProcessEntry::from_plain_values(101, 1, "/usr/bin/estafette", &["mcp"]),
+            ]));
+            let followed = followed(100, &runtime_inputs(), shown);
             assert_eq!(
-                (polls, waits),
+                (followed.reports.len(), followed.waited.len()),
                 (polls_while_harness_runs, polls_while_harness_runs)
             );
         }
@@ -1631,12 +2047,18 @@ mod tests {
             .collect();
         let matched = Cell::new(false);
         let harness_pid = Pid(tree.harness.id());
+        let socket_files: Vec<SocketFile> = tree
+            .every_binary_pid
+            .iter()
+            .map(|pid| socket_file(*pid, 0))
+            .collect();
         follow_binary_sockets(
             harness_pid,
             &runtime_inputs(),
-            &mut || {
+            &mut || socket_files.clone(),
+            &mut |pids| {
                 SystemProcessTable
-                    .list()
+                    .list_lineages(harness_pid, pids)
                     .expect("the process table is read")
             },
             &mut |_| tree.stop_harness(),

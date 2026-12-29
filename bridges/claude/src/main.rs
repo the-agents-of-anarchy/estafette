@@ -12,7 +12,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use estafette_bridge_claude::discover::{
     BinarySocket, POLL_INTERVAL, Pid, ProcessEntry, ProcessTable, ProcessTableError,
-    RuntimeDirectoryInputs, SystemProcessTable, follow_binary_sockets, runtime_directory,
+    RuntimeDirectoryInputs, SocketFile, SystemProcessTable, follow_binary_sockets,
+    runtime_directory, socket_files_in,
 };
 use estafette_bridge_claude::doctor::{
     BRIDGE_EXECUTABLE_NAME, DoctorInputs, MessagingSocket, NO_DEBUG_FLAG, RUN_SUBCOMMAND,
@@ -291,6 +292,8 @@ trait Files {
     fn read_text(&self, path: &Path) -> io::Result<String>;
     /// Lists the paths inside a directory.
     fn list_directory(&self, path: &Path) -> io::Result<Vec<PathBuf>>;
+    /// Lists the inbox sockets in the runtime directory, and none where it does not exist.
+    fn socket_files(&self, runtime_directory: &Path) -> io::Result<Vec<SocketFile>>;
     /// Tells whether anything exists at the path.
     fn exists(&self, path: &Path) -> bool;
     /// Creates the directory with the private mode and its missing parents, refusing an existing directory that is not a private directory of the user.
@@ -331,6 +334,10 @@ impl Files for OperatingSystemFiles {
         fs::read_dir(path)?
             .map(|entry| entry.map(|entry| entry.path()))
             .collect()
+    }
+
+    fn socket_files(&self, runtime_directory: &Path) -> io::Result<Vec<SocketFile>> {
+        socket_files_in(runtime_directory)
     }
 
     fn exists(&self, path: &Path) -> bool {
@@ -542,14 +549,15 @@ where
     G: Fn() -> bool,
     W: Fn(Duration),
 {
-    /// Lists every process, pausing after each failed reading by its place in the row until the table can be read or, while it cannot, the session is gone.
+    /// Lists processes as asked, pausing after each failed reading by its place in the row until the table can be read or, while it cannot, the session is gone.
     fn entries(
         &self,
+        list: impl Fn(&P) -> Result<Vec<ProcessEntry>, ProcessTableError>,
         pause_after_failure: impl Fn(u32) -> Duration,
     ) -> Result<Vec<ProcessEntry>, SessionGone> {
         let mut failures_in_a_row: u32 = 0;
         loop {
-            match self.processes.list() {
+            match list(self.processes) {
                 Ok(entries) => return Ok(entries),
                 Err(fault) => {
                     if self.told_causes.borrow_mut().insert(fault.to_string()) {
@@ -689,10 +697,10 @@ where
     F: Files + Send + Sync + 'static,
 {
     /// Serves the harness process by following every binary socket under it until the harness exits, or until its messaging socket is gone while the process table cannot be read, unless another bridge keeps the session.
-    fn serve(
+    fn serve<P: ProcessTable>(
         harness_pid: Pid,
         effects: BridgeEffects<S, C, F>,
-        processes: &impl ProcessTable,
+        processes: &P,
     ) -> Result<BridgeOutcome, CommandError> {
         let alive_line_due = Cell::new(alive_line_due_after((effects.elapsed)()));
         let own_pid = effects.own_pid;
@@ -720,7 +728,7 @@ where
             own_pid,
             || {
                 processes
-                    .entries(pause_while_deciding)
+                    .entries(P::list, pause_while_deciding)
                     .map(|entries| other_bridges_of(harness_pid, own_pid, &entries))
             },
             || pause_between_polls(POLL_INTERVAL),
@@ -738,7 +746,15 @@ where
         follow_binary_sockets(
             harness_pid,
             &bridge.runtime_inputs,
-            &mut || processes.entries(|_| POLL_INTERVAL).unwrap_or_default(),
+            &mut || bridge.socket_files(),
+            &mut |pids| {
+                processes
+                    .entries(
+                        |table| table.list_lineages(harness_pid, pids),
+                        |_| POLL_INTERVAL,
+                    )
+                    .unwrap_or_default()
+            },
             &mut |pause| pause_between_polls(pause),
             &mut |sockets| bridge.follow_new_sockets(sockets),
         );
@@ -769,6 +785,23 @@ where
             runtime_inputs: effects.runtime_inputs,
             connect_binary_socket: effects.connect_binary_socket,
         }
+    }
+
+    /// Lists the inbox sockets in the runtime directory, and none where it cannot be read, which it tells.
+    fn socket_files(&self) -> Vec<SocketFile> {
+        let directory = runtime_directory(&self.runtime_inputs);
+        self.session
+            .files
+            .socket_files(&directory)
+            .unwrap_or_else(|source| {
+                (self.session.record)(BridgeEvent::CommandFailed(
+                    CommandError::RuntimeDirectoryRefused(RuntimeDirectoryProblem::Uninspectable {
+                        path: directory,
+                        source,
+                    }),
+                ));
+                Vec::new()
+            })
     }
 
     /// Forgets the sockets that are gone, then starts a follower for each running binary socket not followed yet, stopping at the first start the runtime directory no longer allows.
@@ -2788,6 +2821,10 @@ mod tests {
                 Some(Err(kind)) => Err(io::Error::from(*kind)),
                 None => Err(io::Error::from(io::ErrorKind::NotFound)),
             }
+        }
+
+        fn socket_files(&self, _runtime_directory: &Path) -> io::Result<Vec<SocketFile>> {
+            Ok(Vec::new())
         }
 
         fn exists(&self, path: &Path) -> bool {

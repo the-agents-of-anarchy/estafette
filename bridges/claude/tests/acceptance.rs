@@ -168,6 +168,94 @@ fn spec_3_12_the_bridge_connects_to_the_inbox_of_a_member_its_session_started() 
     );
 }
 
+/// What the shell makes the words a program was run with, in one line.
+#[cfg(target_os = "macos")]
+const WORDS_OF_THE_RUN: &str = "$*";
+/// The process every other one descends from, which no session started.
+#[cfg(target_os = "macos")]
+const FIRST_PROCESS: u32 = 1;
+/// How many looks must have begun before the last whole one is judged, which is then not the first.
+#[cfg(target_os = "macos")]
+const LOOKS_WATCHED: usize = 3;
+
+/// The process that a run of `ps` asked for alone, or none where it asked for every one.
+#[cfg(target_os = "macos")]
+fn process_asked_for_alone(words: &str) -> Option<u32> {
+    words
+        .split_whitespace()
+        .skip_while(|word| *word != "-p")
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_look_asks_the_system_for_the_session_and_its_own_server_alone_beside_strangers_and_the_dead() {
+    let fixture = Fixture::new().unwrap();
+    let (stand_ins, note) = ps_that_notes(&fixture, WORDS_OF_THE_RUN).unwrap();
+    fixture
+        .run_estafette_successfully(&["network", "create", NETWORK])
+        .unwrap();
+    fixture
+        .run_estafette_successfully(&["create-card", NETWORK, CARD])
+        .unwrap();
+    let _messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
+    let member = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
+    assert!(call_succeeded(&member.claimed), "{}", member.claimed);
+    let runtime = runtime_directory_of(&fixture).unwrap();
+    let ended: u32 = exited_harness_pid().unwrap().parse().unwrap();
+    let strangers = [FIRST_PROCESS, std::os::unix::process::parent_id()];
+    let listener_named_for = |pid| UnixListener::bind(runtime.join(format!("{pid}.sock"))).unwrap();
+    let _listening = strangers.map(listener_named_for);
+    drop(listener_named_for(ended));
+    let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut watch = GrowthWatch::of_path(&note).unwrap();
+    let _bridge = fixture
+        .bridge()
+        .env("PATH", &stand_ins)
+        .args(["run", &std::process::id().to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(common::Spawned)
+        .unwrap();
+
+    let session = std::process::id();
+    let asked_by_now = || -> Vec<Option<u32>> {
+        let runs = fs::read_to_string(&note).unwrap();
+        runs.lines().map(process_asked_for_alone).collect()
+    };
+    let looks_begun =
+        |asked: &[Option<u32>]| asked.iter().filter(|pid| **pid == Some(session)).count();
+    let asked = first_found_as_files_grow(
+        &mut watch,
+        BRIDGE_START_DEADLINE,
+        Instant::now,
+        || {},
+        |_watch| Some(asked_by_now()).filter(|asked| looks_begun(asked) >= LOOKS_WATCHED),
+    )
+    .unwrap_or_else(|_ended| {
+        panic!(
+            "ps was not asked for the session alone {LOOKS_WATCHED} times within {BRIDGE_START_DEADLINE:?}, but for {:?}",
+            asked_by_now()
+        )
+    });
+
+    let last_whole_look = asked.rsplit(|pid| *pid == Some(session)).nth(1);
+    assert_eq!(
+        last_whole_look,
+        Some(&[Some(member.pid()); 2][..]),
+        "once for its command line and once for its executable: {asked:?}"
+    );
+    for pid in strangers.into_iter().chain([ended]) {
+        assert!(
+            asked.iter().filter(|asked| **asked == Some(pid)).count() <= 1,
+            "process {pid} was asked for again: {asked:?}"
+        );
+    }
+}
+
 /// A directory with nothing in it, standing for a `PATH` on which no program can be found.
 fn directory_without_programs(fixture: &Fixture) -> io::Result<PathBuf> {
     let directory = fixture.root.join("no-programs");
@@ -620,6 +708,15 @@ const NOTE_EXTENSION: &str = "given";
 /// Writes a stand-in for `ps` that notes beside itself whether it was given a member key, and gives its directory and that note.
 #[cfg(target_os = "macos")]
 fn ps_that_notes_the_key_it_is_given(fixture: &Fixture) -> io::Result<(PathBuf, PathBuf)> {
+    ps_that_notes(
+        fixture,
+        &format!("${{{}+{MARK_OF_A_GIVEN_KEY}}}", Variable::MemberKey.name()),
+    )
+}
+
+/// Writes a stand-in for `ps` that notes beside itself, at each run, a line of what the shell makes of the words, and gives its directory and that note.
+#[cfg(target_os = "macos")]
+fn ps_that_notes(fixture: &Fixture, words: &str) -> io::Result<(PathBuf, PathBuf)> {
     let directory = fixture.root.join(STAND_INS_DIRECTORY);
     fs::create_dir(&directory)?;
     let program = directory.join(PROCESS_LISTER);
@@ -627,8 +724,7 @@ fn ps_that_notes_the_key_it_is_given(fixture: &Fixture) -> io::Result<(PathBuf, 
     fs::write(
         &program,
         format!(
-            "#!/bin/sh\nprintf '%s\\n' \"${{{}+{MARK_OF_A_GIVEN_KEY}}}\" >>\"$0.{NOTE_EXTENSION}\"\nexec {SYSTEM_PROCESS_LISTER} \"$@\"\n",
-            Variable::MemberKey.name()
+            "#!/bin/sh\nprintf '%s\\n' \"{words}\" >>\"$0.{NOTE_EXTENSION}\"\nexec {SYSTEM_PROCESS_LISTER} \"$@\"\n",
         ),
     )?;
     fs::set_permissions(&program, fs::Permissions::from_mode(EXECUTABLE_FILE_MODE))?;
@@ -1758,6 +1854,37 @@ fn claude_code_plugin_8_the_bridge_ends_with_its_session_where_ps_cannot_be_foun
         )
     );
     assert_eq!(status.code(), Some(0));
+}
+
+/// A stand-in for `ps` that lists every process and fails without a word where one is asked for.
+#[cfg(target_os = "macos")]
+const LISTS_ALL_AND_TELLS_OF_NONE_ALONE: &str =
+    "#!/bin/sh\ncase \"$*\" in *-A*) exec /bin/ps \"$@\" ;; esac\nexit 1\n";
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_ps_that_fails_without_a_word_is_told_and_not_taken_for_the_end_of_the_session() {
+    let fixture = Fixture::new().unwrap();
+    let stand_ins = directory_without_programs(&fixture).unwrap();
+    let ps = stand_ins.join(PROCESS_LISTER);
+    fs::write(&ps, LISTS_ALL_AND_TELLS_OF_NONE_ALONE).unwrap();
+    fs::set_permissions(&ps, fs::Permissions::from_mode(EXECUTABLE_FILE_MODE)).unwrap();
+    let _messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
+    let harness = LiveHarness::start().unwrap();
+    let mut bridge = fixture
+        .bridge()
+        .env("PATH", &stand_ins)
+        .args(["run", &harness.0.id().to_string(), "--no-debug"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let lines = lines_forwarded(bridge.stderr.take().unwrap());
+
+    let told = first_line_starting_with(&lines, "ps failed");
+    end_and_reap(&mut bridge);
+
+    assert_eq!(told.unwrap(), "ps failed: exit status: 1");
 }
 
 fn lines_forwarded(source: impl io::Read + Send + 'static) -> mpsc::Receiver<String> {
