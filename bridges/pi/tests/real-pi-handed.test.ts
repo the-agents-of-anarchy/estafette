@@ -59,6 +59,7 @@ test("the real pi's server is of the network of the invitation in pi's environme
 
   assert.match(await pi.call("mcp__estafette__join", { name: "ben", new: true }), /^{"joined":"ben"[,}]/);
   await access(`${machine.path}/${CARDS_OF_A_NETWORK}/handed/ben.yaml`);
+  await pi.server();
   assert.match((await pi.askDoctor()).message, /\nserver: runs as process \d+\n/);
 
   await wantWrittenNowhere(machine, pi, invitation);
