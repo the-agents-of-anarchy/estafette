@@ -1,0 +1,37 @@
+at_github_status_without_answer := "97"
+at_github_seconds_between_asks := "10"
+at_github_seconds_waited_for_answer := "2400"
+
+[doc("Run a recipe of this project on GitHub's Linux machines over this worktree's tree as it stands, and end with the exit status it had there: just at-github <recipe> <arguments>. Reads the worktree, uncommitted changes and new files that git does not ignore included, and the current branch. Pushes by force to origin, which is public, one commit of that tree as try/<branch>, leaving index, branch and worktree as they are; waits for the answer in tried/<branch> and prints its log. Refuses a HEAD on no branch; where it refuses, where origin refuses the push and where no answer comes in time, it says what stands and ends with a status that no recipe uses")]
+[group('verify')]
+[no-exit-message]
+[positional-arguments]
+at-github recipe *arguments:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    end_without_answer() { printf 'at-github: %s\n' "$1" >&2; exit {{ at_github_status_without_answer }}; }
+    branch="$(git branch --show-current)"
+    [[ -n "$branch" ]] || end_without_answer "HEAD is on no branch, so there is no try/ branch to push to; nothing was pushed"
+    index="$(mktemp)"
+    trap 'rm -f "$index"' EXIT
+    cp "$(git rev-parse --git-path index)" "$index"
+    GIT_INDEX_FILE="$index" git add --all
+    tree="$(GIT_INDEX_FILE="$index" git write-tree)"
+    words="$(printf '%s\0' "$@" | base64 | tr -d '\n')"
+    commit="$(git commit-tree "$tree" -p HEAD -m "just $1, run at GitHub" -m "$words")"
+    git push --quiet --force origin "$commit:refs/heads/try/$branch" \
+        || end_without_answer "origin refused the push of $commit to try/$branch; nothing runs"
+    printf 'at-github: pushed %s as try/%s, waiting for its answer in tried/%s\n' "$commit" "$branch" "$branch" >&2
+    git_said=""
+    SECONDS=0
+    while (( SECONDS < {{ at_github_seconds_waited_for_answer }} )); do
+        sleep {{ at_github_seconds_between_asks }}
+        git_said="$(git fetch --quiet --no-tags origin "refs/heads/tried/$branch" 2>&1)" || continue
+        read -r _ answered_commit _ status <<<"$(git log -1 --format=%s FETCH_HEAD)"
+        [[ "$answered_commit" == "$commit" ]] || continue
+        git show FETCH_HEAD:log
+        [[ -n "$status" ]] || end_without_answer "the run over $commit ended before the recipe did"
+        printf 'at-github: just %s ended at GitHub with status %s\n' "$1" "$status" >&2
+        exit "$status"
+    done
+    end_without_answer "no answer for $commit within {{ at_github_seconds_waited_for_answer }} seconds; it was pushed as try/$branch and its run may still be going; git last said: ${git_said:-nothing}"

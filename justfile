@@ -11,6 +11,7 @@ mod awake 'just/awake.just'
 mod usage 'just/usage.just'
 mod vendored 'just/vendored.just'
 mod leftovers 'just/leftovers.just'
+import 'just/github.just'
 
 # `just records` runs records::check, the [default] recipe of that module.
 
