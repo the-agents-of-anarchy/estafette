@@ -3,7 +3,7 @@ at_github_seconds_between_asks := "10"
 at_github_seconds_waited_for_answer := "2310"
 at_github_ssh_options_ending_a_dead_line := "-o ConnectTimeout=30 -o ServerAliveInterval=10 -o ServerAliveCountMax=3"
 
-[doc("Run a recipe of this project on GitHub's Linux machines over the tracked and staged files of this worktree as they stand and end with the exit status it had there, by just at-github <recipe> <arguments>: reads the current branch, the tracked files with their uncommitted changes and the new files that are staged, and sends no untracked file; pushes by force to origin, which is public, one commit of that tree as try/<branch>, leaving index, branch and worktree as they are; waits for the answer in tried/<branch> and prints its log; ends a call of git over ssh on a dead line after some 30 seconds unless GIT_SSH_COMMAND is set; refuses a HEAD on no branch, and untracked files that git does not ignore, naming them, so stage what the check needs and ignore the rest; and, where it refuses, where origin refuses the push, where a later push takes try/<branch> or where no answer comes in time, says what stands and ends with a status that no recipe uses")]
+[doc("Run a recipe of this project on GitHub's Linux machines over the tracked and staged files of this worktree as they stand and end with the exit status it had there, by just at-github <recipe> <arguments>: reads the current branch, the tracked files with their uncommitted changes and the new files that are staged, and sends no untracked file; pushes by force to origin, which is public, one commit of that tree as try/<branch>, leaving index, branch and worktree as they are; waits for the answer in tried/<branch> and prints its log; ends a call of git over ssh on a dead line after some 30 seconds unless GIT_SSH_COMMAND is set; refuses a HEAD on no branch, and untracked files that git does not ignore, naming them, so stage what the check needs and ignore the rest; and, where it refuses, where origin refuses the push or is not reached, where a later push takes try/<branch> or where no answer comes in time, says what stands and ends with a status that no recipe uses")]
 [group('verify')]
 [no-exit-message]
 [positional-arguments]
@@ -25,8 +25,14 @@ at-github recipe *arguments:
     tree="$(GIT_INDEX_FILE="$index" git write-tree)"
     words="$(printf '%s\0' "$@" | base64 | tr -d '\n')"
     commit="$(git commit-tree "$tree" -p HEAD -m "just $1, run at GitHub" -m "$words")"
-    git push --quiet --force origin "$commit:refs/heads/try/$branch" \
-        || end_without_answer "origin refused the push of $commit to try/$branch; nothing runs"
+    if ! git_said="$(git push --porcelain --force origin "$commit:refs/heads/try/$branch" 2>&1)"; then
+        case "$git_said" in
+            *$'\n!'* | *'Permission denied ('* | *'ERROR: '*) verdict="origin refused" ;;
+            *) verdict="origin was not reached for" ;;
+        esac
+        end_without_answer "$verdict the push of $commit to try/$branch; git said:
+    $git_said"
+    fi
     printf 'at-github: pushed %s as try/%s, waiting for its answer in tried/%s\n' "$commit" "$branch" "$branch" >&2
     SECONDS=0
     while (( SECONDS < {{ at_github_seconds_waited_for_answer }} )); do
