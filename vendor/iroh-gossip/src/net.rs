@@ -2485,6 +2485,7 @@ pub(crate) mod tests {
     const SEED_OF_THE_SHUFFLE_ANSWER_TEST: u64 = 17;
     const SEED_OF_THE_ONE_WAY_LINK_TEST: u64 = 20;
     const SEED_OF_THE_DIAL_HELD_BACK_TEST: u64 = 18;
+    const SEED_OF_THE_TOPIC_JOINED_AGAIN_TEST: u64 = 19;
     const PAST_THE_CUT_OF_THE_OLDER_SEND_LOOP: Duration = Duration::from_secs(6);
     const THE_LAST_BROADCAST: &[u8] = b"the last broadcast";
     const MOST_BYTES_OF_A_HELD_STREAM: usize = 4096;
@@ -3347,6 +3348,60 @@ pub(crate) mod tests {
             .unwrap();
 
         closed_within_the_bound("the connection of the dial held back", &dialed).await;
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn a_peer_asked_again_before_the_dial_to_it_ends_keeps_the_connection() {
+        let (relay_map, _relay) = relay_running().await;
+        let rng = &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_TOPIC_JOINED_AGAIN_TEST);
+        let topic: TopicId = blake3::hash(b"topic_joined_again").into();
+        let cancel = CancellationToken::new();
+        let starting =
+            Gossip::t_new_with_actor(rng, Default::default(), relay_map.clone(), &cancel);
+        let (gossip, actor, _accepting) = within_close_bound("a gossip member to start", starting)
+            .await
+            .unwrap();
+        let mut actor = ManualActorLoop::new(actor).await;
+        let peer = endpoint_online(rng, relay_map).await;
+        let known = MemoryLookup::new();
+        known.add_endpoint_info(peer.addr());
+        actor.endpoint.address_lookup().unwrap().add(known);
+        let peer_id = peer.id();
+        let subscribe = || {
+            let gossip = gossip.clone();
+            task::spawn(async move { gossip.subscribe(topic, vec![peer_id]).await })
+        };
+        let subscribing = subscribe();
+        actor
+            .steps_until("the peer is asked", |actor| {
+                actor.peers.contains_key(&peer_id)
+            })
+            .await;
+        drop(subscribing.await.unwrap().unwrap());
+        actor
+            .steps_until("the topic is left", |actor| actor.topics.is_empty())
+            .await;
+
+        let subscribing = subscribe();
+        actor
+            .steps_until("the topic is joined again", |actor| {
+                !actor.topics.is_empty()
+            })
+            .await;
+        let _topic = subscribing.await.unwrap().unwrap();
+        let _accepting = task::spawn(async move { (accepted_by(&peer).await, peer) });
+        actor
+            .steps_until("the peer is connected", |actor| {
+                !actor.connection_tasks.is_empty()
+            })
+            .await;
+
+        let peer_state = actor.peers.get(&peer_id);
+        assert!(
+            matches!(peer_state, Some(PeerState::Active { .. })),
+            "{peer_state:?}"
+        );
     }
 
     /// The payload the member of the number broadcasts at the place among its broadcasts of the round.

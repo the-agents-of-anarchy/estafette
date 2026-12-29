@@ -587,14 +587,17 @@ mod test {
     }
 
     #[test]
-    fn a_peer_that_left_every_topic_is_let_go() {
+    fn a_member_that_leaves_before_its_join_is_answered_lets_go_of_the_peer_it_asked() {
         let topic: TopicId = [0u8; 32].into();
-        let mut network = network_joined_through_the_first(0, 3, topic);
-
-        network.command(2, topic, Command::Quit);
+        let mut network = Network::new(Config::default().into(), ChaCha12Rng::seed_from_u64(0));
+        network.insert(0);
+        network.insert_and_join(1, topic, vec![0]);
         network.run_trips(3);
-
         assert_eq!(network.conns(), vec![(0, 1)]);
+
+        network.command(1, topic, Command::Quit);
+
+        assert_eq!(network.conns(), vec![]);
     }
 
     fn read_var<T: FromStr<Err: fmt::Display + fmt::Debug>>(name: &str, default: T) -> T {
