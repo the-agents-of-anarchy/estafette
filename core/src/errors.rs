@@ -321,7 +321,7 @@ impl ErrorCode {
                     FileFault::NotAWholePath
                     | FileFault::NoRegularFile
                     | FileFault::Unreadable { .. }
-                    | FileFault::NameRefused,
+                    | FileFault::NameRefused(_),
                 ..
             })
             | Self::ArgumentNotAName { .. } => "bad_request",

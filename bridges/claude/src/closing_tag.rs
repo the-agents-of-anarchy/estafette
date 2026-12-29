@@ -1,3 +1,5 @@
+use estafette_private_entry::breaks_or_turns_a_line;
+
 pub const ENVELOPE_TAG: &str = "cross-session-message";
 const ESCAPED_OPENING_BRACKET: &str = "<\\";
 const HYPHEN_IN_TAG_NAME: char = '-';
@@ -68,7 +70,6 @@ const FILL_RANGES: &[(u32, u32)] = &[
     (0xad, 0xad),
     (0x34f, 0x34f),
     (0x600, 0x605),
-    (0x61c, 0x61c),
     (0x6dd, 0x6dd),
     (0x70f, 0x70f),
     (0x890, 0x891),
@@ -76,9 +77,9 @@ const FILL_RANGES: &[(u32, u32)] = &[
     (0x115f, 0x1160),
     (0x17b4, 0x17b5),
     (0x180b, 0x180f),
-    (0x200b, 0x200f),
-    (0x202a, 0x202e),
-    (0x2060, 0x206f),
+    (0x200b, 0x200d),
+    (0x2060, 0x2065),
+    (0x206a, 0x206f),
     (0x3164, 0x3164),
     (0xfe00, 0xfe0f),
     (0xfeff, 0xfeff),
@@ -115,7 +116,6 @@ const FILL_RANGES: &[(u32, u32)] = &[
     (0xb, 0xc),
     (0xe, 0x1f),
     (0x7f, 0x9f),
-    (0x2028, 0x2029),
 ];
 
 const HYPHEN_LOOKALIKE_RANGES: &[(u32, u32)] = &[
@@ -166,6 +166,11 @@ fn in_ranges(character: char, ranges: &[(u32, u32)]) -> bool {
         .any(|(first, last)| (*first..=*last).contains(&code_point))
 }
 
+/// Tells whether the harness reads the tag's name as if the character were not there.
+fn is_fill(character: char) -> bool {
+    breaks_or_turns_a_line(character) || in_ranges(character, FILL_RANGES)
+}
+
 /// Tells whether a character may appear inside the envelope tag's name.
 const fn is_name_character(character: char) -> bool {
     character.is_ascii_alphanumeric()
@@ -201,7 +206,7 @@ fn skip_while(characters: &[char], keeps_going: impl Fn(char) -> bool) -> &[char
 fn matches_tag_name_then_boundary(mut remaining: &[char]) -> bool {
     for (position, expected) in ENVELOPE_TAG.chars().enumerate() {
         if position > 0 {
-            remaining = skip_while(remaining, |character| in_ranges(character, FILL_RANGES));
+            remaining = skip_while(remaining, is_fill);
         }
         let Some((first, after)) = remaining.split_first() else {
             return false;
@@ -523,7 +528,11 @@ mod tests {
     #[test]
     fn spec_3_12_harness_2_1_319_every_fill_range_of_the_harness_is_skipped_inside_the_tag_name() {
         let (first_letter, rest_of_name) = ENVELOPE_TAG.split_at(1);
-        for fill in first_and_last_characters_of(&HARNESS_FILL_RANGES) {
+        let every_fill = HARNESS_FILL_RANGES
+            .iter()
+            .flat_map(|(first, last)| *first..=*last)
+            .filter_map(char::from_u32);
+        for fill in every_fill {
             assert_rewritten_to_an_escaped_opening_bracket(&format!(
                 "</{first_letter}{fill}{rest_of_name}>"
             ));

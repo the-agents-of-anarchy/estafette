@@ -158,6 +158,11 @@ fn a_file_goes_to_a_member_points_3_4_6_and_7_a_file_stands_whole_at_its_receive
 /// A name as people give them: an accent typed as a mark of its own, and signs joined into one.
 const NAME_WITH_MARKS_THAT_JOIN: &str =
     "re\u{301}sume\u{301} \u{1f469}\u{200d}\u{1f4bb}\u{fe0f}.txt";
+/// Every end of a range of characters that break a line or turn its direction (point 6).
+const DISTURBERS_OF_A_LINE: [char; 9] = [
+    '\u{61c}', '\u{200e}', '\u{200f}', '\u{2028}', '\u{2029}', '\u{202a}', '\u{202e}', '\u{2066}',
+    '\u{2069}',
+];
 /// What a sender is told of a file that its receiver could not write (point 9).
 const NOT_WRITTEN: &str = "That member's estafette could not write the file on its machine, so it does not have it. Tell that member by `send`, and send the file again once its disk takes it.";
 /// The most bytes of a file that goes to a member (point 5).
@@ -383,10 +388,10 @@ fn a_file_goes_to_a_member_points_3_to_6_what_is_no_file_to_send_is_refused_by_i
     for path in [root.join("missing"), root.join("n".repeat(256))] {
         cases.push((shown(&path), "bad_request", unreadable(&path)));
     }
-    for character in ['\n', '\u{7f}'] {
+    for character in DISTURBERS_OF_A_LINE.into_iter().chain(['\n', '\u{7f}']) {
         let path = shown(&met.file_of(&format!("two{character}parts"), b"x"));
         let told = format!(
-            "no file goes under the name of {path}, which holds a line break or another control character. Give the file another name."
+            "no file goes under the name of {path}, which holds a control character, or one that breaks a line or turns its direction. Give the file another name."
         );
         cases.push((path, "bad_request", told));
     }
@@ -405,6 +410,9 @@ fn a_file_goes_to_a_member_points_3_to_6_what_is_no_file_to_send_is_refused_by_i
             json!({ "code": code, "message": format!("{NOT_TRIED}{told}") })
         );
     }
+    let path = met.file_of("notes", b"for carol");
+    let to_nobody = send_file(&mut met.pair.amy, CAROL, &path);
+    assert_eq!(to_nobody["code"], json!("name_unknown"), "{to_nobody}");
     assert_eq!(files_sent_before_a_message(&mut met), 0);
     assert!(!met.received_files().exists());
 }
@@ -430,7 +438,8 @@ fn a_file_goes_to_a_member_point_6_a_name_that_would_leave_its_directory_or_brea
         .to_string();
     let too_long = "n".repeat(256);
 
-    for name in [
+    let disturbing = DISTURBERS_OF_A_LINE.map(|character| format!("a{character}b"));
+    for name in disturbing.iter().map(String::as_str).chain([
         "",
         ".",
         "..",
@@ -443,7 +452,7 @@ fn a_file_goes_to_a_member_point_6_a_name_that_would_leave_its_directory_or_brea
         "a\u{85}b",
         "a\0",
         &too_long,
-    ] {
+    ]) {
         let refused = met.answer_of_bob(&sealed(name));
 
         assert!(!refused.accepted, "{name:?}");

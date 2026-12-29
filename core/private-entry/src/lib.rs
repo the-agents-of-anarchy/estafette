@@ -5,6 +5,7 @@ mod files;
 #[cfg(test)]
 #[path = "../../tests/common/fresh_directory.rs"]
 mod fresh_directory;
+mod line_characters;
 mod modes;
 mod open_files;
 #[cfg(test)]
@@ -29,6 +30,7 @@ pub use files::{
     numbered_temporary_path, open_without_waiting, remove_file_if_present, with_cleanup_outcome,
     write_atomically, write_atomically_where, write_new_file_atomically, write_new_file_by_way_of,
 };
+pub use line_characters::breaks_or_turns_a_line;
 pub use modes::{OWNER_ONLY_FILE_MODE, PERMISSION_BITS_MASK};
 pub use open_files::{OPEN_FILES_ENOUGH_FOR_A_LONG_SESSION, raise_open_file_limit};
 pub use shell_word::shell_word;

@@ -1,5 +1,6 @@
 //! A file as its sender reads it: opened once, judged by what was opened, and refused with what to do.
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -8,7 +9,7 @@ use estafette_private_entry::open_without_waiting;
 
 use crate::argument_shown::path_shown_in_a_refusal;
 use crate::errors::NOTHING_WAS_SENT;
-use crate::file_name::FileName;
+use crate::file_name::{FileName, NoNameOfAFile};
 use crate::wire::MESSAGE_BODY_LIMIT_BYTES;
 
 /// A file read whole, which goes to a member under its name.
@@ -38,7 +39,13 @@ pub enum FileFault {
         bytes: u64,
     },
     /// No member takes a file under the last part of its path.
-    NameRefused,
+    NameRefused(NoNameOfAFile),
+}
+
+impl From<NoNameOfAFile> for FileFault {
+    fn from(refusal: NoNameOfAFile) -> Self {
+        Self::NameRefused(refusal)
+    }
 }
 
 impl From<io::Error> for FileFault {
@@ -71,8 +78,9 @@ fn read_whole(path: &Path) -> Result<FileToSend, FileFault> {
     }
     let name = path
         .file_name()
-        .and_then(|name| FileName::try_from(name.to_str()?).ok())
-        .ok_or(FileFault::NameRefused)?;
+        .and_then(OsStr::to_str)
+        .ok_or(NoNameOfAFile::LeavesItsDirectory)
+        .and_then(FileName::try_from)?;
     let limit = bytes_of(MESSAGE_BODY_LIMIT_BYTES);
     let mut contents = Vec::new();
     file.take(limit.saturating_add(1))
@@ -110,12 +118,52 @@ impl fmt::Display for FileNotSent {
                 formatter,
                 "{path} holds {bytes} bytes, over the limit of {MESSAGE_BODY_LIMIT_BYTES}. Send it in parts."
             ),
-            FileFault::NameRefused => write!(
+            FileFault::NameRefused(refusal) => write!(
                 formatter,
-                "no file goes under the name of {path}, which holds a line break or another control character. Give the file another name."
+                "no file goes under the name of {path}, which {refusal}. Give the file another name."
             ),
         }
     }
 }
 
 impl std::error::Error for FileNotSent {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::each_arm::assert_each_arm;
+
+    #[test]
+    fn a_file_goes_to_a_member_point_6_each_name_that_is_refused_is_told_by_its_own_cause() {
+        let too_long = "é".repeat(128);
+        let cases = [
+            (
+                "two\nlines",
+                "holds a control character, or one that breaks a line or turns its direction",
+            ),
+            (
+                too_long.as_str(),
+                "ends in a name of 256 bytes, over the limit of 255",
+            ),
+            ("", "ends in the name of no file"),
+        ];
+
+        let told = |name: &&str| {
+            FileNotSent {
+                path: "/home/amy/a file".into(),
+                fault: FileName::try_from(*name).unwrap_err().into(),
+            }
+            .to_string()
+        };
+        assert_each_arm(
+            &cases.map(|(name, why)| {
+                (
+                    name,
+                    format!("Nothing was sent: no file goes under the name of /home/amy/a file, which {why}. Give the file another name."),
+                )
+            }),
+            told,
+            cases.len(),
+        );
+    }
+}
