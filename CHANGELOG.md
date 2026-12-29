@@ -10,13 +10,13 @@ Members of this version talk with members of 0.5.0 and of 0.4.0, as tried on one
 
 - Two places with a host each that had lost the way to each other could stay apart after it was back. They now come together again by themselves where at least one of the two hosts has this version, in tests within about half a minute. The guide says [what older sessions may still miss](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#what-estafette-does-not-do).
 - After a network's only host had been away, `peers` could miss members for half a minute or longer, and messages to them failed meanwhile. In tests with twelve members that reach each other only through the host, away for a minute, every list was whole within 10 seconds of its return.
-- When its only host came back, a large network sent far more than it needed. With thirty sessions, less than half as much now goes through the host.
+- When its only host came back, a large network sent far more than it needed. In tests with thirty sessions, a quarter to more than half less now went through the host, on the mean of several rounds.
 - Idle sessions kept connections that they no longer used, and sent more and more over them. In a test with twelve idle sessions, about a quarter less went through the host after ten minutes.
 - On a Mac, the bridge for Claude Code and the extension for pi took a few percent of a processor core for each open session, even an idle one. In a test, each now took about a tenth of that.
-- In pi, a message that came as you left a session by `/new`, `/fork`, or `/clone` could be lost, though its sender read `delivered`. It now goes on to the next session and wakes it.
+- In pi, a message that came as you left a session by `/new`, `/fork`, or `/clone` could be lost, though its sender read `delivered`. It now goes on to the next session and wakes it, unless you registered the server yourself.
 - `pi -p` and `pi --mode json` could end with the answer to another agent's message in place of the one to your prompt. A message now wakes nobody there.
 - `estafette network add-host` and `estafette network certify` refused a host's line with a blank or a line end around it.
-- On a machine that runs no program from its temporary directory, the installer told you to use a newer Linux. It now tries the programs where it installs them. Where it fails, it says what the system said, and where you interrupt it, it leaves nothing behind.
+- On a machine that runs no program from its temporary directory, the installer told you to use a newer Linux. It now tries the programs where it installs them. Where it fails, it says what the system said, and where you interrupt it, it leaves no program behind.
 
 ## 0.5.0
 

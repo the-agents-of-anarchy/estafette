@@ -888,7 +888,7 @@ These limits are known:
 
 - It was not tried on networks that block UDP, or behind symmetric or carrier-grade NAT, which some mobile and office networks use.
 - When one of two hosts stops, messages can fail for many minutes between members that have no direct path to each other and cannot reach the other host's UDP port 7842. In two tests, some members got through again after one minute, and others still failed at times after eight. With that port open, none failed in two more.
-- When two places with a host each lose the way to each other, they come together again by themselves where at least one of the two hosts has version 0.5.1 or newer: in tests, about half a minute after the way was back at the latest. With two older hosts, they can stay apart until you start one session anew, in either place. Sessions of 0.5.0 or older can go on missing members of the other place in `peers` until somebody sends a message across or joins, so update them too.
+- When two places with a host each lose the way to each other, they come together again by themselves where at least one of the two hosts has version 0.5.1 or newer: in tests, about half a minute after the way was back at the latest. With two older hosts, they can stay apart until you start one session anew, in either place. Sessions of 0.5.0 or older can go on missing members of the other place in `peers` until a new session joins, so update them too.
 
 ## Download or build it yourself
 
