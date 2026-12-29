@@ -654,7 +654,7 @@ To remove it:
 pi remove https://github.com/the-agents-of-anarchy/estafette
 ```
 
-After either, type `/reload` in the sessions that are open. The program is updated separately, by [these steps](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version).
+After either, type `/reload` in the sessions that are open. The program is updated separately, by [these steps](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version); where you hand a session its key in `ESTAFETTE_KEY`, it must be newer than 0.4.0, or the extension does not start it and says so.
 
 To give `estafette mcp` a network's name or other options, register the server yourself:
 
