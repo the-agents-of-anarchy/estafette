@@ -1658,7 +1658,7 @@ pub(super) mod tests {
         assert_eq!(ended, [false, false, true, false, false, true, false]);
     }
 
-    /// Spec/each-host-is-known-by-itself.md, points 6 and 9: a host never heard has been silent since the node began to listen, a host not known before included; but the first host of all that a node learns of ends no silence, as in a network of one host.
+    /// Spec/each-host-is-known-by-itself.md, points 6 and 9: a host never heard has been silent since the node first began to listen, a host not known before included and the only one the node's file names too; but the first host that a node learns of where its file names none ends no silence.
     #[tokio::test]
     async fn each_host_is_known_by_itself_9_a_host_never_heard_was_silent_since_the_node_began_to_listen()
      {
@@ -1671,34 +1671,43 @@ pub(super) mod tests {
             (20, HOST_SEED, HOST_RELAY),
             (0, SECOND_HOST_SEED, SECOND_HOST_RELAY),
         ];
+        let soon_after_the_last_join = [(1, HOST_SEED, HOST_RELAY)];
         let both = [
             (HOST_SEED, HOST_RELAY),
             (SECOND_HOST_SEED, SECOND_HOST_RELAY),
         ];
-        for (named, listens, records, expected) in [
+        for (named, joined_after, records, expected) in [
             (
                 &both[..],
-                true,
+                &[0][..],
                 &steady_then_new[..],
                 &[false, false, true][..],
             ),
             (
                 &both[..1],
-                true,
+                &[0],
                 &steady_then_new[..],
                 &[false, false, true][..],
             ),
+            (&both[..1], &[0], &alone_for_long[..1], &[true][..]),
+            (
+                &both[..1],
+                &[0, 9],
+                &soon_after_the_last_join[..],
+                &[true][..],
+            ),
             (
                 &both[..],
-                false,
+                &[],
                 &steady_then_new[..],
                 &[false, false, false][..],
             ),
-            (&[], true, &alone_for_long[..], &[false, true][..]),
+            (&[], &[0], &alone_for_long[..], &[false, true][..]),
         ] {
             let known_hosts = hosts_at(named);
             let clock = StandingClock::standing_now();
-            if listens {
+            for seconds_later in joined_after {
+                clock.move_forward(Duration::from_secs(*seconds_later));
                 known_hosts.listen_from(clock.world_now());
             }
 
@@ -1707,10 +1716,28 @@ pub(super) mod tests {
             assert_eq!(
                 ended,
                 expected,
-                "{} hosts named, listening: {listens}",
+                "{} hosts named, joined after {joined_after:?}",
                 named.len()
             );
         }
+    }
+
+    /// Spec/each-host-is-known-by-itself.md, point 6: a host that has its relay in common with another, as one whose key was made anew has with its old key, finds the other there and never itself.
+    #[test]
+    fn each_host_is_known_by_itself_6_a_host_never_finds_itself_at_a_relay_it_has_in_common_with_a_silent_one()
+     {
+        let known_hosts = hosts_at(&[(HOST_SEED, HOST_RELAY), (SECOND_HOST_SEED, HOST_RELAY)]);
+        let clock = StandingClock::standing_now();
+        known_hosts.listen_from(clock.world_now());
+        clock.move_forward(PARTED_FROM_A_HOST_AFTER);
+
+        let found = known_hosts.silent_hosts_at(
+            &relay_url(HOST_RELAY),
+            secret_key(HOST_SEED).public(),
+            clock.world_now(),
+        );
+
+        assert_eq!(found, [secret_key(SECOND_HOST_SEED).public()]);
     }
 
     /// Spec/each-host-is-known-by-itself.md, points 1 and 2: a relay that two hosts have is down or in use for both, also for a host learned at it while it is down.
