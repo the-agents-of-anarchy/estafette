@@ -907,17 +907,17 @@ pub(super) mod tests {
     use crate::node::direct_requests::{DirectAnswer, DirectContact, DirectOutcome, DirectRequest};
     use crate::node::known_hosts::KnownHosts;
     use crate::node::presence::tests::{
-        BUILT_FIRST_PAUSE_BETWEEN_DIALS, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, HOST_SEED, KIND,
-        LOOKUP_REPLACED, MARKER_SEED, Member, MemberPlan, NEIGHBOR_DOWN, NEIGHBOR_UP, OWNER_SEED,
-        PAYLOAD_BROADCAST, PAYLOAD_WAIT, PEER, PRESENCE_KIND, PRESENCE_REQUEST_KIND, SECOND_HANDLE,
-        SECOND_PUBLIC, SECOND_SEED, SEQ, SPEC_OBSERVER_WAIT, SPEC_RECORD_INTERVAL,
-        SPEC_TURN_INTERVAL, Scratch, THIRD_HANDLE, THIRD_PUBLIC, THIRD_SEED, TS,
-        TWO_RECORDS_OF_A_HOST, UNREACHABLE_KIND, UnansweredDial, WITNESS_HANDLE, WITNESS_SEED,
-        Witness, answering_every_dial, bind, card, config_with_hosts, dials_noted_from,
-        entry_meeting_within, entry_wait_missed, frozen_clock, idle_presence_loop, inbox_frames,
-        infrastructure_of, joined_and_asked_for_presence, keys, lookup_entry,
-        member_that_learned_a_host, message_to, presence_from, presence_request_by, relay_url,
-        second_reader_of, settable_clock, short_peer_id, spawn_member, start_members,
+        BUILT_FIRST_PAUSE_BETWEEN_DIALS, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED,
+        HALF_A_SECOND_BETWEEN_ANSWERS, HOST_SEED, KIND, LOOKUP_REPLACED, MARKER_SEED, Member,
+        MemberPlan, NEIGHBOR_DOWN, NEIGHBOR_UP, OWNER_SEED, PAYLOAD_BROADCAST, PAYLOAD_WAIT, PEER,
+        PRESENCE_KIND, PRESENCE_REQUEST_KIND, SECOND_HANDLE, SECOND_PUBLIC, SECOND_SEED, SEQ,
+        SPEC_OBSERVER_WAIT, SPEC_RECORD_INTERVAL, SPEC_TURN_INTERVAL, Scratch, THIRD_HANDLE,
+        THIRD_PUBLIC, THIRD_SEED, TS, TWO_RECORDS_OF_A_HOST, UNREACHABLE_KIND, UnansweredDial,
+        WITNESS_HANDLE, WITNESS_SEED, Witness, answering_every_dial, bind, card, config_with_hosts,
+        dials_noted_from, entry_meeting_within, entry_wait_missed, frozen_clock,
+        idle_presence_loop, inbox_frames, infrastructure_of, joined_and_asked_for_presence, keys,
+        lookup_entry, member_that_learned_a_host, message_to, presence_from, presence_request_by,
+        relay_url, second_reader_of, settable_clock, short_peer_id, spawn_member, start_members,
         start_members_reaching, status_within, taken_through, unreachable_about,
         wake_ready_at_once, woken_by,
     };
@@ -4005,8 +4005,10 @@ pub(super) mod tests {
         drop(scratch);
     }
 
-    /// A session started while the only host was away and the returned host it joined through, neither known to anybody else, the session's handle assigned on the clock it stands on.
-    async fn session_beside_the_returned_host(scratch: &Scratch) -> (Member, Witness) {
+    /// A session started while the only host was away and the returned host it joined through, neither known to anybody else, the session's handle assigned on the clock it stands on, which comes third.
+    async fn session_beside_the_returned_host(
+        scratch: &Scratch,
+    ) -> (Member, Witness, StandingClock) {
         let clock = StandingClock::standing_an_hour_ahead();
         let (record, mut events) = recorded_events();
         let (endpoint, starting) = spawn_member(
@@ -4022,7 +4024,7 @@ pub(super) mod tests {
         clock
             .moved_by_the_span_a_waiter_waits("the observer wait", SPEC_OBSERVER_WAIT)
             .await;
-        (starting.await.unwrap(), host)
+        (starting.await.unwrap(), host, clock)
     }
 
     /// Waits until each of the members of the first three seeds lists the two others online.
@@ -4079,7 +4081,7 @@ pub(super) mod tests {
             last_heard,
         )
         .await;
-        let (third, mut host) = session_beside_the_returned_host(&scratch).await;
+        let (third, mut host, _clock) = session_beside_the_returned_host(&scratch).await;
         for member in [&first, &second] {
             member.clock.move_forward(TWO_RECORDS_OF_A_HOST);
         }
@@ -4114,7 +4116,8 @@ pub(super) mod tests {
             last_heard,
         )
         .await;
-        let (third, mut host) = session_beside_the_returned_host(&scratch).await;
+        let (third, mut host, clock_of_the_third) =
+            session_beside_the_returned_host(&scratch).await;
         first.holds_its_rebind_back().await;
         relay_up.store(true, std::sync::atomic::Ordering::SeqCst);
         first.clock.move_forward(SPEC_LOOK_INTERVAL);
@@ -4132,6 +4135,12 @@ pub(super) mod tests {
             last_heard.saturating_add(SPEC_DEAF_TIMEOUT.as_secs()),
         )
         .await;
+        clock_of_the_third
+            .moved_by_the_span_a_waiter_waits(
+                "the Presence owed to the member that asked",
+                HALF_A_SECOND_BETWEEN_ANSWERS,
+            )
+            .await;
 
         lists_whole([&first.member, &second.member, &third]).await;
         drop(scratch);
@@ -4842,6 +4851,8 @@ pub(super) mod tests {
                 presence_request(card(WITNESS_SEED), wall_clock_ms()),
             )
             .await;
+        recorded_until_about(&mut first.events, PAYLOAD_ACCEPTED, WITNESS_SEED).await;
+        first.clock.move_forward(HALF_A_SECOND_BETWEEN_ANSWERS);
 
         recorded_until(
             &mut first.events,

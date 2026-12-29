@@ -1,4 +1,4 @@
-//! What this node announces of itself, when and under which seq: its linked card, a new state of it held back until it may go out, a seq above the last whatever the wall clock does, a changed address announced no sooner than the re-announce interval, and which presence requests and rumors call for a Presence.
+//! What this node announces of itself, when and under which seq: its linked card, a new state of it held back until it may go out, a seq above the last whatever the wall clock does, a changed address announced no sooner than the re-announce interval, a Presence owed to others going out once for all of them, and which presence requests and rumors call for a Presence.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -7,12 +7,15 @@ use tokio::time::Instant;
 
 use crate::card::PublicMapping;
 use crate::clock::later_by;
+use crate::node::doubled_key::SHOWS_LIFE_AGAIN_AFTER;
 use crate::payload::PayloadDropRule;
 use crate::peers::{is_within_announcement_max_age, is_within_announcement_max_age_ahead};
 use crate::shown_card::{CardRefused, CardText, LinkedCard};
 use crate::wire::{self, Addr, PresenceRequest};
 
 const REANNOUNCE_INTERVAL: Duration = Duration::from_millis(2000);
+/// The shortest time from a Presence to the next one sent for presence requests alone, which serves everybody who asked meanwhile.
+const ANSWER_INTERVAL: Duration = Duration::from_millis(500);
 /// The longest a node goes without a look at its linked card, and the shortest time between two states of it going out.
 const CARD_INTERVAL: Duration = Duration::from_secs(10);
 
@@ -138,6 +141,28 @@ struct Announced {
     at: Instant,
 }
 
+/// Whom this node owes a Presence though its address stands, each served by the next one that goes out, whatever it goes out for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OwedTo {
+    /// Whoever asked every member for a Presence.
+    Askers,
+    /// A card that lost sight of this node.
+    CardThatLostSight,
+    /// An earlier session of this node's key, which leaves at the second Presence it hears of this one, but for one of an older version.
+    EarlierSession,
+}
+
+impl OwedTo {
+    /// How long after this node's last Presence the one owed goes out.
+    const fn span_after_the_last(self) -> Duration {
+        match self {
+            Self::Askers => ANSWER_INTERVAL,
+            Self::CardThatLostSight => REANNOUNCE_INTERVAL,
+            Self::EarlierSession => SHOWS_LIFE_AGAIN_AFTER,
+        }
+    }
+}
+
 /// What a change of this node's address or a Presence owed calls for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReannounceStep {
@@ -146,12 +171,12 @@ pub(super) enum ReannounceStep {
     AnnounceAt(Instant),
 }
 
-/// The seq and address of this node's announcements, the seq of the latest Departure another session of its key sent, whether a Presence is owed though the address stands, and the instant a put-off announcement falls due.
+/// The seq and address of this node's announcements, the seq of the latest Departure another session of its key sent, when a Presence is owed though the address stands, and the instant a put-off announcement falls due.
 #[derive(Default)]
 pub(super) struct Announcer {
     last: Option<Announced>,
     departure_of_another_session: Option<u64>,
-    is_presence_owed: bool,
+    owed_at: Option<Instant>,
     put_off_until: Option<Instant>,
 }
 
@@ -174,20 +199,22 @@ impl Announcer {
         self.last.as_ref().map(|last| last.seq)
     }
 
-    /// The instant that long after the last Presence this node sent, none before the first.
-    pub(super) fn after_the_last(&self, span: Duration) -> Option<Instant> {
-        self.last.as_ref().map(|last| later_by(last.at, span))
-    }
-
-    /// Notes that a card lost sight of this node, which owes it a Presence though its address stands.
-    pub(super) const fn owe_presence(&mut self) {
-        self.is_presence_owed = true;
+    /// Notes that a Presence is owed though the address stands: at once before the first one, else its span after the last, and never later than one owed or put off already.
+    pub(super) fn owe_presence(&mut self, to: OwedTo, now: Instant) {
+        let due = self
+            .last
+            .as_ref()
+            .map_or(now, |last| later_by(last.at, to.span_after_the_last()));
+        self.owed_at = [Some(due), self.owed_at, self.put_off_until]
+            .into_iter()
+            .flatten()
+            .min();
     }
 
     /// Remembers the Presence just sent as the last one, which settles a Presence owed and ends any put-off announcement.
     pub(super) fn record(&mut self, seq: u64, addr: Addr, at: Instant) {
         self.last = Some(Announced { seq, addr, at });
-        self.is_presence_owed = false;
+        self.owed_at = None;
         self.put_off_until = None;
     }
 
@@ -210,17 +237,19 @@ impl Announcer {
 
     /// Whether a Presence is owed or the current address differs from the last announced one, and when it may be announced.
     pub(super) fn reannounce_step(&self, current: &Addr, now: Instant) -> ReannounceStep {
-        let Some(last) = &self.last else {
-            return ReannounceStep::Unchanged;
-        };
-        if last.addr == *current && !self.is_presence_owed {
-            return ReannounceStep::Unchanged;
-        }
-        let earliest = later_by(last.at, REANNOUNCE_INTERVAL);
-        if now >= earliest {
-            ReannounceStep::AnnounceNow
-        } else {
-            ReannounceStep::AnnounceAt(earliest)
+        let changed_address_due = self
+            .last
+            .as_ref()
+            .filter(|last| last.addr != *current)
+            .map(|last| later_by(last.at, REANNOUNCE_INTERVAL));
+        match [self.owed_at, changed_address_due]
+            .into_iter()
+            .flatten()
+            .min()
+        {
+            None => ReannounceStep::Unchanged,
+            Some(due) if now >= due => ReannounceStep::AnnounceNow,
+            Some(due) => ReannounceStep::AnnounceAt(due),
         }
     }
 }

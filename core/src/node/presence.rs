@@ -16,11 +16,11 @@ use tokio::time::Instant;
 
 use super::addresses::{endpoint_id, lookup_replaced_event, replace_lookup_entry};
 use super::announcements::{
-    Announcer, CardPace, HeardPresenceRequests, OwnPublic, ReannounceStep, RequestSeqs,
+    Announcer, CardPace, HeardPresenceRequests, OwedTo, OwnPublic, ReannounceStep, RequestSeqs,
     rumor_admission,
 };
 use super::direct_requests::{DirectAnswer, DirectRequest, DirectRequester, send_in_background};
-use super::doubled_key::{DoubledKey, HeardOfAnother, LivingSuccessor, SHOWS_LIFE_AGAIN_AFTER};
+use super::doubled_key::{DoubledKey, HeardOfAnother, LivingSuccessor};
 use super::init::{Init, InitAction, InitEvent, PendingHandle};
 use super::known_hosts::{
     KnownHosts, PARTED_AFTER_NO_HOST_FOR, known_host_addresses, seed_lookup_with_known_hosts,
@@ -1329,21 +1329,8 @@ impl PresenceLoop {
                 }
             }
             HeardOfAnother::ASuccessorsWord => self.state.note_the_successor_of_a_stop(),
-            HeardOfAnother::GivingWay => self.show_life_to_an_earlier_session().await,
+            HeardOfAnother::GivingWay => self.owe_presence(OwedTo::EarlierSession).await,
             HeardOfAnother::Nothing => {}
-        }
-    }
-
-    /// Announces this session once more since an earlier one of its key is heard, which leaves at the second Presence it hears of this one, but for one of an older version: at once or as soon as the last lies far enough back, and never later than an announcement that waits already.
-    async fn show_life_to_an_earlier_session(&mut self) {
-        self.announcer.owe_presence();
-        if self.announcer.put_off_until().is_some() {
-            return;
-        }
-        let now = self.monotonic.now();
-        match self.announcer.after_the_last(SHOWS_LIFE_AGAIN_AFTER) {
-            Some(due) if now < due => self.put_off_announcement_until(due, now),
-            Some(_) | None => self.announce_presence().await,
         }
     }
 
@@ -1378,7 +1365,7 @@ impl PresenceLoop {
         .await;
     }
 
-    /// Broadcasts a request that every member announce itself at once, signed by this node's card with a seq above its last request's, after which each it lists that stays silent is asked whether it lives, unless this node is stopping.
+    /// Broadcasts a request that every member announce itself, signed by this node's card with a seq above its last request's, after which each it lists that stays silent is asked whether it lives, unless this node is stopping.
     async fn request_presence(&mut self) {
         if self.state.is_stopping() {
             return;
@@ -1533,12 +1520,12 @@ impl PresenceLoop {
         }
     }
 
-    /// Sends Presence at once for a request within the announcement max age and above its requester's last seq, recording whether the request was taken.
+    /// Owes a Presence for a request within the announcement max age and above its requester's last seq, recording whether the request was taken.
     async fn answer_presence_request(&mut self, request: &PresenceRequest, now_ms: u64) {
         let admitted = self.heard_requests.admit(request, now_ms);
         self.record_admission(request.facts(), admitted, now_ms);
         if admitted.is_ok() {
-            self.announce_presence().await;
+            self.owe_presence(OwedTo::Askers).await;
         }
     }
 
@@ -1635,10 +1622,7 @@ impl PresenceLoop {
                 }
                 Effect::BroadcastUnreachable(card) => self.broadcast_unreachable(card).await,
                 Effect::RequestPresence => self.request_presence().await,
-                Effect::AnnounceSelf => {
-                    self.announcer.owe_presence();
-                    self.reconsider_announcement().await;
-                }
+                Effect::AnnounceSelf => self.owe_presence(OwedTo::CardThatLostSight).await,
                 Effect::DropHeldConnection(card) => {
                     requests.push(DirectRequest::DropHeldConnection(card));
                 }
@@ -1796,7 +1780,13 @@ impl PresenceLoop {
         broadcast_recording_outcome(&self.topic, &self.card_key, payload, &*self.report).await;
     }
 
-    /// Announces a changed address or a Presence owed now, or once the re-announce interval since the last Presence has passed.
+    /// Owes a Presence, which goes out now or as soon as it falls due.
+    async fn owe_presence(&mut self, to: OwedTo) {
+        self.announcer.owe_presence(to, self.monotonic.now());
+        self.reconsider_announcement().await;
+    }
+
+    /// Announces a changed address or a Presence owed now, or once it falls due.
     async fn reconsider_announcement(&mut self) {
         let now = self.monotonic.now();
         match self.announcer.reannounce_step(&self.state.own_addr(), now) {
@@ -1845,7 +1835,7 @@ impl PresenceLoop {
     }
 }
 
-/// A request from the requester's card that every member announce itself at once, carrying the seq; the broadcast signs and macs it.
+/// A request from the requester's card that every member announce itself, carrying the seq; the broadcast signs and macs it.
 pub const fn presence_request(requester: wire::WirePublicKey, seq: u64) -> Payload {
     Payload::PresenceRequest(PresenceRequest {
         v: Version::CURRENT,
@@ -1971,7 +1961,7 @@ pub(super) mod tests {
     use crate::test_vanished::Vanished;
     use crate::test_waits::{
         LOOPBACK_ANY_PORT, OrFailTheTest, PROBE_NONCE, RecordedEvent, TOPIC_JOINED, WaitMissed,
-        answered_within, first_heard_from, first_waiting_from, found_within,
+        answered_within, first_heard_from, first_waiting_from, found_within, next_recorded,
         next_recorded_described, next_recorded_meeting, record_dropping_every_event,
         recorded_events, recorded_until, secret_key, short_id_field, unexpectedly_found_within,
         wall_clock_ms,
@@ -2104,10 +2094,13 @@ pub(super) mod tests {
 
     const FIRST_REQUESTER_SEED: u8 = 72;
     const SECOND_REQUESTER_SEED: u8 = 73;
+    const TWENTY_ASKERS: std::ops::Range<u8> = 120..140;
+    /// How long after a Presence the next one goes out for whoever asked meanwhile, as `each-request-is-answered-to-all` rules it.
+    pub(in crate::node) const HALF_A_SECOND_BETWEEN_ANSWERS: Duration = Duration::from_millis(500);
+    const MORE_THAN_HALF_A_SECOND: Duration = Duration::from_millis(600);
     const REPLAYED_REQUEST_SEQ: u64 = FROZEN_CLOCK_MS - 1;
     const STALE_REQUEST_SEQ: u64 = FROZEN_CLOCK_MS - SPEC_ANNOUNCEMENT_MAX_AGE_MS - 1;
     const FAR_FUTURE_REQUEST_SEQ: u64 = FROZEN_CLOCK_MS + SPEC_ANNOUNCEMENT_MAX_AGE_MS + 1;
-    const ANSWERED_AT_ONCE_WITHIN: Duration = Duration::from_millis(100);
     const HELD_INTRODUCE_SENT_WITHIN: Duration =
         SPEC_JOIN_TIMEOUT_PLUS_OBSERVER_WAIT.saturating_add(INTRODUCE_ROUND_TRIP);
     const OWN_HANDLE_ASSIGNED: &str = "peers.own_handle_assigned";
@@ -5187,33 +5180,187 @@ pub(super) mod tests {
         drop(scratch);
     }
 
+    /// How many Presences the member broadcast from here until it had taken the presence request of the requester with the seq, known by its dropping the requester's older one that the witness relays after it.
+    async fn presences_sent_until_request_taken(
+        (events, witness): (&mut UnboundedReceiver<RecordedEvent>, &Witness),
+        (requester_seed, seq): (u8, u64),
+    ) -> usize {
+        for asked_seq in [seq, seq.saturating_sub(1)] {
+            ask_for_presence(witness, requester_seed, asked_seq).await;
+        }
+        let before = recorded_until_request_dropped_by(events, NOT_ABOVE_REQUESTER_SEQ_RULE).await;
+        broadcasts_of(&before, PRESENCE_KIND).len()
+    }
+
     #[tokio::test]
-    async fn spec_3_16_two_presence_requests_from_one_requester_inside_the_reannounce_interval_are_each_answered_at_once()
+    async fn twenty_members_that_ask_within_one_half_second_are_answered_by_two_presences() {
+        let scratch = Scratch::new("twenty-ask").await;
+        let (_member, mut events, clock, witness) =
+            member_that_may_announce_at_once(&scratch).await;
+
+        let mut at_once = 0;
+        for asker in TWENTY_ASKERS {
+            at_once += presences_sent_until_request_taken(
+                (&mut events, &witness),
+                (asker, FROZEN_CLOCK_MS),
+            )
+            .await;
+        }
+        assert_eq!(at_once, 1, "Presences for twenty requests");
+        clock
+            .moved_by_the_span_a_waiter_waits(
+                "the Presence owed to the askers",
+                HALF_A_SECOND_BETWEEN_ANSWERS,
+            )
+            .await;
+        recorded_until_presence_broadcast(&mut events, SEQ_OF_THE_PRESENCE_PUT_OFF).await;
+
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_member_that_asks_again_is_answered_at_once_600_ms_after_the_last_answer_and_sooner_once_the_half_second_ends()
      {
-        let scratch = Scratch::new("asked-twice").await;
-        let (_member, mut witness) = start_witnessed(
-            &scratch,
-            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
-                .with_clock(frozen_clock(FROZEN_CLOCK_MS)),
-            None,
+        let scratch = Scratch::new("asked-again").await;
+        let (_member, mut events, clock, witness) =
+            member_that_may_announce_at_once(&scratch).await;
+
+        let mut at_once = Vec::new();
+        for (since_the_last_request, seq) in [
+            (Duration::ZERO, FROZEN_CLOCK_MS),
+            (MORE_THAN_HALF_A_SECOND, FROZEN_CLOCK_MS + 2),
+            (Duration::ZERO, FROZEN_CLOCK_MS + 4),
+        ] {
+            clock.move_forward(since_the_last_request);
+            at_once.push(
+                presences_sent_until_request_taken(
+                    (&mut events, &witness),
+                    (FIRST_REQUESTER_SEED, seq),
+                )
+                .await,
+            );
+        }
+        clock
+            .moved_by_the_span_a_waiter_waits(
+                "the Presence owed to the asker",
+                HALF_A_SECOND_BETWEEN_ANSWERS,
+            )
+            .await;
+        recorded_until_presence_broadcast(&mut events, FROZEN_CLOCK_MS + 3).await;
+
+        assert_eq!(at_once, [1, 1, 0]);
+        drop(scratch);
+    }
+
+    /// A member that has answered one request and owes the asker of a second one a Presence, its run record, the clock it stands on and the witness that is its neighbor.
+    async fn member_that_owes_an_asker(
+        scratch: &Scratch,
+    ) -> (
+        Member,
+        UnboundedReceiver<RecordedEvent>,
+        StandingClock,
+        Witness,
+    ) {
+        let (member, mut events, clock, witness) = member_that_may_announce_at_once(scratch).await;
+        let mut at_once = Vec::new();
+        for asker in [FIRST_REQUESTER_SEED, SECOND_REQUESTER_SEED] {
+            at_once.push(
+                presences_sent_until_request_taken(
+                    (&mut events, &witness),
+                    (asker, FROZEN_CLOCK_MS),
+                )
+                .await,
+            );
+        }
+        assert_eq!(at_once, [1, 0]);
+        (member, events, clock, witness)
+    }
+
+    /// How many Presences the member broadcasts from here though nobody asks, once its clock has passed every instant at which one could be owed.
+    async fn presences_still_owed(
+        (events, witness): (&mut UnboundedReceiver<RecordedEvent>, &Witness),
+        clock: &StandingClock,
+    ) -> usize {
+        clock.move_forward(SPEC_REANNOUNCE_INTERVAL);
+        ask_for_presence(witness, FIRST_REQUESTER_SEED, REPLAYED_REQUEST_SEQ - 1).await;
+        let before = recorded_until_request_dropped_by(events, NOT_ABOVE_REQUESTER_SEQ_RULE).await;
+        broadcasts_of(&before, PRESENCE_KIND).len()
+    }
+
+    #[tokio::test]
+    async fn a_presence_sent_as_a_client_attaches_serves_whoever_asked_before_it() {
+        let scratch = Scratch::new("served-by-another").await;
+        let (member, mut events, clock, witness) = member_that_owes_an_asker(&scratch).await;
+
+        let _client = attached_client(&member).await;
+        recorded_until_presence_broadcast(&mut events, SEQ_OF_THE_PRESENCE_PUT_OFF).await;
+
+        assert_eq!(
+            presences_still_owed((&mut events, &witness), &clock).await,
+            0
+        );
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn one_presence_serves_an_asker_and_a_card_that_lost_sight_of_the_member_before_it() {
+        let scratch = Scratch::new("serves-both").await;
+        let (member, mut events, clock, witness) = member_that_may_announce_at_once(&scratch).await;
+        presences_sent_until_request_taken(
+            (&mut events, &witness),
+            (FIRST_REQUESTER_SEED, FROZEN_CLOCK_MS),
         )
         .await;
-        witness
-            .payload_where(PAYLOAD_WAIT, presence_from(FIRST_SEED))
+
+        member.owes_a_presence();
+        next_recorded(&mut events, PRESENCE_DEFERRED)
             .await
-            .expect("a Presence from the first member on the witness's topic");
-
-        ask_for_presence(&witness, FIRST_REQUESTER_SEED, FROZEN_CLOCK_MS).await;
-        let first_answer = witness
-            .payload_where(ANSWERED_AT_ONCE_WITHIN, presence_from(FIRST_SEED))
+            .or_fail_the_test();
+        let at_once = presences_sent_until_request_taken(
+            (&mut events, &witness),
+            (SECOND_REQUESTER_SEED, FROZEN_CLOCK_MS),
+        )
+        .await;
+        clock
+            .moved_by_the_span_a_waiter_waits(
+                "the Presence owed to both",
+                HALF_A_SECOND_BETWEEN_ANSWERS,
+            )
             .await;
-        ask_for_presence(&witness, FIRST_REQUESTER_SEED, FROZEN_CLOCK_MS + 1).await;
-        let second_answer = witness
-            .payload_where(ANSWERED_AT_ONCE_WITHIN, presence_from(FIRST_SEED))
-            .await;
+        recorded_until_presence_broadcast(&mut events, SEQ_OF_THE_PRESENCE_PUT_OFF).await;
 
-        assert_eq!(presence_fields(first_answer), (FROZEN_CLOCK_MS + 1, false));
-        assert_eq!(presence_fields(second_answer), (FROZEN_CLOCK_MS + 2, false));
+        assert_eq!(at_once, 0);
+        assert_eq!(
+            presences_still_owed((&mut events, &witness), &clock).await,
+            0
+        );
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_member_that_stops_sends_no_presence_it_owes_an_asker() {
+        let scratch = Scratch::new("stops-owing").await;
+        let (member, mut events, clock, witness) = member_that_owes_an_asker(&scratch).await;
+
+        member.node.start_stopping();
+        let before_the_departure = recorded_until(
+            &mut events,
+            PAYLOAD_BROADCAST,
+            |fields| fields.contains(&(KIND, serde_json::Value::from(DEPARTURE_KIND))),
+            PAYLOAD_WAIT,
+        )
+        .await
+        .or_fail_the_test()
+        .0;
+
+        assert_eq!(
+            broadcasts_of(&before_the_departure, PRESENCE_KIND),
+            Vec::<crate::event::EventFields>::new()
+        );
+        assert_eq!(
+            presences_still_owed((&mut events, &witness), &clock).await,
+            0
+        );
         drop(scratch);
     }
 
@@ -6943,32 +7090,42 @@ pub(super) mod tests {
         }
     }
 
+    /// Whom a Presence can be owed, with how long after the last one it goes out for each.
+    const OWED_TO_EACH: [(OwedTo, Duration); 3] = [
+        (OwedTo::Askers, HALF_A_SECOND_BETWEEN_ANSWERS),
+        (OwedTo::CardThatLostSight, SPEC_REANNOUNCE_INTERVAL),
+        (OwedTo::EarlierSession, Duration::from_millis(2500)),
+    ];
+
     #[test]
-    fn spec_d20_a_presence_owed_is_announced_once_though_the_address_stands_no_sooner_than_the_reannounce_interval()
+    fn spec_d20_a_presence_owed_to_several_goes_out_once_though_the_address_stands_when_the_first_of_them_is_due()
      {
         let origin = Instant::now();
         for case in 0..PROPERTY_CASES {
             let mut draws = Draws::seeded(case);
             let mut announcer = Announcer::default();
             let address = drawn_addr(&mut draws);
-            let interval_over = origin + SPEC_REANNOUNCE_INTERVAL;
-            let now = origin + Duration::from_millis(draws.below(STEPS_UNTIL_NOW));
             announcer.record(1, address.clone(), origin);
+            let owed_to = [draws.pick(&OWED_TO_EACH), draws.pick(&OWED_TO_EACH)];
+            let due = origin + owed_to[0].1.min(owed_to[1].1);
+            let now = origin + Duration::from_millis(draws.below(STEPS_UNTIL_NOW));
 
-            announcer.owe_presence();
+            for (to, _span) in owed_to {
+                announcer.owe_presence(to, now);
+            }
             let owed = announcer.reannounce_step(&address, now);
             announcer.record(2, address.clone(), now);
             let settled = announcer.reannounce_step(&address, now + SPEC_REANNOUNCE_INTERVAL);
 
-            let expected = if now >= interval_over {
+            let expected = if now >= due {
                 ReannounceStep::AnnounceNow
             } else {
-                ReannounceStep::AnnounceAt(interval_over)
+                ReannounceStep::AnnounceAt(due)
             };
             assert_eq!(
                 (owed, settled),
                 (expected, ReannounceStep::Unchanged),
-                "case {case}"
+                "case {case}: {owed_to:?}"
             );
         }
     }

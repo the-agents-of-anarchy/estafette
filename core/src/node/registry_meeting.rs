@@ -300,11 +300,12 @@ pub(super) mod tests {
     use crate::node::direct_requests::{DirectContact, DirectOutcome};
     use crate::node::presence::Wake;
     use crate::node::presence::tests::{
-        DEPARTURE_KIND, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, FROZEN_CLOCK_MS, HOST_RELAY,
-        HOST_SEED, KIND, LARGEST_DATAGRAM_BYTES, MARKER_SEED, Member, MemberPlan, NEIGHBOR_DOWN,
-        NEIGHBOR_UP, PAYLOAD_BROADCAST, PEER, PRESENCE_REQUEST_KIND, SECOND_HANDLE, SECOND_PUBLIC,
-        SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch, WITNESS_SEED, Witness, idle_presence_loop,
-        inbox_frames, infrastructure_of, keys, spawn_member, start_members, start_members_reaching,
+        DEPARTURE_KIND, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, FROZEN_CLOCK_MS,
+        HALF_A_SECOND_BETWEEN_ANSWERS, HOST_RELAY, HOST_SEED, KIND, LARGEST_DATAGRAM_BYTES,
+        MARKER_SEED, Member, MemberPlan, NEIGHBOR_DOWN, NEIGHBOR_UP, PAYLOAD_BROADCAST, PEER,
+        PRESENCE_KIND, PRESENCE_REQUEST_KIND, SECOND_HANDLE, SECOND_PUBLIC, SECOND_SEED,
+        SPEC_OBSERVER_WAIT, Scratch, WITNESS_SEED, Witness, idle_presence_loop, inbox_frames,
+        infrastructure_of, keys, spawn_member, start_members, start_members_reaching,
         taken_through, unreachable_about,
     };
     use crate::payload::{ZERO_MAC, ZERO_SIGNATURE};
@@ -1174,6 +1175,7 @@ pub(super) mod tests {
         let nobody = ScriptedRegistry::of(Vec::new());
         let clock = StandingClock::standing_an_hour_ahead();
         let clock_of_the_second = StandingClock::standing_an_hour_ahead();
+        let (record_of_the_second, mut events_of_the_second) = recorded_events();
         let _second_and_its_neighbor = session_beside_a_neighbor(
             &scratch,
             (
@@ -1181,6 +1183,7 @@ pub(super) mod tests {
                     .placed(EndpointPlacement::OnLoopbackAlone)
                     .with_registry(nobody.reader())
                     .with_monotonic(clock_of_the_second.monotonic())
+                    .with_report(record_of_the_second)
                     .holding(second_card.clone()),
                 &clock_of_the_second,
             ),
@@ -1203,6 +1206,17 @@ pub(super) mod tests {
         listed_as(&first, SECOND_HANDLE, ONLINE)
             .await
             .or_fail_the_test();
+        clock_of_the_second.move_forward(HALF_A_SECOND_BETWEEN_ANSWERS);
+        for _at_its_join_and_for_the_ask_of_the_first in 0..2 {
+            next_recorded_meeting(
+                &mut events_of_the_second,
+                PAYLOAD_BROADCAST,
+                |fields| fields.contains(&(KIND, PRESENCE_KIND.into())),
+                PAYLOAD_WAIT,
+            )
+            .await
+            .or_fail_the_test();
+        }
         let _dropped_connection = first
             .node
             .rows()
@@ -1212,6 +1226,12 @@ pub(super) mod tests {
             .or_fail_the_test();
 
         clock.move_forward(SPEC_ROUND_INTERVAL_BESIDE_A_NEIGHBOR);
+        clock_of_the_second
+            .moved_by_the_span_a_waiter_waits(
+                "the Presence owed to the first session",
+                HALF_A_SECOND_BETWEEN_ANSWERS,
+            )
+            .await;
 
         listed_as(&first, SECOND_HANDLE, ONLINE)
             .await
