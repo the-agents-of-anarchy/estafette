@@ -5929,7 +5929,7 @@ pub mod tests {
 
         let not_reached = json!({
             "code": "unreachable",
-            "message": "Could not reach that member, so it does not have the message, and nothing waits for it. Send it again once `peers` tells that it is here."
+            "message": "Could not reach that member, so it does not have what you sent, and nothing waits for it. Send it again once `peers` tells that it is here."
         });
         assert_eq!(sent, not_reached);
         assert_eq!(
@@ -6382,7 +6382,7 @@ pub mod tests {
     fn told_of_one_that_left() -> Value {
         json!({
             "code": "unreachable",
-            "message": "That member has left, so it does not have the message, and nothing waits for it. Send it again once `peers` tells that it is here."
+            "message": "That member has left, so it does not have what you sent, and nothing waits for it. Send it again once `peers` tells that it is here."
         })
     }
 

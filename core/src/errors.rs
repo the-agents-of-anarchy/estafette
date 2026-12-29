@@ -398,10 +398,10 @@ impl ErrorCode {
                 "Nobody is named in `to`, so nothing was sent. Name at least one member; `peers` tells who is here.",
             ),
             Self::MemberLeft => Cow::Borrowed(
-                "That member has left, so it does not have the message, and nothing waits for it. Send it again once `peers` tells that it is here.",
+                "That member has left, so it does not have what you sent, and nothing waits for it. Send it again once `peers` tells that it is here.",
             ),
             Self::Unreachable => Cow::Borrowed(
-                "Could not reach that member, so it does not have the message, and nothing waits for it. Send it again once `peers` tells that it is here.",
+                "Could not reach that member, so it does not have what you sent, and nothing waits for it. Send it again once `peers` tells that it is here.",
             ),
             Self::AnswerLost => Cow::Owned(format!(
                 "The connection to that member ended before it answered. {MAY_HAVE_THE_MESSAGE} {ASK_BEFORE_SENDING_AGAIN}"
@@ -417,7 +417,7 @@ impl ErrorCode {
                 "That member's answer could not be read. {MAY_HAVE_THE_MESSAGE} {ASK_BEFORE_SENDING_AGAIN}"
             )),
             Self::Refused => Cow::Borrowed(
-                "That member refused the message, as it does while it stops or restarts, so it does not have it, and nothing waits for it. Send it again shortly.",
+                "That member refused what you sent, as it does while it stops or restarts, so it does not have it, and nothing waits for it. Send it again shortly.",
             ),
             Self::SessionEnding => Cow::Borrowed(
                 "This session is ending, so nothing was done. Once the server is started again, a new session joins by `join` with the same name.",
@@ -714,7 +714,7 @@ pub mod tests {
             (
                 ErrorCode::Unreachable,
                 "unreachable",
-                "Could not reach that member, so it does not have the message, and nothing waits for it. Send it again once `peers` tells that it is here.",
+                "Could not reach that member, so it does not have what you sent, and nothing waits for it. Send it again once `peers` tells that it is here.",
             ),
             (
                 ErrorCode::AnswerLost,
@@ -736,7 +736,7 @@ pub mod tests {
             (
                 ErrorCode::Refused,
                 "refused",
-                "That member refused the message, as it does while it stops or restarts, so it does not have it, and nothing waits for it. Send it again shortly.",
+                "That member refused what you sent, as it does while it stops or restarts, so it does not have it, and nothing waits for it. Send it again shortly.",
             ),
             (
                 ErrorCode::SessionEnding,

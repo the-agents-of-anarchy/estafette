@@ -52,13 +52,13 @@ pub const UNREACHABLE_STATUS: &str = "unreachable";
 /// The code of a send to a member that is no longer there (spec 3.10).
 pub const UNREACHABLE_CODE: &str = "unreachable";
 /// The message of a send to a member that has left (spec/five-tools.md decision 10).
-pub const LEFT_MESSAGE: &str = "That member has left, so it does not have the message, and nothing waits for it. Send it again once `peers` tells that it is here.";
+pub const LEFT_MESSAGE: &str = "That member has left, so it does not have what you sent, and nothing waits for it. Send it again once `peers` tells that it is here.";
 /// The event a member records for each send of a send or broadcast call it answered (spec/observability.md decision 9).
 const SEND_ANSWERED_EVENT: &str = "tool.send_answered";
 /// How long a server may take to record a send it has answered: chosen, not measured, far above a queued line's write.
 const ANSWERED_SEND_RECORDED_WITHIN: Duration = Duration::from_secs(10);
 /// The message of a send to a member that cannot be reached, which was never sent (spec/five-tools.md decision 10).
-pub const UNREACHABLE_MESSAGE: &str = "Could not reach that member, so it does not have the message, and nothing waits for it. Send it again once `peers` tells that it is here.";
+pub const UNREACHABLE_MESSAGE: &str = "Could not reach that member, so it does not have what you sent, and nothing waits for it. Send it again once `peers` tells that it is here.";
 
 /// A running `estafette mcp` process driven as an MCP client over its standard streams, with the events it records, stopped when dropped.
 pub struct McpServer {
