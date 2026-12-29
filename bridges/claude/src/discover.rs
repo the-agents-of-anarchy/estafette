@@ -570,6 +570,11 @@ pub struct BinarySocket {
     path: PathBuf,
 }
 
+/// Finds the entry of a process among those listed.
+fn entry_of(pid: Pid, entries: &[ProcessEntry]) -> Option<&ProcessEntry> {
+    entries.iter().find(|entry| entry.pid == pid)
+}
+
 impl BinarySocket {
     /// The pid of the binary process that serves this socket.
     #[must_use]
@@ -674,17 +679,24 @@ pub fn follow_binary_sockets(
     }
 }
 
-/// Tells whether a process has ended, or runs and descends from the first one by ancestors that all run and are not the harness, so that whatever socket it made is never one of the harness's servers.
+/// Tells whether a process has ended, or runs beneath the first one by ancestors that all run and are not the harness, which holds as the entries stand: a debugger that lets go gives a process its parent back.
 fn is_a_stranger(pid: Pid, harness_pid: Pid, entries: &[ProcessEntry]) -> bool {
-    let entry_of = |pid: Pid| entries.iter().find(|entry| entry.pid == pid);
-    let ancestry: Vec<&ProcessEntry> =
-        std::iter::successors(entry_of(pid), |entry| entry_of(entry.parent_pid))
-            .take(entries.len())
-            .collect();
-    ancestry.iter().all(|entry| entry.pid != harness_pid)
-        && ancestry
-            .last()
-            .is_none_or(|eldest| eldest.parent_pid == NO_PROCESS)
+    let ancestors = ancestor_pids(pid, entries);
+    !ancestors.contains(&harness_pid) && ancestors.last().is_none_or(|eldest| *eldest == NO_PROCESS)
+}
+
+/// Lists the pids of the ancestors of a process, nearest first, ending on a cyclic table.
+pub(crate) fn ancestor_pids(pid: Pid, entries: &[ProcessEntry]) -> Vec<Pid> {
+    let mut ancestors = Vec::new();
+    let mut current = pid;
+    while let Some(child) = entry_of(current, entries) {
+        if ancestors.contains(&child.parent_pid) {
+            break;
+        }
+        ancestors.push(child.parent_pid);
+        current = child.parent_pid;
+    }
+    ancestors
 }
 
 /// Lists the inbox sockets of the binary's MCP-mode processes among the descendants of the harness process.
@@ -721,7 +733,7 @@ fn socket_path(runtime_dir: &Path, pid: Pid) -> PathBuf {
 
 /// Tells whether a process with the pid is listed.
 fn is_running(pid: Pid, entries: &[ProcessEntry]) -> bool {
-    entries.iter().any(|entry| entry.pid == pid)
+    entry_of(pid, entries).is_some()
 }
 
 /// Collects the pids of the harness's descendants that run the binary in MCP mode.

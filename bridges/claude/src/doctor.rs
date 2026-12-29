@@ -8,8 +8,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::discover::{
-    BinarySocket, Pid, ProcessEntry, ProcessTable, RuntimeDirectoryInputs, binary_sockets_under,
-    runtime_directory,
+    BinarySocket, Pid, ProcessEntry, ProcessTable, RuntimeDirectoryInputs, ancestor_pids,
+    binary_sockets_under, runtime_directory,
 };
 use crate::dropped_frames::DroppedFrames;
 use crate::inbox_client::InboxNotReached;
@@ -541,20 +541,6 @@ fn judge_bridge_is_a_child(harness_pid: Option<Pid>, entries: &[ProcessEntry]) -
     } else {
         Verdict::Failed(START_THE_BRIDGE_AS_A_CHILD_ADVICE.to_owned())
     }
-}
-
-/// Lists the pids of the ancestors of a process, nearest first, ending on a cyclic table.
-fn ancestor_pids(pid: Pid, entries: &[ProcessEntry]) -> Vec<Pid> {
-    let mut ancestors = Vec::new();
-    let mut current = pid;
-    while let Some(child) = entries.iter().find(|entry| entry.pid == current) {
-        if ancestors.contains(&child.parent_pid) {
-            break;
-        }
-        ancestors.push(child.parent_pid);
-        current = child.parent_pid;
-    }
-    ancestors
 }
 
 /// Finds the nearest ancestor of this process that a running bridge serves.
