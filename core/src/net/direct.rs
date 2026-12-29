@@ -8257,6 +8257,44 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn doubled_key_decision_11_a_question_whose_doubted_link_the_last_silent_sample_closes_is_not_put_again_where_a_later_session_is_held()
+     {
+        for asked in Asked::EVERY {
+            let under_way = under_way_to(
+                vec![StreamScript::Silent, asked.answer()],
+                move |client, peer| async move { asked.put_to(peer, &client, true).await },
+            )
+            .await;
+            let card = card_of(SERVER_SEED);
+            let link = connection_held_of(&under_way.register, card);
+            a_datagram_from_the_peer_is_past_the_heard_count(&under_way.register, card, 1).await;
+
+            under_way.clock.move_forward(SILENCE_OF_A_GONE_PROCESS);
+            under_way.register.close_silent_of(card);
+            let closed_at_the_news = link.close_reason();
+            for _sample in 0..=SAMPLES_IN_THE_SILENCE_OF_A_GONE_PROCESS {
+                under_way.register.sample_hearing_of(
+                    card,
+                    ConnectionId::of(&link),
+                    under_way.clock.now(),
+                );
+            }
+            let answered = answered_within(
+                DIRECT_ANSWER_WAIT,
+                "the end of a question whose doubted link was closed",
+                under_way.sending,
+            )
+            .await
+            .or_fail_the_test()
+            .unwrap();
+
+            assert_eq!(closed_at_the_news, None, "{asked:?}");
+            assert_eq!(answered, Err(DirectError::AnswerLost), "{asked:?}");
+            assert_eq!(under_way.server.connections(), 1, "{asked:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn spec_3_10_a_message_that_cannot_be_sent_again_fails_as_the_one_that_may_have_been_taken()
      {
         let under_way = message_under_way_to(vec![StreamScript::Silent]).await;
