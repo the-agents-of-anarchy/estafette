@@ -23,7 +23,7 @@ use super::direct_requests::{DirectAnswer, DirectRequest, DirectRequester, send_
 use super::doubled_key::{DoubledKey, HeardOfAnother, LivingSuccessor};
 use super::init::{Init, InitAction, InitEvent, PendingHandle};
 use super::known_hosts::{
-    KnownHosts, PARTED_AFTER_NO_HOST_FOR, known_host_addresses, seed_lookup_with_known_hosts,
+    KnownHosts, PARTED_FROM_A_HOST_AFTER, known_host_addresses, seed_lookup_with_known_hosts,
 };
 use super::node_error::{NetworkKeyField, NodeError};
 use super::payload_records::{
@@ -84,7 +84,7 @@ const STATE_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(60);
 const _: () =
     assert!(STATE_SNAPSHOT_INTERVAL.as_nanos() < estafette_trace::TRACE_FRESHNESS.as_nanos());
 /// A member counts itself parted from every host before it counts itself deaf.
-const _: () = assert!(PARTED_AFTER_NO_HOST_FOR.as_nanos() < DEAF_TIMEOUT.as_nanos());
+const _: () = assert!(PARTED_FROM_A_HOST_AFTER.as_nanos() < DEAF_TIMEOUT.as_nanos());
 
 pub use crate::trace::Clock;
 

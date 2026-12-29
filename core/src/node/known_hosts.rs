@@ -33,8 +33,8 @@ const HELD_TOLD_AFTER_MILLIS: u64 = 1000;
 /// How often a host broadcasts its signed record.
 pub const INFRASTRUCTURE_RECORD_INTERVAL: Duration = Duration::from_secs(5);
 
-/// How long a member hears no record of a host before it counts as parted from it: two of a host's record intervals.
-pub(super) const PARTED_AFTER_NO_HOST_FOR: Duration =
+/// How long a node hears no record of a host before it counts as parted from that host: two of a host's record intervals.
+pub(super) const PARTED_FROM_A_HOST_AFTER: Duration =
     INFRASTRUCTURE_RECORD_INTERVAL.saturating_mul(2);
 
 /// The pause between the first look at a relay that is down and the second, each later pause twice as long as the one before up to the longest.
@@ -228,7 +228,7 @@ impl KnownHost {
 
 /// When a node that has heard nothing of a host since then counts as parted from it.
 fn parted_after(silent_since: WorldInstant) -> WorldInstant {
-    silent_since.later_by(PARTED_AFTER_NO_HOST_FOR)
+    silent_since.later_by(PARTED_FROM_A_HOST_AFTER)
 }
 
 /// A known host's node id and relay, as the configuration names them.
@@ -613,7 +613,7 @@ impl HeldHosts {
         })
     }
 
-    /// When this node counts as parted from the host a record speaks of, one not known before being as silent as one never heard, but none for the first host of all.
+    /// When this node counts as parted from the host a record speaks of, one not known before being as silent as one never heard, but none where this node knew no host at all.
     fn parted_at(&self, known: Option<&KnownHost>) -> Option<WorldInstant> {
         match known {
             Some(host) => host.parted_at(self.listening_since),
