@@ -77,7 +77,7 @@ const RANDOM_BYTES_PER_SECRET_KEY: usize = 32;
 
 /// The sentence the command line gives as the program's purpose.
 const PROGRAM_PURPOSE: &str =
-    "estafette lets AI agents send each other text messages, from one session to another";
+    "estafette lets AI agents send each other text messages and files, from one session to another";
 /// The name of the interrupt signal, which a failure to listen for it names.
 const INTERRUPT_SIGNAL: &str = "SIGINT";
 /// The name of the terminate signal, which a failure to listen for it names.
@@ -1631,8 +1631,7 @@ mod tests {
 
     const SECONDS_AFTER_EPOCH: u64 = 1_700_000_000;
     const MILLISECONDS_AFTER_EPOCH: u64 = 1_700_000_000_123;
-    const SPEC_PROGRAM_PURPOSE: &str =
-        "estafette lets AI agents send each other text messages, from one session to another";
+    const SPEC_PROGRAM_PURPOSE: &str = "estafette lets AI agents send each other text messages and files, from one session to another";
     /// Sends no iroh line anywhere: one test process runs many traced commands, and a process holds one global subscriber.
     const IROH_LINES_LEFT_OUT: InstallIrohLines = |_trace| Ok(());
     /// Sets no panic hook: one test process runs many traced commands, and a process holds one panic hook.

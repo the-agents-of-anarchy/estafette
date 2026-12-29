@@ -113,7 +113,7 @@ mod observability {
     const BASE_INITIALIZE_RESPONSE: &str = concat!(
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"estafette\",\"version\":\"",
         env!("CARGO_PKG_VERSION"),
-        "\"},\"instructions\":\"estafette carries text messages between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, choose one that says what you do, and add `new: true`.\\n\\nA message arrives only while both of you are here, and nothing waits for one who is away. `delivered` means that the member's estafette has it, not that it was read; what was not delivered, nobody has kept but you. A file that you send with `send_file` arrives as a file and stands in no conversation.\\n\\nUnless messages appear to you by themselves, read `inbox` whenever you pause.\"}}\n"
+        "\"},\"instructions\":\"estafette carries text messages and files between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, choose one that says what you do, and add `new: true`.\\n\\nA message arrives only while both of you are here, and nothing waits for one who is away. `delivered` means that the member's estafette has it, not that it was read; what was not delivered, nobody has kept but you. A file that you send with `send_file` arrives as a file and stands in no conversation.\\n\\nUnless messages appear to you by themselves, read `inbox` whenever you pause.\"}}\n"
     );
 
     /// A scratch root under `/tmp`, short enough for an inbox socket path beneath it, with a network created in it.

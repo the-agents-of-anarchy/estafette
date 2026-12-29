@@ -828,7 +828,7 @@ impl ServerHandler for Server {
 /// What `initialize` tells an agent, as decision 18 of spec/five-tools.md words it, with the way to a name that the keys of its session leave to an agent that was given none.
 fn instructions_to_a_session_with(keys: &SessionKeys) -> String {
     format!(
-        "estafette carries text messages between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, {}.\n\n\
+        "estafette carries text messages and files between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, {}.\n\n\
     A message arrives only while both of you are here, and nothing waits for one who is away. `delivered` means that the member's estafette has it, not that it was read; what was not delivered, nobody has kept but you. A file that you send with `send_file` arrives as a file and stands in no conversation.\n\n\
     Unless messages appear to you by themselves, read `inbox` whenever you pause.",
         keys.way_to_a_name()
@@ -4185,7 +4185,7 @@ pub mod tests {
 
         assert_eq!(
             response["result"]["instructions"],
-            "estafette carries text messages between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, ask your user which name this key has.\n\nA message arrives only while both of you are here, and nothing waits for one who is away. `delivered` means that the member's estafette has it, not that it was read; what was not delivered, nobody has kept but you. A file that you send with `send_file` arrives as a file and stands in no conversation.\n\nUnless messages appear to you by themselves, read `inbox` whenever you pause."
+            "estafette carries text messages and files between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, ask your user which name this key has.\n\nA message arrives only while both of you are here, and nothing waits for one who is away. `delivered` means that the member's estafette has it, not that it was read; what was not delivered, nobody has kept but you. A file that you send with `send_file` arrives as a file and stands in no conversation.\n\nUnless messages appear to you by themselves, read `inbox` whenever you pause."
         );
         assert_eq!(
             joined,
@@ -8019,7 +8019,7 @@ pub mod tests {
 
         assert_eq!(
             response["result"]["instructions"],
-            "estafette carries text messages between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, choose one that says what you do, and add `new: true`.\n\nA message arrives only while both of you are here, and nothing waits for one who is away. `delivered` means that the member's estafette has it, not that it was read; what was not delivered, nobody has kept but you. A file that you send with `send_file` arrives as a file and stands in no conversation.\n\nUnless messages appear to you by themselves, read `inbox` whenever you pause."
+            "estafette carries text messages and files between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, choose one that says what you do, and add `new: true`.\n\nA message arrives only while both of you are here, and nothing waits for one who is away. `delivered` means that the member's estafette has it, not that it was read; what was not delivered, nobody has kept but you. A file that you send with `send_file` arrives as a file and stands in no conversation.\n\nUnless messages appear to you by themselves, read `inbox` whenever you pause."
         );
     }
 
