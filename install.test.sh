@@ -36,13 +36,13 @@ main() {
     done
 
     first=$scratch/first
-    expect_no_word_of_the_plugin 0 "Installed estafette $version: estafette and estafette-bridge-claude are in $first." PATH=$system_path ESTAFETTE_INSTALL_DIR="$first"
+    expect_no_word_of_the_plugin "Installed estafette $version: estafette and estafette-bridge-claude are in $first." PATH=$system_path ESTAFETTE_INSTALL_DIR="$first"
     expect_last_line "$plugin_update_line" PATH=$system_path ESTAFETTE_INSTALL_DIR="$first"
 
     broken=$scratch/broken
     write_program "$broken/estafette"
     write_program "$broken/estafette-bridge-claude/estafette-bridge-claude/in-the-way"
-    expect_no_word_of_the_plugin 1 "estafette install: estafette-bridge-claude could not be put into $broken, so free some disk space and run this again." PATH=$system_path ESTAFETTE_INSTALL_DIR="$broken"
+    expect_refusal "estafette-bridge-claude could not be put into $broken (mv: .*), so this release is not installed whole; mend that and run this again." PATH=$system_path ESTAFETTE_INSTALL_DIR="$broken"
 
     only_here=$scratch/only-here
     expect "Installed estafette $version: estafette and estafette-bridge-claude are in $only_here." "PATH=$(machine_running_programs_only_from "$only_here"):$system_path" ESTAFETTE_INSTALL_DIR="$only_here"
@@ -68,12 +68,29 @@ main() {
     run_installer PATH=$system_path ESTAFETTE_INSTALL_DIR="$halfway/made/$longer_than_any_name" >/dev/null 2>&1 || true
     expect_to_hold "$halfway" ''
 
+    unwritable=$scratch/unwritable
+    mkdir -m 500 "$unwritable"
+    [ -w "$unwritable" ] || expect_refusal "$unwritable cannot be written to, so set ESTAFETTE_INSTALL_DIR to a directory you own and run this again." PATH=$system_path ESTAFETTE_INSTALL_DIR="$unwritable/new/bin"
+
+    full=$scratch/full
+    mkdir "$full"
+    expect_refusal "no directory could be made in $full/new/bin (mktemp: No space left on device), so nothing was installed; mend that, or set ESTAFETTE_INSTALL_DIR to another directory, and run this again." "PATH=$(machine_whose mktemp "echo 'mktemp: No space left on device' >&2; exit 1"):$system_path" ESTAFETTE_INSTALL_DIR="$full/new/bin"
+    expect_to_hold "$full" ''
+
+    expect_refusal "estafette-$version-.*\.tar\.gz could not be unpacked (tar: gzip: Cannot exec), so nothing was installed; mend that and run this again." "PATH=$(machine_whose tar "echo 'tar: gzip: Cannot exec' >&2; exit 2"):$system_path" ESTAFETTE_INSTALL_DIR="$full/new/bin"
+
+    expect_refusal "file://$releases/download/v0.0.0/SHA256SUMS could not be downloaded (curl: (37) .*), so nothing was installed; check the version, the connection and the disk space, and run this again." PATH=$system_path ESTAFETTE_VERSION=0.0.0 ESTAFETTE_INSTALL_DIR="$full/new/bin"
+
+    warned=$scratch/warned
+    expect "Installed estafette $version: estafette and estafette-bridge-claude are in $warned." "PATH=$(machine_whose mktemp "echo 'a library was not loaded' >&2; PATH=$system_path mktemp \"\$@\""):$system_path" ESTAFETTE_INSTALL_DIR="$warned"
+
     that_kills_the_program="echo 'kill -KILL \$\$' | tee -a \"\$4\"/*/estafette >/dev/null"
     nowhere=$scratch/nowhere
     mkdir "$nowhere"
-    expect_refusal_of_the_try "$nowhere/new/bin" '.*Permission denied' "PATH=$(machine_running_programs_only_from "$scratch/another-directory"):$system_path"
+    does_not_run="the downloaded estafette does not run in $nowhere/new/bin"
+    expect_refusal "$does_not_run (.*Permission denied), so nothing was installed; .*" "PATH=$(machine_running_programs_only_from "$scratch/another-directory"):$system_path" ESTAFETTE_INSTALL_DIR="$nowhere/new/bin"
     expect_to_hold "$nowhere" ''
-    expect_refusal_of_the_try "$nowhere/new/bin" 'exit status 137' "PATH=$(machine_that_once_unpacked "$that_kills_the_program"):$system_path"
+    expect_refusal "$does_not_run (exit status 137), so nothing was installed; where this directory lets no program run, set ESTAFETTE_INSTALL_DIR to one that does; otherwise use Linux with glibc 2.35 or newer, or build from source with .*" "PATH=$(machine_that_once_unpacked "$that_kills_the_program"):$system_path" ESTAFETTE_INSTALL_DIR="$nowhere/new/bin"
 
     [ "$failures" -eq 0 ] || exit 1
     printf 'install.sh names the file for the PATH line, Claude Code or pi in its next step, and the plugin update after a replacement only; it tries the programs where it installs them and leaves nothing else there\n'
@@ -90,9 +107,14 @@ machine_running_programs_only_from() {
 }
 
 machine_that_once_unpacked() {
+    machine_whose tar "PATH=$system_path tar \"\$@\" || exit
+$1"
+}
+
+machine_whose() {
     machine=$(mktemp -d "$scratch/machine.XXXXXX")
-    write_program "$machine/tar"
-    printf 'PATH=%s tar "$@" || exit\n%s\n' "$system_path" "$1" >>"$machine/tar"
+    write_program "$machine/$1"
+    printf '%s\n' "$2" >>"$machine/$1"
     printf '%s\n' "$machine"
 }
 
@@ -136,14 +158,14 @@ expect() {
     report_failure "the line: $expected"
 }
 
-expect_refusal_of_the_try() {
-    install_directory=$1
-    expected="estafette install: the downloaded estafette does not run in $1 ($2), so nothing was installed; .*"
-    shift 2
+expect_refusal() {
+    expected="estafette install: $1"
+    shift
     status=0
-    printed=$(run_installer "$@" ESTAFETTE_INSTALL_DIR="$install_directory" 2>&1) || status=$?
-    [ "$status" -eq 1 ] && printf '%s\n' "$printed" | grep -qx -e "$expected" && return
-    report_failure "exit 1 and a line like: $expected"
+    printed=$(run_installer "$@" 2>&1) || status=$?
+    [ "$status" -eq 1 ] && printf '%s\n' "$printed" | grep -qx -e "$expected" &&
+        ! printf '%s\n' "$printed" | grep -qF -e 'claude plugin' && return
+    report_failure "exit 1, no word of the plugin, and the line: $expected"
 }
 
 expect_to_hold() {
@@ -162,14 +184,13 @@ expect_last_line() {
 }
 
 expect_no_word_of_the_plugin() {
-    expected_status=$1
-    expected=$2
-    shift 2
+    expected=$1
+    shift
     status=0
     printed=$(run_installer "$@" 2>&1) || status=$?
-    [ "$status" -eq "$expected_status" ] && printf '%s\n' "$printed" | grep -qxF -e "$expected" &&
+    [ "$status" -eq 0 ] && printf '%s\n' "$printed" | grep -qxF -e "$expected" &&
         ! printf '%s\n' "$printed" | grep -qF -e 'claude plugin' && return
-    report_failure "exit $expected_status, no word of the plugin, and the line: $expected"
+    report_failure "exit 0, no word of the plugin, and the line: $expected"
 }
 
 main

@@ -14,6 +14,11 @@ main() {
         printf 'estafette install: %s\n' "$1" >&2
         exit 1
     }
+    what_was_said() {
+        exit_status=$1
+        said=$2
+        printf '%s\n' "${said:-exit status $exit_status}" | head -n 1
+    }
 
     system="$(uname -s) $(uname -m)"
     # A shell under Rosetta reports x86_64 on Apple silicon.
@@ -40,6 +45,7 @@ main() {
 
     standing=$directory
     until [ -d "$standing" ]; do standing=$(dirname "$standing"); done
+    [ -w "$standing" ] || refuse "$standing cannot be written to, so set ESTAFETTE_INSTALL_DIR to a directory you own and run this again."
     scratch=
     clear_up() {
         rm -rf "$scratch"
@@ -47,12 +53,14 @@ main() {
         while [ "$emptied" != "$standing" ] && { [ ! -e "$emptied" ] || rmdir "$emptied" 2>/dev/null; }; do emptied=$(dirname "$emptied"); done
     }
     trap clear_up EXIT
+    trap '' HUP INT PIPE TERM
+    made=$(mkdir -p "$directory" 2>&1 && mktemp -d "$directory/.estafette-install.XXXXXX" 2>&1) ||
+        refuse "no directory could be made in $directory ($(what_was_said $? "$made")), so nothing was installed; mend that, or set ESTAFETTE_INSTALL_DIR to another directory, and run this again."
+    scratch=$directory/.estafette-install.${made##*/.estafette-install.}
     trap 'exit 1' HUP INT PIPE TERM
-    { mkdir -p "$directory" && scratch=$(mktemp -d "$directory/.estafette-install.XXXXXX"); } 2>/dev/null ||
-        refuse "$directory cannot be written to, so set ESTAFETTE_INSTALL_DIR to a directory you own and run this again."
     fetch() { # address, file name
-        status=$(curl -fsL -o "$scratch/$2" -w '%{http_code}' "$1") ||
-            refuse "$1 could not be downloaded (HTTP status $status, curl exit $?), so check the version and the connection and run this again."
+        failure=$(curl -fsSL -o "$scratch/$2" "$1" 2>&1) ||
+            refuse "$1 could not be downloaded ($(what_was_said $? "$failure")), so nothing was installed; check the version, the connection and the disk space, and run this again."
     }
 
     version=${ESTAFETTE_VERSION:-}
@@ -72,16 +80,17 @@ main() {
 
     set -- $($sum "$scratch/$archive")
     [ "${1:-}" = "$expected" ] || refuse "$archive has the sum ${1:-none} where the release lists $expected, so nothing was installed; run this again, and report it if it repeats."
-    tar -xzof "$scratch/$archive" -C "$scratch" || refuse "$archive could not be unpacked, so nothing was installed; free some disk space and run this again."
+    failure=$(tar -xzof "$scratch/$archive" -C "$scratch" 2>&1) ||
+        refuse "$archive could not be unpacked ($(what_was_said $? "$failure")), so nothing was installed; mend that and run this again."
     unpacked=$scratch/${archive%.tar.gz}
     failure=$("$unpacked/estafette" --help 2>&1 >/dev/null) ||
-        refuse "the downloaded estafette does not run in $directory ($(printf '%s\n' "${failure:-exit status $?}" | head -n 1)), so nothing was installed; where this directory lets no program run, set ESTAFETTE_INSTALL_DIR to one that does; where glibc is older than 2.35, use a newer Linux, or $from_source."
+        refuse "the downloaded estafette does not run in $directory ($(what_was_said $? "$failure")), so nothing was installed; where this directory lets no program run, set ESTAFETTE_INSTALL_DIR to one that does; otherwise use Linux with glibc 2.35 or newer, or $from_source."
 
     replaced=
     for program in estafette estafette-bridge-claude; do
         [ ! -e "$directory/$program" ] || replaced=yes
-        mv -f "$unpacked/$program" "$directory/$program" ||
-            refuse "$program could not be put into $directory, so free some disk space and run this again."
+        failure=$(mv -f "$unpacked/$program" "$directory/$program" 2>&1) ||
+            refuse "$program could not be put into $directory ($(what_was_said $? "$failure")), so this release is not installed whole; mend that and run this again."
     done
 
     printf 'Installed estafette %s: estafette and estafette-bridge-claude are in %s.\n' "$version" "$directory"
