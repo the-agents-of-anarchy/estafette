@@ -2269,6 +2269,11 @@ Options:
           Print help (see a summary with '-h')
 HELP
 "#;
+/// Answers `help mcp` as the released `estafette` 0.4.0 does in what the plugin asks of it: it takes a name and a card, and knows no handed key.
+const ESTAFETTE_0_4_0: &str = r#"#!/bin/sh
+[ "$*" != "help mcp" ] || printf '      --name <NAME>\n          Join under this name at the start, before `join` is called; its card must be here already\n      --card <PATH>\n'
+"#;
+const A_PROGRAM_THAT_IGNORES_THE_KEY_IS_TOLD_OF: &str = "estafette is installed but older than handed keys and ignores `ESTAFETTE_KEY`, so do not call `join`; the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards.\n";
 /// Fails at every command, so its help names nothing.
 const ESTAFETTE_THAT_FAILS: &str = "#!/bin/sh\nexit 1\n";
 const AN_OLDER_PROGRAM_IS_TOLD_OF: &str = "estafette is installed but older than this plugin, which is made for a newer one; the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards.\n";
@@ -2526,7 +2531,7 @@ const ESTAFETTE_ARGUMENTS_FILE: &str = "estafette-arguments";
 /// Names `--name` and `--card` when asked for `help mcp`, and writes the arguments of each start as a line of a file in the home directory.
 const ESTAFETTE_THAT_TELLS_ITS_ARGUMENTS: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >>"$HOME/estafette-arguments"
-[ "$*" != "help mcp" ] || printf '      --name <NAME>\n      --card <PATH>\n'
+[ "$*" != "help mcp" ] || printf '      --name <NAME>\n          unless `ESTAFETTE_KEY` hands the key\n      --card <PATH>\n'
 "#;
 
 #[test]
@@ -3507,6 +3512,7 @@ enum Moment {
 enum Programs {
     OfThisPlugin,
     Older,
+    WithoutHandedKeys,
     WithoutTheCard,
     WithoutTheBridge,
     Absent,
@@ -3587,6 +3593,17 @@ const ANOTHERS_NAME: &str = "ben";
 const SESSION_BEFORE: &str = "0c1d2e3f-5a6b-4c7d-8e9f-a0b1c2d3e4f5";
 
 impl Situation {
+    /// Whether a key is handed at the moment to a program that knows of none.
+    const fn has_a_handed_key_ignored(self) -> bool {
+        matches!(
+            (self.programs, self.name),
+            (
+                Programs::Older | Programs::WithoutHandedKeys,
+                KeptName::KeptByACardFileAndAKeyAtHand
+            )
+        )
+    }
+
     /// Why Claude Code and the plugin never meet in this combination, where they never do.
     const fn why_it_cannot_happen(self) -> Option<&'static str> {
         match (self.moment, self.programs, self.server, self.name) {
@@ -3619,12 +3636,23 @@ impl Situation {
             Socket::Withheld if at_a_start => one_line(&[TOLD_WHY_NONE_APPEARS]),
             Socket::Withheld | Socket::Given => String::new(),
         };
+        let of_an_ignored_key = if self.has_a_handed_key_ignored() {
+            A_PROGRAM_THAT_IGNORES_THE_KEY_IS_TOLD_OF
+        } else {
+            ""
+        };
         match self.programs {
             Programs::OfThisPlugin => none_appears_at_a_start + &self.told_by_its_column(),
+            Programs::WithoutHandedKeys if at_a_start => {
+                none_appears_at_a_start + of_an_ignored_key + &self.told_by_its_column()
+            }
             Programs::WithoutTheCard if at_a_start => {
                 none_appears_at_a_start + AN_OLDER_PROGRAM_IS_TOLD_OF + &self.told_by_its_column()
             }
-            Programs::WithoutTheCard => self.told_by_its_column(),
+            Programs::WithoutHandedKeys | Programs::WithoutTheCard => self.told_by_its_column(),
+            Programs::Older if at_a_start && self.has_a_handed_key_ignored() => {
+                none_appears_at_a_start + of_an_ignored_key
+            }
             Programs::Older if at_a_start => none_appears_at_a_start + AN_OLDER_PROGRAM_IS_TOLD_OF,
             Programs::WithoutTheBridge if at_a_start => A_MISSING_BRIDGE_IS_TOLD_OF.to_owned(),
             Programs::Absent if at_a_start => BOTH_MISSING_PROGRAMS_ARE_TOLD_OF.to_owned(),
@@ -3672,6 +3700,9 @@ impl Situation {
             (_, _, _, Socket::Withheld) => Column::NoSocket,
             (_, _, _, Socket::Given) => Column::OwnServer,
         };
+        if self.has_a_handed_key_ignored() && column.asks_for_a_join() {
+            return String::new();
+        }
         let joined = !matches!(name, KeptName::Unkept);
         let another = told_of_a_server_that_speaks_as(spoken_as);
         let lost = [
@@ -3743,6 +3774,20 @@ enum Column {
     OwnServer,
 }
 
+impl Column {
+    const fn asks_for_a_join(self) -> bool {
+        match self {
+            Self::ConversationOfACardFileAndAKeyAtHand
+            | Self::ConversationGoneOn
+            | Self::ServerWithoutAName => true,
+            Self::ConversationOfAnotherKey
+            | Self::AnothersServer
+            | Self::NoSocket
+            | Self::OwnServer => false,
+        }
+    }
+}
+
 impl PluginMachine {
     /// Leaves installed what the situation has of the programs.
     fn install(&self, programs: Programs) -> io::Result<()> {
@@ -3750,6 +3795,9 @@ impl PluginMachine {
         match programs {
             Programs::OfThisPlugin => Ok(()),
             Programs::Older => install_program(&self.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_2_2),
+            Programs::WithoutHandedKeys => {
+                install_program(&self.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_4_0)
+            }
             Programs::WithoutTheCard => install_program(
                 &self.fixture,
                 ESTAFETTE_PROGRAM,
@@ -3825,8 +3873,15 @@ fn one_line(sentences: &[&str]) -> String {
 
 /// Every situation at the moment in which the session reads other than the list says.
 fn read_otherwise_than_the_list_says_at(moment: Moment) -> io::Result<Vec<String>> {
+    read_otherwise_than_the_list_says_in(situations_at(moment))
+}
+
+/// Every one of the situations in which the session reads other than the list says.
+fn read_otherwise_than_the_list_says_in(
+    situations: impl Iterator<Item = Situation>,
+) -> io::Result<Vec<String>> {
     let mut wrong = Vec::new();
-    for situation in situations_at(moment) {
+    for situation in situations {
         if situation.why_it_cannot_happen().is_some() {
             continue;
         }
@@ -4134,7 +4189,7 @@ fn one_plugin_a_harness_18_what_is_kept_of_a_claude_code_is_forgotten_once_that_
 
 /// Names `--name` and `--card` when asked for `help mcp`, and writes each argument of a start, ended by a zero byte, into a file in the home directory.
 const ESTAFETTE_THAT_TAKES_A_CARD: &str = r#"#!/bin/sh
-[ "$*" != "help mcp" ] || exec printf '      --name <NAME>\n      --card <PATH>\n'
+[ "$*" != "help mcp" ] || exec printf '      --name <NAME>\n          unless `ESTAFETTE_KEY` hands the key\n      --card <PATH>\n'
 printf '%s\0' "$@" >"$HOME/estafette-arguments"
 "#;
 const ANNAS_CARD_PATH: &str = "/work/anna.card.md";
@@ -4196,7 +4251,7 @@ fn a_member_shows_a_card_1_a_resumed_session_has_its_server_started_with_the_car
 
 /// Names `--name` and `--cards-dir` when asked for `help mcp` and no `--card`, and writes its arguments as the one above does.
 const ESTAFETTE_THAT_TAKES_NO_CARD: &str = r#"#!/bin/sh
-[ "$*" != "help mcp" ] || exec printf '      --cards-dir <CARDS_DIR>\n      --name <NAME>\n'
+[ "$*" != "help mcp" ] || exec printf '      --cards-dir <CARDS_DIR>\n      --name <NAME>\n          unless `ESTAFETTE_KEY` hands the key\n'
 printf '%s\0' "$@" >"$HOME/estafette-arguments"
 "#;
 
@@ -6600,5 +6655,91 @@ fn one_plugin_a_harness_21_a_resume_of_a_session_with_no_kept_name_waits_for_no_
             .join(common::HOME_DIRECTORY)
             .join(LOOKS_AT_THE_CLOCK_FILE)
             .exists()
+    );
+}
+
+/// Each moment, beside each server and socket, of a conversation that is handed a key beside a program of 0.4.0.
+#[test]
+fn one_plugin_a_harness_21_beside_a_program_that_ignores_the_handed_key_a_session_is_asked_to_join_nowhere()
+ {
+    let moments = [
+        Moment::StartsNew,
+        Moment::Resumed,
+        Moment::Forked,
+        Moment::JoinAnswered,
+        Moment::JoinRefused,
+        Moment::Cleared,
+        Moment::Compacted,
+    ];
+    let situations = moments.into_iter().flat_map(|moment| {
+        SERVERS.into_iter().flat_map(move |server| {
+            SOCKETS.into_iter().map(move |socket| Situation {
+                moment,
+                programs: Programs::WithoutHandedKeys,
+                server,
+                socket,
+                name: match moment {
+                    Moment::StartsNew => KeptName::Unkept,
+                    Moment::Resumed
+                    | Moment::Forked
+                    | Moment::JoinAnswered
+                    | Moment::JoinRefused
+                    | Moment::Cleared
+                    | Moment::Compacted => KeptName::KeptByACardFileAndAKeyAtHand,
+                },
+            })
+        })
+    });
+
+    assert_eq!(
+        read_otherwise_than_the_list_says_in(situations).unwrap(),
+        Vec::<String>::new()
+    );
+}
+
+/// The plugin of this version beside the released 0.4.0 says that the handed key is ignored, and asks for no join that would make a second member.
+#[test]
+fn one_plugin_a_harness_21_a_handed_key_that_the_program_ignores_is_told_of_and_no_join_is_asked_for()
+ {
+    let mut machine = PluginMachine::new().unwrap();
+    machine.hands_the_key(Some(SECRET_DIGITS));
+    machine.claude_code = ClaudeCode::AnotherProcess;
+    let annas = machine.standing_card(ANNAS_CARD_PATH).unwrap();
+    machine
+        .joined_with_card(SESSION, ANNAS_NAME, &annas)
+        .unwrap();
+    machine.claude_code = ClaudeCode::ThisProcess;
+    install_program(&machine.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_4_0).unwrap();
+    machine.arguments_of_the_server_of(FOURTH_SESSION).unwrap();
+
+    let told = [
+        machine.told_at_the_start_of(OTHER_SESSION, NEW_SESSION),
+        machine.told_at_the_start_of(CLEARED_SESSION, "fork"),
+        machine.told_at_the_start_of(SESSION, "resume"),
+        machine.joined_as(FOURTH_SESSION, ANNAS_NAME),
+    ]
+    .map(Result::unwrap);
+
+    assert_eq!(
+        told,
+        [
+            A_PROGRAM_THAT_IGNORES_THE_KEY_IS_TOLD_OF.to_owned(),
+            A_PROGRAM_THAT_IGNORES_THE_KEY_IS_TOLD_OF.to_owned(),
+            A_PROGRAM_THAT_IGNORES_THE_KEY_IS_TOLD_OF.to_owned(),
+            beside_an_answered_join(&SHOWN_AND_ANSWERED),
+        ]
+    );
+}
+
+/// The help of the program built beside this plugin names the variable that hands a key.
+#[test]
+fn one_plugin_a_harness_21_the_program_built_beside_this_plugin_takes_a_handed_key_untold() {
+    let mut machine = PluginMachine::with_the_built_program().unwrap();
+    let key = machine.made_key().unwrap();
+    machine.hands_the_key(Some(&key));
+
+    assert_eq!(
+        machine.told_at_the_start_of(SESSION, NEW_SESSION).unwrap(),
+        ""
     );
 }

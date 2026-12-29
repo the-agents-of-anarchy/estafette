@@ -15,6 +15,7 @@ days_before_what_is_kept_is_looked_at=30
 seconds_a_resumed_session_waits_for_its_server=5
 option_that_names_a_session=--name
 option_that_links_a_card=--card
+variable_that_hands_a_key=ESTAFETTE_KEY
 end_of_line='
 '
 that_messages_appear_by_themselves='Messages appear here by themselves.'
@@ -50,6 +51,18 @@ estafette_takes_a_name() {
 
 estafette_takes_a_card() {
   estafette_names_in_the_help_of_its_server "$option_that_links_a_card <"
+}
+
+estafette_takes_a_handed_key() {
+  estafette_names_in_the_help_of_its_server "$variable_that_hands_a_key"
+}
+
+the_program_ignores_the_handed_key() {
+  [ -n "$member_key_for_the_server" ] && ! estafette_takes_a_handed_key
+}
+
+print_a_request_to_join() {
+  the_program_ignores_the_handed_key || printf "$@"
 }
 
 kept_record_of() {
@@ -286,7 +299,7 @@ tell_a_session_to_join_only_with_a_key_known_to_be_its_members() {
     card_path=${card_path%.}
   fi
   [ -z "$card_path" ] || the_card_to_join_with=" and the card \`$card_path\`"
-  printf 'This conversation was `%s`, by the key of its card, and this Claude Code was started with a key in `ESTAFETTE_KEY`; %scall `join` with the name `%s`%s only if the user or your own records say that this key is `%s`'\''s; else do not call `join` or `send` here, and ask the user to start it without that variable.\n' \
+  print_a_request_to_join 'This conversation was `%s`, by the key of its card, and this Claude Code was started with a key in `ESTAFETTE_KEY`; %scall `join` with the name `%s`%s only if the user or your own records say that this key is `%s`'\''s; else do not call `join` or `send` here, and ask the user to start it without that variable.\n' \
     "$2" "$first_a_reconnect" "$2" "$the_card_to_join_with" "$2"
 }
 
@@ -300,7 +313,7 @@ tell_of_a_conversation_kept_for_another_key() {
 }
 
 tell_a_named_session_to_join_as() {
-  printf 'Other agents reach this session once you call the estafette tool `join` with the name `%s`.\n' "$1"
+  print_a_request_to_join 'Other agents reach this session once you call the estafette tool `join` with the name `%s`.\n' "$1"
 }
 
 print_as_one_line() {
@@ -311,7 +324,7 @@ tell_a_session_once_that_its_card_is_not_shown() {
   told_file_of_this_session=$sessions_told_of_a_card_directory/$CLAUDE_CODE_SESSION_ID
   [ -n "$1" ] && [ ! -e "$told_file_of_this_session" ] || return 0
   keep_whole_or_not_at_all "$told_file_of_this_session" "$1"
-  [ ! -e "$told_file_of_this_session" ] || printf ' Your card %s is not shown yet; call `join` again with `card` to show it.' "$1"
+  [ ! -e "$told_file_of_this_session" ] || print_a_request_to_join ' Your card %s is not shown yet; call `join` again with `card` to show it.' "$1"
 }
 
 a_join_was_answered_on_the_sessions_own_server() {
@@ -360,7 +373,7 @@ what_a_session_is_told() {
   'clear own') print_as_one_line "$how_a_shown_message_comes_and_is_answered" ;;
   'compaction own') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" "$how_a_shown_message_comes_and_is_answered" ;;
   *' of-another-key') tell_of_a_conversation_kept_for_another_key "$1" "$2" "$3" ;;
-  'fork '*) print_as_one_line "$that_the_conversation_goes_on_in_a_new_session" ;;
+  'fork '*) print_a_request_to_join '%s\n' "$that_the_conversation_goes_on_in_a_new_session" ;;
   *' another') tell_a_session_under_whose_name_it_speaks "$3" ;;
   *' nameless') tell_a_named_session_to_join_as "$2" ;;
   esac
@@ -483,7 +496,10 @@ bridge)
   fi
   ;;
 tell-of-an-older-estafette)
-  if [ -z "$(missing_programs)" ] && ! estafette_takes_a_card; then
+  [ -z "$(missing_programs)" ] || exit 0
+  if the_program_ignores_the_handed_key; then
+    give_claude_as_session_start_context 'estafette is installed but older than handed keys and ignores `ESTAFETTE_KEY`, so do not call `join`'
+  elif ! estafette_takes_a_card; then
     give_claude_as_session_start_context 'estafette is installed but older than this plugin, which is made for a newer one'
   fi
   ;;
