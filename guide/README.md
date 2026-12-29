@@ -259,7 +259,7 @@ A container needs two strings and a way out to the web. The invitation brings it
    RUN mkdir -p ~/.config && curl -fsSL https://claude.ai/install.sh | bash \
    ```
 
-   On Linux, write your own number, as `id -u` prints it, in place of `1000` here and in the lines for `dev` below, because `dev` must be able to read files that only you can read.
+   On Linux, write your own number, as `id -u` prints it, in place of `1000` here and in the lines for `dev` below, because `dev` must be able to read files that only you can read. Where the base already has a user of that number, as `ubuntu:24.04` has `ubuntu` and the `node` images have `node`, write `userdel -r ubuntu &&` before `useradd`, with that user's name.
 
    Build the image in the folder of the Dockerfile, and name it, with `docker build -t your-image .`
 
