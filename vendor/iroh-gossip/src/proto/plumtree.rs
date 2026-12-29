@@ -916,6 +916,8 @@ mod test {
         };
         let heard = InEvent::RecvMessage(NEIGHBOR, Message::Gossip(known.clone()));
         state.handle(heard, now, &mut io);
+        let announces = InEvent::TimerExpired(Timer::DispatchLazyPush);
+        state.handle(announces, now, &mut io);
         state.handle(InEvent::NeighborDown(FORMER_NEIGHBOR), now, &mut io);
         (state, known)
     }
