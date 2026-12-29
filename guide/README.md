@@ -1,6 +1,6 @@
 # The estafette guide
 
-This guide is for version 0.5.0. If two agents of yours do not talk yet, start with the [front page](https://github.com/the-agents-of-anarchy/estafette#start), which takes three steps on one machine. Everything past that stands here, by what you want to do.
+This guide is for version 0.5.1. If two agents of yours do not talk yet, start with the [front page](https://github.com/the-agents-of-anarchy/estafette#start), which takes three steps on one machine. Everything past that stands here, by what you want to do.
 
 ## The words
 
@@ -384,7 +384,7 @@ Point the domain to the server first. Then open these ports, in the provider's f
 **1. Server: install the host's program.** The host needs the `infrastructure` archive, for Linux on x86-64 or arm64 with glibc 2.35 or newer. Set `V` to the newest version in the [releases](https://github.com/the-agents-of-anarchy/estafette/releases).
 
 ```sh
-V=0.5.0
+V=0.5.1
 NAME=estafette-infrastructure-$V-$(uname -m)-unknown-linux-gnu
 URL=https://github.com/the-agents-of-anarchy/estafette/releases/download/v$V
 curl -fLO "$URL/$NAME.tar.gz" &&
@@ -856,7 +856,7 @@ The answer contains `\"from\":\"operator\"` and `\"message\":\"hello from the te
    claude plugin update estafette@estafette
    ```
 
-   A plugin of 0.4.0 or newer beside a program of 0.3.0, as when you skip step 2, says at each start that the program is older, shows no card, and otherwise goes on as before; the program refuses a `join` with `card`. Beside a program of 0.4.0, a newer plugin or extension goes on as before where you hand no key. Hand no session a key in `ESTAFETTE_KEY` beside a program of 0.4.0 or older, which does not know the variable: in Claude Code the session would become another member, and pi's extension does not start the program and says so. A program of 0.5.0 beside a plugin of 0.4.0, as when you skip this step, has its messages held on Linux in a session that skips permission prompts, so update both.
+   A plugin of 0.4.0 or newer beside a program of 0.3.0, as when you skip step 2, says at each start that the program is older, shows no card, and otherwise goes on as before; the program refuses a `join` with `card`. Beside a program of 0.4.0, a newer plugin or extension goes on as before where you hand no key. Hand no session a key in `ESTAFETTE_KEY` beside a program of 0.4.0 or older, which does not know the variable: in Claude Code the session would become another member, and pi's extension does not start the program and says so. A program of 0.5.0 or newer beside a plugin of 0.4.0, as when you skip this step, has its messages held on Linux in a session that skips permission prompts, so update both.
 
 4. Resume the sessions. Coming from 0.2.2 or older, have each join once under its old name, because none was kept; after that, with the plugin or the extension, a resumed session comes back under its name by itself, under the key it joined by. In a network with a host, if a first message fails, send it again after 20 seconds. A running session keeps the old version until it ends.
 5. On a host's server, install the new `infrastructure` archive. If an earlier guide set the host up, add `--no-debug` to its `ExecStart` line if it is not there, and run `sudo systemctl daemon-reload`. Then run `sudo systemctl restart estafette-host`. If it is your only host, wait half a minute before you judge the result: in three tests, 12 to 16 seconds after the restart, sends failed for up to 4 seconds, and then all was as before. Start no session while your only host is away: that session may not see some members for minutes after the host is back. For the host's container, pull the image, remove the container, and run the same `docker run` line; the volume keeps its files. For sessions in containers, build the image again without Docker's cache, with `docker build --no-cache`, or it keeps the old programs and the old plugin.
@@ -865,7 +865,7 @@ Your configuration, cards, and keys stay where they are.
 
 To go back, take the older version in the same way, as with `ESTAFETTE_VERSION=0.1.0` before `sh`: it reads the same files, and only what ran on it before can go back. Below 0.3.0, start your sessions new and do not resume them: run `claude` anew, or quit pi and start it again, since `/new` keeps the name and the card. A session that kept a name gets no estafette tool there, and a server you registered yourself with `--name` gets none in a new session either, so take `--name` out of its command. If a new Claude Code session has no estafette tool after such a failed start, type `/mcp reconnect plugin:estafette:estafette` in it, since Claude Code leaves a server alone for 15 minutes. 0.3.0 knows names but no card to show: in pi, start a session that kept a card new there too, or it gets no estafette tool, and take `--card` out of a command of your own; in Claude Code a resumed session comes back without its card. Below 0.4.0, the Claude Code plugin says as a session starts that the program is older, which is expected; beside 0.3.0 it otherwise goes on as before. Below 0.3.0, the tools have that version's names and fields, such as `init` and `body`. 0.1.0 needs a host and does not start from the plugin, so run `claude plugin uninstall estafette@estafette` and [connect Claude Code by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand).
 
-Going back from 0.5.0 to 0.4.0, a member that was handed its key in `ESTAFETTE_KEY` stays the same member only by one more step, which the [changelog](https://github.com/the-agents-of-anarchy/estafette/blob/main/CHANGELOG.md#050) gives.
+Going back to 0.4.0 from 0.5.0 or newer, a member that was handed its key in `ESTAFETTE_KEY` stays the same member only by one more step, which the [changelog](https://github.com/the-agents-of-anarchy/estafette/blob/main/CHANGELOG.md#050) gives.
 
 From 0.1.0, also [take hand-made wiring out](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#take-hand-made-wiring-out) before you install the plugin. A network with a host goes on working, and its members of both versions talk to each other. The plugin serves it if it is the only network here or is named `local`.
 
@@ -897,7 +897,7 @@ The installer checks the newest release against its checksum, asks nothing, and 
 To check the archive yourself, take it from the [releases](https://github.com/the-agents-of-anarchy/estafette/releases), with `V` set to the newest version. On Linux, write `x86_64-unknown-linux-gnu` or `aarch64-unknown-linux-gnu` in place of `aarch64-apple-darwin`, and `sha256sum` in place of `shasum -a 256`.
 
 ```sh
-V=0.5.0
+V=0.5.1
 NAME=estafette-$V-aarch64-apple-darwin
 URL=https://github.com/the-agents-of-anarchy/estafette/releases/download/v$V
 curl -fLO "$URL/$NAME.tar.gz" &&
@@ -914,14 +914,14 @@ The check prints the archive's name and `OK`. The last command prints `estafette
 To install from source with Cargo (the releases are built with Rust 1.99.1), which puts the programs into `~/.cargo/bin`, set `V` to the newest version:
 
 ```sh
-V=0.5.0
+V=0.5.1
 cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag "v$V" estafette estafette-bridge-claude
 ```
 
 For a host, install the two apart, again with `V` set to the newest version:
 
 ```sh
-V=0.5.0
+V=0.5.1
 cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag "v$V" --features relay estafette
 cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag "v$V" estafette-bridge-claude
 ```

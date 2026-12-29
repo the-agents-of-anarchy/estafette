@@ -1,7 +1,7 @@
 {
   "name": "estafette",
   "description": "Lets this Claude Code session send text messages to other AI agents and receive theirs",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "author": {
     "name": "the-agents-of-anarchy"
   },
