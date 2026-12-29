@@ -18,6 +18,7 @@ program_that_pauses_between_two_looks=sleep
 option_that_names_a_session=--name
 option_that_links_a_card=--card
 variable_that_hands_a_key=ESTAFETTE_KEY
+usage_of_a_server_that_cannot_start_without_a_network='<NETWORK>'
 end_of_line='
 '
 that_messages_appear_by_themselves='Messages appear here by themselves.'
@@ -30,8 +31,10 @@ what_a_compaction_may_have_lost="Messages from other agents may have come that y
 why_no_message_appears_by_itself='Messages from other agents will not appear by themselves in this session: Claude Code gives it no messaging socket that estafette can use, which needs Claude Code 2.1.228 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched. If this Claude Code is older, tell the user to update it and to open a new session; if it is not, tell the user to type `/status`, which gives the reason under `Peer address`. Meanwhile, call the estafette tool `inbox` to see what came.'
 
 give_claude_as_session_start_context() {
+  way_back=
+  ! the_server_ends_at_once || way_back=" $how_the_tools_come_back_after_a_failed_start"
   printf '%s; the line that installs it is `%s`, to be run only on the user'\''s word, and this session must be restarted afterwards.%s\n' \
-    "$1" 'curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh' "${2:+ $2}"
+    "$1" 'curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh' "$way_back"
 }
 
 missing_programs() {
@@ -136,6 +139,12 @@ name_kept_for_the_key_at_hand() {
 name_for_the_server() {
   name_to_give=$(name_kept_for_the_key_at_hand "$CLAUDE_CODE_SESSION_ID")
   [ -z "$name_to_give" ] || the_program_ignores_the_handed_key || printf '%s' "$name_to_give"
+}
+
+the_server_ends_at_once() {
+  help_of_the_server=$(estafette help mcp 2>/dev/null) || return 0
+  case $help_of_the_server in *"$usage_of_a_server_that_cannot_start_without_a_network"*) return 0 ;; esac
+  [ -n "$(name_for_the_server)" ] && ! estafette_takes_a_name
 }
 
 name_kept_for_another_key() {
@@ -525,9 +534,7 @@ tell-of-messages-before-a-compaction)
 bridge)
   missing=$(missing_programs)
   if [ -n "$missing" ]; then
-    after_a_failed_start=
-    command -v estafette >/dev/null || after_a_failed_start=$how_the_tools_come_back_after_a_failed_start
-    give_claude_as_session_start_context "estafette is not installed (missing:$missing)" "$after_a_failed_start"
+    give_claude_as_session_start_context "estafette is not installed (missing:$missing)"
   elif ! session_has_a_messaging_socket_for_the_bridge; then
     print_as_one_line "$why_no_message_appears_by_itself"
   else
@@ -539,11 +546,7 @@ tell-of-an-older-estafette)
   if the_program_ignores_the_handed_key; then
     tell_of_a_program_that_ignores_the_handed_key
   elif ! estafette_takes_a_card; then
-    after_a_failed_start=
-    if ! estafette_takes_a_name && [ -n "$(name_kept_for_the_key_at_hand "$CLAUDE_CODE_SESSION_ID")" ]; then
-      after_a_failed_start=$how_the_tools_come_back_after_a_failed_start
-    fi
-    give_claude_as_session_start_context 'estafette is installed but older than this plugin, which is made for a newer one' "$after_a_failed_start"
+    give_claude_as_session_start_context 'estafette is installed but older than this plugin, which is made for a newer one'
   fi
   ;;
 esac

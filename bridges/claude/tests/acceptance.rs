@@ -2300,6 +2300,7 @@ esac
 "#;
 /// Answers `help mcp` as the released `estafette` 0.2.2 does, whose server runs without `--name` and whose help names no such option.
 const ESTAFETTE_0_2_2: &str = r#"#!/bin/sh
+[ "$*" = "help mcp" ] || printf '%s\n' "$*" >>"$HOME/estafette-arguments"
 [ "$*" != "help mcp" ] || cat <<'HELP'
 Serve one network to an agent over MCP, on standard input and output
 
@@ -2480,7 +2481,7 @@ fn claude_code_plugin_5_a_program_of_0_1_is_told_of_with_the_line_that_installs_
 
     assert_eq!(
         told_by_the_plugin_at_session_start(&fixture).unwrap(),
-        AN_OLDER_PROGRAM_IS_TOLD_OF
+        AN_OLDER_PROGRAM_THAT_ENDED_IS_TOLD_OF
     );
     assert_eq!(
         arguments_of_the_started_bridge(&fixture).unwrap(),
@@ -2513,7 +2514,7 @@ fn claude_code_plugin_5_a_program_that_fails_at_help_is_told_of_as_older() {
 
     assert_eq!(
         told_by_the_plugin_at_session_start(&fixture).unwrap(),
-        AN_OLDER_PROGRAM_IS_TOLD_OF
+        AN_OLDER_PROGRAM_THAT_ENDED_IS_TOLD_OF
     );
 }
 
@@ -2533,6 +2534,78 @@ fn claude_code_plugin_5_the_program_built_beside_this_plugin_starts_the_bridge_w
     assert_eq!(
         arguments_of_the_started_bridge(&fixture).unwrap(),
         arguments_of_a_bridge_for_this_process()
+    );
+}
+
+/// What stands installed where `estafette` should, or that nothing does.
+#[derive(Clone, Copy, Debug)]
+enum Installed {
+    Nothing,
+    Release(&'static str),
+}
+
+/// Each text that says to restart says the way back where the server, as the plugin starts it, ends at once, and only there.
+#[test]
+fn one_plugin_a_harness_21_a_text_that_says_to_restart_says_the_way_back_where_the_server_ends_at_once()
+ {
+    let (nameless, named) = (None, Some("anna"));
+    let (no_key, a_key) = (None, Some(SECRET_DIGITS));
+    let older = AN_OLDER_PROGRAM_IS_TOLD_OF;
+    let older_and_ended = AN_OLDER_PROGRAM_THAT_ENDED_IS_TOLD_OF;
+    let ignores = A_PROGRAM_THAT_IGNORES_THE_KEY_IS_TOLD_OF;
+    let ignores_and_ended = format!("{} {THE_WAY_BACK}\n", ignores.trim_end());
+    let missing = A_MISSING_SERVER_PROGRAM_IS_TOLD_OF;
+    let release_0_1_0 = Installed::Release(ESTAFETTE_0_1_0);
+    let release_0_2_2 = Installed::Release(ESTAFETTE_0_2_2);
+    let fails = Installed::Release(ESTAFETTE_THAT_FAILS);
+    for (installed, name, key, told) in [
+        (Installed::Nothing, nameless, no_key, missing),
+        (release_0_2_2, nameless, no_key, older),
+        (release_0_2_2, named, no_key, older_and_ended),
+        (release_0_2_2, named, a_key, ignores),
+        (release_0_1_0, nameless, no_key, older_and_ended),
+        (release_0_1_0, nameless, a_key, &ignores_and_ended),
+        (fails, nameless, no_key, older_and_ended),
+        (fails, nameless, a_key, &ignores_and_ended),
+    ] {
+        let mut machine = PluginMachine::new().unwrap();
+        machine.hands_the_key(key);
+        if let Some(name) = name {
+            machine.joined_as(SESSION, name).unwrap();
+        }
+        match installed {
+            Installed::Nothing => fs::remove_file(
+                installed_programs_of(&machine.fixture)
+                    .unwrap()
+                    .join(ESTAFETTE_PROGRAM),
+            ),
+            Installed::Release(program) => {
+                install_program(&machine.fixture, ESTAFETTE_PROGRAM, program)
+            }
+        }
+        .unwrap();
+
+        assert_eq!(
+            machine.told_at_the_start_of(SESSION, "resume").unwrap(),
+            told,
+            "{installed:?}, name: {name:?}, key: {}",
+            key.is_some()
+        );
+    }
+}
+
+/// A server that starts, as it does beside an ignored key, is given no name and leaves no way back to say.
+#[test]
+fn one_plugin_a_harness_21_beside_an_ignored_key_the_server_of_a_program_that_takes_no_name_starts()
+{
+    let mut machine = PluginMachine::new().unwrap();
+    machine.hands_the_key(Some(SECRET_DIGITS));
+    machine.joined_as(SESSION, "anna").unwrap();
+    install_program(&machine.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_2_2).unwrap();
+
+    assert_eq!(
+        machine.arguments_of_the_server_of(SESSION).unwrap(),
+        "mcp\n"
     );
 }
 
@@ -2649,13 +2722,17 @@ fn claude_code_plugin_5_a_missing_program_is_told_of_by_name_with_the_line_that_
 
     assert_eq!(
         told_by_the_plugin_at_session_start(&fixture).unwrap(),
-        A_MISSING_BRIDGE_IS_TOLD_OF
+        format!(
+            "{} {THE_WAY_BACK}\n",
+            A_MISSING_BRIDGE_IS_TOLD_OF.trim_end()
+        )
     );
 }
 
 const BOTH_MISSING_PROGRAMS_ARE_TOLD_OF: &str = "estafette is not installed (missing: estafette estafette-bridge-claude); the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards. If the new session has no estafette tools, ask the user to type `/mcp reconnect plugin:estafette:estafette`, since Claude Code leaves a server alone for 15 minutes after it failed.\n";
 const A_MISSING_SERVER_PROGRAM_IS_TOLD_OF: &str = "estafette is not installed (missing: estafette); the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards. If the new session has no estafette tools, ask the user to type `/mcp reconnect plugin:estafette:estafette`, since Claude Code leaves a server alone for 15 minutes after it failed.\n";
-/// An older program that was started to join under a kept name ends at once, so its server had failed.
+const THE_WAY_BACK: &str = "If the new session has no estafette tools, ask the user to type `/mcp reconnect plugin:estafette:estafette`, since Claude Code leaves a server alone for 15 minutes after it failed.";
+/// An older program whose server ended at once, as the plugin started it.
 const AN_OLDER_PROGRAM_THAT_ENDED_IS_TOLD_OF: &str = "estafette is installed but older than this plugin, which is made for a newer one; the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards. If the new session has no estafette tools, ask the user to type `/mcp reconnect plugin:estafette:estafette`, since Claude Code leaves a server alone for 15 minutes after it failed.\n";
 const A_MISSING_BRIDGE_IS_TOLD_OF: &str = "estafette is not installed (missing: estafette-bridge-claude); the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards.\n";
 
@@ -2709,7 +2786,10 @@ fn one_plugin_a_harness_16_a_session_without_a_messaging_socket_is_told_of_a_mis
 
     assert_eq!(
         told_by_the_plugin_without(MESSAGING_SOCKET, &fixture, None, NEW_SESSION).unwrap(),
-        A_MISSING_BRIDGE_IS_TOLD_OF
+        format!(
+            "{} {THE_WAY_BACK}\n",
+            A_MISSING_BRIDGE_IS_TOLD_OF.trim_end()
+        )
     );
 }
 
