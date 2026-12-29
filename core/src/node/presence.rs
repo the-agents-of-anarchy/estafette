@@ -1928,10 +1928,10 @@ pub(super) mod tests {
     use crate::net::direct::tests::local_relay;
     use crate::net::direct::tests::{
         BUILT_PATH_ANSWERED_WITHIN, INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN, PAYLOAD_ACCEPTED,
-        REQUEST_SENT, SPEC_CONNECT_TIMEOUT, SPEC_DEAF_TIMEOUT, SPEC_PROBE_TIMEOUT,
-        SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS, ScriptedServer,
-        closed_within_the_documented_latency, connections_open_with,
-        recorded_until_introduce_sent_to, register_recording_to, streams_taken_by, was_taken_at,
+        SPEC_CONNECT_TIMEOUT, SPEC_DEAF_TIMEOUT, SPEC_PROBE_TIMEOUT, SPEC_STATE_SNAPSHOT_INTERVAL,
+        STATE_COUNTERS, ScriptedServer, closed_within_the_documented_latency,
+        connections_open_with, recorded_until_introduce_sent_to, register_recording_to,
+        streams_taken_by, was_taken_at,
     };
     use crate::net::direct::{GONE_PROCESS_SILENCE, HEARING_SAMPLE_INTERVAL};
     use crate::net::endpoint::tests::fed_address_looked_up;
@@ -4885,6 +4885,8 @@ pub(super) mod tests {
         drop(scratch);
     }
 
+    /// How long a test looks for a question that is not to come.
+    const NOBODY_ASKED_WITHIN: Duration = Duration::from_millis(500);
     /// How long a member that nobody could reach keeps its row.
     const AN_HOUR_MS: u64 = 3_600_000;
     /// What the name of every event of a rebind begins with.
@@ -4988,7 +4990,7 @@ pub(super) mod tests {
         drop(scratch);
     }
 
-    /// Spec/each-host-is-known-by-itself.md, point 10: a member whose row ended while a host was away is dialed by nobody at that host's return, and its own Presence, which the return draws, has it listed again.
+    /// Spec/each-host-is-known-by-itself.md, point 10: a member whose row ended while a host was away is asked by nobody at that host's return, though it could be reached, and its own Presence, which the return draws, has it listed again.
     #[tokio::test]
     async fn each_host_is_known_by_itself_10_a_member_whose_row_ended_in_the_cut_is_listed_again_by_its_own_presence_and_asked_by_nobody()
      {
@@ -4996,26 +4998,46 @@ pub(super) mod tests {
         let (reads_the_wall_clock, reading) = settable_clock(FROZEN_CLOCK_MS);
         let (member, mut events, clock, witness) =
             member_of_a_plan_that_may_announce_at_once(&scratch, |plan| {
-                let report = Arc::clone(&plan.report);
                 plan.with_clock(reads_the_wall_clock)
-                    .with_register(register_recording_to(report))
             })
             .await;
         let returning = (SECOND_HOST_SEED, SECOND_HOST_RELAY);
         let first_ts = FROZEN_CLOCK_MS / MILLIS_PER_SECOND;
         recorded_until_a_record_was_taken(&mut events, &witness, returning, first_ts).await;
-        for (signer, payload) in [
-            (
-                MARKER_SEED,
-                presence_of(MARKER_SEED, MARKER_HANDLE, MARKER_PUBLIC, FROZEN_CLOCK_MS),
-            ),
-            (
+        let across =
+            Witness::joined_through(MARKER_SEED, Some(MARKER_HANDLE), &member.endpoint).await;
+        listed_within(&member, MARKER_SEED, PAYLOAD_WAIT)
+            .await
+            .or_fail_the_test();
+        let asked =
+            || across.introductions.borrow().len() + across.probes_answered.load(Ordering::SeqCst);
+        let asked_again = async |before| {
+            unexpectedly_found_within(NOBODY_ASKED_WITHIN, async || {
+                (asked() > before).then_some(())
+            })
+            .await
+        };
+        let asked_as_they_met = found_within(
+            PAYLOAD_WAIT,
+            "end of the questions as they met",
+            async || {
+                let before = asked();
+                asked_again(before).await.is_none().then_some(before)
+            },
+        )
+        .await
+        .or_fail_the_test();
+        reading.fetch_add(MILLIS_PER_SECOND, Ordering::SeqCst);
+        witness
+            .broadcast_as(
                 WITNESS_SEED,
-                unreachable_about(MARKER_SEED, WITNESS_SEED, FROZEN_CLOCK_MS + 1),
-            ),
-        ] {
-            witness.broadcast_as(signer, payload).await;
-        }
+                unreachable_about(
+                    MARKER_SEED,
+                    WITNESS_SEED,
+                    FROZEN_CLOCK_MS + MILLIS_PER_SECOND,
+                ),
+            )
+            .await;
         status_within(
             &member,
             MARKER_SEED,
@@ -5031,38 +5053,28 @@ pub(super) mod tests {
 
         let at_the_return =
             recorded_until_a_record_was_taken(&mut events, &witness, returning, first_ts + 2).await;
+        let asked_at_the_return = asked_again(asked_as_they_met).await;
+        let listed_unasked = member.node.peers().len();
         witness
             .broadcast_as(
                 MARKER_SEED,
                 presence_of(
                     MARKER_SEED,
                     MARKER_HANDLE,
-                    MARKER_PUBLIC,
-                    FROZEN_CLOCK_MS + AN_HOUR_MS,
+                    WITNESS_PUBLIC,
+                    FROZEN_CLOCK_MS + 2 * AN_HOUR_MS,
                 ),
             )
             .await;
 
-        status_within(
-            &member,
-            MARKER_SEED,
-            "member across the cut listed again",
-            |status| status == Status::Online,
-            PAYLOAD_WAIT,
-        )
-        .await
-        .or_fail_the_test();
+        listed_within(&member, MARKER_SEED, PAYLOAD_WAIT)
+            .await
+            .or_fail_the_test();
         assert_eq!(
             broadcasts_of(&at_the_return, PRESENCE_REQUEST_KIND).len(),
             1
         );
-        let asked: Vec<&RecordedEvent> = at_the_return
-            .iter()
-            .filter(|(name, fields)| {
-                *name == REQUEST_SENT && fields.contains(&(PEER, short_peer_id(MARKER_SEED)))
-            })
-            .collect();
-        assert!(asked.is_empty(), "{asked:?}");
+        assert_eq!((asked_at_the_return, listed_unasked), (None, 0));
         drop(scratch);
     }
 
