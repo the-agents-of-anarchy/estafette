@@ -6,7 +6,8 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use iroh::{PublicKey, SecretKey};
+use iroh::endpoint::{Incoming, IncomingAddr};
+use iroh::{Endpoint, PublicKey, SecretKey};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -63,6 +64,29 @@ pub async fn first_heard_from(socket: &UdpSocket, senders: &[SocketAddr]) -> Soc
     let from = first_waiting_from(socket, senders).await;
     socket.recv_from(&mut [0]).await.unwrap();
     from
+}
+
+/// The longest a test waits for a dial from the sockets it names, far past what a loaded machine takes to bring one.
+pub const DIAL_ARRIVES_WITHIN: Duration = Duration::from_secs(60);
+
+/// The next dial the endpoint is given through a relay or from the port of one of the senders, ignoring those of any other process before it, and none once the endpoint is closed, failing the test where neither comes within the bound.
+pub async fn next_dial_from(endpoint: &Endpoint, senders: &[SocketAddr]) -> Option<Incoming> {
+    let awaited_dial = async {
+        loop {
+            let dial = endpoint.accept().await?;
+            match dial.remote_addr() {
+                IncomingAddr::Ip(sender) if !came_from_one_of(senders, sender) => dial.ignore(),
+                _relayed_or_from_a_sender => return Some(dial),
+            }
+        }
+    };
+    answered_within(
+        DIAL_ARRIVES_WITHIN,
+        "dial from the sockets it is awaited from",
+        awaited_dial,
+    )
+    .await
+    .or_fail_the_test()
 }
 
 /// A run record that drops every event.

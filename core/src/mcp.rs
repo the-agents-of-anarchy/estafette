@@ -1856,7 +1856,8 @@ pub mod tests {
     use crate::test_relays::every_relay_answers;
     use crate::test_waits::{
         BUILT_LOCK_RETRY_INTERVAL, OrFailTheTest, RecordedEvent, answered_within, found_within,
-        record_dropping_every_event, recorded_events, recorded_until, wall_clock_ms,
+        next_dial_from, record_dropping_every_event, recorded_events, recorded_until,
+        wall_clock_ms,
     };
     use crate::trace::Clock;
     use crate::wire::{self, Payload, Request, Response, WIRE_LIMIT_BYTES};
@@ -2297,26 +2298,43 @@ pub mod tests {
         }
     }
 
+    /// Where a session's endpoint is reached, and the sockets its dials leave from.
+    #[derive(Clone)]
+    struct ReachableSession {
+        address: iroh::EndpointAddr,
+        dials_from: Vec<std::net::SocketAddr>,
+    }
+
+    impl ReachableSession {
+        /// The endpoint bound for a session, reached at the address.
+        fn at(address: iroh::EndpointAddr, endpoint: &NodeEndpoint) -> Self {
+            Self {
+                address,
+                dials_from: endpoint.endpoint().sockets_dialed_from(),
+            }
+        }
+    }
+
     struct Meeting {
-        addresses: std::sync::Mutex<Vec<iroh::EndpointAddr>>,
+        sessions: std::sync::Mutex<Vec<ReachableSession>>,
         everyone_bound: tokio::sync::Barrier,
     }
 
     impl Meeting {
         fn of(members: usize) -> Arc<Self> {
             Arc::new(Self {
-                addresses: std::sync::Mutex::new(Vec::new()),
+                sessions: std::sync::Mutex::new(Vec::new()),
                 everyone_bound: tokio::sync::Barrier::new(members),
             })
         }
 
-        /// The address of the endpoint bound under the seed's key.
-        fn address_of(&self, seed: u8) -> iroh::EndpointAddr {
+        /// The session whose endpoint is bound under the seed's key.
+        fn session_of(&self, seed: u8) -> ReachableSession {
             let id = SecretKey::from_bytes(&[seed; KEY_BYTES]).public();
-            let addresses = self.addresses.lock().unwrap();
-            addresses
+            let sessions = self.sessions.lock().unwrap();
+            sessions
                 .iter()
-                .find(|address| address.id == id)
+                .find(|session| session.address.id == id)
                 .unwrap()
                 .clone()
         }
@@ -2351,15 +2369,15 @@ pub mod tests {
                 )
                 .await?;
                 meeting
-                    .addresses
+                    .sessions
                     .lock()
                     .unwrap()
-                    .push(endpoint.endpoint().addr());
+                    .push(ReachableSession::at(endpoint.endpoint().addr(), &endpoint));
                 meeting.everyone_bound.wait().await;
-                let others = meeting.addresses.lock().unwrap().clone();
-                for address in others {
-                    if address.id != endpoint.endpoint().id() {
-                        endpoint.replace_address(address);
+                let others = meeting.sessions.lock().unwrap().clone();
+                for other in others {
+                    if other.address.id != endpoint.endpoint().id() {
+                        endpoint.replace_address(other.address);
                     }
                 }
                 Ok(endpoint)
@@ -5905,9 +5923,9 @@ pub mod tests {
      {
         let _slot = node_slot().await;
         let machine = Machine::new("send-unreached");
-        let (mut amy, amy_address) = claimed_amy_reachable(&machine, Vec::new()).await;
+        let (mut amy, reachable_amy) = claimed_amy_reachable(&machine, Vec::new()).await;
         let endpoint = played_endpoint().bind().await.unwrap();
-        let zed = PlayedMember::introduced_to(endpoint, amy_address).await;
+        let zed = PlayedMember::introduced_to(endpoint, reachable_amy).await;
         let _held = zed.answer(zed.dialed_by_amy().await).await;
         amy.path_listed_as(json!("direct")).await;
         zed.endpoint.close().await;
@@ -6011,6 +6029,7 @@ pub mod tests {
     /// A member the test plays over a bare iroh endpoint, which has introduced itself to amy and keeps that connection open.
     struct PlayedMember {
         endpoint: iroh::Endpoint,
+        amys_sockets: Vec<std::net::SocketAddr>,
         _introduced_over: iroh::endpoint::Connection,
     }
 
@@ -6043,18 +6062,18 @@ pub mod tests {
     async fn claimed_amy_reachable(
         machine: &Machine,
         relays: Vec<RelayUrl>,
-    ) -> (Client, iroh::EndpointAddr) {
+    ) -> (Client, ReachableSession) {
         claimed_amy_reachable_recording_to(machine, relays, record_dropping_every_event()).await
     }
 
-    /// A server that claimed amy's card on the relays and records to the given record, and the address its endpoint is reached at.
+    /// A server that claimed amy's card on the relays and records to the given record, and how its endpoint is reached.
     async fn claimed_amy_reachable_recording_to(
         machine: &Machine,
         relays: Vec<RelayUrl>,
         report: RunRecord,
-    ) -> (Client, iroh::EndpointAddr) {
+    ) -> (Client, ReachableSession) {
         machine.create_card("amy", AMY_SEED);
-        let (bound, mut addresses) = mpsc::unbounded_channel();
+        let (bound, mut reachable) = mpsc::unbounded_channel();
         let bind: BindEndpoint = Arc::new(move |card_key, gate_key, _relays, monotonic| {
             let bound = bound.clone();
             let relays = relays.clone();
@@ -6084,7 +6103,7 @@ pub mod tests {
                         relays.into_iter().map(iroh::TransportAddr::Relay),
                     )
                 };
-                drop(bound.send(address));
+                drop(bound.send(ReachableSession::at(address, &endpoint)));
                 Ok(endpoint)
             })
         });
@@ -6099,16 +6118,17 @@ pub mod tests {
         amy.initialize().await;
         let claim = amy.answer("join", json!({ "name": "amy" })).await;
         assert!(call_succeeded(&claim), "{claim}");
-        let address = addresses.recv().await.unwrap();
-        (amy, address)
+        let reachable_amy = reachable.recv().await.unwrap();
+        (amy, reachable_amy)
     }
 
     impl PlayedMember {
-        async fn introduced_to(endpoint: iroh::Endpoint, amy: iroh::EndpointAddr) -> Self {
+        /// The member played over the endpoint once it has introduced itself to amy.
+        async fn introduced_to(endpoint: iroh::Endpoint, amy: ReachableSession) -> Self {
             let connection = answered_within(
                 RESPONSE_WAIT,
                 "the played member's dial to amy",
-                endpoint.connect(amy, DIRECT_ALPN),
+                endpoint.connect(amy.address, DIRECT_ALPN),
             )
             .await
             .or_fail_the_test()
@@ -6129,13 +6149,15 @@ pub mod tests {
             .unwrap();
             Self {
                 endpoint,
+                amys_sockets: amy.dials_from,
                 _introduced_over: connection,
             }
         }
 
         /// The dial amy makes back, not yet accepted, so amy is still dialing.
         async fn dialed_by_amy(&self) -> iroh::endpoint::Incoming {
-            answered_within(RESPONSE_WAIT, "amy's dial back", self.endpoint.accept())
+            let dial_back = next_dial_from(&self.endpoint, &self.amys_sockets);
+            answered_within(RESPONSE_WAIT, "amy's dial back", dial_back)
                 .await
                 .or_fail_the_test()
                 .unwrap()
@@ -6235,9 +6257,9 @@ pub mod tests {
      {
         let _slot = node_slot().await;
         let machine = Machine::new("path-null");
-        let (mut amy, amy_address) = claimed_amy_reachable(&machine, Vec::new()).await;
+        let (mut amy, reachable_amy) = claimed_amy_reachable(&machine, Vec::new()).await;
         let endpoint = played_endpoint().bind().await.unwrap();
-        let zed = PlayedMember::introduced_to(endpoint, amy_address).await;
+        let zed = PlayedMember::introduced_to(endpoint, reachable_amy).await;
         let pending_dial = zed.dialed_by_amy().await;
 
         let while_dialing = amy.answer("peers", json!({ "name": "zed" })).await;
@@ -6255,7 +6277,7 @@ pub mod tests {
         let _slot = node_slot().await;
         let machine = Machine::new("path-relay");
         let (_relay, relay_address) = crate::net::direct::tests::local_relay().await;
-        let (mut amy, amy_address) =
+        let (mut amy, reachable_amy) =
             claimed_amy_reachable(&machine, vec![relay_address.clone()]).await;
         let endpoint = played_endpoint()
             .clear_ip_transports()
@@ -6268,7 +6290,7 @@ pub mod tests {
         answered_within(RESPONSE_WAIT, "the relay taking zed", endpoint.online())
             .await
             .or_fail_the_test();
-        let zed = PlayedMember::introduced_to(endpoint, amy_address).await;
+        let zed = PlayedMember::introduced_to(endpoint, reachable_amy).await;
         let pending_dial = zed.dialed_by_amy().await;
 
         let _held = zed.answer(pending_dial).await;
@@ -6282,7 +6304,7 @@ pub mod tests {
         let _slot = node_slot().await;
         let machine = Machine::new("path-both");
         let (_relay, relay_address) = crate::net::direct::tests::local_relay().await;
-        let (mut amy, amy_address) =
+        let (mut amy, reachable_amy) =
             claimed_amy_reachable(&machine, vec![relay_address.clone()]).await;
         let endpoint = played_endpoint()
             .relay_mode(iroh::RelayMode::Custom(
@@ -6294,7 +6316,7 @@ pub mod tests {
         answered_within(RESPONSE_WAIT, "the relay taking zed", endpoint.online())
             .await
             .or_fail_the_test();
-        let zed = PlayedMember::introduced_to(endpoint, amy_address).await;
+        let zed = PlayedMember::introduced_to(endpoint, reachable_amy).await;
         let pending_dial = zed.dialed_by_amy().await;
 
         let held = zed.answer(pending_dial).await;
@@ -6389,9 +6411,9 @@ pub mod tests {
      {
         let _slot = node_slot().await;
         let machine = Machine::new("peers-unreachable");
-        let (mut amy, amy_address) = claimed_amy_reachable(&machine, Vec::new()).await;
+        let (mut amy, reachable_amy) = claimed_amy_reachable(&machine, Vec::new()).await;
         let endpoint = played_endpoint().bind().await.unwrap();
-        let zed = PlayedMember::introduced_to(endpoint, amy_address).await;
+        let zed = PlayedMember::introduced_to(endpoint, reachable_amy).await;
         let held = zed.answer(zed.dialed_by_amy().await).await;
         amy.path_listed_as(json!("direct")).await;
         tokio::join!(
@@ -6414,10 +6436,10 @@ pub mod tests {
         let _slot = node_slot().await;
         let machine = Machine::new("send-stopped");
         let (record, mut recorded) = recording_events_named("tool.send_answered");
-        let (mut amy, amy_address) =
+        let (mut amy, reachable_amy) =
             claimed_amy_reachable_recording_to(&machine, Vec::new(), record).await;
         let endpoint = played_endpoint().bind().await.unwrap();
-        let zed = PlayedMember::introduced_to(endpoint, amy_address).await;
+        let zed = PlayedMember::introduced_to(endpoint, reachable_amy).await;
         let held = zed.answer(zed.dialed_by_amy().await).await;
         amy.path_listed_as(json!("direct")).await;
         held.close(0_u32.into(), b"done");
@@ -6455,9 +6477,9 @@ pub mod tests {
      {
         let _slot = node_slot().await;
         let machine = Machine::new("send-unknown");
-        let (mut amy, amy_address) = claimed_amy_reachable(&machine, Vec::new()).await;
+        let (mut amy, reachable_amy) = claimed_amy_reachable(&machine, Vec::new()).await;
         let endpoint = played_endpoint().bind().await.unwrap();
-        let zed = PlayedMember::introduced_to(endpoint, amy_address).await;
+        let zed = PlayedMember::introduced_to(endpoint, reachable_amy).await;
         let held = zed.answer(zed.dialed_by_amy().await).await;
         amy.path_listed_as(json!("direct")).await;
 
@@ -6478,9 +6500,9 @@ pub mod tests {
      {
         let _slot = node_slot().await;
         let machine = Machine::new("broadcast");
-        let (mut amy, amy_address) = claimed_amy_reachable(&machine, Vec::new()).await;
+        let (mut amy, reachable_amy) = claimed_amy_reachable(&machine, Vec::new()).await;
         let endpoint = played_endpoint().bind().await.unwrap();
-        let zed = PlayedMember::introduced_to(endpoint, amy_address).await;
+        let zed = PlayedMember::introduced_to(endpoint, reachable_amy).await;
         let held = zed.answer(zed.dialed_by_amy().await).await;
         amy.path_listed_as(json!("direct")).await;
 
@@ -7110,7 +7132,7 @@ pub mod tests {
                 .await
                 .or_fail_the_test();
             Self {
-                voice: VoiceOfALaterSession::beside(meeting.address_of(AMY_SEED)).await,
+                voice: VoiceOfALaterSession::beside(meeting.session_of(AMY_SEED).address).await,
                 clock,
                 events,
             }
@@ -7213,7 +7235,7 @@ pub mod tests {
     struct BesideALaterSession {
         _machine: Machine,
         amy: Client,
-        amys_address: iroh::EndpointAddr,
+        reachable_amy: ReachableSession,
         bob: Client,
         later: LaterSession,
     }
@@ -7244,7 +7266,7 @@ pub mod tests {
             Self {
                 _machine: machine,
                 amy,
-                amys_address: meeting.address_of(AMY_SEED),
+                reachable_amy: meeting.session_of(AMY_SEED),
                 bob,
                 later,
             }
@@ -7380,12 +7402,12 @@ pub mod tests {
         let BesideALaterSession {
             _machine,
             mut amy,
-            amys_address,
+            reachable_amy,
             bob: _bob,
             mut later,
         } = BesideALaterSession::joined("superseded-broadcast").await;
         let endpoint = played_endpoint().bind().await.unwrap();
-        let zed = PlayedMember::introduced_to(endpoint, amys_address).await;
+        let zed = PlayedMember::introduced_to(endpoint, reachable_amy).await;
         let held = zed.answer(zed.dialed_by_amy().await).await;
         amy.path_listed_as(json!("direct")).await;
 
@@ -7516,12 +7538,12 @@ pub mod tests {
         let BesideALaterSession {
             _machine,
             mut amy,
-            amys_address,
+            reachable_amy,
             bob: _bob,
             mut later,
         } = BesideALaterSession::joined("superseded-dial").await;
         let endpoint = played_endpoint().bind().await.unwrap();
-        let zed = PlayedMember::introduced_to(endpoint, amys_address).await;
+        let zed = PlayedMember::introduced_to(endpoint, reachable_amy).await;
         let held = zed.answer(zed.dialed_by_amy().await).await;
         amy.path_listed_as(json!("direct")).await;
         held.close(0_u32.into(), b"done");
@@ -7567,12 +7589,12 @@ pub mod tests {
         let BesideALaterSession {
             _machine,
             mut amy,
-            amys_address,
+            reachable_amy,
             bob: _bob,
             mut later,
         } = BesideALaterSession::joined("superseded-unknown").await;
         let endpoint = played_endpoint().bind().await.unwrap();
-        let zed = PlayedMember::introduced_to(endpoint, amys_address).await;
+        let zed = PlayedMember::introduced_to(endpoint, reachable_amy).await;
         let held = zed.answer(zed.dialed_by_amy().await).await;
         amy.path_listed_as(json!("direct")).await;
 
@@ -7636,7 +7658,7 @@ pub mod tests {
     /// Amy's server without the streams it serves, so that a test itself polls each call, with bob beside it and a later session of its key to come.
     struct ServerPolledByTheTest {
         server: Server,
-        amys_address: iroh::EndpointAddr,
+        reachable_amy: ReachableSession,
         _bob: Client,
         later: LaterSession,
     }
@@ -7674,7 +7696,7 @@ pub mod tests {
             assert_eq!(bob_joined, json!({ "joined": "bob" }));
             Self {
                 server,
-                amys_address: meeting.address_of(AMY_SEED),
+                reachable_amy: meeting.session_of(AMY_SEED),
                 _bob: bob,
                 later,
             }
@@ -7695,12 +7717,12 @@ pub mod tests {
         let _slot = node_slot().await;
         let ServerPolledByTheTest {
             server,
-            amys_address,
+            reachable_amy,
             _bob,
             mut later,
         } = ServerPolledByTheTest::joined("superseded-acked").await;
         let endpoint = played_endpoint().bind().await.unwrap();
-        let zed = PlayedMember::introduced_to(endpoint, amys_address).await;
+        let zed = PlayedMember::introduced_to(endpoint, reachable_amy).await;
         let held = zed.answer(zed.dialed_by_amy().await).await;
         found_within(PATH_LISTED_WITHIN, "a direct path to zed", async || {
             let told = told_by(&server, "peers", json!({ "name": "zed" })).await;
@@ -7734,7 +7756,7 @@ pub mod tests {
         let _slot = node_slot().await;
         let ServerPolledByTheTest {
             server,
-            amys_address: _,
+            reachable_amy: _,
             _bob,
             mut later,
         } = ServerPolledByTheTest::joined("superseded-unlooked").await;
@@ -7803,7 +7825,7 @@ pub mod tests {
         let _slot = node_slot().await;
         let ServerPolledByTheTest {
             server,
-            amys_address: _,
+            reachable_amy: _,
             _bob,
             mut later,
         } = ServerPolledByTheTest::joined("superseded-lost").await;

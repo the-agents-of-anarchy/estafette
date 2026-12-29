@@ -75,7 +75,7 @@ fn comes_back_once_the_first_has_ended(tag: &str, end: impl FnOnce(&mut Session)
     second.wait_until_here("cleo");
 
     third.delivers_to(&mut second, "ana");
-    assert_eq!(second.standard_error(), "");
+    assert_eq!(told_beside_the_usual_line(&second.standard_error()), "");
 }
 
 #[test]

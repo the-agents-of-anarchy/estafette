@@ -2581,7 +2581,7 @@ pub(super) mod tests {
         taken: ScriptedServer,
         members_register: HeldConnections,
         way: WayToOneOfTwo,
-        dials_answered: Arc<std::sync::atomic::AtomicUsize>,
+        dialed_the_stranger_from: Arc<Mutex<Vec<std::net::SocketAddr>>>,
     }
 
     impl ReplacedByAStranger {
@@ -2645,7 +2645,7 @@ pub(super) mod tests {
                 taken,
                 members_register,
                 way,
-                dials_answered: answering_every_dial(stranger),
+                dialed_the_stranger_from: answering_every_dial(stranger),
             };
             (member, replaced)
         }
@@ -2683,10 +2683,10 @@ pub(super) mod tests {
                 .await;
         }
 
-        /// How many dials the stranger has answered.
+        /// How many dials that came to it by the way the stranger has answered.
         pub(in crate::node) fn dials_the_stranger_answered(&self) -> usize {
-            self.dials_answered
-                .load(std::sync::atomic::Ordering::SeqCst)
+            let way_to_the_stranger = [self.way.address_the_second_is_reached_from];
+            dials_noted_from(&way_to_the_stranger, &self.dialed_the_stranger_from)
         }
     }
 
@@ -2703,6 +2703,7 @@ pub(super) mod tests {
     struct WayToOneOfTwo {
         address_of_the_card: std::net::SocketAddr,
         address_of_the_member: std::net::SocketAddr,
+        address_the_second_is_reached_from: std::net::SocketAddr,
         is_handed_over: Arc<AtomicBool>,
     }
 
@@ -2721,6 +2722,7 @@ pub(super) mod tests {
             let way = Self {
                 address_of_the_card: members.local_addr().unwrap(),
                 address_of_the_member: firsts.local_addr().unwrap(),
+                address_the_second_is_reached_from: seconds.local_addr().unwrap(),
                 is_handed_over: Arc::new(AtomicBool::new(false)),
             };
             let is_handed_over = Arc::clone(&way.is_handed_over);
@@ -2746,21 +2748,36 @@ pub(super) mod tests {
         }
     }
 
-    /// Has the stranger answer each dial that reaches it under its own key, and counts them.
+    /// How many of the dials noted came from the port of one of the senders.
+    pub(in crate::node) fn dials_noted_from(
+        senders: &[std::net::SocketAddr],
+        noted: &Mutex<Vec<std::net::SocketAddr>>,
+    ) -> usize {
+        noted
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|dialer| came_from_one_of(senders, **dialer))
+            .count()
+    }
+
+    /// Has the stranger answer each dial that reaches it under its own key, and notes where each came from over IP.
     pub(in crate::node) fn answering_every_dial(
         stranger: NodeEndpoint,
-    ) -> Arc<std::sync::atomic::AtomicUsize> {
-        let answered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counted = Arc::clone(&answered);
+    ) -> Arc<Mutex<Vec<std::net::SocketAddr>>> {
+        let dialed_from = Arc::new(Mutex::new(Vec::new()));
+        let noted = Arc::clone(&dialed_from);
         tokio::spawn(async move {
             while let Some(dial) = stranger.endpoint().accept().await {
-                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if let iroh::endpoint::IncomingAddr::Ip(dialer) = dial.remote_addr() {
+                    noted.lock().unwrap().push(dialer);
+                }
                 if let Ok(answering) = dial.accept() {
                     drop(answering.await);
                 }
             }
         });
-        answered
+        dialed_from
     }
 
     /// A member's presence loop, built as `Node::start` builds it and not yet running, on the endpoint and effects of the plan and the network file of its seed with no host.

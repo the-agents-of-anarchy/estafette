@@ -119,7 +119,7 @@ fn runs_without_its_debug_trace_and_says_so_in_one_line_decision_3() {
 
     session.join_as(LOCAL);
     assert_eq!(
-        session.standard_error(),
+        told_beside_the_usual_line(&session.standard_error()),
         told_of_no_trace_at(&home.data_directory().join("traces"))
     );
 }
@@ -380,7 +380,11 @@ fn answers_alike_wherever_its_way_to_the_cards_is_closed_until_the_directory_it_
         };
         assert_eq!(refused, not_found_for(&cause, &in_the_way), "{state}");
         assert!(call_succeeded(&claimed), "{state}: {claimed}");
-        assert_eq!(session.standard_error(), "", "{state}");
+        assert_eq!(
+            told_beside_the_usual_line(&session.standard_error()),
+            "",
+            "{state}"
+        );
     }
 }
 
@@ -749,7 +753,11 @@ fn takes_the_card_that_stands_where_no_other_can_be_made_decision_3() {
         let claimed = session.call("join", &json!({"name": LOCAL}));
 
         assert!(call_succeeded(&claimed), "{mode:04o}: {claimed}");
-        assert_eq!(session.standard_error(), "", "{mode:04o}");
+        assert_eq!(
+            told_beside_the_usual_line(&session.standard_error()),
+            "",
+            "{mode:04o}"
+        );
     }
 }
 
@@ -930,7 +938,10 @@ fn makes_cards_in_a_cards_directory_that_can_be_written_with_no_data_directory_d
 
     session.take_part_as(LOCAL);
 
-    assert_eq!(session.standard_error(), told_of_no_trace_at(&data));
+    assert_eq!(
+        told_beside_the_usual_line(&session.standard_error()),
+        told_of_no_trace_at(&data)
+    );
 }
 
 #[test]

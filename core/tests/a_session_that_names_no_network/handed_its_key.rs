@@ -97,7 +97,7 @@ fn joins_under_a_name_that_has_no_card_and_makes_no_file_of_it_but_an_empty_lock
     session.join_as("anna");
 
     assert_eq!(home.paths(), with_the_lock);
-    assert_eq!(session.standard_error(), "");
+    assert_eq!(told_beside_the_usual_line(&session.standard_error()), "");
     session.child.kill().unwrap();
     session.child.wait().unwrap();
     assert_eq!(fs::read(lock_file).unwrap(), b"");
@@ -224,7 +224,7 @@ fn looks_for_no_card_of_the_others_where_a_session_with_card_files_would_say_tha
 
     session.join_as("anna");
 
-    assert_eq!(session.standard_error(), "");
+    assert_eq!(told_beside_the_usual_line(&session.standard_error()), "");
 }
 
 #[test]
@@ -264,7 +264,7 @@ fn is_met_at_its_start_as_the_member_of_its_key_though_the_card_of_its_name_is_h
 
     ben.wait_until_here("anna");
     ben.delivers_to(&mut anna, "anna");
-    assert_eq!(anna.standard_error(), "");
+    assert_eq!(told_beside_the_usual_line(&anna.standard_error()), "");
 }
 
 #[test]

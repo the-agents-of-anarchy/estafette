@@ -1170,8 +1170,8 @@ pub(crate) mod tests {
     use crate::stream_items::StreamExt;
     use crate::test_clocks::StandingClock;
     use crate::test_waits::{
-        LOOPBACK_ANY_PORT, OrFailTheTest, answered_within, first_heard_from, found_within,
-        unexpectedly_found_within,
+        DIAL_ARRIVES_WITHIN, LOOPBACK_ANY_PORT, OrFailTheTest, answered_within, first_heard_from,
+        found_within, next_dial_from, unexpectedly_found_within,
     };
 
     impl NodeEndpoint {
@@ -1227,6 +1227,14 @@ pub(crate) mod tests {
         /// Waits for the next connection attempt a peer makes to the endpoint.
         pub(crate) fn accept(&self) -> iroh::endpoint::Accept<'_> {
             self.iroh.accept()
+        }
+
+        /// The next dial through a relay or from a sender's port, every other passed over, and none once the endpoint is closed.
+        pub(crate) async fn next_dial_from(
+            &self,
+            senders: &[SocketAddr],
+        ) -> Option<iroh::endpoint::Incoming> {
+            next_dial_from(&self.iroh, senders).await
         }
 
         /// Closes the endpoint.
@@ -1317,6 +1325,8 @@ pub(crate) mod tests {
     const SPEC_PEER_SEED: u8 = 4;
     const SILENT_PEER_SEED: u8 = 5;
     const STRANGER_SEED: u8 = 6;
+    /// The round trip a stranger takes for granted until it has measured one, short so that closing its unanswered dial takes milliseconds.
+    const STRANGERS_FIRST_GUESS_OF_A_ROUND_TRIP: Duration = Duration::from_millis(1);
     const VANISHING_PEER_SEED: u8 = 7;
     const SPEC_PEER_NONCE: [u8; KEY_LEN] = *b"0123456789abcdefghijklmnopqrstuv";
     const NONCE_DRAW_SPREAD: u8 = 0x9D;
@@ -1551,12 +1561,20 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    async fn accept_next(acceptor: &Endpoint) -> Result<Connection, ConnectingError> {
-        acceptor.accept().await.unwrap().await
+    /// The connection of the next dial through a relay or from a dialer's socket.
+    async fn accept_next(
+        acceptor: &Endpoint,
+        dialers: Vec<SocketAddr>,
+    ) -> Result<Connection, ConnectingError> {
+        next_dial_from(acceptor, &dialers).await.unwrap().await
     }
 
-    async fn accept_next_of(acceptor: &BoundEndpoint) -> Result<Connection, ConnectingError> {
-        accept_next(&acceptor.iroh).await
+    /// As `accept_next`, on a bound endpoint.
+    async fn accept_next_of(
+        acceptor: &BoundEndpoint,
+        dialers: Vec<SocketAddr>,
+    ) -> Result<Connection, ConnectingError> {
+        accept_next(&acceptor.iroh, dialers).await
     }
 
     async fn dial_bound(
@@ -1569,7 +1587,7 @@ pub(crate) mod tests {
     ) {
         tokio::join!(
             dialer.connect(acceptor.addr(), alpn),
-            accept_next_of(acceptor)
+            accept_next_of(acceptor, dialer.sockets_dialed_from())
         )
     }
 
@@ -1637,6 +1655,73 @@ pub(crate) mod tests {
         .or_fail_the_test();
 
         assert_eq!(heard, session);
+    }
+
+    /// The dial one endpoint makes of another, going on beside the test.
+    fn dialing(
+        dialer: &Endpoint,
+        acceptor: &Endpoint,
+    ) -> tokio::task::JoinHandle<Result<Connection, ConnectError>> {
+        let (dialer, acceptor) = (dialer.clone(), acceptor.addr());
+        tokio::spawn(async move { dialer.connect(acceptor, GOSSIP_ALPN).await })
+    }
+
+    /// The dial a stranger makes of the endpoint, once a datagram of it has been read there, so that it waits to be taken before any later one.
+    async fn dial_of_a_stranger_waiting_at(
+        acceptor: &Endpoint,
+        stranger: &Endpoint,
+    ) -> tokio::task::JoinHandle<Result<Connection, ConnectError>> {
+        let read = || acceptor.metrics().socket.recv_datagrams.get();
+        let read_before = read();
+        let dial = dialing(stranger, acceptor);
+        found_within(
+            STOP_WHILE_ASKING_WITHIN,
+            "datagram of the stranger's dial",
+            async || (read() > read_before).then_some(()),
+        )
+        .await
+        .or_fail_the_test();
+        dial
+    }
+
+    #[tokio::test]
+    async fn a_program_that_waits_for_a_dial_takes_none_that_a_stranger_made_first() {
+        let acceptor = bind_plain_endpoint(MEMBER_SEED).await;
+        let stranger = bind_plain_endpoint(STRANGER_SEED).await;
+        let dialer = bind_plain_endpoint(SECOND_MEMBER_SEED).await;
+        let _strangers_dial = dial_of_a_stranger_waiting_at(&acceptor, &stranger).await;
+        let _dialers_dial = dialing(&dialer, &acceptor);
+
+        let accepted = accept_next(&acceptor, dialer.bound_sockets())
+            .await
+            .unwrap();
+
+        assert_eq!(accepted.remote_id(), dialer.id());
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "no dial from the sockets it is awaited from within 60s")]
+    async fn a_program_that_waits_for_a_dial_only_a_stranger_makes_fails_once_its_bound_ran_out() {
+        let acceptor = bind_plain_endpoint(MEMBER_SEED).await;
+        let stranger = plain_endpoint_builder(STRANGER_SEED)
+            .transport_config(
+                QuicTransportConfig::builder()
+                    .initial_rtt(STRANGERS_FIRST_GUESS_OF_A_ROUND_TRIP)
+                    .build(),
+            )
+            .bind()
+            .await
+            .unwrap();
+        let dialer = bind_plain_endpoint(SECOND_MEMBER_SEED).await;
+        let _strangers_dial = dial_of_a_stranger_waiting_at(&acceptor, &stranger).await;
+        stranger.close().await;
+        let dialers_sockets = dialer.bound_sockets();
+        tokio::time::pause();
+
+        tokio::join!(
+            next_dial_from(&acceptor, &dialers_sockets),
+            tokio::time::advance(DIAL_ARRIVES_WITHIN),
+        );
     }
 
     /// A session on loopback alone in the middle of a look for the session of a card at whose first port a program answers nothing.
@@ -1908,8 +1993,10 @@ pub(crate) mod tests {
                 answer_send.finish().unwrap();
                 (connection, proof_received, member_nonce)
             };
-            let ((_open_connection, proof_received, member_nonce), accepted) =
-                tokio::join!(speak_the_spec_gate, accept_next_of(&member.endpoint));
+            let ((_open_connection, proof_received, member_nonce), accepted) = tokio::join!(
+                speak_the_spec_gate,
+                accept_next_of(&member.endpoint, peer.bound_sockets())
+            );
 
             assert_eq!(
                 proof_received,
@@ -1928,7 +2015,7 @@ pub(crate) mod tests {
         let started = Instant::now();
         let (dialed, _held_by_silent) = tokio::join!(
             member.endpoint.connect(silent.addr(), GOSSIP_ALPN),
-            accept_next(&silent)
+            accept_next(&silent, member.endpoint.sockets_dialed_from())
         );
         assert!(is_the_gate_timeout(started.elapsed()));
         assert!(dial_is_locally_rejected(&dialed));
@@ -1942,7 +2029,7 @@ pub(crate) mod tests {
                     .unwrap();
                 connection.closed().await
             },
-            accept_next_of(&member.endpoint)
+            accept_next_of(&member.endpoint, silent.bound_sockets())
         );
         assert!(is_the_gate_timeout(started.elapsed()));
         assert!(accept_is_locally_rejected(&accepted));
@@ -1976,7 +2063,7 @@ pub(crate) mod tests {
         let dial_to_the_silent_peer = async {
             let (dialed, _held_by_silent) = tokio::join!(
                 member.endpoint.connect(silent.addr(), GOSSIP_ALPN),
-                accept_next(&silent)
+                accept_next(&silent, member.endpoint.sockets_dialed_from())
             );
             gate_closed.store(true, Ordering::SeqCst);
             dialed
@@ -2015,7 +2102,7 @@ pub(crate) mod tests {
         let started = Instant::now();
         let (dialed, accepted) = tokio::join!(
             stranger.connect(member.endpoint.addr(), DIRECT_ALPN),
-            accept_next_of(&member.endpoint)
+            accept_next_of(&member.endpoint, stranger.bound_sockets())
         );
         assert!(started.elapsed() < SPEC_GATE_TIMEOUT);
         let (dialed, accepted) = (dialed.unwrap(), accepted.unwrap());
@@ -2043,6 +2130,7 @@ pub(crate) mod tests {
         let member = bind_node(MEMBER_SEED, MEMBER_SECRET).await;
         let member_addr = member.endpoint.addr();
         let (vanish, vanish_order) = tokio::sync::oneshot::channel::<()>();
+        let (tell_sockets, peers_sockets) = tokio::sync::oneshot::channel();
         let vanishing_peer = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -2050,6 +2138,7 @@ pub(crate) mod tests {
                 .unwrap();
             let peer_and_connection = runtime.block_on(async move {
                 let peer = bind_plain_endpoint(VANISHING_PEER_SEED).await;
+                tell_sockets.send(peer.bound_sockets()).unwrap();
                 let connection = peer.connect(member_addr, DIRECT_ALPN).await.unwrap();
                 let _ordered_or_dropped = vanish_order.await;
                 (peer, connection)
@@ -2058,7 +2147,9 @@ pub(crate) mod tests {
             peer_and_connection
         });
 
-        let accepted = accept_next_of(&member.endpoint).await.unwrap();
+        let accepted = accept_next_of(&member.endpoint, peers_sockets.await.unwrap())
+            .await
+            .unwrap();
         let keep_alives_before = accepted.stats().frame_tx.ping;
         let awaited =
             format!("{KEEP_ALIVES_SENT_WHILE_THE_PEER_LIVES} keep-alives sent to the live peer");
@@ -2094,7 +2185,10 @@ pub(crate) mod tests {
                 LOCAL_DIAL_WAIT,
                 dialer.endpoint.connect(acceptor.endpoint.id(), DIRECT_ALPN)
             ),
-            timeout(LOCAL_DIAL_WAIT, accept_next_of(&acceptor.endpoint))
+            timeout(
+                LOCAL_DIAL_WAIT,
+                accept_next_of(&acceptor.endpoint, dialer.endpoint.sockets_dialed_from())
+            )
         );
         Some((dial_outcome.ok()?.ok()?, accept_outcome.ok()?.ok()?))
     }
@@ -2332,7 +2426,8 @@ pub(crate) mod tests {
         member.replace_address(unanswered_address);
         let accepting = tokio::spawn({
             let peer = peer.endpoint.clone();
-            async move { accept_next_of(&peer).await }
+            let members_sockets = member.endpoint.sockets_dialed_from();
+            async move { accept_next_of(&peer, members_sockets).await }
         });
         let dialed_through_the_unanswered_address = timeout(
             UNANSWERED_DIAL_ENDS_WITHIN,
@@ -2830,7 +2925,7 @@ pub(crate) mod tests {
         assert_eq!(accepted.remote_id(), member.endpoint.id());
         let (dialed, _held_by_outsider) = tokio::join!(
             member.endpoint.connect(outsider.addr(), GOSSIP_ALPN),
-            accept_next(&outsider)
+            accept_next(&outsider, member.endpoint.sockets_dialed_from())
         );
         assert!(dial_is_locally_rejected(&dialed));
         let closing = the_one_closing(&recorded);
@@ -2902,7 +2997,7 @@ pub(crate) mod tests {
         };
         let (_closed_connection, accepted) = tokio::join!(
             answer_under_another_secret,
-            accept_next_of(&member.endpoint)
+            accept_next_of(&member.endpoint, outsider.bound_sockets())
         );
 
         assert!(accept_is_locally_rejected(&accepted));
@@ -2929,7 +3024,7 @@ pub(crate) mod tests {
         };
         let (_closed_connection, accepted) = tokio::join!(
             challenge_with_a_nonce_cut_short,
-            accept_next_of(&member.endpoint)
+            accept_next_of(&member.endpoint, peer.bound_sockets())
         );
 
         assert!(accept_is_locally_rejected(&accepted));
@@ -2961,7 +3056,7 @@ pub(crate) mod tests {
         };
         let (_closed_connection, accepted) = tokio::join!(
             challenge_then_stop_reading_the_proof,
-            accept_next_of(&member.endpoint)
+            accept_next_of(&member.endpoint, peer.bound_sockets())
         );
 
         assert!(accept_is_locally_rejected(&accepted));
@@ -2981,7 +3076,7 @@ pub(crate) mod tests {
 
         let (dialed, _held_by_silent) = tokio::join!(
             member.endpoint.connect(silent.addr(), GOSSIP_ALPN),
-            accept_next(&silent)
+            accept_next(&silent, member.endpoint.sockets_dialed_from())
         );
 
         assert!(dial_is_locally_rejected(&dialed));
@@ -3006,8 +3101,10 @@ pub(crate) mod tests {
             connection.close(PEER_CLOSE_CODE, PEER_CLOSE_REASON);
             connection
         };
-        let (_closed_connection, accepted) =
-            tokio::join!(close_before_the_challenge, accept_next_of(&member.endpoint));
+        let (_closed_connection, accepted) = tokio::join!(
+            close_before_the_challenge,
+            accept_next_of(&member.endpoint, peer.bound_sockets())
+        );
 
         assert!(accept_is_locally_rejected(&accepted));
         let closing = the_one_closing(&recorded);
@@ -3113,8 +3210,10 @@ pub(crate) mod tests {
                 connection.close(PEER_CLOSE_CODE, PEER_CLOSE_REASON);
                 connection
             };
-            let (_closed_connection, accepted) =
-                tokio::join!(close_before_the_challenge, accept_next_of(&member.endpoint));
+            let (_closed_connection, accepted) = tokio::join!(
+                close_before_the_challenge,
+                accept_next_of(&member.endpoint, peer.bound_sockets())
+            );
             assert!(accept_is_locally_rejected(&accepted));
         }
 
@@ -3148,7 +3247,7 @@ pub(crate) mod tests {
         };
         let (_closed_connection, accepted) = tokio::join!(
             close_with_a_hostile_reason,
-            accept_next_of(&member.endpoint)
+            accept_next_of(&member.endpoint, peer.bound_sockets())
         );
         assert!(accept_is_locally_rejected(&accepted));
 

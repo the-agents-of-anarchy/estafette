@@ -827,7 +827,7 @@ pub(super) mod tests {
         SECOND_PUBLIC, SECOND_SEED, SEQ, SPEC_OBSERVER_WAIT, SPEC_RECORD_INTERVAL, Scratch,
         THIRD_HANDLE, THIRD_PUBLIC, THIRD_SEED, TS, TWO_RECORDS_OF_A_HOST, UNREACHABLE_KIND,
         UnansweredDial, WITNESS_HANDLE, WITNESS_SEED, Witness, answering_every_dial, bind, card,
-        config_with_hosts, entry_meeting_within, entry_wait_missed, frozen_clock,
+        config_with_hosts, dials_noted_from, entry_meeting_within, entry_wait_missed, frozen_clock,
         idle_presence_loop, inbox_frames, infrastructure_of, joined_and_asked_for_presence, keys,
         lookup_entry, member_that_learned_a_host, message_to, presence_from, presence_request_by,
         relay_url, second_reader_of, settable_clock, short_peer_id, spawn_member, start_members,
@@ -6015,7 +6015,12 @@ pub(super) mod tests {
             let mut listing =
                 LoopListingAPeer::of_the_earlier_session(&scratch, address.clone()).await;
             listing.takes_the_word_of_the_later_session(address).await;
-            let dials = answering_every_dial(stranger);
+            let dialed_the_stranger_from = answering_every_dial(stranger);
+            let members_sockets = listing
+                .presence_loop
+                .endpoint
+                .endpoint()
+                .sockets_dialed_from();
 
             listing.presence_loop.send_requests(vec![request]);
             let outcomes = listing.answer_applied(kind).await;
@@ -6026,7 +6031,11 @@ pub(super) mod tests {
                 (Status::Unreachable, 1),
                 "{kind:?}"
             );
-            assert_eq!(dials.load(Ordering::SeqCst), 1, "{kind:?}");
+            assert_eq!(
+                dials_noted_from(&members_sockets, &dialed_the_stranger_from),
+                1,
+                "{kind:?}"
+            );
             drop(scratch);
         }
     }

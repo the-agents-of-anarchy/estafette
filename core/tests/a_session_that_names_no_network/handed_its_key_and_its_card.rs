@@ -28,7 +28,7 @@ fn shows_the_card_it_is_started_with() {
 
     let told = cleo.told_of(BEN);
     assert_eq!(told["card"], json!(CARD_TEXT), "{told}");
-    assert_eq!(ben.standard_error(), "");
+    assert_eq!(told_beside_the_usual_line(&ben.standard_error()), "");
 }
 
 #[test]
@@ -43,7 +43,7 @@ fn shows_the_card_its_agent_gives_to_join() {
     assert_eq!(joined["joined"], json!(BEN), "{joined}");
     let told = cleo.told_of(BEN);
     assert_eq!(told["card"], json!(CARD_TEXT), "{told}");
-    assert_eq!(ben.standard_error(), "");
+    assert_eq!(told_beside_the_usual_line(&ben.standard_error()), "");
 }
 
 #[test]

@@ -1018,7 +1018,14 @@ mod tests {
         .await;
         let (held_by_the_member, held_by_a_peer) = tokio::join!(
             second.endpoint.connect(peer.endpoint().addr(), DIRECT_ALPN),
-            async { peer.endpoint().accept().await.unwrap().await },
+            async {
+                let second_members_sockets = second.endpoint.sockets_dialed_from();
+                let incoming = peer
+                    .endpoint()
+                    .next_dial_from(&second_members_sockets)
+                    .await;
+                incoming.unwrap().await
+            },
         );
         let unanswered = UnansweredDial::begun_from(&second.endpoint).await;
         let stopping = run(&second.session, departure_wait);

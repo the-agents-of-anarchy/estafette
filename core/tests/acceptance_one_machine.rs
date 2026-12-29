@@ -114,6 +114,10 @@ mod trace_events;
 mod two_sessions_of_one_key;
 #[cfg(test)]
 #[cfg(feature = "relay")]
+#[path = "common/usual_line.rs"]
+mod usual_line;
+#[cfg(test)]
+#[cfg(feature = "relay")]
 #[path = "one_machine/way_out_through_a_web_proxy.rs"]
 mod way_out_through_a_web_proxy;
 #[cfg(test)]

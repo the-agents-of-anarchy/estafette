@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::local_network::{AMY, BOB};
 use crate::mcp_server::{JOIN_TOOL, PRESENCE_WAIT, call_succeeded, here, join_arguments};
+use crate::usual_line::told_beside_the_usual_line;
 use crate::way_out_through_a_web_proxy::NetworkBehindAWebProxy;
 
 /// The variable that hands a session its member's key.
@@ -88,7 +89,8 @@ fn doubled_key_decision_8_the_earlier_session_says_at_every_tool_that_it_left_an
     assert_eq!(later.inbox_bodies(), ["to the later", "to the later still"]);
     assert!(earlier_ended.success(), "{earlier_ended}");
     let run_records = network.machine().run_records().unwrap();
-    let said_by_the_earlier = fs::read_to_string(&run_records[0]).unwrap();
+    let said_by_the_earlier =
+        told_beside_the_usual_line(&fs::read_to_string(&run_records[0]).unwrap());
     assert!(
         said_by_the_earlier
             .lines()

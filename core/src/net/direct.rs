@@ -3037,7 +3037,11 @@ pub(crate) mod tests {
                 .endpoint()
                 .connect(server_node.endpoint().id(), DIRECT_ALPN),
             async {
-                let incoming = server_node.endpoint().accept().await.unwrap();
+                let incoming = server_node
+                    .endpoint()
+                    .next_dial_from(&client_node.endpoint().sockets_dialed_from())
+                    .await
+                    .unwrap();
                 incoming.accept().unwrap().await.unwrap()
             }
         );
@@ -3091,7 +3095,11 @@ pub(crate) mod tests {
                 .endpoint()
                 .connect(gone_node.endpoint().id(), GOSSIP_ALPN),
             async {
-                let incoming = gone_node.endpoint().accept().await.unwrap();
+                let incoming = gone_node
+                    .endpoint()
+                    .next_dial_from(&this_node.endpoint().sockets_dialed_from())
+                    .await
+                    .unwrap();
                 incoming.accept().unwrap().await
             }
         );
@@ -4092,7 +4100,11 @@ pub(crate) mod tests {
                 .endpoint()
                 .connect(peer_node.endpoint().id(), GOSSIP_ALPN),
             async {
-                let incoming = peer_node.endpoint().accept().await.unwrap();
+                let incoming = peer_node
+                    .endpoint()
+                    .next_dial_from(&this_node.endpoint().sockets_dialed_from())
+                    .await
+                    .unwrap();
                 incoming.accept().unwrap().await
             }
         );
@@ -4142,7 +4154,11 @@ pub(crate) mod tests {
                 .endpoint()
                 .connect(peer_node.endpoint().id(), GOSSIP_ALPN),
             async {
-                let incoming = peer_node.endpoint().accept().await.unwrap();
+                let incoming = peer_node
+                    .endpoint()
+                    .next_dial_from(&this_node.endpoint().sockets_dialed_from())
+                    .await
+                    .unwrap();
                 incoming.accept().unwrap().await
             }
         );
@@ -4509,7 +4525,11 @@ pub(crate) mod tests {
                 .endpoint()
                 .connect(peer_node.endpoint().id(), alpn),
             async {
-                let incoming = peer_node.endpoint().accept().await.unwrap();
+                let incoming = peer_node
+                    .endpoint()
+                    .next_dial_from(&this_node.endpoint().sockets_dialed_from())
+                    .await
+                    .unwrap();
                 incoming.accept().unwrap().await
             }
         );
@@ -4719,7 +4739,11 @@ pub(crate) mod tests {
                     .endpoint()
                     .connect(link.client_node.endpoint().id(), GOSSIP_ALPN),
                 async {
-                    let incoming = link.client_node.endpoint().accept().await?;
+                    let incoming = link
+                        .client_node
+                        .endpoint()
+                        .next_dial_from(&link.server_node.endpoint().sockets_dialed_from())
+                        .await?;
                     incoming.accept().ok()?.await.ok()
                 }
             )
@@ -6434,8 +6458,9 @@ pub(crate) mod tests {
         handshake_released_at: tokio::time::Instant,
         seen: Arc<watch::Sender<ProbeServed>>,
         call_returned: tokio::sync::oneshot::Receiver<()>,
+        dialers: Vec<std::net::SocketAddr>,
     ) {
-        let incoming = server.accept().await.unwrap();
+        let incoming = server.next_dial_from(&dialers).await.unwrap();
         seen.send_replace(ProbeServed::Dialed);
         clock.reached(handshake_released_at).await;
         let connection = incoming.accept().unwrap().await.unwrap();
@@ -6470,6 +6495,7 @@ pub(crate) mod tests {
             called + HANDSHAKE_HELD_FOR,
             Arc::clone(&seen),
             answer_after_the_call,
+            client_node.endpoint().sockets_dialed_from(),
         ));
         let peer = server_node.endpoint().id();
         let probing = tokio::spawn(async move { client.probe(peer, PROBE_NONCE).await });
@@ -6511,8 +6537,14 @@ pub(crate) mod tests {
     async fn leave_every_dial_after_the_first_unanswered(
         server: BoundEndpoint,
         taken: tokio::sync::oneshot::Sender<()>,
+        dialers: Vec<std::net::SocketAddr>,
     ) {
-        let connection = server.accept().await.unwrap().await.unwrap();
+        let connection = server
+            .next_dial_from(&dialers)
+            .await
+            .unwrap()
+            .await
+            .unwrap();
         let (_unanswered, mut recv) = connection.accept_bi().await.unwrap();
         recv.read_to_end(WIRE_LIMIT_BYTES).await.unwrap();
         taken.send(()).unwrap();
@@ -6538,6 +6570,7 @@ pub(crate) mod tests {
         let _serving = tokio::spawn(leave_every_dial_after_the_first_unanswered(
             server_node.endpoint().clone(),
             taken,
+            client_node.endpoint().sockets_dialed_from(),
         ));
         let sender = Arc::clone(&client);
         let first = tokio::spawn(async move {
@@ -7586,7 +7619,11 @@ pub(crate) mod tests {
             peer.server_node
                 .endpoint()
                 .connect(accepting.id(), GOSSIP_ALPN),
-            async { accepting.accept().await.unwrap().accept().unwrap().await }
+            async {
+                let peers_sockets = peer.server_node.endpoint().sockets_dialed_from();
+                let incoming = accepting.next_dial_from(&peers_sockets).await.unwrap();
+                incoming.accept().unwrap().await
+            }
         );
         let direct = direct.unwrap();
         let register = this_node.held_connections();
@@ -7791,7 +7828,11 @@ pub(crate) mod tests {
                     BUILT_PATH_ANSWERED_WITHIN,
                 )
                 .await;
-            let dialed = slow_peer.endpoint().accept().await.unwrap();
+            let dialed = slow_peer
+                .endpoint()
+                .next_dial_from(&this_node.endpoint().sockets_dialed_from())
+                .await
+                .unwrap();
             let dialed = dialed.accept().unwrap().await.unwrap();
             dialed.accept_bi().await.unwrap();
         };

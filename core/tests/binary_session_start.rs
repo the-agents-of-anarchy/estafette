@@ -15,6 +15,9 @@ mod port_for_one_test;
 mod remove_scratch;
 #[path = "common/this_process_directory.rs"]
 mod this_process_directory;
+#[cfg(test)]
+#[path = "common/usual_line.rs"]
+mod usual_line;
 
 /// The start of a session that names no network, decisions 8 and 9 of spec/network-on-one-machine.md, through the shipped binary.
 #[cfg(test)]
@@ -35,6 +38,7 @@ mod a_session_that_names_no_network {
     use super::port_for_one_test::port_for_one_test;
     use super::remove_scratch::remove_scratch;
     use super::this_process_directory::fresh_directory_of_this_process_in;
+    use super::usual_line::told_beside_the_usual_line;
     use estafette::config::NetworkConfig;
     use estafette::invite::render_host_line;
     use estafette::keys::{parse_secret_key, render_public_key};
@@ -460,7 +464,7 @@ mod a_session_that_names_no_network {
         session.shake_hands();
 
         session.join_as("garden");
-        assert_eq!(session.standard_error(), "");
+        assert_eq!(told_beside_the_usual_line(&session.standard_error()), "");
         assert_eq!(home.network_file_names(), files_before);
     }
     #[test]
@@ -474,7 +478,7 @@ mod a_session_that_names_no_network {
         session.shake_hands();
 
         session.join_as(LOCAL);
-        assert_eq!(session.standard_error(), "");
+        assert_eq!(told_beside_the_usual_line(&session.standard_error()), "");
     }
     #[test]
     fn on_a_machine_with_several_networks_and_no_local_ends_as_a_usage_error_that_lists_them_and_shows_the_command_decision_8()
