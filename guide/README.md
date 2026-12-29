@@ -660,7 +660,7 @@ Take the steps below only if you want no plugin, the options of a fixed port, or
    }
    ```
 
-   If your hook holds `nohup`, you copied it from a guide before 0.5.0: put this one in its place. With the old one, on Linux, a session that skips permission prompts holds every message for your approval and drops it after five minutes without it, though its sender read `delivered`.
+   If your hook holds `nohup`, you copied it from a guide before 0.5.0: put this one whole in its place, `"async": true` with it, because without that the first turn after each start stands still until Claude Code ends the hook, and the bridge with it. With the old one, on Linux, a session that skips permission prompts holds every message for your approval and drops it after five minutes without it, though its sender read `delivered`.
 
 3. Open a new session.
 

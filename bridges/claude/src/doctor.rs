@@ -31,6 +31,7 @@ const COMMAND_LINE_SETTINGS_NAME: &str = "--settings on Claude Code's command li
 const UNREADABLE_FILE_NOTE: &str = "(the file cannot be read)";
 const UNEXPECTED_JSON_NOTE: &str = "does not hold the JSON expected of it";
 const OPEN_A_NEW_SESSION_ADVICE: &str = "a bridge starts only with a session, so open a new one";
+const RUN_THE_HOOK_BESIDE_THE_SESSION_ADVICE: &str = "Claude Code waits for the hook that starts the bridge, so the first turn after each start stands still until Claude Code ends the hook, and the bridge with it; add `\"async\": true` to the hook, and open a new session";
 const NO_BRIDGE_RUNS: &str = "no bridge runs for this session";
 const START_THE_BRIDGE_AS_A_CHILD_ADVICE: &str = "it is not, so a session that skips permission prompts holds its messages for approval and drops them after five minutes without it, though their senders read `delivered`; update the plugin with `claude plugin marketplace update estafette` and `claude plugin update estafette@estafette`, or, if you wrote the hook yourself, write it as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand has it, and open a new session";
 const UPDATE_CLAUDE_CODE_ADVICE: &str = "Claude Code gives it no messaging socket that a bridge can use, which needs Claude Code 2.1.228 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched; if yours is older, update it and open a new session, and if it is not, `/status` gives the reason under `Peer address`";
@@ -40,6 +41,9 @@ const HOLD_VALUE: &str = "hold";
 const WORDS_THAT_RUN_THE_BRIDGE: [&str; 2] = ["exec", "nohup"];
 const UNSET_BUILTIN: &str = "unset";
 const SHELL_QUOTES: [char; 2] = ['"', '\''];
+const SHELL_BACKGROUND: char = '&';
+const SHELL_AND: &str = "&&";
+const SHELL_SEQUENCE: char = ';';
 const SHELL_COMMAND_ENDS: [char; 3] = ['&', ';', '|'];
 const SHELL_OPERATORS: [char; 5] = ['&', ';', '|', '<', '>'];
 const REFUSE_VALUE: &str = "refuse";
@@ -616,6 +620,8 @@ struct HookGroup {
 #[derive(Deserialize)]
 struct HookEntry {
     command: Option<String>,
+    #[serde(rename = "async", default)]
+    runs_beside_the_session: bool,
 }
 
 /// Parses a settings file, giving nothing when it is not valid settings JSON.
@@ -660,6 +666,18 @@ fn command_starts_bridge_without_a_trace(command: &str) -> bool {
     })
 }
 
+/// Tells whether a hook command that starts a bridge sends it to the background of its shell.
+fn command_sends_the_bridge_to_the_background(command: &str) -> bool {
+    words_of_a_bridge_run(command)
+        .and_then(|mut words| {
+            words.find(|word| {
+                word.ends_with(SHELL_SEQUENCE)
+                    || (word.ends_with(SHELL_BACKGROUND) && !word.ends_with(SHELL_AND))
+            })
+        })
+        .is_some_and(|last_word| last_word.ends_with(SHELL_BACKGROUND))
+}
+
 /// Tells what every bridge that this session's hooks start has in common: no trace once one hook in the settings asks for none, which no plugin's hook does.
 #[must_use]
 pub fn tracing_common_to_hooked_bridges<'a>(
@@ -667,7 +685,8 @@ pub fn tracing_common_to_hooked_bridges<'a>(
 ) -> Tracing {
     if settings_files.any(|file| {
         parse_settings(file).is_some_and(|document| {
-            has_session_start_command(&document, command_starts_bridge_without_a_trace)
+            session_start_commands(&document)
+                .any(|(command, _)| command_starts_bridge_without_a_trace(command))
         })
     }) {
         Tracing::NoDebug
@@ -676,15 +695,35 @@ pub fn tracing_common_to_hooked_bridges<'a>(
     }
 }
 
-/// Tells whether any `SessionStart` hook of a document runs a command the predicate accepts.
-fn has_session_start_command(document: &SettingsDocument, accepts: impl Fn(&str) -> bool) -> bool {
+/// Lists the `SessionStart` hooks of a document that run a command, each with that command.
+fn session_start_commands(document: &SettingsDocument) -> impl Iterator<Item = (&str, &HookEntry)> {
     document
         .hooks
         .session_start
         .iter()
         .flat_map(|group| &group.hooks)
-        .filter_map(|hook| hook.command.as_deref())
-        .any(accepts)
+        .filter_map(|hook| Some((hook.command.as_deref()?, hook)))
+}
+
+/// Judges the hooks of the settings that start the bridge, failing where Claude Code waits for one and giving nothing where there is none.
+fn judge_settings_hooks<'a>(settings: impl Iterator<Item = &'a SettingsFile>) -> Option<Verdict> {
+    let documents: Vec<SettingsDocument> = settings.filter_map(parse_settings).collect();
+    let bridge_hooks: Vec<(&str, &HookEntry)> = documents
+        .iter()
+        .flat_map(session_start_commands)
+        .filter(|(command, _)| command_starts_bridge(command))
+        .collect();
+    if bridge_hooks.is_empty() {
+        return None;
+    }
+    let none_is_waited_for = bridge_hooks.iter().all(|(command, hook)| {
+        hook.runs_beside_the_session || command_sends_the_bridge_to_the_background(command)
+    });
+    Some(if none_is_waited_for {
+        Verdict::Passed
+    } else {
+        Verdict::Failed(RUN_THE_HOOK_BESIDE_THE_SESSION_ADVICE.to_owned())
+    })
 }
 
 /// Judges whether a settings hook or an enabled plugin starts the bridge at session start.
@@ -694,14 +733,10 @@ fn judge_hook_installed(
     command_line: &CommandLineSettings,
     read_text_file: &impl Fn(&Path) -> io::Result<String>,
 ) -> Verdict {
-    if inputs
-        .settings_files
-        .iter()
-        .chain(&inputs.managed_settings)
-        .filter_map(parse_settings)
-        .any(|document| has_session_start_command(&document, command_starts_bridge))
+    if let Some(verdict) =
+        judge_settings_hooks(inputs.settings_files.iter().chain(&inputs.managed_settings))
     {
-        return Verdict::Passed;
+        return verdict;
     }
     let in_rising_precedence = || {
         inputs
@@ -982,7 +1017,7 @@ fn hooks_file_starting_the_bridge(
     let document: Option<SettingsDocument> = read_record(&hooks_file, read_text_file)?;
     Ok(document
         .filter(|document| {
-            has_session_start_command(document, |command| command == PLUGIN_BRIDGE_COMMAND)
+            session_start_commands(document).any(|(command, _)| command == PLUGIN_BRIDGE_COMMAND)
         })
         .map(|_| hooks_file))
 }
@@ -1087,9 +1122,9 @@ mod tests {
         ));
     }
 
-    fn session_start_hook_running(command: &str) -> String {
+    fn session_start_hook_beside_the_session_running(command: &str) -> String {
         format!(
-            r#"{{"hooks":{{"SessionStart":[{{"hooks":[{{"type":"command","command":"{command}"}}]}}]}}}}"#
+            r#"{{"hooks":{{"SessionStart":[{{"hooks":[{{"type":"command","command":"{command}","async":true}}]}}]}}}}"#
         )
     }
 
@@ -1106,7 +1141,7 @@ mod tests {
             "unset ESTAFETTE_KEY; exec /opt/bin/estafette-bridge-claude run 1",
         ] {
             assert_eq!(
-                hook_verdict_for(&session_start_hook_running(command)),
+                hook_verdict_for(&session_start_hook_beside_the_session_running(command)),
                 Verdict::Passed,
                 "{command}"
             );
@@ -1122,10 +1157,57 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    hook_verdict_for(&session_start_hook_running(command)),
+                    hook_verdict_for(&session_start_hook_beside_the_session_running(command)),
                     Verdict::Failed(_)
                 ),
                 "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_doctor_fails_a_hook_whose_bridge_the_session_waits_for_and_says_what_to_add() {
+        let waited_for = Verdict::Failed("Claude Code waits for the hook that starts the bridge, so the first turn after each start stands still until Claude Code ends the hook, and the bridge with it; add `\"async\": true` to the hook, and open a new session".to_owned());
+        for (hook, verdict) in [
+            (
+                r#"{"type":"command","command":"unset ESTAFETTE_KEY; exec estafette-bridge-claude run 1 >/dev/null 2>&1 </dev/null","async":true}"#,
+                Verdict::Passed,
+            ),
+            (
+                r#"{"type":"command","command":"nohup estafette-bridge-claude run 1 >/dev/null 2>&1 </dev/null &"}"#,
+                Verdict::Passed,
+            ),
+            (
+                r#"{"type":"command","command":"estafette-bridge-claude run 1&"}"#,
+                Verdict::Passed,
+            ),
+            (
+                r#"{"type":"command","command":"unset ESTAFETTE_KEY; exec estafette-bridge-claude run 1 >/dev/null 2>&1 </dev/null"}"#,
+                waited_for.clone(),
+            ),
+            (
+                r#"{"type":"command","command":"exec estafette-bridge-claude run 1","async":false}"#,
+                waited_for.clone(),
+            ),
+            (
+                r#"{"type":"command","command":"estafette-bridge-claude run 1 && echo ended"}"#,
+                waited_for.clone(),
+            ),
+            (
+                r#"{"type":"command","command":"estafette-bridge-claude run 1; echo ended &"}"#,
+                waited_for.clone(),
+            ),
+            (
+                r#"{"type":"command","command":"exec estafette-bridge-claude run 1"},{"type":"command","command":"exec estafette-bridge-claude run 1","async":true}"#,
+                waited_for,
+            ),
+        ] {
+            assert_eq!(
+                hook_verdict_for(&format!(
+                    r#"{{"hooks":{{"SessionStart":[{{"hooks":[{hook}]}}]}}}}"#
+                )),
+                verdict,
+                "{hook}"
             );
         }
     }
