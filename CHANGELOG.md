@@ -6,7 +6,9 @@ At the upgrade: [update the programs and the plugin](https://github.com/the-agen
 
 Hand a session its key in `ESTAFETTE_KEY`, which is new, only once both are updated. With the programs first, the older plugin, and the older extension for pi, give a resumed session its old name with whatever key you hand it, so another member can appear under that name. With the plugin or the extension first, the 0.4.0 program passes over the key: in Claude Code the session must not join, or it becomes another member, and the plugin tells it so; pi's extension does not start the program, and says why. Where you hand no key, names and cards come back whichever you update first.
 
-To go back to 0.4.0, end your sessions and run `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | ESTAFETTE_VERSION=0.4.0 sh`. Sessions that were handed no key come back as before. 0.4.0 does not know `ESTAFETTE_KEY`, so a member that was handed its key is not there until you make its key a card's file. For the member `ben` in the network `local`, run this where `ESTAFETTE_KEY` holds his key, and with `ESTAFETTE_CARDS_DIR` and `XDG_DATA_HOME` as his session has them, if they are set:
+To go back to 0.4.0, end your sessions and run `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | ESTAFETTE_VERSION=0.4.0 sh`. Sessions that were handed no key come back as before. 0.4.0 does not know `ESTAFETTE_KEY`, so a member that was handed its key is not there until you make its key a card's file. For the member `ben` in the network `local`, run this where `ESTAFETTE_KEY` holds his key, and with `ESTAFETTE_CARDS_DIR` and `XDG_DATA_HOME` as his session has them, if they are set.
+
+If you handed the key over as the guide does, your shell does not hold it, so set it there first from the file that does, as in `export ESTAFETTE_KEY="$(cat ~/estafette-ben/key)"`, with `estafette-key-1:` before the `$(` where the file holds digits alone:
 
 ```sh
 (set -C; umask 077
@@ -43,7 +45,7 @@ What breaks, and how you mend it:
 
 ### Fixed
 
-- On Linux, Claude Code held each message back from a session that skips permission prompts until its conversation's first prompt, and under `claude -p` even after it. It now shows them at once, which needs the Claude Code plugin of this version, or the new hook if you wired it by hand.
+- On Linux, where Claude Code held messages back from a session that skips permission prompts, it held in a window those that came before the first prompt given there, and under `claude -p` all of them. It now shows them at once, which needs the Claude Code plugin of this version, or the new hook if you wired it by hand.
 - `peers` could miss members that were there: where sessions started at the same moment and met through the host alone, after a host had been away, and after a session had been killed and started again at once. After a kill it can still happen, seldom, for up to 14 seconds.
 - A member that died without a word could stay listed as here in a larger network; within minutes every member now lists it as away.
 - A member just met could show an older card, or stand under `not_attached` though its messages appear by themselves.
