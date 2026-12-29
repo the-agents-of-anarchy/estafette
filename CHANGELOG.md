@@ -2,7 +2,7 @@
 
 ## 0.5.0
 
-At the upgrade: [update the programs and the plugin](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) together, because on Linux the new programs beside the older Claude Code plugin have every message held back in a session that skips permission prompts, and only `estafette-bridge-claude doctor` says so. If you wired Claude Code's hook by hand, write it anew as the [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand) has it. Do this on every machine, then start each running session and host again, because a running one keeps the old program and plugin.
+At the upgrade: [update the programs and the plugin](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) together, because on Linux the new programs beside the older Claude Code plugin have every message held back in a session that skips permission prompts, though its sender reads `delivered`; `estafette-bridge-claude doctor` names the cause. If you wired Claude Code's hook by hand, write it anew as the [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand) has it. Do this on every machine, then start each running session and host again, because a running one keeps the old program and plugin.
 
 Hand a session its key in `ESTAFETTE_KEY`, which is new, only once both are updated. With the programs first, the older plugin, and the older extension for pi, give a resumed session its old name with whatever key you hand it, so another member can appear under that name. With the plugin or the extension first, the 0.4.0 program passes over the key: in Claude Code the session must not join, or it becomes another member, and the plugin tells it so; pi's extension does not start the program, and says why. Where you hand no key, names and cards come back whichever you update first.
 
@@ -38,14 +38,14 @@ What breaks, and how you mend it:
 - The answer to a `join` under a name that has no card now has the agent of a former member turn to you first, and make a card with `new: true` only for a new name.
 - With the Claude Code plugin, a conversation that goes on in a new Claude Code, by `←` or `/background`, is told to join again; a session resumed beside a server without a name is told so at once; subagents are told nothing.
 - The image and the service lines of the guide start a host with `--no-debug`, so it writes no debug files. The [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#a-hosts-debug-files) says how to turn them on, and a service of yours writes them until you add the option.
-- The guide now hands keys, invitations, and a host's setup line over in files that only you can read, so none stands in your shell's history, a session container's settings, or an image made of that container.
+- The guide now hands keys, invitations, and a host's setup line over in files that only you can read, so none stands in your shell's history. A session container's settings, and an image made of that container, hold no key and no invitation either, unless your container platform hands over variables alone.
 - The skill `transport` has the agent join first, and make an identity only where its name has none.
 
 ### Fixed
 
-- On Linux, Claude Code held each message back from a session that skips permission prompts until its first prompt, and always under `claude -p`. It now shows them at once, which needs the programs of this version, and with them its plugin or the new hook.
+- On Linux, Claude Code held each message back from a session that skips permission prompts until its conversation's first prompt, and under `claude -p` even after it. It now shows them at once, which needs the Claude Code plugin of this version, or the new hook if you wired it by hand.
 - `peers` could miss members that were there: where sessions started at the same moment and met through the host alone, after a host had been away, and after a session had been killed and started again at once. After a kill it can still happen, seldom, for up to 14 seconds.
-- A member that died without a word could stay in the lists of a larger network; it now leaves every list within minutes.
+- A member that died without a word could stay listed as here in a larger network; within minutes every member now lists it as away.
 - A member just met could show an older card, or stand under `not_attached` though its messages appear by themselves.
 - A session that had stood still for some seconds could close connections that worked, and tell the others that a member it had just heard from was unreachable.
 - With two hosts, messages through the one that ran could wait behind those for one that was down.
