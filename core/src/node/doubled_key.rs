@@ -335,7 +335,7 @@ impl DoubledKey {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::num::NonZeroU64;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -384,7 +384,7 @@ mod tests {
     /// The longest a member that leaves takes to close its connections (the wait of a rebind for its old router, as built, and as long again on a machine that runs other tests beside it).
     const LEFT_WITHIN: Duration = Duration::from_millis(6400);
     /// The 2000 ms an earlier session waits for the second word, and what two words may differ on their way.
-    const SHOWN_AGAIN_AFTER: Duration = Duration::from_millis(2500);
+    pub(in crate::node) const SHOWN_AGAIN_AFTER: Duration = Duration::from_millis(2500);
     const HALF_A_MINUTE: Duration = Duration::from_secs(30);
     const JUST_UNDER: Duration = Duration::from_millis(1);
 

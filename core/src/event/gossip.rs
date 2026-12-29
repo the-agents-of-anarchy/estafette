@@ -171,7 +171,7 @@ pub enum GossipEvent {
     },
     /// The node broadcast a payload on the topic.
     PayloadBroadcast(SentPayload),
-    /// The node put off the Presence it owes for a changed address until the re-announce interval ends, by this many milliseconds of its monotonic clock.
+    /// The node put off a Presence until it falls due, by this many milliseconds of its monotonic clock: one for a changed address, or one owed to whoever asked, to a card that lost sight of the node, or to an earlier session of its key.
     PresenceDeferred { deferred_ms: u64 },
     /// The node could not read the cards of its machine, so it dials none of them until its next round.
     RegistryUnreadable(RegistryFailure),

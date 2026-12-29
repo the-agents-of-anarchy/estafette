@@ -1939,6 +1939,7 @@ pub(super) mod tests {
     use crate::net::placement::EndpointPlacement;
     use crate::net::way_to_relays::WayOut;
     use crate::node::direct_requests::{DirectContact, DirectOutcome};
+    use crate::node::doubled_key::tests::SHOWN_AGAIN_AFTER;
     use crate::node::known_hosts::tests::opened_record;
     use crate::node::peer_rows::ANY_DIRECT_ANSWER_WITHIN;
     use crate::node::presence::registry_meeting::tests::{NEIGHBOR_WAIT, told_of};
@@ -2095,7 +2096,7 @@ pub(super) mod tests {
     const FIRST_REQUESTER_SEED: u8 = 72;
     const SECOND_REQUESTER_SEED: u8 = 73;
     const TWENTY_ASKERS: std::ops::Range<u8> = 120..140;
-    /// How long after a Presence the next one goes out for whoever asked meanwhile, as `each-request-is-answered-to-all` rules it.
+    /// How long after a Presence the next one goes out for whoever asked meanwhile, as point 11a of spec/each-host-is-known-by-itself.md rules it.
     pub(in crate::node) const HALF_A_SECOND_BETWEEN_ANSWERS: Duration = Duration::from_millis(500);
     const MORE_THAN_HALF_A_SECOND: Duration = Duration::from_millis(600);
     const REPLAYED_REQUEST_SEQ: u64 = FROZEN_CLOCK_MS - 1;
@@ -5193,7 +5194,8 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn twenty_members_that_ask_within_one_half_second_are_answered_by_two_presences() {
+    async fn each_host_is_known_by_itself_11a_twenty_members_that_ask_within_one_half_second_are_answered_by_two_presences()
+     {
         let scratch = Scratch::new("twenty-ask").await;
         let (_member, mut events, clock, witness) =
             member_that_may_announce_at_once(&scratch).await;
@@ -5219,7 +5221,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn a_member_that_asks_again_is_answered_at_once_600_ms_after_the_last_answer_and_sooner_once_the_half_second_ends()
+    async fn each_host_is_known_by_itself_11a_a_member_that_asks_again_is_answered_at_once_600_ms_after_the_last_answer_and_sooner_once_the_half_second_ends()
      {
         let scratch = Scratch::new("asked-again").await;
         let (_member, mut events, clock, witness) =
@@ -5289,7 +5291,8 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn a_presence_sent_as_a_client_attaches_serves_whoever_asked_before_it() {
+    async fn each_host_is_known_by_itself_11a_a_presence_sent_as_a_client_attaches_serves_whoever_asked_before_it()
+     {
         let scratch = Scratch::new("served-by-another").await;
         let (member, mut events, clock, witness) = member_that_owes_an_asker(&scratch).await;
 
@@ -5304,7 +5307,8 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn one_presence_serves_an_asker_and_a_card_that_lost_sight_of_the_member_before_it() {
+    async fn each_host_is_known_by_itself_11a_one_presence_serves_an_asker_and_a_card_that_lost_sight_of_the_member_before_it()
+     {
         let scratch = Scratch::new("serves-both").await;
         let (member, mut events, clock, witness) = member_that_may_announce_at_once(&scratch).await;
         presences_sent_until_request_taken(
@@ -5339,7 +5343,8 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn a_member_that_stops_sends_no_presence_it_owes_an_asker() {
+    async fn each_host_is_known_by_itself_11a_a_member_that_stops_sends_no_presence_it_owes_an_asker()
+     {
         let scratch = Scratch::new("stops-owing").await;
         let (member, mut events, clock, witness) = member_that_owes_an_asker(&scratch).await;
 
@@ -7095,7 +7100,7 @@ pub(super) mod tests {
     const OWED_TO_EACH: [(OwedTo, Duration); 3] = [
         (OwedTo::Askers, HALF_A_SECOND_BETWEEN_ANSWERS),
         (OwedTo::CardThatLostSight, SPEC_REANNOUNCE_INTERVAL),
-        (OwedTo::EarlierSession, Duration::from_millis(2500)),
+        (OwedTo::EarlierSession, SHOWN_AGAIN_AFTER),
     ];
 
     #[test]
