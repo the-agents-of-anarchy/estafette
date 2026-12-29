@@ -1194,7 +1194,7 @@ mod tests {
         EventsOfEachEnd, KeptEvent, OrFailTheTest, PROBE_NONCE, RecordedEvent, TOPIC_FAILED,
         TOPIC_JOINED, WaitMissed, answered_within, events_kept, found_within,
         gossip_events_recorded_until, next_recorded_meeting, record_dropping_every_event,
-        recorded_events, recorded_until, secret_key, short_id_field,
+        recorded_events, recorded_until, secret_key, short_id_field, unexpectedly_found_within,
     };
     use crate::wire::{HostAddr, Version};
     use estafette_trace::Variable;
@@ -3282,10 +3282,7 @@ mod tests {
                         [TransportAddr::Relay(other.relay.clone())],
                     ));
             }
-            for connection in connections_open_with(
-                &self.first.register,
-                wire::WirePublicKey::from(self.second.host),
-            ) {
+            for connection in self.connections() {
                 connection.close(0_u32.into(), b"the way is closed");
             }
             for recorded in [&mut self.first_recorded, &mut self.second_recorded] {
@@ -3300,6 +3297,14 @@ mod tests {
             }
         }
 
+        /// Every connection between the hosts that is open.
+        fn connections(&self) -> Vec<iroh::endpoint::Connection> {
+            connections_open_with(
+                &self.first.register,
+                wire::WirePublicKey::from(self.second.host),
+            )
+        }
+
         /// Has each host find the other at its address again, though no relay answers yet.
         fn find_each_other(&self) {
             for (at, other) in [(&self.first, &self.second), (&self.second, &self.first)] {
@@ -3312,24 +3317,18 @@ mod tests {
             self.way_is_open.store(true, Ordering::SeqCst);
         }
 
-        /// Every event each host recorded until a look told it that a relay answers or does not, as given.
-        async fn recorded_until_a_look_found(&mut self, answered: bool) -> Vec<RecordedEvent> {
-            let mut before = Vec::new();
+        /// Waits until a look has told each host that the other's relay does not answer.
+        async fn see_a_look_fail(&mut self) {
             for recorded in [&mut self.first_recorded, &mut self.second_recorded] {
-                let (recorded_before, _look) = recorded_until(
+                next_recorded_meeting(
                     recorded,
                     RELAY_PROBED_EVENT,
-                    |fields| {
-                        crate::net::direct::tests::field(fields, ANSWERED_FIELD)
-                            == Some(&serde_json::Value::from(answered))
-                    },
+                    |fields| fields.contains(&(ANSWERED_FIELD, serde_json::Value::from(false))),
                     PEER_JOIN_WAIT,
                 )
                 .await
                 .or_fail_the_test();
-                before.extend(recorded_before);
             }
-            before
         }
     }
 
@@ -3417,18 +3416,16 @@ mod tests {
             hosts.part().await;
             hosts.find_each_other();
             hosts.clock.move_forward(SPEC_SILENT_AFTER);
-            let mut before_an_answer = hosts.recorded_until_a_look_found(false).await;
+            hosts.see_a_look_fail().await;
+            let connected = unexpectedly_found_within(NOBODY_JOINS_WITHIN, async || {
+                hosts.connections().pop().map(|_connection| ())
+            })
+            .await;
             hosts.relays_answer();
             hosts.clock.move_forward(SPEC_LOOKED_FOR_EVERY);
-            before_an_answer.extend(hosts.recorded_until_a_look_found(true).await);
 
             hosts.hear_each_other().await;
-
-            let opened = before_an_answer
-                .iter()
-                .filter(|(name, _fields)| *name == CONNECTION_OPENED_EVENT)
-                .count();
-            assert_eq!(opened, 0);
+            assert_eq!(connected, None);
         })
         .await;
     }
