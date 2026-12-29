@@ -192,6 +192,11 @@ Start her on the server in this way every time, also when you resume her (`claud
 
 Neither your shell's history nor a command line holds her key or the invitation: `$(cat ...)` reads each from its file into the session's environment. The agent, and every command it runs, can read both there.
 
+A session that is handed the invitation writes the network, its secret included, into `~/.config/estafette/networks/local.toml`, which only you can read. To keep it off the server's disk, do one of two things before her first start there:
+
+- Close that folder to writing, with `mkdir -p ~/.config/estafette && chmod 500 ~/.config/estafette`. Her session then holds the network in its own memory. As `root`, who may write anywhere, take the other way.
+- Write `XDG_CONFIG_HOME=/run/user/1000` before the line that starts her, with your own number, as `id -u` prints it, in place of `1000`. The file then stands in that folder, which is in memory and yours alone. Every other program of her session looks for its settings there too.
+
 To see that she arrived, run `estafette show-peers local` on the laptop. Her line says `online`.
 
 ### Bring her back
