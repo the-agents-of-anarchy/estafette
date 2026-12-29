@@ -6,13 +6,31 @@ use std::time::Duration;
 
 use iroh::RelayUrl;
 use iroh::endpoint::RelayStatus;
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::clock::later_by;
+use crate::net::relay_check::RelayFailure;
 
 /// How long a home relay stays disconnected before it leaves the relay map (spec:778, spec:1010).
 const RELAY_LOSS_WAIT: Duration = Duration::from_millis(500);
+
+/// What is said of a relay, and the moment it speaks of: an answer of the one it came at, a loss of the one it was seen at, a look that failed of the one it began at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RelayWord {
+    pub(super) relay: RelayUrl,
+    pub(super) moment: Instant,
+    pub(super) says: RelaySaying,
+}
+
+/// What a word on a relay says of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RelaySaying {
+    Answered,
+    Lost,
+    Failed(RelayFailure),
+}
 
 /// One home relay and whether the endpoint is connected to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,76 +50,122 @@ pub(super) fn home_relays(statuses: &[RelayStatus]) -> Vec<HomeRelay> {
         .collect()
 }
 
-/// When each lost home relay is due for removal, the relay-loss wait after its loss.
+/// When each lost home relay was seen lost, each due for removal the relay-loss wait after that.
 #[derive(Default)]
 pub(super) struct RelayLossWatch {
-    due: BTreeMap<RelayUrl, Instant>,
+    seen_lost: BTreeMap<RelayUrl, Instant>,
 }
 
 impl RelayLossWatch {
     /// Starts the wait for each newly lost home relay and forgets each relay that is connected again or no longer home.
     pub(super) fn observe(&mut self, home: &[HomeRelay], now: Instant) {
-        self.due.retain(|url, _| {
+        self.seen_lost.retain(|url, _| {
             home.iter()
                 .any(|relay| relay.url == *url && !relay.connected)
         });
         for relay in home.iter().filter(|relay| !relay.connected) {
-            self.due
-                .entry(relay.url.clone())
-                .or_insert_with(|| later_by(now, RELAY_LOSS_WAIT));
+            self.seen_lost.entry(relay.url.clone()).or_insert(now);
         }
     }
 
     /// The earliest moment a lost home relay is due for removal.
     pub(super) fn next_deadline(&self) -> Option<Instant> {
-        self.due.values().min().copied()
+        self.seen_lost
+            .values()
+            .min()
+            .map(|seen| later_by(*seen, RELAY_LOSS_WAIT))
     }
 
-    /// The home relays still disconnected whose wait is over at `now`, forgotten once returned.
-    pub(super) fn lost_relays(&mut self, home: &[HomeRelay], now: Instant) -> Vec<RelayUrl> {
+    /// The loss of each home relay still disconnected whose wait is over at `now`, forgotten once returned.
+    pub(super) fn lost_relays(&mut self, home: &[HomeRelay], now: Instant) -> Vec<RelayWord> {
         self.observe(home, now);
-        let lost: Vec<RelayUrl> = self
-            .due
+        let lost: Vec<RelayWord> = self
+            .seen_lost
             .iter()
-            .filter(|(_, due)| **due <= now)
-            .map(|(url, _)| url.clone())
+            .filter(|(_, seen)| later_by(**seen, RELAY_LOSS_WAIT) <= now)
+            .map(|(url, seen)| RelayWord {
+                relay: url.clone(),
+                moment: *seen,
+                says: RelaySaying::Lost,
+            })
             .collect();
-        for url in &lost {
-            self.due.remove(url);
+        for word in &lost {
+            self.seen_lost.remove(&word.relay);
         }
         lost
     }
 }
 
-/// Whether each relay asked answered as a relay within the look's bound.
-pub(super) type RelayAnswers = Vec<(RelayUrl, bool)>;
-
-/// The looks under way at relays that are down, each beside the loop and ended with this.
+/// The looks under way at relays that are down, at most one at each relay, each beside the loop and ended with this.
 #[derive(Default)]
 pub(super) struct RelayLooks {
-    under_way: JoinSet<RelayAnswers>,
+    under_way: BTreeMap<RelayUrl, watch::Receiver<Option<RelayWord>>>,
+    ending: JoinSet<RelayWord>,
 }
 
 impl RelayLooks {
-    /// Begins the look, whatever others are under way, so that a relay that answers waits for no other's bound.
-    pub(super) fn begin(&mut self, look: impl Future<Output = RelayAnswers> + Send + 'static) {
-        self.under_way.spawn(look);
+    /// Begins the look at the relay, whatever others are under way, so that a relay that answers waits for no other's bound.
+    pub(super) fn begin(
+        &mut self,
+        relay: RelayUrl,
+        look: impl Future<Output = RelayWord> + Send + 'static,
+    ) {
+        let (found, awaited) = watch::channel(None);
+        self.under_way.insert(relay, awaited);
+        self.ending.spawn(async move {
+            let word = look.await;
+            found.send_replace(Some(word.clone()));
+            word
+        });
     }
 
-    /// Waits for the next look to end and takes what it found, or waits forever while none is under way.
-    pub(super) async fn next_ended(&mut self) -> RelayAnswers {
+    /// Whether a look at the relay is under way or has ended with its word not taken yet.
+    pub(super) fn is_looked_at(&self, relay: &RelayUrl) -> bool {
+        self.under_way.contains_key(relay)
+    }
+
+    /// What the look under way at the relay will find, for one who asks beside the loop and gets none when that look ends with nothing found, or none when no look is under way, one that has ended included.
+    pub(super) fn word_awaited(
+        &self,
+        relay: &RelayUrl,
+    ) -> Option<impl Future<Output = Option<RelayWord>> + Send + use<>> {
+        let mut awaited = self
+            .under_way
+            .get(relay)
+            .filter(|awaited| awaited.borrow().is_none())?
+            .clone();
+        Some(async move {
+            awaited
+                .wait_for(Option::is_some)
+                .await
+                .ok()
+                .and_then(|word| word.clone())
+        })
+    }
+
+    /// Waits for the next look to end and takes its word, or waits forever while none is under way.
+    pub(super) async fn next_ended(&mut self) -> RelayWord {
         loop {
-            match self.under_way.join_next().await {
-                Some(Ok(answers)) => return answers,
-                Some(Err(_failed)) => {}
+            match self.ending.join_next().await {
+                Some(Ok(word)) => {
+                    self.under_way.remove(&word.relay);
+                    return word;
+                }
+                Some(Err(_failed)) => self.forget_looks_that_found_nothing(),
                 None => std::future::pending().await,
             }
         }
     }
+
+    /// Forgets each look that has ended with no word.
+    fn forget_looks_that_found_nothing(&mut self) {
+        self.under_way
+            .retain(|_, awaited| awaited.has_changed().is_ok() || awaited.borrow().is_some());
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::node) mod tests {
     use super::*;
     use crate::node::presence::tests::{
         LARGEST_STEP_MS, PROPERTY_CASES, RELAY_POOL, SPEC_RELAY_LOSS_WAIT, relay_url,
@@ -112,6 +176,22 @@ mod tests {
     const STEPS_PER_CASE: u64 = 40;
     const HOME_RELAY_STATES: NonZeroU64 = NonZeroU64::new(3).unwrap();
     const CONNECTED_STATE: u64 = 1;
+
+    /// A word on the relay that speaks of the moment.
+    pub(in crate::node) fn word_on(
+        relay: &RelayUrl,
+        says: RelaySaying,
+        moment: Instant,
+    ) -> RelayWord {
+        RelayWord {
+            relay: relay.clone(),
+            moment,
+            says,
+        }
+    }
+
+    /// What a look says that nothing answered in time.
+    pub(in crate::node) const RAN_OUT: RelaySaying = RelaySaying::Failed(RelayFailure::TimedOut);
 
     fn drawn_home_relays(draws: &mut Draws) -> Vec<HomeRelay> {
         RELAY_POOL
@@ -150,7 +230,11 @@ mod tests {
                     watch.observe(&home, now);
                     continue;
                 }
-                let removed = watch.lost_relays(&home, now);
+                let removed: Vec<RelayUrl> = watch
+                    .lost_relays(&home, now)
+                    .into_iter()
+                    .map(|word| word.relay)
+                    .collect();
                 for url in &removed {
                     let since = lost_since[url];
                     let waited_from = last_removed

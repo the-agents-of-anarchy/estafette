@@ -11,6 +11,7 @@ use tokio::time::Instant;
 use super::addresses::{lookup_replaced_event, replace_lookup_entry};
 use super::node_error::NodeError;
 use super::payload_records::admission_record;
+use super::relay_loss::{RelaySaying, RelayWord};
 use crate::clock::{MILLIS_PER_SECOND, MonotonicTime, WorldInstant, later_by};
 use crate::config::{
     ConfigError, Host, HostOrigin, NetworkConfig, StandingNetworkFiles, UnixMillis, host_relay_url,
@@ -18,6 +19,7 @@ use crate::config::{
 use crate::event::{ConfigurationRewrite, Event, GossipEvent, ShortId};
 use crate::keys::render_key_bytes;
 use crate::net::endpoint::{KnownRelay, KnownRelays, NodeEndpoint};
+use crate::net::relay_check::RelayFailure;
 use crate::payload::{DescribedPayload, PayloadDropRule, ValidInfrastructure};
 use crate::session_start::NetworkKeeping;
 use crate::wire;
@@ -31,7 +33,7 @@ const HELD_TOLD_AFTER_MILLIS: u64 = 1000;
 /// How often a host broadcasts its signed record.
 pub const INFRASTRUCTURE_RECORD_INTERVAL: Duration = Duration::from_secs(5);
 
-/// How long a member hears no host before it counts as parted from every host: two of a host's record intervals.
+/// How long a member hears no record of a host before it counts as parted from it: two of a host's record intervals.
 pub(super) const PARTED_AFTER_NO_HOST_FOR: Duration =
     INFRASTRUCTURE_RECORD_INTERVAL.saturating_mul(2);
 
@@ -40,18 +42,31 @@ const FIRST_PAUSE_BETWEEN_LOOKS: Duration = Duration::from_secs(5);
 /// The longest pause between two looks at a relay that is down.
 const LONGEST_PAUSE_BETWEEN_LOOKS: Duration = Duration::from_secs(30);
 
-/// What a node knows of one host: what the configuration keeps of it, its relay among that, when its record was last taken, in the world's time, so that a silence the machine slept through counts, and whether its relay is down.
+/// The least time between two looks at once that changes of the member's own address bring.
+const LOOKS_BROUGHT_BY_A_MOVE_INTERVAL: Duration = Duration::from_secs(5);
+
+/// What a node knows of one host: what the configuration keeps of it, its relay among that, when its record was last taken, in the world's time, so that a silence the machine slept through counts, and what the newest word on its relay told.
 struct KnownHost {
     kept: Host,
     heard: Option<WorldInstant>,
-    relay: RelayState,
+    relay: RelayEntry,
 }
 
-/// Whether a relay is in use, as it is until it is down, or down, as it is until it answers a look.
+/// Whether a relay is down, and the moment the newest word on it speaks of, none before the first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RelayEntry {
+    state: RelayState,
+    newest_word: Option<Instant>,
+}
+
+/// Whether a relay is in use, as it is until it is down, or down, as it is until it answers a look, with why the last look failed, if one did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RelayState {
     InUse,
-    Down(NextLook),
+    Down {
+        next: NextLook,
+        failure: Option<RelayFailure>,
+    },
 }
 
 /// When a relay that is down is looked at next, and the pause from that look to the one after it.
@@ -70,6 +85,14 @@ impl NextLook {
         }
     }
 
+    /// The look brought forward to the moment given, or as it was when due before.
+    fn brought_to(self, moment: Instant) -> Self {
+        Self {
+            due: self.due.min(moment),
+            ..self
+        }
+    }
+
     /// The look after this one, which begins now.
     fn after_this(self, now: Instant) -> Self {
         Self {
@@ -82,29 +105,71 @@ impl NextLook {
     }
 }
 
+impl RelayEntry {
+    /// The entry of a relay nothing was said of, in use.
+    const UNSPOKEN_OF: Self = Self {
+        state: RelayState::InUse,
+        newest_word: None,
+    };
+
+    /// The entry once the word is taken now, as it was when the word speaks of an older moment than one taken before.
+    fn told(self, word: &RelayWord, now: Instant) -> Self {
+        if self.newest_word.is_some_and(|newest| word.moment < newest) {
+            return self;
+        }
+        Self {
+            state: self.state.after(word.says, now),
+            newest_word: Some(word.moment),
+        }
+    }
+
+    /// The entry with the next look at its relay due as `due` moves it, or as it was while the relay is in use.
+    fn with_look_moved(self, due: impl FnOnce(NextLook) -> NextLook) -> Self {
+        let state = match self.state {
+            RelayState::InUse => RelayState::InUse,
+            RelayState::Down { next, failure } => RelayState::Down {
+                next: due(next),
+                failure,
+            },
+        };
+        Self { state, ..self }
+    }
+}
+
 impl RelayState {
-    /// The state once the relay's connection was lost for the relay loss wait: down and looked at at once, or down as it was.
-    const fn lost(self, now: Instant) -> Self {
-        match self {
-            Self::InUse => Self::Down(NextLook::first(now)),
-            Self::Down(_) => self,
+    /// The state after what a word says, taken now: a relay lost is looked at at once, one whose look failed after the first pause, and one that was down stays so until it answers.
+    fn after(self, says: RelaySaying, now: Instant) -> Self {
+        match (self, says) {
+            (_, RelaySaying::Answered) => Self::InUse,
+            (Self::InUse, RelaySaying::Lost) => Self::Down {
+                next: NextLook::first(now),
+                failure: None,
+            },
+            (Self::InUse, RelaySaying::Failed(failure)) => Self::Down {
+                next: NextLook::first(now).after_this(now),
+                failure: Some(failure),
+            },
+            (Self::Down { next, .. }, RelaySaying::Failed(failure)) => Self::Down {
+                next,
+                failure: Some(failure),
+            },
+            (Self::Down { .. }, RelaySaying::Lost) => self,
         }
     }
 
-    /// The state once a look at the relay has ended.
-    fn looked_at(self, answered: bool, now: Instant) -> Self {
+    /// Whether this state tells what the one before did not: a relay is back, or a look failed at one that was in use or had not failed for this cause.
+    fn is_news_after(self, before: Self) -> bool {
         match self {
-            _ if answered => Self::InUse,
-            Self::InUse => Self::Down(NextLook::first(now).after_this(now)),
-            Self::Down(_) => self,
+            Self::InUse => before != Self::InUse,
+            Self::Down { failure, .. } => failure.is_some() && failure != before.last_failure(),
         }
     }
 
-    /// The state once a new record of the relay's host was taken, which brings the next look at once.
-    const fn host_heard(self, now: Instant) -> Self {
+    /// Why the last look at a relay that is down failed, if one did.
+    const fn last_failure(self) -> Option<RelayFailure> {
         match self {
-            Self::InUse => Self::InUse,
-            Self::Down(next) => Self::Down(NextLook { due: now, ..next }),
+            Self::InUse => None,
+            Self::Down { failure, .. } => failure,
         }
     }
 
@@ -112,15 +177,7 @@ impl RelayState {
     const fn next_look_due(self) -> Option<Instant> {
         match self {
             Self::InUse => None,
-            Self::Down(next) => Some(next.due),
-        }
-    }
-
-    /// The state once a look at the relay begins.
-    fn look_begun(self, now: Instant) -> Self {
-        match self {
-            Self::InUse => Self::InUse,
-            Self::Down(next) => Self::Down(next.after_this(now)),
+            Self::Down { next, .. } => Some(next.due),
         }
     }
 }
@@ -131,8 +188,14 @@ impl KnownHost {
         Self {
             kept,
             heard: None,
-            relay: RelayState::InUse,
+            relay: RelayEntry::UNSPOKEN_OF,
         }
+    }
+
+    /// Whether a record of this host heard now is the first after a silence long enough to part this member from it, or the first of all.
+    fn is_heard_anew(&self, now: WorldInstant) -> bool {
+        self.heard
+            .is_none_or(|last| now >= last.later_by(PARTED_AFTER_NO_HOST_FOR))
     }
 
     /// Whether the relay is this host's.
@@ -222,6 +285,7 @@ struct HeldHosts {
     secret: String,
     owner: String,
     hosts: Vec<KnownHost>,
+    looks_brought_by_a_move: Option<Instant>,
     keeping: NetworkKeeping,
     newer_than_file: bool,
     last_save: LastSave,
@@ -261,6 +325,7 @@ impl KnownHosts {
                 secret,
                 owner,
                 hosts: hosts.into_iter().map(KnownHost::named).collect(),
+                looks_brought_by_a_move: None,
                 keeping: keeping.into(),
                 newer_than_file: false,
                 last_save: LastSave::Succeeded,
@@ -309,44 +374,50 @@ impl KnownHosts {
             if let Ok(KnownHostAddress { id, relay }) = known_host_address(&host.kept) {
                 relays.entry(relay).or_insert_with(|| KnownRelay {
                     host: ShortId::from(id),
-                    is_in_use: host.relay == RelayState::InUse,
+                    is_in_use: host.relay.state == RelayState::InUse,
                 });
             }
         }
         relays
     }
 
-    /// Takes the relay for down since its connection was lost for the relay loss wait.
-    pub(super) fn relay_lost(&self, relay: &RelayUrl, now: Instant) {
-        self.held().change_relay(relay, |state| state.lost(now));
+    /// Takes a word on a relay, an older one than the newest taken changing nothing, and returns whether it told something new of a known host's relay.
+    pub(super) fn take_relay_word(&self, word: &RelayWord, now: Instant) -> bool {
+        self.held().take_relay_word(word, now)
     }
 
-    /// Takes the relay for in use since it answered a look, or for down since it did not.
-    pub(super) fn relay_looked_at(&self, relay: &RelayUrl, answered: bool, now: Instant) {
-        self.held()
-            .change_relay(relay, |state| state.looked_at(answered, now));
+    /// Brings the next look at each relay that is down to now since the member's own address changed, or to the interval after the last looks that a change brought.
+    pub(super) fn own_address_changed(&self, now: Instant) {
+        self.held().bring_looks_after_a_move(now);
     }
 
-    /// When a relay that is down is looked at next, none while none is down.
-    pub(super) fn next_look_due(&self) -> Option<Instant> {
+    /// When a relay that is down and has no look under way is looked at next, none while there is no such relay.
+    pub(super) fn next_look_due(
+        &self,
+        is_looked_at: impl Fn(&RelayUrl) -> bool,
+    ) -> Option<Instant> {
         self.held()
-            .hosts
-            .iter()
-            .filter_map(|host| host.relay.next_look_due())
+            .looks_to_come(is_looked_at)
+            .map(|(_relay, due)| due)
             .min()
     }
 
-    /// Every relay whose look is due, which begins now.
-    pub(super) fn begin_due_looks(&self, now: Instant) -> BTreeSet<RelayUrl> {
+    /// Every relay whose look is due and that has none under way, each look beginning now.
+    pub(super) fn begin_due_looks(
+        &self,
+        now: Instant,
+        is_looked_at: impl Fn(&RelayUrl) -> bool,
+    ) -> BTreeSet<RelayUrl> {
         let mut held = self.held();
         let due: BTreeSet<RelayUrl> = held
-            .hosts
-            .iter()
-            .filter(|host| host.relay.next_look_due().is_some_and(|due| due <= now))
-            .filter_map(|host| host_relay_url(&host.kept.relay))
+            .looks_to_come(is_looked_at)
+            .filter(|(_relay, due)| *due <= now)
+            .map(|(relay, _due)| relay)
             .collect();
         for relay in &due {
-            held.change_relay(relay, |state| state.look_begun(now));
+            held.change_relay(relay, |entry| {
+                entry.with_look_moved(|next| next.after_this(now))
+            });
         }
         due
     }
@@ -400,7 +471,7 @@ impl KnownHosts {
 }
 
 impl HeldHosts {
-    /// Holds the relay and `ts` of a record newer than the newest held for its host and within the future bound, adding a host never known before, notes the host heard now, and brings the next look at its relay at once where that is down; or names the rule that drops the record.
+    /// Holds the relay and `ts` of a record newer than the newest held for its host and within the future bound, adding a host never known before, notes the host heard now, and brings the next look at its relay at once where that is down and the host was not heard for the parting silence; or names the rule that drops the record.
     fn take_record(
         &mut self,
         valid: &ValidInfrastructure,
@@ -413,7 +484,18 @@ impl HeldHosts {
         let ends_a_silence = self
             .last_heard()
             .is_some_and(|last| heard >= last.later_by(PARTED_AFTER_NO_HOST_FOR));
-        let relay = self.relay_state(valid.relay()).host_heard(clock.now());
+        let is_heard_anew = self
+            .hosts
+            .iter()
+            .find(|host| host.kept.id == record.host)
+            .is_none_or(|host| host.is_heard_anew(heard));
+        let relay = self.relay_entry(valid.relay()).with_look_moved(|next| {
+            if is_heard_anew {
+                next.brought_to(clock.now())
+            } else {
+                next
+            }
+        });
         let kept_heard = UnixMillis(now_ms);
         let verdict = match self
             .hosts
@@ -447,20 +529,64 @@ impl HeldHosts {
         self.hosts.iter().filter_map(|host| host.heard).max()
     }
 
-    /// The state of the relay, in use where no known host has it.
-    fn relay_state(&self, relay: &RelayUrl) -> RelayState {
+    /// The entry of the relay, in use where no known host has it.
+    fn relay_entry(&self, relay: &RelayUrl) -> RelayEntry {
         self.hosts
             .iter()
             .find(|host| host.is_at(relay))
-            .map_or(RelayState::InUse, |host| host.relay)
+            .map_or(RelayEntry::UNSPOKEN_OF, |host| host.relay)
     }
 
-    /// Has the state of the relay become another, alike for every host that has it.
-    fn change_relay(&mut self, relay: &RelayUrl, becomes: impl FnOnce(RelayState) -> RelayState) {
-        let state = becomes(self.relay_state(relay));
+    /// Has the entry of the relay become another, alike for every host that has it.
+    fn change_relay(&mut self, relay: &RelayUrl, becomes: impl FnOnce(RelayEntry) -> RelayEntry) {
+        let entry = becomes(self.relay_entry(relay));
         for host in self.hosts.iter_mut().filter(|host| host.is_at(relay)) {
-            host.relay = state;
+            host.relay = entry;
         }
+    }
+
+    /// Takes the word on a relay, returning whether it told something new of a known host's relay.
+    fn take_relay_word(&mut self, word: &RelayWord, now: Instant) -> bool {
+        let before = self.relay_entry(&word.relay);
+        let entry = before.told(word, now);
+        self.change_relay(&word.relay, |_before| entry);
+        self.hosts.iter().any(|host| host.is_at(&word.relay))
+            && entry.state.is_news_after(before.state)
+    }
+
+    /// Brings the look at each relay that is down to now, or to the interval after the last ones brought so, those still to come included.
+    fn bring_looks_after_a_move(&mut self, now: Instant) {
+        let relays_down: BTreeSet<RelayUrl> = self
+            .looks_to_come(|_relay| false)
+            .map(|(relay, _due)| relay)
+            .collect();
+        if relays_down.is_empty() {
+            return;
+        }
+        let brought_to = match self.looks_brought_by_a_move {
+            Some(to_come) if to_come > now => to_come,
+            Some(last) => later_by(last, LOOKS_BROUGHT_BY_A_MOVE_INTERVAL).max(now),
+            None => now,
+        };
+        self.looks_brought_by_a_move = Some(brought_to);
+        for relay in &relays_down {
+            self.change_relay(relay, |entry| {
+                entry.with_look_moved(|next| next.brought_to(brought_to))
+            });
+        }
+    }
+
+    /// Every relay that is down and has no look under way, with when it is looked at next, once for each host that has it.
+    fn looks_to_come(
+        &self,
+        is_looked_at: impl Fn(&RelayUrl) -> bool,
+    ) -> impl Iterator<Item = (RelayUrl, Instant)> {
+        self.hosts
+            .iter()
+            .filter_map(|host| {
+                host_relay_url(&host.kept.relay).zip(host.relay.state.next_look_due())
+            })
+            .filter(move |(relay, _due)| !is_looked_at(relay))
     }
 
     /// The configuration of the network with the hosts as they are known now.
@@ -587,6 +713,7 @@ pub(super) mod tests {
         PROPERTY_CASES, SECOND_HOST_RELAY, SECOND_HOST_SEED, bind, config_with_hosts,
         infrastructure_of, keys, relay_url,
     };
+    use crate::node::relay_loss::tests::{RAN_OUT, word_on};
     use crate::payload::OpenedPayload;
     use crate::seeded_draws::Draws;
     use crate::test_clocks::StandingClock;
@@ -596,7 +723,6 @@ pub(super) mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const SPEC_HELD_TOLD_AFTER_MS: u64 = 1000;
-    const SPEC_FIRST_PAUSE: Duration = Duration::from_secs(5);
     const SCRIPTED_FILE: &str = "/scripted/network.toml";
     const MILLIS_IN_AN_HOUR: u64 = 3_600_000;
     const SAVES_OF_A_DRAWN_SEQUENCE: u32 = 24;
@@ -1216,52 +1342,117 @@ pub(super) mod tests {
         assert_eq!(rewrite, ConfigurationRewrite::NotNeeded);
     }
 
-    /// What the known hosts say of the host's relay: whether it is in use, and when it is looked at next.
-    fn of_the_hosts_relay(known_hosts: &KnownHosts) -> (Option<bool>, Option<Instant>) {
-        (
-            known_hosts
-                .relays()
-                .get(&relay_url(HOST_RELAY))
-                .map(|known| known.is_in_use),
-            known_hosts.next_look_due(),
-        )
-    }
-
-    /// Spec/each-host-is-known-by-itself.md, points 2 and 3: a record of its host that is taken, and no refused one, brings the next look at a relay that is down at once, and leaves the relay down.
+    /// Spec/each-host-is-known-by-itself.md, points 2 and 3: the first record of a host after 10 seconds without any brings the next look at its relay to now, a host never heard before included; no other record does, and none puts the relay back.
     #[tokio::test]
-    async fn each_host_is_known_by_itself_3_a_record_taken_of_its_host_brings_the_next_look_at_a_relay_that_is_down_and_does_not_put_it_back()
+    async fn each_host_is_known_by_itself_3_the_first_record_of_a_host_after_10_s_without_any_brings_the_next_look_and_no_other_does()
      {
         let endpoint = bind(FIRST_SEED).await;
-        let known_hosts = KnownHosts::new(config_with_hosts(Vec::new()), PathBuf::new());
+        let known_hosts = hosts_at(&[(HOST_SEED, HOST_RELAY)]);
+        let relay = relay_url(HOST_RELAY);
         let clock = StandingClock::standing_now();
         let first_ts = FROZEN_CLOCK_MS / MILLIS_PER_SECOND;
-        let take_record_of = |ts| {
+        let brings_a_look = |seconds_later, seed, ts| {
+            clock.move_forward(Duration::from_secs(seconds_later));
             known_hosts.take_infrastructure(
-                &valid_record(opened_record(HOST_SEED, HOST_RELAY, ts).unwrap()),
+                &valid_record(opened_record(seed, HOST_RELAY, ts).unwrap()),
                 FROZEN_CLOCK_MS,
                 &clock,
                 &endpoint,
                 &files(),
                 &|_event| {},
-            )
+            );
+            assert!(!known_hosts.relays()[&relay].is_in_use);
+            !known_hosts
+                .begin_due_looks(clock.now(), |_relay| false)
+                .is_empty()
         };
-        take_record_of(first_ts);
-        let at_the_first_record = of_the_hosts_relay(&known_hosts);
-        let asked_at = clock.now();
-        known_hosts.relay_looked_at(&relay_url(HOST_RELAY), false, asked_at);
-        clock.move_forward(Duration::from_secs(1));
+        for pause in SPEC_PAUSES_BETWEEN_LOOKS_S {
+            known_hosts.take_relay_word(&word_on(&relay, RAN_OUT, clock.now()), clock.now());
+            clock.move_forward(Duration::from_secs(pause));
+            known_hosts.begin_due_looks(clock.now(), |_relay| false);
+        }
 
-        take_record_of(first_ts);
-        let after_a_refused_record = of_the_hosts_relay(&known_hosts);
-        take_record_of(first_ts + 1);
-        let after_a_record_taken = of_the_hosts_relay(&known_hosts);
+        let brought: Vec<bool> = [
+            (1, HOST_SEED, first_ts),
+            (5, HOST_SEED, first_ts + 1),
+            (1, HOST_SEED, first_ts + 1),
+            (1, SECOND_HOST_SEED, first_ts),
+            (3, HOST_SEED, first_ts + 2),
+            (10, HOST_SEED, first_ts + 2),
+            (0, HOST_SEED, first_ts + 3),
+        ]
+        .into_iter()
+        .map(|(seconds_later, seed, ts)| brings_a_look(seconds_later, seed, ts))
+        .collect();
 
-        assert_eq!(at_the_first_record, (Some(true), None));
-        assert_eq!(
-            after_a_refused_record,
-            (Some(false), Some(later_by(asked_at, SPEC_FIRST_PAUSE)))
-        );
-        assert_eq!(after_a_record_taken, (Some(false), Some(clock.now())));
+        assert_eq!(brought, [true, false, false, true, false, false, true]);
+    }
+
+    /// Spec/each-host-is-known-by-itself.md, point 3: a change of the own address brings the next look at a relay that is down to now, or to 5 seconds after the last look brought so, however many changes come before that.
+    #[test]
+    fn each_host_is_known_by_itself_3_a_change_of_the_own_address_brings_the_next_look_no_oftener_than_every_5_s()
+     {
+        const SPEC_BROUGHT_BY_A_MOVE_INTERVAL_S: u64 = 5;
+        let known_hosts = hosts_at(&[(HOST_SEED, HOST_RELAY)]);
+        let relay = relay_url(HOST_RELAY);
+        let went_down = Instant::now();
+        let seconds_in = |seconds| later_by(went_down, Duration::from_secs(seconds));
+        let next_look = || known_hosts.next_look_due(|_relay| false);
+        known_hosts.own_address_changed(went_down);
+        assert_eq!(next_look(), None);
+        known_hosts.take_relay_word(&word_on(&relay, RAN_OUT, went_down), went_down);
+
+        known_hosts.own_address_changed(seconds_in(1));
+        assert_eq!(next_look(), Some(seconds_in(1)));
+        known_hosts.begin_due_looks(seconds_in(1), |_relay| false);
+
+        for changed_at in [2, 3] {
+            known_hosts.own_address_changed(seconds_in(changed_at));
+            assert_eq!(
+                next_look(),
+                Some(seconds_in(1 + SPEC_BROUGHT_BY_A_MOVE_INTERVAL_S))
+            );
+        }
+        known_hosts.begin_due_looks(seconds_in(6), |_relay| false);
+
+        known_hosts.own_address_changed(seconds_in(12));
+        assert_eq!(next_look(), Some(seconds_in(12)));
+        assert!(!known_hosts.relays()[&relay].is_in_use);
+    }
+
+    /// How many words on one relay a case draws, and how many cases are drawn.
+    const WORDS_PER_CASE: u64 = 6;
+    const WORD_CASES: u64 = 500;
+
+    /// Spec/each-host-is-known-by-itself.md, point 2: in whatever order the words on a relay are taken, the one that speaks of the newest moment decides whether it is in use.
+    #[test]
+    fn each_host_is_known_by_itself_2_the_newest_word_on_a_relay_decides_in_whatever_order_they_are_taken()
+     {
+        let relay = relay_url(HOST_RELAY);
+        let origin = Instant::now();
+        for case in 0..WORD_CASES {
+            let mut draws = Draws::seeded(case);
+            let known_hosts = hosts_at(&[(HOST_SEED, HOST_RELAY)]);
+            let mut words: Vec<RelayWord> = (0..WORDS_PER_CASE)
+                .map(|second| {
+                    let says = [RelaySaying::Answered, RelaySaying::Lost, RAN_OUT]
+                        [usize::try_from(draws.below(NonZeroU64::new(3).unwrap())).unwrap()];
+                    word_on(&relay, says, later_by(origin, Duration::from_secs(second)))
+                })
+                .collect();
+            let newest = words.last().unwrap().says;
+            words.sort_by_cached_key(|_word| draws.below(NonZeroU64::MAX));
+
+            for word in &words {
+                known_hosts.take_relay_word(word, later_by(origin, Duration::from_secs(60)));
+            }
+
+            assert_eq!(
+                known_hosts.relays()[&relay].is_in_use,
+                newest == RelaySaying::Answered,
+                "case {case}: {words:?}"
+            );
+        }
     }
 
     /// The pauses between the looks at a relay that is down (point 3 of spec/each-host-is-known-by-itself.md): 5, 10 and 20 seconds, then 30 each.
@@ -1289,35 +1480,34 @@ pub(super) mod tests {
         let went_down = Instant::now();
         for by_a_failed_look in [false, true] {
             let known_hosts = hosts_at(&[(HOST_SEED, HOST_RELAY)]);
+            let take = |says, moment| {
+                known_hosts.take_relay_word(&word_on(&relay, says, moment), moment);
+            };
+            let next_look = || known_hosts.next_look_due(|_relay| false);
+            let begin = |now| known_hosts.begin_due_looks(now, |_relay| false);
             if by_a_failed_look {
-                known_hosts.relay_looked_at(&relay, false, went_down);
+                take(RAN_OUT, went_down);
             } else {
-                known_hosts.relay_lost(&relay, went_down);
-                assert_eq!(known_hosts.next_look_due(), Some(went_down));
-                assert_eq!(
-                    known_hosts.begin_due_looks(went_down),
-                    BTreeSet::from([relay.clone()])
-                );
+                take(RelaySaying::Lost, went_down);
+                assert_eq!(next_look(), Some(went_down));
+                assert_eq!(begin(went_down), BTreeSet::from([relay.clone()]));
             }
             let mut looked_at = went_down;
             for pause in SPEC_PAUSES_BETWEEN_LOOKS_S.map(Duration::from_secs) {
-                known_hosts.relay_looked_at(&relay, false, looked_at);
-                known_hosts.relay_lost(&relay, looked_at);
+                take(RAN_OUT, looked_at);
+                take(RelaySaying::Lost, looked_at);
                 let due = later_by(looked_at, pause);
-                assert_eq!(known_hosts.next_look_due(), Some(due));
-                assert_eq!(known_hosts.begin_due_looks(looked_at), BTreeSet::new());
-                assert_eq!(
-                    known_hosts.begin_due_looks(due),
-                    BTreeSet::from([relay.clone()])
-                );
+                assert_eq!(next_look(), Some(due));
+                assert_eq!(begin(looked_at), BTreeSet::new());
+                assert_eq!(begin(due), BTreeSet::from([relay.clone()]));
                 looked_at = due;
             }
             assert!(!known_hosts.relays()[&relay].is_in_use);
 
-            known_hosts.relay_looked_at(&relay, true, looked_at);
+            take(RelaySaying::Answered, looked_at);
 
             assert!(known_hosts.relays()[&relay].is_in_use);
-            assert_eq!(known_hosts.next_look_due(), None);
+            assert_eq!(next_look(), None);
         }
     }
 
@@ -1365,7 +1555,8 @@ pub(super) mod tests {
         let relay = relay_url(HOST_RELAY);
         let known_hosts = hosts_at(&[(HOST_SEED, HOST_RELAY)]);
         let clock = StandingClock::standing_now();
-        known_hosts.relay_lost(&relay, clock.now());
+        let lost_at = clock.now();
+        known_hosts.take_relay_word(&word_on(&relay, RelaySaying::Lost, lost_at), lost_at);
 
         known_hosts.take_infrastructure(
             &valid_record(
@@ -1382,7 +1573,7 @@ pub(super) mod tests {
             &files(),
             &|_event| {},
         );
-        let states = || -> Vec<RelayState> {
+        let entries = || -> Vec<RelayEntry> {
             known_hosts
                 .held()
                 .hosts
@@ -1390,13 +1581,30 @@ pub(super) mod tests {
                 .map(|host| host.relay)
                 .collect()
         };
-        let once_learned = states();
-        known_hosts.relay_looked_at(&relay, true, clock.now());
+        let once_learned = entries();
+        clock.move_forward(Duration::from_secs(1));
+        let answered_at = clock.now();
+        known_hosts.take_relay_word(
+            &word_on(&relay, RelaySaying::Answered, answered_at),
+            answered_at,
+        );
 
         assert_eq!(
             once_learned,
-            [RelayState::Down(NextLook::first(clock.now())); 2]
+            [RelayEntry {
+                state: RelayState::Down {
+                    next: NextLook::first(lost_at),
+                    failure: None,
+                },
+                newest_word: Some(lost_at),
+            }; 2]
         );
-        assert_eq!(states(), [RelayState::InUse; 2]);
+        assert_eq!(
+            entries(),
+            [RelayEntry {
+                state: RelayState::InUse,
+                newest_word: Some(answered_at),
+            }; 2]
+        );
     }
 }

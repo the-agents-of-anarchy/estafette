@@ -30,7 +30,7 @@ use super::payload_records::{
     broadcast_recording_outcome, named_admission_record, next_recorded_gossip_event,
 };
 use super::peer_rows::PeerRows;
-use super::relay_loss::{RelayAnswers, RelayLooks, RelayLossWatch, home_relays};
+use super::relay_loss::{RelayLooks, RelayLossWatch, RelayWord, home_relays};
 use super::taken_messages::TakenMessages;
 use crate::card::PublicMapping;
 use crate::clock::{MonotonicClock, MonotonicTime, WorldInstant, deadline_reached, later_by};
@@ -947,7 +947,7 @@ enum Wake {
     ReannounceDue,
     RelayLossDue,
     RelayLookDue,
-    RelayLookEnded(RelayAnswers),
+    RelayLookEnded(RelayWord),
     RebindDue(RebindCause),
     LookEnded(EndedLook),
     MemberJoinDue,
@@ -1213,7 +1213,7 @@ impl PresenceLoop {
             () = deadline_reached(&*self.monotonic, self.announcer.put_off_until()) => Wake::ReannounceDue,
             () = deadline_reached(&*self.monotonic, relay_loss_due) => Wake::RelayLossDue,
             () = deadline_reached(&*self.monotonic, relay_look_due) => Wake::RelayLookDue,
-            answers = self.relay_looks.next_ended() => Wake::RelayLookEnded(answers),
+            word = self.relay_looks.next_ended() => Wake::RelayLookEnded(word),
             cause = rebind_cause_once_due(&*self.monotonic, next_rebind) => Wake::RebindDue(cause),
             look = self.rebinding.look_ended() => Wake::LookEnded(look),
             () = deadline_reached(&*self.monotonic, member_join_due) => Wake::MemberJoinDue,
@@ -1255,7 +1255,10 @@ impl PresenceLoop {
             Wake::Loop(event) => self.take_loop_event(event).await,
             Wake::AttachedChanged => self.announce_presence().await,
             Wake::InboxGone => self.inbox = InboxWatch::Gone,
-            Wake::OwnAddressChanged => self.reconsider_announcement().await,
+            Wake::OwnAddressChanged => {
+                self.known_hosts.own_address_changed(self.monotonic.now());
+                self.reconsider_announcement().await;
+            }
             Wake::HomeRelaysChanged(statuses) => {
                 self.endpoint.record_home_relays(&statuses);
                 self.relay_loss
@@ -1269,7 +1272,7 @@ impl PresenceLoop {
             }
             Wake::RelayLossDue => self.take_lost_relays().await,
             Wake::RelayLookDue => self.begin_due_relay_looks(),
-            Wake::RelayLookEnded(answers) => self.take_answers_of_relays_down(answers).await,
+            Wake::RelayLookEnded(word) => self.take_the_word_of_a_look(word).await,
             Wake::RebindDue(cause) => return self.rebind(cause).await,
             Wake::LookEnded(look) => return self.take_look(look).await,
             Wake::MemberJoinDue => self.ask_members_to_join().await,
@@ -1819,9 +1822,8 @@ impl PresenceLoop {
     async fn take_lost_relays(&mut self) {
         let statuses = self.endpoint.endpoint().home_relay_status().get();
         let now = self.monotonic.now();
-        for relay in self.relay_loss.lost_relays(&home_relays(&statuses), now) {
-            self.known_hosts.relay_lost(&relay, now);
-        }
+        let lost = self.relay_loss.lost_relays(&home_relays(&statuses), now);
+        self.judge_the_relays_by(lost);
         self.have_the_relay_map_follow_the_hosts().await;
     }
 
@@ -1832,12 +1834,13 @@ impl PresenceLoop {
             .await;
     }
 
-    /// When a relay that is down is looked at next, never once a stop has begun.
+    /// When a relay that is down is looked at next beside the loop, never while the look before a rebind asks every relay nor once a stop has begun.
     fn relay_look_due(&self) -> Option<Instant> {
-        if self.state.is_stopping() {
+        if self.state.is_stopping() || self.rebinding.is_looking() {
             None
         } else {
-            self.known_hosts.next_look_due()
+            self.known_hosts
+                .next_look_due(|relay| self.relay_looks.is_looked_at(relay))
         }
     }
 }
@@ -1949,6 +1952,10 @@ pub(super) mod tests {
     use crate::node::known_hosts::tests::opened_record;
     use crate::node::peer_rows::ANY_DIRECT_ANSWER_WITHIN;
     use crate::node::presence::registry_meeting::tests::{NEIGHBOR_WAIT, told_of};
+    #[cfg(feature = "relay")]
+    use crate::node::relay_loss::RelaySaying;
+    #[cfg(feature = "relay")]
+    use crate::node::relay_loss::tests::word_on;
     use crate::peers::Status;
     use crate::seeded_draws::Draws;
     use crate::session_keys::{KeyLocks, TakenKey};
@@ -7626,9 +7633,12 @@ pub(super) mod tests {
                     (relay.clone(), Some(*seed))
                 }));
             for (relay, owner_seed) in removals_in_order {
-                presence_loop
-                    .known_hosts
-                    .relay_lost(&relay_url(&relay), presence_loop.monotonic.now());
+                let lost_now = word_on(
+                    &relay_url(&relay),
+                    RelaySaying::Lost,
+                    presence_loop.monotonic.now(),
+                );
+                presence_loop.judge_the_relays_by(vec![lost_now]);
                 presence_loop.have_the_relay_map_follow_the_hosts().await;
                 let removal = next_recorded_meeting(
                     &mut events,

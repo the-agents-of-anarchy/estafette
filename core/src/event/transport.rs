@@ -13,7 +13,7 @@ use crate::net::endpoint::{
     PathChange, Protocol, RebindCause, RelayMapEdit, RouterShutdownFailure,
 };
 use crate::net::placement::{EndpointNotBound, HeldPort};
-use crate::net::relay_check::{RelayAnswer, relay_failure};
+use crate::net::relay_check::{RelayAnswer, RelayFailure, relay_failure};
 use crate::node::{HostUnparsed, SkippedHost};
 
 const EDIT_FIELD: &str = "edit";
@@ -112,8 +112,11 @@ pub enum TransportEvent {
     },
     /// This host reached its own relay after it had told that it did not.
     OwnRelayReached { relay: RelayUrl, location: Location },
-    /// A rebind asked a known host's relay, which answered as a relay within the bound of a look or did not.
-    RelayProbed { location: Location, answered: bool },
+    /// A known host's relay was asked and answered as a relay within the bound of the look, or did not, with the cause: each relay a rebind asked, and at every other look one that newly went down, failed for another cause than before, or came back.
+    RelayProbed {
+        location: Location,
+        failure: Option<RelayFailure>,
+    },
     /// The relay map this node dials through gained or lost a relay, naming the known host it belongs to when one has it, and where it is.
     RelayMapEdited {
         edit: RelayMapEdit,
@@ -298,11 +301,7 @@ impl AreaEvent for TransportEvent {
                 vec![(CONNECTED_FIELD, Value::from(*connected))],
             ]
             .concat(),
-            Self::RelayProbed { location, answered } => [
-                location_fields(*location),
-                vec![(ANSWERED_FIELD, Value::from(*answered))],
-            ]
-            .concat(),
+            Self::RelayProbed { location, failure } => relay_probed_fields(*location, *failure),
             Self::OwnRelayUnreached {
                 location, answer, ..
             } => own_relay_unreached_fields(*location, answer.as_ref()),
@@ -342,19 +341,31 @@ fn own_relay_unreached_line(relay: &RelayUrl, answer: Option<&RelayAnswer>) -> S
 /// A host's own relay gone without for too long as fields: its location, and the reason when what answered gives one.
 fn own_relay_unreached_fields(location: Location, answer: Option<&RelayAnswer>) -> EventFields {
     let mut fields = location_fields(location);
-    fields.extend(unreached_reason_text(answer).map(|reason| (REASON_FIELD, Value::from(reason))));
+    fields.extend(RelayFailure::of(answer).map(relay_failure_field));
     fields
 }
 
-/// Why a host does not reach its own relay as the events file writes it, none where a relay answered when the host asked.
-const fn unreached_reason_text(answer: Option<&RelayAnswer>) -> Option<&'static str> {
-    match answer {
-        None => Some("timeout"),
-        Some(RelayAnswer::Relay) => None,
-        Some(RelayAnswer::Silent(_)) => Some("silent"),
-        Some(RelayAnswer::CertificateRefused { .. }) => Some("certificate_refused"),
-        Some(RelayAnswer::HandshakeRefused(_)) => Some("handshake_refused"),
-        Some(RelayAnswer::NotARelay(_)) => Some("not_a_relay"),
+/// A relay that was asked as fields: its location, whether it answered as a relay, and why when it did not.
+fn relay_probed_fields(location: Location, failure: Option<RelayFailure>) -> EventFields {
+    let mut fields = location_fields(location);
+    fields.push((ANSWERED_FIELD, Value::from(failure.is_none())));
+    fields.extend(failure.map(relay_failure_field));
+    fields
+}
+
+/// Why a relay did not answer as one, as a field.
+fn relay_failure_field(failure: RelayFailure) -> (&'static str, Value) {
+    (REASON_FIELD, Value::from(relay_failure_text(failure)))
+}
+
+/// Why a relay did not answer as one, as the events file writes it.
+const fn relay_failure_text(failure: RelayFailure) -> &'static str {
+    match failure {
+        RelayFailure::TimedOut => "timeout",
+        RelayFailure::Silent => "silent",
+        RelayFailure::CertificateRefused => "certificate_refused",
+        RelayFailure::HandshakeRefused => "handshake_refused",
+        RelayFailure::NotARelay => "not_a_relay",
     }
 }
 

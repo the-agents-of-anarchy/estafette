@@ -209,7 +209,7 @@ mod served {
             self.certificate.clone()
         }
 
-        /// Has the relay answer every connection that comes from now on, those it left waiting waiting still.
+        /// Has the relay answer every connection that comes from now on, and those it left waiting.
         pub fn answer(&self) {
             self.at_the_port.send_replace(AtThePort::PassedOn);
         }
@@ -253,7 +253,13 @@ mod served {
         while let Ok((client, _from)) = port.accept().await {
             let becomes = *at_the_port.borrow();
             match becomes {
-                AtThePort::LeftWaiting => drop(tokio::spawn(leave_waiting(client))),
+                AtThePort::LeftWaiting => {
+                    drop(tokio::spawn(leave_waiting(
+                        client,
+                        relay,
+                        at_the_port.subscribe(),
+                    )));
+                }
                 AtThePort::PassedOn => {
                     drop(tokio::spawn(pass_on(
                         client,
@@ -267,9 +273,19 @@ mod served {
         }
     }
 
-    /// Hears whatever the client says and says nothing back, until the client closes the connection.
-    async fn leave_waiting(mut client: TcpStream) {
-        drop(tokio::io::copy(&mut client, &mut tokio::io::sink()).await);
+    /// Leaves whatever the client says unheard until the relay answers, then carries the connection to it, or closes it once the relay goes away.
+    async fn leave_waiting(
+        client: TcpStream,
+        relay: SocketAddr,
+        mut at_the_port: watch::Receiver<AtThePort>,
+    ) {
+        let waited_for = at_the_port
+            .wait_for(|becomes| *becomes != AtThePort::LeftWaiting)
+            .await
+            .map(|becomes| *becomes);
+        if waited_for.is_ok_and(|becomes| becomes == AtThePort::PassedOn) {
+            pass_on(client, relay, at_the_port).await;
+        }
     }
 
     /// Carries the connection to the relay and back until either end closes it or the relay goes away.

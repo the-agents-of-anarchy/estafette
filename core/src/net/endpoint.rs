@@ -3601,7 +3601,7 @@ pub(crate) mod tests {
             (
                 TransportEvent::RelayProbed {
                     location,
-                    answered: false,
+                    failure: None,
                 }
                 .into(),
                 "transport.relay_probed",

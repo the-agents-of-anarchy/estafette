@@ -33,16 +33,26 @@ pub enum RelayAnswer {
     NotARelay(String),
 }
 
-impl RelayAnswer {
-    /// Whether it is a relay that answered.
-    #[must_use]
-    pub(crate) const fn comes_from_a_relay(&self) -> bool {
-        match self {
-            Self::Relay => true,
-            Self::Silent(_)
-            | Self::CertificateRefused { .. }
-            | Self::HandshakeRefused(_)
-            | Self::NotARelay(_) => false,
+/// Why a relay that was asked did not answer as one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelayFailure {
+    TimedOut,
+    Silent,
+    CertificateRefused,
+    HandshakeRefused,
+    NotARelay,
+}
+
+impl RelayFailure {
+    /// Why the relay did not answer as one, none when it did, from what answered in time.
+    pub(crate) const fn of(answer: Option<&RelayAnswer>) -> Option<Self> {
+        match answer {
+            None => Some(Self::TimedOut),
+            Some(RelayAnswer::Relay) => None,
+            Some(RelayAnswer::Silent(_)) => Some(Self::Silent),
+            Some(RelayAnswer::CertificateRefused { .. }) => Some(Self::CertificateRefused),
+            Some(RelayAnswer::HandshakeRefused(_)) => Some(Self::HandshakeRefused),
+            Some(RelayAnswer::NotARelay(_)) => Some(Self::NotARelay),
         }
     }
 }
@@ -342,7 +352,7 @@ mod tests {
             let answer = answered_within(REFUSED_WITHIN, "refusal", ask(relay.clone(), None))
                 .await
                 .or_fail_the_test();
-            assert!(!answer.comes_from_a_relay(), "{answer:?}");
+            assert!(RelayFailure::of(Some(&answer)).is_some(), "{answer:?}");
         }
 
         assert_eq!(resolvers_made.load(Ordering::SeqCst), TIMES_ASKED);
