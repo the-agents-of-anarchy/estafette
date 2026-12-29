@@ -22,9 +22,14 @@ claude_session_variables := "ESTAFETTE_ACCEPTANCE_CLAUDE_SOCKET ESTAFETTE_ACCEPT
 [group('verify')]
 check: check-light check-installer check-heavy (check-peers built_binary) (check-pi built_binary)
 
-[doc("The light gate, run by the commit hook on every source commit: format check, then the refusal of a sleep in test code, then clippy over every target with and without relay, warnings denied, then clippy over the programs alone, refusing a read of the environment past the one list; stops at the first failure")]
+[doc("The light gate, run by the commit hook on every source commit: format check, then the refusal of a sleep in test code, then clippy over every target with and without relay, warnings denied, then clippy over the programs alone, refusing a read of the environment past the one list; stops at the first failure; where ESTAFETTE_CHECKS_RUN_AT is github, runs so at GitHub and not here, by `just at-github check-light`, which says what it reads, pushes and refuses")]
 [group('verify')]
-check-light: fmt-check no-test-sleeps clippy clippy-relay clippy-environment
+[no-exit-message]
+check-light:
+    @if [[ "${ESTAFETTE_CHECKS_RUN_AT:-}" == github ]]; then {{ just_executable() }} at-github check-light; else {{ just_executable() }} gate::check-light-here; fi
+
+[private]
+check-light-here: fmt-check no-test-sleeps clippy clippy-relay clippy-environment
 
 [doc("Run install.sh against a stand-in release in a scratch home, with no network, and fail unless it names the right shell file for the PATH line")]
 [group('verify')]
