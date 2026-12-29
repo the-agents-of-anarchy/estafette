@@ -745,8 +745,10 @@ impl<PI: PeerIdentity> State<PI> {
 
 #[cfg(test)]
 mod test {
+    use rand::{rngs::ChaCha12Rng, SeedableRng};
+
     use super::*;
-    use crate::proto::topic;
+    use crate::proto::{hyparview, topic};
 
     #[test]
     fn optimize_tree() {
@@ -1008,6 +1010,75 @@ mod test {
             matches!(&sent[..], [Message::Gossip(gossip)] if gossip.content == known.content),
             "{sent:?}"
         );
+    }
+
+    const MEMBER: u32 = 0;
+    const STRANGER: u32 = 99;
+    const NEIGHBORS_OF_A_FULL_MEMBER: u32 = 5;
+
+    /// A member that so many peers joined through.
+    fn member_with_neighbors(neighbors: u32) -> topic::State<u32, ChaCha12Rng> {
+        let rng = ChaCha12Rng::seed_from_u64(0);
+        let mut member = topic::State::with_rng(MEMBER, None, topic::Config::default(), rng);
+        for neighbor in 1..=neighbors {
+            let join = topic::Message::Swarm(hyparview::Message::Join(None));
+            let joins = topic::InEvent::RecvMessage(neighbor, join);
+            member.handle(joins, Instant::now()).for_each(drop);
+        }
+        member
+    }
+
+    /// The last message that the member writes to the stranger as it takes in that word of it.
+    fn answer_to_the_stranger(
+        member: &mut topic::State<u32, ChaCha12Rng>,
+        word: Message,
+    ) -> Option<topic::Message<u32>> {
+        let word = topic::InEvent::RecvMessage(STRANGER, topic::Message::Gossip(word));
+        let written = member.handle(word, Instant::now());
+        written
+            .filter_map(|event| match event {
+                topic::OutEvent::SendMessage(STRANGER, message) => Some(message),
+                _ => None,
+            })
+            .last()
+    }
+
+    #[test]
+    fn a_peer_that_sends_a_member_it_wrongly_lists_no_more_than_an_ihave_a_graft_or_a_prune_is_told_how_they_stand(
+    ) {
+        let id = MessageId::from_content(b"a word");
+        let round = Round(1);
+        for word in [
+            Message::IHave(vec![IHave { id, round }]),
+            Message::Graft(Graft {
+                id: Some(id),
+                round,
+            }),
+            Message::Prune,
+        ] {
+            let mut with_room = member_with_neighbors(0);
+            let mut full = member_with_neighbors(NEIGHBORS_OF_A_FULL_MEMBER);
+
+            let taken = answer_to_the_stranger(&mut with_room, word.clone());
+            let refused = answer_to_the_stranger(&mut full, word.clone());
+
+            assert!(
+                matches!(
+                    taken,
+                    Some(topic::Message::Swarm(hyparview::Message::Neighbor(_)))
+                ),
+                "{word:?}: {taken:?}"
+            );
+            assert!(with_room.swarm.active_view.contains(&STRANGER));
+            assert!(
+                matches!(
+                    refused,
+                    Some(topic::Message::Swarm(hyparview::Message::Disconnect(_)))
+                ),
+                "{word:?}: {refused:?}"
+            );
+            assert!(!full.swarm.active_view.contains(&STRANGER));
+        }
     }
 
     #[test]
