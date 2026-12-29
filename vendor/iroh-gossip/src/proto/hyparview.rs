@@ -48,8 +48,6 @@ pub enum OutEvent<PI> {
     SendMessage(PI, Message<PI>),
     /// Schedule a [`Timer`].
     ScheduleTimer(Duration, Timer<PI>),
-    /// Ask the IO layer to close the connection to peer `PI`.
-    DisconnectPeer(PI),
     /// Emit an [`Event`] to the application.
     EmitEvent(Event<PI>),
     /// New [`PeerData`] was received for peer `PI`.
@@ -333,12 +331,11 @@ where
             Message::Neighbor(details) => self.on_neighbor(from, details, io),
             Message::Disconnect(details) => self.on_disconnect(from, details, io),
         }
+    }
 
-        // Disconnect from passive nodes right after receiving a message.
-        // TODO(frando): I'm not sure anymore that this is correct. Maybe remove?
-        if !is_disconnect && !self.active_view.contains(&from) {
-            io.push(OutEvent::DisconnectPeer(from));
-        }
+    /// Whether the peer is a neighbor, or asked for an answer still to come.
+    pub(crate) fn is_neighbor_or_asked(&self, peer: &PI) -> bool {
+        self.active_view.contains(peer) || self.asked.contains(peer)
     }
 
     fn handle_join(&mut self, peer: PI, io: &mut impl IO<PI>) {
@@ -410,7 +407,6 @@ where
             _respond: false,
         });
         io.push(OutEvent::SendMessage(peer, message));
-        io.push(OutEvent::DisconnectPeer(peer));
     }
 
     fn on_join(&mut self, peer: PI, data: Option<PeerData>, io: &mut impl IO<PI>) {
@@ -718,13 +714,9 @@ where
             io.push(OutEvent::EmitEvent(Event::NeighborDown(peer)));
 
             match reason {
-                // send a disconnect message, then close connection.
                 RemovalReason::Random => self.send_disconnect(peer, true, io),
-                // close connection without sending anything further.
-                RemovalReason::DisconnectReceived { is_alive: _ } => {
-                    io.push(OutEvent::DisconnectPeer(peer))
-                }
-                RemovalReason::ConnectionClosed => io.push(OutEvent::DisconnectPeer(peer)),
+                RemovalReason::DisconnectReceived { is_alive: _ }
+                | RemovalReason::ConnectionClosed => {}
             }
 
             let keep_as_passive = match reason {

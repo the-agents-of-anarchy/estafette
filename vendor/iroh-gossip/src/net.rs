@@ -530,6 +530,11 @@ impl Actor {
         let conn_id = conn.stable_id();
 
         let queue = match self.peers.entry(peer_id) {
+            Entry::Occupied(entry)
+                if origin == ConnOrigin::Dial && entry.get().is_let_go_once_sent() =>
+            {
+                entry.remove().into_queue()
+            }
             Entry::Occupied(mut entry) => entry.get_mut().accept_conn(send_tx, conn_id),
             Entry::Vacant(entry) => {
                 entry.insert(PeerState::Active {
@@ -712,12 +717,13 @@ impl Actor {
                                 );
                             }
                         }
-                        PeerState::Pending { queue } => {
+                        PeerState::Pending { queue, once_sent } => {
                             if queue.is_empty() {
                                 debug!(peer = %peer_id.fmt_short(), "start to dial");
                                 self.dialer.queue_dial(peer_id, self.alpn.clone());
                             }
                             queue.push(message);
+                            *once_sent = OnceSent::Keep;
                         }
                     }
                 }
@@ -750,9 +756,14 @@ impl Actor {
                     self.timers.insert(now + delay, timer);
                 }
                 OutEvent::DisconnectPeer(peer_id) => {
-                    // signal disconnection by dropping the senders to the connection
                     debug!(peer=%peer_id.fmt_short(), "gossip state indicates disconnect: drop peer");
-                    self.peers.remove(&peer_id);
+                    match self.peers.get_mut(&peer_id) {
+                        Some(PeerState::Pending { once_sent, .. }) => *once_sent = OnceSent::LetGo,
+                        Some(PeerState::Active { .. }) => {
+                            self.peers.remove(&peer_id);
+                        }
+                        None => {}
+                    }
                 }
                 OutEvent::PeerData(endpoint_id, data) => match decode_peer_data(&data) {
                     Err(err) => warn!("Failed to decode {data:?} from {endpoint_id}: {err}"),
@@ -776,10 +787,18 @@ impl Actor {
 
 type ConnId = usize;
 
+/// What becomes of a dialed connection once every message that waited for it was sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnceSent {
+    Keep,
+    LetGo,
+}
+
 #[derive(Debug)]
 enum PeerState {
     Pending {
         queue: Vec<ProtoMessage>,
+        once_sent: OnceSent,
     },
     Active {
         active_send_tx: mpsc::Sender<ProtoMessage>,
@@ -789,13 +808,32 @@ enum PeerState {
 }
 
 impl PeerState {
+    /// Whether the peer was let go of while the messages for it still wait for the dial.
+    fn is_let_go_once_sent(&self) -> bool {
+        matches!(
+            self,
+            Self::Pending {
+                once_sent: OnceSent::LetGo,
+                ..
+            }
+        )
+    }
+
+    /// The messages that wait for a connection to the peer.
+    fn into_queue(self) -> Vec<ProtoMessage> {
+        match self {
+            Self::Pending { queue, .. } => queue,
+            Self::Active { .. } => Vec::new(),
+        }
+    }
+
     fn accept_conn(
         &mut self,
         send_tx: mpsc::Sender<ProtoMessage>,
         conn_id: ConnId,
     ) -> Vec<ProtoMessage> {
         match self {
-            PeerState::Pending { queue } => {
+            PeerState::Pending { queue, .. } => {
                 let queue = std::mem::take(queue);
                 *self = PeerState::Active {
                     active_send_tx: send_tx,
@@ -825,7 +863,10 @@ impl PeerState {
 
 impl Default for PeerState {
     fn default() -> Self {
-        PeerState::Pending { queue: Vec::new() }
+        PeerState::Pending {
+            queue: Vec::new(),
+            once_sent: OnceSent::Keep,
+        }
     }
 }
 
@@ -2430,6 +2471,7 @@ pub(crate) mod tests {
     const REST_OF_THE_SPAN: Duration = Duration::from_secs(10);
     const SEED_OF_THE_UNACKNOWLEDGED_TEST: u64 = 13;
     const SEED_OF_THE_PEER_HELD_STILL: u64 = 14;
+    const SEED_OF_THE_SHUFFLE_ANSWER_TEST: u64 = 17;
     const PAST_THE_CUT_OF_THE_OLDER_SEND_LOOP: Duration = Duration::from_secs(6);
     const THE_LAST_BROADCAST: &[u8] = b"the last broadcast";
     const MOST_BYTES_OF_A_HELD_STREAM: usize = 4096;
@@ -3012,6 +3054,110 @@ pub(crate) mod tests {
         closed_within_the_bound("the first, silent since its last message", &first).await;
         an_unused_connection_closes(&bystander, &member, topic).await;
         assert_eq!(later.close_reason(), None);
+    }
+
+    /// What is on the next stream of the connection until the peer ends it.
+    async fn messages_until_the_stream_ends(connection: &Connection) -> Vec<ProtoMessage> {
+        let largest = proto::Config::default().max_message_size;
+        let reading = async {
+            let mut stream = connection.accept_uni().await.unwrap();
+            let mut buffer = bytes::BytesMut::new();
+            let header = util::StreamHeader::read(&mut stream, &mut buffer, largest)
+                .await
+                .unwrap();
+            let mut messages = Vec::new();
+            while let Some(message) = util::read_frame(&mut stream, &mut buffer, largest)
+                .await
+                .unwrap()
+            {
+                messages.push(ProtoMessage {
+                    topic: header.topic_id,
+                    message,
+                });
+            }
+            messages
+        };
+        within_close_bound("the member to end its stream", reading).await
+    }
+
+    /// Sends the member the message on a stream of its own and ends the stream.
+    async fn told(connection: &Connection, message: &ProtoMessage) {
+        let largest = proto::Config::default().max_message_size;
+        let mut stream = stream_begun(connection, message.topic).await;
+        let mut buffer = Vec::new();
+        let writing = util::write_frame(&mut stream, &message.message, &mut buffer, largest);
+        within_close_bound("a message to be written", writing)
+            .await
+            .unwrap();
+        stream.finish().unwrap();
+    }
+
+    /// The shuffle that the origin starts on the topic, as the passer hands it on to the member.
+    fn shuffle_handed_on(
+        origin: &EndpointAddr,
+        passer: EndpointId,
+        member: EndpointId,
+        topic: TopicId,
+    ) -> ProtoMessage {
+        let now = Instant::now();
+        let state_of = |peer, address: AddrInfo| {
+            let rng = StdRng::seed_from_u64(1);
+            proto::State::new(peer, encode_peer_data(&address), Default::default(), rng)
+        };
+        let mut passing = state_of(passer, AddrInfo::default());
+        let mut starting = state_of(origin.id, origin.clone().into());
+        let joins = InEvent::Command(topic, ProtoCommand::Join(vec![]));
+        passing.handle(joins, now, None).for_each(drop);
+        for neighbor in [origin.id, member] {
+            let joins = InEvent::RecvMessage(neighbor, join_request_of(neighbor, passer, topic));
+            passing.handle(joins, now, None).for_each(drop);
+        }
+        let joins = InEvent::Command(topic, ProtoCommand::Join(vec![passer]));
+        let mut due: Vec<Timer> = starting
+            .handle(joins, now, None)
+            .filter_map(|out_event| match out_event {
+                OutEvent::ScheduleTimer(_, timer) => Some(timer),
+                _ => None,
+            })
+            .collect();
+        let joined = InEvent::RecvMessage(passer, join_request_of(passer, origin.id, topic));
+        starting.handle(joined, now, None).for_each(drop);
+        let shuffle = due.drain(..).find_map(|timer| {
+            starting
+                .handle(InEvent::TimerExpired(timer), now, None)
+                .find_map(|out_event| match out_event {
+                    OutEvent::SendMessage(to, message) if to == passer => Some(message),
+                    _ => None,
+                })
+        });
+        let shuffle = shuffle.expect("a shuffle from its origin");
+        let handed_on = passing
+            .handle(InEvent::RecvMessage(origin.id, shuffle), now, None)
+            .find_map(|out_event| match out_event {
+                OutEvent::SendMessage(to, message) if to == member => Some(message),
+                _ => None,
+            });
+        handed_on.expect("a shuffle handed on to the member")
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn the_origin_of_a_shuffle_gets_the_answer_and_is_let_go_after_it() {
+        let (relay_map, _relay) = relay_running().await;
+        let rng = &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_SHUFFLE_ANSWER_TEST);
+        let topic: TopicId = blake3::hash(b"shuffle_answer").into();
+        let member = RunningMember::start(rng, relay_map.clone()).await;
+        let _topic = member.subscribed(topic, vec![]).await;
+        let passer = endpoint_online(rng, relay_map.clone()).await;
+        let origin = endpoint_online(rng, relay_map).await;
+        let shuffle = shuffle_handed_on(&origin.addr(), passer.id(), member.endpoint.id(), topic);
+        let passed_over = connected(&passer, &member.endpoint).await;
+
+        told(&passed_over, &shuffle).await;
+
+        let answered_over = accepted_by(&origin).await;
+        let answer = messages_until_the_stream_ends(&answered_over).await;
+        assert_eq!(answer.len(), 1, "{answer:?}");
     }
 
     /// The payload the member of the number broadcasts at the place among its broadcasts of the round.

@@ -41,8 +41,6 @@ pub enum OutEvent<PI> {
     /// Schedule a timer. The runtime is responsible for sending an [InEvent::TimerExpired]
     /// after the duration.
     ScheduleTimer(Duration, Timer<PI>),
-    /// Close the connection to a peer on the network level.
-    DisconnectPeer(PI),
     /// Emitted when new [`PeerData`] was received for a peer.
     PeerData(PI, PeerData),
 }
@@ -53,7 +51,6 @@ impl<PI> From<hyparview::OutEvent<PI>> for OutEvent<PI> {
         match event {
             SendMessage(to, message) => Self::SendMessage(to, message.into()),
             ScheduleTimer(delay, timer) => Self::ScheduleTimer(delay, timer.into()),
-            DisconnectPeer(peer) => Self::DisconnectPeer(peer),
             EmitEvent(event) => Self::EmitEvent(event.into()),
             PeerData(peer, data) => Self::PeerData(peer, data),
         }
@@ -345,6 +342,11 @@ impl<PI: PeerIdentity, R: Rng> State<PI, R> {
     /// TODO: Remove/replace with metrics?
     pub fn gossip_stats(&self) -> &plumtree::Stats {
         self.gossip.stats()
+    }
+
+    /// Whether the peer is a neighbor on this topic, or asked for an answer still to come.
+    pub(crate) fn is_neighbor_or_asked(&self, peer: &PI) -> bool {
+        self.swarm.is_neighbor_or_asked(peer)
     }
 
     /// Check if this topic has any active (connected) peers.

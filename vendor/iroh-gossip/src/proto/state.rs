@@ -1,6 +1,6 @@
 //! The protocol state of the `iroh-gossip` protocol.
 
-use std::collections::{hash_map, HashMap, HashSet};
+use std::collections::{hash_map, BTreeSet, HashMap};
 
 use n0_future::time::{Duration, Instant};
 use rand::{Rng, SeedableRng};
@@ -110,13 +110,12 @@ pub enum OutEvent<PI> {
     /// Schedule a timer. The runtime is responsible for sending an [InEvent::TimerExpired]
     /// after the duration.
     ScheduleTimer(Duration, Timer<PI>),
-    /// Close the connection to a peer on the network level.
+    /// Let go of the connection to a peer on the network level, once every message before this has left.
     DisconnectPeer(PI),
     /// Updated peer data
     PeerData(PI, PeerData),
 }
 
-type ConnsMap<PI> = HashMap<PI, HashSet<TopicId>>;
 type Outbox<PI> = Vec<OutEvent<PI>>;
 
 enum InEventMapped<PI> {
@@ -158,7 +157,8 @@ pub struct State<PI, R> {
     rng: R,
     states: HashMap<TopicId, topic::State<PI, R>>,
     outbox: Outbox<PI>,
-    peer_topics: ConnsMap<PI>,
+    /// The peers written to or heard from that were not let go of since.
+    held: BTreeSet<PI>,
 }
 
 impl<PI: PeerIdentity, R: Rng + SeedableRng> State<PI, R> {
@@ -184,7 +184,7 @@ impl<PI: PeerIdentity, R: Rng + SeedableRng> State<PI, R> {
             rng,
             states: Default::default(),
             outbox: Default::default(),
-            peer_topics: Default::default(),
+            held: Default::default(),
         }
     }
 
@@ -241,6 +241,15 @@ impl<PI: PeerIdentity, R: Rng + SeedableRng> State<PI, R> {
             track_in_event(&event, metrics);
         }
 
+        match &event {
+            InEvent::RecvMessage(from, _message) => {
+                self.held.insert(*from);
+            }
+            InEvent::PeerDisconnected(peer) => {
+                self.held.remove(peer);
+            }
+            InEvent::Command(..) | InEvent::TimerExpired(_) | InEvent::UpdatePeerData(_) => {}
+        }
         let event: InEventMapped<PI> = event.into();
 
         match event {
@@ -263,15 +272,9 @@ impl<PI: PeerIdentity, R: Rng + SeedableRng> State<PI, R> {
 
                 // pass the event to the state handler
                 if let Some(state) = self.states.get_mut(&topic) {
-                    // when receiving messages, update our conn map to take note that this topic state may want
-                    // to keep this connection
-                    if let topic::InEvent::RecvMessage(from, _message) = &event {
-                        self.peer_topics.entry(*from).or_default().insert(topic);
-                    }
                     let out = state.handle(event, now);
-                    for event in out {
-                        handle_out_event(topic, event, &mut self.peer_topics, &mut self.outbox);
-                    }
+                    self.outbox
+                        .extend(out.map(|event| out_event_of_topic(topic, event)));
                 }
 
                 if quit {
@@ -285,12 +288,12 @@ impl<PI: PeerIdentity, R: Rng + SeedableRng> State<PI, R> {
                 }
                 for (topic, state) in self.states.iter_mut() {
                     let out = state.handle(event.clone(), now);
-                    for event in out {
-                        handle_out_event(*topic, event, &mut self.peer_topics, &mut self.outbox);
-                    }
+                    self.outbox
+                        .extend(out.map(|event| out_event_of_topic(*topic, event)));
                 }
             }
         }
+        self.let_go_of_peers_without_use();
 
         // track metrics
         if let Some(metrics) = &metrics {
@@ -299,34 +302,41 @@ impl<PI: PeerIdentity, R: Rng + SeedableRng> State<PI, R> {
 
         self.outbox.drain(..)
     }
+
+    /// Lets go of every held peer, those just written to included, that no topic has as a neighbor or asked for an answer still to come.
+    fn let_go_of_peers_without_use(&mut self) {
+        self.held
+            .extend(self.outbox.iter().filter_map(|event| match event {
+                OutEvent::SendMessage(to, _message) => Some(*to),
+                _ => None,
+            }));
+        self.held.retain(|peer| {
+            let has_use = self
+                .states
+                .values()
+                .any(|topic| topic.is_neighbor_or_asked(peer));
+            if !has_use {
+                self.outbox.push(OutEvent::DisconnectPeer(*peer));
+            }
+            has_use
+        });
+    }
 }
 
-fn handle_out_event<PI: PeerIdentity>(
+fn out_event_of_topic<PI: PeerIdentity>(
     topic: TopicId,
     event: topic::OutEvent<PI>,
-    conns: &mut ConnsMap<PI>,
-    outbox: &mut Outbox<PI>,
-) {
+) -> OutEvent<PI> {
     trace!("out: {event:?}");
     match event {
         topic::OutEvent::SendMessage(to, message) => {
-            outbox.push(OutEvent::SendMessage(to, Message { topic, message }))
+            OutEvent::SendMessage(to, Message { topic, message })
         }
-        topic::OutEvent::EmitEvent(event) => outbox.push(OutEvent::EmitEvent(topic, event)),
+        topic::OutEvent::EmitEvent(event) => OutEvent::EmitEvent(topic, event),
         topic::OutEvent::ScheduleTimer(delay, timer) => {
-            outbox.push(OutEvent::ScheduleTimer(delay, Timer { topic, timer }))
+            OutEvent::ScheduleTimer(delay, Timer { topic, timer })
         }
-        topic::OutEvent::DisconnectPeer(peer) => {
-            let empty = conns
-                .get_mut(&peer)
-                .map(|list| list.remove(&topic) || list.is_empty())
-                .unwrap_or(false);
-            if empty {
-                conns.remove(&peer);
-                outbox.push(OutEvent::DisconnectPeer(peer));
-            }
-        }
-        topic::OutEvent::PeerData(peer, data) => outbox.push(OutEvent::PeerData(peer, data)),
+        topic::OutEvent::PeerData(peer, data) => OutEvent::PeerData(peer, data),
     }
 }
 

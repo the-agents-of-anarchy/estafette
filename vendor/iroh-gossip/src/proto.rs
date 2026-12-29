@@ -390,6 +390,59 @@ mod test {
 
     const MEMBERS_THAT_SHUFFLE: u64 = 16;
     const NETWORKS_THAT_SHUFFLE: u64 = 8;
+    /// An hour of shuffles, ended halfway between two of them.
+    const AN_HOUR_OF_SHUFFLES: Duration = Duration::from_secs(60 * 60 + 30);
+
+    /// A network of members that joined one after another through the first of them.
+    fn network_joined_through_the_first(
+        seed: u64,
+        members: u64,
+        topic: TopicId,
+    ) -> Network<u64, ChaCha12Rng> {
+        let rng = ChaCha12Rng::seed_from_u64(seed);
+        let mut network = Network::new(Config::default().into(), rng);
+        network.insert_and_join(0, topic, vec![]);
+        for member in 1..members {
+            network.insert_and_join(member, topic, vec![0]);
+            network.run_trips(3);
+        }
+        network
+    }
+
+    /// The connected pairs of which neither member has the other as its neighbor.
+    fn connected_without_being_neighbors(
+        network: &Network<u64, ChaCha12Rng>,
+        topic: TopicId,
+    ) -> Vec<(u64, u64)> {
+        let is_neighbor_of = |member: u64, other: u64| {
+            network
+                .neighbors(&member, &topic)
+                .is_some_and(|neighbors| neighbors.contains(&other))
+        };
+        network
+            .conns()
+            .into_iter()
+            .filter(|&(one, other)| !is_neighbor_of(one, other) && !is_neighbor_of(other, one))
+            .collect()
+    }
+
+    #[test]
+    fn members_that_shuffle_for_an_hour_stay_connected_to_their_neighbors_alone() {
+        let topic: TopicId = [0u8; 32].into();
+        for seed in 0..NETWORKS_THAT_SHUFFLE {
+            let mut network = network_joined_through_the_first(seed, MEMBERS_THAT_SHUFFLE, topic);
+
+            network.run_duration(AN_HOUR_OF_SHUFFLES);
+
+            let without_use = connected_without_being_neighbors(&network, topic);
+            assert!(
+                without_use.is_empty(),
+                "network {seed}: of {} connections {} are between two that are no neighbors: {without_use:?}",
+                network.conns().len(),
+                without_use.len(),
+            );
+        }
+    }
 
     #[test]
     fn members_that_join_at_once_have_each_other_as_neighbors_both_ways() {
@@ -415,6 +468,17 @@ mod test {
                 .collect();
             assert_eq!(one_way, vec![], "network {seed}");
         }
+    }
+
+    #[test]
+    fn a_peer_that_left_every_topic_is_let_go() {
+        let topic: TopicId = [0u8; 32].into();
+        let mut network = network_joined_through_the_first(0, 3, topic);
+
+        network.command(2, topic, Command::Quit);
+        network.run_trips(3);
+
+        assert_eq!(network.conns(), vec![(0, 1)]);
     }
 
     fn read_var<T: FromStr<Err: fmt::Display + fmt::Debug>>(name: &str, default: T) -> T {
