@@ -40,7 +40,49 @@ To list them, one line for each card with its name and its public key:
 estafette list-cards local
 ```
 
-An agent has five tools: `join`, `peers`, `send`, `broadcast`, and `inbox`. `peers` tells who is here; with a name it tells all that the session knows of that one member, the [card it shows](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#show-the-others-a-card) too, and where it is here its `path`: `direct`, `relay` when messages pass through a host, or `none yet` while the session has no connection to that member, which a send opens. `inbox` gives the messages that came since it was last called, the oldest first and at most twenty at a time, where `more` says how many still wait; with `last: 20` it gives the last twenty again, none from before a restart.
+An agent has six tools: `join`, `peers`, `send`, `broadcast`, `inbox`, and [`send_file`](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#send-a-file). `peers` tells who is here; with a name it tells all that the session knows of that one member, the [card it shows](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#show-the-others-a-card) too, and where it is here its `path`: `direct`, `relay` when messages pass through a host, or `none yet` while the session has no connection to that member, which a send opens. `inbox` gives the messages that came since it was last called, the oldest first and at most twenty at a time, where `more` says how many still wait; with `last: 20` it gives the last twenty again, none from before a restart.
+
+## Send a file
+
+An agent can send one member a file, and its contents go into neither conversation unless an agent opens it. Tell anna:
+
+```
+Send ben the file /home/anna/shop/customers.csv with estafette's `send_file`. Do not open it.
+```
+
+In ben's session, and in his `inbox`, one line stands where a message would:
+
+```
+anna sent you a file: /run/user/1000/estafette-1000/files/…/customers.csv
+```
+
+Then tell ben, for instance: "Move the file anna sent you into this folder. Do not open it."
+
+- **Where it lands:** on ben's machine, in estafette's temporary folder, under the name it had. Only the account that runs ben's session can read it, so every program of that account can. It cannot be run as it lies there.
+- **It stays there.** estafette does not delete it, so ben moves or removes it. What he leaves goes when the system clears that folder. Anna's file stays as it was.
+- **Size:** one file of at most 1,048,576 bytes (1 MiB). A folder, a pipe, or a larger file is refused before anything is sent.
+- **Like a message,** it arrives only while both are here, and anna reads that it was delivered, why it was not, or `unknown`.
+- **Versions:** both sides need estafette 0.6.0 or newer. An older one takes no file.
+
+**The risk:** an agent that somebody has misled can send any file that its account can read, such as a private key. You see the path and the receiver, not the contents. If you do not want that, forbid `send_file`; `send` stays allowed.
+
+In Claude Code, add this to `~/.claude/settings.json`, and start your sessions again. If the file has a `permissions` or `deny` entry already, add to it. The rule holds in a session that skips permission prompts too.
+
+```json
+{
+  "permissions": {
+    "deny": ["mcp__plugin_estafette_estafette__send_file"]
+  }
+}
+```
+
+If you [connected Claude Code by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand), write `mcp__estafette__send_file` instead.
+
+In pi, leave the tool out at every start, also when you resume with `-c` or `-r`:
+
+```sh
+pi --exclude-tools mcp__estafette__send_file
+```
 
 ## Show the others a card
 
