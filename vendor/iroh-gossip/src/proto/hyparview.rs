@@ -1310,6 +1310,19 @@ mod tests {
     }
 
     #[test]
+    fn a_member_whose_neighbors_owe_no_answer_looks_for_another_as_one_of_them_goes() {
+        let mut member = member_with_neighbors(0, 0);
+        for neighbor in 1..5 {
+            written_to_the_guest_at(&mut member, InEvent::ListedBy(neighbor));
+        }
+        member.passive_view.insert(GUEST);
+
+        let asked = written_to_the_guest_at(&mut member, InEvent::PeerDisconnected(1));
+
+        assert!(matches!(asked[..], [Message::Neighbor(_)]), "{asked:?}");
+    }
+
+    #[test]
     fn a_member_whose_join_is_never_answered_asks_a_peer_it_knows() {
         let mut member = member_with_neighbors(0, 0);
         let overdue = timer_of_the_answer(&mut member, InEvent::RequestJoin(1));
