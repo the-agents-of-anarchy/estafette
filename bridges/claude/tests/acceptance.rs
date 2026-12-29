@@ -2942,7 +2942,7 @@ fn the_doctor_passes_a_bridge_beneath_its_claude_code_and_fails_any_other_with_w
         ),
         (
             HOOK_BY_HAND_OF_0_4_0,
-            "FAIL  bridge is a child of Claude Code: it is not, so a session that skips permission prompts holds its messages for approval and drops them after five minutes without it, though their senders read `delivered`; update the plugin with `claude plugin marketplace update estafette` and `claude plugin update estafette@estafette`, or, if you wrote the hook yourself, write it as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand has it, and open a new session",
+            "FAIL  bridge is a child of Claude Code: it is not, so on Linux a session that skips permission prompts holds its messages for approval and drops them after five minutes without it, though their senders read `delivered`; update the plugin with `claude plugin marketplace update estafette` and `claude plugin update estafette@estafette`, or, if you wrote the hook yourself, write it as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand has it, and open a new session",
         ),
     ] {
         let mut session = StandInSession::with_the_hooks_of(hooks).unwrap();

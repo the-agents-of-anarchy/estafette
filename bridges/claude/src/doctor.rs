@@ -33,7 +33,7 @@ const UNEXPECTED_JSON_NOTE: &str = "does not hold the JSON expected of it";
 const OPEN_A_NEW_SESSION_ADVICE: &str = "a bridge starts only with a session, so open a new one";
 const RUN_THE_HOOK_BESIDE_THE_SESSION_ADVICE: &str = "Claude Code waits for the hook that starts the bridge, so the first turn after each start stands still until Claude Code ends the hook, and the bridge with it; add `\"async\": true` to the hook, and open a new session";
 const NO_BRIDGE_RUNS: &str = "no bridge runs for this session";
-const START_THE_BRIDGE_AS_A_CHILD_ADVICE: &str = "it is not, so a session that skips permission prompts holds its messages for approval and drops them after five minutes without it, though their senders read `delivered`; update the plugin with `claude plugin marketplace update estafette` and `claude plugin update estafette@estafette`, or, if you wrote the hook yourself, write it as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand has it, and open a new session";
+const START_THE_BRIDGE_AS_A_CHILD_ADVICE: &str = "it is not, so on Linux a session that skips permission prompts holds its messages for approval and drops them after five minutes without it, though their senders read `delivered`; update the plugin with `claude plugin marketplace update estafette` and `claude plugin update estafette@estafette`, or, if you wrote the hook yourself, write it as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand has it, and open a new session";
 const UPDATE_CLAUDE_CODE_ADVICE: &str = "Claude Code gives it no messaging socket that a bridge can use, which needs Claude Code 2.1.228 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched; if yours is older, update it and open a new session, and if it is not, `/status` gives the reason under `Peer address`";
 const ACCEPT_VALUE: &str = "accept";
 const HOLD_VALUE: &str = "hold";
@@ -527,7 +527,7 @@ fn judge_bridge_running(
     Verdict::Failed(format!("{NO_BRIDGE_RUNS}: {cause}"))
 }
 
-/// Judges whether every bridge of the harness process stands beneath it, since Claude Code never holds what its own child sends.
+/// Judges whether every bridge of the harness process stands beneath it, without which a session on Linux that skips permission prompts holds what the bridge sends.
 fn judge_bridge_is_a_child(harness_pid: Option<Pid>, entries: &[ProcessEntry]) -> Verdict {
     let Some(harness_pid) = harness_pid else {
         return Verdict::Failed(NO_BRIDGE_RUNS.to_owned());

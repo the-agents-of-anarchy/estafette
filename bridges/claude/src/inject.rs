@@ -10,7 +10,7 @@ use crate::inbox_client::{InboxFrame, UnixStreamConnector};
 use crate::ratelimit::{Admission, SenderRateLimit};
 
 const LINE_TERMINATOR: char = '\n';
-/// The permission class every notice gives its sender: Claude Code delivers what its own child sends whatever this says, and holds a `bypass` that a session which prompts does not share.
+/// The permission class every notice gives its sender: from its own child Claude Code delivers `prompting` to a session of either class, and holds `bypass` in a session that prompts.
 const SENDER_CLASS: &str = "prompting";
 const HARNESS_MESSAGE_VERSION: u8 = 1;
 const HARNESS_DEFAULT_PRIORITY: &str = "next";
