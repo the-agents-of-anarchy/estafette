@@ -216,7 +216,6 @@ impl KnownHost {
         let parted_at = self.parted_at(listening_since)?;
         let due = self.looked_for.map_or(parted_at, |last| {
             last.later_by(LOOKS_FOR_A_SILENT_HOST_INTERVAL)
-                .max(parted_at)
         });
         Some((relay, due))
     }

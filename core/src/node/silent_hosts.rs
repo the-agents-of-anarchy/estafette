@@ -39,7 +39,7 @@ impl SilentHostSearch {
         }
     }
 
-    /// Waits until the relay of other hosts that this one does not hear answers a look, and returns those hosts.
+    /// Waits until a look at the relay of other hosts has ended, and returns those there that this one does not hear, none where the relay did not answer.
     pub(crate) async fn next_found(
         &mut self,
         known_hosts: &KnownHosts,
@@ -50,12 +50,7 @@ impl SilentHostSearch {
                 .next_look_for_a_silent_host(self.host, |relay| self.looks.is_looked_at(relay));
             tokio::select! {
                 biased;
-                word = self.looks.next_ended() => {
-                    let found = self.hosts_found_by(&word, known_hosts, endpoint);
-                    if !found.is_empty() {
-                        return found;
-                    }
-                }
+                word = self.looks.next_ended() => return self.hosts_found_by(&word, known_hosts, endpoint),
                 () = world_deadline_reached(&*self.clock, next_look) => self.begin_due_looks(known_hosts),
             }
         }

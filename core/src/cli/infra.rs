@@ -842,7 +842,7 @@ enum Wake {
     RecordDue,
     SnapshotDue,
     ToldOfOwnRelay(TransportEvent),
-    SilentHostsFound(Vec<EndpointId>),
+    SilentHostsLookedFor(Vec<EndpointId>),
 }
 
 /// The bootstrap node of spec 3.14: joined to the topic, broadcasting this host's record, learning other hosts and looking for those it no longer hears, never rebinding.
@@ -940,12 +940,12 @@ impl BootstrapNode {
                 Wake::RecordDue => self.broadcast_record(filesystem).await,
                 Wake::SnapshotDue => self.record_counters(),
                 Wake::ToldOfOwnRelay(told) => (self.report)(told.into()),
-                Wake::SilentHostsFound(hosts) => self.join_through(hosts).await,
+                Wake::SilentHostsLookedFor(hosts) => self.join_through(hosts).await,
             }
         }
     }
 
-    /// Waits for the stop, the next record due, the next counters snapshot, something to tell of the host's own relay, a host found that this one does not hear, or the next topic event, in that order of precedence so a busy topic never delays any other.
+    /// Waits for the stop, the next record due, the next counters snapshot, something to tell of the host's own relay, a look for silent hosts that has ended, or the next topic event, in that order of precedence so a busy topic never delays any other.
     async fn next_wake(&mut self, stopped: &mut StopRequested) -> Wake {
         tokio::select! {
             biased;
@@ -953,7 +953,7 @@ impl BootstrapNode {
             () = deadline_reached(&*self.monotonic, self.records_due) => Wake::RecordDue,
             () = self.monotonic.reached(self.snapshot_due) => Wake::SnapshotDue,
             told = self.own_relay.next_told() => Wake::ToldOfOwnRelay(told),
-            hosts = self.silent_hosts.next_found(&self.known_hosts, &self.endpoint) => Wake::SilentHostsFound(hosts),
+            hosts = self.silent_hosts.next_found(&self.known_hosts, &self.endpoint) => Wake::SilentHostsLookedFor(hosts),
             event = next_recorded_gossip_event(&mut self.topic, None, &*self.report) => Wake::Topic(event),
         }
     }
