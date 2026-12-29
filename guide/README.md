@@ -407,7 +407,7 @@ scp -p ~/estafette-host-relay.example.com.env you@203.0.113.10:
 
 The file is named for the domain, so each host has its own. If one of that name is there already, the first line prints its name, and nothing else happens. The file holds the host's key and the network's secret, so whoever reads it is the host. `prepare-host` shows them once and refuses a second host for the same domain. Keep the laptop's copy where you keep passwords, as the host's backup.
 
-You can also do this step [on another machine](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#prepare-a-host-on-another-machine), which holds neither the network's file nor the owner's key.
+The network's first host is prepared on the machine that made the network. For every later one, you can also do this step [on another machine](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#prepare-a-host-on-another-machine), which holds neither the network's file nor the owner's key.
 
 **3. Server: run the host as a service**, under your own user, so that it survives your logout and a reboot.
 
@@ -482,6 +482,8 @@ Such a host does not tell members their public address, which UDP port 7842 does
 A lab run of 2026-12-24, with version 0.1.0 on a Mac and two rented Linux servers, showed it. Two members behind routers connected directly in 11 of 11 starts with the port open and in 0 of 11 with it closed; every first message arrived all the same. Those messages were as fast as direct ones, because the host stood in the same data center as the receiver; a host far from both members would be slower.
 
 ### Prepare a host on another machine
+
+This works for every host after the network's first. Prepare the first on the machine that made the network, because a network without a host has no invitation.
 
 The machine that makes the setup line needs the owner's key and the invitation, each in a file that only you can read. Here it is `you@198.51.100.7`, with estafette installed. On the machine that made the network, send both:
 
