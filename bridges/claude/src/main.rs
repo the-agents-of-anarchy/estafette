@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -16,7 +16,7 @@ use estafette_bridge_claude::discover::{
 };
 use estafette_bridge_claude::doctor::{
     BRIDGE_EXECUTABLE_NAME, DoctorInputs, MessagingSocket, NO_DEBUG_FLAG, RUN_SUBCOMMAND,
-    SettingsFile, dropped_frames_path, other_bridges_of, permission_class_path, run_doctor,
+    SettingsFile, dropped_frames_path, other_bridges_of, run_doctor,
     tracing_common_to_hooked_bridges,
 };
 use estafette_bridge_claude::dropped_frames::DroppedFrames;
@@ -30,10 +30,6 @@ use estafette_bridge_claude::owned_entry::{
     refuse_unsafe_standing_directory, write_state_file,
 };
 use estafette_bridge_claude::peer_process::PeerProcess;
-use estafette_bridge_claude::permission_class::PermissionClass;
-use estafette_bridge_claude::session_files::{
-    latest_permission_mode, session_id_of_registry_entry, transcript_file_name,
-};
 
 use estafette_private_entry::{
     EntryFacts, ProcessUserUnknown, forbid_core_dumps, is_unsafe_directory, process_user_id,
@@ -83,11 +79,6 @@ const EXIT_CHECK_FAILED: u8 = 3;
 const CONFIG_HOME_UNDER_HOME: &str = ".config";
 const SYSTEM_TEMPORARY_DIRECTORY: &str = "/tmp";
 const CLAUDE_DIRECTORY: &str = ".claude";
-const SESSIONS_DIRECTORY: &str = "sessions";
-const PROJECTS_DIRECTORY: &str = "projects";
-const REGISTRY_ENTRY_EXTENSION: &str = "json";
-const CLASS_BEFORE_THE_LIVE_MODE_IS_READ: PermissionClass = PermissionClass::Prompting;
-const TRANSCRIPT_TAIL_WINDOW_BYTES: u64 = 65_536;
 const SETTINGS_FILE: &str = "settings.json";
 const LOCAL_SETTINGS_FILE: &str = "settings.local.json";
 #[cfg(target_os = "macos")]
@@ -187,15 +178,9 @@ struct Environment {
 }
 
 impl Environment {
-    /// Names the directory Claude Code keeps its settings, session registry and transcripts in, from the variables that place it.
+    /// Names the directory Claude Code keeps its settings and plugins in, from the variables that place it.
     fn claude_config_directory(&self) -> Option<PathBuf> {
         claude_config_directory(self.claude_config_dir.as_deref(), self.home.as_deref())
-    }
-
-    /// Names Claude Code's directory, or the variable without which a bridge cannot.
-    fn required_claude_config_directory(&self) -> Result<PathBuf, CommandError> {
-        self.claude_config_directory()
-            .ok_or(CommandError::MissingVariable(HOME_VARIABLE))
     }
 
     /// Gives the messaging socket and the token a bridge serves the session with, or names the variable it lacks.
@@ -304,8 +289,6 @@ impl std::error::Error for CommandError {}
 trait Files {
     /// Reads a whole file as text.
     fn read_text(&self, path: &Path) -> io::Result<String>;
-    /// Reads the last bytes of a file, at most the window, as text.
-    fn read_tail_text(&self, path: &Path, window_bytes: u64) -> io::Result<String>;
     /// Lists the paths inside a directory.
     fn list_directory(&self, path: &Path) -> io::Result<Vec<PathBuf>>;
     /// Tells whether anything exists at the path.
@@ -342,15 +325,6 @@ impl OperatingSystemFiles {
 impl Files for OperatingSystemFiles {
     fn read_text(&self, path: &Path) -> io::Result<String> {
         fs::read_to_string(path)
-    }
-
-    fn read_tail_text(&self, path: &Path, window_bytes: u64) -> io::Result<String> {
-        let mut file = fs::File::open(path)?;
-        let length = file.metadata()?.len();
-        file.seek(SeekFrom::Start(length.saturating_sub(window_bytes)))?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
     fn list_directory(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
@@ -459,60 +433,12 @@ type Spawner = Arc<dyn Fn(Task) + Send + Sync>;
 /// Waits for the duration given.
 type Pause = Arc<dyn Fn(Duration) + Send + Sync>;
 
-/// Where the bridge read the session's permission class from.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ClassSource {
-    /// The latest permission-mode entry in the end of the transcript.
-    TranscriptTail,
-    /// The latest permission-mode entry in the whole transcript, read while no class had been read.
-    WholeTranscript,
-    /// The class read before, kept because the end of the transcript holds no permission-mode entry.
-    KeptFromBefore,
-}
-
-/// Why the live permission class could not be read from the session's registry and transcript.
-#[derive(Debug)]
-enum LiveClassError {
-    RegistryUnreadable { path: PathBuf, source: io::Error },
-    NoSessionId(PathBuf),
-    ProjectsUnreadable { path: PathBuf, source: io::Error },
-    TranscriptMissing(String),
-    TranscriptUnreadable { path: PathBuf, source: io::Error },
-    NoModeEntry(PathBuf),
-}
-
-impl fmt::Display for LiveClassError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::RegistryUnreadable { path, source }
-            | Self::TranscriptUnreadable { path, source } => {
-                write!(formatter, "cannot read {}: {source}", path.display())
-            }
-            Self::NoSessionId(path) => write!(formatter, "{} names no session", path.display()),
-            Self::ProjectsUnreadable { path, source } => {
-                write!(formatter, "cannot list {}: {source}", path.display())
-            }
-            Self::TranscriptMissing(file_name) => {
-                write!(formatter, "no project directory holds {file_name}")
-            }
-            Self::NoModeEntry(path) => {
-                write!(formatter, "{} has no permission-mode entry", path.display())
-            }
-        }
-    }
-}
-
 /// What one serving bridge holds for its session: the notifier, the sockets followed, the files it reads and writes, and the run record.
 struct BridgeSession<S: UnixStreamConnector, F: Files> {
     notifier: Mutex<SessionNotifier<S>>,
     followed_sockets: Mutex<BTreeSet<PathBuf>>,
     handled_seqs: Mutex<BTreeMap<PathBuf, u64>>,
     foreign_sockets_told_of: Mutex<BTreeSet<PathBuf>>,
-    registry_file: PathBuf,
-    projects_directory: PathBuf,
-    transcript_file: Mutex<Option<PathBuf>>,
-    permission_class_file: PathBuf,
-    attested_class: Mutex<Option<PermissionClass>>,
     dropped_frames_file: PathBuf,
     files: F,
     elapsed: Elapsed,
@@ -522,116 +448,9 @@ struct BridgeSession<S: UnixStreamConnector, F: Files> {
 }
 
 impl<S: UnixStreamConnector, F: Files> BridgeSession<S, F> {
-    /// Finds the transcript file of the served session through its registry entry.
-    fn resolve_transcript_file(&self) -> Result<PathBuf, LiveClassError> {
-        let registry_text = self
-            .files
-            .read_text(&self.registry_file)
-            .map_err(|source| LiveClassError::RegistryUnreadable {
-                path: self.registry_file.clone(),
-                source,
-            })?;
-        let session_id = session_id_of_registry_entry(&registry_text)
-            .ok_or_else(|| LiveClassError::NoSessionId(self.registry_file.clone()))?;
-        let file_name = transcript_file_name(&session_id);
-        self.files
-            .list_directory(&self.projects_directory)
-            .map_err(|source| LiveClassError::ProjectsUnreadable {
-                path: self.projects_directory.clone(),
-                source,
-            })?
-            .into_iter()
-            .map(|project| project.join(&file_name))
-            .find(|candidate| self.files.exists(candidate))
-            .ok_or(LiveClassError::TranscriptMissing(file_name))
-    }
-
-    /// Reads the latest permission mode from the end of the transcript, keeping the class read before when that end holds none, and reads the whole file only while no class has been read, saying where the class came from.
-    fn class_from_transcript(
-        &self,
-        transcript_file: &Path,
-    ) -> Result<(PermissionClass, ClassSource), LiveClassError> {
-        let unreadable = |source| LiveClassError::TranscriptUnreadable {
-            path: transcript_file.to_owned(),
-            source,
-        };
-        let tail = self
-            .files
-            .read_tail_text(transcript_file, TRANSCRIPT_TAIL_WINDOW_BYTES)
-            .map_err(unreadable)?;
-        if let Some(mode) = latest_permission_mode(&tail) {
-            return Ok((
-                PermissionClass::from_permission_mode(&mode),
-                ClassSource::TranscriptTail,
-            ));
-        }
-        let class_read_before = *lock(&self.attested_class);
-        if let Some(class_read_before) = class_read_before {
-            return Ok((class_read_before, ClassSource::KeptFromBefore));
-        }
-        latest_permission_mode(&self.files.read_text(transcript_file).map_err(unreadable)?)
-            .map(|mode| {
-                (
-                    PermissionClass::from_permission_mode(&mode),
-                    ClassSource::WholeTranscript,
-                )
-            })
-            .ok_or_else(|| LiveClassError::NoModeEntry(transcript_file.to_owned()))
-    }
-
-    /// Reads the permission class of the served session and where it came from, resolving its transcript once and again only when the known one cannot be opened.
-    fn live_permission_class(&self) -> Result<(PermissionClass, ClassSource), LiveClassError> {
-        let known = lock(&self.transcript_file).clone();
-        if let Some(transcript_file) = known {
-            let class = self.class_from_transcript(&transcript_file);
-            if !matches!(class, Err(LiveClassError::TranscriptUnreadable { .. })) {
-                return class;
-            }
-        }
-        let transcript_file = self.resolve_transcript_file()?;
-        *lock(&self.transcript_file) = Some(transcript_file.clone());
-        self.class_from_transcript(&transcript_file)
-    }
-
-    /// Reads, records and reports the live permission class without holding the notifier, reporting why it cannot be read.
-    fn read_live_permission_class(&self) -> Option<PermissionClass> {
-        match self.live_permission_class() {
-            Ok((class, source)) => {
-                (self.record)(BridgeEvent::PermissionClassRead { class, source });
-                self.record_permission_class(class);
-                Some(class)
-            }
-            Err(error) => {
-                (self.record)(BridgeEvent::PermissionClassUnreadable(error));
-                None
-            }
-        }
-    }
-
-    /// Reports and records the attested class where the doctor reads it when it differs from the one attested before.
-    fn record_permission_class(&self, class: PermissionClass) {
-        let mut attested = lock(&self.attested_class);
-        if *attested == Some(class) {
-            return;
-        }
-        *attested = Some(class);
-        drop(attested);
-        (self.record)(BridgeEvent::PermissionClassAttested(class));
-        if let Err(error) = self
-            .files
-            .write_text_atomically(&self.permission_class_file, &class.to_string())
-        {
-            (self.record)(BridgeEvent::PermissionClassNotWritten(error));
-        }
-    }
-
     /// Injects one frame as a notice and records the dropped-frame count when it changed.
     fn deliver(&self, frame: &InboxFrame) {
-        let live_class = self.read_live_permission_class();
         let mut notifier = lock(&self.notifier);
-        if let Some(class) = live_class {
-            notifier.attest(class);
-        }
         let dropped_before = notifier.dropped_frames();
         let notice = notifier.notify(frame, (self.elapsed)());
         let dropped_after = notifier.dropped_frames();
@@ -806,7 +625,6 @@ struct BridgeEffects<S, C, F> {
     session_socket: PathBuf,
     session_connector: S,
     session_token: String,
-    claude_config_directory: PathBuf,
     connect_binary_socket: C,
     files: F,
     elapsed: Elapsed,
@@ -826,7 +644,6 @@ fn bridge_effects<F: Files>(
     record: RunRecord,
 ) -> Result<ProductionBridgeEffects<F>, CommandError> {
     let (socket, session_token) = environment.session_access()?;
-    let claude_config_directory = environment.required_claude_config_directory()?;
     match prepare_config_directory(
         environment.xdg_config_home.as_deref(),
         environment.home.as_deref(),
@@ -846,7 +663,6 @@ fn bridge_effects<F: Files>(
         session_connector: PathSocketConnector::new(socket.clone()),
         session_socket: socket,
         session_token,
-        claude_config_directory,
         connect_binary_socket: PathSocketConnector::new,
         files,
         elapsed: Arc::new(move || started.elapsed()),
@@ -916,9 +732,6 @@ where
         require_usable_runtime_directory(&bridge.runtime_inputs, |directory| {
             bridge.session.files.entry_facts(directory)
         })?;
-        if let Some(class) = bridge.session.read_live_permission_class() {
-            lock(&bridge.session.notifier).attest(class);
-        }
         bridge
             .session
             .record_dropped_frames(DroppedFrames::default());
@@ -932,31 +745,18 @@ where
         Ok(BridgeOutcome::SessionEnded)
     }
 
-    /// Builds the session of the harness process from the effects, with its registry, transcripts and state files named under the directories the effects carry.
+    /// Builds the session of the harness process from the effects, with its state file named under the directory the effects carry.
     fn assemble(harness_pid: Pid, effects: BridgeEffects<S, C, F>) -> Self {
-        let registry_file = effects
-            .claude_config_directory
-            .join(SESSIONS_DIRECTORY)
-            .join(format!("{harness_pid}.{REGISTRY_ENTRY_EXTENSION}"));
-        let projects_directory = effects.claude_config_directory.join(PROJECTS_DIRECTORY);
-        let permission_class_file =
-            permission_class_path(&effects.runtime_inputs.temporary_dir, harness_pid);
         let dropped_frames_file =
             dropped_frames_path(&effects.runtime_inputs.temporary_dir, harness_pid);
         let session = Arc::new(BridgeSession {
             notifier: Mutex::new(SessionNotifier::new(
                 effects.session_connector,
                 effects.session_token,
-                CLASS_BEFORE_THE_LIVE_MODE_IS_READ,
             )),
             followed_sockets: Mutex::default(),
             handled_seqs: Mutex::default(),
             foreign_sockets_told_of: Mutex::default(),
-            registry_file,
-            projects_directory,
-            transcript_file: Mutex::default(),
-            permission_class_file,
-            attested_class: Mutex::default(),
             dropped_frames_file,
             files: effects.files,
             elapsed: effects.elapsed,
@@ -1023,7 +823,7 @@ where
     }
 }
 
-/// Names the directory Claude Code keeps its settings, session registry and transcripts in.
+/// Names the directory Claude Code keeps its settings and plugins in.
 fn claude_config_directory(
     claude_config_dir: Option<&Path>,
     home: Option<&Path>,
@@ -1138,7 +938,6 @@ fn judge_directories_of_a_bridge(
     judge_trace_directories(tracing, read_variable, &|directory| {
         files.refuse_unsafe_directory(directory)
     })?;
-    environment.required_claude_config_directory()?;
     prepare_config_directory(
         environment.xdg_config_home.as_deref(),
         environment.home.as_deref(),
@@ -1598,7 +1397,6 @@ mod tests {
                 session_socket: PathBuf::from(SESSION_SOCKET),
                 session_connector: DownConnector,
                 session_token: "token".to_owned(),
-                claude_config_directory: PathBuf::from(CLAUDE_CONFIG_DIRECTORY),
                 connect_binary_socket: Box::new(move |socket_path| {
                     lock(&recorded_paths).push(socket_path);
                     DownConnector
@@ -2074,7 +1872,6 @@ mod tests {
         let environment = Environment {
             messaging_socket: Some(PathBuf::from("/tmp/session.sock")),
             messaging_token: Some("token".to_owned()),
-            claude_config_dir: Some(PathBuf::from(CLAUDE_CONFIG_DIRECTORY)),
             ..environment
         };
         let files = StandInFiles {
@@ -2124,7 +1921,6 @@ mod tests {
         let environment = Environment {
             messaging_socket: Some(PathBuf::from("/tmp/session.sock")),
             messaging_token: Some("token".to_owned()),
-            claude_config_dir: Some(PathBuf::from(CLAUDE_CONFIG_DIRECTORY)),
             xdg_config_home: Some(scratch.join("missing-base")),
             ..bare_environment()
         };
@@ -2149,7 +1945,6 @@ mod tests {
         let environment = Environment {
             messaging_socket: Some(PathBuf::from("/tmp/session.sock")),
             messaging_token: Some("token".to_owned()),
-            claude_config_dir: Some(PathBuf::from(CLAUDE_CONFIG_DIRECTORY)),
             xdg_config_home: Some(PathBuf::from("/cfg")),
             ..bare_environment()
         };
@@ -2514,8 +2309,6 @@ mod tests {
         errors: Vec<String>,
         writes: Arc<Mutex<Vec<(PathBuf, String)>>>,
         reads: Arc<Mutex<Vec<PathBuf>>>,
-        tail_reads: Arc<Mutex<Vec<PathBuf>>>,
-        listings: Arc<Mutex<usize>>,
     }
 
     struct ScriptedBridge<S> {
@@ -2574,11 +2367,9 @@ mod tests {
         let socket_since_lines = Arc::clone(&since_lines);
         let before_frame = bridge.before_frame;
         let clock_seconds = bridge.clock_seconds;
-        let (writes, reads, tail_reads, listings) = (
+        let (writes, reads) = (
             Arc::clone(&bridge.files.writes),
             Arc::clone(&bridge.files.reads),
-            Arc::clone(&bridge.files.tail_reads),
-            Arc::clone(&bridge.files.listings),
         );
         let effects = BridgeEffects {
             own_pid: wiring.effects.own_pid,
@@ -2586,7 +2377,6 @@ mod tests {
             session_socket: wiring.effects.session_socket,
             session_connector: bridge.session_connector,
             session_token: wiring.effects.session_token,
-            claude_config_directory: wiring.effects.claude_config_directory,
             connect_binary_socket: move |_socket_path| ScriptedInboxSocket {
                 connections: Arc::clone(&socket_connections),
                 since_lines: Arc::clone(&socket_since_lines),
@@ -2613,8 +2403,6 @@ mod tests {
             errors: lock(&wiring.errors).clone(),
             writes,
             reads,
-            tail_reads,
-            listings,
         }
     }
 
@@ -2692,35 +2480,6 @@ mod tests {
         assert_eq!(run.injection_attempts, Some(2));
     }
 
-    const CLAUDE_CONFIG_DIRECTORY: &str = "/home/ana/.claude";
-    const REGISTRY_FILE: &str = "/home/ana/.claude/sessions/100.json";
-    const PROJECTS_DIRECTORY_PATH: &str = "/home/ana/.claude/projects";
-    const TRANSCRIPT_FILE: &str = "/home/ana/.claude/projects/-work/abc-1.jsonl";
-    const PERMISSION_CLASS_FILE: &str = "/var/tmp/estafette-bridge-claude-100.permission-class";
-
-    fn files_of_live_session(mode: &str) -> StandInFiles {
-        let mut files = StandInFiles::default();
-        files.texts.insert(
-            PathBuf::from(REGISTRY_FILE),
-            Ok("{\"pid\":100,\"sessionId\":\"abc-1\"}".to_owned()),
-        );
-        files.directories.insert(
-            PathBuf::from(PROJECTS_DIRECTORY_PATH),
-            Ok(vec![
-                PathBuf::from("/home/ana/.claude/projects/-other"),
-                PathBuf::from("/home/ana/.claude/projects/-work"),
-            ]),
-        );
-        files.existing.insert(PathBuf::from(TRANSCRIPT_FILE));
-        files.texts.insert(
-            PathBuf::from(TRANSCRIPT_FILE),
-            Ok(format!(
-                "{{\"type\":\"permission-mode\",\"permissionMode\":\"{mode}\"}}\n"
-            )),
-        );
-        files
-    }
-
     fn frames_from(sender: &str, bodies: impl IntoIterator<Item = impl AsRef<str>>) -> String {
         bodies
             .into_iter()
@@ -2736,14 +2495,6 @@ mod tests {
             harness_with_one_binary(),
             Vec::new(),
         ]
-    }
-
-    fn run_frames_over_one_binary(files: StandInFiles, frames: String) -> ScriptedRun {
-        run_scripted_bridge(scripted_bridge_refusing_the_session(
-            files,
-            one_inbox_connection_replying(frames),
-            polls_that_see_one_binary(),
-        ))
     }
 
     fn eleven_bodies() -> impl Iterator<Item = String> {
@@ -2841,148 +2592,6 @@ mod tests {
         );
     }
 
-    fn class_files_written(run: &ScriptedRun) -> Vec<String> {
-        lock(&run.writes)
-            .iter()
-            .filter(|(path, _)| path == Path::new(PERMISSION_CLASS_FILE))
-            .map(|(_, text)| text.clone())
-            .collect()
-    }
-
-    fn reads_of(run: &ScriptedRun, file: &str) -> usize {
-        lock(&run.reads)
-            .iter()
-            .filter(|path| path.as_path() == Path::new(file))
-            .count()
-    }
-
-    fn tail_reads_of(run: &ScriptedRun, file: &str) -> usize {
-        lock(&run.tail_reads)
-            .iter()
-            .filter(|path| path.as_path() == Path::new(file))
-            .count()
-    }
-
-    const TAIL_READS_AT_THE_BRIDGE_START: usize = 1;
-
-    #[test]
-    fn spec_3_12_harness_2_1_319_a_session_started_by_hand_is_attested_from_its_live_transcript_on_every_frame()
-     {
-        for (mode, class) in [("bypassPermissions", "bypass"), ("auto", "prompting")] {
-            let run = run_frames_over_one_binary(
-                files_of_live_session(mode),
-                frames_from("ana", ["one", "two"]),
-            );
-            assert_eq!(class_files_written(&run), [class], "{mode}");
-            assert_eq!(
-                run.errors
-                    .iter()
-                    .filter(|message| message.starts_with("attested permission class"))
-                    .count(),
-                1,
-                "{mode}"
-            );
-            assert_eq!(
-                tail_reads_of(&run, TRANSCRIPT_FILE),
-                TAIL_READS_AT_THE_BRIDGE_START + 2,
-                "{mode}"
-            );
-        }
-    }
-
-    #[test]
-    fn spec_3_12_harness_2_1_319_the_transcript_path_is_resolved_once_and_only_its_tail_is_read_per_frame()
-     {
-        let run = run_frames_over_one_binary(
-            files_of_live_session("bypassPermissions"),
-            frames_from("ana", ["one", "two", "three"]),
-        );
-        assert_eq!(reads_of(&run, REGISTRY_FILE), 1);
-        assert_eq!(*lock(&run.listings), 1);
-        assert_eq!(reads_of(&run, TRANSCRIPT_FILE), 0);
-        assert_eq!(
-            lock(&run.tail_reads).len(),
-            TAIL_READS_AT_THE_BRIDGE_START + 3
-        );
-    }
-
-    #[test]
-    fn spec_3_12_harness_2_1_319_a_tail_without_a_mode_entry_falls_back_to_one_whole_read() {
-        let mut files = files_of_live_session("bypassPermissions");
-        files.tails.insert(
-            PathBuf::from(TRANSCRIPT_FILE),
-            "{\"type\":\"user\"}\n".to_owned(),
-        );
-        let run = run_frames_over_one_binary(files, frames_from("ana", ["one"]));
-        assert_eq!(reads_of(&run, TRANSCRIPT_FILE), 1);
-        assert_eq!(class_files_written(&run), ["bypass"]);
-    }
-
-    #[test]
-    fn spec_3_12_harness_2_1_319_a_mode_entry_older_than_the_tail_window_is_read_whole_once_not_per_frame()
-     {
-        let mut files = files_of_live_session("bypassPermissions");
-        let filler_line = "{\"type\":\"user\"}\n";
-        let window = usize::try_from(TRANSCRIPT_TAIL_WINDOW_BYTES).expect("window fits");
-        files.tails.insert(
-            PathBuf::from(TRANSCRIPT_FILE),
-            filler_line.repeat(window / filler_line.len() + 1),
-        );
-        let run = run_frames_over_one_binary(files, frames_from("ana", ["one", "two", "three"]));
-        assert_eq!(reads_of(&run, TRANSCRIPT_FILE), 1);
-        assert_eq!(
-            lock(&run.tail_reads).len(),
-            TAIL_READS_AT_THE_BRIDGE_START + 3
-        );
-        assert_eq!(class_files_written(&run), ["bypass"]);
-    }
-
-    const SECOND_FRAME_INDEX: u64 = 1;
-
-    fn files_with_a_second_transcript_of_another_class() -> StandInFiles {
-        const OTHER_TRANSCRIPT: &str = "/home/ana/.claude/projects/-other/abc-1.jsonl";
-        let mut files = files_of_live_session("bypassPermissions");
-        files.existing.insert(PathBuf::from(OTHER_TRANSCRIPT));
-        files.texts.insert(
-            PathBuf::from(OTHER_TRANSCRIPT),
-            Ok("{\"type\":\"permission-mode\",\"permissionMode\":\"auto\"}\n".to_owned()),
-        );
-        files.directories.insert(
-            PathBuf::from(PROJECTS_DIRECTORY_PATH),
-            Ok(vec![
-                PathBuf::from("/home/ana/.claude/projects/-work"),
-                PathBuf::from("/home/ana/.claude/projects/-other"),
-            ]),
-        );
-        files
-    }
-
-    fn hide_the_first_transcript_before_the_second_frame<S>(
-        bridge: &mut ScriptedBridge<S>,
-        hidden: Arc<Mutex<BTreeSet<PathBuf>>>,
-    ) {
-        bridge.before_frame = Arc::new(move |index| {
-            if index == SECOND_FRAME_INDEX {
-                lock(&hidden).insert(PathBuf::from(TRANSCRIPT_FILE));
-            }
-        });
-    }
-
-    #[test]
-    fn spec_3_12_harness_2_1_319_a_cached_transcript_that_cannot_be_opened_is_resolved_again() {
-        let files = files_with_a_second_transcript_of_another_class();
-        let hidden = Arc::clone(&files.hidden);
-        let mut bridge = scripted_bridge_refusing_the_session(
-            files,
-            one_inbox_connection_replying(frames_from("ana", ["one", "two"])),
-            polls_that_see_one_binary(),
-        );
-        hide_the_first_transcript_before_the_second_frame(&mut bridge, hidden);
-        let run = run_scripted_bridge(bridge);
-        assert_eq!(class_files_written(&run), ["bypass", "prompting"]);
-        assert_eq!(*lock(&run.listings), 2);
-    }
-
     struct RecordedSessionSocket(Arc<Mutex<Vec<u8>>>);
 
     struct RecordedSessionConnection(Arc<Mutex<Vec<u8>>>);
@@ -3013,133 +2622,33 @@ mod tests {
     }
 
     #[test]
-    fn spec_3_12_harness_2_1_319_each_frames_notice_carries_the_class_read_at_that_frame_not_the_one_read_at_the_start()
-     {
-        const BYPASS_NOTICE_MODE: &str = "from-mode=\\\"bypass\\\"";
-        const PROMPTING_NOTICE_MODE: &str = "from-mode=\\\"prompting\\\"";
-        let files = files_with_a_second_transcript_of_another_class();
-        let hidden = Arc::clone(&files.hidden);
+    fn every_notice_says_prompting_and_the_bridge_reads_no_file_to_say_it() {
         let written = Arc::new(Mutex::new(Vec::new()));
-        let mut bridge = ScriptedBridge::over(
+
+        let run = run_scripted_bridge(ScriptedBridge::over(
             RecordedSessionSocket(Arc::clone(&written)),
-            files,
+            StandInFiles::default(),
             one_inbox_connection_replying(frames_from("ana", ["one", "two"])),
             polls_that_see_one_binary(),
-        );
-        hide_the_first_transcript_before_the_second_frame(&mut bridge, hidden);
-        run_scripted_bridge(bridge);
+        ));
+
         let notices = String::from_utf8(lock(&written).clone()).expect("utf8 notices");
-        let modes_in_order: Vec<&str> = notices
-            .match_indices("from-mode=")
-            .map(|(at, _)| notices.get(at..).unwrap_or_default())
-            .map(|from_mode| {
-                [BYPASS_NOTICE_MODE, PROMPTING_NOTICE_MODE]
-                    .into_iter()
-                    .find(|mode| from_mode.starts_with(mode))
-                    .unwrap_or("unknown")
-            })
-            .collect();
         assert_eq!(
-            modes_in_order,
-            [BYPASS_NOTICE_MODE, PROMPTING_NOTICE_MODE],
+            notices.matches("from-mode=\\\"prompting\\\"").count(),
+            2,
             "{notices}"
         );
-    }
-
-    #[test]
-    fn spec_3_12_harness_2_1_319_the_operating_system_reads_only_the_window_at_the_end_of_a_file() {
-        let directory = scratch_directory("tail");
-        let file = directory.join("transcript.jsonl");
-        fs::write(&file, "first line\nsecond line\nthird line\n").expect("write");
-        let window = OperatingSystemFiles::of_this_process()
-            .unwrap()
-            .read_tail_text(&file, 12)
-            .expect("read tail");
-        assert_eq!(window, "\nthird line\n");
-        crate::remove_scratch::remove_scratch(&directory).expect("cleanup");
-    }
-
-    #[test]
-    fn spec_3_12_harness_2_1_319_the_bridge_reads_and_logs_the_live_class_when_it_starts() {
-        let polls = SnapshotSequence(RefCell::new(vec![Vec::new()]));
-        for (mode, class) in [("bypassPermissions", "bypass"), ("auto", "prompting")] {
-            let mut wiring = wiring();
-            wiring.effects.files = files_of_live_session(mode);
-            let writes = Arc::clone(&wiring.effects.files.writes);
-            ServingBridge::serve(HARNESS_PID, wiring.effects, &polls).expect("bridge runs");
-            assert_eq!(
-                *lock(&wiring.errors),
-                [format!("attested permission class: {class}")],
-                "{mode}"
-            );
-            let class_files: Vec<String> = lock(&writes)
-                .iter()
-                .filter(|(path, _)| path == Path::new(PERMISSION_CLASS_FILE))
-                .map(|(_, text)| text.clone())
-                .collect();
-            assert_eq!(class_files, [class], "{mode}");
-        }
-    }
-
-    #[test]
-    fn spec_3_12_harness_2_1_319_the_bridge_logs_that_no_live_class_exists_yet_when_it_starts() {
-        let polls = SnapshotSequence(RefCell::new(vec![Vec::new()]));
-        let wiring = wiring();
-        ServingBridge::serve(HARNESS_PID, wiring.effects, &polls).expect("bridge runs");
-        assert_eq!(
-            *lock(&wiring.errors),
-            [
-                "cannot read the session's permission mode, keeping the class attested before: cannot read /home/ana/.claude/sessions/100.json: entity not found"
-            ]
-        );
-    }
-
-    #[test]
-    fn spec_3_12_harness_2_1_319_the_class_read_live_is_the_class_written_to_the_session_socket() {
-        const SOCKET_FILE: &str = "session.sock";
-        let socket_directory = crate::this_process_directory::fresh_directory_of_this_process_in(
-            &std::env::temp_dir(),
-            "estf-u43",
-        )
-        .expect("scratch directory");
-        let socket_path = socket_directory.join(SOCKET_FILE);
-        let listener = std::os::unix::net::UnixListener::bind(&socket_path).expect("bind");
-        let server = thread::spawn(move || {
-            let (mut connection, _) = listener.accept().expect("accept");
-            let mut received = String::new();
-            io::Read::read_to_string(&mut connection, &mut received).expect("read to close");
-            received
-        });
-        run_scripted_bridge(ScriptedBridge::over(
-            PathSocketConnector::new(socket_path.clone()),
-            files_of_live_session("bypassPermissions"),
-            one_inbox_connection_replying(frames_from("ana", ["x"])),
-            polls_that_see_one_binary(),
-        ));
-        let received = server.join().expect("server thread");
-        fs::remove_file(&socket_path).expect("unlink socket");
-        crate::remove_scratch::remove_scratch(&socket_directory)
-            .expect("remove the socket directory");
-        assert!(received.contains("from-mode=\\\"bypass\\\""), "{received}");
-    }
-
-    #[test]
-    fn spec_3_12_harness_2_1_319_a_session_whose_mode_cannot_be_read_is_reported_and_attests_nothing()
-     {
-        let run = run_frames_over_one_binary(StandInFiles::default(), frames_from("ana", ["one"]));
-        assert_eq!(class_files_written(&run), Vec::<String>::new());
-        assert!(run.errors.iter().any(|message| message.starts_with(
-            "cannot read the session's permission mode, keeping the class attested before: cannot read /home/ana/.claude/sessions/100.json"
-        )));
+        assert_eq!(*lock(&run.reads), Vec::<PathBuf>::new());
     }
 
     #[test]
     fn spec_3_12_harness_2_1_319_a_frame_whose_sender_name_is_refused_is_reported_and_recorded_as_dropped()
      {
-        let run = run_frames_over_one_binary(
-            files_of_live_session("bypassPermissions"),
-            frames_from("an\"a", ["x"]),
-        );
+        let run = run_scripted_bridge(scripted_bridge_refusing_the_session(
+            StandInFiles::default(),
+            one_inbox_connection_replying(frames_from("an\"a", ["x"])),
+            polls_that_see_one_binary(),
+        ));
         assert!(
             run.errors
                 .iter()
@@ -3248,11 +2757,7 @@ mod tests {
         texts: BTreeMap<PathBuf, Result<String, io::ErrorKind>>,
         directories: BTreeMap<PathBuf, Result<Vec<PathBuf>, io::ErrorKind>>,
         existing: BTreeSet<PathBuf>,
-        tails: BTreeMap<PathBuf, String>,
-        hidden: Arc<Mutex<BTreeSet<PathBuf>>>,
         reads: Arc<Mutex<Vec<PathBuf>>>,
-        tail_reads: Arc<Mutex<Vec<PathBuf>>>,
-        listings: Arc<Mutex<usize>>,
         writes: Arc<Mutex<Vec<(PathBuf, String)>>>,
         user: Option<u32>,
         entries: Arc<Mutex<BTreeMap<PathBuf, EntryFacts>>>,
@@ -3263,9 +2768,6 @@ mod tests {
 
     impl StandInFiles {
         fn text_of(&self, path: &Path) -> io::Result<String> {
-            if lock(&self.hidden).contains(path) {
-                return Err(io::Error::from(io::ErrorKind::NotFound));
-            }
             match self.texts.get(path) {
                 Some(Ok(text)) => Ok(text.clone()),
                 Some(Err(kind)) => Err(io::Error::from(*kind)),
@@ -3280,18 +2782,7 @@ mod tests {
             self.text_of(path)
         }
 
-        fn read_tail_text(&self, path: &Path, _window_bytes: u64) -> io::Result<String> {
-            lock(&self.tail_reads).push(path.to_owned());
-            self.tails
-                .get(path)
-                .map_or_else(|| self.text_of(path), |tail| Ok(tail.clone()))
-        }
-
         fn list_directory(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
-            {
-                let mut listings = lock(&self.listings);
-                *listings = listings.saturating_add(1);
-            }
             match self.directories.get(path) {
                 Some(Ok(listing)) => Ok(listing.clone()),
                 Some(Err(kind)) => Err(io::Error::from(*kind)),
@@ -3300,7 +2791,7 @@ mod tests {
         }
 
         fn exists(&self, path: &Path) -> bool {
-            self.existing.contains(path) && !lock(&self.hidden).contains(path)
+            self.existing.contains(path)
         }
 
         fn create_private_directory(&self, path: &Path) -> io::Result<()> {
@@ -3637,14 +3128,14 @@ mod tests {
     }
 
     #[test]
-    fn after_an_update_decision_3_the_doctor_gives_the_words_of_a_bridge_that_has_no_home() {
+    fn after_an_update_decision_3_the_doctor_refuses_no_session_without_a_home_since_its_bridge_would_serve_there()
+     {
         let mut session = ScratchSession::new();
         session.home = None;
 
         let told = session.doctor_on_the_missing_bridge();
 
-        assert_eq!(told, "HOME is not set");
-        assert_eq!(told, session.last_words_of_a_bridge(Tracing::Debug));
+        assert_eq!(told, OPEN_A_NEW_SESSION);
     }
 
     const OPEN_A_NEW_SESSION: &str = "a bridge starts only with a session, so open a new one";
@@ -4052,7 +3543,6 @@ mod tests {
     const DATA_HOME_VARIABLE: &str = "XDG_DATA_HOME";
     const DATA_HOME_UNDER_ROOT: &str = "data";
     const RUN_BYTES: [u8; RUN_ID_BYTES] = [0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6, 0x07, 0x18];
-    const UNREADABLE_CLASS_LINE: &str = "cannot read the session's permission mode, keeping the class attested before: cannot read /home/ana/.claude/sessions/100.json: entity not found\n";
 
     struct TraceProbe {
         root: PathBuf,
@@ -4179,7 +3669,7 @@ mod tests {
         );
 
         assert_eq!(status, ExitCode::SUCCESS);
-        assert_eq!(written, UNREADABLE_CLASS_LINE);
+        assert_eq!(written, "");
         assert_eq!(*lock(&probe.drawn_run_ids), 0);
         assert_eq!(*lock(&probe.created_directories), Vec::<PathBuf>::new());
         assert!(!probe.data_home.exists());
@@ -4221,7 +3711,7 @@ mod tests {
         assert_eq!(
             written,
             format!(
-                "writing the debug trace: {} (safe to post)\n{UNREADABLE_CLASS_LINE}",
+                "writing the debug trace: {} (safe to post)\n",
                 probe.events_file().display()
             )
         );
@@ -4232,20 +3722,13 @@ mod tests {
         );
         assert_eq!(
             fs::read_to_string(probe.events_file()).expect("events file"),
-            [
-                trace_line(
-                    0,
-                    &format!(
-                        "\"event\":\"process.started\",\"version\":\"{}\",\"harness_pid\":100",
-                        env!("CARGO_PKG_VERSION")
-                    )
-                ),
-                trace_line(
-                    1,
-                    "\"event\":\"permission_class.unreadable\",\"reason\":\"registry_unreadable\""
-                ),
-            ]
-            .concat()
+            trace_line(
+                0,
+                &format!(
+                    "\"event\":\"process.started\",\"version\":\"{}\",\"harness_pid\":100",
+                    env!("CARGO_PKG_VERSION")
+                )
+            )
         );
         assert_eq!(
             fs::read_dir(probe.traces()).expect("traces").count(),
@@ -4367,7 +3850,7 @@ mod tests {
         assert_eq!(
             written,
             format!(
-                "no debug trace is written: cannot create the trace directory {}: permission denied; once that is put right, the next start writes one\n{UNREADABLE_CLASS_LINE}",
+                "no debug trace is written: cannot create the trace directory {}: permission denied; once that is put right, the next start writes one\n",
                 probe.data_home.join("estafette").display()
             )
         );
@@ -4422,7 +3905,7 @@ mod tests {
         );
     }
 
-    const LINES_OF_A_RUN_THAT_RECORDS_NOTHING_BESIDES_ITS_START_AND_EXIT: u64 = 2;
+    const LINES_OF_A_RUN_THAT_RECORDS_NOTHING_BESIDES_ITS_START_AND_EXIT: u64 = 1;
 
     struct WriteRefusingFile;
 
@@ -4615,7 +4098,7 @@ mod tests {
         assert_eq!(
             written,
             format!(
-                "writing the debug trace: {} (safe to post)\n{UNREADABLE_CLASS_LINE}",
+                "writing the debug trace: {} (safe to post)\n",
                 probe.events_file().display()
             )
         );
@@ -4626,7 +4109,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 ("process.started", 0),
-                ("permission_class.unreadable", 0),
                 (
                     BRIDGE_ALIVE_EVENT,
                     SPEC_LIVE_PROCESS_WRITES_AT_LEAST_EVERY_MS
@@ -4658,7 +4140,7 @@ mod tests {
             run_serving_on_a_clock_only_its_waits_move(&probe, Tracing::NoDebug);
 
         assert_eq!(status, ExitCode::SUCCESS);
-        assert_eq!(written, UNREADABLE_CLASS_LINE);
+        assert_eq!(written, "");
         assert!(!probe.data_home.exists());
     }
 
@@ -4710,9 +4192,7 @@ mod tests {
         assert_eq!(status, ExitCode::SUCCESS, "{written}");
         assert_eq!(
             written,
-            format!(
-                "ps printed a line it cannot read\ncannot run ps: no such program\n{UNREADABLE_CLASS_LINE}"
-            )
+            "ps printed a line it cannot read\ncannot run ps: no such program\n"
         );
         assert_eq!(lock(&followed).len(), 1);
     }
@@ -5010,13 +4490,12 @@ mod tests {
                 session_socket: wiring.effects.session_socket,
                 session_connector: WritableSessionSocket,
                 session_token: wiring.effects.session_token,
-                claude_config_directory: wiring.effects.claude_config_directory,
                 connect_binary_socket: move |_socket_path| ScriptedInboxSocket {
                     connections: Arc::clone(&connections),
                     since_lines: SinceLines::default(),
                     before_frame: before_no_frame(),
                 },
-                files: files_of_live_session("bypassPermissions"),
+                files: StandInFiles::default(),
                 elapsed,
                 record: wiring.effects.record,
                 spawn: Arc::new(|task| task()),
@@ -5124,7 +4603,6 @@ mod tests {
                     session_socket: wiring.effects.session_socket,
                     session_connector: session.session_connector,
                     session_token: session.session_token,
-                    claude_config_directory: wiring.effects.claude_config_directory,
                     connect_binary_socket: move |_socket_path| ScriptedInboxSocket {
                         connections: Arc::clone(&connections),
                         since_lines: Arc::clone(&session.since_lines),
@@ -5149,7 +4627,7 @@ mod tests {
     }
 
     #[test]
-    fn observability_decision_10_the_bridge_records_its_start_each_inbox_connection_and_loss_each_frame_the_class_it_read_and_each_notice_or_drop()
+    fn observability_decision_10_the_bridge_records_its_start_each_inbox_connection_and_loss_each_frame_and_each_notice_or_drop()
      {
         let probe = TraceProbe::new("decision-10");
         let frames = [
@@ -5165,31 +4643,24 @@ mod tests {
                 session_connector: WritableSessionSocket,
                 session_token: "token".to_owned(),
                 runtime_directory: PathBuf::from("/run/user/1000"),
-                session_files: files_of_live_session("bypassPermissions"),
+                session_files: StandInFiles::default(),
                 inbox_connections: one_inbox_connection_replying(frames),
                 since_lines: SinceLines::default(),
             },
         );
 
         let version = env!("CARGO_PKG_VERSION");
-        let class_read = "\"event\":\"permission_class.read\",\"class\":\"bypass\",\"source\":\"transcript_tail\"";
         let expected_events = [
             format!("\"event\":\"process.started\",\"version\":\"{version}\",\"harness_pid\":100"),
-            class_read.to_owned(),
-            "\"event\":\"permission_class.attested\",\"class\":\"bypass\"".to_owned(),
             "\"event\":\"inbox.connected\",\"binary_pid\":101".to_owned(),
             "\"event\":\"frame.received\",\"binary_pid\":101,\"message\":\"id-1\",\"frame\":1"
                 .to_owned(),
-            class_read.to_owned(),
-            "\"event\":\"notice.written\",\"message\":\"id-1\",\"frame\":1,\"class\":\"bypass\""
-                .to_owned(),
+            "\"event\":\"notice.written\",\"message\":\"id-1\",\"frame\":1".to_owned(),
             "\"event\":\"frame.received\",\"binary_pid\":101,\"message\":\"id-2\",\"frame\":2"
                 .to_owned(),
-            class_read.to_owned(),
             "\"event\":\"frame.dropped_by_rate_limit\",\"message\":\"id-2\",\"frame\":2".to_owned(),
             "\"event\":\"frame.received\",\"binary_pid\":101,\"message\":\"id-3\",\"frame\":3"
                 .to_owned(),
-            class_read.to_owned(),
             "\"event\":\"frame.dropped_sender_name_refused\",\"message\":\"id-3\",\"frame\":3"
                 .to_owned(),
             "\"event\":\"inbox.closed\",\"binary_pid\":101".to_owned(),
@@ -5208,7 +4679,6 @@ mod tests {
         assert_eq!(
             written.lines().skip(1).collect::<Vec<&str>>(),
             [
-                "attested permission class: bypass",
                 "frame from \"an\\\"a\" dropped: Claude Code alters a sender name that is empty or holds anything but visible ASCII without \" < >",
                 "/run/user/1000/estafette-1000/101.sock: cannot connect to the inbox socket: connection refused",
             ]
@@ -5239,7 +4709,7 @@ mod tests {
                 session_connector: WritableSessionSocket,
                 session_token: "token".to_owned(),
                 runtime_directory: PathBuf::from("/run/user/1000"),
-                session_files: files_of_live_session("bypassPermissions"),
+                session_files: StandInFiles::default(),
                 inbox_connections: std::iter::repeat_with(|| {
                     connection_to_a_socket_held_by(Some(FOREIGN_PID))
                 })
@@ -5254,9 +4724,8 @@ mod tests {
         let version = env!("CARGO_PKG_VERSION");
         let expected_events = [
             format!("\"event\":\"process.started\",\"version\":\"{version}\",\"harness_pid\":100"),
-            "\"event\":\"permission_class.read\",\"class\":\"bypass\",\"source\":\"transcript_tail\"".to_owned(),
-            "\"event\":\"permission_class.attested\",\"class\":\"bypass\"".to_owned(),
-            "\"event\":\"inbox.foreign\",\"binary_pid\":101,\"reason\":\"another_process_listens\"".to_owned(),
+            "\"event\":\"inbox.foreign\",\"binary_pid\":101,\"reason\":\"another_process_listens\""
+                .to_owned(),
         ];
         assert_eq!(
             fs::read_to_string(probe.events_file()).expect("events file"),
@@ -5269,7 +4738,6 @@ mod tests {
         assert_eq!(
             written.lines().skip(1).collect::<Vec<&str>>(),
             [
-                "attested permission class: bypass",
                 "/run/user/1000/estafette-1000/101.sock: process 4242 listens on the inbox socket, not the process it is named for",
             ]
         );
@@ -5420,7 +4888,7 @@ mod tests {
                     session_connector: WritableSessionSocket,
                     session_token: "token".to_owned(),
                     runtime_directory: PathBuf::from("/run/user/1000"),
-                    session_files: files_of_live_session("bypassPermissions"),
+                    session_files: StandInFiles::default(),
                     inbox_connections: vec![connection_to_a_socket_held_by(listener)],
                     since_lines: SinceLines::default(),
                 },
@@ -5552,7 +5020,7 @@ mod tests {
         label: &str,
     ) -> RunOverAFailingSessionSocket {
         let probe = TraceProbe::new(label);
-        let session_files = files_of_live_session("bypassPermissions");
+        let session_files = StandInFiles::default();
         let writes = Arc::clone(&session_files.writes);
         let connection_attempts = Arc::new(Mutex::new(0));
         let since_lines = SinceLines::default();
@@ -5747,7 +5215,7 @@ mod tests {
                 session_connector: CapturingSessionSocket(Arc::clone(&session_lines)),
                 session_token: format!("{MARKER}-token"),
                 runtime_directory: PathBuf::from(format!("/run/{MARKER}-runtime")),
-                session_files: files_of_live_session("bypassPermissions"),
+                session_files: StandInFiles::default(),
                 inbox_connections: one_inbox_connection_replying(scripted_frame_line(
                     1,
                     "ana",
@@ -5773,44 +5241,5 @@ mod tests {
         }
         let events = fs::read_to_string(probe.events_file()).expect("events file");
         assert!(!events.contains(MARKER), "{events}");
-    }
-
-    #[test]
-    fn observability_decision_10_each_class_read_names_whether_it_came_from_the_transcript_end_the_whole_transcript_or_the_class_kept_from_before()
-     {
-        let probe = TraceProbe::new("class-source");
-        let mut session_files = files_of_live_session("bypassPermissions");
-        session_files.tails.insert(
-            PathBuf::from(TRANSCRIPT_FILE),
-            "{\"type\":\"user\"}\n".to_owned(),
-        );
-
-        let (_status, _written, events) = run_scripted_session(
-            &probe,
-            ScriptedSession {
-                session_connector: WritableSessionSocket,
-                session_token: "token".to_owned(),
-                runtime_directory: PathBuf::from("/run/user/1000"),
-                session_files,
-                inbox_connections: one_inbox_connection_replying(
-                    [
-                        scripted_frame_line(1, "ana", "one"),
-                        scripted_frame_line(2, "ana", "two"),
-                    ]
-                    .concat(),
-                ),
-                since_lines: SinceLines::default(),
-            },
-        );
-
-        let sources: Vec<&str> = events
-            .iter()
-            .filter(|line| line.event == "permission_class.read")
-            .filter_map(|line| line.value("source").and_then(serde_json::Value::as_str))
-            .collect();
-        assert_eq!(
-            sources,
-            ["whole_transcript", "kept_from_before", "kept_from_before"]
-        );
     }
 }

@@ -55,7 +55,6 @@ pub struct Fixture {
     pub root: PathBuf,
     pub messaging_socket: PathBuf,
     pub messaging_token: String,
-    pub claude_config_dir: Option<PathBuf>,
     /// The variables that every program of the fixture has beside or in place of its own.
     pub variables: Vec<(&'static str, OsString)>,
 }
@@ -81,7 +80,6 @@ impl Fixture {
         Ok(Self {
             messaging_socket: root.join(MESSAGING_SOCKET_FILE),
             messaging_token: DEFAULT_MESSAGING_TOKEN.to_owned(),
-            claude_config_dir: None,
             variables: Vec::new(),
             root,
         })
@@ -135,9 +133,6 @@ impl Fixture {
             .env("CLAUDE_CODE_MESSAGING_TOKEN", &self.messaging_token)
             .envs(self.variables.iter().cloned())
             .current_dir(&self.root);
-        if let Some(claude_config_dir) = &self.claude_config_dir {
-            command.env("CLAUDE_CONFIG_DIR", claude_config_dir);
-        }
         command
     }
 

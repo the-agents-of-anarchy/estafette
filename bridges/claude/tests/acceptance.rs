@@ -479,12 +479,11 @@ fn run_bridge_from_a_removed_directory(fixture: &Fixture, words: &[&str]) -> io:
         .output_within(COMMAND_ENDS_WITHIN)
 }
 
-const MISSING_VARIABLE_EXIT_CODE: i32 = 1;
 const START_REFUSED_EXIT_CODE: i32 = 1;
 const EARLIER_BRIDGE_LEFTOVER: &str = "left by a bridge that died while writing";
 
 #[test]
-fn spec_3_12_the_binary_run_without_a_home_for_the_harness_files_exits_1_naming_the_variable() {
+fn spec_3_12_the_binary_runs_without_a_home_where_its_own_directories_are_named() {
     let fixture = Fixture::new().unwrap();
 
     let output = fixture
@@ -494,12 +493,9 @@ fn spec_3_12_the_binary_run_without_a_home_for_the_harness_files_exits_1_naming_
         .output_within(COMMAND_ENDS_WITHIN)
         .unwrap();
 
-    assert_eq!(output.status.code(), Some(MISSING_VARIABLE_EXIT_CODE));
-    assert_eq!(
-        String::from_utf8(output.stderr).unwrap(),
-        "HOME is not set\n"
-    );
-    assert!(!fixture.root.join(common::CONFIG_HOME).exists());
+    assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
+    assert_eq!(output.status.code(), Some(0));
+    assert!(fixture.root.join(common::CONFIG_HOME).exists());
 }
 
 /// The digits of a secret, as a line writes them.
@@ -1869,10 +1865,7 @@ fn spec_3_12_the_doctor_reports_its_report_though_the_temporary_directory_is_unu
             "{} {report}",
             temporary_directory.display()
         );
-        assert!(
-            report.ends_with("attested permission class: unknown\ndropped frames: unknown\n"),
-            "{report}"
-        );
+        assert!(report.ends_with("dropped frames: unknown\n"), "{report}");
         assert_eq!(String::from_utf8(doctor.stderr).unwrap(), "");
     }
 }
@@ -2946,6 +2939,8 @@ fn a_bridge_ends_within_ten_seconds_of_its_session() {
         let mut session = StandInSession::with_the_hooks_of(shipped_file).unwrap();
         session.starts_by(NEW_SESSION).unwrap();
         wait_until_the_bridge_serves(&session.fixture, session.pid()).unwrap();
+        session.starts_by("resume").unwrap();
+        session.wait_until_bridges_have_yielded(1).unwrap();
 
         session.ends().unwrap();
 

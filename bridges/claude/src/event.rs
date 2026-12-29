@@ -7,19 +7,16 @@ use estafette_bridge_claude::discover::{BinarySocket, Pid};
 use estafette_bridge_claude::inbox_client::{InboxClientError, InboxFrame};
 use estafette_bridge_claude::inject::{InjectError, NoticeOutcome, RefusedSenderName};
 use estafette_bridge_claude::peer_process::ForeignListener;
-use estafette_bridge_claude::permission_class::PermissionClass;
 use estafette_trace::{FRAME_FIELD, MESSAGE_FIELD, TraceRefused, VERSION_FIELD};
 use serde_json::Value;
 
-use crate::{ClassSource, CommandError, LiveClassError, usage};
+use crate::{CommandError, usage};
 
 const BRIDGE_VERSION: &str = env!("CARGO_PKG_VERSION");
 const BRIDGE_PID_FIELD: &str = "bridge_pid";
 const HARNESS_PID_FIELD: &str = "harness_pid";
 const BINARY_PID_FIELD: &str = "binary_pid";
 const REASON_FIELD: &str = "reason";
-const CLASS_FIELD: &str = "class";
-const SOURCE_FIELD: &str = "source";
 
 /// The facts an event carries into the events file after its name, each a key and a JSON value.
 pub type EventFields = Vec<(&'static str, Value)>;
@@ -66,10 +63,6 @@ bridge_event_names! {
     FrameReceived => "frame.received",
     FrameDroppedByRateLimit => "frame.dropped_by_rate_limit",
     FrameDroppedSenderNameRefused => "frame.dropped_sender_name_refused",
-    PermissionClassRead => "permission_class.read",
-    PermissionClassUnreadable => "permission_class.unreadable",
-    PermissionClassAttested => "permission_class.attested",
-    PermissionClassNotWritten => "permission_class.not_written",
     NoticeWritten => "notice.written",
     NoticeConnectFailed => "notice.connect_failed",
     NoticeWriteFailed => "notice.write_failed",
@@ -142,22 +135,8 @@ pub enum BridgeEvent {
         frame: FrameIds,
         sender: RefusedSenderName,
     },
-    /// The session's permission class was read from the source named.
-    PermissionClassRead {
-        class: PermissionClass,
-        source: ClassSource,
-    },
-    /// The session's permission mode could not be read, so the class attested before stays.
-    PermissionClassUnreadable(LiveClassError),
-    /// The class attested on the notices changed to this one.
-    PermissionClassAttested(PermissionClass),
-    /// The attested class could not be written where the doctor reads it.
-    PermissionClassNotWritten(io::Error),
-    /// The frame's notice was written into the session, attesting the class.
-    NoticeWritten {
-        frame: FrameIds,
-        class: PermissionClass,
-    },
+    /// The frame's notice was written into the session.
+    NoticeWritten { frame: FrameIds },
     /// The frame's notice was not written into the session.
     NoticeNotWritten { frame: FrameIds, error: InjectError },
     /// The count of dropped frames could not be written where the doctor reads it.
@@ -168,7 +147,7 @@ impl BridgeEvent {
     /// The event of what became of the frame's notice.
     pub fn of_notice(frame: FrameIds, outcome: Result<NoticeOutcome, InjectError>) -> Self {
         match outcome {
-            Ok(NoticeOutcome::Written { class }) => Self::NoticeWritten { frame, class },
+            Ok(NoticeOutcome::Written) => Self::NoticeWritten { frame },
             Ok(NoticeOutcome::DroppedByRateLimit) => Self::FrameDroppedByRateLimit { frame },
             Ok(NoticeOutcome::DroppedSenderNameRefused(sender)) => {
                 Self::FrameDroppedSenderNameRefused { frame, sender }
@@ -202,10 +181,6 @@ impl BridgeEvent {
             Self::FrameDroppedSenderNameRefused { .. } => {
                 BridgeEventName::FrameDroppedSenderNameRefused
             }
-            Self::PermissionClassRead { .. } => BridgeEventName::PermissionClassRead,
-            Self::PermissionClassUnreadable(_) => BridgeEventName::PermissionClassUnreadable,
-            Self::PermissionClassAttested(_) => BridgeEventName::PermissionClassAttested,
-            Self::PermissionClassNotWritten(_) => BridgeEventName::PermissionClassNotWritten,
             Self::NoticeWritten { .. } => BridgeEventName::NoticeWritten,
             Self::NoticeNotWritten {
                 error: InjectError::ConnectFailed(_),
@@ -247,22 +222,8 @@ impl BridgeEvent {
             }
             Self::FrameDroppedByRateLimit { frame }
             | Self::FrameDroppedSenderNameRefused { frame, .. }
+            | Self::NoticeWritten { frame }
             | Self::NoticeNotWritten { frame, .. } => frame.fields(),
-            Self::PermissionClassRead { class, source } => vec![
-                (CLASS_FIELD, Value::from(class.to_string())),
-                (SOURCE_FIELD, Value::from(class_source_word(*source))),
-            ],
-            Self::PermissionClassUnreadable(error) => {
-                vec![(REASON_FIELD, Value::from(class_unreadable_reason(error)))]
-            }
-            Self::PermissionClassAttested(class) => {
-                vec![(CLASS_FIELD, Value::from(class.to_string()))]
-            }
-            Self::NoticeWritten { frame, class } => {
-                let mut fields = frame.fields();
-                fields.push((CLASS_FIELD, Value::from(class.to_string())));
-                fields
-            }
             Self::UsageRefused
             | Self::Alive
             | Self::CommandFailed(_)
@@ -271,7 +232,6 @@ impl BridgeEvent {
             | Self::TraceNotDrained { .. }
             | Self::TraceNotCut(_)
             | Self::TraceLossUnreported { .. }
-            | Self::PermissionClassNotWritten(_)
             | Self::DroppedFramesNotWritten(_) => Vec::new(),
         }
     }
@@ -285,7 +245,6 @@ impl BridgeEvent {
             | Self::InboxClosed { .. }
             | Self::FrameReceived { .. }
             | Self::FrameDroppedByRateLimit { .. }
-            | Self::PermissionClassRead { .. }
             | Self::NoticeWritten { .. } => None,
             Self::UsageRefused => Some(usage()),
             Self::AlreadyServed {
@@ -315,15 +274,6 @@ impl BridgeEvent {
             )),
             Self::InboxLost { socket, error } => {
                 Some(format!("{}: {error}", socket.path().display()))
-            }
-            Self::PermissionClassUnreadable(error) => Some(format!(
-                "cannot read the session's permission mode, keeping the class attested before: {error}"
-            )),
-            Self::PermissionClassAttested(class) => {
-                Some(format!("attested permission class: {class}"))
-            }
-            Self::PermissionClassNotWritten(error) => {
-                Some(format!("cannot write the permission class: {error}"))
             }
             Self::FrameDroppedSenderNameRefused { sender, .. } => Some(sender.to_string()),
             Self::NoticeNotWritten { error, .. } => Some(error.to_string()),
@@ -355,27 +305,6 @@ const fn inbox_loss_reason(error: &InboxClientError) -> &'static str {
     }
 }
 
-/// The word the events file names where the session's permission class was read from.
-const fn class_source_word(source: ClassSource) -> &'static str {
-    match source {
-        ClassSource::TranscriptTail => "transcript_tail",
-        ClassSource::WholeTranscript => "whole_transcript",
-        ClassSource::KeptFromBefore => "kept_from_before",
-    }
-}
-
-/// The word the events file names why the session's permission mode could not be read.
-const fn class_unreadable_reason(error: &LiveClassError) -> &'static str {
-    match error {
-        LiveClassError::RegistryUnreadable { .. } => "registry_unreadable",
-        LiveClassError::NoSessionId(_) => "no_session_id",
-        LiveClassError::ProjectsUnreadable { .. } => "projects_unreadable",
-        LiveClassError::TranscriptMissing(_) => "transcript_missing",
-        LiveClassError::TranscriptUnreadable { .. } => "transcript_unreadable",
-        LiveClassError::NoModeEntry(_) => "no_mode_entry",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -384,7 +313,7 @@ mod tests {
 
     const SPEC_FORMAT_VERSION: u64 = 2;
     const SPEC_DROPPED_LINE_NAME: &str = "dropped";
-    const PINNED_EVENT_NAMES: [&str; 25] = [
+    const PINNED_EVENT_NAMES: [&str; 21] = [
         "process.started",
         "process.alive",
         "process.usage_refused",
@@ -402,10 +331,6 @@ mod tests {
         "frame.received",
         "frame.dropped_by_rate_limit",
         "frame.dropped_sender_name_refused",
-        "permission_class.read",
-        "permission_class.unreadable",
-        "permission_class.attested",
-        "permission_class.not_written",
         "notice.written",
         "notice.connect_failed",
         "notice.write_failed",

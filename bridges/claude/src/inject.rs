@@ -7,10 +7,11 @@ use serde::Serialize;
 use crate::closing_tag::{ENVELOPE_TAG, escape_closing_tags};
 use crate::dropped_frames::DroppedFrames;
 use crate::inbox_client::{InboxFrame, UnixStreamConnector};
-use crate::permission_class::PermissionClass;
 use crate::ratelimit::{Admission, SenderRateLimit};
 
 const LINE_TERMINATOR: char = '\n';
+/// The permission class every notice gives its sender: Claude Code delivers what its own child sends whatever this says, and holds a `bypass` that a session which prompts does not share.
+const SENDER_CLASS: &str = "prompting";
 const HARNESS_MESSAGE_VERSION: u8 = 1;
 const HARNESS_DEFAULT_PRIORITY: &str = "next";
 const LONGEST_ENVELOPE_NAME_CHARACTERS: usize = 64;
@@ -73,11 +74,11 @@ fn envelope_name(name: &str) -> Option<String> {
     Some(truncated)
 }
 
-/// Wraps the escaped body in the envelope the harness writes for a peer send, naming the sender and attesting the class.
-fn envelope_content(name: &str, class: PermissionClass, body: &str) -> String {
+/// Wraps the escaped body in the envelope the harness writes for a peer send, naming the sender and its class.
+fn envelope_content(name: &str, body: &str) -> String {
     let body = escape_closing_tags(body);
     format!(
-        "<{ENVELOPE_TAG} from-name=\"{name}\" from-mode=\"{class}\">\n{body}\n</{ENVELOPE_TAG}>"
+        "<{ENVELOPE_TAG} from-name=\"{name}\" from-mode=\"{SENDER_CLASS}\">\n{body}\n</{ENVELOPE_TAG}>"
     )
 }
 
@@ -135,8 +136,8 @@ impl fmt::Display for RefusedSenderName {
 /// What became of a frame the bridge was handed.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum NoticeOutcome {
-    /// The notice was written into the session, attesting this class.
-    Written { class: PermissionClass },
+    /// The notice was written into the session.
+    Written,
     /// The rate limit dropped the frame, so no notice was written.
     DroppedByRateLimit,
     /// The sender name would not survive the harness's envelope rebuild, so the frame was dropped and counted.
@@ -146,28 +147,21 @@ pub enum NoticeOutcome {
 pub struct SessionNotifier<C: UnixStreamConnector> {
     connector: C,
     session_token: String,
-    class: PermissionClass,
     rate_limit: SenderRateLimit,
     refused_frames: u64,
     unwritten_notices: u64,
 }
 
 impl<C: UnixStreamConnector> SessionNotifier<C> {
-    /// Names the messaging socket connector, the session token every line authenticates with and the class attested until the session's live class is read.
-    pub fn new(connector: C, session_token: String, class: PermissionClass) -> Self {
+    /// Names the messaging socket connector and the session token every line authenticates with.
+    pub fn new(connector: C, session_token: String) -> Self {
         Self {
             connector,
             session_token,
-            class,
             rate_limit: SenderRateLimit::default(),
             refused_frames: 0,
             unwritten_notices: 0,
         }
-    }
-
-    /// Attests the permission class the session holds now on the frames written from here on.
-    pub const fn attest(&mut self, class: PermissionClass) {
-        self.class = class;
     }
 
     /// Injects one frame as the harness's peer line unless its sender name is refused or the rate limit drops it, saying which.
@@ -189,7 +183,7 @@ impl<C: UnixStreamConnector> SessionNotifier<C> {
             Admission::Admitted => self
                 .write_peer_line(frame, &name)
                 .inspect_err(|_| self.unwritten_notices = self.unwritten_notices.saturating_add(1))
-                .map(|()| NoticeOutcome::Written { class: self.class }),
+                .map(|()| NoticeOutcome::Written),
         }
     }
 
@@ -208,7 +202,7 @@ impl<C: UnixStreamConnector> SessionNotifier<C> {
             line_type: LineType::User,
             message: UserMessage {
                 role: Role::User,
-                content: envelope_content(name, self.class, &frame.body),
+                content: envelope_content(name, &frame.body),
             },
             priority: HARNESS_DEFAULT_PRIORITY,
         };
@@ -298,20 +292,13 @@ mod tests {
         }
     }
 
-    fn notifier_of_class(
-        class: PermissionClass,
-    ) -> (SessionNotifier<RecordingConnector>, RecordedConnections) {
+    fn notifier() -> (SessionNotifier<RecordingConnector>, RecordedConnections) {
         let connections = RecordedConnections::default();
         let notifier = SessionNotifier::new(
             RecordingConnector(Rc::clone(&connections)),
             TEST_TOKEN.to_owned(),
-            class,
         );
         (notifier, connections)
-    }
-
-    fn notifier() -> (SessionNotifier<RecordingConnector>, RecordedConnections) {
-        notifier_of_class(PermissionClass::Bypass)
     }
 
     const HARNESS_LINE_ID: &str = "2d3f9084-db21-40dc-9e8a-91780c582877";
@@ -319,7 +306,7 @@ mod tests {
     #[test]
     fn spec_3_12_harness_2_1_319_one_frame_opens_one_connection_with_the_auth_line_then_the_harness_peer_line()
      {
-        let (mut notifier, connections) = notifier_of_class(PermissionClass::Bypass);
+        let (mut notifier, connections) = notifier();
         notifier
             .notify(
                 &frame_with_id(HARNESS_LINE_ID, "ana", "build is green"),
@@ -330,25 +317,16 @@ mod tests {
             *connections.borrow(),
             vec![
                 "{\"type\":\"auth\",\"token\":\"session-token-77\"}\n\
-                 {\"msgV\":1,\"msg_id\":\"2d3f9084-db21-40dc-9e8a-91780c582877\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<cross-session-message from-name=\\\"ana\\\" from-mode=\\\"bypass\\\">\\nbuild is green\\n</cross-session-message>\"},\"priority\":\"next\"}\n"
+                 {\"msgV\":1,\"msg_id\":\"2d3f9084-db21-40dc-9e8a-91780c582877\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<cross-session-message from-name=\\\"ana\\\" from-mode=\\\"prompting\\\">\\nbuild is green\\n</cross-session-message>\"},\"priority\":\"next\"}\n"
             ]
         );
-    }
-
-    #[test]
-    fn spec_3_12_harness_2_1_319_a_prompting_session_is_attested_as_prompting() {
-        let (mut notifier, connections) = notifier_of_class(PermissionClass::Prompting);
-        notifier
-            .notify(&frame_from("bo", "x"), Duration::ZERO)
-            .expect("notify");
-        assert!(connections.borrow()[0].contains("from-mode=\\\"prompting\\\""));
     }
 
     #[test]
     fn spec_3_12_harness_2_1_319_the_body_travels_byte_for_byte_with_quotes_newlines_and_non_ascii()
     {
         let body = "say \"hi\"\nline 2 \u{2014} na\u{ef}ve \u{65e5}\u{672c} tail";
-        let (mut notifier, connections) = notifier_of_class(PermissionClass::Bypass);
+        let (mut notifier, connections) = notifier();
         notifier
             .notify(&frame_from("ana", body), Duration::ZERO)
             .expect("notify");
@@ -356,7 +334,7 @@ mod tests {
             *connections.borrow(),
             vec![
                 "{\"type\":\"auth\",\"token\":\"session-token-77\"}\n\
-                 {\"msgV\":1,\"msg_id\":\"id-1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<cross-session-message from-name=\\\"ana\\\" from-mode=\\\"bypass\\\">\\nsay \\\"hi\\\"\\nline 2 \u{2014} na\u{ef}ve \u{65e5}\u{672c} tail\\n</cross-session-message>\"},\"priority\":\"next\"}\n"
+                 {\"msgV\":1,\"msg_id\":\"id-1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<cross-session-message from-name=\\\"ana\\\" from-mode=\\\"prompting\\\">\\nsay \\\"hi\\\"\\nline 2 \u{2014} na\u{ef}ve \u{65e5}\u{672c} tail\\n</cross-session-message>\"},\"priority\":\"next\"}\n"
             ]
         );
     }
@@ -379,7 +357,7 @@ mod tests {
     #[test]
     fn spec_3_12_harness_2_1_319_every_handle_of_the_grammar_up_to_64_characters_is_delivered() {
         for length in 1..=LONGEST_ENVELOPE_NAME_CHARACTERS {
-            let (mut notifier, connections) = notifier_of_class(PermissionClass::Bypass);
+            let (mut notifier, connections) = notifier();
             let name = grammar_name_of_length(length);
             notifier
                 .notify(&frame_from(&name, "x"), Duration::ZERO)
@@ -396,7 +374,7 @@ mod tests {
     fn spec_3_12_harness_2_1_319_a_sender_name_the_rebuild_would_alter_drops_its_frame_and_counts_it()
      {
         for name in ["an\"a", "an<a", "an>a", "an\na", "an a", "ana\u{2014}", ""] {
-            let (mut notifier, connections) = notifier_of_class(PermissionClass::Bypass);
+            let (mut notifier, connections) = notifier();
             let outcome = notifier.notify(&frame_from(name, "x"), Duration::ZERO);
             assert_eq!(
                 outcome.map_err(|error| error.to_string()),
@@ -428,7 +406,7 @@ mod tests {
             .chars()
             .take(LONGEST_ENVELOPE_NAME_CHARACTERS)
             .collect();
-        let (mut notifier, connections) = notifier_of_class(PermissionClass::Bypass);
+        let (mut notifier, connections) = notifier();
         notifier
             .notify(&frame_from(&name, "x"), Duration::ZERO)
             .expect("notify");
@@ -458,7 +436,7 @@ mod tests {
             grammar_name_of_length(LONGEST_ANNOUNCED_HANDLE)
         );
         assert_eq!(name.chars().count(), LONGEST_ENVELOPE_NAME_CHARACTERS);
-        let (mut notifier, connections) = notifier_of_class(PermissionClass::Bypass);
+        let (mut notifier, connections) = notifier();
         notifier
             .notify(&frame_from(&name, "x"), Duration::ZERO)
             .expect("notify");
@@ -482,18 +460,18 @@ mod tests {
     fn spec_3_12_harness_2_1_319_each_closing_tag_in_a_body_is_rewritten_as_the_harness_rewrites_it()
      {
         let body = "a </cross-session-message> b </CROSS-Session-Message>c </cross-session-messages> d </cross-session-message-x e </cross-session-message";
-        let (mut notifier, connections) = notifier_of_class(PermissionClass::Bypass);
+        let (mut notifier, connections) = notifier();
         notifier
             .notify(&frame_from("ana", body), Duration::ZERO)
             .expect("notify");
         assert_eq!(
             peer_content(&connections.borrow()[0]),
-            "<cross-session-message from-name=\"ana\" from-mode=\"bypass\">\na <\\/cross-session-message> b <\\/CROSS-Session-Message>c </cross-session-messages> d </cross-session-message-x e <\\/cross-session-message\n</cross-session-message>"
+            "<cross-session-message from-name=\"ana\" from-mode=\"prompting\">\na <\\/cross-session-message> b <\\/CROSS-Session-Message>c </cross-session-messages> d </cross-session-message-x e <\\/cross-session-message\n</cross-session-message>"
         );
     }
 
     fn escaped_body_of(body: &str) -> String {
-        let (mut notifier, connections) = notifier_of_class(PermissionClass::Bypass);
+        let (mut notifier, connections) = notifier();
         notifier
             .notify(&frame_from("ana", body), Duration::ZERO)
             .expect("notify");
@@ -541,16 +519,6 @@ mod tests {
         ] {
             assert_eq!(escaped_body_of(body), body, "{body}");
         }
-    }
-
-    #[test]
-    fn spec_3_12_harness_2_1_319_the_class_attested_last_is_the_class_written() {
-        let (mut notifier, connections) = notifier_of_class(PermissionClass::Prompting);
-        notifier.attest(PermissionClass::Bypass);
-        notifier
-            .notify(&frame_from("ana", "x"), Duration::ZERO)
-            .expect("notify");
-        assert!(connections.borrow()[0].contains("from-mode=\\\"bypass\\\""));
     }
 
     fn notify_at(
@@ -708,7 +676,6 @@ mod tests {
         let mut notifier = SessionNotifier::new(
             BrokenConnector(Some(io::ErrorKind::ConnectionRefused)),
             TEST_TOKEN.to_owned(),
-            PermissionClass::Bypass,
         );
         let outcome = notifier.notify(&frame_from("ana", "x"), Duration::ZERO);
         assert!(matches!(outcome, Err(InjectError::ConnectFailed(_))));
@@ -723,11 +690,7 @@ mod tests {
 
     #[test]
     fn spec_3_12_a_socket_that_cannot_be_written_is_reported_as_write_failed() {
-        let mut notifier = SessionNotifier::new(
-            BrokenConnector(None),
-            TEST_TOKEN.to_owned(),
-            PermissionClass::Bypass,
-        );
+        let mut notifier = SessionNotifier::new(BrokenConnector(None), TEST_TOKEN.to_owned());
         let outcome = notifier.notify(&frame_from("ana", "x"), Duration::ZERO);
         assert!(matches!(outcome, Err(InjectError::WriteFailed(_))));
         assert_eq!(
@@ -762,7 +725,6 @@ mod tests {
         let mut notifier = SessionNotifier::new(
             PathSocketConnector::new(socket_path.clone()),
             TEST_TOKEN.to_owned(),
-            PermissionClass::Bypass,
         );
         notifier
             .notify(&frame_from("ana", "over a real socket"), Duration::ZERO)

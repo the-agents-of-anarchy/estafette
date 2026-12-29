@@ -14,14 +14,12 @@ use crate::discover::{
 use crate::dropped_frames::DroppedFrames;
 use crate::inbox_client::InboxNotReached;
 use crate::owned_entry::check_runtime_directory;
-use crate::permission_class::PermissionClass;
 use estafette_private_entry::EntryFacts;
 use estafette_trace::{KEY_VARIABLE, MESSAGING_SOCKET_VARIABLE, Tracing};
 
 /// The file name of the bridge's executable.
 pub const BRIDGE_EXECUTABLE_NAME: &str = "estafette-bridge-claude";
 const DROPPED_FRAMES_SUFFIX: &str = ".dropped-frames";
-const PERMISSION_CLASS_SUFFIX: &str = ".permission-class";
 pub const RUN_SUBCOMMAND: &str = "run";
 /// The flag of `run` that starts a bridge without a trace.
 pub const NO_DEBUG_FLAG: &str = "--no-debug";
@@ -80,7 +78,6 @@ pub struct DoctorReport {
     socket_path_exists: Verdict,
     no_refuse_applies: Verdict,
     binary_process_found: Verdict,
-    pub attested_class: Option<PermissionClass>,
     pub dropped_frames: Option<DroppedFrames>,
 }
 
@@ -105,7 +102,6 @@ impl DoctorReport {
             socket_path_exists,
             no_refuse_applies,
             binary_process_found,
-            attested_class: _,
             dropped_frames: _,
         } = self;
         [
@@ -150,10 +146,6 @@ impl fmt::Display for DoctorReport {
                 }
             }
         }
-        match self.attested_class {
-            Some(class) => writeln!(formatter, "attested permission class: {class}")?,
-            None => writeln!(formatter, "attested permission class: unknown")?,
-        }
         match self.dropped_frames {
             Some(dropped) => write!(formatter, "dropped frames: {dropped}"),
             None => write!(formatter, "dropped frames: unknown"),
@@ -187,24 +179,15 @@ pub struct DoctorInputs {
     pub bridge_refusal: Option<String>,
 }
 
-/// Names a state file of the bridge of one harness process, by its suffix, inside the temporary directory.
-fn bridge_state_path(temporary_dir: &Path, harness_pid: Pid, suffix: &str) -> PathBuf {
-    temporary_dir.join(format!("{BRIDGE_EXECUTABLE_NAME}-{harness_pid}{suffix}"))
-}
-
-/// Names the file in which the bridge of this harness process keeps its count of dropped frames.
+/// Names the file inside the temporary directory in which the bridge of this harness process keeps its count of dropped frames.
 #[must_use]
 pub fn dropped_frames_path(temporary_dir: &Path, harness_pid: Pid) -> PathBuf {
-    bridge_state_path(temporary_dir, harness_pid, DROPPED_FRAMES_SUFFIX)
+    temporary_dir.join(format!(
+        "{BRIDGE_EXECUTABLE_NAME}-{harness_pid}{DROPPED_FRAMES_SUFFIX}"
+    ))
 }
 
-/// Names the file in which the bridge of this harness process keeps the permission class it attests.
-#[must_use]
-pub fn permission_class_path(temporary_dir: &Path, harness_pid: Pid) -> PathBuf {
-    bridge_state_path(temporary_dir, harness_pid, PERMISSION_CLASS_SUFFIX)
-}
-
-/// Judges the wiring of the bridge to this session from what the environment, the settings files, the process table and the bridge's state files show.
+/// Judges the wiring of the bridge to this session from what the environment, the settings files, the process table and the bridge's state file show.
 #[must_use]
 pub fn run_doctor(
     inputs: &DoctorInputs,
@@ -262,14 +245,6 @@ pub fn run_doctor(
             ),
             Err(cause) => Verdict::Failed(cause.clone()),
         },
-        attested_class: harness_pid
-            .and_then(|pid| {
-                read_state_file(&permission_class_path(
-                    &inputs.runtime_inputs.temporary_dir,
-                    pid,
-                ))
-            })
-            .and_then(|text| PermissionClass::from_class_name(&text)),
         dropped_frames: harness_pid
             .and_then(|pid| {
                 read_state_file(&dropped_frames_path(
@@ -996,17 +971,8 @@ mod tests {
     const DROPPED_FRAMES_FILE_OF_HARNESS_100: &str =
         "/var/tmp/estafette-bridge-claude-100.dropped-frames";
 
-    const PERMISSION_CLASS_FILE_OF_HARNESS_100: &str =
-        "/var/tmp/estafette-bridge-claude-100.permission-class";
-
-    fn read_only_the_state_files_of_harness_100(path: &Path) -> Option<String> {
-        if path == Path::new(DROPPED_FRAMES_FILE_OF_HARNESS_100) {
-            Some("3 1 2\n".to_owned())
-        } else if path == Path::new(PERMISSION_CLASS_FILE_OF_HARNESS_100) {
-            Some("bypass\n".to_owned())
-        } else {
-            None
-        }
+    fn read_only_the_state_file_of_harness_100(path: &Path) -> Option<String> {
+        (path == Path::new(DROPPED_FRAMES_FILE_OF_HARNESS_100)).then(|| "3 1 2\n".to_owned())
     }
 
     fn no_such_entry(_: &Path) -> io::Result<EntryFacts> {
@@ -1022,7 +988,7 @@ mod tests {
             inputs,
             processes,
             &no_such_text,
-            &read_only_the_state_files_of_harness_100,
+            &read_only_the_state_file_of_harness_100,
             &no_such_entry,
             &|_| Ok(()),
         )
@@ -1246,7 +1212,7 @@ mod tests {
             &inputs,
             &UnreadableProcessTable,
             &no_such_text,
-            &read_only_the_state_files_of_harness_100,
+            &read_only_the_state_file_of_harness_100,
             &no_such_entry,
             &|_| Ok(()),
         );
@@ -1280,7 +1246,6 @@ mod tests {
                 notice_not_written: 2
             })
         );
-        assert_eq!(report.attested_class, Some(PermissionClass::Bypass));
     }
 
     fn binary_process_verdict_when_the_runtime_directory_is(
@@ -1305,7 +1270,7 @@ mod tests {
             &inputs,
             &processes,
             &no_such_text,
-            &read_only_the_state_files_of_harness_100,
+            &read_only_the_state_file_of_harness_100,
             &facts_of_the_runtime_directory,
             &|_| Ok(()),
         );
@@ -1380,7 +1345,7 @@ mod tests {
             &inputs,
             &processes,
             &no_such_text,
-            &read_only_the_state_files_of_harness_100,
+            &read_only_the_state_file_of_harness_100,
             &|_: &Path| Err(io::ErrorKind::PermissionDenied.into()),
             &|_| Ok(()),
         );
@@ -1408,7 +1373,7 @@ mod tests {
             &inputs,
             &processes,
             &no_such_text,
-            &read_only_the_state_files_of_harness_100,
+            &read_only_the_state_file_of_harness_100,
             &no_such_entry,
             reach_inbox,
         )
@@ -1644,7 +1609,6 @@ mod tests {
              FAIL  socket path exists: CLAUDE_CODE_MESSAGING_SOCKET is not set: this session has no messaging socket\n\
              ok    settings let messages in\n\
              ok    binary process found\n\
-             attested permission class: bypass\n\
              dropped frames: 6 (rate limit 3, sender name refused 1, notice not written 2)"
         );
     }
@@ -1678,28 +1642,6 @@ mod tests {
                 notice_not_written: 6
             })
         );
-    }
-
-    #[test]
-    fn spec_3_12_harness_2_1_319_doctor_reports_an_unknown_class_when_the_bridge_left_no_readable_class()
-     {
-        let (inputs, processes) = healthy_session();
-        for text in [None, Some("default")] {
-            let report = run_doctor(
-                &inputs,
-                &processes,
-                &no_such_text,
-                &|_: &Path| text.map(str::to_owned),
-                &no_such_entry,
-                &|_| Ok(()),
-            );
-            assert_eq!(report.attested_class, None);
-            assert!(
-                report
-                    .to_string()
-                    .contains("attested permission class: unknown\n")
-            );
-        }
     }
 
     fn harness_with_arguments(arguments: &[&str]) -> ProcessEntry {

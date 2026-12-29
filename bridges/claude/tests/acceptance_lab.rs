@@ -10,7 +10,6 @@ use common::{
     BRIDGE_STDERR_FILE, CONFIG_HOME, Fixture, bridge_alive_line_stamped_from, bridge_events_lines,
     watch_each_file_in,
 };
-use estafette_bridge_claude::permission_class::PermissionClass;
 use estafette_trace_reader::TraceLine;
 use file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
 use serde_json::Value;
@@ -27,13 +26,8 @@ type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 const INVITATION_VARIABLE: &str = "ESTAFETTE_ACCEPTANCE_INVITATION";
 const SESSION_SOCKET_VARIABLE: &str = "ESTAFETTE_ACCEPTANCE_CLAUDE_SOCKET";
 const SESSION_TOKEN_VARIABLE: &str = "ESTAFETTE_ACCEPTANCE_CLAUDE_TOKEN";
-const SESSION_EXPECTED_PERMISSION_MODE_VARIABLE: &str =
-    "ESTAFETTE_ACCEPTANCE_CLAUDE_EXPECTED_PERMISSION_MODE";
 const SESSION_DEBUG_LOG_VARIABLE: &str = "ESTAFETTE_ACCEPTANCE_CLAUDE_DEBUG_LOG";
 const SESSION_TRANSCRIPT_VARIABLE: &str = "ESTAFETTE_ACCEPTANCE_CLAUDE_TRANSCRIPT";
-const CLAUDE_CONFIG_DIRECTORY: &str = "claude-config";
-const SESSIONS_DIRECTORY: &str = "sessions";
-const PROJECTS_DIRECTORY: &str = "projects";
 const JOINED_NETWORKS_DIRECTORY: &str = "estafette/networks";
 const FIELD_SEPARATOR: char = '\t';
 const PEER_ATTACHED_FIELD: usize = 2;
@@ -42,6 +36,7 @@ const ATTACHED_FLAG: &str = "true";
 const HELD_LINE_MARKER: &str = "held inbound peer message";
 const DELIVERED_LINE_MARKER: &str = "[uds-messaging] Routed user message to queue";
 const PEER_ORIGIN_KIND: &str = "peer";
+const SPEC_SENDER_CLASS: &str = "prompting";
 const NETWORK_CONFIG_EXTENSION: &str = "toml";
 const SENDER_HANDLE: &str = "operator";
 const BODY: &str = "ACCEPTANCE-HELLO";
@@ -138,7 +133,6 @@ fn joined_network_name(root: &Path) -> io::Result<String> {
 struct ReceivingSession {
     socket: PathBuf,
     token: String,
-    expected_permission_mode: String,
     debug_log: PathBuf,
     transcript: PathBuf,
 }
@@ -148,14 +142,9 @@ impl ReceivingSession {
         Ok(Self {
             socket: required_variable(SESSION_SOCKET_VARIABLE)?.into(),
             token: required_variable(SESSION_TOKEN_VARIABLE)?,
-            expected_permission_mode: required_variable(SESSION_EXPECTED_PERMISSION_MODE_VARIABLE)?,
             debug_log: required_variable(SESSION_DEBUG_LOG_VARIABLE)?.into(),
             transcript: required_variable(SESSION_TRANSCRIPT_VARIABLE)?.into(),
         })
-    }
-
-    fn class(&self) -> PermissionClass {
-        PermissionClass::from_permission_mode(&self.expected_permission_mode)
     }
 }
 
@@ -338,40 +327,11 @@ fn attach_failure_text(
     )
 }
 
-/// Gives the bridge, which serves this test process, a registry entry and the project transcripts of the receiving session.
-fn point_bridge_registry_at_session(
-    fixture: &mut Fixture,
-    session: &ReceivingSession,
-) -> Outcome<()> {
-    let config_dir = fixture.root.join(CLAUDE_CONFIG_DIRECTORY);
-    fs::create_dir_all(config_dir.join(SESSIONS_DIRECTORY))?;
-    let session_id = session
-        .transcript
-        .file_stem()
-        .and_then(OsStr::to_str)
-        .ok_or("the transcript path has no file name")?;
-    let projects_directory = session
-        .transcript
-        .parent()
-        .and_then(Path::parent)
-        .ok_or("the transcript path has no project directory")?;
-    fs::write(
-        config_dir
-            .join(SESSIONS_DIRECTORY)
-            .join(format!("{}.json", std::process::id())),
-        serde_json::json!({ "sessionId": session_id }).to_string(),
-    )?;
-    std::os::unix::fs::symlink(projects_directory, config_dir.join(PROJECTS_DIRECTORY))?;
-    fixture.claude_config_dir = Some(config_dir);
-    Ok(())
-}
-
 struct Scenario {
     message_id: String,
     bridge_events: Vec<TraceLine>,
     debug_log: String,
     records: Vec<Value>,
-    class: PermissionClass,
 }
 
 /// How many lines of the bridge's events are of the event and name the message.
@@ -393,7 +353,6 @@ fn deliver_through_bridge(body: &str, stored_body: &str) -> Outcome<Scenario> {
     let mut fixture = Fixture::new()?;
     fixture.messaging_socket.clone_from(&session.socket);
     fixture.messaging_token.clone_from(&session.token);
-    point_bridge_registry_at_session(&mut fixture, &session)?;
     fixture.run_estafette_successfully(&["network", "join", &invitation])?;
     let network = joined_network_name(&fixture.root)?;
     fixture.run_estafette_successfully(&["create-card", &network, &card])?;
@@ -451,7 +410,6 @@ fn deliver_through_bridge(body: &str, stored_body: &str) -> Outcome<Scenario> {
         bridge_events: bridge_events_lines(&traces)?,
         debug_log: text_appended_since(&session.debug_log, debug_log_offset)?,
         records: peer_records_with_body(&transcript, stored_body),
-        class: session.class(),
     })
 }
 
@@ -489,7 +447,7 @@ fn assert_one_peer_message_arrived_without_a_hold(scenario: &Scenario) {
         );
         assert_eq!(
             record.pointer("/origin/fromMode"),
-            Some(&Value::from(scenario.class.to_string())),
+            Some(&Value::from(SPEC_SENDER_CLASS)),
             "{record}"
         );
     }

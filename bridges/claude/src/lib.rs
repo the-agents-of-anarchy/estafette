@@ -14,7 +14,6 @@ pub mod inbox_client;
 pub mod inject;
 pub mod owned_entry;
 pub mod peer_process;
-pub mod permission_class;
 mod ratelimit;
 #[cfg(test)]
 #[path = "../../../core/tests/common/remove_scratch.rs"]
@@ -24,7 +23,6 @@ mod remove_scratch;
 mod scratch_removal;
 #[cfg(test)]
 mod seeded;
-pub mod session_files;
 #[cfg(test)]
 #[path = "../../../core/tests/common/this_process_directory.rs"]
 mod this_process_directory;
