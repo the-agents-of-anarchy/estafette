@@ -167,8 +167,9 @@ impl RelayLooks {
 #[cfg(test)]
 pub(in crate::node) mod tests {
     use super::*;
+    use crate::node::known_hosts::tests::hosts_at;
     use crate::node::presence::tests::{
-        LARGEST_STEP_MS, PROPERTY_CASES, RELAY_POOL, SPEC_RELAY_LOSS_WAIT, relay_url,
+        HOST_SEED, LARGEST_STEP_MS, PROPERTY_CASES, RELAY_POOL, SPEC_RELAY_LOSS_WAIT, relay_url,
     };
     use crate::seeded_draws::Draws;
     use std::num::NonZeroU64;
@@ -204,6 +205,32 @@ pub(in crate::node) mod tests {
                 }),
             })
             .collect()
+    }
+
+    /// Spec/each-host-is-known-by-itself.md, point 2: a loss speaks of the moment it was seen, so a relay that answered a look before the relay-loss wait ran out stays in use.
+    #[test]
+    fn each_host_is_known_by_itself_2_a_relay_that_answers_within_the_500_ms_after_its_loss_was_seen_stays_in_use()
+     {
+        let relay = relay_url(RELAY_POOL[0]);
+        let known_hosts = hosts_at(&[(HOST_SEED, RELAY_POOL[0])]);
+        let home = [HomeRelay {
+            url: relay.clone(),
+            connected: false,
+        }];
+        let mut watch = RelayLossWatch::default();
+        let seen_lost = Instant::now();
+        let answered = later_by(seen_lost, Duration::from_millis(200));
+        let wait_over = later_by(seen_lost, SPEC_RELAY_LOSS_WAIT);
+
+        watch.observe(&home, seen_lost);
+        known_hosts.take_relay_word(&word_on(&relay, RelaySaying::Answered, answered), answered);
+        let lost = watch.lost_relays(&home, wait_over);
+        assert_eq!(lost.len(), 1);
+        for word in &lost {
+            known_hosts.take_relay_word(word, wait_over);
+        }
+
+        assert!(known_hosts.relays()[&relay].is_in_use);
     }
 
     #[test]

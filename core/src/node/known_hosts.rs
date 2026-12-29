@@ -1459,7 +1459,7 @@ pub(super) mod tests {
     const SPEC_PAUSES_BETWEEN_LOOKS_S: [u64; 5] = [5, 10, 20, 30, 30];
 
     /// The known hosts of a configuration that names each seed's host at the relay.
-    fn hosts_at(relays: &[(u8, &str)]) -> KnownHosts {
+    pub(in crate::node) fn hosts_at(relays: &[(u8, &str)]) -> KnownHosts {
         let hosts = relays
             .iter()
             .map(|&(seed, relay)| Host {

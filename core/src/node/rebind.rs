@@ -871,7 +871,7 @@ pub(super) mod tests {
     use tokio::task::JoinHandle;
     use tokio::time::{Instant, timeout};
 
-    use super::{MemberJoins, PresenceLoop, RebindSchedule};
+    use super::{EndedLook, MemberJoins, PresenceLoop, RebindSchedule};
     use crate::card::PublicMapping;
     use crate::clock::{
         MILLIS_PER_SECOND, MonotonicClock, MonotonicTime, RuntimeClock, WorldInstant, later_by,
@@ -5281,6 +5281,11 @@ pub(super) mod tests {
             )
             .await
             .or_fail_the_test();
+            self.follows(look).await
+        }
+
+        /// Whether the ended look before a rebind held the rebind back, the loop it leaves given with it.
+        async fn follows(self: Box<Self>, look: EndedLook) -> (Box<Self>, bool) {
             let flow = answered_within(
                 REBIND_ENDS_WITHIN,
                 "what follows the look before a rebind",
@@ -5423,6 +5428,55 @@ pub(super) mod tests {
         };
         assert!(!presence_loop.holds(&relay));
         assert!(presence_loop.rebinding.is_holding_back());
+        drop(scratch);
+    }
+
+    /// Spec/each-host-is-known-by-itself.md, points 2 and 4: an answer speaks of the moment it came, so a relay lost while the look before a rebind waited for it, and answering after that, is in the relay map and has the rebind go ahead.
+    #[tokio::test]
+    async fn each_host_is_known_by_itself_2_a_relay_that_answers_after_it_was_lost_in_the_look_before_a_rebind_has_it_go_ahead()
+     {
+        const HANDSHAKE: Duration = Duration::from_secs(2);
+        const LOST_AFTER: Duration = Duration::from_secs(1);
+        let scratch = Scratch::new("lost-then-answered").await;
+        let clock = StandingClock::standing_an_hour_ahead();
+        let relay = relay_url(LIVE_RELAY);
+        let probe = answering_after(&clock, HANDSHAKE);
+        let mut presence_loop = loop_knowing_relays(
+            &scratch,
+            &clock,
+            &[(LIVE_HOST_SEED, LIVE_RELAY)],
+            first_member_asking(probe),
+        )
+        .await;
+        member_neighbor_of(&mut presence_loop).await;
+        clock.move_forward(SPEC_DEAF_TIMEOUT);
+        let mut presence_loop = rebind_called_on(presence_loop).await;
+        let known_hosts = Arc::clone(&presence_loop.known_hosts);
+        let answers_at = later_by(clock.now(), HANDSHAKE);
+
+        let ((), look) = tokio::join!(
+            async {
+                clock
+                    .asked_to_wake("the answer of the slow relay", answers_at)
+                    .await;
+                clock.move_forward(LOST_AFTER);
+                known_hosts.take_relay_word(
+                    &word_on(&relay, RelaySaying::Lost, clock.now()),
+                    clock.now(),
+                );
+                assert!(!known_hosts.relays()[&relay].is_in_use);
+                clock.move_late_past(answers_at);
+            },
+            answered_within(
+                PAYLOAD_WAIT,
+                "end of the look before a rebind",
+                presence_loop.rebinding.look_ended(),
+            ),
+        );
+        let (presence_loop, is_held) = presence_loop.follows(look.or_fail_the_test()).await;
+
+        assert!(!is_held);
+        assert!(presence_loop.holds(&relay));
         drop(scratch);
     }
 
