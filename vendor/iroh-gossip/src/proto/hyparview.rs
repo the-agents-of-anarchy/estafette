@@ -1298,6 +1298,18 @@ mod tests {
     }
 
     #[test]
+    fn a_peer_that_goes_on_to_list_a_full_member_is_told_again_once_it_had_time_to_read_the_first_word(
+    ) {
+        let mut member = member_with_neighbors(5, 0);
+        let time_is_over = timer_of_the_answer(&mut member, InEvent::ListedBy(GUEST));
+        written_to_the_guest_at(&mut member, time_is_over);
+
+        let told_again = written_to_the_guest_at(&mut member, InEvent::ListedBy(GUEST));
+
+        assert!(matches!(told_again.last(), Some(Message::Disconnect(_))));
+    }
+
+    #[test]
     fn a_member_whose_join_is_never_answered_asks_a_peer_it_knows() {
         let mut member = member_with_neighbors(0, 0);
         let overdue = timer_of_the_answer(&mut member, InEvent::RequestJoin(1));
