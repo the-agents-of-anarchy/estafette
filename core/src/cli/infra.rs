@@ -1661,6 +1661,16 @@ mod tests {
             host: &BoundEndpoint,
             report: RunRecord,
         ) -> Self {
+            Self::subscribed(seed, Some(host), report).await
+        }
+
+        /// A peer subscribed to the topic through nobody that reports its events to the record.
+        async fn alone(seed: u8, report: RunRecord) -> Self {
+            Self::subscribed(seed, None, report).await
+        }
+
+        /// A peer subscribed to the topic through the host, if one is given, that reports its events to the record.
+        async fn subscribed(seed: u8, host: Option<&BoundEndpoint>, report: RunRecord) -> Self {
             let endpoint = NodeEndpoint::bind(
                 secret_key(seed),
                 *network_keys().gate_key(),
@@ -1675,7 +1685,9 @@ mod tests {
             )
             .await
             .unwrap();
-            endpoint.replace_address(host.addr());
+            if let Some(host) = host {
+                endpoint.replace_address(host.addr());
+            }
             let gossip = endpoint.endpoint().spawn_gossip();
             let router = endpoint
                 .endpoint()
@@ -1684,7 +1696,7 @@ mod tests {
                 &gossip,
                 network_keys(),
                 secret_key(OWNER_SEED).public(),
-                vec![host.id()],
+                host.map(BoundEndpoint::id).into_iter().collect(),
                 Arc::new(RuntimeClock),
             )
             .await
@@ -3224,7 +3236,13 @@ mod tests {
     /// How long a host hears nothing of another before it looks for it, and how long from one such look to the next (point 6 of `spec/each-host-is-known-by-itself.md`).
     const SPEC_SILENT_AFTER: Duration = Duration::from_secs(10);
     const SPEC_LOOKED_FOR_EVERY: Duration = Duration::from_secs(30);
+    /// How long a look for a silent host waits for its relay (point 6 there).
+    const SPEC_LOOK_BOUND: Duration = Duration::from_secs(10);
     const NEIGHBOR_DOWN_EVENT: &str = "gossip.neighbor_down";
+    const RELAY_PROBED_EVENT: &str = "transport.relay_probed";
+    const ANSWERED_FIELD: &str = "answered";
+    /// How long a test looks for a join that is not to come.
+    const NOBODY_JOINS_WITHIN: Duration = Duration::from_millis(500);
 
     /// Two running hosts that each found the other at its address, the way between them open until the test closes it.
     struct TwoHosts {
@@ -3282,12 +3300,36 @@ mod tests {
             }
         }
 
-        /// Opens the way between the hosts again.
-        fn meet_again(&self) {
+        /// Has each host find the other at its address again, though no relay answers yet.
+        fn find_each_other(&self) {
             for (at, other) in [(&self.first, &self.second), (&self.second, &self.first)] {
                 at.fed_lookup.set_endpoint_info(other.endpoint.addr());
             }
+        }
+
+        /// Has every relay answer from now on.
+        fn relays_answer(&self) {
             self.way_is_open.store(true, Ordering::SeqCst);
+        }
+
+        /// Every event each host recorded until a look told it that a relay answers or does not, as given.
+        async fn recorded_until_a_look_found(&mut self, answered: bool) -> Vec<RecordedEvent> {
+            let mut before = Vec::new();
+            for recorded in [&mut self.first_recorded, &mut self.second_recorded] {
+                let (recorded_before, _look) = recorded_until(
+                    recorded,
+                    RELAY_PROBED_EVENT,
+                    |fields| {
+                        crate::net::direct::tests::field(fields, ANSWERED_FIELD)
+                            == Some(&serde_json::Value::from(answered))
+                    },
+                    PEER_JOIN_WAIT,
+                )
+                .await
+                .or_fail_the_test();
+                before.extend(recorded_before);
+            }
+            before
         }
     }
 
@@ -3358,11 +3400,220 @@ mod tests {
         with_two_hosts("lost-each-other", async |hosts| {
             hosts.hear_each_other().await;
             hosts.part().await;
+            hosts.find_each_other();
+            hosts.relays_answer();
             hosts.clock.move_forward(SPEC_SILENT_AFTER);
-            hosts.meet_again();
-            hosts.clock.move_forward(SPEC_LOOKED_FOR_EVERY);
 
             hosts.hear_each_other().await;
+        })
+        .await;
+    }
+
+    /// Spec/each-host-is-known-by-itself.md, point 6: a host that another does not hear is dialed only once its relay has answered a look, whatever address it is known at.
+    #[tokio::test]
+    async fn each_host_is_known_by_itself_6_a_silent_host_is_dialed_only_once_its_relay_answers() {
+        with_two_hosts("dialed-once-answered", async |hosts| {
+            hosts.hear_each_other().await;
+            hosts.part().await;
+            hosts.find_each_other();
+            hosts.clock.move_forward(SPEC_SILENT_AFTER);
+            let mut before_an_answer = hosts.recorded_until_a_look_found(false).await;
+            hosts.relays_answer();
+            hosts.clock.move_forward(SPEC_LOOKED_FOR_EVERY);
+            before_an_answer.extend(hosts.recorded_until_a_look_found(true).await);
+
+            hosts.hear_each_other().await;
+
+            let opened = before_an_answer
+                .iter()
+                .filter(|(name, _fields)| *name == CONNECTION_OPENED_EVENT)
+                .count();
+            assert_eq!(opened, 0);
+        })
+        .await;
+    }
+
+    /// A host on a clock the test moves, a peer joined to it that hands it the second host's records, and every look at a relay it made, with how long after its start.
+    struct HostBesideAnother {
+        host: Bound,
+        clock: StandingClock,
+        recorded: tokio::sync::mpsc::UnboundedReceiver<RecordedEvent>,
+        peer: Peer,
+        looks: tokio::sync::watch::Receiver<Vec<(Duration, RelayUrl)>>,
+        relays_answer: tokio::sync::watch::Sender<bool>,
+        next_record: std::ops::RangeFrom<u64>,
+    }
+
+    impl HostBesideAnother {
+        /// Moves the clock by the span once the host waits to look for the second host at the reading it then stands at, and waits until it has begun so many looks.
+        async fn looks_again_after(&self, span: Duration, looks: usize) {
+            self.clock
+                .moved_by_the_span_a_waiter_waits("a look for the silent host", span)
+                .await;
+            self.has_begun(looks).await;
+        }
+
+        /// Waits until the host has begun so many looks.
+        async fn has_begun(&self, looks: usize) {
+            found_within(
+                TOLD_WITHIN,
+                &format!("look {looks} of the host"),
+                async || (self.looks.borrow().len() >= looks).then_some(()),
+            )
+            .await
+            .or_fail_the_test();
+        }
+
+        /// Moves the clock by the span and has the host take a record of the second host then.
+        async fn hears_the_second_host_after(&mut self, span: Duration) {
+            self.clock.move_forward(span);
+            let ts = self.next_record.next().unwrap();
+            self.peer
+                .topic
+                .broadcast(
+                    &secret_key(SECOND_HOST_SEED),
+                    host_record(SECOND_HOST_SEED, SPEC_SECOND_RELAY_URL, ts),
+                )
+                .await
+                .unwrap();
+            next_recorded_meeting(
+                &mut self.recorded,
+                PAYLOAD_ACCEPTED,
+                is_the_second_hosts_record,
+                HOST_LEARNED_WAIT,
+            )
+            .await
+            .or_fail_the_test();
+        }
+    }
+
+    /// Runs a host whose file names the hosts given, every relay of which leaves each look waiting until the test has it answer, and has the test do what it does with it.
+    async fn with_a_host_that_names(
+        named: Vec<Host>,
+        tag: &str,
+        test: impl AsyncFnOnce(&mut HostBesideAnother),
+    ) {
+        let scratch = Scratch::new(tag);
+        scratch.configure_network_with(named);
+        scratch.certify(HOST_SEED);
+        let seen = Seen::default();
+        let (stop, stopped) = stopped_on_signal();
+        let (record, recorded) = recorded_events();
+        let clock = StandingClock::standing_an_hour_ahead();
+        let started = clock.now();
+        let (look_begun, looks) = tokio::sync::watch::channel(Vec::new());
+        let (relays_answer, answering) = tokio::sync::watch::channel(false);
+        let check_relay = {
+            let clock = clock.clone();
+            answered_by(move |relay| {
+                look_begun.send_modify(|looks| {
+                    looks.push((clock.now().saturating_duration_since(started), relay));
+                });
+                let mut answering = answering.clone();
+                async move { answering.wait_for(|answers| *answers).await.is_ok() }
+            })
+        };
+        let plan = Plan {
+            stopped,
+            monotonic: clock.monotonic(),
+            check_relay,
+            ..Plan::new(HOST_SEED).reporting_to(record)
+        };
+
+        let ((_printed, outcome), ()) = tokio::join!(
+            Box::pin(run_planned(&scratch, plan, &seen)),
+            Box::pin(async {
+                let host = bound_host(&seen, 0).await;
+                let peer = Peer::joined_through(PEER_SEED, &host.endpoint).await;
+                let mut running = HostBesideAnother {
+                    host,
+                    clock,
+                    recorded,
+                    peer,
+                    looks,
+                    relays_answer,
+                    next_record: FROZEN_CLOCK_SECONDS..,
+                };
+                test(&mut running).await;
+                stop.send(()).unwrap();
+            })
+        );
+        outcome.unwrap();
+    }
+
+    /// Spec/each-host-is-known-by-itself.md, point 6: a host looks at the relay of another once it has not heard it for 10 seconds, or not since its own start, and every 30 seconds after that, a look that nothing answers ending after 10; each record of the other ends that until the next silence, and it never looks for itself.
+    #[tokio::test]
+    async fn each_host_is_known_by_itself_6_a_host_looks_for_another_after_10_s_without_a_record_then_every_30_s_until_it_hears_one()
+     {
+        let seconds = Duration::from_secs;
+        let itself_and_another = vec![
+            configured_host(HOST_SEED, SPEC_RELAY_URL),
+            configured_host(SECOND_HOST_SEED, SPEC_SECOND_RELAY_URL),
+        ];
+        with_a_host_that_names(itself_and_another, "looks-for-another", async |running| {
+            running.looks_again_after(SPEC_SILENT_AFTER, 1).await;
+            running.hears_the_second_host_after(seconds(2)).await;
+            running
+                .clock
+                .moved_by_the_span_a_waiter_waits("the end of the look", seconds(8))
+                .await;
+            running.looks_again_after(seconds(2), 2).await;
+            for later in [3, 9, 9, 9] {
+                running.hears_the_second_host_after(seconds(later)).await;
+            }
+            running.looks_again_after(SPEC_SILENT_AFTER, 4).await;
+            running
+                .clock
+                .moved_by_the_span_a_waiter_waits("the end of the look", SPEC_LOOK_BOUND)
+                .await;
+            running.looks_again_after(seconds(20), 5).await;
+
+            let looks = running.looks.borrow().clone();
+            let (own, for_the_second): (Vec<_>, Vec<_>) = looks
+                .into_iter()
+                .partition(|(_after, relay)| relay.as_str() == SPEC_RELAY_URL);
+            assert_eq!(
+                for_the_second
+                    .into_iter()
+                    .map(|(after, _relay)| after)
+                    .collect::<Vec<_>>(),
+                [10, 22, 62, 92].map(seconds)
+            );
+            assert_eq!(own.len(), 1, "why it does not reach its own relay: {own:?}");
+        })
+        .await;
+    }
+
+    /// Spec/each-host-is-known-by-itself.md, point 6: a record heard while a look is under way ends the search, so an answer that comes after it has nobody joined; the answer to a look in the next silence has the host join the topic through the other.
+    #[tokio::test]
+    async fn each_host_is_known_by_itself_6_a_relay_that_answers_after_its_host_was_heard_has_nobody_join_through_it()
+     {
+        with_a_host_that_names(Vec::new(), "heard-before-the-answer", async |running| {
+            let mut second = Peer::alone(SECOND_HOST_SEED, record_dropping_every_event()).await;
+            running.hears_the_second_host_after(Duration::ZERO).await;
+            running.looks_again_after(SPEC_SILENT_AFTER, 1).await;
+            running
+                .hears_the_second_host_after(Duration::from_secs(2))
+                .await;
+            running
+                .host
+                .fed_lookup
+                .set_endpoint_info(second.endpoint.endpoint().addr());
+
+            running.relays_answer.send(true).unwrap();
+            running
+                .clock
+                .asked_to_wake(
+                    "the next look, asked for once the answer was taken",
+                    later_by(running.clock.now(), SPEC_SILENT_AFTER),
+                )
+                .await;
+            let joined_at_the_late_answer = second.joined_within(NOBODY_JOINS_WITHIN).await;
+            running.clock.move_forward(SPEC_SILENT_AFTER);
+            running.has_begun(2).await;
+
+            assert!(!joined_at_the_late_answer);
+            assert!(second.joined_within(PEER_JOIN_WAIT).await);
         })
         .await;
     }
