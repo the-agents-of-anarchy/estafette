@@ -445,15 +445,7 @@ impl PresenceLoop {
             return;
         }
         let now = self.monotonic.now();
-        if let Err(failure) = NetworkTopic::join(
-            &self.gossip,
-            self.keys.clone(),
-            self.owner,
-            members,
-            Arc::clone(&self.monotonic),
-        )
-        .await
-        {
+        if let Err(failure) = self.topic.join_through(members).await {
             (self.report)(GossipEvent::TopicFailed(failure).into());
         }
         self.rebinding.asked(now);
