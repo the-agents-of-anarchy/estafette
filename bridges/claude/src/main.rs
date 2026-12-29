@@ -2167,6 +2167,29 @@ mod tests {
         assert_eq!(lock(&wiring.spawned).len(), 0);
     }
 
+    #[test]
+    fn a_bridge_that_cannot_read_the_sockets_of_its_runtime_directory_says_so_and_serves_on() {
+        let mut wiring = wiring();
+        wiring.effects.files.directories.insert(
+            PathBuf::from(RUNTIME_DIRECTORY_OF_WIRING),
+            Err(io::ErrorKind::PermissionDenied),
+        );
+        let polls = SnapshotSequence(RefCell::new(vec![
+            vec![harness_entry()],
+            vec![harness_entry(), mcp_binary(101)],
+            Vec::new(),
+        ]));
+
+        let outcome = ServingBridge::serve(HARNESS_PID, wiring.effects, &polls);
+
+        assert_eq!(outcome.ok(), Some(BridgeOutcome::SessionEnded));
+        assert_eq!(lock(&wiring.spawned).len(), 1);
+        assert_eq!(
+            lock(&wiring.errors).first().map(String::as_str),
+            Some("cannot inspect /run/user/1000/estafette-1000: permission denied")
+        );
+    }
+
     struct DirectoryLoosenedAtItsSecondPoll {
         entries: Arc<Mutex<BTreeMap<PathBuf, EntryFacts>>>,
         polls: SnapshotSequence,
@@ -2823,8 +2846,11 @@ mod tests {
             }
         }
 
-        fn socket_files(&self, _runtime_directory: &Path) -> io::Result<Vec<SocketFile>> {
-            Ok(Vec::new())
+        fn socket_files(&self, runtime_directory: &Path) -> io::Result<Vec<SocketFile>> {
+            match self.directories.get(runtime_directory) {
+                Some(Err(kind)) => Err(io::Error::from(*kind)),
+                _ => Ok(Vec::new()),
+            }
         }
 
         fn exists(&self, path: &Path) -> bool {
