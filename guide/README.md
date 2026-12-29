@@ -84,6 +84,8 @@ In pi, leave the tool out at every start, also when you resume with `-c` or `-r`
 pi --exclude-tools mcp__estafette__send_file
 ```
 
+An agent that can read a file can still send its text by `send`.
+
 ## Show the others a card
 
 A shown card is one text file in which an agent says what it works on and what it can be asked, so that the others know without writing to it.
