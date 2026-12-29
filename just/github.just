@@ -1,6 +1,6 @@
 at_github_status_without_answer := "97"
 at_github_seconds_between_asks := "10"
-at_github_seconds_waited_for_answer := "2400"
+at_github_seconds_waited_for_answer := "2340"
 
 [doc("Run a recipe of this project on GitHub's Linux machines over this worktree's tree as it stands, and end with the exit status it had there: just at-github <recipe> <arguments>. Reads the worktree, uncommitted changes and new files that git does not ignore included, and the current branch. Pushes by force to origin, which is public, one commit of that tree as try/<branch>, leaving index, branch and worktree as they are; waits for the answer in tried/<branch> and prints its log. Refuses a HEAD on no branch; where it refuses, where origin refuses the push, where a later push takes try/<branch> and where no answer comes in time, it says what stands and ends with a status that no recipe uses")]
 [group('verify')]
@@ -22,11 +22,10 @@ at-github recipe *arguments:
     git push --quiet --force origin "$commit:refs/heads/try/$branch" \
         || end_without_answer "origin refused the push of $commit to try/$branch; nothing runs"
     printf 'at-github: pushed %s as try/%s, waiting for its answer in tried/%s\n' "$commit" "$branch" "$branch" >&2
-    git_said=""
     SECONDS=0
     while (( SECONDS < {{ at_github_seconds_waited_for_answer }} )); do
         sleep {{ at_github_seconds_between_asks }}
-        if git_said="$(git fetch --quiet --no-tags origin "refs/heads/tried/$branch" 2>&1)"; then
+        if git fetch --quiet --no-tags origin "refs/heads/tried/$branch" 2>/dev/null; then
             read -r _ answered_commit _ status <<<"$(git log -1 --format=%s FETCH_HEAD)"
             if [[ "$answered_commit" == "$commit" ]]; then
                 git show FETCH_HEAD:log
@@ -39,4 +38,4 @@ at-github recipe *arguments:
         [[ "$pushed_tip" == "$commit"* ]] \
             || end_without_answer "try/$branch no longer holds $commit, so its run is ended and no answer will come"
     done
-    end_without_answer "no answer for $commit within {{ at_github_seconds_waited_for_answer }} seconds; it was pushed as try/$branch and its run may still be going; git last said: ${git_said:-nothing}"
+    end_without_answer "no answer for $commit within {{ at_github_seconds_waited_for_answer }} seconds; it was pushed as try/$branch and its run may still be going"
