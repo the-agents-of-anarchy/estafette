@@ -12,8 +12,7 @@ Members of this version talk with members of 0.5.0 and of 0.4.0, as tried on one
 - After a network's only host had been away, `peers` could miss members for half a minute or longer, and messages to them failed meanwhile. In tests with twelve members that reach each other only through the host, away for a minute, every list was whole within 10 seconds of its return.
 - When its only host came back, a large network sent far more than it needed. With thirty sessions, less than half as much now goes through the host.
 - Idle sessions kept connections that they no longer used, and sent more and more over them. In a test with twelve idle sessions, about a quarter less went through the host after ten minutes.
-- A message to a session that had just been started again could go to the one that had ended, and so take three seconds or more, or fail.
-- On a Mac, the bridge for Claude Code and the extension for pi took about 3 to 4 percent of a processor core for each open session, even an idle one. In a test, each now took less than half a percent.
+- On a Mac, the bridge for Claude Code and the extension for pi took a few percent of a processor core for each open session, even an idle one. In a test, each now took about a tenth of that.
 - In pi, a message that came as you left a session by `/new`, `/fork`, or `/clone` could be lost, though its sender read `delivered`. It now goes on to the next session and wakes it.
 - `pi -p` and `pi --mode json` could end with the answer to another agent's message in place of the one to your prompt. A message now wakes nobody there.
 - `estafette network add-host` and `estafette network certify` refused a host's line with a blank or a line end around it.
