@@ -441,6 +441,7 @@ impl Actor {
                         let peer_state = self.peers.get(&peer_id);
                         let is_active = matches!(peer_state, Some(PeerState::Active { .. }));
                         if !is_active {
+                            self.peers.remove(&peer_id);
                             self.handle_in_event(InEvent::PeerDisconnected(peer_id), Instant::now())
                                 .await;
                         }
@@ -606,6 +607,7 @@ impl Actor {
         {
             if conn.stable_id() == *active_conn_id {
                 debug!("active send connection closed, mark peer as disconnected");
+                self.peers.remove(&peer_id);
                 self.handle_in_event(InEvent::PeerDisconnected(peer_id), Instant::now())
                     .await;
             } else {
@@ -2471,6 +2473,8 @@ pub(crate) mod tests {
     const REST_OF_THE_SPAN: Duration = Duration::from_secs(10);
     const SEED_OF_THE_UNACKNOWLEDGED_TEST: u64 = 13;
     const SEED_OF_THE_PEER_HELD_STILL: u64 = 14;
+    const SEED_OF_THE_DIAL_IN_VAIN_TEST: u64 = 15;
+    const SEED_OF_THE_UNANSWERED_JOIN_TEST: u64 = 16;
     const SEED_OF_THE_SHUFFLE_ANSWER_TEST: u64 = 17;
     const PAST_THE_CUT_OF_THE_OLDER_SEND_LOOP: Duration = Duration::from_secs(6);
     const THE_LAST_BROADCAST: &[u8] = b"the last broadcast";
@@ -3092,6 +3096,31 @@ pub(crate) mod tests {
         stream.finish().unwrap();
     }
 
+    /// The word with which the peer leaves the topic, told to the member that asked it to join.
+    fn leave_of(peer: EndpointId, member: EndpointId, topic: TopicId) -> ProtoMessage {
+        let mut state = proto::State::new(
+            peer,
+            Default::default(),
+            Default::default(),
+            StdRng::seed_from_u64(1),
+        );
+        let now = Instant::now();
+        let joins = InEvent::Command(topic, ProtoCommand::Join(vec![]));
+        state.handle(joins, now, None).for_each(drop);
+        let asked = InEvent::RecvMessage(member, join_request_of(member, peer, topic));
+        state.handle(asked, now, None).for_each(drop);
+        let leaves = InEvent::Command(topic, ProtoCommand::Quit);
+        let leave = state
+            .handle(leaves, now, None)
+            .find_map(|out_event| match out_event {
+                OutEvent::SendMessage(_, message) if message.message.is_disconnect() => {
+                    Some(message)
+                }
+                _ => None,
+            });
+        leave.expect("a disconnect to the member")
+    }
+
     /// The shuffle that the origin starts on the topic, as the passer hands it on to the member.
     fn shuffle_handed_on(
         origin: &EndpointAddr,
@@ -3158,6 +3187,83 @@ pub(crate) mod tests {
         let answered_over = accepted_by(&origin).await;
         let answer = messages_until_the_stream_ends(&answered_over).await;
         assert_eq!(answer.len(), 1, "{answer:?}");
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn a_peer_first_dialed_in_vain_is_reached_later_and_told_nothing_that_waited_then() {
+        let (relay_map, _relay) = relay_running().await;
+        let rng = &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_DIAL_IN_VAIN_TEST);
+        let topic: TopicId = blake3::hash(b"dial_in_vain").into();
+        let member = RunningMember::start(rng, relay_map.clone()).await;
+        let peer = endpoint_online(rng, relay_map).await;
+        let (sender, _receiver) = member.subscribed(topic, vec![peer.id()]).await.split();
+        let dials_failed = &member.gossip.metrics().actor_tick_dialer_failure;
+        yield_until("the dial of a peer without an address fails", || {
+            dials_failed.get() == 1
+        })
+        .await;
+
+        let known = MemoryLookup::new();
+        known.add_endpoint_info(peer.addr());
+        member.endpoint.address_lookup().unwrap().add(known);
+        let joining = sender.join_peers(vec![peer.id()]);
+        within_close_bound("the second join to be taken up", joining)
+            .await
+            .unwrap();
+
+        let connection = accepted_by(&peer).await;
+        told(
+            &connection,
+            &leave_of(peer.id(), member.endpoint.id(), topic),
+        )
+        .await;
+        let heard = messages_until_the_stream_ends(&connection).await;
+        assert_eq!(heard.len(), 1, "{heard:?}");
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn a_peer_that_closed_its_connection_unanswered_is_dialed_anew() {
+        let (relay_map, _relay) = relay_running().await;
+        let rng = &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_UNANSWERED_JOIN_TEST);
+        let topic: TopicId = blake3::hash(b"unanswered_join").into();
+        let cancel = CancellationToken::new();
+        let starting =
+            Gossip::t_new_with_actor(rng, Default::default(), relay_map.clone(), &cancel);
+        let (gossip, actor, _accepting) = within_close_bound("a gossip member to start", starting)
+            .await
+            .unwrap();
+        let mut actor = ManualActorLoop::new(actor).await;
+        let peer = endpoint_online(rng, relay_map).await;
+        let known = MemoryLookup::new();
+        known.add_endpoint_info(peer.addr());
+        actor.endpoint.address_lookup().unwrap().add(known);
+        let peer_id = peer.id();
+        let accepting = task::spawn(async move { (accepted_by(&peer).await, peer) });
+        let subscribing = task::spawn(async move { gossip.subscribe(topic, vec![peer_id]).await });
+        actor
+            .steps_until("the peer is connected", |actor| {
+                !actor.connection_tasks.is_empty()
+            })
+            .await;
+        let (sender, _receiver) = subscribing.await.unwrap().unwrap().split();
+        let (unanswered, peer) = accepting.await.unwrap();
+        unanswered.close(NEIGHBOR_CLOSE_CODE.into(), b"the peer closes");
+        actor
+            .steps_until("the closed connection is seen", |actor| {
+                actor.connection_tasks.is_empty()
+            })
+            .await;
+
+        let _accepting_anew = task::spawn(async move { accepted_by(&peer).await });
+        sender.join_peers(vec![peer_id]).await.unwrap();
+
+        actor
+            .steps_until("the peer is connected anew", |actor| {
+                !actor.connection_tasks.is_empty()
+            })
+            .await;
     }
 
     /// The payload the member of the number broadcasts at the place among its broadcasts of the round.
