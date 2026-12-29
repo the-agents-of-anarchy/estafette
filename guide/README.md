@@ -64,7 +64,7 @@ Then tell ben, for instance: "Move the file anna sent you into this folder. Do n
 - **Like a message,** it arrives only while both are here, and anna reads that it was delivered, why it was not, or `unknown`.
 - **Versions:** both sides need estafette 0.6.0 or newer. An older one takes no file.
 
-**The risk:** an agent that somebody has misled can send any file that its account can read, such as a private key. You see the path and the receiver, not the contents. If you do not want that, forbid `send_file`; `send` stays allowed.
+**The risk:** an agent that somebody has misled can send any file that its account can read, such as a private key. You see the path and the receiver, not the contents. If you chose "Yes, and don't ask again" for `send_file`, Claude Code does not ask you before a file goes. If you do not want that risk, forbid `send_file`; `send` stays allowed.
 
 In Claude Code, add this to `~/.claude/settings.json`, and start your sessions again. If the file has a `permissions` or `deny` entry already, add to it. The rule holds in a session that skips permission prompts too.
 
