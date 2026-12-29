@@ -9,6 +9,7 @@ use super::handed_an_invitation::{
 };
 use super::*;
 use estafette::session_keys::HandedKey;
+use estafette::wire::Invitation;
 
 const KEY_VARIABLE: &str = "ESTAFETTE_KEY";
 /// The text that tells a member's key from a public one.
@@ -688,10 +689,22 @@ fn has_the_doctor_say_of_relays_and_peers_what_it_says_with_card_files_where_the
     }
 }
 
+/// The invitation of the tests with its host at the relay.
+fn invitation_to_a_host_at(relay: &str) -> Invitation {
+    let mut invitation = invitation();
+    for host in &mut invitation.hosts {
+        host.relay = WireRelayUrl::try_from(relay.to_owned()).unwrap();
+    }
+    invitation
+}
+
 #[test]
 fn has_the_doctor_say_of_a_named_host_what_it_says_with_card_files_where_the_variable_holds_no_key()
 {
-    let home = Home::empty("key-none-hosted").handed(&line_of(&invitation()));
+    let relay_nobody_listens_at =
+        format!("https://{}:{}/", Ipv4Addr::LOCALHOST, port_for_one_test());
+    let home = Home::empty("key-none-hosted")
+        .handed(&line_of(&invitation_to_a_host_at(&relay_nobody_listens_at)));
     let (_, unset) = home.diagnosed(&[]);
     let home = home.with_the_key_variable_at("anna");
 
@@ -700,7 +713,9 @@ fn has_the_doctor_say_of_a_named_host_what_it_says_with_card_files_where_the_var
     let relays = line_on(&report, "relays");
     assert_eq!(relays, line_on(&unset, "relays"));
     assert!(
-        relays.is_some_and(|line| line.starts_with(&format!("relays\tfail\t{FIRST_RELAY} "))),
+        relays.is_some_and(
+            |line| line.starts_with(&format!("relays\tfail\t{relay_nobody_listens_at} "))
+        ),
         "{report}"
     );
 }
