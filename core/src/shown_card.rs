@@ -6,7 +6,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use estafette_private_entry::open_without_waiting;
 use jiff::tz::TimeZone;
@@ -16,8 +16,9 @@ use tokio::task::{JoinHandle, spawn_blocking};
 
 use crate::argument_shown::path_shown_in_a_refusal;
 use crate::card::{DESCRIPTION_FIELD, OWN_PUBLIC_MAX_BYTES, PublicMapping};
-use crate::clock::{MonotonicTime, before_deadline, later_by};
+use crate::clock::MonotonicTime;
 use crate::local_time::local_time_text;
+use crate::waited_reading::{not_read_in_time, read_in_time};
 
 /// The field of the public mapping that holds what follows the first line of a card.
 pub(crate) const CARD_FIELD: &str = "card";
@@ -25,8 +26,6 @@ pub(crate) const CARD_FIELD: &str = "card";
 pub(crate) const WRITTEN_FIELD: &str = "written";
 /// How the name of a card's file ends.
 const CARD_FILE_NAME_ENDING: &str = "card.md";
-/// The longest a join, a start or the call of a tool waits for the end of a look at a card's file.
-const LOOK_ENDS_WITHIN: Duration = Duration::from_secs(5);
 /// The most bytes read of a card's file, a larger one being refused by its size, since any card has room for far fewer.
 const MOST_BYTES_READ: u64 = 1024 * 1024;
 /// The cause told of a file that no longer stood at its path once it was open.
@@ -167,7 +166,7 @@ struct Findings {
 }
 
 impl LinkedCard {
-    /// Links the file at the path whatever it holds now, keeping the refusal of a file that is no card or was not read within `LOOK_ENDS_WITHIN` on the clock.
+    /// Links the file at the path whatever it holds now, keeping the refusal of a file that is no card or was not read in time on the clock.
     pub async fn whatever_stands_at(
         path: PathBuf,
         time_zone: TimeZoneNow,
@@ -198,7 +197,7 @@ impl LinkedCard {
     /// Links the file at the path when it holds a card now.
     ///
     /// # Errors
-    /// `CardRefused` when the file is no card or was not read within `LOOK_ENDS_WITHIN` on the clock.
+    /// `CardRefused` when the file is no card or was not read in time on the clock.
     pub async fn good_at(
         path: PathBuf,
         time_zone: TimeZoneNow,
@@ -215,10 +214,10 @@ impl LinkedCard {
         Some(spawn_blocking(move || link.take(look.finding())))
     }
 
-    /// Looks at the file unless a look is under way, and waits for its end no longer than `LOOK_ENDS_WITHIN` on the clock.
+    /// Looks at the file unless a look is under way, and waits for its end no longer than a reading may take on the clock.
     pub(crate) async fn look_within_bound(&self, clock: &dyn MonotonicTime) {
         if let Some(look) = self.begin_look() {
-            before_deadline(clock, Some(later_by(clock.now(), LOOK_ENDS_WITHIN)), look).await;
+            read_in_time(clock, look).await;
         }
     }
 
@@ -294,10 +293,7 @@ impl Link {
         let mut findings = self.findings();
         if findings.is_look_under_way {
             findings.refusal = Some(self.refused_for(CardFault::Unreadable {
-                cause: format!(
-                    "it was not read within {} seconds",
-                    LOOK_ENDS_WITHIN.as_secs()
-                ),
+                cause: not_read_in_time(),
             }));
         }
     }

@@ -29,7 +29,7 @@ use tokio::time::Instant;
 use crate::argument_shown::shown_in_a_refusal;
 use crate::card::{DESCRIPTION_FIELD, PublicMapping};
 use crate::card_files::{CardFiles, MemberCard};
-use crate::clock::{MonotonicClock, before_deadline, later_by};
+use crate::clock::{MonotonicClock, MonotonicTime, before_deadline, later_by};
 use crate::config::{NetworkConfig, host_relay_url};
 use crate::crypto::GateKey;
 use crate::errors::{
@@ -37,7 +37,7 @@ use crate::errors::{
     PortNotLetGo,
 };
 use crate::event::{ClaimFailure, Event, InboxEvent, ProcessEvent, RunRecord, StateEvent};
-use crate::file_to_send::{FileNotSent, FileToSend};
+use crate::file_to_send::{FileFault, FileNotSent, FileToSend};
 use crate::handle::{AnnouncedHandle, Handle, LocalHandle, MAX_LOCAL_LENGTH};
 use crate::inbox::reading::{InboxReading, ReadingPlace};
 use crate::join_at_start::{ASKS_FOR_A_NAME_FOR, JoinAtStart, Overruled};
@@ -57,6 +57,7 @@ use crate::session_start::{SessionNetwork, SessionStart};
 use crate::shown_card::{
     CARD_FIELD, CardOfAMember, CardRefused, LinkedCard, TimeZoneNow, WRITTEN_FIELD,
 };
+use crate::waited_reading::{not_read_in_time, read_in_time};
 
 /// The server name of spec 3.10, given to the harness in the server info.
 const SERVER_NAME: &str = "estafette";
@@ -352,7 +353,7 @@ impl Server {
         let node = self.joined_node().await?;
         let MemberName(to) = input.to;
         refuse_to_send_to_oneself(&node, &to)?;
-        let file = read_apart_from_the_loop(input.path).await?;
+        let file = read_apart_from_the_loop(input.path, &*self.effects.node.monotonic).await?;
         let delivery = node.send_file(&to, file).await;
         self.told_ending(&node, to, delivery)
     }
@@ -850,21 +851,23 @@ fn tool_result(
     })
 }
 
-/// The file at the path, read on a thread of its own, so that a slow disk holds up no other call.
-async fn read_apart_from_the_loop(path: PathBuf) -> Result<FileToSend, ErrorCode> {
+/// The file at the path, read on a thread of its own, so that a slow disk holds up no other call, and refused where it was not read in time on the clock.
+async fn read_apart_from_the_loop(
+    path: PathBuf,
+    clock: &dyn MonotonicTime,
+) -> Result<FileToSend, ErrorCode> {
     let reading = {
         let path = path.clone();
         spawn_blocking(move || FileToSend::at(path))
     };
-    reading
-        .await
-        .unwrap_or_else(|unfinished| {
-            Err(FileNotSent {
-                path,
-                fault: io::Error::from(unfinished).into(),
-            })
-        })
-        .map_err(ErrorCode::FileNotSent)
+    let fault = match read_in_time(clock, reading).await {
+        Some(Ok(read)) => return read.map_err(ErrorCode::FileNotSent),
+        Some(Err(unfinished)) => io::Error::from(unfinished).into(),
+        None => FileFault::Unreadable {
+            cause: not_read_in_time(),
+        },
+    };
+    Err(ErrorCode::FileNotSent(FileNotSent { path, fault }))
 }
 
 /// The answer as the one block of text a tool result holds.
@@ -1925,9 +1928,9 @@ pub mod tests {
     use crate::test_clocks::{CLAIM_PAUSE_WAITER, StandingClock};
     use crate::test_relays::every_relay_answers;
     use crate::test_waits::{
-        BUILT_LOCK_RETRY_INTERVAL, OrFailTheTest, RecordedEvent, answered_within, found_within,
-        next_dial_from, record_dropping_every_event, recorded_events, recorded_until,
-        wall_clock_ms,
+        BUILT_LOCK_RETRY_INTERVAL, OrFailTheTest, RecordedEvent, StandingDisk, answered_within,
+        found_within, next_dial_from, record_dropping_every_event, recorded_events, recorded_until,
+        run_with_one_blocking_thread, wall_clock_ms,
     };
     use crate::trace::Clock;
     use crate::wire::{self, Payload, Request, Response, WIRE_LIMIT_BYTES};
@@ -3875,6 +3878,49 @@ pub mod tests {
         fn so_far(&self) -> Vec<String> {
             self.0.lock().unwrap().clone()
         }
+    }
+
+    #[test]
+    fn a_file_goes_to_a_member_point_4_a_file_that_the_disk_does_not_give_within_5_seconds_is_not_sent()
+     {
+        const SPEC_READ_ENDS_WITHIN: Duration = Duration::from_secs(5);
+        run_with_one_blocking_thread(async {
+            let _slot = node_slot().await;
+            let machine = Machine::new("file-held");
+            machine.create_card("amy", AMY_SEED);
+            let clock = StandingClockTellingAsks::standing_now();
+            let mut client = start_server(
+                &machine,
+                ServerPlan {
+                    monotonic: clock.monotonic(),
+                    ..ServerPlan::alone(FIRST_PROCESS_ID)
+                },
+            );
+            client.initialize().await;
+            let (joined, ()) = tokio::join!(
+                client.answer("join", json!({ "name": "amy" })),
+                moved_through_the_join_timeout(&clock),
+            );
+            let disk = StandingDisk::from_here_on();
+
+            let (refused, ()) = tokio::join!(
+                client.answer("send_file", json!({ "to": "bob", "path": "/etc/hostname" })),
+                clock.moved_to_the_wake_asked_a_span_past_a_reading(
+                    "the end of the read",
+                    SPEC_READ_ENDS_WITHIN
+                ),
+            );
+            disk.goes_on().await;
+
+            assert_eq!(joined["joined"], json!("amy"));
+            assert_eq!(
+                refused,
+                json!({
+                    "code": "bad_request",
+                    "message": "Nothing was sent: /etc/hostname cannot be read: it was not read within 5 seconds. Give the path of a file that you can read.",
+                })
+            );
+        });
     }
 
     #[tokio::test]

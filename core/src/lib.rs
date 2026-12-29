@@ -65,6 +65,7 @@ mod test_waits;
 mod this_process_directory;
 pub mod trace;
 mod transfer;
+mod waited_reading;
 #[cfg(test)]
 #[path = "../tests/common/wall_clock.rs"]
 mod wall_clock;
