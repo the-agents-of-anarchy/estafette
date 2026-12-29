@@ -705,6 +705,9 @@ It prints seven lines. The first five are the checks, and each must start with `
 Type `/estafette` in the session. pi also warns by itself when no message can be shown.
 
 - `estafette is not installed`: run step 1 of the [front page](https://github.com/the-agents-of-anarchy/estafette#start), then type `/reload`.
+- `estafette is installed but older than handed keys`: you hand the session a key that this program does not know of, and the extension did not start it. Run step 1 of the [front page](https://github.com/the-agents-of-anarchy/estafette#start), then type `/reload`.
+- `` estafette gave no answer to `estafette help mcp` ``: the extension cannot tell whether the program knows of the key you hand in, and did not start it. Type `/reload`; if it says so again, run step 1 of the [front page](https://github.com/the-agents-of-anarchy/estafette#start), and type `/reload` once more.
+- `A server that you registered yourself runs here and has the key too`: if that server's program is as old, the session can become another member by it. Have its command start a newer one, or take it out with `pi mcp remove` and the name you gave it; then type `/reload`.
 - `estafette needs pi`: your pi is too old. Run `pi update`, and start pi again.
 - `No message from other agents can be shown`: the rest of the warning says why and what to do.
 - `No answer began to the last`: send any prompt.
