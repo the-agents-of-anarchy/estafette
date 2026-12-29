@@ -18,6 +18,8 @@ use crate::proto::{PeerData, Scope};
 const DEFAULT_LATENCY_STATIC: Duration = Duration::from_millis(50);
 const DEFAULT_LATENCY_MIN: Duration = Duration::from_millis(10);
 const DEFAULT_LATENCY_MAX: Duration = Duration::from_millis(100);
+/// The time after which a dial that nobody answers fails.
+const DIAL_FAILS_AFTER: Duration = Duration::from_secs(10);
 
 /// Configuration for a [`Network`].
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -111,7 +113,7 @@ pub struct Network<PI, R> {
     time: Instant,
     tick: usize,
     peers: BTreeMap<PI, State<PI, R>>,
-    conns: BTreeSet<ConnId<PI>>,
+    held: BTreeSet<Hold<PI>>,
     events: VecDeque<(PI, TopicId, Event<PI>)>,
     latencies: BTreeMap<ConnId<PI>, Duration>,
     rng: R,
@@ -130,7 +132,7 @@ impl<PI, R> Network<PI, R> {
             config,
             queue: Default::default(),
             peers: Default::default(),
-            conns: Default::default(),
+            held: Default::default(),
             events: Default::default(),
             latencies: BTreeMap::new(),
             rng,
@@ -180,9 +182,14 @@ impl<PI: PeerIdentity + fmt::Display, R: Rng + SeedableRng> Network<PI, R> {
         sort(self.events().collect())
     }
 
-    /// Returns all active connections.
+    /// Returns all active connections, each until both of its peers have let go of it.
     pub fn conns(&self) -> Vec<(PI, PI)> {
-        sort(self.conns.iter().cloned().map(Into::into).collect())
+        let conns: BTreeSet<ConnId<PI>> = self
+            .held
+            .iter()
+            .map(|hold| ConnId::new(hold.holder, hold.other))
+            .collect();
+        conns.into_iter().map(Into::into).collect()
     }
 
     /// Queues and performs a command.
@@ -217,14 +224,11 @@ impl<PI: PeerIdentity + fmt::Display, R: Rng + SeedableRng> Network<PI, R> {
 
     /// Removes a peer, breaking all connections to other peers.
     pub fn remove(&mut self, peer: &PI) {
-        let remove_conns: Vec<_> = self
-            .conns
-            .iter()
-            .filter(|&c| c.peers().contains(peer))
-            .cloned()
-            .collect();
-        for conn in remove_conns.into_iter() {
-            self.kill_connection(*peer, conn.other(*peer).unwrap());
+        self.held.retain(|hold| hold.holder != *peer);
+        let left_holding = self.held.iter().filter(|hold| hold.other == *peer);
+        let left_holding: Vec<PI> = left_holding.map(|hold| hold.holder).collect();
+        for holder in left_holding {
+            self.break_connection(holder, *peer);
         }
         self.peers.remove(peer);
     }
@@ -307,18 +311,29 @@ impl<PI: PeerIdentity + fmt::Display, R: Rng + SeedableRng> Network<PI, R> {
         debug!("~~ TICK ");
 
         let Some(state) = self.peers.get_mut(&peer) else {
-            // TODO: queue PeerDisconnected for sender?
             warn!(?time, ?peer, ?event, "event for dead peer");
+            if let InEvent::RecvMessage(from, _message) = event {
+                self.queue.insert(
+                    self.time + DIAL_FAILS_AFTER,
+                    from,
+                    InEvent::PeerDisconnected(peer),
+                );
+            }
             return;
         };
-        if let InEvent::RecvMessage(from, _message) = &event {
-            self.conns.insert((*from, peer).into());
+        match &event {
+            InEvent::RecvMessage(from, _message) => {
+                self.held.insert(Hold::new(peer, *from));
+            }
+            InEvent::PeerDisconnected(other) => {
+                self.held.remove(&Hold::new(peer, *other));
+            }
+            InEvent::Command(..) | InEvent::TimerExpired(_) | InEvent::UpdatePeerData(_) => {}
         }
-        let out = state.handle(event, self.time, None);
-        let mut kill = vec![];
-        for event in out {
+        for event in state.handle(event, self.time, None) {
             match event {
                 OutEvent::SendMessage(to, message) => {
+                    self.held.insert(Hold::new(peer, to));
                     let latency = latency_between(
                         &self.config.latency,
                         &mut self.latencies,
@@ -335,7 +350,7 @@ impl<PI: PeerIdentity + fmt::Display, R: Rng + SeedableRng> Network<PI, R> {
                 }
                 OutEvent::DisconnectPeer(to) => {
                     debug!(peer = ?peer, other = ?to, "disconnect");
-                    kill.push((peer, to));
+                    self.held.remove(&Hold::new(peer, to));
                 }
                 OutEvent::EmitEvent(topic, event) => {
                     debug!(peer = ?peer, "emit {event:?}");
@@ -344,29 +359,20 @@ impl<PI: PeerIdentity + fmt::Display, R: Rng + SeedableRng> Network<PI, R> {
                 OutEvent::PeerData(_peer, _data) => {}
             }
         }
-        for (from, to) in kill {
-            self.kill_connection(from, to);
-        }
     }
 
-    /// Breaks the connection between two peers.
-    ///
-    /// The `to` peer will received a [`InEvent::PeerDisconnected`] after a latency interval.
-    fn kill_connection(&mut self, from: PI, to: PI) {
-        let conn = ConnId::from((from, to));
-        if self.conns.remove(&conn) {
-            // We add the event a microsecond after the regular latency between the two peers,
-            // so that any messages queued from the current time arrive before the disconnected event.
-            let latency = latency_between(
-                &self.config.latency,
-                &mut self.latencies,
-                &from,
-                &to,
-                &mut self.rng,
-            ) + Duration::from_micros(1);
-            self.queue
-                .insert(self.time + latency, to, InEvent::PeerDisconnected(from));
-        }
+    /// Has the holder learn, right after every message under way, that its connection to the peer that is gone broke.
+    fn break_connection(&mut self, holder: PI, gone: PI) {
+        let latency = latency_between(
+            &self.config.latency,
+            &mut self.latencies,
+            &gone,
+            &holder,
+            &mut self.rng,
+        );
+        let after_every_message = self.time + latency + Duration::from_micros(1);
+        self.queue
+            .insert(after_every_message, holder, InEvent::PeerDisconnected(gone));
     }
 
     /// Checks if all neighbor and eager relations are synchronous.
@@ -1090,6 +1096,19 @@ fn add_one(map: &mut BTreeMap<usize, usize>, key: usize) {
     *entry += 1;
 }
 
+/// One peer's side of a connection, which it keeps until it lets go of the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Hold<PI> {
+    holder: PI,
+    other: PI,
+}
+
+impl<PI> Hold<PI> {
+    fn new(holder: PI, other: PI) -> Self {
+        Self { holder, other }
+    }
+}
+
 /// Helper struct for active connections. A sorted tuple.
 #[derive(Debug, Clone, PartialOrd, Ord, Eq, PartialEq, Hash)]
 struct ConnId<PI>([PI; 2]);
@@ -1098,19 +1117,6 @@ impl<PI: Ord + Copy> ConnId<PI> {
         let mut conn = [a, b];
         conn.sort();
         Self(conn)
-    }
-    fn peers(&self) -> [PI; 2] {
-        self.0
-    }
-
-    fn other(&self, other: PI) -> Option<PI> {
-        if self.0[0] == other {
-            Some(self.0[1])
-        } else if self.0[1] == other {
-            Some(self.0[0])
-        } else {
-            None
-        }
     }
 }
 impl<PI: Ord + Copy> From<(PI, PI)> for ConnId<PI> {

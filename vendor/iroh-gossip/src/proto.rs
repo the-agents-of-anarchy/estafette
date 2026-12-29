@@ -130,7 +130,7 @@ impl<PI> From<(PI, Option<PeerData>)> for PeerInfo<PI> {
 mod test {
     use std::{collections::HashSet, env, fmt, str::FromStr};
 
-    use n0_future::time::Instant;
+    use n0_future::time::{Duration, Instant};
     use n0_tracing_test::traced_test;
     use rand::{rngs::ChaCha12Rng, RngExt, SeedableRng};
 
@@ -386,6 +386,35 @@ mod test {
             }
         }
         assert!(disconnects > 0);
+    }
+
+    const MEMBERS_THAT_SHUFFLE: u64 = 16;
+    const NETWORKS_THAT_SHUFFLE: u64 = 8;
+
+    #[test]
+    fn members_that_join_at_once_have_each_other_as_neighbors_both_ways() {
+        let topic: TopicId = [0u8; 32].into();
+        for seed in 0..NETWORKS_THAT_SHUFFLE {
+            let rng = ChaCha12Rng::seed_from_u64(seed);
+            let mut network = Network::new(Config::default().into(), rng);
+            network.insert_and_join(0, topic, vec![]);
+            for member in 1..MEMBERS_THAT_SHUFFLE {
+                network.insert_and_join(member, topic, vec![0]);
+            }
+
+            network.run_duration(Duration::from_secs(30));
+
+            let neighbors = |member: u64| network.neighbors(&member, &topic).unwrap();
+            let one_way: Vec<(u64, u64)> = (0..MEMBERS_THAT_SHUFFLE)
+                .flat_map(|member| {
+                    neighbors(member)
+                        .into_iter()
+                        .map(move |other| (member, other))
+                })
+                .filter(|&(member, other)| !neighbors(other).contains(&member))
+                .collect();
+            assert_eq!(one_way, vec![], "network {seed}");
+        }
     }
 
     fn read_var<T: FromStr<Err: fmt::Display + fmt::Debug>>(name: &str, default: T) -> T {

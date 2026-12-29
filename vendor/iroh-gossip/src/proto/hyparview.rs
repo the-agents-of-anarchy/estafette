@@ -255,6 +255,8 @@ pub struct State<PI, RG = ThreadRng> {
     pub(crate) stats: Stats,
     /// The set of neighbor requests we sent out but did not yet receive a reply for
     pending_neighbor_requests: HashSet<PI>,
+    /// The peers that were no neighbors as we asked them to make us one, and whose answer is still to come
+    asked: HashSet<PI>,
     /// The opaque user peer data we received for other peers
     peer_data: HashMap<PI, PeerData>,
     /// List of peers that are disconnecting, but which we want to keep in the passive set once the connection closes
@@ -284,6 +286,7 @@ where
             rng,
             stats: Stats::default(),
             pending_neighbor_requests: Default::default(),
+            asked: Default::default(),
             peer_data: Default::default(),
             alive_disconnect_peers: Default::default(),
             refused: Default::default(),
@@ -339,6 +342,7 @@ where
     }
 
     fn handle_join(&mut self, peer: PI, io: &mut impl IO<PI>) {
+        self.asked.insert(peer);
         io.push(OutEvent::SendMessage(
             peer,
             Message::Join(self.me_data.clone()),
@@ -347,6 +351,7 @@ where
 
     /// We received a disconnect message.
     fn on_disconnect(&mut self, peer: PI, details: Disconnect, io: &mut impl IO<PI>) {
+        self.asked.remove(&peer);
         let asked = self.pending_neighbor_requests.remove(&peer);
         if self.active_view.contains(&peer) {
             self.remove_active(
@@ -373,6 +378,7 @@ where
 
     /// A connection was closed by the peer.
     fn handle_connection_closed(&mut self, peer: PI, io: &mut impl IO<PI>) {
+        self.asked.remove(&peer);
         self.pending_neighbor_requests.remove(&peer);
         if self.active_view.contains(&peer) {
             self.remove_active(&peer, RemovalReason::ConnectionClosed, io);
@@ -390,6 +396,7 @@ where
     }
 
     fn send_disconnect(&mut self, peer: PI, alive: bool, io: &mut impl IO<PI>) {
+        self.asked.remove(&peer);
         // Before disconnecting, send a `ShuffleReply` with some of our nodes to
         // prevent the other node from running out of connections. This is especially
         // relevant if the other node just joined the swarm.
@@ -477,14 +484,20 @@ where
         }
     }
 
+    /// Handle a [`Message::Neighbor`], an answer from a neighbor dropped since we wrote to it counting as a request of low priority, so that both of us learn how it ends.
     fn on_neighbor(&mut self, from: PI, details: Neighbor, io: &mut impl IO<PI>) {
+        let was_asked = self.asked.remove(&from);
         let is_reply = self.pending_neighbor_requests.remove(&from);
-        let do_reply = !is_reply;
+        let was_dropped_since = is_reply && !was_asked && !self.active_view.contains(&from);
+        let (priority, do_reply) = match was_dropped_since {
+            true => (Priority::Low, true),
+            false => (details.priority, !is_reply),
+        };
         // "A node q that receives a high priority neighbor request will always accept the request, even
         // if it has to drop a random member from its active view (again, the member that is dropped will
         // receive a Disconnect notification). If a node q receives a low priority Neighbor request, it will
         // only accept the request if it has a free slot in its active view, otherwise it will refuse the request."
-        if !self.add_active(from, details.data, details.priority, do_reply, io) {
+        if !self.add_active(from, details.data, priority, do_reply, io) {
             self.send_disconnect(from, true, io);
         }
     }
@@ -688,6 +701,7 @@ where
     }
 
     fn handle_pending_neighbor_timer(&mut self, peer: PI, io: &mut impl IO<PI>) {
+        self.asked.remove(&peer);
         if self.pending_neighbor_requests.remove(&peer) {
             self.passive_view.remove(&peer);
             self.refill_active_from_passive(&[], io);
@@ -803,6 +817,9 @@ where
 
     fn send_neighbor(&mut self, peer: PI, priority: Priority, io: &mut impl IO<PI>) {
         if self.pending_neighbor_requests.insert(peer) {
+            if !self.active_view.contains(&peer) {
+                self.asked.insert(peer);
+            }
             let message = Message::Neighbor(Neighbor {
                 priority,
                 data: self.me_data.clone(),
