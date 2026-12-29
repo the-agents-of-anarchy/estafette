@@ -199,9 +199,7 @@ impl KnownHost {
 
     /// When a node that listens since then counts as parted from this host, none for a host never heard by a node that does not listen yet.
     fn parted_at(&self, listening_since: Option<WorldInstant>) -> Option<WorldInstant> {
-        self.heard
-            .or(listening_since)
-            .map(|since| since.later_by(PARTED_AFTER_NO_HOST_FOR))
+        self.heard.or(listening_since).map(parted_after)
     }
 
     /// The relay at which the host given, listening since then, looks for this one, and when it does next: once it is parted from it, and the interval after each look; none for the host itself, and none while a look is under way there.
@@ -223,16 +221,15 @@ impl KnownHost {
         Some((relay, due))
     }
 
-    /// Whether a record of this host heard now is the first after a silence long enough to part this member from it, or the first of all.
-    fn is_heard_anew(&self, now: WorldInstant) -> bool {
-        self.heard
-            .is_none_or(|last| now >= last.later_by(PARTED_AFTER_NO_HOST_FOR))
-    }
-
     /// Whether the relay is this host's.
     fn is_at(&self, relay: &RelayUrl) -> bool {
         host_relay_url(&self.kept.relay).is_some_and(|own| own == *relay)
     }
+}
+
+/// When a node that has heard nothing of a host since then counts as parted from it.
+fn parted_after(silent_since: WorldInstant) -> WorldInstant {
+    silent_since.later_by(PARTED_AFTER_NO_HOST_FOR)
 }
 
 /// A known host's node id and relay, as the configuration names them.
@@ -301,7 +298,7 @@ enum RecordVerdict {
     FromNewHost,
 }
 
-/// What a record that a node took tells it: whether it knew the host, and whether the record ends a silence of every host that parted this member from them; since no payload of a member begins such a silence, what a member sends at its end cannot bring it back.
+/// What a record that a node took tells it: whether it knew the host, and whether the record ends a silence of its host long enough to part this node from it; since no payload of a member begins such a silence, what a member sends at its end cannot bring it back.
 struct TakenRecord {
     verdict: RecordVerdict,
     ends_a_silence: bool,
@@ -455,9 +452,9 @@ impl KnownHosts {
         due
     }
 
-    /// Notes that this node listens to the network from now on, so that the silence of a host never heard counts from here.
+    /// Notes that this node listens to the network from now on, or has since it was first told so, from when the silence of a host never heard counts.
     pub(crate) fn listen_from(&self, now: WorldInstant) {
-        self.held().listening_since = Some(now);
+        self.held().listening_since.get_or_insert(now);
     }
 
     /// When the host next looks for another it does not hear, none while a look is under way at the relay of each.
@@ -516,7 +513,7 @@ impl KnownHosts {
             .collect()
     }
 
-    /// Applies the Infrastructure rows of spec 3.8 but for the relay map, which follows the known hosts, recording whether the record was taken and returning whether it ends a silence of every host: holds a record newer than its host's last, points the lookup at its address, and saves a host not known before or what an earlier save failed to keep, recording a save that failed.
+    /// Applies the Infrastructure rows of spec 3.8 but for the relay map, which follows the known hosts, recording whether the record was taken and returning whether it ends a silence of its host: holds a record newer than its host's last, points the lookup at its address, and saves a host not known before or what an earlier save failed to keep, recording a save that failed.
     pub(crate) fn take_infrastructure(
         &self,
         valid: &ValidInfrastructure,
@@ -575,14 +572,11 @@ impl HeldHosts {
         let record = valid.record();
         refuse_past_future_bound(record.ts, now_ms)?;
         let heard = clock.world_now();
+        let known = self.hosts.iter().find(|host| host.kept.id == record.host);
         let ends_a_silence = self
-            .last_heard()
-            .is_some_and(|last| heard >= last.later_by(PARTED_AFTER_NO_HOST_FOR));
-        let is_heard_anew = self
-            .hosts
-            .iter()
-            .find(|host| host.kept.id == record.host)
-            .is_none_or(|host| host.is_heard_anew(heard));
+            .parted_at(known)
+            .is_some_and(|parted_at| heard >= parted_at);
+        let is_heard_anew = known.is_none_or(|host| host.heard.is_none()) || ends_a_silence;
         let relay = self.relay_entry(valid.relay()).with_look_moved(|next| {
             if is_heard_anew {
                 next.brought_to(clock.now())
@@ -620,9 +614,13 @@ impl HeldHosts {
         })
     }
 
-    /// When any host was last heard, none before the first record taken.
-    fn last_heard(&self) -> Option<WorldInstant> {
-        self.hosts.iter().filter_map(|host| host.heard).max()
+    /// When this node counts as parted from the host a record speaks of, one not known before being as silent as one never heard, but none for the first host of all.
+    fn parted_at(&self, known: Option<&KnownHost>) -> Option<WorldInstant> {
+        match known {
+            Some(host) => host.parted_at(self.listening_since),
+            None if self.hosts.is_empty() => None,
+            None => self.listening_since.map(parted_after),
+        }
     }
 
     /// The entry of the relay, in use where no known host has it.
@@ -1607,41 +1605,113 @@ pub(super) mod tests {
         }
     }
 
-    /// Spec/each-host-is-known-by-itself.md, point 1: whether hosts were silent is read from when each was last heard, so a record ends a silence only when no host was heard for 10 seconds before it.
-    #[tokio::test]
-    async fn each_host_is_known_by_itself_1_a_record_ends_a_silence_only_where_no_host_was_heard_for_10_s()
-     {
+    /// Whether each record, taken so many seconds after the one before it by a node on the clock, ends a silence of its host.
+    async fn silences_ended(
+        known_hosts: &KnownHosts,
+        clock: &StandingClock,
+        records: &[(u64, u8, &str)],
+    ) -> Vec<bool> {
         let endpoint = bind(FIRST_SEED).await;
+        let first_ts = FROZEN_CLOCK_MS / MILLIS_PER_SECOND;
+        records
+            .iter()
+            .zip(first_ts..)
+            .map(|(&(seconds_later, seed, relay), ts)| {
+                clock.move_forward(Duration::from_secs(seconds_later));
+                known_hosts.take_infrastructure(
+                    &valid_record(opened_record(seed, relay, ts).unwrap()),
+                    FROZEN_CLOCK_MS,
+                    clock,
+                    &endpoint,
+                    &files(),
+                    &|_event| {},
+                )
+            })
+            .collect()
+    }
+
+    /// Spec/each-host-is-known-by-itself.md, point 9: the first record of a host after 10 seconds without any of it ends a silence, however often another host was heard meanwhile.
+    #[tokio::test]
+    async fn each_host_is_known_by_itself_9_a_record_ends_a_silence_where_its_own_host_was_not_heard_for_10_s()
+     {
         let known_hosts = hosts_at(&[
             (HOST_SEED, HOST_RELAY),
             (SECOND_HOST_SEED, SECOND_HOST_RELAY),
         ]);
         let clock = StandingClock::standing_now();
-        let first_ts = FROZEN_CLOCK_MS / MILLIS_PER_SECOND;
+        known_hosts.listen_from(clock.world_now());
 
-        let ends_a_silence: Vec<bool> = [
-            (0, HOST_SEED, HOST_RELAY),
-            (8, SECOND_HOST_SEED, SECOND_HOST_RELAY),
-            (3, HOST_SEED, HOST_RELAY),
-            (10, SECOND_HOST_SEED, SECOND_HOST_RELAY),
-            (0, HOST_SEED, HOST_RELAY),
-        ]
-        .into_iter()
-        .zip(first_ts..)
-        .map(|((seconds_later, seed, relay), ts)| {
-            clock.move_forward(Duration::from_secs(seconds_later));
-            known_hosts.take_infrastructure(
-                &valid_record(opened_record(seed, relay, ts).unwrap()),
-                FROZEN_CLOCK_MS,
-                &clock,
-                &endpoint,
-                &files(),
-                &|_event| {},
-            )
-        })
-        .collect();
+        let ended = silences_ended(
+            &known_hosts,
+            &clock,
+            &[
+                (0, HOST_SEED, HOST_RELAY),
+                (8, SECOND_HOST_SEED, SECOND_HOST_RELAY),
+                (3, HOST_SEED, HOST_RELAY),
+                (6, SECOND_HOST_SEED, SECOND_HOST_RELAY),
+                (3, HOST_SEED, HOST_RELAY),
+                (7, SECOND_HOST_SEED, SECOND_HOST_RELAY),
+                (0, HOST_SEED, HOST_RELAY),
+            ],
+        )
+        .await;
 
-        assert_eq!(ends_a_silence, [false, false, false, true, false]);
+        assert_eq!(ended, [false, false, true, false, false, true, false]);
+    }
+
+    /// Spec/each-host-is-known-by-itself.md, points 6 and 9: a host never heard has been silent since the node began to listen, a host not known before included; but the first host of all that a node learns of ends no silence, as in a network of one host.
+    #[tokio::test]
+    async fn each_host_is_known_by_itself_9_a_host_never_heard_was_silent_since_the_node_began_to_listen()
+     {
+        let steady_then_new = [
+            (0, HOST_SEED, HOST_RELAY),
+            (9, HOST_SEED, HOST_RELAY),
+            (1, SECOND_HOST_SEED, SECOND_HOST_RELAY),
+        ];
+        let alone_for_long = [
+            (20, HOST_SEED, HOST_RELAY),
+            (0, SECOND_HOST_SEED, SECOND_HOST_RELAY),
+        ];
+        let both = [
+            (HOST_SEED, HOST_RELAY),
+            (SECOND_HOST_SEED, SECOND_HOST_RELAY),
+        ];
+        for (named, listens, records, expected) in [
+            (
+                &both[..],
+                true,
+                &steady_then_new[..],
+                &[false, false, true][..],
+            ),
+            (
+                &both[..1],
+                true,
+                &steady_then_new[..],
+                &[false, false, true][..],
+            ),
+            (
+                &both[..],
+                false,
+                &steady_then_new[..],
+                &[false, false, false][..],
+            ),
+            (&[], true, &alone_for_long[..], &[false, true][..]),
+        ] {
+            let known_hosts = hosts_at(named);
+            let clock = StandingClock::standing_now();
+            if listens {
+                known_hosts.listen_from(clock.world_now());
+            }
+
+            let ended = silences_ended(&known_hosts, &clock, records).await;
+
+            assert_eq!(
+                ended,
+                expected,
+                "{} hosts named, listening: {listens}",
+                named.len()
+            );
+        }
     }
 
     /// Spec/each-host-is-known-by-itself.md, points 1 and 2: a relay that two hosts have is down or in use for both, also for a host learned at it while it is down.

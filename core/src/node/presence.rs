@@ -1358,6 +1358,7 @@ impl PresenceLoop {
     /// Asks every member to announce itself at every join, then starts the observer wait at the first join, announces at every later join, and starts the member join wait after a rebind's.
     async fn take_joined(&mut self) {
         self.rebinding.joined(self.monotonic.now());
+        self.known_hosts.listen_from(self.monotonic.world_now());
         self.request_presence().await;
         self.advance_init(InitEvent::Joined {
             at: self.monotonic.now(),
@@ -1958,7 +1959,7 @@ pub(super) mod tests {
     use crate::test_clocks::{ShiftedClock, StandingClock};
     #[cfg(feature = "relay")]
     use crate::test_relays::RelayBehindAPort;
-    use crate::test_relays::every_relay_answers;
+    use crate::test_relays::{answered_by, every_relay_answers};
     use crate::test_vanished::Vanished;
     use crate::test_waits::{
         LOOPBACK_ANY_PORT, OrFailTheTest, PROBE_NONCE, RecordedEvent, TOPIC_JOINED, WaitMissed,
@@ -4746,14 +4747,29 @@ pub(super) mod tests {
         StandingClock,
         Witness,
     ) {
+        member_of_a_plan_that_may_announce_at_once(scratch, |plan| plan).await
+    }
+
+    /// The same of a member whose plan the test changes.
+    async fn member_of_a_plan_that_may_announce_at_once(
+        scratch: &Scratch,
+        change: impl FnOnce(MemberPlan) -> MemberPlan,
+    ) -> (
+        Member,
+        UnboundedReceiver<RecordedEvent>,
+        StandingClock,
+        Witness,
+    ) {
         let clock = StandingClock::standing_an_hour_ahead();
         let (record, mut events) = recorded_events();
         let (endpoint, starting) = spawn_member(
             scratch,
-            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
-                .with_clock(frozen_clock(FROZEN_CLOCK_MS))
-                .with_monotonic(clock.monotonic())
-                .with_report(record),
+            change(
+                MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                    .with_clock(frozen_clock(FROZEN_CLOCK_MS))
+                    .with_monotonic(clock.monotonic())
+                    .with_report(record),
+            ),
         )
         .await;
         let witness = Witness::joined_through(WITNESS_SEED, None, &endpoint).await;
@@ -4869,18 +4885,30 @@ pub(super) mod tests {
         drop(scratch);
     }
 
-    /// How many presence requests and how many Presences the member broadcast from here until it had taken the record of the host with the ts, known by its dropping the same host's older record that the witness relays after it.
+    /// What the name of every event of a rebind begins with.
+    const REBIND_EVENTS_PREFIX: &str = "transport.rebind";
+
+    /// How many presence requests and how many Presences the member broadcast from here until it had taken the record of the host with the ts.
     async fn requests_and_presences_sent_for_a_host_record(
         events: &mut UnboundedReceiver<RecordedEvent>,
         witness: &Witness,
         ts: u64,
     ) -> [usize; 2] {
+        let before =
+            recorded_until_a_record_was_taken(events, witness, (HOST_SEED, HOST_RELAY), ts).await;
+        [PRESENCE_REQUEST_KIND, PRESENCE_KIND].map(|kind| broadcasts_of(&before, kind).len())
+    }
+
+    /// Every event the member recorded from here until it had taken the record of the host with the ts, known by its dropping the same host's older record that the witness relays after it.
+    async fn recorded_until_a_record_was_taken(
+        events: &mut UnboundedReceiver<RecordedEvent>,
+        witness: &Witness,
+        (host_seed, relay): (u8, &str),
+        ts: u64,
+    ) -> Vec<RecordedEvent> {
         for record_ts in [ts, ts.saturating_sub(1)] {
             witness
-                .broadcast_as(
-                    HOST_SEED,
-                    infrastructure_of(HOST_SEED, HOST_RELAY, record_ts),
-                )
+                .broadcast_as(host_seed, infrastructure_of(host_seed, relay, record_ts))
                 .await;
         }
         let (before, _dropped) = recorded_until(
@@ -4891,7 +4919,101 @@ pub(super) mod tests {
         )
         .await
         .or_fail_the_test();
-        [PRESENCE_REQUEST_KIND, PRESENCE_KIND].map(|kind| broadcasts_of(&before, kind).len())
+        before
+    }
+
+    /// Spec/each-host-is-known-by-itself.md, points 7 to 9: a member that hears one host all along while another is silent for 20 seconds asks no relay, begins no rebind and asks nobody, until the first record of the silent one, at which it asks everybody and announces itself once.
+    #[tokio::test]
+    async fn each_host_is_known_by_itself_9_a_member_asks_everybody_when_one_host_returns_though_another_was_heard_all_along()
+     {
+        let scratch = Scratch::new("one-host-returns").await;
+        let relays_asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let asked = Arc::clone(&relays_asked);
+        let (_member, mut events, clock, witness) =
+            member_of_a_plan_that_may_announce_at_once(&scratch, |plan| {
+                plan.with_relay_probe(answered_by(move |_relay| {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    std::future::ready(true)
+                }))
+            })
+            .await;
+        let steady = (HOST_SEED, HOST_RELAY);
+        let returning = (SECOND_HOST_SEED, SECOND_HOST_RELAY);
+        let first_ts = FROZEN_CLOCK_MS / MILLIS_PER_SECOND;
+
+        let mut recorded = Vec::new();
+        for ((since_the_last_record, host), ts) in [
+            (Duration::ZERO, steady),
+            (Duration::ZERO, returning),
+            (SPEC_RECORD_INTERVAL, steady),
+            (SPEC_RECORD_INTERVAL, steady),
+            (SPEC_RECORD_INTERVAL, steady),
+            (SPEC_RECORD_INTERVAL, steady),
+            (Duration::ZERO, returning),
+            (Duration::ZERO, steady),
+        ]
+        .into_iter()
+        .zip((first_ts..).step_by(2))
+        {
+            clock.move_forward(since_the_last_record);
+            recorded.push(recorded_until_a_record_was_taken(&mut events, &witness, host, ts).await);
+        }
+
+        assert_eq!(
+            recorded
+                .iter()
+                .map(|before| [PRESENCE_REQUEST_KIND, PRESENCE_KIND]
+                    .map(|kind| broadcasts_of(before, kind).len()))
+                .collect::<Vec<_>>(),
+            [
+                [0, 0],
+                [0, 0],
+                [0, 0],
+                [0, 0],
+                [0, 0],
+                [0, 0],
+                [1, 1],
+                [0, 0]
+            ]
+        );
+        assert_eq!(relays_asked.load(Ordering::SeqCst), 0);
+        let rebinds: Vec<&RecordedEvent> = recorded
+            .iter()
+            .flatten()
+            .filter(|(name, _fields)| name.starts_with(REBIND_EVENTS_PREFIX))
+            .collect();
+        assert!(rebinds.is_empty(), "{rebinds:?}");
+        drop(scratch);
+    }
+
+    /// Spec/each-host-is-known-by-itself.md, point 9: a member that has been on the topic for 10 seconds asks everybody and announces itself at the first record of a host it never heard, as one that started while the way to that host was gone.
+    #[tokio::test]
+    async fn each_host_is_known_by_itself_9_a_member_that_started_while_a_host_was_cut_off_asks_everybody_at_its_first_record()
+     {
+        let scratch = Scratch::new("started-in-the-cut").await;
+        let (_member, mut events, clock, witness) =
+            member_that_may_announce_at_once(&scratch).await;
+        let first_ts = FROZEN_CLOCK_MS / MILLIS_PER_SECOND;
+        for (ts, since_the_last_record) in (first_ts..).step_by(2).zip([
+            Duration::ZERO,
+            SPEC_RECORD_INTERVAL,
+            SPEC_RECORD_INTERVAL,
+        ]) {
+            clock.move_forward(since_the_last_record);
+            requests_and_presences_sent_for_a_host_record(&mut events, &witness, ts).await;
+        }
+
+        let before = recorded_until_a_record_was_taken(
+            &mut events,
+            &witness,
+            (SECOND_HOST_SEED, SECOND_HOST_RELAY),
+            first_ts,
+        )
+        .await;
+
+        assert_eq!(broadcasts_of(&before, PRESENCE_REQUEST_KIND).len(), 1);
+        assert_eq!(broadcasts_of(&before, PRESENCE_KIND).len(), 1);
+        drop(scratch);
     }
 
     #[tokio::test]
