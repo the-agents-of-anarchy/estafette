@@ -11,7 +11,9 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
+use bounded_command::{
+    COMMAND_ENDS_WITHIN, OutputWithinBound, reaped_within, wait_with_output_within,
+};
 use called_programs::programs_called_by;
 use common::{
     BRIDGE, BRIDGE_ALIVE_EVENT, Fixture, bridge_alive_line_stamped_from, bridge_events_lines,
@@ -2700,19 +2702,21 @@ while read -r way && IFS= read -r line; do
 done
 "#;
 const WHAT_THE_MODEL_READS: &str = "what-the-model-reads";
+const STANDARD_ERROR_OF_THE_SESSION: &str = "standard-error-of-the-session";
 const THE_FIRST_PROMPT: &str = "the first prompt";
 
 /// A session of a stand-in for Claude Code that has the hooks of one shipped file, with the programs built beside this test.
 struct StandInSession {
-    shipped_file: &'static str,
-    process: Child,
+    hooks_file: String,
+    pid: Pid,
+    process: Option<Child>,
     hooks: Option<ChildStdin>,
     fixture: Fixture,
     _messaging_socket: UnixListener,
 }
 
 impl StandInSession {
-    fn with_the_hooks_of(shipped_file: &'static str) -> io::Result<Self> {
+    fn with_the_hooks_of(hooks_file: &str) -> io::Result<Self> {
         let fixture = Fixture::new()?;
         let programs = installed_programs_of(&fixture)?;
         for name in [ESTAFETTE_PROGRAM, BRIDGE_PROGRAM] {
@@ -2731,19 +2735,18 @@ impl StandInSession {
             )
             .stdin(Stdio::piped())
             .stdout(fs::File::create(fixture.root.join(WHAT_THE_MODEL_READS))?)
-            .stderr(Stdio::inherit())
+            .stderr(fs::File::create(
+                fixture.root.join(STANDARD_ERROR_OF_THE_SESSION),
+            )?)
             .spawn()?;
         Ok(Self {
-            shipped_file,
+            hooks_file: hooks_file.to_owned(),
+            pid: Pid(process.id()),
             hooks: process.stdin.take(),
-            process,
+            process: Some(process),
             fixture,
             _messaging_socket: messaging_socket,
         })
-    }
-
-    fn pid(&self) -> Pid {
-        Pid(self.process.id())
     }
 
     /// Has the stand-in run its hooks of a session start of the kind.
@@ -2752,7 +2755,7 @@ impl StandInSession {
             .hooks
             .as_mut()
             .ok_or_else(|| io::Error::other("the session has ended"))?;
-        for hook in shipped_hooks(self.shipped_file, SESSION_START, start)? {
+        for hook in shipped_hooks(&self.hooks_file, SESSION_START, start)? {
             let way = if hook.is_async { "async" } else { "waited-for" };
             writeln!(hooks, "{way}\n{}", hook.line)?;
         }
@@ -2806,8 +2809,8 @@ impl StandInSession {
 
     fn bridges(&self) -> Result<BTreeSet<Pid>, ProcessTableError> {
         Ok(other_bridges_of(
-            self.pid(),
-            self.pid(),
+            self.pid,
+            self.pid,
             &SystemProcessTable.list()?,
         ))
     }
@@ -2815,7 +2818,7 @@ impl StandInSession {
     /// The parents, nearest first, of each bridge that serves the session.
     fn parents_of_its_bridges(&self) -> Result<Vec<Vec<Pid>>, ProcessTableError> {
         let entries = SystemProcessTable.list()?;
-        Ok(other_bridges_of(self.pid(), self.pid(), &entries)
+        Ok(other_bridges_of(self.pid, self.pid, &entries)
             .into_iter()
             .map(|bridge| line_of_parents(&entries, bridge))
             .collect())
@@ -2866,17 +2869,27 @@ impl StandInSession {
         }
     }
 
-    /// Ends the stand-in as a session ends, with nothing told to its bridge.
+    /// Ends the stand-in as a session ends, once every hook it waits for has, with nothing told to its bridge.
     fn ends(&mut self) -> io::Result<ExitStatus> {
         drop(self.hooks.take());
-        self.process.wait()
+        let process = self
+            .process
+            .take()
+            .ok_or_else(|| io::Error::other("the session has ended"))?;
+        reaped_within(process, COMMAND_ENDS_WITHIN)?.ok_or_else(|| {
+            io::Error::other(format!(
+                "a hook that the session waits for had not ended within {COMMAND_ENDS_WITHIN:?} of the session's end"
+            ))
+        })
     }
 }
 
 impl Drop for StandInSession {
     fn drop(&mut self) {
         drop(self.hooks.take());
-        end_and_reap(&mut self.process);
+        if let Some(mut process) = self.process.take() {
+            end_and_reap(&mut process);
+        }
     }
 }
 
@@ -2900,16 +2913,14 @@ fn the_bridge_that_a_shipped_hook_starts_is_a_child_of_its_claude_code() {
         let mut session = StandInSession::with_the_hooks_of(shipped_file).unwrap();
 
         session.starts_by(NEW_SESSION).unwrap();
-        wait_until_the_bridge_serves(&session.fixture, session.pid()).unwrap();
+        wait_until_the_bridge_serves(&session.fixture, session.pid).unwrap();
 
         let parents = session.parents_of_its_bridges().unwrap();
         assert_eq!(parents.len(), 1, "{parents:?}");
         assert!(
-            parents
-                .iter()
-                .all(|parents| parents.contains(&session.pid())),
+            parents.iter().all(|parents| parents.contains(&session.pid)),
             "a bridge has the parents {parents:?} and not Claude Code, {}, started by {shipped_file}",
-            session.pid()
+            session.pid
         );
     }
 }
@@ -2936,7 +2947,7 @@ fn the_doctor_passes_a_bridge_beneath_its_claude_code_and_fails_any_other_with_w
     ] {
         let mut session = StandInSession::with_the_hooks_of(hooks).unwrap();
         session.starts_by(NEW_SESSION).unwrap();
-        wait_until_the_bridge_serves(&session.fixture, session.pid()).unwrap();
+        wait_until_the_bridge_serves(&session.fixture, session.pid).unwrap();
 
         assert_eq!(
             session
@@ -2948,15 +2959,26 @@ fn the_doctor_passes_a_bridge_beneath_its_claude_code_and_fails_any_other_with_w
 }
 
 #[test]
-fn a_session_goes_on_beside_its_bridge_which_gives_the_model_nothing_to_read() {
-    for shipped_file in [SHIPPED_PLUGIN_HOOKS, SHIPPED_HOOK_BY_HAND] {
-        let mut session = StandInSession::with_the_hooks_of(shipped_file).unwrap();
+fn a_session_goes_on_beside_its_bridge_which_writes_nothing_into_it() {
+    let hooks_of_the_guide = settings_that_hook_the_bridge(GUIDE).unwrap();
+    assert_eq!(hooks_of_the_guide.len(), 1, "{hooks_of_the_guide:?}");
+    for hooks_file in hooks_of_the_guide
+        .iter()
+        .map(Value::to_string)
+        .chain([SHIPPED_PLUGIN_HOOKS, SHIPPED_HOOK_BY_HAND].map(str::to_owned))
+    {
+        let mut session = StandInSession::with_the_hooks_of(&hooks_file).unwrap();
         session.starts_by(NEW_SESSION).unwrap();
-        wait_until_the_bridge_serves(&session.fixture, session.pid()).unwrap();
+        wait_until_the_bridge_serves(&session.fixture, session.pid).unwrap();
 
         let read = session.read_by_the_model_up_to_the_first_prompt().unwrap();
 
-        assert_eq!(read, format!("{THE_FIRST_PROMPT}\n"), "{shipped_file}");
+        assert_eq!(read, format!("{THE_FIRST_PROMPT}\n"), "{hooks_file}");
+        assert_eq!(
+            fs::read_to_string(session.fixture.root.join(STANDARD_ERROR_OF_THE_SESSION)).unwrap(),
+            "",
+            "{hooks_file}"
+        );
         assert_eq!(session.parents_of_its_bridges().unwrap().len(), 1);
     }
 }
@@ -2966,7 +2988,7 @@ fn every_later_start_in_a_session_leaves_the_bridge_of_its_first() {
     for shipped_file in [SHIPPED_PLUGIN_HOOKS, SHIPPED_HOOK_BY_HAND] {
         let mut session = StandInSession::with_the_hooks_of(shipped_file).unwrap();
         session.starts_by(NEW_SESSION).unwrap();
-        wait_until_the_bridge_serves(&session.fixture, session.pid()).unwrap();
+        wait_until_the_bridge_serves(&session.fixture, session.pid).unwrap();
         let first = session.bridges().unwrap();
         assert_eq!(first.len(), 1, "{first:?}");
 
@@ -2988,7 +3010,7 @@ fn a_bridge_ends_within_ten_seconds_of_its_session() {
     for shipped_file in [SHIPPED_PLUGIN_HOOKS, SHIPPED_HOOK_BY_HAND] {
         let mut session = StandInSession::with_the_hooks_of(shipped_file).unwrap();
         session.starts_by(NEW_SESSION).unwrap();
-        wait_until_the_bridge_serves(&session.fixture, session.pid()).unwrap();
+        wait_until_the_bridge_serves(&session.fixture, session.pid).unwrap();
         session.starts_by("resume").unwrap();
         session.wait_until_bridges_have_yielded(1).unwrap();
 
