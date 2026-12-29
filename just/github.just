@@ -1,3 +1,5 @@
+ask_github_seconds_between_asks := "30"
+ask_github_seconds_waited_for_answer := "600"
 at_github_status_without_answer := "97"
 at_github_seconds_between_asks := "10"
 at_github_seconds_waited_for_answer := "2310"
@@ -52,3 +54,39 @@ at-github recipe *arguments:
             || end_without_answer "try/$name no longer holds $commit, so its run is ended and no answer will come"
     done
     end_without_answer "no answer for $commit within {{ at_github_seconds_waited_for_answer }} seconds; it was pushed as try/$name and its run may still be going"
+
+[doc("Ask GitHub from a machine without a login, by just ask-github why <run> | again <run> | cancel <run> | start <workflow file> <ref>, answered by the workflow asked-run: reads origin's main and the public API; pushes to origin, which is public, a commit of main's tree whose body is those words as ask-github/<commit>, leaving checkout and index as they are, and removes that branch once answered; prints the run's annotations; ends 0 where GitHub did it, 1 where it refused, 97 where no answer came")]
+[group('verify')]
+[no-exit-message]
+[positional-arguments]
+ask-github verb *words:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    end_without_answer() { printf 'ask-github: %s\n' "$1" >&2; exit {{ at_github_status_without_answer }}; }
+    configured_ssh="$(git config --get core.sshCommand || echo ssh)"
+    export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-$configured_ssh {{ at_github_ssh_options_ending_a_dead_line }}}"
+    git fetch --quiet origin main || end_without_answer "origin was not reached; nothing was pushed"
+    git cat-file -e origin/main:.github/workflows/asked-run.yml \
+        || end_without_answer "origin's main holds no .github/workflows/asked-run.yml, so no run would start; nothing was pushed"
+    commit="$(git commit-tree 'origin/main^{tree}' -p origin/main -m 'ask GitHub' -m "$*")"
+    git push --quiet origin "$commit:refs/heads/ask-github/$commit" \
+        || end_without_answer "origin did not take the push of $commit"
+    printf 'ask-github: pushed %s, waiting for its run\n' "$commit" >&2
+    api="https://api.github.com/repos/$(git remote get-url origin | sed -E 's#^.*github\.com[:/]##; s#\.git$##')"
+    SECONDS=0
+    while (( SECONDS < {{ ask_github_seconds_waited_for_answer }} )); do
+        sleep {{ ask_github_seconds_between_asks }}
+        checks="$(curl -fsS --max-time 30 "$api/commits/$commit/check-runs")" || continue
+        check="$(jq -r '.check_runs[] | select(.status == "completed") | "\(.id) \(.conclusion)"' <<<"$checks")"
+        [[ "$check" ]] || continue
+        read -r job conclusion <<<"$check"
+        annotations="$(curl -fsS --max-time 30 "$api/check-runs/$job/annotations?per_page=50")" || continue
+        jq -r 'sort_by(.title | tonumber? // 0) | .[].message' <<<"$annotations"
+        git push --quiet origin ":refs/heads/ask-github/$commit" || true
+        case "$conclusion" in
+            success) exit 0 ;;
+            failure) exit 1 ;;
+            *) end_without_answer "the run ended as $conclusion" ;;
+        esac
+    done
+    end_without_answer "no answer for $commit within {{ ask_github_seconds_waited_for_answer }} seconds; its run may still be going"
