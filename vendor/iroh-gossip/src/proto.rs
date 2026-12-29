@@ -557,6 +557,7 @@ mod test {
     }
 
     const LONGER_THAN_ANY_ANSWER_TAKES: Duration = Duration::from_secs(2 * 60);
+    const AS_LONG_AS_A_DIAL_TO_NOBODY_TAKES: Duration = Duration::from_secs(10);
 
     #[test]
     fn a_peer_that_never_answers_a_join_is_let_go() {
@@ -578,7 +579,7 @@ mod test {
         let mut network = network_joined_through_the_first(0, 2, topic);
         network.insert_and_join(2, topic, vec![0]);
         network.command(2, topic, Command::Quit);
-        network.run_trips(3);
+        network.run_duration(AS_LONG_AS_A_DIAL_TO_NOBODY_TAKES);
         assert_eq!(network.conns(), vec![(0, 1), (0, 2), (1, 2)]);
 
         network.run_duration(LONGER_THAN_ANY_ANSWER_TAKES);
