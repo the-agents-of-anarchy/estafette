@@ -358,7 +358,7 @@ the_server_of_a_resumed_session_was_given_no_name() {
   [ -n "$(name_kept_for_the_key_at_hand "$CLAUDE_CODE_SESSION_ID")" ] && the_server_of_claude_code_starts_in_time "$1" && [ -z "$(name_of_the_server_of_claude_code "$1")" ]
 }
 
-the_forked_conversation_may_be_a_members() {
+the_forked_conversation_may_be_of_a_member() {
   [ -z "$1" ] || [ -n "$(name_kept_for_the_key_at_hand "$1")" ]
 }
 
@@ -476,7 +476,7 @@ enter-a-session)
     moment=clear
     keep_record_of_this_session "$(kept_record_of "$left")"
     forget_sessions_claude_code_has_deleted "$input_of_the_hook" "$left"
-  elif session_starts_by "$input_of_the_hook" fork && [ -z "$name_of_the_server" ] && the_forked_conversation_may_be_a_members "$left"; then
+  elif session_starts_by "$input_of_the_hook" fork && [ -z "$name_of_the_server" ] && the_forked_conversation_may_be_of_a_member "$left"; then
     moment=fork
   elif [ -z "$left$(name_kept_for_another_key "$CLAUDE_CODE_SESSION_ID")" ]; then
     session_starts_by "$input_of_the_hook" resume && the_server_of_a_resumed_session_was_given_no_name "$2" || exit 0
