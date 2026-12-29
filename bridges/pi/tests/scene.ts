@@ -15,6 +15,10 @@ import { EVENT_WITHIN_MS, StandInPi, textOf } from "./stand-in-pi.ts";
 const STAND_IN_ESTAFETTE = `${import.meta.dirname}/stand-in-estafette.mjs`;
 const PIDS_OF_A_PROGRAM_AND_ITS_CHILD = /^(\d+) (\d+)\n$/;
 const SENT_AT = Date.UTC(2026, 11, 27, 12, 3, 4);
+/** What a shell script does that stands for a program: all that the stand-in for estafette does. */
+export const DOES_AS_THE_STAND_IN = `'${STAND_IN_ESTAFETTE}' "$@"`;
+/** The help of a program that is older than handed keys. */
+export const HELP_THAT_NAMES_NO_KEY = "echo '      --name <NAME>'";
 
 /** What the tool `join` answered a call. */
 export type JoinAnswer = { readonly answer: string; readonly isError: boolean };
@@ -93,6 +97,8 @@ export class Scene {
   onPause: () => void = () => {};
   #now = 0;
   readonly #patiences: AbortController[] = [];
+  /** How long the extension gave to each thing it has waited for, in the order it asked. */
+  readonly patiencesInMs: number[] = [];
   readonly #looks = new Set<() => Promise<void>>();
   readonly #underWay = new Set<() => Promise<void>>();
   readonly #left: StandInPi[] = [];
@@ -120,7 +126,8 @@ export class Scene {
           this.#looks.delete(act);
         };
       },
-      giveUpAfter: () => {
+      giveUpAfter: (milliseconds) => {
+        this.patiencesInMs.push(milliseconds);
         const patience = new AbortController();
         this.#patiences.push(patience);
         return patience.signal;
@@ -160,7 +167,7 @@ export class Scene {
 
   /** Loads the extension and starts a session, as pi does. */
   async startSession(reason: SessionStartEvent["reason"] = "startup"): Promise<void> {
-    estafetteInPi(this.pi.api, this.machine);
+    await estafetteInPi(this.pi.api, this.machine);
     await this.pi.fire("session_start", { reason });
   }
 
@@ -192,6 +199,14 @@ export class Scene {
     return this.#started([config.command, ...(config.args ?? [])]);
   }
 
+  /** Starts a server as pi starts one that the person registered by hand, on a program of their own naming, and waits until it listens. */
+  async startServerThePersonRegistered(): Promise<StandInServer> {
+    const directory = `${this.home}/of-the-person`;
+    await mkdir(directory, { recursive: true });
+    await symlink(STAND_IN_ESTAFETTE, `${directory}/estafette`);
+    return this.#started([`${directory}/estafette`, "mcp"]);
+  }
+
   /** Has another process's listener take the socket of a server, as a container that shares the directory can. */
   async strangerListensInPlaceOf(server: StandInServer): Promise<{ client: Promise<Socket> }> {
     const path = `${this.socketDirectory}/${server.pid}.sock`;
@@ -208,10 +223,10 @@ export class Scene {
     return { client };
   }
 
-  /** Has the machine's estafette, where the installer puts it, do what a shell script says. */
-  async estafetteDoes(script: string): Promise<void> {
+  /** Has the machine's estafette, where the installer puts it, do what a shell script says, and another when asked for help. */
+  async estafetteDoes(script: string, onHelp = DOES_AS_THE_STAND_IN): Promise<void> {
     const program = `${this.home}/.local/bin/estafette`;
-    await writeFile(`${program}.new`, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    await writeFile(`${program}.new`, `#!/bin/sh\nif [ "$1" = help ]; then ${onHelp}; exit; fi\n${script}\n`, { mode: 0o755 });
     await rename(`${program}.new`, program);
   }
 

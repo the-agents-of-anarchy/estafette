@@ -9,8 +9,8 @@ import type { LeftMembers } from "./kept-member.ts";
 const LEFT_MEMBERS = Symbol.for("estafette: members left by sessions");
 
 /** Hands the extension the machine pi runs on. */
-export default function (pi: ExtensionAPI): void {
-  estafetteInPi(pi, {
+export default function (pi: ExtensionAPI): Promise<void> {
+  return estafetteInPi(pi, {
     piVersion: VERSION,
     pid: process.pid,
     uid: process.getuid?.(),

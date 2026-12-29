@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { test } from "node:test";
+import { access, readFile } from "node:fs/promises";
+import { test, type TestContext } from "node:test";
 
-import { endOfProcess, within } from "./bounded.ts";
-import { Scene } from "./scene.ts";
+import { endOfProcess, undefinedAt, within } from "./bounded.ts";
+import { DOES_AS_THE_STAND_IN, HELP_THAT_NAMES_NO_KEY, Scene } from "./scene.ts";
 import { EVENT_WITHIN_MS } from "./stand-in-pi.ts";
 
 const HANDED = { ESTAFETTE_KEY: "the-key-handed-to-pi", ESTAFETTE_INVITATION: "the-invitation-handed-to-pi" };
@@ -28,6 +28,127 @@ test("`ps` is handed pi's environment without the member's key", async (t) => {
 
   await wantAllButTheKey(scene, `${scene.home}/bin/ps.environment`);
 });
+
+const HOW_TO_INSTALL =
+  "the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, and `/reload` must follow it.";
+const OLDER_THAN_HANDED_KEYS = `estafette is installed but older than handed keys: it would pass over the key in \`ESTAFETTE_KEY\` and make this session another member, so it was not started. A newer one is needed; ${HOW_TO_INSTALL}`;
+const UNKNOWN_TO_TAKE_A_KEY = `estafette gave no answer to \`estafette help mcp\`: it may be older than handed keys, pass over the key in \`ESTAFETTE_KEY\` and make this session another member, so it was not started. \`/reload\` asks it again; where that does not help, ${HOW_TO_INSTALL}`;
+
+/** A machine whose program is older than the key handed to pi. */
+async function sceneOfAnOlderProgram(t: TestContext): Promise<Scene> {
+  const scene = await Scene.of(t, { variables: HANDED });
+  await scene.estafetteDoes(DOES_AS_THE_STAND_IN, HELP_THAT_NAMES_NO_KEY);
+  return scene;
+}
+
+test("a program whose help names no handed key is not started beside one, which the person is told at the start and by /estafette", async (t) => {
+  const scene = await sceneOfAnOlderProgram(t);
+
+  await scene.startSession();
+  await scene.pi.type("estafette");
+
+  const told = { text: OLDER_THAN_HANDED_KEYS, level: "warning" };
+  assert.deepEqual([...scene.pi.mcpServers], []);
+  assert.deepEqual(scene.pi.notices, [told, told]);
+});
+
+for (const [how, onHelp, whileAsked] of [
+  ["fails at its help", `${DOES_AS_THE_STAND_IN}; exit 2`, () => {}],
+  ["does not end its help", `${DOES_AS_THE_STAND_IN}; kill -STOP $$`, (scene: Scene) => scene.runOutOfPatience()],
+] as const) {
+  test(`a program that ${how} is not started beside a handed key, and the person is told that its age is not known`, async (t) => {
+    const scene = await Scene.of(t, { variables: HANDED });
+    await scene.estafetteDoes(DOES_AS_THE_STAND_IN, onHelp);
+
+    const started = scene.startSession();
+    whileAsked(scene);
+    await within(EVENT_WITHIN_MS, "the session starts", () => started);
+    await scene.pi.type("estafette");
+
+    const told = { text: UNKNOWN_TO_TAKE_A_KEY, level: "warning" };
+    assert.deepEqual([...scene.pi.mcpServers], []);
+    assert.deepEqual(scene.pi.notices, [told, told]);
+  });
+}
+
+test("beside a handed key and an older program, the messages of a server that the person registered by hand are shown", async (t) => {
+  const scene = await sceneOfAnOlderProgram(t);
+  await scene.startSession();
+  const server = await scene.startServerThePersonRegistered();
+  await scene.look();
+
+  server.deliver("anna", "one");
+  await scene.pi.until("the message", () => scene.bodies().length > 0);
+
+  assert.deepEqual(scene.bodies(), ["one"]);
+  assert.deepEqual([...scene.pi.mcpServers], []);
+  assert.deepEqual(scene.warnings(), [OLDER_THAN_HANDED_KEYS]);
+});
+
+test("beside a handed key and an older program, the person is told of it at the start and of nothing that follows from it", async (t) => {
+  const scene = await sceneOfAnOlderProgram(t);
+  await scene.startSession();
+
+  await scene.look();
+  await scene.lookFor(LONGER_THAN_A_START_MS);
+  await scene.lookFor(LONGER_THAN_A_START_MS);
+
+  assert.deepEqual(scene.warnings(), [OLDER_THAN_HANDED_KEYS]);
+});
+
+test("beside a handed key and an older program, /estafette names that before how the messages of the person's own server fare", async (t) => {
+  const scene = await sceneOfAnOlderProgram(t);
+  await scene.startSession();
+  const server = await scene.startServerThePersonRegistered();
+  await scene.look();
+
+  await scene.pi.type("estafette");
+
+  const { text = "", level } = scene.pi.notices.at(-1) ?? {};
+  assert.ok(text.startsWith(`${OLDER_THAN_HANDED_KEYS}\nprogram: `), text);
+  assert.match(text, new RegExp(`\nserver: runs as process ${server.pid}\nmessages: shown as they arrive\n`));
+  assert.equal(level, "warning");
+});
+
+test("beside a handed key and an older program, the person is told once their own server is gone", async (t) => {
+  const scene = await sceneOfAnOlderProgram(t);
+  await scene.startSession();
+  const server = await scene.startServerThePersonRegistered();
+  await scene.look();
+
+  await server.end();
+  await scene.look();
+  await scene.lookFor(LONGER_THAN_A_START_MS);
+
+  const [, gone = "", ...more] = scene.warnings();
+  assert.match(gone, /^No message from other agents can be shown: the estafette server does not run\. /);
+  assert.deepEqual(more, []);
+});
+
+test("the program asked for its help beside a handed key is handed pi's environment without that key, and has 5 seconds", async (t) => {
+  const scene = await Scene.of(t, { variables: HANDED });
+  await scene.estafetteDoes(DOES_AS_THE_STAND_IN, `${WRITES_ITS_ENVIRONMENT}\n${DOES_AS_THE_STAND_IN}`);
+
+  await scene.startSession();
+
+  assert.equal(scene.pi.mcpServers.size, 1);
+  assert.deepEqual(scene.patiencesInMs, [5_000]);
+  await wantAllButTheKey(scene, `${scene.home}/.local/bin/estafette.environment`);
+});
+
+for (const [what, key] of [["no key", undefined], ["an empty key", ""], ["a key of blanks alone", " \n"]] as const) {
+  test(`beside ${what} an older program is asked nothing and started as before`, async (t) => {
+    const scene = await Scene.of(t, { variables: { ESTAFETTE_KEY: key } });
+    await scene.estafetteDoes(DOES_AS_THE_STAND_IN, `: > "$0.asked"; ${HELP_THAT_NAMES_NO_KEY}`);
+
+    await scene.startSession();
+
+    const program = `${scene.home}/.local/bin/estafette`;
+    assert.deepEqual([...scene.pi.mcpServers], [["estafette", { command: program, args: ["mcp"], exposure: "direct" }]]);
+    assert.deepEqual(scene.pi.notices, []);
+    assert.equal(await access(`${program}.asked`).then(() => "asked", undefinedAt("ENOENT")), undefined);
+  });
+}
 
 test("the program asked its version is handed pi's environment without the member's key", async (t) => {
   const scene = await Scene.of(t, { variables: HANDED });

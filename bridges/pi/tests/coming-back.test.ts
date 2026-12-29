@@ -3,7 +3,7 @@ import { rename, unlink, writeFile } from "node:fs/promises";
 import { test, type TestContext } from "node:test";
 
 import { BEFORE_THE_DIGITS } from "./key-text.ts";
-import { type JoinAnswer, Scene } from "./scene.ts";
+import { DOES_AS_THE_STAND_IN, HELP_THAT_NAMES_NO_KEY, type JoinAnswer, Scene } from "./scene.ts";
 import { StandInPi } from "./stand-in-pi.ts";
 import { TOLD_OF_ANOTHER_KEY, toldOfACardFilesConversation } from "./told-of-a-key.ts";
 
@@ -499,6 +499,19 @@ test("a join by the card that the second form names brings name and card back wi
 
   assert.ok(!(await isToldOfAnotherKey(scene)));
   await takeUpWith(scene, ANNAS_KEY);
+  assert.deepEqual(serverParameters(scene), benWithHisCard(scene));
+});
+
+test("a session kept from its server by an older program is ben's again once a newer one is installed and it is reloaded", async (t) => {
+  const scene = await bensSession(t, BENS_KEY);
+  await scene.estafetteDoes(DOES_AS_THE_STAND_IN, HELP_THAT_NAMES_NO_KEY);
+  await scene.reload();
+  await scene.replaceSession("new");
+  assert.equal(scene.pi.mcpServers.size, 0);
+
+  await scene.estafetteDoes(DOES_AS_THE_STAND_IN);
+  await scene.reload();
+
   assert.deepEqual(serverParameters(scene), benWithHisCard(scene));
 });
 

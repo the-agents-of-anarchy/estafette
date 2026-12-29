@@ -32,8 +32,15 @@ export class Session {
   readonly #leftOut = { byLimits: 0, unreadable: 0 };
   readonly #closing = new AbortController();
   readonly #watch: ServerWatch;
+  #isAServerDue: boolean;
 
-  constructor(pi: Pick<ExtensionAPI, "sendMessage" | "appendEntry" | "getActiveTools" | "getAllTools">, context: ExtensionContext, machine: Machine) {
+  constructor(
+    pi: Pick<ExtensionAPI, "sendMessage" | "appendEntry" | "getActiveTools" | "getAllTools">,
+    context: ExtensionContext,
+    machine: Machine,
+    registersAServer: boolean,
+  ) {
+    this.#isAServerDue = registersAServer;
     this.#pi = pi;
     this.#context = context;
     this.#machine = machine;
@@ -48,16 +55,23 @@ export class Session {
     const stopLooking = machine.every(LOOK_EVERY_MS, async () => {
       await this.#watch.look();
       if (this.#closing.signal.aborted) return;
-      alarm.hear(faultOfReach(this.#watch.reach()), machine.now());
+      const reach = this.#watch.reach();
+      this.#isAServerDue ||= reach.kind === "shown" || reach.kind === "not connected";
+      alarm.hear(this.#isAServerDue ? faultOfReach(reach) : undefined, machine.now());
     });
     this.#closing.signal.addEventListener("abort", stopDelivering);
     this.#closing.signal.addEventListener("abort", stopLooking);
   }
 
-  /** Reports how the messages fare, with the program that was found and its version. */
-  report({ program, version }: Pick<Findings, "program" | "version">): void {
+  /** Whether a server that is not there is a fault: one is to run, or one was followed. */
+  get isAServerDue(): boolean {
+    return this.#isAServerDue;
+  }
+
+  /** Reports how the messages fare, with the program that was found, its version and why it is not started, if it is not. */
+  report({ fault, program, version }: Pick<Findings, "fault" | "program" | "version">): void {
     const isUnanswered = this.#context.isIdle() && this.delivery.isLastOnTheBranchUnanswered;
-    const { text, allIsWell } = report({ program, version, reach: this.#watch.reach(), isUnanswered, leftOut: this.#leftOut });
+    const { text, allIsWell } = report({ fault, program, version, reach: this.#watch.reach(), isUnanswered, leftOut: this.#leftOut });
     this.#context.ui.notify(text, allIsWell ? "info" : "warning");
   }
 

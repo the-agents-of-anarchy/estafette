@@ -10,7 +10,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 
 import type { Machine } from "./machine.ts";
-import { KEY_VARIABLE } from "./run-without-key.ts";
+import { handedKey } from "./run-without-key.ts";
 
 const ENTRY_TYPE = "estafette-name";
 const NAME_OF_THE_CARD_IN_A_NOTE = /join again as ([a-z0-9-]+)/;
@@ -103,9 +103,9 @@ function cardKeptWith({ name, keyMark }: Member, session: SessionRecord): string
 }
 
 /** Gives the mark by which the key in an environment is known again, or nothing where none was handed. */
-function markOfHandedKey({ [KEY_VARIABLE]: key = "" }: Machine["environment"]): string | undefined {
-  const text = key.replace(/\s/g, "");
-  return text === "" ? undefined : createHash("sha256").update(text).digest("hex");
+function markOfHandedKey(environment: Machine["environment"]): string | undefined {
+  const key = handedKey(environment);
+  return key === undefined ? undefined : createHash("sha256").update(key).digest("hex");
 }
 
 /** Reads an answer of `join` that says that the session joined, giving nothing for a refusal and for a text that is no answer. */

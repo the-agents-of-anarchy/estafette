@@ -6,6 +6,11 @@ import type { Machine } from "./machine.ts";
 /** The variable by which a member's key is handed to pi. */
 export const KEY_VARIABLE = "ESTAFETTE_KEY";
 
+/** Gives the member's key that an environment hands over, without blanks, or nothing where the variable is unset or holds blanks alone. */
+export function handedKey({ [KEY_VARIABLE]: text = "" }: Machine["environment"]): string | undefined {
+  return text.replace(/\s/g, "") || undefined;
+}
+
 /** Runs a program for no longer than the patience lasts, with pi's environment less the member's key, which is for the server alone, and gives what it printed. */
 export async function runWithoutKey(
   program: string,
