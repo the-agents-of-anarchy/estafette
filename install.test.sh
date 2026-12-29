@@ -40,18 +40,46 @@ main() {
 
     broken=$scratch/broken
     write_program "$broken/estafette"
-    write_program "$broken/estafette-bridge-claude"
-    ln -s "$scratch/no-such-directory/file" "$broken/.estafette-bridge-claude.new"
+    write_program "$broken/estafette-bridge-claude/estafette-bridge-claude/in-the-way"
     expect_no_word_of_the_plugin 1 "estafette install: estafette-bridge-claude could not be put into $broken, so free some disk space and run this again." PATH=$system_path ESTAFETTE_INSTALL_DIR="$broken"
 
+    only_here=$scratch/only-here
+    expect "Installed estafette $version: estafette and estafette-bridge-claude are in $only_here." "PATH=$(machine_running_programs_only_from "$only_here"):$system_path" ESTAFETTE_INSTALL_DIR="$only_here"
+    expect_to_hold "$only_here" "$(printf 'estafette\nestafette-bridge-claude')"
+
+    interrupted=$scratch/interrupted
+    mkdir "$interrupted"
+    run_installer "PATH=$(machine_that_once_unpacked "ls -ld \"\$4\" | cut -c 1-10 >'$scratch/rights'; kill -TERM \$PPID"):$system_path" ESTAFETTE_INSTALL_DIR="$interrupted/new/bin" >/dev/null 2>&1 || true
+    expect_to_hold "$interrupted" ''
+    printed=$(cat "$scratch/rights")
+    [ "$printed" = drwx------ ] || report_failure 'the programs unpacked where the person alone has rights'
+
+    that_kills_the_program="echo 'kill -KILL \$\$' | tee -a \"\$4\"/*/estafette >/dev/null"
+    nowhere=$scratch/nowhere
+    mkdir "$nowhere"
+    expect_refusal_of_the_try "$nowhere/new/bin" '.*Permission denied' "PATH=$(machine_running_programs_only_from "$scratch/another-directory"):$system_path"
+    expect_to_hold "$nowhere" ''
+    expect_refusal_of_the_try "$nowhere/new/bin" 'exit status 137' "PATH=$(machine_that_once_unpacked "$that_kills_the_program"):$system_path"
+
     [ "$failures" -eq 0 ] || exit 1
-    printf 'install.sh names the file for the PATH line, Claude Code or pi in its next step, and the plugin update after a replacement only\n'
+    printf 'install.sh names the file for the PATH line, Claude Code or pi in its next step, and the plugin update after a replacement only; it tries the programs where it installs them and leaves nothing else there\n'
 }
 
 uname_of() {
     write_program "$scratch/$1/uname"
     printf 'case $1 in -s) echo %s ;; -m) echo %s ;; esac\n' "$1" "$2" >>"$scratch/$1/uname"
     printf '%s\n' "$scratch/$1"
+}
+
+machine_running_programs_only_from() {
+    machine_that_once_unpacked "case \$4 in \"$1\"/*) ;; *) chmod -x \"\$4\"/*/estafette* ;; esac"
+}
+
+machine_that_once_unpacked() {
+    machine=$(mktemp -d "$scratch/machine.XXXXXX")
+    write_program "$machine/tar"
+    printf 'PATH=%s tar "$@" || exit\n%s\n' "$system_path" "$1" >>"$machine/tar"
+    printf '%s\n' "$machine"
 }
 
 write_program() {
@@ -92,6 +120,22 @@ expect() {
     printed=$(run_installer "$@" 2>&1) || true
     printf '%s\n' "$printed" | grep -qxF -e "$expected" && return
     report_failure "the line: $expected"
+}
+
+expect_refusal_of_the_try() {
+    install_directory=$1
+    expected="estafette install: the downloaded estafette does not run in $1 ($2), so nothing was installed; .*"
+    shift 2
+    status=0
+    printed=$(run_installer "$@" ESTAFETTE_INSTALL_DIR="$install_directory" 2>&1) || status=$?
+    [ "$status" -eq 1 ] && printf '%s\n' "$printed" | grep -qx -e "$expected" && return
+    report_failure "exit 1 and a line like: $expected"
+}
+
+expect_to_hold() {
+    printed=$(ls -A "$1")
+    [ "$printed" = "$2" ] && return
+    report_failure "in $1 nothing but: $2"
 }
 
 expect_last_line() {
