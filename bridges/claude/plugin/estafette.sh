@@ -341,9 +341,9 @@ print_as_one_line() {
 
 tell_a_session_once_that_its_card_is_not_shown() {
   told_file_of_this_session=$sessions_told_of_a_card_directory/$CLAUDE_CODE_SESSION_ID
-  [ -n "$1" ] && [ ! -e "$told_file_of_this_session" ] || return 0
+  [ -n "$1" ] && [ ! -e "$told_file_of_this_session" ] && ! the_program_ignores_the_handed_key || return 0
   keep_whole_or_not_at_all "$told_file_of_this_session" "$1"
-  [ ! -e "$told_file_of_this_session" ] || print_a_request_to_join ' Your card %s is not shown yet; call `join` again with `card` to show it.' "$1"
+  [ ! -e "$told_file_of_this_session" ] || printf ' Your card %s is not shown yet; call `join` again with `card` to show it.' "$1"
 }
 
 a_join_was_answered_on_the_sessions_own_server() {

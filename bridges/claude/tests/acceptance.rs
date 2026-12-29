@@ -6981,3 +6981,34 @@ fn one_plugin_a_harness_21_beside_an_ignored_key_the_server_gets_no_name_and_the
         ]
     );
 }
+
+/// A card sentence that an ignored key kept back is said at the session's next join on a program that takes the key.
+#[test]
+fn a_member_shows_a_card_1_a_session_not_told_of_its_card_beside_an_ignored_key_is_told_once_the_program_takes_it()
+ {
+    let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+    machine.hands_the_key(Some(SECRET_DIGITS));
+    machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
+    machine.claude_code = ClaudeCode::AnotherProcess;
+    let annas = machine.standing_card(ANNAS_CARD_PATH).unwrap();
+    machine.joined_with_card(SESSION, "anna", &annas).unwrap();
+    machine.claude_code = ClaudeCode::ThisProcess;
+
+    install_program(&machine.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_4_0).unwrap();
+    let beside_the_ignored_key = machine.joined_as(OTHER_SESSION, "anna").unwrap();
+    install_program(
+        &machine.fixture,
+        ESTAFETTE_PROGRAM,
+        ESTAFETTE_THAT_TAKES_A_CARD,
+    )
+    .unwrap();
+    let once_the_key_is_taken = machine.joined_as(OTHER_SESSION, "anna").unwrap();
+
+    assert_eq!(
+        [beside_the_ignored_key, once_the_key_is_taken],
+        [
+            beside_an_answered_join(&SHOWN_AND_ANSWERED),
+            beside_a_join_whose_card_is_not_shown(&annas)
+        ]
+    );
+}
