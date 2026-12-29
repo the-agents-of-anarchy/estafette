@@ -2,9 +2,9 @@
 
 ## 0.5.0
 
-At the upgrade: [update the programs and the plugin](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) on every machine, then start each running session and host again, because a running one keeps the old program and plugin. If you wired Claude Code's hook by hand, copy it from the [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand) once more.
+At the upgrade: [update the programs and the plugin](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) together, because on Linux the new programs beside the older Claude Code plugin have every message held back in a session that skips permission prompts, and only `estafette-bridge-claude doctor` says so. If you wired Claude Code's hook by hand, write it anew as the [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand) has it. Do this on every machine, then start each running session and host again, because a running one keeps the old program and plugin.
 
-Update both before you hand a session its key in `ESTAFETTE_KEY`, which is new. Without a handed key, either may come first: messages pass, and names and cards come back. With one, and the programs first, the older plugin gives a resumed session its old name with whatever key you hand it, so another member can appear under that name. With the plugin or the extension first, the 0.4.0 program passes over the key: in Claude Code the session must not join, or it becomes another member, and the plugin tells it so; pi's extension does not start the program, and says why.
+Hand a session its key in `ESTAFETTE_KEY`, which is new, only once both are updated. With the programs first, the older plugin, and the older extension for pi, give a resumed session its old name with whatever key you hand it, so another member can appear under that name. With the plugin or the extension first, the 0.4.0 program passes over the key: in Claude Code the session must not join, or it becomes another member, and the plugin tells it so; pi's extension does not start the program, and says why. Where you hand no key, names and cards come back whichever you update first.
 
 To go back to 0.4.0, end your sessions and run `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | ESTAFETTE_VERSION=0.4.0 sh`. Sessions that were handed no key come back as before. 0.4.0 does not know `ESTAFETTE_KEY`, so a member that was handed its key is not there until you make its key a card's file. For the member `ben` in the network `local`, run this where `ESTAFETTE_KEY` holds his key, and with `ESTAFETTE_CARDS_DIR` and `XDG_DATA_HOME` as his session has them, if they are set:
 
@@ -23,34 +23,34 @@ Members of this version talk with members of 0.4.0, as tried on one machine with
 What breaks, and how you mend it:
 
 - A card's file whose `public:` part takes more than 3049 bytes is refused, where 0.4.0 took 3072, so shorten it by up to 23 bytes.
-- Two sessions on one machine can no longer run with one key, as they could with a card copied into a second cards directory: the second `join` is refused with `name_in_use`. Give each session a card of its own.
+- Two sessions of this version on one machine can no longer run with one key, as they could with a card copied into a second cards directory: the second `join` is refused with `name_in_use`. Give each session a card of its own.
 
 ### Added
 
 - A session can be handed its member's key in `ESTAFETTE_KEY`, so an agent in a container without a disk of its own is the same member at every start. `estafette make-key` prints such a key, and the [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#run-sessions-in-containers) says how to hand it in. Such a session meets others through a host alone.
 - The guide says how to [move a member to another machine](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-a-member-to-another-machine) and back.
-- Of two sessions with one key on two machines or in two containers, the one that joined first leaves the network by itself, mostly within seconds. Its tools then answer `superseded` and say how it comes back; `inbox` still gives what came. It does not always leave, so [end the old session yourself](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#two-sessions-with-one-key).
+- Of two sessions of this version with one key, on two machines or in two containers, the one that joined first leaves the network by itself, mostly within seconds. Its tools then answer `superseded` and say how it comes back; `inbox` still gives what came. It does not always leave, so [end the old session yourself](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#two-sessions-with-one-key).
 - Where `ESTAFETTE_KEY` is set, `estafette doctor` prints a line `key`: it shows the member's public key, or says that the variable holds no key or is empty.
 
 ### Changed
 
-- The Claude Code plugin and pi's extension bring a name and its card back only with the key the session joined by. With another key or without it, the session stays out, and its agent is told to ask you.
+- The Claude Code plugin and pi's extension bring a name and its card back only with the key the session joined by. With another key or without it, the session stays out, and its agent is told to ask you to start it as before, or, where it had joined by a card and is handed a key now, to join only if you or its records say that the key is its own.
 - The answer to a `join` under a name that has no card now has the agent of a former member turn to you first, and make a card with `new: true` only for a new name.
-- A conversation that goes on in a new Claude Code, by `←` or `/background`, is told to join again; a session resumed beside a server without a name is told so at once; subagents are told nothing.
+- With the Claude Code plugin, a conversation that goes on in a new Claude Code, by `←` or `/background`, is told to join again; a session resumed beside a server without a name is told so at once; subagents are told nothing.
 - The image and the service lines of the guide start a host with `--no-debug`, so it writes no debug files. The [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#a-hosts-debug-files) says how to turn them on, and a service of yours writes them until you add the option.
-- The guide now hands keys, invitations, and a host's setup line over in files that only you can read, so none stands in a command line, a session container's settings, or an image made of it.
+- The guide now hands keys, invitations, and a host's setup line over in files that only you can read, so none stands in your shell's history, a session container's settings, or an image made of that container.
 - The skill `transport` has the agent join first, and make an identity only where its name has none.
 
 ### Fixed
 
-- On Linux, Claude Code held each message back from a session that skips permission prompts until its first prompt, and always under `claude -p`. It now shows them at once, which needs both the program and the plugin of this version, or the new hook.
+- On Linux, Claude Code held each message back from a session that skips permission prompts until its first prompt, and always under `claude -p`. It now shows them at once, which needs the programs of this version, and with them its plugin or the new hook.
 - `peers` could miss members that were there: where sessions started at the same moment and met through the host alone, after a host had been away, and after a session had been killed and started again at once. After a kill it can still happen, seldom, for up to 14 seconds.
 - A member that died without a word could stay in the lists of a larger network; it now leaves every list within minutes.
 - A member just met could show an older card, or stand under `not_attached` though its messages appear by themselves.
 - A session that had stood still for some seconds could close connections that worked, and tell the others that a member it had just heard from was unreachable.
 - With two hosts, messages through the one that ran could wait behind those for one that was down.
-- A session in a large network could run out of open files, as on a Mac, whose usual limit is 256; both programs now raise their own limit.
-- A host stopped when its disk was full, or did not start there. It now goes on, says once what it could not write, and also starts without a runtime directory.
+- A session in a large network could run out of open files, as on a Mac, whose usual limit is 256; `estafette` now raises its own limit.
+- A host stopped when its disk was full, and did not start there again. One that has run there before now goes on, starts again, and says what it could not write; a first start still needs room for its files. A host also starts without a runtime directory.
 - After a leaked secret, one overlooked session could write the old network back over the new one as it ended. A session now saves the hosts it learns only into the file of its own network. One of 0.4.0 or older still writes it back, so end those first.
 - A crash of either program leaves no core file, which could hold a key or the network's secret.
 - An invitation given to `join` as a card's path by mistake is no longer repeated in the answer.
