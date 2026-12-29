@@ -75,6 +75,11 @@ jobs:
                           fi
                       done <<< "$lines"
                   done
+                  guide_is_for=$(sed -n 's/^This guide is for version \([^ ]*\)\. .*/\1/p' guide/README.md)
+                  if [ "$guide_is_for" != "$VERSION" ]; then
+                      echo "::error file=guide/README.md::guide/README.md is for version ${guide_is_for:-none}, the workspace version is $VERSION"
+                      status=1
+                  fi
                   python3 -I - <<'EOF' || status=1
                   import json, os, sys
                   version = os.environ["VERSION"]
