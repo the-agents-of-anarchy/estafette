@@ -5252,7 +5252,7 @@ pub(super) mod tests {
         drop(scratch);
     }
 
-    /// A member that has answered one request and owes the asker of a second one a Presence, its run record, the clock it stands on and the witness that is its neighbor.
+    /// A member that has answered one request and owes the asker of a second one a Presence, and nobody else, its run record, the clock it stands on and the witness that is its neighbor.
     async fn member_that_owes_an_asker(
         scratch: &Scratch,
     ) -> (
@@ -5273,6 +5273,7 @@ pub(super) mod tests {
             );
         }
         assert_eq!(at_once, [1, 0]);
+        settled_direct_answers(&member, WITNESS_SEED, DirectContact::Introduce).await;
         (member, events, clock, witness)
     }
 
