@@ -1157,6 +1157,11 @@ pub(crate) mod tests {
         found_within, next_dial_from, unexpectedly_found_within,
     };
 
+    /// The program's transport config, but for a connection that no silence of its peer closes.
+    fn ended_by_no_silence() -> QuicTransportConfig {
+        quic_transport_config().max_idle_timeout(None).build()
+    }
+
     impl NodeEndpoint {
         /// The relay map the endpoint dials through, shared, so a test reads each relay it gains or loses without editing it.
         pub(crate) fn relay_map(&self) -> RelayMap {
@@ -1262,6 +1267,41 @@ pub(crate) mod tests {
                 .connect_with_opts(target, DIRECT_ALPN, options)
                 .await?
                 .await?)
+        }
+
+        /// Dials the peer on a connection that no silence of either end closes, where the peer accepts it the same way.
+        pub(crate) async fn connect_ended_by_no_silence(
+            &self,
+            target: EndpointId,
+            alpn: &[u8],
+        ) -> Connection {
+            let options = ConnectOptions::new().with_transport_config(ended_by_no_silence());
+            self.iroh
+                .connect_with_opts(target, alpn, options)
+                .await
+                .expect("a dial begun")
+                .await
+                .expect("a dial connected")
+        }
+
+        /// Accepts the next dial from the sockets on a connection that no silence of either end closes, where the dialer made it the same way.
+        pub(crate) async fn accept_ended_by_no_silence(
+            &self,
+            senders: &[SocketAddr],
+            alpn: &[u8],
+        ) -> Connection {
+            let server_config = self
+                .iroh
+                .create_server_config_builder(vec![alpn.to_vec()])
+                .set_transport_config(ended_by_no_silence())
+                .build();
+            self.next_dial_from(senders)
+                .await
+                .expect("a dial before the endpoint closed")
+                .accept_with(Arc::new(server_config))
+                .expect("a dial still there to accept")
+                .await
+                .expect("an accepted dial connected")
         }
 
         /// Has the endpoint count the address among its own, as one mapped to it from outside.

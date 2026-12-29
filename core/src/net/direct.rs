@@ -2223,6 +2223,7 @@ pub(crate) mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
     use std::pin::Pin;
+    use std::sync::mpsc::RecvTimeoutError;
     use std::time::Instant;
 
     use iroh::SecretKey;
@@ -2247,8 +2248,8 @@ pub(crate) mod tests {
     use crate::stream_items::join_all;
     use crate::test_clocks::{LeapingClock, ShiftedClock, StandingClock, WAKE_ASKED_WAIT};
     use crate::test_waits::{
-        LOOPBACK_ANY_PORT, OrFailTheTest, PROBE_NONCE, answered_at_once, answered_within,
-        found_within,
+        DIAL_ARRIVES_WITHIN, LOOPBACK_ANY_PORT, OrFailTheTest, PROBE_NONCE, answered_at_once,
+        answered_within, found_within,
     };
 
     const NETWORK_SECRET: [u8; KEY_LEN] = [7; KEY_LEN];
@@ -4699,6 +4700,17 @@ pub(crate) mod tests {
             .is_some_and(|held_connection| held_connection.doubt != Doubt::None)
     }
 
+    /// The bound of a wait that a hang alone outlasts, as long as a dial is given to arrive on a loaded machine.
+    const OUTLASTED_BY_A_HANG_ALONE: Duration = DIAL_ARRIVES_WITHIN;
+
+    /// A register on a clock that stands for good, so no timeout counted on it ever passes.
+    fn register_on_a_clock_that_never_moves() -> HeldConnections {
+        HeldConnections::new(
+            StandingClock::standing_now().monotonic(),
+            dropping_transport(),
+        )
+    }
+
     /// Runs the client's node on a runtime of its own until it has accepted one dial from these sockets, leaves it standing until told to run, then sends one byte on that connection and runs on until the sender of that word is dropped.
     fn run_a_peer_that_stands_still_once_it_accepted(
         dialed_from: &[std::net::SocketAddr],
@@ -4711,24 +4723,41 @@ pub(crate) mod tests {
             .build()
             .unwrap();
         let (node, accepted) = runtime.block_on(async {
-            let node = bind_node(CLIENT_SEED).await;
+            let node = bind_node_holding(CLIENT_SEED, register_on_a_clock_that_never_moves()).await;
             bound_at.send(node.endpoint().addr()).unwrap();
-            let accepted = answered_within(SETTLED_WAIT, "dial accepted by the peer", async {
-                let incoming = node.endpoint().next_dial_from(dialed_from).await.unwrap();
-                incoming.accept().unwrap().await.unwrap()
-            })
-            .await
-            .or_fail_the_test();
+            let accepted = node
+                .endpoint()
+                .accept_ended_by_no_silence(dialed_from, GOSSIP_ALPN)
+                .await;
             (node, accepted)
         });
         standing.send(()).unwrap();
-        if let Ok(until_dropped) = told_to_run.recv() {
-            runtime.block_on(async {
-                let mut from_the_peer = accepted.open_uni().await.unwrap();
-                from_the_peer.write_all(&[0]).await.unwrap();
-                drop(until_dropped.await);
-            });
-        }
+        let until_dropped = match told_to_run.recv_timeout(OUTLASTED_BY_A_HANG_ALONE) {
+            Ok(until_dropped) => until_dropped,
+            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => panic!(
+                "no word to the standing peer to run again within {OUTLASTED_BY_A_HANG_ALONE:?}"
+            ),
+        };
+        runtime.block_on(async {
+            let mut from_the_peer = accepted
+                .open_uni()
+                .await
+                .expect("a stream of the peer that runs again");
+            from_the_peer
+                .write_all(&[0])
+                .await
+                .expect("a byte of the peer that runs again");
+            drop(
+                answered_within(
+                    OUTLASTED_BY_A_HANG_ALONE,
+                    "end of the test the peer runs until",
+                    until_dropped,
+                )
+                .await
+                .or_fail_the_test(),
+            );
+        });
         drop(runtime);
         drop((node, accepted));
     }
@@ -4740,15 +4769,34 @@ pub(crate) mod tests {
         dialed: Connection,
         tell_the_peer_to_run: std::sync::mpsc::Sender<tokio::sync::oneshot::Receiver<()>>,
         _this_node: NodeEndpoint,
-        _router: StartedRouter,
     }
 
-    /// The connection to a peer brought to a stand, failing by the state's name when the peer does not stand or what it sent does not reach this node within the wait.
+    /// Has a node of another card dial the server's node and be accepted, which the server's sockets take in behind whatever had reached them.
+    async fn dialed_behind_everything_the_server_was_sent(server: &NodeEndpoint) {
+        let another = bind_node_holding(ANOTHER_SEED, register_on_a_clock_that_never_moves()).await;
+        another.replace_address(server.endpoint().addr());
+        let dialed_from = another.endpoint().sockets_dialed_from();
+        tokio::join!(
+            another
+                .endpoint()
+                .connect_ended_by_no_silence(server.endpoint().id(), DIRECT_ALPN),
+            server
+                .endpoint()
+                .accept_ended_by_no_silence(&dialed_from, DIRECT_ALPN),
+        );
+    }
+
+    /// The connection to a peer brought to a stand, failing by the state's name when a step towards it does not come within the bound.
     async fn dialed_to_a_peer_standing_still() -> DialedToAStandingPeer {
         let clock = StandingClock::standing_now();
         let register = HeldConnections::new(clock.monotonic(), dropping_transport());
-        let this_node = bind_node_holding(SERVER_SEED, register.clone()).await;
-        let router = serving_the_direct_protocol(&this_node, SERVER_SEED);
+        let this_node = answered_within(
+            OUTLASTED_BY_A_HANG_ALONE,
+            "bind of this node",
+            bind_node_holding(SERVER_SEED, register.clone()),
+        )
+        .await
+        .or_fail_the_test();
         let (bound_at, peer_bound_at) = tokio::sync::oneshot::channel();
         let (standing, peer_standing) = tokio::sync::oneshot::channel();
         let (tell_the_peer_to_run, told_to_run) = std::sync::mpsc::channel();
@@ -4761,26 +4809,37 @@ pub(crate) mod tests {
                 &told_to_run,
             );
         });
-        let peer_address = peer_bound_at.await.unwrap();
+        let peer_address = answered_within(
+            OUTLASTED_BY_A_HANG_ALONE,
+            "address of the peer bound on a runtime of its own",
+            peer_bound_at,
+        )
+        .await
+        .or_fail_the_test()
+        .expect("the address the peer was bound at");
         let peer_id = peer_address.id;
         this_node.replace_address(peer_address);
-        let dialed = this_node
-            .endpoint()
-            .connect(peer_id, GOSSIP_ALPN)
-            .await
-            .unwrap();
+        let dialed = answered_within(
+            OUTLASTED_BY_A_HANG_ALONE,
+            "connection of this node's dial to the peer",
+            this_node
+                .endpoint()
+                .connect_ended_by_no_silence(peer_id, GOSSIP_ALPN),
+        )
+        .await
+        .or_fail_the_test();
         answered_within(
-            SETTLED_WAIT,
-            "peer standing still once it accepted the dial",
+            OUTLASTED_BY_A_HANG_ALONE,
+            "word that the peer stands once it accepted this node's dial",
             peer_standing,
         )
         .await
         .or_fail_the_test()
-        .unwrap();
+        .expect("the word of the peer that it stands");
         answered_within(
-            SETTLED_WAIT,
-            "every datagram the standing peer sent having reached this node",
-            every_datagram_sent_before_has_reached(this_node.endpoint().addr()),
+            OUTLASTED_BY_A_HANG_ALONE,
+            "proof that this node took in every datagram the standing peer sent",
+            dialed_behind_everything_the_server_was_sent(&this_node),
         )
         .await
         .or_fail_the_test();
@@ -4790,7 +4849,6 @@ pub(crate) mod tests {
             dialed,
             tell_the_peer_to_run,
             _this_node: this_node,
-            _router: router,
         }
     }
 
@@ -4801,7 +4859,7 @@ pub(crate) mod tests {
         reading: tokio::time::Instant,
     ) {
         found_within(
-            SETTLED_WAIT,
+            OUTLASTED_BY_A_HANG_ALONE,
             "sample of the held connection at the clock's reading",
             async || {
                 register
@@ -4810,6 +4868,23 @@ pub(crate) mod tests {
                     .and_then(|of_card| of_card.connections.first())
                     .filter(|held_connection| held_connection.last_sampled == reading)
                     .map(|_| ())
+            },
+        )
+        .await
+        .or_fail_the_test();
+    }
+
+    /// Waits until a datagram of the peer run again has reached the register's one connection to the card uncounted, failing by name when none has within the bound.
+    async fn a_datagram_of_the_peer_run_again_is_uncounted(
+        register: &HeldConnections,
+        card: wire::WirePublicKey,
+    ) {
+        found_within(
+            OUTLASTED_BY_A_HANG_ALONE,
+            "datagram from the peer run again past the count the register last heard",
+            async || {
+                datagrams_received_and_heard(register, card)
+                    .filter(|(received, heard)| received > heard)
             },
         )
         .await
@@ -4827,8 +4902,10 @@ pub(crate) mod tests {
         let was_heard_in_the_pause = link.register.has_heard(card, link.clock.now());
 
         let (_runs_until_the_test_ends, until_dropped) = tokio::sync::oneshot::channel();
-        link.tell_the_peer_to_run.send(until_dropped).unwrap();
-        a_datagram_from_the_peer_is_past_the_heard_count(&link.register, card, 1).await;
+        link.tell_the_peer_to_run
+            .send(until_dropped)
+            .expect("the standing peer waits for the word to run again");
+        a_datagram_of_the_peer_run_again_is_uncounted(&link.register, card).await;
         link.register.close_silent_of(card);
 
         assert!(
