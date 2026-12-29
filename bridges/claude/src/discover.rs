@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fmt;
+use std::fs::Metadata;
 use std::io::{self, ErrorKind};
 use std::num::ParseIntError;
 use std::os::unix::fs::MetadataExt;
@@ -19,6 +20,8 @@ use crate::child_command::command_without_the_member_key;
 
 /// The pause `follow_binary_sockets` waits between two looks for the session's servers.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(2000);
+/// How many looks go by for each one that asks for every process, so that a server that one look took for a stranger, or whose socket is not in the runtime directory, is found within a minute.
+const LOOKS_FOR_EACH_WHOLE_ONE: u32 = 30;
 const BINARY_EXECUTABLE_NAME: &str = "estafette";
 const MCP_MODE_ARGUMENT: &str = "mcp";
 const RUNTIME_DIRECTORY_PREFIX: &str = "estafette-";
@@ -544,15 +547,18 @@ pub trait ProcessTable {
     /// Returns a `ProcessTableError` when the listing cannot be taken or read.
     fn list(&self) -> Result<Vec<ProcessEntry>, ProcessTableError>;
 
-    /// Lists at least the harness process, each process asked for and the ancestors of each, of those that run, which a table that cannot be asked for one process answers with every one.
+    /// Lists the harness process, each process asked for and the ancestors of each, of those that run, which a table that cannot be asked for one process picks from every one.
     /// # Errors
     /// Returns a `ProcessTableError` when a process cannot be asked for or its answer read.
     fn list_lineages(
         &self,
-        _harness_pid: Pid,
-        _pids: &BTreeSet<Pid>,
+        harness_pid: Pid,
+        pids: &BTreeSet<Pid>,
     ) -> Result<Vec<ProcessEntry>, ProcessTableError> {
-        self.list()
+        let every_process = self.list()?;
+        lineages(harness_pid, pids, |pid| {
+            Ok(entry_of(pid, &every_process).cloned())
+        })
     }
 }
 
@@ -597,6 +603,18 @@ pub struct FileIdentity {
     changed_at: (i64, i64),
 }
 
+impl FileIdentity {
+    /// The identity of the file the metadata describes, whose time of change tells it from an ended file whose inode it was given.
+    #[must_use]
+    pub fn of(metadata: &Metadata) -> Self {
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            changed_at: (metadata.ctime(), metadata.ctime_nsec()),
+        }
+    }
+}
+
 /// An inbox socket as the runtime directory has it: the pid it is named for, which made it, and the file it is.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SocketFile {
@@ -621,11 +639,7 @@ pub fn socket_files_in(runtime_dir: &Path) -> io::Result<Vec<SocketFile>> {
         match name.metadata() {
             Ok(metadata) => socket_files.push(SocketFile {
                 pid,
-                file: FileIdentity {
-                    device: metadata.dev(),
-                    inode: metadata.ino(),
-                    changed_at: (metadata.ctime(), metadata.ctime_nsec()),
-                },
+                file: FileIdentity::of(&metadata),
             }),
             Err(removed) if removed.kind() == ErrorKind::NotFound => {}
             Err(failure) => return Err(failure),
@@ -642,26 +656,39 @@ fn pid_in_socket_name(name: &OsStr) -> Option<Pid> {
         .ok()
 }
 
-/// Reports the inbox sockets of the binary's MCP-mode processes under the harness at every look, until the harness exits, asking for the servers of the last look and the makers of the sockets alone, and for no maker again that was a stranger.
+/// The processes one look asks the system for.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AskedProcesses {
+    /// Every process there is.
+    Every,
+    /// The harness, these processes and their ancestors.
+    Lineages(BTreeSet<Pid>),
+}
+
+/// Reports the inbox sockets of the binary's MCP-mode processes under the harness at every look, until the harness exits: the first look and one in `LOOKS_FOR_EACH_WHOLE_ONE` ask for every process, and the others for the servers of the last look and for the makers of those sockets alone that no look since the last whole one gave to a stranger.
 pub fn follow_binary_sockets(
     harness_pid: Pid,
     runtime_inputs: &RuntimeDirectoryInputs,
     list_socket_files: &mut impl FnMut() -> Vec<SocketFile>,
-    list_processes: &mut impl FnMut(&BTreeSet<Pid>) -> Vec<ProcessEntry>,
+    list_processes: &mut impl FnMut(&AskedProcesses) -> Vec<ProcessEntry>,
     wait_for_next_look: &mut impl FnMut(Duration),
     report_sockets: &mut impl FnMut(&[BinarySocket]),
 ) {
     let mut servers: BTreeSet<Pid> = BTreeSet::new();
     let mut made_by_strangers: Vec<SocketFile> = Vec::new();
-    loop {
+    for is_whole in (0..LOOKS_FOR_EACH_WHOLE_ONE).map(|look| look == 0).cycle() {
+        if is_whole {
+            made_by_strangers.clear();
+        }
         let (known_strangers, to_judge): (Vec<SocketFile>, Vec<SocketFile>) = list_socket_files()
             .into_iter()
             .partition(|socket_file| made_by_strangers.contains(socket_file));
-        let asked = to_judge
-            .iter()
-            .map(|socket_file| socket_file.pid)
-            .chain(servers)
-            .collect();
+        let asked = if is_whole {
+            AskedProcesses::Every
+        } else {
+            let makers = to_judge.iter().map(|socket_file| socket_file.pid);
+            AskedProcesses::Lineages(makers.chain(servers).collect())
+        };
         let entries = list_processes(&asked);
         if !is_running(harness_pid, &entries) {
             return;
@@ -812,12 +839,19 @@ mod tests {
         }
     }
 
+    /// What one look asked of the system.
+    #[derive(Debug, PartialEq)]
+    enum Asked {
+        ForEvery,
+        /// These pids, one at a time and in this order.
+        ForEachOf(Vec<u32>),
+    }
+
     /// What following the sockets of a harness did at each look.
     #[derive(Default)]
     struct Followed {
         reports: Vec<Vec<BinarySocket>>,
-        /// The pids asked of the system, in their order.
-        asked: Vec<Vec<u32>>,
+        asked: Vec<Asked>,
         waited: Vec<Duration>,
     }
 
@@ -834,20 +868,23 @@ mod tests {
                 now.replace(looks.next().unwrap_or_default());
                 now.borrow().sockets.clone()
             },
-            &mut |pids| {
-                let asked = RefCell::default();
-                let entries = lineages(Pid(harness_pid), pids, |pid| {
-                    Vec::push(&mut asked.borrow_mut(), pid.0);
-                    let shown = now.borrow();
-                    Ok(shown
-                        .processes
-                        .iter()
-                        .find(|entry| entry.pid == pid)
-                        .cloned())
-                })
-                .expect("the system answers");
-                followed.asked.push(asked.into_inner());
-                entries
+            &mut |asked| {
+                let shown = now.borrow();
+                let asked_alone = RefCell::default();
+                let entries = match asked {
+                    AskedProcesses::Every => {
+                        followed.asked.push(Asked::ForEvery);
+                        return shown.processes.clone();
+                    }
+                    AskedProcesses::Lineages(pids) => lineages(Pid(harness_pid), pids, |pid| {
+                        Vec::push(&mut asked_alone.borrow_mut(), pid.0);
+                        Ok(entry_of(pid, &shown.processes).cloned())
+                    }),
+                };
+                followed
+                    .asked
+                    .push(Asked::ForEachOf(asked_alone.into_inner()));
+                entries.expect("the system answers")
             },
             &mut |pause| {
                 followed.waited.push(pause);
@@ -1291,18 +1328,18 @@ mod tests {
                 sockets_named_for(&[101, 201, ENDED]),
                 sockets_named_for(&[101, 201, ENDED]),
                 sockets_named_for(&[101, 201]),
-                sockets_named_for(&[101, 201, ENDED]),
+                sockets_named_for(&[101, 201, 300, ENDED]),
             ],
         );
 
         assert_eq!(
             followed.asked,
             [
-                vec![100, 101, 201, 200, 1, ENDED],
-                vec![100, 101],
-                vec![100, 101],
-                vec![100, 101, ENDED],
-                vec![100],
+                Asked::ForEvery,
+                Asked::ForEachOf(vec![100, 101]),
+                Asked::ForEachOf(vec![100, 101]),
+                Asked::ForEachOf(vec![100, 101, 300, 1, ENDED]),
+                Asked::ForEachOf(vec![100]),
             ]
         );
         assert_eq!(
@@ -1330,6 +1367,59 @@ mod tests {
         assert_eq!(
             followed(100, &runtime_inputs(), vec![before, after]).reports,
             [vec![], vec![binary_socket(XDG_RUNTIME_DIRECTORY, 101)]]
+        );
+    }
+
+    #[test]
+    fn a_bridge_asks_for_every_process_at_its_first_look_and_once_a_minute() {
+        const MINUTES: usize = 2;
+        let looks_in_a_minute = usize::try_from(
+            Duration::from_secs(60)
+                .as_millis()
+                .div_euclid(POLL_INTERVAL.as_millis()),
+        )
+        .unwrap();
+        let shown = vec![
+            Shown::each_with_a_socket(single_binary_under_harness());
+            looks_in_a_minute.saturating_mul(MINUTES)
+        ];
+
+        let asked_for_every: Vec<usize> = followed(100, &runtime_inputs(), shown)
+            .asked
+            .iter()
+            .enumerate()
+            .filter(|(_, asked)| **asked == Asked::ForEvery)
+            .map(|(look, _)| look)
+            .collect();
+
+        assert_eq!(
+            asked_for_every,
+            [
+                0,
+                looks_in_a_minute,
+                looks_in_a_minute.saturating_mul(MINUTES)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_server_that_had_another_parent_for_one_look_is_found_again_within_a_minute() {
+        const LOOKS_IN_A_MINUTE: usize = 30;
+        let server_under = |parent_pid| {
+            Shown::each_with_a_socket(vec![
+                ProcessEntry::from_plain_values(1, 0, "/sbin/init", &[]),
+                ProcessEntry::from_plain_values(100, 1, "/usr/bin/claude", &[]),
+                ProcessEntry::from_plain_values(101, parent_pid, "/usr/bin/estafette", &["mcp"]),
+                ProcessEntry::from_plain_values(200, 1, "/usr/bin/debugger", &[]),
+            ])
+        };
+        let shown = std::iter::once(server_under(200))
+            .chain(std::iter::repeat_n(server_under(100), LOOKS_IN_A_MINUTE))
+            .collect();
+
+        assert_eq!(
+            followed(100, &runtime_inputs(), shown).reports.last(),
+            Some(&vec![binary_socket(XDG_RUNTIME_DIRECTORY, 101)])
         );
     }
 
@@ -1397,6 +1487,40 @@ mod tests {
         assert_eq!(pids(&replaced), [Pid(101)]);
         assert_ne!(first, replaced);
         assert_eq!(of_no_directory, []);
+    }
+
+    #[test]
+    fn a_socket_changed_in_place_is_told_from_the_one_before_as_one_given_its_inode_is() {
+        const CHANGE_IS_SEEN_WITHIN: Duration = Duration::from_secs(5);
+        let directory = crate::this_process_directory::fresh_directory_of_this_process_in(
+            &std::env::temp_dir(),
+            "estafette-discover-inode",
+        )
+        .unwrap();
+        let socket = directory.join("101.sock");
+        std::fs::write(&socket, "").unwrap();
+        let inode_and_change = || {
+            let facts = std::fs::metadata(&socket).unwrap();
+            (facts.ino(), (facts.ctime(), facts.ctime_nsec()))
+        };
+        let (inode, first_change) = inode_and_change();
+        let first = socket_files_in(&directory).unwrap();
+
+        let started = Instant::now();
+        while inode_and_change() == (inode, first_change) {
+            assert!(
+                started.elapsed() < CHANGE_IS_SEEN_WITHIN,
+                "the file system moved no time of change within {CHANGE_IS_SEEN_WITHIN:?}"
+            );
+            std::fs::set_permissions(&socket, std::fs::metadata(&socket).unwrap().permissions())
+                .unwrap();
+        }
+        let inode_after = inode_and_change().0;
+        let changed = socket_files_in(&directory).unwrap();
+        crate::scratch_removal::remove_when_the_test_ends(&directory);
+
+        assert_eq!(inode_after, inode);
+        assert_ne!(first, changed);
     }
 
     #[test]
@@ -2059,18 +2183,14 @@ mod tests {
             .collect();
         let matched = Cell::new(false);
         let harness_pid = Pid(tree.harness.id());
-        let socket_files: Vec<SocketFile> = tree
-            .every_binary_pid
-            .iter()
-            .map(|pid| socket_file(*pid, 0))
-            .collect();
+        let named_by_sockets = tree.every_binary_pid.iter().copied().map(Pid).collect();
         follow_binary_sockets(
             harness_pid,
             &runtime_inputs(),
-            &mut || socket_files.clone(),
-            &mut |pids| {
+            &mut Vec::new,
+            &mut |_asked| {
                 SystemProcessTable
-                    .list_lineages(harness_pid, pids)
+                    .list_lineages(harness_pid, &named_by_sockets)
                     .expect("the process table is read")
             },
             &mut |_| tree.stop_harness(),

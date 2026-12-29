@@ -19,10 +19,8 @@ use common::{
     BRIDGE, BRIDGE_ALIVE_EVENT, Fixture, bridge_alive_line_stamped_from, bridge_events_lines,
     events_lines_of, watch_each_file_in,
 };
-#[cfg(target_os = "macos")]
-use estafette_bridge_claude::discover::socket_files_in;
 use estafette_bridge_claude::discover::{
-    Pid, ProcessEntry, ProcessTable, ProcessTableError, SystemProcessTable,
+    Pid, ProcessEntry, ProcessTable, ProcessTableError, SystemProcessTable, socket_files_in,
 };
 use estafette_bridge_claude::doctor::{dropped_frames_path, other_bridges_of};
 use estafette_private_entry::{OWNER_ONLY_FILE_MODE, create_unique_temporary_file};
@@ -179,7 +177,10 @@ const FIRST_PROCESS: u32 = 1;
 /// An id of a process in a container that shares the directory, larger than any of this system, which `ps` refuses with a word.
 #[cfg(target_os = "macos")]
 const PROCESS_OF_A_CONTAINER: u32 = 4_194_304;
-/// How many looks must have begun before the last whole one is judged, which is then not the first.
+/// A session of the shell that starts the program it is given as the server of a network.
+#[cfg(target_os = "macos")]
+const STARTS_A_SERVER_AND_WAITS_FOR_IT: &str = "\"$0\" mcp \"$1\"; exit";
+/// How many looks at single processes must have begun before the last finished one is judged.
 #[cfg(target_os = "macos")]
 const LOOKS_WATCHED: usize = 3;
 
@@ -202,34 +203,44 @@ fn a_look_asks_the_system_for_the_session_and_its_own_server_alone_beside_strang
     fixture
         .run_estafette_successfully(&["network", "create", NETWORK])
         .unwrap();
-    fixture
-        .run_estafette_successfully(&["create-card", NETWORK, CARD])
-        .unwrap();
     let _messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
-    let member = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
-    assert!(call_succeeded(&member.claimed), "{}", member.claimed);
+    let _session = common::Member::over(
+        Command::new(SHELL)
+            .env_clear()
+            .envs(fixture.own_directories())
+            .args(["-c", STARTS_A_SERVER_AND_WAITS_FOR_IT])
+            .arg(Fixture::binary_path())
+            .arg(NETWORK),
+    )
+    .unwrap();
     let runtime = runtime_directory_of(&fixture).unwrap();
     let [server] = socket_files_in(&runtime).unwrap()[..] else {
         panic!("the session's server alone has a socket by now");
     };
+    let session = SystemProcessTable
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.pid == server.pid)
+        .unwrap()
+        .parent_pid
+        .0;
     let ended: u32 = exited_harness_pid().unwrap().parse().unwrap();
     let strangers = [FIRST_PROCESS, std::os::unix::process::parent_id()];
     let listener_named_for = |pid| UnixListener::bind(runtime.join(format!("{pid}.sock"))).unwrap();
     let _listening = strangers.map(listener_named_for);
     drop([ended, PROCESS_OF_A_CONTAINER].map(listener_named_for));
-    let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let mut watch = GrowthWatch::of_path(&note).unwrap();
     let _bridge = fixture
         .bridge()
         .env("PATH", &stand_ins)
-        .args(["run", &std::process::id().to_string()])
+        .args(["run", &session.to_string()])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .map(common::Spawned)
         .unwrap();
 
-    let session = std::process::id();
     let asked_by_now = || -> Vec<Option<u32>> {
         let runs = fs::read_to_string(&note).unwrap();
         runs.lines().map(process_asked_for_alone).collect()
@@ -250,16 +261,16 @@ fn a_look_asks_the_system_for_the_session_and_its_own_server_alone_beside_strang
         )
     });
 
-    let last_whole_look = asked.rsplit(|pid| *pid == Some(session)).nth(1);
+    let last_finished_look = asked.rsplit(|pid| *pid == Some(session)).nth(1);
     assert_eq!(
-        last_whole_look,
+        last_finished_look,
         Some(&[Some(server.pid.0); 2][..]),
         "once for its command line and once for its executable: {asked:?}"
     );
     for pid in strangers.into_iter().chain([ended, PROCESS_OF_A_CONTAINER]) {
         assert!(
-            asked.iter().filter(|asked| **asked == Some(pid)).count() <= 1,
-            "process {pid} was asked for again: {asked:?}"
+            !asked.contains(&Some(pid)),
+            "process {pid} was asked for after the first look: {asked:?}"
         );
     }
 }
@@ -1893,6 +1904,44 @@ fn a_ps_that_fails_without_a_word_is_told_and_not_taken_for_the_end_of_the_sessi
     end_and_reap(&mut bridge);
 
     assert_eq!(told.unwrap(), "ps failed: exit status: 1");
+}
+
+#[test]
+fn a_server_of_the_session_with_another_runtime_directory_than_the_bridge_is_told_of() {
+    let fixture = Fixture::new().unwrap();
+    fixture
+        .run_estafette_successfully(&["network", "create", NETWORK])
+        .unwrap();
+    fixture
+        .run_estafette_successfully(&["create-card", NETWORK, CARD])
+        .unwrap();
+    let _messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
+    let _member = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
+    let [server] = socket_files_in(&runtime_directory_of(&fixture).unwrap()).unwrap()[..] else {
+        panic!("the session's server alone has a socket by now");
+    };
+    let elsewhere = fixture.root.join("elsewhere");
+    let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut bridge = fixture
+        .bridge()
+        .env("XDG_RUNTIME_DIR", &elsewhere)
+        .args(["run", &std::process::id().to_string(), "--no-debug"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let lines = lines_forwarded(bridge.stderr.take().unwrap());
+
+    let socket = elsewhere
+        .join(runtime_directory_of(&fixture).unwrap().file_name().unwrap())
+        .join(format!("{}.sock", server.pid));
+    let told = first_line_starting_with(&lines, &socket.display().to_string());
+    end_and_reap(&mut bridge);
+
+    assert!(
+        told.unwrap()
+            .contains("cannot connect to the inbox socket: ")
+    );
 }
 
 fn lines_forwarded(source: impl io::Read + Send + 'static) -> mpsc::Receiver<String> {

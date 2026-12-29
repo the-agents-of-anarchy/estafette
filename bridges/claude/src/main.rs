@@ -11,9 +11,9 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use estafette_bridge_claude::discover::{
-    BinarySocket, POLL_INTERVAL, Pid, ProcessEntry, ProcessTable, ProcessTableError,
-    RuntimeDirectoryInputs, SocketFile, SystemProcessTable, follow_binary_sockets,
-    runtime_directory, socket_files_in,
+    AskedProcesses, BinarySocket, POLL_INTERVAL, Pid, ProcessEntry, ProcessTable,
+    ProcessTableError, RuntimeDirectoryInputs, SocketFile, SystemProcessTable,
+    follow_binary_sockets, runtime_directory, socket_files_in,
 };
 use estafette_bridge_claude::doctor::{
     BRIDGE_EXECUTABLE_NAME, DoctorInputs, MessagingSocket, NO_DEBUG_FLAG, RUN_SUBCOMMAND,
@@ -747,10 +747,15 @@ where
             harness_pid,
             &bridge.runtime_inputs,
             &mut || bridge.socket_files(),
-            &mut |pids| {
+            &mut |asked| {
                 processes
                     .entries(
-                        |table| table.list_lineages(harness_pid, pids),
+                        |table| match asked {
+                            AskedProcesses::Every => table.list(),
+                            AskedProcesses::Lineages(pids) => {
+                                table.list_lineages(harness_pid, pids)
+                            }
+                        },
                         |_| POLL_INTERVAL,
                     )
                     .unwrap_or_default()
@@ -1212,7 +1217,7 @@ mod tests {
     use super::*;
     use crate::alive_event::BRIDGE_ALIVE_EVENT;
     use crate::seeded::next_below;
-    use estafette_bridge_claude::discover::{ExecutablePath, ProcessEntry};
+    use estafette_bridge_claude::discover::{ExecutablePath, FileIdentity, ProcessEntry};
     use estafette_private_entry::EntryKind;
     use estafette_trace_reader::{TraceLine, stopped_trace_lines_of};
     use std::cell::{Cell, RefCell};
@@ -1785,6 +1790,7 @@ mod tests {
                 Vec::new(),
             ]));
             let wiring = wiring();
+            wiring.effects.files.show_sockets([Ok(vec![101])]);
             let effects = BridgeEffects {
                 own_pid: own,
                 ..wiring.effects
@@ -2040,12 +2046,14 @@ mod tests {
         }
     }
 
+    const BINARY_MODE: &str = "mcp";
+
     fn mcp_binary(pid: u32) -> ProcessEntry {
         ProcessEntry {
             pid: Pid(pid),
             parent_pid: HARNESS_PID,
             executable: ExecutablePath::from_path_unless_empty("/usr/bin/estafette".to_owned()),
-            arguments: vec!["mcp".to_owned()],
+            arguments: vec![BINARY_MODE.to_owned()],
         }
     }
 
@@ -2060,6 +2068,7 @@ mod tests {
             Vec::new(),
         ]));
         let wiring = wiring();
+        wiring.effects.files.show_sockets([Ok(vec![101, 102])]);
         assert_eq!(
             ServingBridge::serve(HARNESS_PID, wiring.effects, &polls).expect("bridge runs"),
             BridgeOutcome::SessionEnded
@@ -2081,6 +2090,7 @@ mod tests {
         let running = vec![harness, mcp_binary(101)];
         let polls = SnapshotSequence(RefCell::new(vec![running.clone(), running, Vec::new()]));
         let wiring = wiring();
+        wiring.effects.files.show_sockets([Ok(vec![101])]);
         ServingBridge::serve(HARNESS_PID, wiring.effects, &polls).expect("bridge runs");
         let task = lock(&wiring.spawned).pop().expect("one follower spawned");
         task();
@@ -2167,26 +2177,52 @@ mod tests {
         assert_eq!(lock(&wiring.spawned).len(), 0);
     }
 
+    const LOOKS_IN_A_MINUTE: usize = 30;
+
+    /// What the process table shows at the start, at the first look and then for a minute, until the harness is gone.
+    fn polls_over_a_minute(
+        at_the_first_look: Vec<ProcessEntry>,
+        afterwards: Vec<ProcessEntry>,
+    ) -> SnapshotSequence {
+        let polls = [vec![harness_entry()], at_the_first_look]
+            .into_iter()
+            .chain(std::iter::repeat_n(afterwards, LOOKS_IN_A_MINUTE))
+            .chain([Vec::new()])
+            .collect();
+        SnapshotSequence(RefCell::new(polls))
+    }
+
     #[test]
-    fn a_bridge_that_cannot_read_the_sockets_of_its_runtime_directory_says_so_and_serves_on() {
-        let mut wiring = wiring();
-        wiring.effects.files.directories.insert(
-            PathBuf::from(RUNTIME_DIRECTORY_OF_WIRING),
-            Err(io::ErrorKind::PermissionDenied),
-        );
-        let polls = SnapshotSequence(RefCell::new(vec![
-            vec![harness_entry()],
-            vec![harness_entry(), mcp_binary(101)],
-            Vec::new(),
-        ]));
+    fn a_server_whose_inbox_is_in_another_runtime_directory_is_told_of() {
+        let wiring = wiring();
+        let polls = polls_over_a_minute(harness_with_one_binary(), harness_with_one_binary());
 
-        let outcome = ServingBridge::serve(HARNESS_PID, wiring.effects, &polls);
+        ServingBridge::serve(HARNESS_PID, wiring.effects, &polls).expect("bridge runs");
+        for follow in lock(&wiring.spawned).drain(..) {
+            follow();
+        }
 
-        assert_eq!(outcome.ok(), Some(BridgeOutcome::SessionEnded));
-        assert_eq!(lock(&wiring.spawned).len(), 1);
         assert_eq!(
-            lock(&wiring.errors).first().map(String::as_str),
-            Some("cannot inspect /run/user/1000/estafette-1000: permission denied")
+            *lock(&wiring.errors),
+            ["/run/user/1000/estafette-1000/101.sock: cannot connect to the inbox socket: down"]
+        );
+    }
+
+    #[test]
+    fn a_server_that_comes_while_the_runtime_directory_cannot_be_read_is_followed_within_a_minute()
+    {
+        let wiring = wiring();
+        wiring
+            .effects
+            .files
+            .show_sockets([Err(io::ErrorKind::PermissionDenied)]);
+        let polls = polls_over_a_minute(vec![harness_entry()], harness_with_one_binary());
+
+        ServingBridge::serve(HARNESS_PID, wiring.effects, &polls).expect("bridge runs");
+
+        assert_eq!(
+            *lock(&wiring.factory_paths),
+            [PathBuf::from("/run/user/1000/estafette-1000/101.sock")]
         );
     }
 
@@ -2217,6 +2253,10 @@ mod tests {
     fn spec_3_3_the_bridge_connects_to_no_socket_once_its_runtime_directory_stops_being_private_runtime_directory_is_private_or_refused()
      {
         let wiring = wiring();
+        wiring
+            .effects
+            .files
+            .show_sockets([Ok(Vec::new()), Ok(vec![101])]);
         lock(&wiring.effects.files.entries).insert(
             PathBuf::from(RUNTIME_DIRECTORY_OF_WIRING),
             directory_facts(PRIVATE_RUNTIME_DIRECTORY_MODE),
@@ -2413,10 +2453,28 @@ mod tests {
         }
     }
 
+    /// The pids of the binary's processes at each look, which begin behind the listing of the start.
+    fn binaries_at_each_look(polls: &[Vec<ProcessEntry>]) -> Vec<Result<Vec<u32>, io::ErrorKind>> {
+        polls
+            .iter()
+            .skip(1)
+            .map(|entries| {
+                Ok(entries
+                    .iter()
+                    .filter(|entry| entry.arguments == [BINARY_MODE])
+                    .map(|entry| entry.pid.0)
+                    .collect())
+            })
+            .collect()
+    }
+
     fn run_scripted_bridge<S: UnixStreamConnector + Send + 'static>(
         bridge: ScriptedBridge<S>,
     ) -> ScriptedRun {
         let wiring = wiring();
+        bridge
+            .files
+            .show_sockets(binaries_at_each_look(&bridge.polls));
         let connections = Arc::new(Mutex::new(VecDeque::from(bridge.connections)));
         let since_lines = SinceLines::default();
         let socket_connections = Arc::clone(&connections);
@@ -2820,9 +2878,19 @@ mod tests {
         entry_failures: Mutex<BTreeMap<PathBuf, io::ErrorKind>>,
         creation_failures: BTreeMap<PathBuf, io::ErrorKind>,
         created: Mutex<Vec<PathBuf>>,
+        /// The pids that the sockets of the runtime directory are named for, or why it cannot be read, at each look and from the last one on.
+        socket_listings: Mutex<VecDeque<Result<Vec<u32>, io::ErrorKind>>>,
     }
 
     impl StandInFiles {
+        /// Shows these sockets in the runtime directory, one listing at each look and the last from then on.
+        fn show_sockets(
+            &self,
+            listings: impl IntoIterator<Item = Result<Vec<u32>, io::ErrorKind>>,
+        ) {
+            *lock(&self.socket_listings) = listings.into_iter().collect();
+        }
+
         fn text_of(&self, path: &Path) -> io::Result<String> {
             match self.texts.get(path) {
                 Some(Ok(text)) => Ok(text.clone()),
@@ -2846,11 +2914,25 @@ mod tests {
             }
         }
 
-        fn socket_files(&self, runtime_directory: &Path) -> io::Result<Vec<SocketFile>> {
-            match self.directories.get(runtime_directory) {
-                Some(Err(kind)) => Err(io::Error::from(*kind)),
-                _ => Ok(Vec::new()),
-            }
+        fn socket_files(&self, _runtime_directory: &Path) -> io::Result<Vec<SocketFile>> {
+            let mut listings = lock(&self.socket_listings);
+            let listing = if listings.len() > 1 {
+                listings.pop_front()
+            } else {
+                listings.front().cloned()
+            };
+            let file = FileIdentity::of(&fs::metadata("/")?);
+            listing
+                .unwrap_or_else(|| Ok(Vec::new()))
+                .map(|pids| {
+                    pids.into_iter()
+                        .map(|pid| SocketFile {
+                            pid: Pid(pid),
+                            file,
+                        })
+                        .collect()
+                })
+                .map_err(io::Error::from)
         }
 
         fn exists(&self, path: &Path) -> bool {
@@ -4246,6 +4328,7 @@ mod tests {
         let clock: Arc<Mutex<Duration>> = Arc::default();
         let processes = TableUnreadableAtTimes::default();
         let wiring = wiring();
+        wiring.effects.files.show_sockets([Ok(vec![101])]);
         let followed = Arc::clone(&wiring.factory_paths);
 
         let (status, written) = run_over_a_clock_only_its_waits_move(
@@ -4517,6 +4600,8 @@ mod tests {
 
     const SPEC_NOTICE_WRITTEN_EVENT: &str = "notice.written";
     const FRAME_DELIVERED_AT_MS: u64 = 90_000;
+    /// The looks from the start to the frame, two seconds apart.
+    const LOOKS_BEFORE_THE_BINARY_IS_LISTED: usize = 45;
     const HARNESS_EXITS_AFTER_THE_FRAME_AT: Duration = Duration::from_secs(155);
 
     struct HarnessListsItsBinaryAtOnePollFrom {
@@ -4545,6 +4630,11 @@ mod tests {
         let probe = TraceProbe::new("frame-between-alive-lines");
         let clock: Arc<Mutex<Duration>> = Arc::default();
         let wiring = wiring();
+        let files = StandInFiles::default();
+        files.show_sockets(
+            std::iter::repeat_n(Ok(Vec::new()), LOOKS_BEFORE_THE_BINARY_IS_LISTED)
+                .chain([Ok(vec![FOUND_BINARY_PID])]),
+        );
         let connections = Arc::new(Mutex::new(VecDeque::from([ScriptedInboxConnection {
             listener: Some(FOUND_BINARY_PID),
             replies: scripted_frame_line(1, "ana", "one"),
@@ -4566,7 +4656,7 @@ mod tests {
                     since_lines: SinceLines::default(),
                     before_frame: before_no_frame(),
                 },
-                files: StandInFiles::default(),
+                files,
                 elapsed,
                 record: wiring.effects.record,
                 spawn: Arc::new(|task| task()),
@@ -4651,6 +4741,9 @@ mod tests {
         };
         let errors: Arc<Mutex<Vec<u8>>> = Arc::default();
         let wiring = wiring();
+        session
+            .session_files
+            .show_sockets([Ok(vec![FOUND_BINARY_PID])]);
         let polls_that_see_the_binary = session.inbox_connections.len().saturating_add(1);
         let connections = Arc::new(Mutex::new(VecDeque::from(session.inbox_connections)));
         let status = run_command(
