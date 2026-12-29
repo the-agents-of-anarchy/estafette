@@ -3825,6 +3825,76 @@ pub(crate) mod tests {
         }
     }
 
+    /// The seeds of more cards than iroh queues packets for one relay, 64, so a first packet toward each overfills that queue.
+    #[cfg(feature = "relay")]
+    const SEEDS_OF_CARDS_AT_THE_ENDED_RELAY: std::ops::RangeInclusive<u8> = 3..=102;
+
+    #[cfg(feature = "relay")]
+    #[tokio::test]
+    async fn spec_3_10_a_message_by_one_relay_is_answered_while_packets_for_a_relay_that_ended_overfill_its_queue()
+     {
+        let (ended_relay, ended_address) = local_relay().await;
+        let (_living_relay, living_address) = local_relay().await;
+        let client_node = bind_node_with_relays(
+            CLIENT_SEED,
+            unrecorded_register(),
+            vec![ended_address.clone(), living_address.clone()],
+        )
+        .await;
+        let server_node = bind_node_with_relays(
+            SERVER_SEED,
+            unrecorded_register(),
+            vec![living_address.clone()],
+        )
+        .await;
+        let host = RecordingHost::with_card(card_of(SERVER_SEED));
+        let _router = server_node.endpoint().start_router(|protocols| {
+            protocols.accept(DIRECT_ALPN, DirectServer::new(keys(), host, &server_node))
+        });
+        let client = DirectClient::new(
+            client_node.endpoint().clone(),
+            keys(),
+            ClientTimeouts::SPEC,
+            unrecorded_register(),
+        );
+        let reached_at = |seed: u8, relay: &iroh::RelayUrl| {
+            let card = SecretKey::from_bytes(&[seed; KEY_LEN]).public();
+            client_node.replace_address(iroh::EndpointAddr::from_parts(
+                card,
+                [TransportAddr::Relay(relay.clone())],
+            ));
+            card
+        };
+        ended_relay.shutdown().await.unwrap();
+
+        let sent_to_the_ended_relay = join_all(SEEDS_OF_CARDS_AT_THE_ENDED_RELAY.map(|seed| {
+            client.send_message(
+                reached_at(seed, &ended_address),
+                message_to(card_of(seed), BODY),
+            )
+        }))
+        .await;
+        assert!(
+            sent_to_the_ended_relay
+                .iter()
+                .all(|answer| *answer == Err(DirectError::Unreachable)),
+            "setup: {sent_to_the_ended_relay:?}"
+        );
+        let called = Instant::now();
+        let answer = client
+            .send_message(
+                reached_at(SERVER_SEED, &living_address),
+                message_to(card_of(SERVER_SEED), BODY),
+            )
+            .await;
+
+        assert!(
+            answer.as_ref().is_ok_and(|ack| ack.accepted),
+            "the message by the living relay ended after {:?} with {answer:?}",
+            called.elapsed()
+        );
+    }
+
     #[tokio::test]
     async fn observability_decision_9_a_connections_lost_path_events_record_renders_its_name_connection_and_count()
      {
