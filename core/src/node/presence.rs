@@ -2032,11 +2032,11 @@ pub(super) mod tests {
     use crate::test_relays::{answered_by, every_relay_answers};
     use crate::test_vanished::Vanished;
     use crate::test_waits::{
-        LOOPBACK_ANY_PORT, OrFailTheTest, PROBE_NONCE, RecordedEvent, TOPIC_JOINED, WaitMissed,
-        answered_within, first_heard_from, first_waiting_from, found_within, next_recorded,
-        next_recorded_described, next_recorded_meeting, record_dropping_every_event,
-        recorded_events, recorded_until, secret_key, short_id_field, unexpectedly_found_within,
-        wall_clock_ms,
+        LOOPBACK_ANY_PORT, OrFailTheTest, PROBE_NONCE, RecordedEvent, StandingDisk, TOPIC_JOINED,
+        WaitMissed, answered_at_once, answered_within, first_heard_from, first_waiting_from,
+        found_within, next_recorded, next_recorded_described, next_recorded_meeting,
+        record_dropping_every_event, recorded_events, recorded_until, run_with_one_blocking_thread,
+        secret_key, short_id_field, unexpectedly_found_within, wall_clock_ms,
     };
     use crate::wire::{Infrastructure, SignatureBytes};
     use estafette_trace::Variable;
@@ -3393,15 +3393,27 @@ pub(super) mod tests {
     /// How long a file takes at most to reach a member on this machine: chosen, not measured.
     const FILE_ARRIVES_WITHIN: Duration = Duration::from_secs(10);
 
+    const FILE_ID: MessageId = [6; 16];
+
+    /// A file for the first member as the second one announces it.
+    fn file_for_the_first() -> SentFile {
+        let message = message_to(FIRST_SEED, SECOND_HANDLE);
+        SentFile {
+            v: message.v,
+            id: FILE_ID,
+            to: message.to,
+            handle: message.handle,
+            attached: message.attached,
+            sent_at: message.sent_at,
+            name: "notes".to_owned(),
+            contents: b"late".to_vec(),
+            mac: message.mac,
+        }
+    }
+
     #[test]
     fn a_file_goes_to_a_member_point_9_a_member_answers_others_while_the_disk_holds_up_a_file() {
-        const FILE_ID: MessageId = [6; 16];
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .max_blocking_threads(1)
-            .build()
-            .unwrap();
-        runtime.block_on(async {
+        run_with_one_blocking_thread(async {
             let scratch = Scratch::new("slow-disk").await;
             let mut members = start_members(
                 &scratch,
@@ -3421,26 +3433,16 @@ pub(super) mod tests {
                 ClientTimeouts::SPEC,
                 crate::net::direct::tests::unrecorded_register(),
             ));
-            let message = message_to(FIRST_SEED, SECOND_HANDLE);
-            let file = SentFile {
-                v: message.v,
-                id: FILE_ID,
-                to: message.to,
-                handle: message.handle.clone(),
-                attached: message.attached,
-                sent_at: message.sent_at,
-                name: "notes".to_owned(),
-                contents: b"late".to_vec(),
-                mac: message.mac,
-            };
-            let (disk_goes_on, disk_stands) = std::sync::mpsc::channel::<()>();
-            let standing_disk = spawn_blocking(move || disk_stands.recv());
+            let disk = StandingDisk::from_here_on();
 
             let sending = tokio::spawn({
                 let sender = Arc::clone(&sender);
                 async move {
                     sender
-                        .send_transfer(receiver, crate::transfer::Transfer::File(file))
+                        .send_transfer(
+                            receiver,
+                            crate::transfer::Transfer::File(file_for_the_first()),
+                        )
                         .await
                 }
             });
@@ -3453,10 +3455,11 @@ pub(super) mod tests {
             })
             .await
             .or_fail_the_test();
-            let answered_meanwhile = sender.send_transfer(receiver, message).await;
+            let answered_meanwhile = sender
+                .send_transfer(receiver, message_to(FIRST_SEED, SECOND_HANDLE))
+                .await;
             let file_waited = !sending.is_finished();
-            disk_goes_on.send(()).unwrap();
-            standing_disk.await.unwrap().unwrap();
+            disk.goes_on().await;
 
             assert!(answered_meanwhile.is_ok_and(|ack| ack.accepted));
             assert!(file_waited);
@@ -3473,6 +3476,42 @@ pub(super) mod tests {
                     .is_some_and(|line| line.ends_with("/notes")),
                 "{bodies:?}"
             );
+            drop(scratch);
+        });
+    }
+
+    #[test]
+    fn a_file_goes_to_a_member_point_9_a_second_arrival_waits_for_the_disk_as_the_first_does_and_tells_nothing_of_its_own()
+     {
+        run_with_one_blocking_thread(async {
+            let scratch = Scratch::new("slow-twice").await;
+            let first = start_members(
+                &scratch,
+                vec![MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)],
+            )
+            .await
+            .pop()
+            .unwrap();
+            let state = &first.node.state;
+            let disk = StandingDisk::from_here_on();
+
+            let mut arrivals = [(); 2]
+                .map(|()| Box::pin(state.receive_file(card(SECOND_SEED), file_for_the_first())));
+            for arrival in &mut arrivals {
+                assert_eq!(answered_at_once(arrival).await, None);
+            }
+            disk.goes_on().await;
+            for arrival in arrivals {
+                assert_eq!(arrival.await, Ok(false));
+            }
+
+            state.receive_message(card(SECOND_SEED), message_to(FIRST_SEED, SECOND_HANDLE));
+            let bodies: Vec<serde_json::Value> = inbox_frames(&first, 2)
+                .await
+                .into_iter()
+                .map(|frame| frame["body"].clone())
+                .collect();
+            assert_eq!(bodies[1], MESSAGE_BODY, "one line of the file and no other");
             drop(scratch);
         });
     }

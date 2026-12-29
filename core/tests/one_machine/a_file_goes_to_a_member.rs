@@ -46,6 +46,8 @@ const SPEC_FILE_MODE: u32 = 0o600;
 const SPEC_DIRECTORY_MODE: u32 = 0o700;
 /// The mode of the file that a member sends, open to everybody and to be run.
 const SENDERS_FILE_MODE: u32 = 0o755;
+/// The mode of a directory in which its own user makes no entry.
+const CLOSED_TO_WRITING: u32 = 0o500;
 /// A few bytes, as a token or a note holds.
 const SMALL_FILE_BYTES: u64 = 4096;
 /// The event a member records when a client connects to its inbox socket.
@@ -62,7 +64,14 @@ struct Met {
 
 /// Two members met in a network named for the test, a client reading the inbox socket of the second.
 fn met_with_an_inbox_client(test_tag: &str) -> (Met, InboxClient) {
-    let network = LocalNetwork::create(test_tag, &KeptFilesPolicy::from_environment());
+    met_in(LocalNetwork::create(
+        test_tag,
+        &KeptFilesPolicy::from_environment(),
+    ))
+}
+
+/// Two members met in the network, a client reading the inbox socket of the second.
+fn met_in(network: LocalNetwork) -> (Met, InboxClient) {
     let host = network.stand_in_host();
     let pair = network.amy_and_bob_met(&host);
     let inbox = InboxClient::connect(&pair.bob_inbox_socket, 0);
@@ -99,6 +108,11 @@ fn random_contents(bytes: u64) -> Vec<u8> {
         .read_to_end(&mut contents)
         .unwrap();
     contents
+}
+
+/// A name that no text holds by chance.
+fn random_name() -> String {
+    HEXLOWER.encode(&random_contents(TOKEN_BYTES))
 }
 
 /// What the member's `send_file` answers for the path.
@@ -141,6 +155,11 @@ fn a_file_goes_to_a_member_points_3_4_6_and_7_a_file_stands_whole_at_its_receive
     assert_eq!(mode_of(&path), SENDERS_FILE_MODE);
 }
 
+/// A name as people give them: an accent typed as a mark of its own, and signs joined into one.
+const NAME_WITH_MARKS_THAT_JOIN: &str =
+    "re\u{301}sume\u{301} \u{1f469}\u{200d}\u{1f4bb}\u{fe0f}.txt";
+/// What a sender is told of a file that its receiver could not write (point 9).
+const NOT_WRITTEN: &str = "That member's estafette could not write the file on its machine, so it does not have it. Tell that member by `send`, and send the file again once its disk takes it.";
 /// The most bytes of a file that goes to a member (point 5).
 const SPEC_FILE_LIMIT_BYTES: u64 = 1_048_576;
 /// What the refusal of a send that was not tried begins with.
@@ -165,6 +184,8 @@ const FORGED_ID: wire::MessageId = [7; 16];
 const FORGED_ID_TEXT: &str = "07070707-0707-0707-0707-070707070707";
 /// How many hexadecimal digits make a text that nothing else holds.
 const TOKEN_BYTES: u64 = 32;
+/// How the name of the file ends that holds iroh's own lines, the raw trace.
+const RAW_TRACE_ENDING: &str = ".raw.jsonl";
 /// How many bytes of random contents are looked for at once, too many to be met by chance.
 const SOUGHT_BYTES: usize = 12;
 
@@ -235,6 +256,12 @@ impl Met {
         }
     }
 
+    /// Makes the directory that holds the files that arrive at bob, of that mode.
+    fn make_received_files_of_mode(&self, mode: u32) {
+        fs::create_dir(self.received_files()).unwrap();
+        fs::set_permissions(self.received_files(), Permissions::from_mode(mode)).unwrap();
+    }
+
     /// The directory of bob's that holds the files that arrived.
     fn received_files(&self) -> PathBuf {
         self.pair
@@ -273,6 +300,11 @@ fn a_file_goes_to_a_member_points_4_and_5_a_file_of_the_limit_an_empty_one_a_lin
     symlink(&target, &link).unwrap();
     let sent = [
         (met.file_of("largest", &largest), "largest", largest),
+        (
+            met.file_of(NAME_WITH_MARKS_THAT_JOIN, b"joined"),
+            NAME_WITH_MARKS_THAT_JOIN,
+            b"joined".to_vec(),
+        ),
         (met.file_of("empty", b""), "empty", Vec::new()),
         (link, "latest", b"behind a link".to_vec()),
         (
@@ -297,6 +329,8 @@ fn a_file_goes_to_a_member_points_4_and_5_a_file_of_the_limit_an_empty_one_a_lin
         assert!(fs::symlink_metadata(&received).unwrap().is_file());
         assert!(fs::read(&received).unwrap() == *contents, "{path:?}");
     }
+    met.pair.bob.server_mut().end();
+    let _next_at_this_runtime_directory = met.network.start_member();
     assert_eq!(
         fs::read_dir(met.received_files()).unwrap().count(),
         sent.len()
@@ -312,7 +346,6 @@ fn a_file_goes_to_a_member_points_3_to_6_what_is_no_file_to_send_is_refused_by_i
         "too-large",
         &vec![0; usize::try_from(SPEC_FILE_LIMIT_BYTES).unwrap() + 1],
     );
-    let two_lines = met.file_of("two\nlines", b"x");
     let pipe = root.join("pipe");
     assert!(
         Command::new("mkfifo")
@@ -323,75 +356,54 @@ fn a_file_goes_to_a_member_points_3_to_6_what_is_no_file_to_send_is_refused_by_i
     );
     let link_to_a_directory = root.join("link");
     symlink(&root, &link_to_a_directory).unwrap();
-    let cases = [
-        (
-            "notes".to_owned(),
-            "bad_request",
-            "is no whole path. Give the path from the root.",
-        ),
-        (
-            String::new(),
-            "bad_request",
-            "is no whole path. Give the path from the root.",
-        ),
-        (
-            root.display().to_string(),
-            "bad_request",
-            "is no regular file. Give the path of one file.",
-        ),
-        (
-            format!("{}/.", root.display()),
-            "bad_request",
-            "is no regular file. Give the path of one file.",
-        ),
-        (
-            format!("{}/..", root.display()),
-            "bad_request",
-            "is no regular file. Give the path of one file.",
-        ),
-        (
-            link_to_a_directory.display().to_string(),
-            "bad_request",
-            "is no regular file. Give the path of one file.",
-        ),
-        (
-            pipe.display().to_string(),
-            "bad_request",
-            "is no regular file. Give the path of one file.",
-        ),
-        (
-            root.join("missing").display().to_string(),
-            "bad_request",
-            "cannot be read: No such file or directory (os error 2). Give the path of a file that you can read.",
-        ),
-        (
-            root.join("n".repeat(256)).display().to_string(),
-            "bad_request",
-            "Give the path of a file that you can read.",
-        ),
-        (
-            two_lines.display().to_string(),
-            "bad_request",
-            "which holds a line break or another control character. Give the file another name.",
-        ),
-        (
-            too_large.display().to_string(),
-            "too_large",
-            "holds 1048577 bytes, over the limit of 1048576. Send it in parts.",
-        ),
+    let shown = |path: &Path| path.display().to_string();
+    let not_whole = |path: &str| format!("{path} is no whole path. Give the path from the root.");
+    let no_file = |path: &str| format!("{path} is no regular file. Give the path of one file.");
+    let unreadable = |path: &Path| {
+        format!(
+            "{} cannot be read: {}. Give the path of a file that you can read.",
+            path.display(),
+            File::open(path).unwrap_err()
+        )
+    };
+    let mut cases = vec![
+        ("notes".to_owned(), "bad_request", not_whole("notes")),
+        ("~/notes".to_owned(), "bad_request", not_whole("~/notes")),
+        (String::new(), "bad_request", not_whole("")),
     ];
-
-    for (path, code, reason) in cases {
-        let refused = send_file(&mut met.pair.amy, BOB, Path::new(&path));
-
-        let told = refused["message"].as_str().unwrap();
-        assert_eq!(refused["code"], json!(code), "{refused}");
-        assert!(
-            told.starts_with(NOT_TRIED) && told.ends_with(reason),
-            "{told}"
+    for path in [
+        shown(&root),
+        format!("{}/.", root.display()),
+        format!("{}/..", root.display()),
+        shown(&link_to_a_directory),
+        shown(&pipe),
+    ] {
+        cases.push((path.clone(), "bad_request", no_file(&path)));
+    }
+    for path in [root.join("missing"), root.join("n".repeat(256))] {
+        cases.push((shown(&path), "bad_request", unreadable(&path)));
+    }
+    for character in ['\n', '\u{7f}'] {
+        let path = shown(&met.file_of(&format!("two{character}parts"), b"x"));
+        let told = format!(
+            "no file goes under the name of {path}, which holds a line break or another control character. Give the file another name."
         );
-        let shown = path.lines().next().unwrap_or_default();
-        assert!(told.contains(shown), "{told}");
+        cases.push((path, "bad_request", told));
+    }
+    cases.push((
+        shown(&too_large),
+        "too_large",
+        format!(
+            "{} holds 1048577 bytes, over the limit of 1048576. Send it in parts.",
+            too_large.display()
+        ),
+    ));
+
+    for (path, code, told) in cases {
+        assert_eq!(
+            send_file(&mut met.pair.amy, BOB, Path::new(&path)),
+            json!({ "code": code, "message": format!("{NOT_TRIED}{told}") })
+        );
     }
     assert_eq!(files_sent_before_a_message(&mut met), 0);
     assert!(!met.received_files().exists());
@@ -468,15 +480,10 @@ fn a_file_goes_to_a_member_point_6_a_name_that_would_leave_its_directory_or_brea
 #[test]
 fn a_file_goes_to_a_member_point_9_a_file_that_its_receiver_cannot_write_is_told_to_its_sender_as_not_delivered_with_the_cause()
  {
-    const CLOSED_TO_WRITING: u32 = 0o500;
     let (mut met, _inbox) = met_with_an_inbox_client("file-unwritten");
-    let path = met.file_of("notes", b"kept nowhere");
-    fs::create_dir(met.received_files()).unwrap();
-    fs::set_permissions(
-        met.received_files(),
-        Permissions::from_mode(CLOSED_TO_WRITING),
-    )
-    .unwrap();
+    let name = random_name();
+    let path = met.file_of(&name, b"kept nowhere");
+    met.make_received_files_of_mode(CLOSED_TO_WRITING);
 
     let refused = send_file(&mut met.pair.amy, BOB, &path);
     let recorded = met
@@ -495,7 +502,7 @@ fn a_file_goes_to_a_member_point_9_a_file_that_its_receiver_cannot_write_is_told
         refused,
         json!({
             "code": "refused",
-            "message": "That member's estafette could not write the file on its machine, so it does not have it. Tell that member by `send`, and send the file again once its disk takes it.",
+            "message": NOT_WRITTEN,
         })
     );
     assert_eq!(
@@ -509,6 +516,94 @@ fn a_file_goes_to_a_member_point_9_a_file_that_its_receiver_cannot_write_is_told
         1
     );
     assert_eq!(sent_again, json!({ "delivered": true }));
+    assert_eq!(
+        met.files_holding(name.as_bytes(), &[]),
+        Vec::<PathBuf>::new()
+    );
+}
+
+#[test]
+fn a_file_goes_to_a_member_points_9_and_15_a_file_that_its_receiver_can_write_in_part_alone_leaves_nothing_under_its_name()
+ {
+    const BLOCKS_FEWER_THAN_THE_LARGEST_FILE_HAS: u32 = 1000;
+    let network = LocalNetwork::create("file-in-part", &KeptFilesPolicy::from_environment());
+    network
+        .machine()
+        .blocks_of_a_members_file
+        .set(Some(BLOCKS_FEWER_THAN_THE_LARGEST_FILE_HAS));
+    let (mut met, _inbox) = met_in(network);
+    let name = random_name();
+    let path = met.file_of(&name, &random_contents(SPEC_FILE_LIMIT_BYTES));
+
+    let refused = send_file(&mut met.pair.amy, BOB, &path);
+
+    assert_eq!(
+        refused,
+        json!({ "code": "refused", "message": NOT_WRITTEN })
+    );
+    let id = met.pair.amy.server().message_id_of_send(1);
+    let left_in = |directory: &Path| {
+        fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect::<Vec<String>>()
+    };
+    assert_eq!(left_in(&met.received_files()), [id.as_str().unwrap()]);
+    assert_eq!(
+        left_in(&met.received_files().join(id.as_str().unwrap())),
+        Vec::<String>::new()
+    );
+    assert_eq!(met.pair.bob.inbox_bodies(), Vec::<Value>::new());
+    assert_eq!(
+        met.files_holding(name.as_bytes(), &[]),
+        Vec::<PathBuf>::new()
+    );
+}
+
+#[test]
+fn a_file_goes_to_a_member_point_9_a_second_arrival_of_a_file_that_could_not_be_written_is_told_so_too()
+ {
+    let (met, _inbox) = met_with_an_inbox_client("file-twice-unwritten");
+    let bob = wire::WirePublicKey::from(met.pair.bob_card.id);
+    met.make_received_files_of_mode(CLOSED_TO_WRITING);
+    let sealed = seal_request(
+        met.network.keys(),
+        Request::File(forged_file(bob, "notes", b"kept nowhere")),
+    )
+    .unwrap();
+
+    for _arrival in 0..2 {
+        assert_eq!(
+            met.answer_of_bob(&sealed).reason.as_deref(),
+            Some("not_written")
+        );
+    }
+}
+
+#[test]
+fn a_file_goes_to_a_member_point_7_the_line_names_the_sender_as_its_receiver_knows_it() {
+    let (met, mut inbox) = met_with_an_inbox_client("file-namesake");
+    let bob = wire::WirePublicKey::from(met.pair.bob_card.id);
+    let from_another_amy = SentFile {
+        handle: AMY.to_owned(),
+        ..forged_file(bob, "notes", b"of another amy")
+    };
+    let sealed = seal_request(met.network.keys(), Request::File(from_another_amy)).unwrap();
+
+    let accepted = met.answer_of_bob(&sealed).accepted;
+    let frame = inbox.next_frame(FRAME_WAIT);
+
+    let known_as = format!("{AMY}-2");
+    let received = met.received_files().join(FORGED_ID_TEXT).join("notes");
+    assert!(accepted);
+    assert_eq!(frame["from"], json!(known_as));
+    assert_eq!(
+        frame["body"],
+        json!(format!(
+            "{known_as} sent you a file: {}",
+            received.display()
+        ))
+    );
 }
 
 #[test]
@@ -548,14 +643,15 @@ fn a_file_goes_to_a_member_point_9_a_second_arrival_of_one_transfer_writes_nothi
     );
 }
 
-/// A member's peer that takes messages, leaves every introduction unanswered, and closes the connection of the first file it reads in place of an answer.
+/// A member's peer that takes messages, leaves every introduction unanswered, and closes the connection of the first files it reads, so many, in place of an answer.
 #[derive(Debug, Clone)]
-struct CuttingTheFirstAnswer {
+struct CuttingAnswers {
     keys: NetworkKeys,
+    cuts: usize,
     files_read: Arc<Mutex<Vec<SentFile>>>,
 }
 
-impl ProtocolHandler for CuttingTheFirstAnswer {
+impl ProtocolHandler for CuttingAnswers {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         while let Ok((mut send, mut receive)) = connection.accept_bi().await {
             let Ok(request) = receive.read_to_end(WIRE_LIMIT_BYTES).await else {
@@ -570,7 +666,7 @@ impl ProtocolHandler for CuttingTheFirstAnswer {
                         files_read.push(file);
                         files_read.len()
                     };
-                    if read == 1 {
+                    if read <= self.cuts {
                         connection.close(0u32.into(), b"");
                         break;
                     }
@@ -599,42 +695,79 @@ impl ProtocolHandler for CuttingTheFirstAnswer {
     }
 }
 
+/// Carol, played by the test, whom amy lists and holds a connection to, and the files she has read.
+struct CarolCuttingAnswers {
+    key: SecretKey,
+    files_read: Arc<Mutex<Vec<SentFile>>>,
+    _node: ScriptedNode,
+}
+
+impl Met {
+    /// Carol, who cuts the answers to the first files she reads, so many, once amy has sent her a message.
+    #[track_caller]
+    fn carol_cutting(&mut self, cuts: usize) -> CarolCuttingAnswers {
+        let files_read = Arc::new(Mutex::new(Vec::new()));
+        let key = SecretKey::generate();
+        let node = ScriptedNode::start_answering_direct(
+            key.clone(),
+            *self.network.keys().gate_key(),
+            self.network.topic(),
+            self.network.placement_of_a_member(),
+            |_endpoint| CuttingAnswers {
+                keys: NetworkKeys::clone(self.network.keys()),
+                cuts,
+                files_read: Arc::clone(&files_read),
+            },
+        );
+        self.host.broadcast(presence_signed_by(
+            self.network.keys(),
+            &key,
+            CAROL,
+            &loopback_address_of(&node),
+        ));
+        self.pair
+            .amy
+            .server_mut()
+            .peer_within(CAROL, PRESENCE_WAIT, |_carol| true);
+        let held_by_a_message = self.pair.amy.server_mut().send(CAROL, BODY);
+        assert_eq!(held_by_a_message, json!({ "delivered": true }));
+        CarolCuttingAnswers {
+            key,
+            files_read,
+            _node: node,
+        }
+    }
+}
+
+#[test]
+fn a_file_goes_to_a_member_point_4_a_file_of_which_nobody_can_know_whether_it_arrived_is_told_as_unknown()
+ {
+    let (mut met, _inbox) = met_with_an_inbox_client("file-unknown");
+    let carol = met.carol_cutting(2);
+    let path = met.file_of("notes", b"answered never");
+
+    let sent = send_file(&mut met.pair.amy, CAROL, &path);
+
+    assert_eq!(
+        sent,
+        json!({ "unknown": "carol may or may not have it. Ask before you send it again." })
+    );
+    assert_eq!(carol.files_read.lock().unwrap().len(), 2);
+}
+
 #[test]
 fn a_file_goes_to_a_member_points_9_and_13_a_file_whose_answer_was_cut_goes_once_more_under_its_id_and_is_recorded_as_a_second_try()
  {
     let (mut met, _inbox) = met_with_an_inbox_client("file-cut");
-    let files_read = Arc::new(Mutex::new(Vec::new()));
-    let carol_key = SecretKey::generate();
-    let carol = ScriptedNode::start_answering_direct(
-        carol_key.clone(),
-        *met.network.keys().gate_key(),
-        met.network.topic(),
-        met.network.placement_of_a_member(),
-        |_endpoint| CuttingTheFirstAnswer {
-            keys: NetworkKeys::clone(met.network.keys()),
-            files_read: Arc::clone(&files_read),
-        },
-    );
-    met.host.broadcast(presence_signed_by(
-        met.network.keys(),
-        &carol_key,
-        CAROL,
-        &loopback_address_of(&carol),
-    ));
-    met.pair
-        .amy
-        .server_mut()
-        .peer_within(CAROL, PRESENCE_WAIT, |_carol| true);
+    let carol = met.carol_cutting(1);
     let path = met.file_of("notes", b"sent twice");
 
-    let held_by_a_message = met.pair.amy.server_mut().send(CAROL, BODY);
     let sent = send_file(&mut met.pair.amy, CAROL, &path);
 
     let tries = requests(&met.pair.amy, REQUEST_SENT_EVENT, FILE_KIND, 2);
     let id = met.pair.amy.server().message_id_of_send(2);
-    assert_eq!(held_by_a_message, json!({ "delivered": true }));
     assert_eq!(sent, json!({ "delivered": true }));
-    let files_read = files_read.lock().unwrap();
+    let files_read = carol.files_read.lock().unwrap();
     assert_eq!(files_read.len(), 2);
     assert_eq!(files_read[0], files_read[1]);
     assert_eq!(tries.len(), 2);
@@ -642,7 +775,7 @@ fn a_file_goes_to_a_member_points_9_and_13_a_file_whose_answer_was_cut_goes_once
         assert_eq!(line.value(MESSAGE_FIELD), Some(&id));
         assert_eq!(
             line.value(PEER_FIELD),
-            Some(&json!(short_id_text(&carol_key)))
+            Some(&json!(short_id_text(&carol.key)))
         );
     }
     assert_eq!(tries[0].value(SECOND_TRY_FIELD), None);
@@ -672,7 +805,7 @@ fn a_file_goes_to_a_member_points_10_13_and_15_both_ends_tell_a_file_as_they_tel
     let token = HEXLOWER.encode(&random_contents(TOKEN_BYTES));
     let raw = random_contents(TOKEN_BYTES);
     let contents = [token.as_bytes(), &raw].concat();
-    let name = HEXLOWER.encode(&random_contents(TOKEN_BYTES));
+    let name = random_name();
     let path = met.file_of(&name, &contents);
 
     let sent_message = met.pair.amy.server_mut().send(BOB, BODY);
@@ -728,7 +861,18 @@ fn a_file_goes_to_a_member_points_10_13_and_15_both_ends_tell_a_file_as_they_tel
             .trim_matches(['[', ']'])
             .as_bytes()
             .to_vec(),
+        HEXLOWER
+            .encode(&blake3::hash(&contents).as_bytes()[..SOUGHT_BYTES])
+            .into_bytes(),
     ];
+    let raw_traces = met
+        .network
+        .base_directory_files()
+        .into_iter()
+        .filter(|file| file.to_string_lossy().ends_with(RAW_TRACE_ENDING))
+        .filter(|file| fs::metadata(file).unwrap().len() > 0)
+        .count();
+    assert_eq!(raw_traces, 2, "the raw trace of each end is searched too");
     for part in sought {
         assert_eq!(
             met.files_holding(&part, &[&received]),

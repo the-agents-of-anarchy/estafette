@@ -127,6 +127,8 @@ pub struct ScratchMachine {
     network: String,
     servers_started: Cell<u32>,
     pub given_variables: RefCell<Vec<(&'static str, OsString)>>,
+    /// How many blocks, of 512 bytes or of 1024 as the shell counts them, a file may take that a member started from now on writes; none without a limit.
+    pub blocks_of_a_members_file: Cell<Option<u32>>,
     kept_files_policy: KeptFilesPolicy,
     end_marks: EndMarks,
 }
@@ -343,6 +345,28 @@ fn is_a_debug_trace(file: &Path) -> bool {
         .is_some()
 }
 
+/// The shell that starts a member under a limit.
+const SHELL: &str = "/bin/sh";
+/// What the shell does for it: a write past the limit fails in place of ending the program, which takes the shell's place.
+const START_UNDER_A_FILE_LIMIT: &str = "trap '' XFSZ; ulimit -f \"$1\"; shift; exec \"$@\"";
+
+/// The command with its arguments and its whole environment, writing no file of more than so many blocks.
+fn limited_to_files_of(blocks: u32, command: &Command) -> Command {
+    let mut limited = Command::new(SHELL);
+    limited
+        .args(["-c", START_UNDER_A_FILE_LIMIT, SHELL])
+        .arg(blocks.to_string())
+        .arg(command.get_program())
+        .args(command.get_args())
+        .env_clear()
+        .envs(
+            command
+                .get_envs()
+                .filter_map(|(name, value)| Some((name, value?))),
+        );
+    limited
+}
+
 impl ScratchMachine {
     /// An empty scratch root named for the test and the machine, for the network of that name, its members' run records kept as the test asks.
     pub fn fresh(test_tag: &str, network: &str, kept_files_policy: &KeptFilesPolicy) -> Self {
@@ -355,6 +379,7 @@ impl ScratchMachine {
             network: network.to_owned(),
             servers_started: Cell::new(0),
             given_variables: RefCell::default(),
+            blocks_of_a_members_file: Cell::new(None),
             kept_files_policy: kept_files_policy.clone(),
             end_marks: EndMarks::in_directory(&root),
             root,
@@ -495,10 +520,13 @@ impl ScratchMachine {
             "{RUN_RECORD_PREFIX}-{started}.{RUN_RECORD_EXTENSION}"
         )))
         .unwrap();
+        let mut command = self.member_command(started);
+        command.args(["mcp", &self.network]).args(flags);
+        if let Some(blocks) = self.blocks_of_a_members_file.get() {
+            command = limited_to_files_of(blocks, &command);
+        }
         self.spawn_owned(
-            self.member_command(started)
-                .args(["mcp", &self.network])
-                .args(flags)
+            command
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(run_record),

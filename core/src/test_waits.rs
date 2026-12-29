@@ -10,6 +10,7 @@ use iroh::endpoint::{Incoming, IncomingAddr};
 use iroh::{Endpoint, PublicKey, SecretKey};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::task::{JoinHandle, spawn_blocking};
 
 use crate::clock::MonotonicClock;
 use crate::crypto::KEY_LEN;
@@ -327,6 +328,39 @@ pub async fn answered_at_once<Answer>(
         answer = request => Some(answer),
         () = std::future::ready(()) => None,
     }
+}
+
+/// The one thread that a runtime of [`run_with_one_blocking_thread`] has for what blocks, held as a disk holds it that does not answer.
+pub struct StandingDisk {
+    goes_on: std::sync::mpsc::Sender<()>,
+    held: JoinHandle<Result<(), std::sync::mpsc::RecvError>>,
+}
+
+impl StandingDisk {
+    /// Holds the thread from the end of what was given to it before.
+    pub fn from_here_on() -> Self {
+        let (goes_on, stands) = std::sync::mpsc::channel();
+        Self {
+            goes_on,
+            held: spawn_blocking(move || stands.recv()),
+        }
+    }
+
+    /// Lets the thread go on with what waits for it.
+    pub async fn goes_on(self) {
+        self.goes_on.send(()).unwrap();
+        self.held.await.unwrap().unwrap();
+    }
+}
+
+/// Runs the test on a runtime that has one thread for what blocks.
+pub fn run_with_one_blocking_thread(test: impl Future<Output = ()>) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(test);
 }
 
 /// What a wait that missed was waiting for, and how it ended without it.
