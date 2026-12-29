@@ -15,7 +15,7 @@ peers_python_pin := "3.13.16"
 peers_test_tool_pins := "--from pytest==9.1.1 --with iniconfig==2.3.0 --with packaging==26.3 --with pluggy==1.6.0 --with pygments==2.21.0"
 peers_pytest := "PYTHONDONTWRITEBYTECODE=1 uvx --no-config --python " + peers_python_pin + " " + peers_test_tool_pins + " pytest -p no:cacheprovider"
 built_binary := "target/debug/estafette"
-claude_session_variables := "ESTAFETTE_ACCEPTANCE_CLAUDE_SOCKET ESTAFETTE_ACCEPTANCE_CLAUDE_TOKEN ESTAFETTE_ACCEPTANCE_CLAUDE_EXPECTED_PERMISSION_MODE ESTAFETTE_ACCEPTANCE_CLAUDE_DEBUG_LOG ESTAFETTE_ACCEPTANCE_CLAUDE_TRANSCRIPT"
+claude_session_variables := "ESTAFETTE_ACCEPTANCE_CLAUDE_SOCKET ESTAFETTE_ACCEPTANCE_CLAUDE_TOKEN ESTAFETTE_ACCEPTANCE_CLAUDE_DEBUG_LOG ESTAFETTE_ACCEPTANCE_CLAUDE_TRANSCRIPT"
 
 [default]
 [doc("The whole gate: the light gate, then the installer's test, then the heavy gate, then the tests of bridges/peers/ and the pi extension's gate on the program that the heavy gate built; CI runs the same checks in jobs beside each other, the tests in parts by `test-part`")]
