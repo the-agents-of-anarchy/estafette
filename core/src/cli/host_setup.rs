@@ -21,9 +21,11 @@ use super::lines::add_host_command;
 use super::network::{
     Failure, GUIDE_ADDRESS, NetworkCommandError, NetworkFilesystem, configured_host,
     create_parent_directory, giving_a_network_up, invitation_naming_every_host, io_failure,
-    left_behind_of, read_network_config, rewrite_network_config,
+    left_behind_of,
 };
-use crate::config::{ConfigError, Host, NetworkConfig, host_relay_url};
+use crate::config::{
+    COMMAND_LOCK_WAIT, ConfigError, Host, NetworkConfig, NetworkIdentity, host_relay_url,
+};
 use crate::crypto::{
     HostKeySeed, KEY_LEN, parse_host_certificate, render_host_certificate, sign_host_certificate,
     verify_host_certificate,
@@ -87,42 +89,55 @@ pub(super) fn prepare_host_long_about() -> String {
 /// A host added to the network's file whose setup line is yet to be written out.
 pub(super) struct AddedHost {
     config_file: PathBuf,
+    network_of_file: NetworkIdentity,
     id: WirePublicKey,
     relay: RelayUrl,
 }
 
 impl AddedHost {
-    /// Takes the host out of the network's file and returns why its line was not written, naming the file when it still holds the host.
+    /// Takes the host out of the network's file and returns why its line was not written, naming the file when it still holds the host, or saying that no file of the network stands there.
     fn taken_back_after(
         self,
         unwritten: io::Error,
         filesystem: &impl NetworkFilesystem,
     ) -> Failure {
-        let kept = self
-            .remove_from_the_file(filesystem)
-            .err()
-            .map(|refusal| KeptHost {
-                relay: self.relay,
-                config_file: self.config_file,
-                refusal: refusal.to_string(),
-            });
-        Failure::SetupLineNotWritten {
-            source: unwritten,
-            kept,
+        match self.remove_from_the_file(filesystem) {
+            Ok(()) => Failure::SetupLineNotWritten {
+                source: unwritten,
+                kept: None,
+            },
+            Err(refusal) if refusal.finds_no_own_file() => {
+                Failure::SetupLineNotWrittenBesideNoOwnFile {
+                    source: unwritten,
+                    relay: self.relay,
+                    refusal,
+                }
+            }
+            Err(refusal) => Failure::SetupLineNotWritten {
+                source: unwritten,
+                kept: Some(KeptHost {
+                    relay: self.relay,
+                    config_file: self.config_file,
+                    refusal: refusal.to_string(),
+                }),
+            },
         }
     }
 
     /// Rewrites the network's file without the host.
     fn remove_from_the_file(&self, filesystem: &impl NetworkFilesystem) -> Result<(), ConfigError> {
-        let mut config = read_network_config(filesystem, &self.config_file)?;
-        config.hosts.retain(|host| host.id != self.id);
-        let text = config.validated_text(&self.config_file)?;
-        filesystem
-            .replace_file(&self.config_file, &text)
-            .map_err(|source| ConfigError::Write {
-                path: self.config_file.clone(),
-                source,
-            })
+        self.network_of_file
+            .replace_standing_file(
+                filesystem,
+                &self.config_file,
+                COMMAND_LOCK_WAIT,
+                |standing| {
+                    let mut hosts = standing.hosts.clone();
+                    hosts.retain(|host| host.id != self.id);
+                    Some(hosts)
+                },
+            )
+            .map(drop)
     }
 }
 
@@ -258,12 +273,18 @@ pub(super) fn add_prepared_host(
     let added = if stands {
         let id = WirePublicKey::from(key.public());
         config.hosts.push(Host::configured(id, domain.wire_url()));
-        let saved = rewrite_network_config(filesystem, &config, &config_file, now_unix_seconds)?;
+        let saved = config.rewrite(
+            filesystem,
+            &config_file,
+            now_unix_seconds,
+            COMMAND_LOCK_WAIT,
+        )?;
         others
             .hosts
             .retain(|other| saved.hosts.iter().any(|kept| kept.id == other.id));
         Some(AddedHost {
             config_file,
+            network_of_file: saved.identity(),
             id,
             relay: domain.url().clone(),
         })
@@ -326,7 +347,7 @@ impl PreparedHost {
         let standing = NetworkConfig::from_read(config_file, Ok(text))
             .map_err(Failure::StandingNetworkFileUnreadable)?;
         let own = &self.config_without_this_host;
-        if (&standing.secret, &standing.owner) == (&own.secret, &own.owner) {
+        if own.is_of_same_network(&standing) {
             Ok(standing)
         } else {
             Err(Failure::BesideSetupLine(
@@ -550,30 +571,48 @@ fn name_host_in_network_file(
     now_unix_seconds: u64,
     report: &RunRecord,
 ) -> Result<(), Failure> {
-    let text_naming_this_host = |config: &NetworkConfig| {
-        config
+    let standing = if let Some(text) = standing_text(config_file, filesystem)? {
+        Some(text)
+    } else {
+        let text = prepared
+            .config_without_this_host
             .naming(prepared.as_configured(), now_unix_seconds)
-            .validated_text(config_file)
-    };
-    let standing = match standing_text(config_file, filesystem)? {
-        Some(text) => Some(text),
-        None => write_unless_another_start_did(
-            config_file,
-            &text_naming_this_host(&prepared.config_without_this_host)?,
-            filesystem,
-        )?,
+            .validated_text(config_file)?;
+        write_unless_another_start_did(config_file, &text, filesystem)?
     };
     let Some(standing) = standing else {
         return Ok(());
     };
     let standing = prepared.own_network_in(config_file, standing)?;
-    let named = text_naming_this_host(&standing)?;
-    if named == standing.validated_text(config_file)? {
-        return Ok(());
-    }
-    if let Err(source) = filesystem.replace_file(config_file, &named) {
-        let path = config_file.to_owned();
-        report(ProcessEvent::HostNotNamedInNetworkFile { path, source }.into());
+    let hosts_naming_this_host = |standing: &NetworkConfig| {
+        standing.hosts_once_naming(prepared.as_configured(), now_unix_seconds)
+    };
+    if hosts_naming_this_host(&standing).is_some() {
+        let named = prepared
+            .config_without_this_host
+            .identity()
+            .replace_standing_file(
+                filesystem,
+                config_file,
+                COMMAND_LOCK_WAIT,
+                hosts_naming_this_host,
+            );
+        match named {
+            Ok(_named) => {}
+            Err(ConfigError::Write { path, source }) => {
+                report(ProcessEvent::HostNotNamedInNetworkFile { path, source }.into());
+            }
+            Err(
+                refusal @ (ConfigError::FileHeld { .. }
+                | ConfigError::FileGone { .. }
+                | ConfigError::FileOfAnotherNetwork { .. }
+                | ConfigError::Read { .. }
+                | ConfigError::Malformed { .. }
+                | ConfigError::Unserializable(_)
+                | ConfigError::InvalidField { .. }
+                | ConfigError::InvalidHost { .. }),
+            ) => return Err(refusal.into()),
+        }
     }
     Ok(())
 }
@@ -701,6 +740,8 @@ mod tests {
     use std::cell::OnceCell;
 
     use super::*;
+    use crate::clock::{BlockingClock, ThreadClock};
+    use crate::config::{OwnNetworkText, StandingNetworkFiles};
     use crate::crypto::NetworkSecret;
     use crate::dirs::scratch::scratch_environment;
     use crate::dirs::{CardsDirectoryOverride, DirectoryFilesystem, FileTextReader};
@@ -763,13 +804,30 @@ mod tests {
         }
     }
 
+    impl StandingNetworkFiles for ContestedDisk<'_> {
+        type Lock = ();
+
+        fn lock_clock(&self) -> &dyn BlockingClock {
+            &ThreadClock
+        }
+
+        fn try_lock_network_file(&self, _config_file: &Path) -> io::Result<Option<()>> {
+            Ok(Some(()))
+        }
+
+        fn replace_file(
+            &self,
+            _path: &Path,
+            _replacement: &OwnNetworkText,
+            _locked: &(),
+        ) -> io::Result<bool> {
+            Err(io::ErrorKind::PermissionDenied.into())
+        }
+    }
+
     impl NetworkFilesystem for ContestedDisk<'_> {
         fn create_new_owner_only_file(&self, path: &Path, _contents: &str) -> io::Result<()> {
             (self.write_new)(path)
-        }
-
-        fn replace_file(&self, _path: &Path, _contents: &str) -> io::Result<()> {
-            Err(io::ErrorKind::PermissionDenied.into())
         }
 
         fn remove_file(&self, _path: &Path) -> io::Result<()> {

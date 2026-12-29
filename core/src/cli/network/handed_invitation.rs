@@ -8,11 +8,13 @@ use std::path::{Path, PathBuf};
 use super::{
     Failure, NetworkFilesystem, NetworkToServe, NetworkToServeError,
     OR_AN_INVITATION_OF_THIS_VERSION, configuration_of_invitation, giving_a_network_up,
-    invited_network, io_failure, write_new_network_file,
+    invited_network, write_new_network_file,
 };
 use crate::cli::handed::{INVITATION_VARIABLE, handed_text};
 use crate::cli::lines::add_host_command;
-use crate::config::{ConfigError, HostAtTwoRelays, NetworkConfig};
+use crate::config::{
+    COMMAND_LOCK_WAIT, ConfigError, HELD_BY_ANOTHER, HostAtTwoRelays, NetworkConfig,
+};
 use crate::dirs::{Directories, is_out_of_reach};
 use crate::event::{Event, ExitStatus, HeldInMemory, ProcessEvent};
 use crate::handle::Handle;
@@ -73,7 +75,7 @@ impl InvitedNetwork {
         standing: &NetworkConfig,
         directories: &Directories,
     ) -> Result<(), InvitationRefused> {
-        if (&standing.secret, &standing.owner) == (&self.config.secret, &self.config.owner) {
+        if self.config.is_of_same_network(standing) {
             return Ok(());
         }
         Err(InvitationRefused::AnotherNetworkStands {
@@ -190,7 +192,7 @@ impl fmt::Display for InvitationUnreadable {
     }
 }
 
-/// Joins the network of the invitation handed over, refusing a name that is not the invitation's, and holds it in memory where the disk cannot be written, which is recorded.
+/// Joins the network of the invitation handed over, refusing a name that is not the invitation's, and holds it in memory where the network's file cannot be written or another program holds it, which is recorded.
 pub(super) fn network_of_invitation(
     handed: &HandedInvitation,
     named: Option<&Handle>,
@@ -310,22 +312,47 @@ fn with_invited_hosts(
 ) -> Result<Joined, NetworkToServeError> {
     invited.require_same_network(standing, directories)?;
     let (grown, hosts_not_moved) = standing.with_hosts_added_from(&invited.config);
-    let unkept = match grown {
-        None => None,
-        Some(config) => {
-            let config_file = directories.network_config_file(&invited.network);
-            let text = config.validated_text(&config_file).map_err(Failure::from)?;
-            filesystem
-                .replace_file(&config_file, &text)
-                .map_err(io_failure(&config_file))
-                .err()
-                .map(|failure| Unkept {
-                    held: HeldInMemory::AddedHosts,
-                    config,
-                    failure,
-                })
-        }
-    };
+    let unkept = grown.and_then(|config| {
+        let refusal = invited
+            .config
+            .identity()
+            .replace_standing_file(
+                filesystem,
+                &directories.network_config_file(&invited.network),
+                COMMAND_LOCK_WAIT,
+                |standing| {
+                    let (grown, _) = standing.with_hosts_added_from(&invited.config);
+                    grown.map(|grown| grown.hosts)
+                },
+            )
+            .err()?;
+        let (held, failure) = match refusal {
+            ConfigError::Write { path, source } => {
+                (HeldInMemory::AddedHosts, Failure::Io { path, source })
+            }
+            ConfigError::FileHeld { path } => (
+                HeldInMemory::AddedHostsOfAHeldFile,
+                Failure::Io {
+                    path,
+                    source: io::Error::new(io::ErrorKind::WouldBlock, HELD_BY_ANOTHER),
+                },
+            ),
+            refusal @ (ConfigError::Read { .. }
+            | ConfigError::Malformed { .. }
+            | ConfigError::Unserializable(_)
+            | ConfigError::FileGone { .. }
+            | ConfigError::FileOfAnotherNetwork { .. }
+            | ConfigError::InvalidField { .. }
+            | ConfigError::InvalidHost { .. }) => {
+                (HeldInMemory::AddedHosts, Failure::Config(refusal))
+            }
+        };
+        Some(Unkept {
+            held,
+            config,
+            failure,
+        })
+    });
     Ok(Joined {
         hosts_not_moved,
         gave_the_file_its_first_host: standing.hosts.is_empty() && unkept.is_none(),
@@ -341,6 +368,8 @@ mod tests {
     use super::super::{NetworkAsked, ServingCommand, network_to_serve};
     use super::*;
     use crate::cli::cards::CardRegistryReader;
+    use crate::clock::{BlockingClock, ThreadClock};
+    use crate::config::{OwnNetworkText, StandingNetworkFiles};
     use crate::crypto::{KEY_LEN, NetworkSecret};
     use crate::dirs::scratch::{scratch_directory, scratch_environment};
     use crate::dirs::{
@@ -398,12 +427,29 @@ mod tests {
         }
     }
 
-    impl NetworkFilesystem for MountedReadOnly {
-        fn create_new_owner_only_file(&self, _path: &Path, _contents: &str) -> io::Result<()> {
-            Self::refused()
+    impl StandingNetworkFiles for MountedReadOnly {
+        type Lock = ();
+
+        fn lock_clock(&self) -> &dyn BlockingClock {
+            &ThreadClock
         }
 
-        fn replace_file(&self, _path: &Path, _contents: &str) -> io::Result<()> {
+        fn try_lock_network_file(&self, _config_file: &Path) -> io::Result<Option<()>> {
+            Self::refused().map(Some)
+        }
+
+        fn replace_file(
+            &self,
+            _path: &Path,
+            _replacement: &OwnNetworkText,
+            _locked: &(),
+        ) -> io::Result<bool> {
+            Self::refused()
+        }
+    }
+
+    impl NetworkFilesystem for MountedReadOnly {
+        fn create_new_owner_only_file(&self, _path: &Path, _contents: &str) -> io::Result<()> {
             Self::refused()
         }
 
@@ -513,7 +559,7 @@ mod tests {
         assert_eq!(
             told,
             [
-                "network handed is held in memory alone, since its file cannot be written: /scratch/c/estafette/networks/handed.toml: Read-only file system (os error 30); each start reads the invitation again, and a disk that can be written there keeps the network"
+                "network handed is held in memory alone, since its file cannot be written: /scratch/c/estafette/networks/handed.toml: Read-only file system (os error 30); each start reads the invitation again, and a disk that can be written there keeps the network. Every host learned from now on is held in memory too."
             ]
         );
     }

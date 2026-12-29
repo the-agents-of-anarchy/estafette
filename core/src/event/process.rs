@@ -101,6 +101,8 @@ pub enum HeldInMemory {
     Network,
     /// The hosts that its invitation adds to the file that stands.
     AddedHosts,
+    /// The hosts that its invitation adds to a file that another program holds.
+    AddedHostsOfAHeldFile,
 }
 
 /// What the running sessions of a network must do to reach its first host, after the words that name the network.
@@ -354,15 +356,25 @@ fn served_from_memory_line(
     source: &io::Error,
 ) -> String {
     let network = network.as_str();
-    let (held_alone, kept) = match held {
-        HeldInMemory::Network => (format!("network {network} is"), "the network"),
-        HeldInMemory::AddedHosts => (
-            format!("the hosts that the invitation adds to network {network} are"),
-            "them",
+    let added_hosts = || format!("the hosts that the invitation adds to network {network} are");
+    let kept_by_a_written_disk = |kept: &str| {
+        format!(
+            "each start reads the invitation again, and a disk that can be written there keeps {kept}"
+        )
+    };
+    let (held_alone, what_follows) = match held {
+        HeldInMemory::Network => (
+            format!("network {network} is"),
+            kept_by_a_written_disk("the network"),
+        ),
+        HeldInMemory::AddedHosts => (added_hosts(), kept_by_a_written_disk("them")),
+        HeldInMemory::AddedHostsOfAHeldFile => (
+            added_hosts(),
+            "the next start that finds the file free writes them".to_owned(),
         ),
     };
     format!(
-        "{held_alone} held in memory alone, since its file cannot be written: {}: {source}; each start reads the invitation again, and a disk that can be written there keeps {kept}",
+        "{held_alone} held in memory alone, since its file cannot be written: {}: {source}; {what_follows}. Every host learned from now on is held in memory too.",
         path.display()
     )
 }

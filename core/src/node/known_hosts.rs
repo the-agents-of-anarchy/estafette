@@ -1,5 +1,7 @@
 //! The known hosts of spec 3.8: the hosts the configuration names and the Infrastructure records that add or move them, kept with the network.
 
+use std::collections::HashSet;
+use std::mem::{Discriminant, discriminant};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -9,7 +11,9 @@ use super::addresses::{lookup_replaced_event, replace_lookup_entry};
 use super::node_error::NodeError;
 use super::payload_records::admission_record;
 use crate::clock::{MILLIS_PER_SECOND, WorldInstant};
-use crate::config::{ConfigError, Host, HostOrigin, NetworkConfig, UnixMillis, host_relay_url};
+use crate::config::{
+    ConfigError, Host, HostOrigin, NetworkConfig, StandingNetworkFiles, UnixMillis, host_relay_url,
+};
 use crate::event::{ConfigurationRewrite, Event, GossipEvent, ShortId};
 use crate::keys::render_key_bytes;
 use crate::net::endpoint::NodeEndpoint;
@@ -19,6 +23,9 @@ use crate::wire;
 
 /// How far ahead of this node's clock a host record's ts may be and still be held (spec:779, spec:1013).
 const INFRASTRUCTURE_RECORD_FUTURE_BOUND_SECONDS: u64 = 300;
+
+/// How long after the first failed save a session says that another program holds its network's file.
+const HELD_TOLD_AFTER_MILLIS: u64 = 1000;
 
 /// How often a host broadcasts its signed record.
 pub const INFRASTRUCTURE_RECORD_INTERVAL: Duration = Duration::from_secs(5);
@@ -124,6 +131,28 @@ struct HeldHosts {
     config: NetworkConfig,
     keeping: NetworkKeeping,
     newer_than_file: bool,
+    last_save: LastSave,
+    causes_told: HashSet<Discriminant<ConfigError>>,
+}
+
+/// How the last save of the known hosts ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LastSave {
+    /// It succeeded, or none was made.
+    Succeeded,
+    /// It found the file held, as had every save since that instant.
+    FoundHeld { since_ms: u64 },
+    /// It failed for another cause.
+    Failed,
+}
+
+/// What a save of the known hosts is made at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SaveOccasion {
+    /// A host's record was taken, so another save may follow.
+    Record,
+    /// The session stops, so no save follows.
+    Stop,
 }
 
 impl KnownHosts {
@@ -134,6 +163,8 @@ impl KnownHosts {
                 config,
                 keeping: keeping.into(),
                 newer_than_file: false,
+                last_save: LastSave::Succeeded,
+                causes_told: HashSet::new(),
             }),
         }
     }
@@ -181,13 +212,14 @@ impl KnownHosts {
             .map(|host| ShortId::from(host.id))
     }
 
-    /// Applies the Infrastructure rows of spec 3.8, recording and returning whether the record was taken: holds a record newer than its host's last, points the lookup at its address, adds its relay as `relay` says, and saves a host not known before, recording a save that failed.
+    /// Applies the Infrastructure rows of spec 3.8, recording and returning whether the record was taken: holds a record newer than its host's last, points the lookup at its address, adds its relay as `relay` says, and saves a host not known before or what an earlier save failed to keep, recording a save that failed.
     pub(crate) async fn take_infrastructure(
         &self,
         valid: &ValidInfrastructure,
         now_ms: u64,
         endpoint: &NodeEndpoint,
         relay: RelayOfRecord,
+        files: &(impl StandingNetworkFiles + Sync),
         report: &(dyn Fn(Event) + Send + Sync),
     ) -> bool {
         let admitted = self.held().take_record(valid, now_ms);
@@ -212,29 +244,27 @@ impl KnownHosts {
             }
             RelayOfRecord::LeaveOutOfRelayMap => {}
         }
-        if verdict == RecordVerdict::FromNewHost
-            && let Err(failure) = self.save(now_ms)
-        {
-            report(GossipEvent::KnownHostsNotSaved(failure).into());
+        let is_save_due =
+            verdict == RecordVerdict::FromNewHost || self.held().last_save != LastSave::Succeeded;
+        if is_save_due {
+            self.held()
+                .save(files, now_ms, SaveOccasion::Record, report);
         }
         true
     }
 
-    /// Keeps the known hosts with the network (spec 3.3).
-    fn save(&self, now_ms: u64) -> Result<ConfigurationRewrite, ConfigError> {
-        self.held().save(now_ms)
-    }
-
-    /// Keeps the known hosts with the network only when a held record is newer than the kept one (spec 3.3), returning `Saved` when a file was written and `NotNeeded` when none was.
+    /// Keeps the known hosts with the network only when a held record is newer than the kept one (spec 3.3), recording a save that failed, and returns what became of the file.
     pub(crate) fn save_if_newer_than_file(
         &self,
+        files: &impl StandingNetworkFiles,
         now_ms: u64,
-    ) -> Result<ConfigurationRewrite, ConfigError> {
+        report: &(dyn Fn(Event) + Send + Sync),
+    ) -> ConfigurationRewrite {
         let mut held = self.held();
         if held.newer_than_file {
-            held.save(now_ms)
+            held.save(files, now_ms, SaveOccasion::Stop, report)
         } else {
-            Ok(ConfigurationRewrite::NotNeeded)
+            ConfigurationRewrite::NotNeeded
         }
     }
 }
@@ -266,11 +296,60 @@ impl HeldHosts {
         Ok(verdict)
     }
 
-    /// Keeps the known hosts with the network (spec 3.3).
-    fn save(&mut self, now_ms: u64) -> Result<ConfigurationRewrite, ConfigError> {
-        let rewrite = self.keeping.keep(&self.config, seconds_of(now_ms))?;
-        self.newer_than_file = false;
-        Ok(rewrite)
+    /// Keeps the known hosts with the network (spec 3.3), recording a save that failed where it is to be told.
+    fn save(
+        &mut self,
+        files: &impl StandingNetworkFiles,
+        now_ms: u64,
+        occasion: SaveOccasion,
+        report: &(dyn Fn(Event) + Send + Sync),
+    ) -> ConfigurationRewrite {
+        match self.keeping.keep(&self.config, files, seconds_of(now_ms)) {
+            Ok(rewrite) => {
+                self.newer_than_file = false;
+                self.last_save = LastSave::Succeeded;
+                self.causes_told.clear();
+                rewrite
+            }
+            Err(failure) => {
+                if self.take_telling_due(&failure, now_ms, occasion) {
+                    report(GossipEvent::KnownHostsNotSaved(failure).into());
+                }
+                ConfigurationRewrite::Failed
+            }
+        }
+    }
+
+    /// Notes a failed save and says whether its line is due now: each cause once until a save succeeds, a held file only once it has stayed held or at a stop.
+    fn take_telling_due(
+        &mut self,
+        failure: &ConfigError,
+        now_ms: u64,
+        occasion: SaveOccasion,
+    ) -> bool {
+        let is_due = match failure {
+            ConfigError::FileHeld { .. } => {
+                let since_ms = match self.last_save {
+                    LastSave::FoundHeld { since_ms } => since_ms,
+                    LastSave::Succeeded | LastSave::Failed => now_ms,
+                };
+                self.last_save = LastSave::FoundHeld { since_ms };
+                occasion == SaveOccasion::Stop
+                    || now_ms.saturating_sub(since_ms) >= HELD_TOLD_AFTER_MILLIS
+            }
+            ConfigError::FileGone { .. }
+            | ConfigError::FileOfAnotherNetwork { .. }
+            | ConfigError::Read { .. }
+            | ConfigError::Write { .. }
+            | ConfigError::Malformed { .. }
+            | ConfigError::Unserializable(_)
+            | ConfigError::InvalidField { .. }
+            | ConfigError::InvalidHost { .. } => {
+                self.last_save = LastSave::Failed;
+                true
+            }
+        };
+        is_due && self.causes_told.insert(discriminant(failure))
     }
 }
 
@@ -321,6 +400,12 @@ const fn seconds_of(milliseconds: u64) -> u64 {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::clock::{BlockingClock, ThreadClock};
+    use crate::config::OwnNetworkText;
+    use crate::config::tests::held_by_another_program;
+    use crate::dirs::FileTextReader;
+    use crate::dirs::OperatingSystemFilesystem;
+    use crate::keys::HEX_CHARS_PER_KEY;
     use crate::net::endpoint::tests::addresses_looked_up;
     use crate::node::presence::tests::{
         FIRST_SEED, FROZEN_CLOCK_MS, HOST_RELAY, HOST_SEED, NETWORK_FILE_NAME, OWNER_SEED,
@@ -332,7 +417,23 @@ pub(super) mod tests {
     use std::collections::BTreeSet;
     use std::num::NonZeroU64;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
+    const SPEC_HELD_TOLD_AFTER_MS: u64 = 1000;
+    const SCRIPTED_FILE: &str = "/scripted/network.toml";
+    const MILLIS_IN_AN_HOUR: u64 = 3_600_000;
+    const SAVES_OF_A_DRAWN_SEQUENCE: u32 = 24;
+    const SAVES_A_STOP_IS_DRAWN_AMONG: NonZeroU64 = NonZeroU64::new(5).unwrap();
+    const DRAWN_AT_SAVES: [AtSave; 7] = [
+        AtSave::IsHeld,
+        AtSave::IsHeld,
+        AtSave::IsHeld,
+        AtSave::Takes,
+        AtSave::IsGone,
+        AtSave::IsOfAnotherNetwork,
+        AtSave::RefusesTheWrite,
+    ];
+    const DRAWN_GAPS_MS: [u64; 5] = [0, 1, 500, 999, 1000];
     const UNHELD_RELAY: &str = "https://relay-unheld.estafette.invalid/";
     const NOT_A_NODE_ID_BYTE: u8 = 2;
     const NOT_A_NODE_ID: wire::WirePublicKey =
@@ -383,6 +484,10 @@ pub(super) mod tests {
             infrastructure_of(host_seed, relay, ts),
         )
         .unwrap()
+    }
+
+    fn files() -> OperatingSystemFilesystem {
+        OperatingSystemFilesystem::of_this_process().unwrap()
     }
 
     fn valid_record(opened: OpenedPayload) -> ValidInfrastructure {
@@ -523,6 +628,7 @@ pub(super) mod tests {
                 FROZEN_CLOCK_MS,
                 &endpoint,
                 RelayOfRecord::LeaveOutOfRelayMap,
+                &files(),
                 &|_event| {},
             )
             .await;
@@ -557,6 +663,7 @@ pub(super) mod tests {
             let mut draws = Draws::seeded(case);
             let seconds_since_heard = drawn_seconds_since_heard(&mut draws);
             let path = root.join(format!("{case}-{NETWORK_FILE_NAME}"));
+            config_with_hosts(Vec::new()).write_over(&path);
             let known_hosts = KnownHosts::new(config_with_hosts(Vec::new()), path.clone());
             known_hosts
                 .take_infrastructure(
@@ -564,18 +671,21 @@ pub(super) mod tests {
                     FROZEN_CLOCK_MS,
                     &endpoint,
                     RelayOfRecord::LeaveOutOfRelayMap,
+                    &files(),
                     &|_event| {},
                 )
                 .await;
 
-            known_hosts
-                .save(
-                    seconds_since_heard
-                        .checked_mul(MILLIS_PER_SECOND)
-                        .and_then(|span| span.checked_add(FROZEN_CLOCK_MS))
-                        .unwrap(),
-                )
-                .unwrap();
+            let rewrite = known_hosts.held().save(
+                &files(),
+                seconds_since_heard
+                    .checked_mul(MILLIS_PER_SECOND)
+                    .and_then(|span| span.checked_add(FROZEN_CLOCK_MS))
+                    .unwrap(),
+                SaveOccasion::Stop,
+                &|_event| {},
+            );
+            assert_eq!(rewrite, ConfigurationRewrite::Saved, "case {case}");
 
             let saved: Vec<String> = NetworkConfig::load(&path)
                 .unwrap()
@@ -597,6 +707,340 @@ pub(super) mod tests {
         crate::remove_scratch::remove_scratch(&root).unwrap();
     }
 
+    /// What a session told of its saves, one line each.
+    #[derive(Default)]
+    struct Told(Mutex<Vec<String>>);
+
+    impl Told {
+        fn report(&self) -> impl Fn(Event) + Send + Sync + '_ {
+            |event| self.0.lock().unwrap().extend(event.run_record_line())
+        }
+
+        fn lines(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    /// The line a session tells of hosts it could not save, for the cause at the path.
+    fn not_saved_line(path: &std::path::Path, cause: &str) -> String {
+        format!(
+            "the known hosts were not saved: {}: {cause}",
+            path.display()
+        )
+    }
+
+    /// Known hosts that have learned a host and owe its save to a file of a scratch directory of the test's own.
+    async fn known_hosts_that_owe_a_save(
+        test_name: &str,
+    ) -> (PathBuf, PathBuf, KnownHosts, std::fs::File) {
+        let root = crate::this_process_directory::fresh_directory_of_this_process_in(
+            &std::env::temp_dir(),
+            test_name,
+        )
+        .unwrap();
+        let path = root.join(NETWORK_FILE_NAME);
+        config_with_hosts(Vec::new()).write_over(&path);
+        let holder = held_by_another_program(&path);
+        let endpoint = bind(FIRST_SEED).await;
+        let record = valid_record(
+            opened_record(HOST_SEED, HOST_RELAY, FROZEN_CLOCK_MS / MILLIS_PER_SECOND).unwrap(),
+        );
+        let known_hosts = KnownHosts::new(config_with_hosts(Vec::new()), path.clone());
+        let told = Told::default();
+        known_hosts
+            .take_infrastructure(
+                &record,
+                FROZEN_CLOCK_MS,
+                &endpoint,
+                RelayOfRecord::LeaveOutOfRelayMap,
+                &files(),
+                &told.report(),
+            )
+            .await;
+        assert_eq!(told.lines(), Vec::<String>::new());
+        (root, path, known_hosts, holder)
+    }
+
+    /// Spec 3.3: a save that found its file held is owed, and the next one puts the host into the file.
+    #[tokio::test]
+    async fn spec_3_3_a_save_that_found_its_file_held_is_made_at_the_next_one() {
+        let (root, path, known_hosts, holder) = known_hosts_that_owe_a_save("held-then-free").await;
+        drop(holder);
+
+        let rewrite = known_hosts.save_if_newer_than_file(&files(), FROZEN_CLOCK_MS, &|_event| {});
+
+        assert_eq!(rewrite, ConfigurationRewrite::Saved);
+        let saved = NetworkConfig::load(&path).unwrap().hosts;
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].relay, HOST_RELAY);
+        crate::remove_scratch::remove_scratch(&root).unwrap();
+    }
+
+    /// Spec 3.3: a held file is told of once, at the first save that finds it held 1000 milliseconds after the first one that did.
+    #[tokio::test]
+    async fn spec_3_3_a_file_that_stays_held_is_told_of_once_after_1000_ms() {
+        let (root, path, known_hosts, _holder) = known_hosts_that_owe_a_save("held-and-told").await;
+        let told = Told::default();
+        let mut lines_after_each_save = Vec::new();
+
+        for later_ms in [
+            SPEC_HELD_TOLD_AFTER_MS.saturating_sub(1),
+            SPEC_HELD_TOLD_AFTER_MS,
+            SPEC_HELD_TOLD_AFTER_MS.saturating_mul(2),
+        ] {
+            known_hosts.held().save(
+                &files(),
+                FROZEN_CLOCK_MS.saturating_add(later_ms),
+                SaveOccasion::Record,
+                &told.report(),
+            );
+            lines_after_each_save.push(told.lines().len());
+        }
+
+        assert_eq!(lines_after_each_save, [0, 1, 1]);
+        assert_eq!(
+            told.lines(),
+            [not_saved_line(&path, "another program holds the file")]
+        );
+        crate::remove_scratch::remove_scratch(&root).unwrap();
+    }
+
+    /// Spec 3.3: a stop that finds the file held tells of it, and leaves the line about another network's file to be told.
+    #[tokio::test]
+    async fn spec_3_3_a_held_file_told_at_a_stop_does_not_use_up_the_line_about_another_network() {
+        let (root, path, known_hosts, holder) = known_hosts_that_owe_a_save("held-at-a-stop").await;
+        let told = Told::default();
+
+        known_hosts.save_if_newer_than_file(&files(), FROZEN_CLOCK_MS, &told.report());
+        drop(holder);
+        NetworkConfig {
+            secret: "7".repeat(HEX_CHARS_PER_KEY),
+            ..config_with_hosts(Vec::new())
+        }
+        .write_over(&path);
+        known_hosts.save_if_newer_than_file(&files(), FROZEN_CLOCK_MS, &told.report());
+
+        assert_eq!(
+            told.lines(),
+            [
+                not_saved_line(&path, "another program holds the file"),
+                not_saved_line(&path, "the file is of another network now"),
+            ]
+        );
+        crate::remove_scratch::remove_scratch(&root).unwrap();
+    }
+
+    /// Spec 3.3: a save that failed, on a held file or a refused write, is made again at the next record of a host already known.
+    #[tokio::test]
+    async fn spec_3_3_a_save_that_failed_is_made_again_at_the_next_record_of_a_known_host() {
+        let path = PathBuf::from(SCRIPTED_FILE);
+        let endpoint = bind(FIRST_SEED).await;
+        let first_ts = FROZEN_CLOCK_MS / MILLIS_PER_SECOND;
+
+        for failure in [AtSave::IsHeld, AtSave::RefusesTheWrite] {
+            let known_hosts = KnownHosts::new(config_with_hosts(Vec::new()), path.clone());
+            let disk = ScriptedDisk::of(&path);
+            for (at_save, ts) in [
+                (failure, first_ts),
+                (AtSave::Takes, first_ts.saturating_add(1)),
+            ] {
+                disk.behaves(at_save);
+                known_hosts
+                    .take_infrastructure(
+                        &valid_record(opened_record(HOST_SEED, HOST_RELAY, ts).unwrap()),
+                        FROZEN_CLOCK_MS,
+                        &endpoint,
+                        RelayOfRecord::LeaveOutOfRelayMap,
+                        &disk,
+                        &|_event| {},
+                    )
+                    .await;
+            }
+
+            assert_eq!(disk.files_replaced(), 1, "after {failure:?}");
+        }
+    }
+
+    /// Spec 3.3: a save that succeeds forgets the hold, so a second one is told again, and not at its first failed save.
+    #[tokio::test]
+    async fn spec_3_3_a_second_hold_after_a_save_is_told_again_only_after_1000_ms() {
+        let (root, path, known_hosts, holder) = known_hosts_that_owe_a_save("held-twice").await;
+        let told = Told::default();
+        let lines_after_a_save_at = |later_ms| {
+            known_hosts.held().save(
+                &files(),
+                FROZEN_CLOCK_MS.saturating_add(later_ms),
+                SaveOccasion::Record,
+                &told.report(),
+            );
+            told.lines().len()
+        };
+
+        let mut lines = vec![lines_after_a_save_at(SPEC_HELD_TOLD_AFTER_MS)];
+        drop(holder);
+        lines.push(lines_after_a_save_at(
+            SPEC_HELD_TOLD_AFTER_MS.saturating_mul(2),
+        ));
+        let _second_holder = held_by_another_program(&path);
+        lines.push(lines_after_a_save_at(MILLIS_IN_AN_HOUR));
+        lines.push(lines_after_a_save_at(
+            MILLIS_IN_AN_HOUR.saturating_add(SPEC_HELD_TOLD_AFTER_MS),
+        ));
+
+        assert_eq!(lines, [1, 1, 1, 2]);
+        crate::remove_scratch::remove_scratch(&root).unwrap();
+    }
+
+    /// What the scripted disk does at one save.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    enum AtSave {
+        Takes,
+        IsHeld,
+        IsGone,
+        IsOfAnotherNetwork,
+        RefusesTheWrite,
+    }
+
+    /// A network's file that behaves at each save as the test last set, and counts the times it was replaced.
+    struct ScriptedDisk {
+        at_save: Mutex<AtSave>,
+        files_replaced: AtomicUsize,
+        own_text: String,
+        another_networks_text: String,
+    }
+
+    impl ScriptedDisk {
+        /// The disk whose file at the path is of the held network.
+        fn of(path: &std::path::Path) -> Self {
+            let own = config_with_hosts(Vec::new());
+            let another = NetworkConfig {
+                secret: "7".repeat(HEX_CHARS_PER_KEY),
+                ..own.clone()
+            };
+            Self {
+                at_save: Mutex::new(AtSave::Takes),
+                files_replaced: AtomicUsize::new(0),
+                own_text: own.validated_text(path).unwrap(),
+                another_networks_text: another.validated_text(path).unwrap(),
+            }
+        }
+
+        fn behaves(&self, at_save: AtSave) {
+            *self.at_save.lock().unwrap() = at_save;
+        }
+
+        fn at_save(&self) -> AtSave {
+            *self.at_save.lock().unwrap()
+        }
+
+        fn files_replaced(&self) -> usize {
+            self.files_replaced.load(Ordering::Relaxed)
+        }
+    }
+
+    impl FileTextReader for ScriptedDisk {
+        fn read_text(&self, _path: &std::path::Path) -> std::io::Result<String> {
+            Ok(if self.at_save() == AtSave::IsOfAnotherNetwork {
+                self.another_networks_text.clone()
+            } else {
+                self.own_text.clone()
+            })
+        }
+
+        fn path_exists(&self, _path: &std::path::Path) -> std::io::Result<bool> {
+            Ok(true)
+        }
+    }
+
+    impl StandingNetworkFiles for ScriptedDisk {
+        type Lock = ();
+
+        fn lock_clock(&self) -> &dyn BlockingClock {
+            &ThreadClock
+        }
+
+        fn try_lock_network_file(
+            &self,
+            _config_file: &std::path::Path,
+        ) -> std::io::Result<Option<()>> {
+            match self.at_save() {
+                AtSave::IsHeld => Ok(None),
+                AtSave::IsGone => Err(std::io::ErrorKind::NotFound.into()),
+                AtSave::Takes | AtSave::IsOfAnotherNetwork | AtSave::RefusesTheWrite => {
+                    Ok(Some(()))
+                }
+            }
+        }
+
+        fn replace_file(
+            &self,
+            _path: &std::path::Path,
+            _replacement: &OwnNetworkText,
+            _locked: &(),
+        ) -> std::io::Result<bool> {
+            if self.at_save() == AtSave::RefusesTheWrite {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            } else {
+                self.files_replaced.fetch_add(1, Ordering::Relaxed);
+                Ok(true)
+            }
+        }
+    }
+
+    /// Spec 3.3: over drawn sequences of saves, each cause is told once until a save succeeds, a held file first at a save 1000 milliseconds into a hold or at a stop.
+    #[test]
+    fn spec_3_3_each_cause_is_told_once_until_a_save_succeeds_and_a_hold_only_once_it_lasts_or_at_a_stop()
+     {
+        let path = PathBuf::from(SCRIPTED_FILE);
+        for case in 0..PROPERTY_CASES {
+            let mut draws = Draws::seeded(case);
+            let known_hosts = KnownHosts::new(config_with_hosts(Vec::new()), path.clone());
+            let disk = ScriptedDisk::of(&path);
+            let mut now_ms = FROZEN_CLOCK_MS;
+            let mut held_since_ms = None;
+            let mut causes_told = HashSet::new();
+            for save in 0..SAVES_OF_A_DRAWN_SEQUENCE {
+                let at_save = draws.pick(&DRAWN_AT_SAVES);
+                let gap_ms = draws.pick(&DRAWN_GAPS_MS);
+                let occasion = if draws.below(SAVES_A_STOP_IS_DRAWN_AMONG) == 0 {
+                    SaveOccasion::Stop
+                } else {
+                    SaveOccasion::Record
+                };
+                now_ms = now_ms.saturating_add(gap_ms);
+                disk.behaves(at_save);
+                let told = Told::default();
+
+                known_hosts
+                    .held()
+                    .save(&disk, now_ms, occasion, &told.report());
+
+                let is_due = match at_save {
+                    AtSave::IsHeld => {
+                        let since_ms = *held_since_ms.get_or_insert(now_ms);
+                        (occasion == SaveOccasion::Stop
+                            || now_ms.saturating_sub(since_ms) >= SPEC_HELD_TOLD_AFTER_MS)
+                            && causes_told.insert(at_save)
+                    }
+                    AtSave::Takes => {
+                        held_since_ms = None;
+                        causes_told.clear();
+                        false
+                    }
+                    AtSave::IsGone | AtSave::IsOfAnotherNetwork | AtSave::RefusesTheWrite => {
+                        held_since_ms = None;
+                        causes_told.insert(at_save)
+                    }
+                };
+                assert_eq!(
+                    told.lines().len(),
+                    usize::from(is_due),
+                    "case {case}, save {save}: {at_save:?}"
+                );
+            }
+        }
+    }
+
     /// spec/session-from-what-it-is-handed.md, decision 3: a network served from memory has no file, so a host learned and the end of the session write nothing and tell of no failure.
     #[tokio::test]
     async fn session_from_what_it_is_handed_decision_3_a_host_learned_by_a_network_in_memory_is_held_and_never_saved()
@@ -616,15 +1060,16 @@ pub(super) mod tests {
                     FROZEN_CLOCK_MS,
                     &endpoint,
                     RelayOfRecord::LeaveOutOfRelayMap,
+                    &files(),
                     &|event| told.lock().unwrap().extend(event.run_record_line()),
                 )
                 .await;
         }
-        let rewrite = known_hosts.save_if_newer_than_file(FROZEN_CLOCK_MS);
+        let rewrite = known_hosts.save_if_newer_than_file(&files(), FROZEN_CLOCK_MS, &|_event| {});
 
         assert_eq!(told.into_inner().unwrap(), Vec::<String>::new());
         assert!(!known_hosts.is_empty());
-        assert_eq!(rewrite.unwrap(), ConfigurationRewrite::NotNeeded);
+        assert_eq!(rewrite, ConfigurationRewrite::NotNeeded);
     }
 
     /// Spec 3.14: a member adds the relay of a host record from a new host to its relay map, and a bootstrap host leaves it out.
@@ -649,6 +1094,7 @@ pub(super) mod tests {
                     FROZEN_CLOCK_MS,
                     &endpoint,
                     relay_of_record,
+                    &files(),
                     &|_event| {},
                 )
                 .await;
@@ -674,6 +1120,7 @@ pub(super) mod tests {
                     FROZEN_CLOCK_MS,
                     &endpoint,
                     RelayOfRecord::AddToRelayMap,
+                    &files(),
                     &|_event| {},
                 )
                 .await

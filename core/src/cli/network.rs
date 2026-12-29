@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
-use iroh::{PublicKey, SecretKey};
+use iroh::{PublicKey, RelayUrl, SecretKey};
 
 use super::handed::{
     HandedRefused, INVITATION_VARIABLE, NetworkSources, OWNER_KEY_VARIABLE, OWNER_LINE_PREFIX,
@@ -18,8 +18,9 @@ use super::infra::{RelayDomain, start_from_the_hosts_files};
 use crate::cli::cards::{CardRegistryReader, NETWORK_HELP};
 use crate::cli::lines::add_host_command;
 use crate::config::{
-    AcceptedValue, ConfigError, HOST_ID_FIELD, Host, JOIN_NETWORK_COMMAND, NetworkConfig,
-    OWNER_FIELD, RelayChange, SECRET_FIELD, create_network_command, write_no_network_here,
+    AcceptedValue, COMMAND_LOCK_WAIT, ConfigError, HOST_ID_FIELD, Host, JOIN_NETWORK_COMMAND,
+    NetworkConfig, OWNER_FIELD, RelayChange, SECRET_FIELD, StandingNetworkFiles,
+    create_network_command, write_no_network_here,
 };
 use crate::crypto::{
     HOST_CERTIFICATE_HEX_CHARS, KEY_LEN, render_host_certificate, sign_host_certificate,
@@ -40,9 +41,7 @@ use crate::keys::{
 };
 use crate::session_start::{NetworkKeeping, SessionNetwork};
 use crate::wire::{self, HostAddr, Invitation, Version};
-use estafette_private_entry::{
-    LeftBehind, OWNER_ONLY_FILE_MODE, write_atomically, write_new_file_atomically,
-};
+use estafette_private_entry::{LeftBehind, OWNER_ONLY_FILE_MODE, write_new_file_atomically};
 
 mod handed_invitation;
 
@@ -209,20 +208,13 @@ pub enum NetworkCommand {
 }
 
 /// The file operations of the network commands, supplied by the composition root.
-pub trait NetworkFilesystem: DirectoryFilesystem + FileTextReader {
+pub trait NetworkFilesystem: DirectoryFilesystem + StandingNetworkFiles {
     /// Writes the contents whole to a new file readable by its owner alone, through a temporary file beside it linked into place, refusing a path that exists.
     ///
     /// # Errors
     ///
     /// Fails with `AlreadyExists` when the path exists, with the operating system's error when the file cannot be written or linked, and with a `LeftBehind` error naming the temporary file when its removal fails too.
     fn create_new_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()>;
-
-    /// Writes the contents whole to a file readable by its owner alone, through a temporary file renamed over the path.
-    ///
-    /// # Errors
-    ///
-    /// Fails with the operating system's error when the file cannot be written or renamed, naming the temporary file when its removal fails too.
-    fn replace_file(&self, path: &Path, contents: &str) -> io::Result<()>;
 
     /// Removes a file.
     ///
@@ -238,11 +230,6 @@ impl NetworkFilesystem for OperatingSystemFilesystem {
         write_new_file_atomically(path, contents, OWNER_ONLY_FILE_MODE, |temporary| {
             fs::remove_file(temporary)
         })
-    }
-
-    /// Replaces the file atomically through a temporary file beside it.
-    fn replace_file(&self, path: &Path, contents: &str) -> io::Result<()> {
-        write_atomically(path, contents)
     }
 
     /// Removes the file with `fs::remove_file`.
@@ -261,21 +248,6 @@ pub(crate) fn read_network_config(
     path: &Path,
 ) -> Result<NetworkConfig, ConfigError> {
     NetworkConfig::from_read(path, filesystem.read_text(path))
-}
-
-/// Merges the configuration with the file at `path` read through the filesystem, writes the result whole through it, and returns the result.
-pub(super) fn rewrite_network_config(
-    filesystem: &impl NetworkFilesystem,
-    config: &NetworkConfig,
-    path: &Path,
-    now_unix_seconds: u64,
-) -> Result<NetworkConfig, ConfigError> {
-    config.rewritten_through(
-        path,
-        filesystem.read_text(path),
-        |file, text| filesystem.replace_file(file, text),
-        now_unix_seconds,
-    )
 }
 
 /// Which file of a network of that name stands in the way.
@@ -314,6 +286,11 @@ pub(super) enum Failure {
     SetupLineNotWritten {
         source: io::Error,
         kept: Option<KeptHost>,
+    },
+    SetupLineNotWrittenBesideNoOwnFile {
+        source: io::Error,
+        relay: RelayUrl,
+        refusal: ConfigError,
     },
     InvitationNetworkName(HandleError),
     HostNodeIdNotAKey,
@@ -419,6 +396,14 @@ impl fmt::Display for Failure {
             Self::SetupLineNotWritten { source, kept } => {
                 write_setup_line_not_written(formatter, source, kept.as_ref())
             }
+            Self::SetupLineNotWrittenBesideNoOwnFile {
+                source,
+                relay,
+                refusal,
+            } => write!(
+                formatter,
+                "cannot write the setup line: {source}; {refusal}, so nothing was changed there; a file moved away still names the host with the relay {relay}: remove that entry before you put the file back"
+            ),
             Self::InvitationNetworkName(source) => {
                 write!(
                     formatter,
@@ -599,7 +584,7 @@ pub struct NetworkAsked {
     pub handed: Option<HandedInvitation>,
 }
 
-/// The network a command serves, with its configuration where the disk could not take the network's file.
+/// The network a command serves, with its configuration where the network's file could not be written or another program held it.
 #[derive(Debug)]
 pub struct NetworkToServe {
     network: Handle,
@@ -1419,7 +1404,12 @@ fn add_host(
     let added = configured_host(host_line)?;
     let is_first_host = config.hosts.is_empty();
     let change = config.add_host(added, now_unix_seconds);
-    rewrite_network_config(filesystem, &config, &config_file, now_unix_seconds)?;
+    config.rewrite(
+        filesystem,
+        &config_file,
+        now_unix_seconds,
+        COMMAND_LOCK_WAIT,
+    )?;
     match change {
         RelayChange::Replaced => write_relay_replaced_line(record, network, host_line),
         RelayChange::NotReplaced if is_first_host => write_first_host_line(record, network),

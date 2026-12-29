@@ -1002,6 +1002,7 @@ fn serve_mcp(
             placement,
             &start.keys,
             doctor,
+            filesystem,
         )?;
         Ok(mcp::serve(
             tokio::io::stdin(),
@@ -1090,6 +1091,7 @@ fn server_effects(
     placement: EndpointPlacement,
     keys: &SessionKeys,
     doctor: DoctorCommand,
+    network_files: OperatingSystemFilesystem,
 ) -> Result<ServerEffects, CommandLineFailure> {
     Ok(ServerEffects {
         node: NodeEffects {
@@ -1107,6 +1109,7 @@ fn server_effects(
                 SessionKeys::Handed(_) => None,
             },
             doctor,
+            network_files,
         },
         bind_endpoint: Arc::new(move |card_key, gate_key, relays, monotonic| {
             recorded_endpoint(
@@ -1335,6 +1338,7 @@ fn observer_effects(
     let process = process.clone();
     let clock: Clock = Arc::new(clock);
     let effects = ObserverEffects {
+        network_files: filesystem,
         clock: Arc::clone(&clock),
         monotonic: Arc::new(RuntimeClock),
         fill_seed: Arc::new(|seed: &mut [u8; RANDOM_BYTES_PER_SECRET_KEY]| {

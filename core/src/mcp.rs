@@ -2484,6 +2484,7 @@ pub mod tests {
         };
         let effects = ServerEffects {
             node: NodeEffects {
+                network_files: OperatingSystemFilesystem::of_this_process().unwrap(),
                 clock: plan.clock,
                 monotonic: plan.monotonic,
                 fill_probe_nonce: Arc::new(move |nonce: &mut crate::wire::Nonce| {

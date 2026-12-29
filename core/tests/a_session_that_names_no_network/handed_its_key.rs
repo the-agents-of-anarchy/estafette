@@ -98,8 +98,8 @@ fn joins_under_a_name_that_has_no_card_and_makes_no_file_of_it_but_an_empty_lock
 
     assert_eq!(home.paths(), with_the_lock);
     assert_eq!(told_beside_the_usual_line(&session.standard_error()), "");
-    session.child.kill().unwrap();
-    session.child.wait().unwrap();
+    session.child().kill().unwrap();
+    session.child().wait().unwrap();
     assert_eq!(fs::read(lock_file).unwrap(), b"");
 }
 
@@ -158,7 +158,7 @@ fn comes_back_with_its_key_once_the_first_has_ended(tag: &str, end: impl FnOnce(
 #[test]
 fn is_met_with_the_key_of_a_session_that_was_killed() {
     comes_back_with_its_key_once_the_first_has_ended("key-killed", |first| {
-        first.child.kill().unwrap();
+        first.child().kill().unwrap();
     });
 }
 
@@ -498,14 +498,18 @@ fn tells_its_key_in_no_answer_no_error_no_trace_and_no_process_list() {
     .map(|(tool, arguments)| session.call(tool, arguments).to_string())
     .collect();
     let listed = Command::new("ps")
-        .args(["-ww", "-o", "args=", "-p", &session.child.id().to_string()])
+        .args([
+            "-ww",
+            "-o",
+            "args=",
+            "-p",
+            &session.child().id().to_string(),
+        ])
         .output()
         .unwrap();
     told.push(String::from_utf8(listed.stdout).unwrap());
-    session.requests = None;
-    let ended = session.child.wait().unwrap();
+    session.end_its_input_and_wait();
 
-    assert!(ended.success(), "{ended}");
     told.push(session.standard_error());
     let traces = home.trace_texts();
     assert!(

@@ -30,7 +30,7 @@ use crate::cli::placement::{placement_of, registry_reader_at};
 use crate::clock::{MonotonicClock, deadline_reached};
 use crate::config::ConfigError;
 use crate::crypto::GateKey;
-use crate::dirs::{CardsDirectoryOverride, Directories, FileTextReader};
+use crate::dirs::{CardsDirectoryOverride, Directories, FileTextReader, OperatingSystemFilesystem};
 use crate::errors::{DoctorCommand, ErrorCode};
 use crate::event::{Event, ExitStatus, RunRecord, TransportEvent};
 use crate::handle::{Handle, LocalHandle};
@@ -193,6 +193,8 @@ pub struct ObserverEffects {
     pub read_registry_keys: ReadKeysOfNetwork,
     pub report: RunRecord,
     pub interrupted: Interrupted,
+    /// What the network's file is locked, read and written over with as a node that announces itself keeps the hosts it learns.
+    pub network_files: OperatingSystemFilesystem,
 }
 
 /// The side effects only a node that announces itself needs; `test-send` alone reads the nonce source, the locks of the keys and the inbox start, and the doctor reads the relay probe.
@@ -493,6 +495,7 @@ async fn send_as_operator(
         bind_endpoint,
         read_registry_keys,
         report,
+        network_files,
         ..
     } = effects;
     let OperatorEffects {
@@ -524,6 +527,7 @@ async fn send_as_operator(
                 registry_keys_of(setup.name.clone(), read_registry_keys),
             ),
             doctor: DoctorCommand::of(&setup.name, directories),
+            network_files,
         },
     )
     .await
@@ -1439,8 +1443,7 @@ pub(crate) mod tests {
                     })
                     .collect(),
             }
-            .rewrite(&path, wall_clock_ms() / 1000)
-            .unwrap();
+            .write_over(&path);
         }
 
         async fn start_members(&self, plans: Vec<MemberPlan>) -> Vec<Member> {
@@ -1537,6 +1540,7 @@ pub(crate) mod tests {
         ) -> (ObserverEffects, OperatorEffects) {
             let directories = Arc::clone(&self.directories);
             let effects = ObserverEffects {
+                network_files: *operating_system_filesystem(),
                 clock: Arc::new(wall_clock_ms),
                 monotonic: Arc::new(RuntimeClock),
                 fill_seed: Arc::new(|seed| *seed = [OBSERVER_SEED; SEED_BYTES]),
@@ -1648,6 +1652,7 @@ pub(crate) mod tests {
             )
             .unwrap(),
             NodeEffects {
+                network_files: *operating_system_filesystem(),
                 clock: Arc::new(wall_clock_ms),
                 monotonic: Arc::new(RuntimeClock),
                 fill_probe_nonce: Arc::new(|nonce: &mut Nonce| *nonce = PROBE_NONCE),

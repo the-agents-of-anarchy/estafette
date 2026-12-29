@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use data_encoding::HEXLOWER;
 use estafette::cli::host_setup::RUN_PREPARED_HOST_COMMAND;
-use estafette::config::{Host, HostOrigin, NetworkConfig, UnixMillis};
+use estafette::config::{COMMAND_LOCK_WAIT, Host, HostOrigin, NetworkConfig, UnixMillis};
 use estafette::dirs::{DirectoryFilesystem, OperatingSystemFilesystem};
 use estafette::invite::render_host_line;
 use estafette::keys::render_public_key;
@@ -470,7 +470,12 @@ fn host_from_one_line_decision_6_a_start_again_with_the_same_line_serves_and_kee
     let mut config = NetworkConfig::load(&config_file).unwrap();
     config.hosts.push(learned.clone());
     config
-        .rewrite(&config_file, wall_clock_ms() / MILLIS_IN_A_SECOND)
+        .rewrite(
+            &OperatingSystemFilesystem::of_this_process().unwrap(),
+            &config_file,
+            wall_clock_ms() / MILLIS_IN_A_SECOND,
+            COMMAND_LOCK_WAIT,
+        )
         .unwrap();
     let held = [
         directories.infrastructure_key_file(&network),

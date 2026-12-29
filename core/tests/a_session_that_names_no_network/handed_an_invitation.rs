@@ -10,6 +10,7 @@ use secret_leak_forms::{SECRET_DEBUG_CASES, text_forms_of};
 
 use super::handed_its_key::KEY_BEGINNING;
 use super::*;
+use estafette::config::COMMAND_LOCK_WAIT;
 use estafette::crypto::NetworkSecret;
 use estafette::invite::{INVITATION_PREFIX, render_invitation};
 use estafette::wire::{HostAddr, Invitation, Version, WirePublicKey, WireRelayUrl};
@@ -583,7 +584,7 @@ fn serves_from_memory_where_the_networks_directory_cannot_be_written_and_says_so
     assert_eq!(
         session.standard_error(),
         format!(
-            "network handed is held in memory alone, since its file cannot be written: {}: Permission denied (os error 13); each start reads the invitation again, and a disk that can be written there keeps the network\n",
+            "network handed is held in memory alone, since its file cannot be written: {}: Permission denied (os error 13); each start reads the invitation again, and a disk that can be written there keeps the network. Every host learned from now on is held in memory too.\n",
             home.network_file(INVITED).display()
         )
     );
@@ -606,7 +607,7 @@ fn serves_from_memory_where_the_config_directory_cannot_be_made_decision_3() {
     assert_eq!(
         session.standard_error(),
         format!(
-            "network handed is held in memory alone, since its file cannot be written: {}: Permission denied (os error 13); each start reads the invitation again, and a disk that can be written there keeps the network\n",
+            "network handed is held in memory alone, since its file cannot be written: {}: Permission denied (os error 13); each start reads the invitation again, and a disk that can be written there keeps the network. Every host learned from now on is held in memory too.\n",
             home.networks_directory().display()
         )
     );
@@ -762,11 +763,98 @@ fn serves_the_added_hosts_from_memory_where_the_standing_file_cannot_be_written_
     assert_eq!(
         told_by(&diagnosed),
         format!(
-            "the hosts that the invitation adds to network handed are held in memory alone, since its file cannot be written: {}: Permission denied (os error 13); each start reads the invitation again, and a disk that can be written there keeps them\n",
+            "the hosts that the invitation adds to network handed are held in memory alone, since its file cannot be written: {}: Permission denied (os error 13); each start reads the invitation again, and a disk that can be written there keeps them. Every host learned from now on is held in memory too.\n",
             home.network_file(INVITED).display()
         )
     );
     assert_eq!(home.network_text(INVITED), text_before);
+}
+
+/// The relay that an operator gives the second host.
+const MOVED_RELAY: &str = "https://relay-two-moved.invalid/";
+
+/// The home of a person who has joined the network, handed an invitation that adds a host, with the lock of the network's file held until the returned file is dropped.
+fn home_beside_a_held_file(tag: &str) -> (Home, File) {
+    let home = Home::empty(tag);
+    let joined = home.run(&["network", "join", &line_of(&invitation())]);
+    assert!(joined.status.success(), "{joined:?}");
+    let later = Invitation {
+        hosts: vec![host(SECOND_HOST_SEED, SECOND_RELAY)],
+        ..invitation()
+    };
+    let holder = File::open(home.network_file(INVITED)).unwrap();
+    holder.lock().unwrap();
+    (home.handed(&line_of(&later)), holder)
+}
+
+/// What is said where the invited hosts are held in memory alone, another program holding the network's file.
+fn told_of_the_held_file(home: &Home) -> String {
+    format!(
+        "the hosts that the invitation adds to network handed are held in memory alone, since its file cannot be written: {}: another program holds the file; the next start that finds the file free writes them. Every host learned from now on is held in memory too.\n",
+        home.network_file(INVITED).display()
+    )
+}
+
+#[test]
+fn spec_3_3_a_session_started_beside_a_held_file_is_served_from_memory_says_so_once_and_saves_nothing()
+ {
+    let (home, holder) = home_beside_a_held_file("held-at-start");
+    let started = Instant::now();
+    let mut session = home.start_session("session", &[]);
+
+    session.shake_hands();
+    assert!(
+        started.elapsed() >= COMMAND_LOCK_WAIT,
+        "the start did not stand by for the file"
+    );
+    drop(holder);
+    let moved = home.run(&[
+        "network",
+        "add-host",
+        INVITED,
+        &render_host_line(&host(SECOND_HOST_SEED, MOVED_RELAY)).unwrap(),
+    ]);
+    assert!(moved.status.success(), "{moved:?}");
+    let as_the_operator_left_it = home.network_text(INVITED);
+    session.take_a_new_card_as("anna");
+    session.end_its_input_and_wait();
+
+    assert_eq!(home.relays_of(INVITED), [FIRST_RELAY, MOVED_RELAY]);
+    assert_eq!(home.network_text(INVITED), as_the_operator_left_it);
+    assert_eq!(
+        session
+            .standard_error()
+            .matches(&told_of_the_held_file(&home))
+            .count(),
+        1,
+        "{}",
+        session.standard_error()
+    );
+}
+
+#[test]
+fn spec_3_3_a_command_beside_a_held_file_holds_the_invited_hosts_in_memory_and_says_so() {
+    for command in [
+        &["doctor", NO_DEBUG][..],
+        &["show-peers", NO_DEBUG],
+        &TEST_SEND,
+    ] {
+        let (home, _holder) = home_beside_a_held_file(command[0]);
+        let text_before = home.network_text(INVITED);
+
+        let served = home.run(command);
+
+        assert!(
+            told_by(&served).contains(&told_of_the_held_file(&home)),
+            "{command:?}: {served:?}"
+        );
+        let report = String::from_utf8(served.stdout.clone()).unwrap();
+        assert!(
+            command[0] != "doctor" || report.contains(SECOND_RELAY),
+            "{command:?}: {report}"
+        );
+        assert_eq!(home.network_text(INVITED), text_before, "{command:?}");
+    }
 }
 
 #[test]

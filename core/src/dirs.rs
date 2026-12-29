@@ -4,6 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::clock::ThreadClock;
 use crate::handle::Handle;
 use crate::keys::render_public_key;
 pub use estafette_private_entry::ProcessUserUnknown;
@@ -183,6 +184,7 @@ impl FileTextReader for OperatingSystemFilesystem {
 #[derive(Clone, Copy, Debug)]
 pub struct OperatingSystemFilesystem {
     user_id: u32,
+    pub(crate) lock_clock: ThreadClock,
 }
 
 impl OperatingSystemFilesystem {
@@ -194,6 +196,7 @@ impl OperatingSystemFilesystem {
     pub fn of_this_process() -> Result<Self, ProcessUserUnknown> {
         Ok(Self {
             user_id: process_user_id()?,
+            lock_clock: ThreadClock,
         })
     }
 
@@ -847,6 +850,7 @@ mod tests {
         fs::create_dir_all(&base).unwrap();
         let another_user = OperatingSystemFilesystem {
             user_id: filesystem_of_this_process().user_id.wrapping_add(1),
+            lock_clock: ThreadClock,
         };
         let established_at = |mode, unwritable| {
             fs::set_permissions(&base, fs::Permissions::from_mode(mode)).unwrap();

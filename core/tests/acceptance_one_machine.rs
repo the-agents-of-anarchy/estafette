@@ -70,6 +70,9 @@ mod member_events;
 #[path = "support/message_body.rs"]
 mod message_body;
 #[cfg(test)]
+#[path = "one_machine/network_replaced_under_a_session.rs"]
+mod network_replaced_under_a_session;
+#[cfg(test)]
 #[path = "one_machine/network_without_a_host.rs"]
 mod network_without_a_host;
 #[cfg(test)]

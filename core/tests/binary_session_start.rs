@@ -33,7 +33,7 @@ mod a_session_that_names_no_network {
 
     use serde_json::{Value, json};
 
-    use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
+    use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, reaped_within};
     use super::full_card;
     use super::port_for_one_test::port_for_one_test;
     use super::remove_scratch::remove_scratch;
@@ -301,7 +301,7 @@ mod a_session_that_names_no_network {
             });
             Session {
                 requests: child.stdin.take(),
-                child,
+                child: Some(child),
                 answers,
                 next_id: 0,
                 standard_error,
@@ -311,7 +311,7 @@ mod a_session_that_names_no_network {
 
     /// A running session of a harness, killed and reaped when dropped.
     struct Session {
-        child: Child,
+        child: Option<Child>,
         requests: Option<ChildStdin>,
         answers: Receiver<String>,
         next_id: u64,
@@ -325,8 +325,10 @@ mod a_session_that_names_no_network {
 
     impl Drop for Session {
         fn drop(&mut self) {
-            drop(self.child.kill());
-            drop(self.child.wait());
+            if let Some(child) = &mut self.child {
+                drop(child.kill());
+                drop(child.wait());
+            }
         }
     }
 
@@ -435,6 +437,22 @@ mod a_session_that_names_no_network {
         /// What the session wrote to standard error so far.
         fn standard_error(&self) -> String {
             fs::read_to_string(&self.standard_error).unwrap()
+        }
+
+        /// The session's process, until a wait for its end takes it.
+        fn child(&mut self) -> &mut Child {
+            self.child.as_mut().unwrap()
+        }
+
+        /// Closes the session's standard input and waits, within the bound, until the session has ended well.
+        fn end_its_input_and_wait(&mut self) {
+            self.requests = None;
+            let exit = reaped_within(self.child.take().unwrap(), ANSWERS_WITHIN).unwrap();
+            assert!(
+                exit.is_some_and(|status| status.success()),
+                "no good end within {ANSWERS_WITHIN:?}: {exit:?}: {}",
+                self.standard_error()
+            );
         }
     }
 

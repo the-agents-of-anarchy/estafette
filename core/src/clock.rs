@@ -47,6 +47,15 @@ impl WorldInstant {
     }
 }
 
+/// A clock for a wait that holds its thread, read for the instant now and paused on.
+pub trait BlockingClock {
+    /// The instant the clock reads now.
+    fn now(&self) -> std::time::Instant;
+
+    /// Holds the thread for the span.
+    fn pause(&self, span: Duration);
+}
+
 /// A monotonic clock, read for the instant now and waited on until it reads a deadline.
 pub trait MonotonicTime: Send + Sync {
     /// The instant the clock reads now.
@@ -69,6 +78,20 @@ pub trait MonotonicTime: Send + Sync {
 
 /// The runtime's own clock, read with the runtime's `Instant::now` and waited on with the runtime's timer, both of which miss the machine's sleeps; the world's time adds them.
 pub struct RuntimeClock;
+
+/// The system's monotonic clock, for a wait that holds its thread.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ThreadClock;
+
+impl BlockingClock for ThreadClock {
+    fn now(&self) -> std::time::Instant {
+        std::time::Instant::now()
+    }
+
+    fn pause(&self, span: Duration) {
+        std::thread::sleep(span);
+    }
+}
 
 impl MonotonicTime for RuntimeClock {
     fn now(&self) -> Instant {

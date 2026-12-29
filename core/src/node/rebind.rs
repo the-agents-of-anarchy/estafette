@@ -5519,6 +5519,7 @@ pub(super) mod tests {
             fill_random_bytes: Arc::clone(&presence_loop.fill_probe_nonce),
             own_handle: FIRST_HANDLE.parse().unwrap(),
             known_hosts: Arc::clone(&presence_loop.known_hosts),
+            network_files: presence_loop.network_files,
             report: Arc::clone(&presence_loop.report),
             keeps_to_this_machine: false,
             presence_loop: RunningLoop(tokio::spawn(async {

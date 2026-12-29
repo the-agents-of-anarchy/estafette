@@ -897,9 +897,7 @@ mod tests {
         fn write_config(&self) {
             let path = self.config_path();
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            network_config_with_three_hosts_on_two_relays()
-                .rewrite(&path, wall_clock_ms() / 1000)
-                .unwrap();
+            network_config_with_three_hosts_on_two_relays().write_over(&path);
         }
 
         /// Writes the network file anew with one host, at the relay.
@@ -970,6 +968,7 @@ mod tests {
                 )
                 .unwrap(),
                 NodeEffects {
+                    network_files: OperatingSystemFilesystem::of_this_process().unwrap(),
                     clock: Arc::new(wall_clock_ms),
                     monotonic: Arc::new(RuntimeClock),
                     fill_probe_nonce: Arc::new(|nonce: &mut Nonce| *nonce = PROBE_NONCE),
@@ -993,6 +992,7 @@ mod tests {
                 .map(|(_node, address)| address.clone())
                 .collect();
             let effects = ObserverEffects {
+                network_files: OperatingSystemFilesystem::of_this_process().unwrap(),
                 clock: Arc::new(wall_clock_ms),
                 monotonic: Arc::new(RuntimeClock),
                 fill_seed: Arc::new(|seed| *seed = [OBSERVER_SEED; SEED_BYTES]),

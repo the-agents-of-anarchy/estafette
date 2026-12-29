@@ -13,9 +13,10 @@ use estafette::wire::{self, HostAddr, Invitation, SignatureBytes, Version, WireR
 use iroh::{EndpointAddr, EndpointId, TransportAddr};
 use iroh_gossip::TopicId;
 
-use crate::forgeries::wall_clock_seconds;
 use crate::scratch_machine::recipe_run::recipe_failure;
-use crate::scratch_machine::{BINARY, INVITATION_VARIABLE, KeptFilesPolicy, KeptSecrets};
+use crate::scratch_machine::{
+    BINARY, INVITATION_VARIABLE, KeptFilesPolicy, KeptSecrets, write_network_file,
+};
 
 /// The task runner every project task runs through.
 pub const TASK_RUNNER: &str = "just";
@@ -102,9 +103,7 @@ impl LiveNetwork {
     pub fn join_through(&self, directories: &Directories, hosts: &[HostAddr]) {
         let config_file = directories.network_config_file(&self.name().parse().unwrap());
         fs::create_dir_all(config_file.parent().unwrap()).unwrap();
-        self.configuration_through(hosts)
-            .rewrite(&config_file, wall_clock_seconds())
-            .unwrap();
+        write_network_file(&config_file, &self.configuration_through(hosts));
     }
 
     /// The secrets a recipe run for the network with no member prints its failure searched for, read as a server member's are from the configuration the invitation describes and the invitation; or why they could not be read.

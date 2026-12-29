@@ -367,10 +367,10 @@ mod tests {
         PORT_AWAITED, REBOUND_MOMENT, RESTARTED_SECOND_INBOX, ReplacedByAStranger, SECOND_HANDLE,
         SECOND_MARKER_SEED, SECOND_PUBLIC, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch,
         UNREACHABLE_KIND, UnansweredDial, WITNESS_HANDLE, WITNESS_SEED, Witness, bind,
-        bind_holding, card, client_asking_for_every_frame, entry_held_now, host_saved_within,
-        inbox_frames_at, infrastructure_of, joined_and_asked_for_presence, keys, listed_within,
-        member_reaching, moved_to_the_next_try, saved_host, settable_clock, short_peer_id,
-        start_members, start_pair, start_witnessed, status_within,
+        bind_holding, card, client_asking_for_every_frame, entry_held_now, inbox_frames_at,
+        infrastructure_of, joined_and_asked_for_presence, keys, listed_within, member_reaching,
+        moved_to_the_next_try, saved_host, settable_clock, short_peer_id, start_members,
+        start_pair, start_witnessed, status_within,
     };
     use crate::node::{Delivery, Undelivered};
     use crate::peers::{Peer, Status};
@@ -1619,11 +1619,17 @@ mod tests {
 
         let stopping = run(&session, TEST_DEPARTURE_WAIT);
         stopping.input_ended.send(()).unwrap();
-        let after_stop =
-            host_saved_within(&member.config_path, HOST_SEED, CONFIG_SAVED_WITHIN).await;
+        next_recorded_meeting(
+            &mut node_events,
+            CONFIGURATION_REWRITE_DECIDED,
+            |_fields| true,
+            CONFIG_SAVED_WITHIN,
+        )
+        .await
+        .or_fail_the_test();
 
         assert_eq!(before_stop.and_then(|host| host.ts), None);
-        let saved = after_stop.or_fail_the_test();
+        let saved = saved_host(&member.config_path, HOST_SEED).unwrap();
         assert_eq!(saved.ts, Some(moved_record_ts));
         assert!(matches!(saved.origin, HostOrigin::Configured));
         drop(witness);

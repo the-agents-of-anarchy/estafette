@@ -13,14 +13,37 @@ const TEMPORARY_FILE_SUFFIX: &str = "tmp";
 ///
 /// Fails with the operating system's error when the file cannot be written or renamed, naming the temporary file when its removal fails too.
 pub fn write_atomically(path: &Path, contents: &str) -> io::Result<()> {
+    write_atomically_where(path, contents, || Ok(true)).map(drop)
+}
+
+/// Writes the contents as [`write_atomically`] does where `may_replace` says so right before the rename, and says false, the path left as it is, where it does not.
+///
+/// # Errors
+///
+/// Fails with the error of `may_replace`, or with the operating system's error when the file cannot be written, renamed or removed, naming the temporary file when it cannot be removed, after a failure or a declined write.
+pub fn write_atomically_where(
+    path: &Path,
+    contents: &str,
+    may_replace: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<bool> {
     let (file, temporary_path) = create_unique_temporary_file(path, OWNER_ONLY_FILE_MODE)?;
-    rename_over_after_syncing(file, &temporary_path, path, contents).map_err(|failure| {
-        with_cleanup_outcome(
+    match rename_over_after_syncing(file, &temporary_path, path, contents, may_replace) {
+        Ok(true) => Ok(true),
+        Ok(false) => remove_file_if_present(&temporary_path)
+            .map(|()| false)
+            .map_err(|cleanup| {
+                with_cleanup_outcome(
+                    io::Error::other("the file was left as it stood"),
+                    &temporary_path,
+                    Err(cleanup),
+                )
+            }),
+        Err(failure) => Err(with_cleanup_outcome(
             failure,
             &temporary_path,
             remove_file_if_present(&temporary_path),
-        )
-    })
+        )),
+    }
 }
 
 /// Writes the contents whole to a new file of the given mode at the path, never replacing a file that exists.
@@ -136,16 +159,20 @@ pub fn create_unique_temporary_file(path: &Path, mode: u32) -> io::Result<(File,
     Err(io::ErrorKind::AlreadyExists.into())
 }
 
-/// Writes the contents to the file, syncs it, and renames it over the path.
+/// Writes the contents to the file, syncs it, and renames it over the path where `may_replace` then says so, telling whether it did.
 fn rename_over_after_syncing(
     mut file: File,
     temporary_path: &Path,
     path: &Path,
     contents: &str,
-) -> io::Result<()> {
+    may_replace: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<bool> {
     file.write_all(contents.as_bytes())?;
     file.sync_all()?;
-    fs::rename(temporary_path, path)
+    if !may_replace()? {
+        return Ok(false);
+    }
+    fs::rename(temporary_path, path).map(|()| true)
 }
 
 /// Writes the contents to the file, syncs it, and links it to the path.
@@ -182,6 +209,8 @@ mod tests {
     use std::ffi::OsString;
 
     const GROUP_READABLE_FILE_MODE: u32 = 0o644;
+    const UNWRITABLE_DIRECTORY_MODE: u32 = 0o500;
+    const OWNER_ONLY_DIRECTORY_MODE: u32 = 0o700;
 
     fn scratch_directory(label: &str) -> PathBuf {
         crate::this_process_directory::fresh_directory_of_this_process_in(
@@ -199,6 +228,68 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    /// Spec 3.3: whether a write may replace is asked once its new text stands whole in the temporary file, and a no leaves the path as it is.
+    #[test]
+    fn spec_3_3_a_write_asks_whether_it_may_replace_once_its_text_is_written_whole() {
+        let directory = scratch_directory("may-not-replace");
+        let path = directory.join("net.toml");
+        fs::write(&path, "secret = \"standing\"\n").unwrap();
+        let replacement = "secret = \"x\"\n";
+
+        let replaced = write_atomically_where(&path, replacement, || {
+            let temporary = names_in(&directory)
+                .into_iter()
+                .find(|name| name != "net.toml")
+                .unwrap();
+            assert_eq!(
+                fs::read_to_string(directory.join(temporary)).unwrap(),
+                replacement
+            );
+            Ok(false)
+        })
+        .unwrap();
+
+        assert!(!replaced);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "secret = \"standing\"\n"
+        );
+        assert_eq!(names_in(&directory), ["net.toml"]);
+        crate::remove_scratch::remove_scratch(&directory).unwrap();
+    }
+
+    /// Spec 3.3: where a declined write cannot remove its temporary file, which holds the secret, the failure names that file.
+    #[test]
+    fn spec_3_3_a_declined_write_names_the_temporary_file_that_it_could_not_remove() {
+        let directory = scratch_directory("declined-and-left");
+        let path = directory.join("net.toml");
+        fs::write(&path, "standing").unwrap();
+
+        let failure = write_atomically_where(&path, "replacement", || {
+            fs::set_permissions(
+                &directory,
+                fs::Permissions::from_mode(UNWRITABLE_DIRECTORY_MODE),
+            )?;
+            Ok(false)
+        })
+        .unwrap_err();
+        fs::set_permissions(
+            &directory,
+            fs::Permissions::from_mode(OWNER_ONLY_DIRECTORY_MODE),
+        )
+        .unwrap();
+
+        let left = names_in(&directory)
+            .into_iter()
+            .find(|name| name != "net.toml")
+            .unwrap();
+        assert!(
+            failure.to_string().contains(left.to_str().unwrap()),
+            "{failure}"
+        );
+        crate::remove_scratch::remove_scratch(&directory).unwrap();
     }
 
     /// Spec 3.3: a write that fails after the temporary file exists leaves no temporary file behind.

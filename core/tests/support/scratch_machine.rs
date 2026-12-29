@@ -10,11 +10,13 @@ use std::process::{Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
+use estafette::config::NetworkConfig;
 use estafette::dirs::{
     CardsDirectoryOverride, Directories, DirectoryFilesystem, OperatingSystemFilesystem,
     TraceDirectory, trace_file_of,
 };
 use estafette::keys::parse_public_key;
+use estafette_private_entry::write_atomically;
 use iroh::EndpointId;
 
 #[path = "../common/bounded_command.rs"]
@@ -823,6 +825,11 @@ pub fn print_to_standard_error(text: &str) {
     drop(writeln!(io::stderr(), "{text}"));
 }
 
+/// Writes the configuration as the network's file at the path, readable by its owner alone, as a machine that holds the network has it.
+pub fn write_network_file(config_file: &Path, config: &NetworkConfig) {
+    write_atomically(config_file, &config.validated_text(config_file).unwrap()).unwrap();
+}
+
 /// The value a test sets the invitation variable to in a child process: the planted marker and a byte that makes it not unicode, no real invitation.
 pub fn planted_invitation_not_unicode() -> OsString {
     let mut value = PLANTED_UNREADABLE_INVITATION_MARKER.as_bytes().to_vec();
@@ -1570,13 +1577,14 @@ mod tests {
         let neither_bytes = NOT_TEXT_IN_ANY_ENCODING;
         let network_config_file = machine.directories().network_config_file(&NETWORK_HANDLE);
         fs::create_dir_all(network_config_file.parent().unwrap()).unwrap();
-        NetworkConfig {
-            secret: PLANTED_NETWORK_SECRET.to_owned(),
-            owner: PLANTED_OWNER.to_owned(),
-            hosts: Vec::new(),
-        }
-        .rewrite(&network_config_file, 0)
-        .unwrap();
+        write_network_file(
+            &network_config_file,
+            &NetworkConfig {
+                secret: PLANTED_NETWORK_SECRET.to_owned(),
+                owner: PLANTED_OWNER.to_owned(),
+                hosts: Vec::new(),
+            },
+        );
         fs::create_dir_all(&traces).unwrap();
         fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
         fs::write(&sidecar, format!("{PLANTED_TOKEN}\n")).unwrap();
@@ -2098,13 +2106,14 @@ mod tests {
             let other = machine
                 .directories()
                 .network_config_file(&OTHER_NETWORK_HANDLE);
-            NetworkConfig {
-                secret: PLANTED_OTHER_NETWORK_SECRET.to_owned(),
-                owner: PLANTED_OWNER.to_owned(),
-                hosts: Vec::new(),
-            }
-            .rewrite(&other, 0)
-            .unwrap();
+            write_network_file(
+                &other,
+                &NetworkConfig {
+                    secret: PLANTED_OTHER_NETWORK_SECRET.to_owned(),
+                    owner: PLANTED_OWNER.to_owned(),
+                    hosts: Vec::new(),
+                },
+            );
         });
 
         let redacted = line_with_the_network_secret_redacted();
@@ -2575,13 +2584,14 @@ mod tests {
             .directories()
             .network_config_file(&network.parse().unwrap());
         fs::create_dir_all(configuration.parent().unwrap()).unwrap();
-        NetworkConfig {
-            secret: PLANTED_NETWORK_SECRET.to_owned(),
-            owner: PLANTED_OWNER.to_owned(),
-            hosts: Vec::new(),
-        }
-        .rewrite(&configuration, 0)
-        .unwrap();
+        write_network_file(
+            &configuration,
+            &NetworkConfig {
+                secret: PLANTED_NETWORK_SECRET.to_owned(),
+                owner: PLANTED_OWNER.to_owned(),
+                hosts: Vec::new(),
+            },
+        );
         configuration
     }
 

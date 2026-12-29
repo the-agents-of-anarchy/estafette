@@ -37,8 +37,9 @@ use crate::card::PublicMapping;
 use crate::clock::{MonotonicClock, MonotonicTime, WorldInstant, deadline_reached, later_by};
 use crate::config::NetworkConfig;
 use crate::crypto::NetworkKeys;
+use crate::dirs::OperatingSystemFilesystem;
 use crate::errors::DoctorCommand;
-use crate::event::{ConfigurationRewrite, Event, ProcessEvent, RunRecord};
+use crate::event::{Event, ProcessEvent, RunRecord};
 use crate::handle::{AnnouncedHandle, LocalHandle};
 use crate::inbox::buffer::ReceivedMessage;
 use crate::inbox::socket::{Attached, InboxSocket};
@@ -164,6 +165,8 @@ pub struct NodeEffects {
     pub read_registry_keys: Option<ReadRegistryKeys>,
     /// The command that checks the node's network, as a person types it.
     pub doctor: DoctorCommand,
+    /// What the network's file is locked, read and written over with as the node keeps the hosts it learns.
+    pub network_files: OperatingSystemFilesystem,
 }
 
 /// A running member: joined to the topic, serving the direct protocol, keeping its peer table by spec 3.8, and rebinding when it falls deaf.
@@ -173,6 +176,7 @@ pub struct Node {
     pub(super) fill_random_bytes: ProbeNonceSource,
     own_handle: LocalHandle,
     known_hosts: Arc<KnownHosts>,
+    network_files: OperatingSystemFilesystem,
     report: RunRecord,
     keeps_to_this_machine: bool,
     presence_loop: RunningLoop,
@@ -229,6 +233,7 @@ impl Node {
         }
         let fill_random_bytes = Arc::clone(&effects.fill_probe_nonce);
         let report = Arc::clone(&effects.report);
+        let network_files = effects.network_files;
         let keeps_to_this_machine = endpoint.is_on_loopback_alone();
         let (presence_loop, own_handle) = PresenceLoop::join(
             endpoint,
@@ -251,6 +256,7 @@ impl Node {
             fill_random_bytes,
             own_handle,
             known_hosts,
+            network_files,
             report,
             keeps_to_this_machine,
             presence_loop,
@@ -376,16 +382,11 @@ impl Node {
 
     /// Rewrites the network configuration when a held host record is newer than the file's, and records what the rewrite did.
     pub(super) fn rewrite_configuration_if_newer(&self) {
-        let rewrite = match self
-            .known_hosts
-            .save_if_newer_than_file(self.state.now_ms())
-        {
-            Ok(rewrite) => rewrite,
-            Err(failure) => {
-                (self.report)(crate::event::GossipEvent::KnownHostsNotSaved(failure).into());
-                ConfigurationRewrite::Failed
-            }
-        };
+        let rewrite = self.known_hosts.save_if_newer_than_file(
+            &self.network_files,
+            self.state.now_ms(),
+            &*self.report,
+        );
         (self.report)(ProcessEvent::ConfigurationRewriteDecided(rewrite).into());
     }
 }
@@ -904,6 +905,7 @@ struct PresenceLoop {
     request_seqs: RequestSeqs,
     relay_loss: RelayLossWatch,
     known_hosts: Arc<KnownHosts>,
+    network_files: OperatingSystemFilesystem,
     host_heard: HostHeard,
     neighbors: GossipNeighbors,
     unjudged: BTreeSet<EndpointId>,
@@ -979,6 +981,7 @@ impl PresenceLoop {
             request_seqs: RequestSeqs::default(),
             relay_loss: RelayLossWatch::default(),
             known_hosts: Arc::new(KnownHosts::new(network.config, network.keeping)),
+            network_files: effects.network_files,
             host_heard: HostHeard::default(),
             neighbors: GossipNeighbors::default(),
             unjudged: BTreeSet::new(),
@@ -1347,7 +1350,14 @@ impl PresenceLoop {
                 };
                 let is_taken = self
                     .known_hosts
-                    .take_infrastructure(&record, now_ms, &self.endpoint, relay, &*self.report)
+                    .take_infrastructure(
+                        &record,
+                        now_ms,
+                        &self.endpoint,
+                        relay,
+                        &self.network_files,
+                        &*self.report,
+                    )
                     .await;
                 if is_taken && self.host_heard.ends_a_silence(self.monotonic.world_now()) {
                     self.catch_up_after_a_separation().await;
@@ -2356,6 +2366,22 @@ pub(super) mod tests {
         config_path: PathBuf,
     ) -> Result<Member, NodeError> {
         let endpoint = node_endpoint.endpoint().clone();
+        let config = config_with_hosts(
+            plan.hosts
+                .iter()
+                .map(|&seed| {
+                    configured_host(
+                        seed,
+                        plan.host_relays
+                            .get(&seed)
+                            .map_or(UNREACHABLE_RELAY, String::as_str),
+                    )
+                })
+                .collect(),
+        );
+        if config.validate(&config_path).is_ok() {
+            config.write_over(&config_path);
+        }
         let node = Node::start_showing(
             node_endpoint,
             Identity {
@@ -2363,24 +2389,9 @@ pub(super) mod tests {
                 requested_handle: plan.handle.parse::<AnnouncedHandle>().unwrap(),
                 public: PublicMapping::of(plan.public),
             },
-            Network::new(
-                config_with_hosts(
-                    plan.hosts
-                        .iter()
-                        .map(|&seed| {
-                            configured_host(
-                                seed,
-                                plan.host_relays
-                                    .get(&seed)
-                                    .map_or(UNREACHABLE_RELAY, String::as_str),
-                            )
-                        })
-                        .collect(),
-                ),
-                config_path.clone(),
-            )
-            .unwrap(),
+            Network::new(config, config_path.clone()).unwrap(),
             NodeEffects {
+                network_files: OperatingSystemFilesystem::of_this_process().unwrap(),
                 clock: plan.clock,
                 monotonic: plan.monotonic,
                 fill_probe_nonce: Arc::new(|nonce: &mut crate::wire::Nonce| *nonce = PROBE_NONCE),
@@ -2806,6 +2817,7 @@ pub(super) mod tests {
             public: PublicMapping::of(plan.public),
         };
         let effects = NodeEffects {
+            network_files: OperatingSystemFilesystem::of_this_process().unwrap(),
             clock: plan.clock,
             monotonic: plan.monotonic,
             fill_probe_nonce: Arc::new(|nonce: &mut crate::wire::Nonce| *nonce = PROBE_NONCE),

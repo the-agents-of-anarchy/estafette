@@ -501,7 +501,7 @@ async fn serve_host(
     )
     .await?;
     let outcome = node.serve_until(effects.stopped, filesystem).await;
-    node.stop().await;
+    node.stop(filesystem).await;
     match (outcome, shut_relay_down_within_bound(relay).await) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(closed), Ok(())) => Err(Failure::TopicClosed(closed)),
@@ -925,7 +925,7 @@ impl BootstrapNode {
         loop {
             match self.next_wake(&mut stopped).await {
                 Wake::Stopped => return Ok(()),
-                Wake::Topic(event) => self.take_topic_event(event).await?,
+                Wake::Topic(event) => self.take_topic_event(event, filesystem).await?,
                 Wake::RecordDue => self.broadcast_record(filesystem).await,
                 Wake::SnapshotDue => self.record_counters(),
                 Wake::ToldOfOwnRelay(told) => (self.report)(told.into()),
@@ -949,6 +949,7 @@ impl BootstrapNode {
     async fn take_topic_event(
         &mut self,
         event: Option<Result<GossipEvent, GossipError>>,
+        filesystem: &impl InfrastructureFilesystem,
     ) -> Result<(), TopicClosed> {
         match event {
             None => return Err(TopicClosed),
@@ -956,7 +957,9 @@ impl BootstrapNode {
                 (self.report)(crate::event::GossipEvent::TopicFailed(failure).into());
             }
             Some(Ok(GossipEvent::Joined)) => self.records_due = Some(self.monotonic.now()),
-            Some(Ok(GossipEvent::Payload(payload))) => self.take_payload(*payload).await,
+            Some(Ok(GossipEvent::Payload(payload))) => {
+                self.take_payload(*payload, filesystem).await;
+            }
             Some(Ok(
                 GossipEvent::JoinTimedOut
                 | GossipEvent::NeighborUp(_)
@@ -967,7 +970,11 @@ impl BootstrapNode {
     }
 
     /// Learns from another host's record without adding its relay (spec 3.14), and records every other payload as taken without a row, since a host holds no peer table.
-    async fn take_payload(&self, payload: OpenedPayload) {
+    async fn take_payload(
+        &self,
+        payload: OpenedPayload,
+        filesystem: &impl InfrastructureFilesystem,
+    ) {
         let now_ms = (self.clock)();
         match payload {
             OpenedPayload::Infrastructure(record) if record.record().host != self.host() => {
@@ -977,6 +984,7 @@ impl BootstrapNode {
                         now_ms,
                         &self.endpoint,
                         RelayOfRecord::LeaveOutOfRelayMap,
+                        filesystem,
                         &*self.report,
                     )
                     .await;
@@ -1026,10 +1034,9 @@ impl BootstrapNode {
     }
 
     /// Saves the known hosts when a held record is newer than the file's, and shuts the endpoint's listeners down within the bound.
-    async fn stop(self) {
-        if let Err(failure) = self.known_hosts.save_if_newer_than_file((self.clock)()) {
-            (self.report)(crate::event::GossipEvent::KnownHostsNotSaved(failure).into());
-        }
+    async fn stop(self, filesystem: &impl InfrastructureFilesystem) {
+        self.known_hosts
+            .save_if_newer_than_file(filesystem, (self.clock)(), &*self.report);
         if let Err(failure) = self.router.shut_down_within_bound().await {
             (self.report)(TransportEvent::RouterShutdownFailed(failure).into());
         }
@@ -1234,6 +1241,7 @@ mod tests {
     const MEMBER_HANDLE: &str = "mia";
     const MEMBER_PUBLIC: &[u8] = br#"{"role":"member"}"#;
     const MEMBER_CONFIG_FILE: &str = "member-network.toml";
+    const KNOWN_HOSTS_NOT_SAVED: &str = "gossip.known_hosts_not_saved";
     const REPLAYED_OWN_TS: u64 = FROZEN_CLOCK_SECONDS + 100;
     const SECOND_RUN_TS: u64 = FROZEN_CLOCK_SECONDS + 1;
     const OTHER_HOST_RELAY_URL: &str = "https://relay-c.estafette.invalid/";
@@ -1300,8 +1308,7 @@ mod tests {
                 owner: render_public_key(&secret_key(OWNER_SEED).public()),
                 hosts,
             }
-            .rewrite(&path, FROZEN_CLOCK_SECONDS)
-            .unwrap();
+            .write_over(&path);
         }
 
         fn config_file(&self) -> PathBuf {
@@ -3187,6 +3194,70 @@ mod tests {
         assert!(kept.ts.is_some_and(|ts| ts >= FROZEN_CLOCK_SECONDS));
     }
 
+    #[tokio::test]
+    async fn spec_3_3_a_host_leaves_a_replaced_networks_file_as_it_stands_and_says_so_once() {
+        let first_scratch = Scratch::new("replaced-under-first");
+        first_scratch.configure_network();
+        first_scratch.certify(HOST_SEED);
+        let second_scratch = Scratch::new("replaced-under-second");
+        second_scratch.configure_network_with(vec![configured_host(HOST_SEED, SPEC_RELAY_URL)]);
+        second_scratch.certify(SECOND_HOST_SEED);
+        let another_network = NetworkConfig {
+            secret: data_encoding::HEXLOWER.encode(&OTHER_NETWORK_SECRET),
+            owner: render_public_key(&secret_key(OWNER_SEED).public()),
+            hosts: Vec::new(),
+        };
+        let (first_seen, second_seen) = (Seen::default(), Seen::default());
+        let (stop_first, first_stopped) = stopped_on_signal();
+        let (first_record, mut first_recorded) = recorded_events();
+        let first_plan = Plan {
+            stopped: first_stopped,
+            report: first_record,
+            ..Plan::new(HOST_SEED)
+        };
+
+        let ((_printed, first_outcome), ()) = tokio::join!(
+            run_planned(&first_scratch, first_plan, &first_seen),
+            async {
+                let first = bound_host(&first_seen, 0).await;
+                another_network.write_over(&first_scratch.config_file());
+                let (stop_second, second_stopped) = stopped_on_signal();
+                let second_plan = Plan {
+                    domain: SECOND_DOMAIN,
+                    reachable: vec![first.endpoint.addr()],
+                    stopped: second_stopped,
+                    ..Plan::new(SECOND_HOST_SEED)
+                };
+                let ((_printed, second_outcome), ()) = tokio::join!(
+                    run_planned(&second_scratch, second_plan, &second_seen),
+                    async {
+                        next_recorded_meeting(
+                            &mut first_recorded,
+                            KNOWN_HOSTS_NOT_SAVED,
+                            |_fields| true,
+                            HOST_LEARNED_WAIT,
+                        )
+                        .await
+                        .or_fail_the_test();
+                        stop_second.send(()).unwrap();
+                    }
+                );
+                second_outcome.unwrap();
+                stop_first.send(()).unwrap();
+            }
+        );
+
+        first_outcome.unwrap();
+        let told_again = std::iter::from_fn(|| first_recorded.try_recv().ok())
+            .filter(|(name, _fields)| *name == KNOWN_HOSTS_NOT_SAVED)
+            .count();
+        assert_eq!(told_again, 0);
+        assert_eq!(
+            NetworkConfig::load(&first_scratch.config_file()).unwrap(),
+            another_network
+        );
+    }
+
     struct EveryProcessRuns;
 
     impl ProcessTable for EveryProcessRuns {
@@ -3235,6 +3306,7 @@ mod tests {
             },
             Network::new(config, scratch.root.join(MEMBER_CONFIG_FILE)).unwrap(),
             NodeEffects {
+                network_files: OperatingSystemFilesystem::of_this_process().unwrap(),
                 clock: Arc::new(|| FROZEN_CLOCK_MS),
                 monotonic: Arc::new(RuntimeClock),
                 fill_probe_nonce: Arc::new(|nonce: &mut wire::Nonce| *nonce = PROBE_NONCE),
@@ -3545,11 +3617,12 @@ mod tests {
         tokio::time::pause();
         let started = Instant::now();
 
-        timeout(STOP_ENDS_WITHIN, host.stop())
-            .await
-            .unwrap_or_else(|_elapsed| {
-                panic!("no end of the host's stop within {STOP_ENDS_WITHIN:?}")
-            });
+        timeout(
+            STOP_ENDS_WITHIN,
+            host.stop(&OperatingSystemFilesystem::of_this_process().unwrap()),
+        )
+        .await
+        .unwrap_or_else(|_elapsed| panic!("no end of the host's stop within {STOP_ENDS_WITHIN:?}"));
 
         assert_ended_at_the_shutdown_bound(started.elapsed());
         let failed_shutdowns: Vec<KeptEvent> = kept
@@ -3619,7 +3692,8 @@ mod tests {
                 stop.send(()).unwrap();
                 taken
             });
-        host.stop().await;
+        host.stop(&OperatingSystemFilesystem::of_this_process().unwrap())
+            .await;
 
         outcome.unwrap();
         assert_eq!(accepted_marker, marker_fields);

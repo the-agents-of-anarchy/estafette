@@ -682,7 +682,7 @@ A key that you [hand to a session](https://github.com/the-agents-of-anarchy/esta
 
 If `XDG_CONFIG_HOME` or `XDG_DATA_HOME` is set, it replaces `~/.config` or `~/.local/share`. In the host's container, these files lie under `/data`.
 
-No command changes a network's secret or shuts one member out. If the secret leaks, create a new network and move your sessions to it. The holder of the secret cannot read messages between other members, because each one travels encrypted to the receiving card's key.
+No command changes a network's secret or shuts one member out. If the secret leaks, first end the old network's sessions, and its host if one runs here. Then move `local.toml` and `local.owner.key` aside, create a new network, and move your sessions to it. A session that you overlooked changes nothing in these files and stays in the old network until it ends. One of an earlier version of estafette writes the old secret back as it ends, so look for those above all. The holder of the secret cannot read messages between other members, because each one travels encrypted to the receiving card's key.
 
 Until 1.0.0, every command that joins the network, and the bridge, writes debug files and names them in its first line. The files that end in `.events.jsonl` are safe to post; the files that end in `.raw.jsonl` are not. The option `--no-debug` turns them off; it stands after the command, as in `estafette show-peers local --no-debug`. A host set up as this guide shows runs with that option; see [a host's debug files](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#a-hosts-debug-files).
 

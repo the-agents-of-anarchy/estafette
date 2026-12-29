@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crate::config::{ConfigError, NetworkConfig};
+use crate::config::{ConfigError, NetworkConfig, SESSION_LOCK_WAIT, StandingNetworkFiles};
 use crate::event::ConfigurationRewrite;
 use crate::handle::Handle;
 use crate::session_keys::SessionKeys;
@@ -30,7 +30,7 @@ pub struct SessionNetwork {
 pub enum NetworkKeeping {
     /// In the network's file at the path.
     InFile(PathBuf),
-    /// In this process alone, which was handed an invitation and can write no file.
+    /// In this process alone, which was handed an invitation and could not write the network's file or found another program holding it.
     InThisProcessAlone,
 }
 
@@ -41,15 +41,16 @@ impl From<PathBuf> for NetworkKeeping {
 }
 
 impl NetworkKeeping {
-    /// Merges the configuration into what is kept, which needs nothing where this process alone holds it.
+    /// Merges the configuration into what is kept of its own network, which needs nothing where this process alone holds it.
     pub(crate) fn keep(
         &self,
         config: &NetworkConfig,
+        files: &impl StandingNetworkFiles,
         now_unix_seconds: u64,
     ) -> Result<ConfigurationRewrite, ConfigError> {
         match self {
             Self::InFile(config_file) => config
-                .rewrite(config_file, now_unix_seconds)
+                .rewrite(files, config_file, now_unix_seconds, SESSION_LOCK_WAIT)
                 .map(|_merged| ConfigurationRewrite::Saved),
             Self::InThisProcessAlone => Ok(ConfigurationRewrite::NotNeeded),
         }

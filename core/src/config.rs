@@ -1,16 +1,19 @@
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs;
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use data_encoding::HEXLOWER;
-use estafette_private_entry::write_atomically;
+use estafette_private_entry::write_atomically_where;
 use iroh::RelayUrl;
 use serde::{Deserialize, Serialize};
 
-use crate::clock::MILLIS_PER_SECOND;
+use crate::clock::{BlockingClock, MILLIS_PER_SECOND};
 use crate::crypto::KEY_LEN;
+use crate::dirs::{FileTextReader, OperatingSystemFilesystem};
 use crate::keys::{HEX_CHARS_PER_KEY, render_key_bytes};
 use crate::wire::{self, MAX_RELAY_URL_BYTES};
 
@@ -32,6 +35,14 @@ const SERDE_WRONG_VALUE_PREFIXES: [&str; 3] =
 const SERDE_EXPECTED_SEPARATOR: &str = ", expected ";
 const SERDE_NAME_QUOTE: char = '`';
 const NEWLINE: u8 = b'\n';
+/// What is said of a network's file whose lock another program holds.
+pub(crate) const HELD_BY_ANOTHER: &str = "another program holds the file";
+/// How long a command waits in all for a network's file whose lock another program holds.
+pub const COMMAND_LOCK_WAIT: Duration = Duration::from_millis(1000);
+/// How long a session waits for such a file: not at all, since it saves again.
+pub(crate) const SESSION_LOCK_WAIT: Duration = Duration::ZERO;
+/// The pause between two tries for the lock of a network's file.
+const LOCK_RETRY_PAUSE: Duration = Duration::from_millis(10);
 
 /// A timestamp of spec 3.1: milliseconds since the Unix epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -282,6 +293,135 @@ pub(crate) fn write_no_network_here(
     )
 }
 
+/// The text that takes the place of a network's standing file, made only once that file is found to be of the writer's secret and owner.
+pub struct OwnNetworkText(String);
+
+impl OwnNetworkText {
+    /// The text as the file holds it.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// What a network's standing file is locked, read and written over with, supplied by the composition root.
+pub trait StandingNetworkFiles: FileTextReader {
+    /// What keeps the other writers of a network's file out while it is held.
+    type Lock;
+
+    /// The clock a writer stands by on for a network's file that another holds.
+    fn lock_clock(&self) -> &dyn BlockingClock;
+
+    /// Takes the lock of the network's file that stands at the path, none where another holds it.
+    ///
+    /// # Errors
+    ///
+    /// Fails with `NotFound` where no file stands, or with the operating system's error.
+    fn try_lock_network_file(&self, config_file: &Path) -> io::Result<Option<Self::Lock>>;
+
+    /// Writes the replacement whole over the locked network's file, readable by its owner alone, and says false, nothing written, where the locked file no longer stands at the path.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the operating system's error when the file cannot be written or renamed, naming the temporary file when its removal fails too.
+    fn replace_file(
+        &self,
+        path: &Path,
+        replacement: &OwnNetworkText,
+        locked: &Self::Lock,
+    ) -> io::Result<bool>;
+}
+
+impl StandingNetworkFiles for OperatingSystemFilesystem {
+    type Lock = File;
+
+    fn lock_clock(&self) -> &dyn BlockingClock {
+        &self.lock_clock
+    }
+
+    /// Locks the file itself.
+    fn try_lock_network_file(&self, config_file: &Path) -> io::Result<Option<File>> {
+        try_lock_standing_file(config_file)
+    }
+
+    /// Replaces the file atomically through a temporary file beside it, looking right before the rename whether the locked file is still the one at the path.
+    fn replace_file(
+        &self,
+        path: &Path,
+        replacement: &OwnNetworkText,
+        locked: &File,
+    ) -> io::Result<bool> {
+        write_atomically_where(path, replacement.as_str(), || stands_at(locked, path))
+    }
+}
+
+/// Whose a network's file is: the network's secret and owner.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct NetworkIdentity {
+    secret: String,
+    owner: String,
+}
+
+impl NetworkIdentity {
+    /// Replaces the standing file of this network by one with the hosts that `change` makes of it, none leaving it as it stands, in one step to every other writer of the file, standing by for them no longer than `wait` in all, and returns what the file then holds.
+    ///
+    /// # Errors
+    /// Returns a `ConfigError` when the file is malformed, gone, held by another or of another network, or cannot be locked, read or written.
+    pub(crate) fn replace_standing_file(
+        &self,
+        files: &impl StandingNetworkFiles,
+        path: &Path,
+        wait: Duration,
+        change: impl Fn(&NetworkConfig) -> Option<Vec<Host>>,
+    ) -> Result<NetworkConfig, ConfigError> {
+        let clock = files.lock_clock();
+        let began = clock.now();
+        let until = began.checked_add(wait).unwrap_or(began);
+        loop {
+            let locked = files
+                .try_lock_network_file(path)
+                .map_err(standing_file_error(path, write_error(path)))?;
+            if let Some(lock) = locked {
+                let standing = self.own_standing_file(path, files.read_text(path))?;
+                let Some(hosts) = change(&standing) else {
+                    return Ok(standing);
+                };
+                let replacing = NetworkConfig { hosts, ..standing };
+                let replacement = OwnNetworkText(replacing.validated_text(path)?);
+                if files
+                    .replace_file(path, &replacement, &lock)
+                    .map_err(write_error(path))?
+                {
+                    return Ok(replacing);
+                }
+            }
+            if clock.now() >= until {
+                return Err(ConfigError::FileHeld {
+                    path: path.to_owned(),
+                });
+            }
+            clock.pause(LOCK_RETRY_PAUSE);
+        }
+    }
+
+    /// The configuration the standing file holds, refusing a file that is gone or of another network.
+    fn own_standing_file(
+        &self,
+        path: &Path,
+        read: io::Result<String>,
+    ) -> Result<NetworkConfig, ConfigError> {
+        let text = read.map_err(standing_file_error(path, read_error(path)))?;
+        let standing = parse(path, &text)?;
+        if *self == standing.identity() {
+            Ok(standing)
+        } else {
+            Err(ConfigError::FileOfAnotherNetwork {
+                path: path.to_owned(),
+            })
+        }
+    }
+}
+
 /// A refusal to load or rewrite a network configuration file.
 #[derive(Debug)]
 pub enum ConfigError {
@@ -299,6 +439,15 @@ pub enum ConfigError {
         problem: MalformedProblem,
     },
     Unserializable(toml::ser::Error),
+    FileGone {
+        path: PathBuf,
+    },
+    FileOfAnotherNetwork {
+        path: PathBuf,
+    },
+    FileHeld {
+        path: PathBuf,
+    },
     InvalidField {
         path: PathBuf,
         field: &'static str,
@@ -310,6 +459,22 @@ pub enum ConfigError {
         field: &'static str,
         accepted: AcceptedValue,
     },
+}
+
+impl ConfigError {
+    /// Whether no file of this network stands at the path: the file there is gone or of another network.
+    pub(crate) const fn finds_no_own_file(&self) -> bool {
+        match self {
+            Self::FileGone { .. } | Self::FileOfAnotherNetwork { .. } => true,
+            Self::Read { .. }
+            | Self::Write { .. }
+            | Self::FileHeld { .. }
+            | Self::Malformed { .. }
+            | Self::Unserializable(_)
+            | Self::InvalidField { .. }
+            | Self::InvalidHost { .. } => false,
+        }
+    }
 }
 
 impl fmt::Display for ConfigError {
@@ -338,6 +503,15 @@ impl fmt::Display for ConfigError {
             }
             Self::Read { path, source } | Self::Write { path, source } => {
                 write!(formatter, "{}: {source}", path.display())
+            }
+            Self::FileGone { path } => write!(formatter, "{}: the file is gone", path.display()),
+            Self::FileOfAnotherNetwork { path } => write!(
+                formatter,
+                "{}: the file is of another network now",
+                path.display()
+            ),
+            Self::FileHeld { path } => {
+                write!(formatter, "{}: {HELD_BY_ANOTHER}", path.display())
             }
             Self::Malformed {
                 path,
@@ -373,6 +547,9 @@ impl std::error::Error for ConfigError {
             Self::Read { source, .. } | Self::Write { source, .. } => Some(source),
             Self::Malformed { .. }
             | Self::Unserializable(_)
+            | Self::FileGone { .. }
+            | Self::FileOfAnotherNetwork { .. }
+            | Self::FileHeld { .. }
             | Self::InvalidField { .. }
             | Self::InvalidHost { .. } => None,
         }
@@ -473,36 +650,42 @@ impl NetworkConfig {
         parse(path, &read.map_err(read_error(path))?)
     }
 
-    /// Merges this configuration with the file's current content, drops expired learned hosts, writes the result whole, and returns it.
+    /// Merges this configuration into the standing file of its secret and owner, standing by no longer than `wait` for other writers, drops expired learned hosts, writes the result whole, and returns it.
     ///
     /// # Errors
-    /// Returns a `ConfigError` when this configuration or the file is malformed, or the file cannot be read or written.
-    pub fn rewrite(&self, path: &Path, now_unix_seconds: u64) -> Result<Self, ConfigError> {
-        self.rewritten_through(
-            path,
-            fs::read_to_string(path),
-            write_atomically,
-            now_unix_seconds,
-        )
-    }
-
-    /// Merges this configuration with the text a read of the file at `path` returned, a missing file counting as no content, drops expired learned hosts, hands the result's text to `write`, and returns the result.
-    ///
-    /// # Errors
-    /// Returns a `ConfigError` when this configuration or the text is malformed, the read failed otherwise than by a missing file, or the write failed.
-    pub(crate) fn rewritten_through(
+    /// Returns a `ConfigError` when this configuration or the file is malformed, the file is gone, held by another or of another network, or it cannot be locked, read or written.
+    pub fn rewrite(
         &self,
+        files: &impl StandingNetworkFiles,
         path: &Path,
-        current: io::Result<String>,
-        write: impl FnOnce(&Path, &str) -> io::Result<()>,
         now_unix_seconds: u64,
+        wait: Duration,
     ) -> Result<Self, ConfigError> {
         self.validate(path)?;
-        let merged = self
-            .merged_with(current_configuration(path, current)?)
-            .without_expired_hosts(UnixMillis::at_unix_second(now_unix_seconds));
-        write(path, &merged.rendered()?).map_err(write_error(path))?;
-        Ok(merged)
+        self.identity()
+            .replace_standing_file(files, path, wait, |standing| {
+                Some(self.hosts_merged_into(standing, now_unix_seconds))
+            })
+    }
+
+    /// Whose file this configuration's network keeps.
+    pub(crate) fn identity(&self) -> NetworkIdentity {
+        NetworkIdentity {
+            secret: self.secret.clone(),
+            owner: self.owner.clone(),
+        }
+    }
+
+    /// Whether both configurations have one secret and one owner.
+    pub(crate) fn is_of_same_network(&self, other: &Self) -> bool {
+        self.identity() == other.identity()
+    }
+
+    /// The hosts of the standing configuration and of this one, combined host by host, without the learned hosts that expired.
+    pub(crate) fn hosts_merged_into(&self, standing: &Self, now_unix_seconds: u64) -> Vec<Host> {
+        self.merged_with(Some(standing.clone()))
+            .without_expired_hosts(UnixMillis::at_unix_second(now_unix_seconds))
+            .hosts
     }
 
     /// Refuses this configuration unless every field is valid, and renders it as the text of the file at `path` with one host entry for each id, sorted by id.
@@ -552,6 +735,12 @@ impl NetworkConfig {
         };
         self.hosts.push(added);
         change
+    }
+
+    /// The hosts of this configuration once it names the host as configured and at its relay, none where it names it so already.
+    pub(crate) fn hosts_once_naming(&self, host: Host, now_unix_seconds: u64) -> Option<Vec<Host>> {
+        let named = self.naming(host, now_unix_seconds);
+        (named.hosts != self.merged_with(None).hosts).then_some(named.hosts)
     }
 
     /// This configuration naming the host as configured and at its relay, with every other host as it stands.
@@ -626,6 +815,54 @@ fn write_error(path: &Path) -> impl FnOnce(io::Error) -> ConfigError {
     |source| ConfigError::Write {
         path: path.to_owned(),
         source,
+    }
+}
+
+/// Wraps a failure to reach the standing file at the path, a missing one being told as gone.
+fn standing_file_error(
+    path: &Path,
+    otherwise: impl FnOnce(io::Error) -> ConfigError,
+) -> impl FnOnce(io::Error) -> ConfigError {
+    |source| match source.kind() {
+        io::ErrorKind::NotFound => ConfigError::FileGone {
+            path: path.to_owned(),
+        },
+        _ => otherwise(source),
+    }
+}
+
+/// Locks the file at the path until the returned file is dropped, none where another holds it.
+fn try_lock_standing_file(path: &Path) -> io::Result<Option<File>> {
+    let file = open_to_lock(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(failure)) => Err(failure),
+    }
+}
+
+/// Opens a network's file for its lock, with the write access that a network file system asks of an exclusive lock wherever the file's mode gives it.
+fn open_to_lock(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .or_else(|refusal| {
+            if refusal.kind() == io::ErrorKind::PermissionDenied {
+                File::open(path)
+            } else {
+                Err(refusal)
+            }
+        })
+}
+
+/// Whether the opened file is still the one at the path, by device and inode.
+fn stands_at(file: &File, path: &Path) -> io::Result<bool> {
+    let opened = file.metadata()?;
+    match fs::metadata(path) {
+        Ok(standing) => Ok((opened.dev(), opened.ino()) == (standing.dev(), standing.ino())),
+        Err(failure) if failure.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(failure) => Err(failure),
     }
 }
 
@@ -720,20 +957,22 @@ pub fn host_relay_url(relay: &str) -> Option<RelayUrl> {
         .filter(|url| url.scheme() == RELAY_URL_SCHEME)
 }
 
-/// Reads the configuration on disk, none when the file is absent.
-fn current_configuration(
-    path: &Path,
-    read: io::Result<String>,
-) -> Result<Option<NetworkConfig>, ConfigError> {
-    match read {
-        Ok(text) => parse(path, &text).map(Some),
-        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(read_error(path)(source)),
+#[cfg(test)]
+#[path = "../tests/common/clock_moved_by_pauses.rs"]
+mod clock_moved_by_pauses;
+
+#[cfg(test)]
+impl NetworkConfig {
+    /// Writes this configuration as the file at the path, over whatever stands there.
+    pub(crate) fn write_over(&self, path: &Path) {
+        estafette_private_entry::write_atomically(path, &self.validated_text(path).unwrap())
+            .unwrap();
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use super::clock_moved_by_pauses::{ClockMovedByPauses, SPEC_COMMAND_WAIT};
     use super::*;
     use crate::crypto::KEY_LEN;
     use crate::dirs::scratch::{self, ScratchDirectory};
@@ -741,11 +980,13 @@ mod tests {
     use crate::secret_leak_forms::{SECRET_DEBUG_CASES, text_forms_of};
     use estafette_private_entry::{OWNER_ONLY_FILE_MODE, PERMISSION_BITS_MASK};
     use iroh::SecretKey;
+    use std::cell::{Cell, RefCell};
     use std::collections::BTreeSet;
     use std::fs;
     use std::fs::Permissions;
     use std::num::NonZeroU64;
     use std::os::unix::fs::PermissionsExt;
+    use std::time::Instant;
 
     const NOW_SECONDS: u64 = 1_800_000_000;
     const SECOND_INDEX_IN_HOSTS: usize = 1;
@@ -754,6 +995,60 @@ mod tests {
     const GROUP_READABLE_FILE_MODE: u32 = 0o644;
     const CONCURRENT_WRITERS: usize = 8;
     const CONCURRENT_ROUNDS: usize = 50;
+    const OWNER_READ_ONLY_FILE_MODE: u32 = 0o400;
+    /// How long a test's writers at once may wait for their turn before the test says so.
+    const WRITERS_AT_ONCE_WAIT: Duration = Duration::from_secs(60);
+    /// A wait short enough for a test to see it end, for a file that is replaced at every look.
+    const SHORT_WAIT: Duration = Duration::from_millis(50);
+    /// More looks than any save makes within the short wait, each replacing the file on disk.
+    const LOOKS_NO_SHORT_WAIT_HOLDS: u32 = 100_000;
+    const SAVERS_AT_ONCE: usize = 2;
+    const SAVE_ROUNDS: usize = 100;
+
+    fn files() -> OperatingSystemFilesystem {
+        OperatingSystemFilesystem::of_this_process().unwrap()
+    }
+
+    /// The lock of the file at the path, as another program holds it until the returned file is dropped.
+    pub fn held_by_another_program(path: &Path) -> File {
+        let file = File::open(path).unwrap();
+        file.lock().unwrap();
+        file
+    }
+
+    /// The operating system's files, standing by on the clock given.
+    struct FilesOnClock<'a>(&'a ClockMovedByPauses<'a>);
+
+    impl FileTextReader for FilesOnClock<'_> {
+        fn read_text(&self, path: &Path) -> io::Result<String> {
+            files().read_text(path)
+        }
+
+        fn path_exists(&self, path: &Path) -> io::Result<bool> {
+            files().path_exists(path)
+        }
+    }
+
+    impl StandingNetworkFiles for FilesOnClock<'_> {
+        type Lock = File;
+
+        fn lock_clock(&self) -> &dyn BlockingClock {
+            self.0
+        }
+
+        fn try_lock_network_file(&self, config_file: &Path) -> io::Result<Option<File>> {
+            try_lock_standing_file(config_file)
+        }
+
+        fn replace_file(
+            &self,
+            path: &Path,
+            replacement: &OwnNetworkText,
+            locked: &File,
+        ) -> io::Result<bool> {
+            files().replace_file(path, replacement, locked)
+        }
+    }
 
     fn scratch_directory(test_name: &str) -> ScratchDirectory {
         scratch::scratch_directory("config", test_name)
@@ -858,8 +1153,7 @@ mod tests {
                 file_ts,
                 NOW_MILLIS,
             )])
-            .rewrite(&path, NOW_SECONDS)
-            .unwrap();
+            .write_over(&path);
             let held = network(vec![learned(
                 host_key(b'a'),
                 HELD_RELAY,
@@ -867,7 +1161,9 @@ mod tests {
                 NOW_MILLIS,
             )]);
 
-            let merged = held.rewrite(&path, NOW_SECONDS).unwrap();
+            let merged = held
+                .rewrite(&files(), &path, NOW_SECONDS, COMMAND_LOCK_WAIT)
+                .unwrap();
 
             let expected_relay = if file_ts > held_ts {
                 FILE_RELAY
@@ -892,14 +1188,16 @@ mod tests {
             learned(host_key(b'b'), "https://b/", Some(8), heard_before(40)),
             learned(host_key(b'c'), "https://c/", Some(7), heard_before(20)),
         ]);
-        on_disk.rewrite(&path, NOW_SECONDS).unwrap();
+        on_disk.write_over(&path);
         let held = network(vec![
             learned(host_key(b'a'), "https://a/", Some(9), heard_before(50)),
             learned(host_key(b'b'), "https://b/", Some(4), heard_before(5)),
             learned(host_key(b'd'), "https://m/", Some(3), heard_before(30)),
         ]);
 
-        let merged = held.rewrite(&path, NOW_SECONDS).unwrap();
+        let merged = held
+            .rewrite(&files(), &path, NOW_SECONDS, COMMAND_LOCK_WAIT)
+            .unwrap();
 
         let mut expected_hosts = vec![
             learned(host_key(b'a'), "https://a/", Some(9), heard_before(10)),
@@ -939,7 +1237,11 @@ mod tests {
             },
         ]);
 
-        let written = held.rewrite(&path, NOW_SECONDS).unwrap();
+        network(Vec::new()).write_over(&path);
+
+        let written = held
+            .rewrite(&files(), &path, NOW_SECONDS, COMMAND_LOCK_WAIT)
+            .unwrap();
 
         let ids: BTreeSet<wire::WirePublicKey> = written.hosts.iter().map(|host| host.id).collect();
         assert_eq!(ids, BTreeSet::from([host_key(b'2'), host_key(b'3')]));
@@ -969,12 +1271,10 @@ mod tests {
         for (name, on_disk, held) in sides {
             let directory = scratch_directory(name);
             let path = directory.join("net.toml");
-            network(vec![on_disk.clone()])
-                .rewrite(&path, NOW_SECONDS)
-                .unwrap();
+            network(vec![on_disk.clone()]).write_over(&path);
 
             let merged = network(vec![held.clone()])
-                .rewrite(&path, NOW_SECONDS)
+                .rewrite(&files(), &path, NOW_SECONDS, COMMAND_LOCK_WAIT)
                 .unwrap();
 
             assert_eq!(
@@ -996,10 +1296,11 @@ mod tests {
             Some(1),
             NOW_MILLIS,
         )]);
-        held.rewrite(&path, NOW_SECONDS).unwrap();
+        held.write_over(&path);
         fs::set_permissions(&path, Permissions::from_mode(GROUP_READABLE_FILE_MODE)).unwrap();
 
-        held.rewrite(&path, NOW_SECONDS).unwrap();
+        held.rewrite(&files(), &path, NOW_SECONDS, COMMAND_LOCK_WAIT)
+            .unwrap();
 
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & PERMISSION_BITS_MASK, OWNER_ONLY_FILE_MODE);
@@ -1009,14 +1310,16 @@ mod tests {
     #[test]
     fn rewrite_leaves_the_file_owner_only_under_a_umask_that_clears_the_owners_read_bit() {
         if let Some(directory) = scratch::directory_handed_by_parent() {
-            network(vec![learned(
+            let path = directory.join("net.toml");
+            let held = network(vec![learned(
                 host_key(b'a'),
                 "https://a/",
                 Some(1),
                 NOW_MILLIS,
-            )])
-            .rewrite(&directory.join("net.toml"), NOW_SECONDS)
-            .unwrap();
+            )]);
+            held.write_over(&path);
+            held.rewrite(&files(), &path, NOW_SECONDS, COMMAND_LOCK_WAIT)
+                .unwrap();
             return;
         }
         let directory = scratch_directory("mode-under-umask");
@@ -1039,15 +1342,16 @@ mod tests {
     fn rewrite_leaves_only_the_configuration_file() {
         let directory = scratch_directory("atomic");
         let path = directory.join("net.toml");
-
-        network(vec![learned(
+        let held = network(vec![learned(
             host_key(b'a'),
             "https://a/",
             Some(1),
             NOW_MILLIS,
-        )])
-        .rewrite(&path, NOW_SECONDS)
-        .unwrap();
+        )]);
+        held.write_over(&path);
+
+        held.rewrite(&files(), &path, NOW_SECONDS, COMMAND_LOCK_WAIT)
+            .unwrap();
 
         let names: Vec<_> = fs::read_dir(&directory)
             .unwrap()
@@ -1128,6 +1432,9 @@ mod tests {
             | ConfigError::Read { .. }
             | ConfigError::Write { .. }
             | ConfigError::Unserializable(_)
+            | ConfigError::FileGone { .. }
+            | ConfigError::FileOfAnotherNetwork { .. }
+            | ConfigError::FileHeld { .. }
             | ConfigError::InvalidField { .. }
             | ConfigError::InvalidHost { .. } => None,
         }
@@ -1259,7 +1566,7 @@ mod tests {
         let path = directory.join("net.toml");
         fs::write(&path, "secret = ").unwrap();
 
-        let outcome = network(vec![]).rewrite(&path, NOW_SECONDS);
+        let outcome = network(vec![]).rewrite(&files(), &path, NOW_SECONDS, COMMAND_LOCK_WAIT);
 
         assert!(matches!(outcome, Err(ConfigError::Malformed { .. })));
         assert_eq!(fs::read_to_string(&path).unwrap(), "secret = ");
@@ -1276,19 +1583,71 @@ mod tests {
             Some(1),
             NOW_MILLIS,
         )]);
+        held.write_over(&path);
 
         for _round in 0..CONCURRENT_ROUNDS {
             std::thread::scope(|scope| {
                 let mut writers = Vec::new();
                 for _writer in 0..CONCURRENT_WRITERS {
-                    writers.push(scope.spawn(|| held.rewrite(&path, NOW_SECONDS)));
+                    writers.push(scope.spawn(|| {
+                        held.rewrite(&files(), &path, NOW_SECONDS, WRITERS_AT_ONCE_WAIT)
+                    }));
                 }
                 for writer in writers {
-                    assert_eq!(writer.join().unwrap().unwrap(), held);
+                    let written = writer
+                        .join()
+                        .unwrap()
+                        .expect("a writer had its turn within 60 s");
+                    assert_eq!(written, held);
                 }
             });
         }
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+    }
+
+    /// Saves as a session does, trying once and again at a next save, until the file takes it.
+    fn save_as_sessions_do(saver: &NetworkConfig, path: &Path) {
+        let began = Instant::now();
+        loop {
+            match saver.rewrite(&files(), path, NOW_SECONDS, SESSION_LOCK_WAIT) {
+                Ok(_saved) => return,
+                Err(ConfigError::FileHeld { .. }) if began.elapsed() < WRITERS_AT_ONCE_WAIT => {
+                    std::thread::yield_now();
+                }
+                Err(refusal) => panic!("no save within 60 s: {refusal}"),
+            }
+        }
+    }
+
+    /// Spec 3.3: of two savers at once, each host that either learned stands in the file afterwards.
+    #[test]
+    fn spec_3_3_two_savers_at_once_keep_every_host_that_either_learned() {
+        let directory = scratch_directory("concurrent-hosts");
+        let path = directory.join("net.toml");
+        let savers: Vec<NetworkConfig> = (1..)
+            .take(SAVERS_AT_ONCE)
+            .map(|seed| {
+                network(vec![learned(
+                    host_key(seed),
+                    "https://a/",
+                    Some(1),
+                    NOW_MILLIS,
+                )])
+            })
+            .collect();
+
+        for round in 0..SAVE_ROUNDS {
+            network(Vec::new()).write_over(&path);
+            std::thread::scope(|scope| {
+                for saver in &savers {
+                    scope.spawn(|| save_as_sessions_do(saver, &path));
+                }
+            });
+
+            let kept = NetworkConfig::load(&path).unwrap().hosts.len();
+
+            assert_eq!(kept, SAVERS_AT_ONCE, "round {round}");
+        }
     }
 
     fn configuration_text(secret: &str, owner: &str, id: &str, relay: &str) -> String {
@@ -1403,9 +1762,15 @@ mod tests {
             NOW_MILLIS,
         )]);
         held.secret = "short".to_owned();
-        let secret_refusal = held.rewrite(&path, NOW_SECONDS).unwrap_err().to_string();
+        let secret_refusal = held
+            .rewrite(&files(), &path, NOW_SECONDS, COMMAND_LOCK_WAIT)
+            .unwrap_err()
+            .to_string();
         held.secret = hex_key('5');
-        let relay_refusal = held.rewrite(&path, NOW_SECONDS).unwrap_err().to_string();
+        let relay_refusal = held
+            .rewrite(&files(), &path, NOW_SECONDS, COMMAND_LOCK_WAIT)
+            .unwrap_err()
+            .to_string();
 
         assert!(secret_refusal.contains(&format!("{HEX_CHARS_PER_KEY} lowercase hexadecimal")));
         assert!(secret_refusal.contains("secret must be"));
@@ -1421,28 +1786,279 @@ mod tests {
         let mut held = network(vec![]);
         held.secret = "short".to_owned();
 
-        let outcome = held.rewrite(&path, NOW_SECONDS);
+        let outcome = held.rewrite(&files(), &path, NOW_SECONDS, COMMAND_LOCK_WAIT);
 
         assert!(matches!(outcome, Err(ConfigError::InvalidField { .. })));
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
     }
 
-    /// Spec 3.3: a rewrite creates the file when none exists.
+    /// Spec 3.3: a network's file of another secret or owner is another network's, which a rewrite neither merges into nor replaces.
     #[test]
-    fn rewrite_creates_a_missing_file() {
-        let directory = scratch_directory("missing");
-        let path = directory.join("net.toml");
-
-        let configuration = network(vec![learned(
+    fn spec_3_3_a_rewrite_leaves_a_file_of_another_secret_or_owner_as_it_stands() {
+        let directory = scratch_directory("another-network");
+        let held = network(vec![learned(
             host_key(b'a'),
             "https://a/",
-            None,
+            Some(1),
+            NOW_MILLIS,
+        )]);
+        let others = [
+            ("secret", hex_key('7'), held.owner.clone()),
+            ("owner", held.secret.clone(), hex_key('7')),
+            ("both", hex_key('7'), hex_key('8')),
+        ];
+        for (differing, secret, owner) in others {
+            let path = directory.join(format!("{differing}.toml"));
+            NetworkConfig {
+                secret,
+                owner,
+                hosts: Vec::new(),
+            }
+            .write_over(&path);
+            let standing = fs::read(&path).unwrap();
+
+            let refusal = held
+                .rewrite(&files(), &path, NOW_SECONDS, COMMAND_LOCK_WAIT)
+                .unwrap_err();
+
+            assert_eq!(
+                refusal.to_string(),
+                format!("{}: the file is of another network now", path.display()),
+                "{differing}"
+            );
+            assert!(fs::read(&path).unwrap() == standing, "{differing}");
+        }
+    }
+
+    /// Spec 3.3: a rewrite makes no network's file: one that was moved away, alone or with its directory, is told as gone.
+    #[test]
+    fn spec_3_3_a_rewrite_makes_no_file_where_none_stands() {
+        let directory = scratch_directory("missing");
+
+        for path in [
+            directory.join("net.toml"),
+            directory.join("absent-directory").join("net.toml"),
+        ] {
+            let refusal = network(Vec::new())
+                .rewrite(&files(), &path, NOW_SECONDS, COMMAND_LOCK_WAIT)
+                .unwrap_err();
+
+            assert_eq!(
+                refusal.to_string(),
+                format!("{}: the file is gone", path.display())
+            );
+            assert!(!path.exists(), "{}", path.display());
+        }
+    }
+
+    /// Spec 3.3: a file that its owner may only read is rewritten all the same, since a rewrite replaces it.
+    #[test]
+    fn spec_3_3_a_rewrite_replaces_a_file_that_its_owner_may_only_read() {
+        let directory = scratch_directory("read-only-file");
+        let path = directory.join("net.toml");
+        network(Vec::new()).write_over(&path);
+        fs::set_permissions(&path, Permissions::from_mode(OWNER_READ_ONLY_FILE_MODE)).unwrap();
+        let held = network(vec![learned(
+            host_key(b'a'),
+            "https://a/",
+            Some(1),
             NOW_MILLIS,
         )]);
 
-        configuration.rewrite(&path, NOW_SECONDS).unwrap();
+        held.rewrite(&files(), &path, NOW_SECONDS, COMMAND_LOCK_WAIT)
+            .unwrap();
 
-        assert_eq!(NetworkConfig::load(&path).unwrap(), configuration);
+        assert_eq!(NetworkConfig::load(&path).unwrap(), held);
+    }
+
+    /// The held network in a scratch directory of the test's own, its file written.
+    fn written_network_file(test_name: &str) -> (ScratchDirectory, PathBuf) {
+        let directory = scratch_directory(test_name);
+        let path = directory.join("net.toml");
+        network(Vec::new()).write_over(&path);
+        (directory, path)
+    }
+
+    /// The network of another secret than the held one.
+    fn another_network() -> NetworkConfig {
+        NetworkConfig {
+            secret: hex_key('7'),
+            ..network(Vec::new())
+        }
+    }
+
+    /// A network that has learned one host.
+    fn network_that_learned(seed: u8) -> NetworkConfig {
+        network(vec![learned(
+            host_key(seed),
+            "https://a/",
+            Some(1),
+            NOW_MILLIS,
+        )])
+    }
+
+    /// The change that adds the learned host, after the test has had the file replaced between the look and the rename.
+    fn adding_after(
+        replace: impl Fn(),
+        adds: NetworkConfig,
+    ) -> impl Fn(&NetworkConfig) -> Option<Vec<Host>> {
+        move |standing| {
+            replace();
+            Some(adds.hosts_merged_into(standing, NOW_SECONDS))
+        }
+    }
+
+    /// Spec 3.3: a command waits 1000 milliseconds in all for a file that another program holds, and no longer.
+    #[test]
+    fn spec_3_3_a_command_gives_up_a_file_that_another_program_holds_after_1000_ms() {
+        let (_directory, path) = written_network_file("held");
+        let _holder = held_by_another_program(&path);
+        let clock = ClockMovedByPauses::doing(&|| {});
+
+        let refusal = network(Vec::new())
+            .rewrite(&FilesOnClock(&clock), &path, NOW_SECONDS, COMMAND_LOCK_WAIT)
+            .unwrap_err();
+
+        assert_eq!(
+            refusal.to_string(),
+            format!("{}: another program holds the file", path.display())
+        );
+        assert_eq!(clock.paused.get(), SPEC_COMMAND_WAIT);
+    }
+
+    /// Spec 3.3: a session tries a file that another program holds once, and waits for it not at all.
+    #[test]
+    fn spec_3_3_a_session_tries_a_held_file_once_and_never_waits() {
+        let (_directory, path) = written_network_file("held-from-a-session");
+        let _holder = held_by_another_program(&path);
+        let clock = ClockMovedByPauses::doing(&|| panic!("a session waited"));
+
+        let refusal = network(Vec::new())
+            .rewrite(&FilesOnClock(&clock), &path, NOW_SECONDS, SESSION_LOCK_WAIT)
+            .unwrap_err();
+
+        assert!(matches!(refusal, ConfigError::FileHeld { .. }), "{refusal}");
+    }
+
+    /// Spec 3.3: a file replaced and held anew during a command's wait is given up after 1000 milliseconds in all, the beginnings anew included.
+    #[test]
+    fn spec_3_3_a_file_replaced_and_held_anew_during_a_commands_wait_is_given_up_after_1000_ms_in_all()
+     {
+        let (_directory, path) = written_network_file("replaced-and-held-anew");
+        let holder = RefCell::new(held_by_another_program(&path));
+        let replaces_and_holds_anew = || {
+            network(Vec::new()).write_over(&path);
+            holder.replace(held_by_another_program(&path));
+        };
+        let clock = ClockMovedByPauses::doing(&replaces_and_holds_anew);
+
+        let refusal = network(Vec::new())
+            .rewrite(&FilesOnClock(&clock), &path, NOW_SECONDS, COMMAND_LOCK_WAIT)
+            .unwrap_err();
+
+        assert!(matches!(refusal, ConfigError::FileHeld { .. }), "{refusal}");
+        assert_eq!(clock.paused.get(), SPEC_COMMAND_WAIT);
+    }
+
+    /// Spec 3.3: a writer that waited for another writes the file that took the place of the one that was held.
+    #[test]
+    fn spec_3_3_a_writer_that_waited_writes_the_file_that_took_the_place_of_the_one_held() {
+        let (_directory, path) = written_network_file("replaced-while-waiting");
+        let holder = RefCell::new(Some(held_by_another_program(&path)));
+        let replaces_and_lets_go = || {
+            if let Some(held) = holder.take() {
+                network_that_learned(b'b').write_over(&path);
+                drop(held);
+            }
+        };
+        let clock = ClockMovedByPauses::doing(&replaces_and_lets_go);
+
+        let written = network_that_learned(b'a')
+            .rewrite(&FilesOnClock(&clock), &path, NOW_SECONDS, COMMAND_LOCK_WAIT)
+            .unwrap();
+
+        assert_eq!(written.hosts.len(), 2);
+        assert_eq!(NetworkConfig::load(&path).unwrap(), written);
+    }
+
+    /// Spec 3.3: another network's file that takes the path between the look and the rename is left as it is.
+    #[test]
+    fn spec_3_3_another_networks_file_that_arrives_before_the_rename_is_left_as_it_is() {
+        let (_directory, path) = written_network_file("another-before-the-rename");
+        let replace = || another_network().write_over(&path);
+
+        let refusal = network(Vec::new())
+            .identity()
+            .replace_standing_file(
+                &files(),
+                &path,
+                COMMAND_LOCK_WAIT,
+                adding_after(replace, network_that_learned(b'a')),
+            )
+            .unwrap_err();
+
+        assert!(
+            matches!(refusal, ConfigError::FileOfAnotherNetwork { .. }),
+            "{refusal}"
+        );
+        assert_eq!(NetworkConfig::load(&path).unwrap(), another_network());
+    }
+
+    /// Spec 3.3: a save whose file was replaced between the look and the rename begins anew on the file that stands.
+    #[test]
+    fn spec_3_3_a_save_whose_file_was_replaced_before_the_rename_begins_anew_on_the_new_one() {
+        let (_directory, path) = written_network_file("replaced-before-the-rename");
+        let is_replaced = Cell::new(false);
+        let replace_once = || {
+            if !is_replaced.replace(true) {
+                network_that_learned(b'b').write_over(&path);
+            }
+        };
+
+        let written = network(Vec::new())
+            .identity()
+            .replace_standing_file(
+                &files(),
+                &path,
+                COMMAND_LOCK_WAIT,
+                adding_after(replace_once, network_that_learned(b'a')),
+            )
+            .unwrap();
+
+        assert_eq!(written.hosts.len(), 2);
+        assert_eq!(NetworkConfig::load(&path).unwrap(), written);
+    }
+
+    /// Spec 3.3: a save that finds its file replaced at every look fails as a held one does once its wait is over, a session's at once.
+    #[test]
+    fn spec_3_3_a_file_replaced_at_every_look_is_given_up_as_a_held_one() {
+        let (_directory, path) = written_network_file("replaced-at-every-look");
+
+        for wait in [SESSION_LOCK_WAIT, SHORT_WAIT] {
+            let looks = Cell::new(0_u32);
+            let replace = || {
+                looks.set(looks.get().saturating_add(1));
+                assert!(
+                    looks.get() < LOOKS_NO_SHORT_WAIT_HOLDS,
+                    "the save never gave up"
+                );
+                network(Vec::new()).write_over(&path);
+            };
+
+            let refusal = network(Vec::new())
+                .identity()
+                .replace_standing_file(
+                    &files(),
+                    &path,
+                    wait,
+                    adding_after(replace, network_that_learned(b'a')),
+                )
+                .unwrap_err();
+
+            assert!(matches!(refusal, ConfigError::FileHeld { .. }), "{refusal}");
+            assert!(wait != SESSION_LOCK_WAIT || looks.get() == 1, "{wait:?}");
+            assert_eq!(NetworkConfig::load(&path).unwrap(), network(Vec::new()));
+        }
     }
 
     /// Spec 3.3: a refusal to read and a refusal to write each carry the file system's own error as their source.
@@ -1450,19 +2066,23 @@ mod tests {
     fn a_failed_read_and_a_failed_write_each_chain_to_the_file_systems_error() {
         let directory = scratch_directory("io-chain");
         let unreadable = directory.join("absent.toml");
-        let unwritable = directory.join("absent-directory").join("net.toml");
+        let unwritable = directory.join("net.toml");
+        fs::create_dir(&unwritable).unwrap();
 
         let read_refusal = NetworkConfig::load(&unreadable).unwrap_err();
         let write_refusal = network(Vec::new())
-            .rewrite(&unwritable, NOW_SECONDS)
+            .rewrite(&files(), &unwritable, NOW_SECONDS, COMMAND_LOCK_WAIT)
             .unwrap_err();
 
         assert!(matches!(read_refusal, ConfigError::Read { .. }));
         assert!(matches!(write_refusal, ConfigError::Write { .. }));
-        for refusal in [&read_refusal, &write_refusal] {
+        for (refusal, kind) in [
+            (&read_refusal, io::ErrorKind::NotFound),
+            (&write_refusal, io::ErrorKind::IsADirectory),
+        ] {
             let source = std::error::Error::source(refusal).unwrap();
             let io_error = source.downcast_ref::<io::Error>().unwrap();
-            assert_eq!(io_error.kind(), io::ErrorKind::NotFound);
+            assert_eq!(io_error.kind(), kind);
         }
     }
 
