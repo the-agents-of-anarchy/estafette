@@ -57,7 +57,22 @@ pub fn write_new_file_atomically(
     mode: u32,
     remove_temporary: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    let (file, temporary_path) = create_unique_temporary_file(path, mode)?;
+    write_new_file_by_way_of(path, path, contents.as_bytes(), mode, remove_temporary)
+}
+
+/// Writes the contents as [`write_new_file_atomically`] does, at the first free numbered temporary name of `temporary` on the way, which can be short where the path's own name leaves no room for a number.
+///
+/// # Errors
+///
+/// Fails as [`write_new_file_atomically`] does.
+pub fn write_new_file_by_way_of(
+    temporary: &Path,
+    path: &Path,
+    contents: &[u8],
+    mode: u32,
+    remove_temporary: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let (file, temporary_path) = create_unique_temporary_file(temporary, mode)?;
     let linked = link_after_syncing(file, &temporary_path, path, contents);
     let removal = remove_temporary(&temporary_path);
     match linked {
@@ -136,6 +151,18 @@ pub fn create_new_owner_only_file(path: &Path) -> io::Result<File> {
     create_new_file_with_mode(path, OWNER_ONLY_FILE_MODE)
 }
 
+/// Opens the file at the path to read it, a pipe without waiting for its writer.
+///
+/// # Errors
+///
+/// Fails with the operating system's error when nothing can be opened there.
+pub fn open_without_waiting(path: &Path) -> io::Result<File> {
+    File::options()
+        .read(true)
+        .custom_flags(nix::libc::O_NONBLOCK)
+        .open(path)
+}
+
 /// The temporary name beside the path that carries the attempt's number.
 #[must_use]
 pub fn numbered_temporary_path(path: &Path, attempt: u32) -> PathBuf {
@@ -180,9 +207,9 @@ fn link_after_syncing(
     mut file: File,
     temporary_path: &Path,
     path: &Path,
-    contents: &str,
+    contents: &[u8],
 ) -> io::Result<()> {
-    file.write_all(contents.as_bytes())?;
+    file.write_all(contents)?;
     file.sync_all()?;
     fs::hard_link(temporary_path, path)
 }

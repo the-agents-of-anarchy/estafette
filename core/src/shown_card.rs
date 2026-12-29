@@ -3,11 +3,12 @@
 use std::fmt;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use estafette_private_entry::open_without_waiting;
 use jiff::tz::TimeZone;
 use serde_json::{Map, Value};
 use tokio::sync::Notify;
@@ -134,10 +135,7 @@ impl CardDisk for DiskOfThisMachine {
     }
 
     fn open(&self, path: &Path) -> io::Result<File> {
-        File::options()
-            .read(true)
-            .custom_flags(nix::libc::O_NONBLOCK)
-            .open(path)
+        open_without_waiting(path)
     }
 
     fn entry(&self, path: &Path) -> io::Result<Metadata> {
