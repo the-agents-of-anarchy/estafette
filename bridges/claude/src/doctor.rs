@@ -36,7 +36,8 @@ const OPEN_A_NEW_SESSION_ADVICE: &str = "a bridge starts only with a session, so
 const UPDATE_CLAUDE_CODE_ADVICE: &str = "Claude Code gives it no messaging socket that a bridge can use, which needs Claude Code 2.1.228 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched; if yours is older, update it and open a new session, and if it is not, `/status` gives the reason under `Peer address`";
 const ACCEPT_VALUE: &str = "accept";
 const HOLD_VALUE: &str = "hold";
-const NOHUP_PROGRAM: &str = "nohup";
+/// The words that may stand before the bridge in a hook's command: `exec`, and the `nohup` of a hook written before the bridge stayed a child of Claude Code.
+const WORDS_THAT_RUN_THE_BRIDGE: [&str; 2] = ["exec", "nohup"];
 const UNSET_BUILTIN: &str = "unset";
 const SHELL_QUOTES: [char; 2] = ['"', '\''];
 const SHELL_COMMAND_ENDS: [char; 3] = ['&', ';', '|'];
@@ -619,7 +620,7 @@ fn parse_settings(file: &SettingsFile) -> Option<SettingsDocument> {
     serde_json::from_str(&file.text).ok()
 }
 
-/// Gives the words after the run subcommand of a hook command that runs the bridge executable, after any removal of the member key and any `nohup`.
+/// Gives the words after the run subcommand of a hook command that runs the bridge executable, after any removal of the member key and any word that runs what follows it.
 fn words_of_a_bridge_run(command: &str) -> Option<impl Iterator<Item = &str>> {
     let command = command.trim_start();
     let removal_of_the_member_key = format!("{UNSET_BUILTIN} {KEY_VARIABLE};");
@@ -627,7 +628,7 @@ fn words_of_a_bridge_run(command: &str) -> Option<impl Iterator<Item = &str>> {
         .strip_prefix(&removal_of_the_member_key)
         .unwrap_or(command)
         .split_whitespace()
-        .skip_while(|word| *word == NOHUP_PROGRAM);
+        .skip_while(|word| WORDS_THAT_RUN_THE_BRIDGE.contains(word));
     (words.next().is_some_and(is_bridge_executable) && words.next() == Some(RUN_SUBCOMMAND))
         .then_some(words)
 }
@@ -1107,6 +1108,8 @@ mod tests {
             "nohup /opt/bin/estafette-bridge-claude run 1 &",
             "unset ESTAFETTE_KEY; estafette-bridge-claude run 1",
             "unset ESTAFETTE_KEY; nohup /opt/bin/estafette-bridge-claude run 1 &",
+            "exec estafette-bridge-claude run 1",
+            "unset ESTAFETTE_KEY; exec /opt/bin/estafette-bridge-claude run 1",
         ] {
             assert_eq!(
                 hook_verdict_for(&session_start_hook_running(command)),
@@ -1121,6 +1124,7 @@ mod tests {
             "my-estafette-bridge-claude run 1",
             "unset HOME; estafette-bridge-claude run 1",
             "unset ESTAFETTE_KEY; echo estafette-bridge-claude run 1",
+            "exec echo estafette-bridge-claude run 1",
         ] {
             assert!(
                 matches!(

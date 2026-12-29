@@ -17,7 +17,9 @@ use common::{
     BRIDGE, BRIDGE_ALIVE_EVENT, Fixture, bridge_alive_line_stamped_from, bridge_events_lines,
     events_lines_of, watch_each_file_in,
 };
-use estafette_bridge_claude::discover::{Pid, ProcessEntry, ProcessTable, SystemProcessTable};
+use estafette_bridge_claude::discover::{
+    Pid, ProcessEntry, ProcessTable, ProcessTableError, SystemProcessTable,
+};
 use estafette_bridge_claude::doctor::{dropped_frames_path, other_bridges_of};
 use estafette_private_entry::{OWNER_ONLY_FILE_MODE, create_unique_temporary_file};
 use estafette_trace::{Program, TraceDirectory, VARIABLES, Variable, events_trace_file_name};
@@ -1131,10 +1133,10 @@ fn a_key_is_handed_in_point_5_of_all_that_the_plugins_script_starts_the_server_a
 }
 
 const SHIPPED_HOOK_BY_HAND: &str = include_str!("../hooks/session-start.json");
-/// The programs the hook written by hand starts, in the order they start.
-const PROGRAMS_OF_THE_HOOK_BY_HAND: [&str; 2] = ["nohup", BRIDGE_PROGRAM];
+/// The programs the hook written by hand starts.
+const PROGRAMS_OF_THE_HOOK_BY_HAND: [&str; 1] = [BRIDGE_PROGRAM];
 
-/// Point 5: neither `nohup` nor the bridge that the hook written by hand starts is given the member key.
+/// Point 5: the bridge that the hook written by hand starts is not given the member key.
 #[test]
 fn a_key_is_handed_in_point_5_the_hook_written_by_hand_starts_the_bridge_without_the_member_key() {
     let fixture = Fixture::new().unwrap();
@@ -1331,14 +1333,16 @@ fn every_program_a_script_calls_is_read_wherever_the_call_stands() {
 }
 
 const GUIDE: &str = include_str!("../../../guide/README.md");
-/// How a line of a file of hooks or settings opens where it gives a hook's command.
-const OPENING_OF_A_HOOK_COMMAND: &str = "\"command\":";
+const OPENING_OF_A_JSON_BLOCK: &str = "```json\n";
+const CLOSING_OF_A_BLOCK: &str = "```";
 
-/// The lines of the text that give a hook's command running the bridge.
-fn lines_that_hook_the_bridge(text: &str) -> Vec<&str> {
-    text.lines()
-        .map(str::trim)
-        .filter(|line| line.starts_with(OPENING_OF_A_HOOK_COMMAND) && line.contains(BRIDGE_PROGRAM))
+/// The settings that the text gives in a block and that name the bridge.
+fn settings_that_hook_the_bridge(text: &str) -> serde_json::Result<Vec<Value>> {
+    text.split(OPENING_OF_A_JSON_BLOCK)
+        .skip(1)
+        .filter_map(|after_the_opening| after_the_opening.split(CLOSING_OF_A_BLOCK).next())
+        .filter(|block| block.contains(BRIDGE_PROGRAM))
+        .map(serde_json::from_str)
         .collect()
 }
 
@@ -1346,8 +1350,8 @@ fn lines_that_hook_the_bridge(text: &str) -> Vec<&str> {
 #[test]
 fn a_key_is_handed_in_point_5_the_guide_gives_the_hook_by_hand_as_it_ships() {
     assert_eq!(
-        lines_that_hook_the_bridge(GUIDE),
-        lines_that_hook_the_bridge(SHIPPED_HOOK_BY_HAND)
+        settings_that_hook_the_bridge(GUIDE).unwrap(),
+        [serde_json::from_str::<Value>(SHIPPED_HOOK_BY_HAND).unwrap()]
     );
 }
 
@@ -2392,9 +2396,9 @@ struct ShippedHook {
     is_async: bool,
 }
 
-/// The command lines of the shipped hooks file whose matcher takes what the event tells.
-fn shipped_hooks(event: &str, told: &str) -> io::Result<Vec<ShippedHook>> {
-    let hooks: serde_json::Value = serde_json::from_str(SHIPPED_PLUGIN_HOOKS)?;
+/// The command lines of a shipped file of hooks whose matcher takes what the event tells.
+fn shipped_hooks(file: &str, event: &str, told: &str) -> io::Result<Vec<ShippedHook>> {
+    let hooks: serde_json::Value = serde_json::from_str(file)?;
     hooks
         .pointer(&format!("/hooks/{event}"))
         .and_then(serde_json::Value::as_array)
@@ -2430,7 +2434,7 @@ struct PluginHook {
 
 /// The commands of the shipped hooks file whose matcher takes what the event tells, each as Claude Code runs it from this process, with the programs the fixture's home holds.
 fn plugin_hooks(fixture: &Fixture, event: &str, told: &str) -> io::Result<Vec<PluginHook>> {
-    Ok(shipped_hooks(event, told)?
+    Ok(shipped_hooks(SHIPPED_PLUGIN_HOOKS, event, told)?
         .into_iter()
         .map(|hook| PluginHook {
             command: plugin_command(fixture, &hook.line),
@@ -2698,10 +2702,11 @@ while read -r way && IFS= read -r line; do
   esac
 done
 "#;
-const WHAT_THE_STAND_IN_IS_GIVEN: &str = "what the hooks write for the model";
+const WHAT_THE_MODEL_READS: &str = "what-the-model-reads";
 
-/// A session of a stand-in for Claude Code, whose hooks it starts itself, with the programs built beside this test.
+/// A session of a stand-in for Claude Code that has the hooks of one shipped file, with the programs built beside this test.
 struct StandInSession {
+    shipped_file: &'static str,
     process: Child,
     hooks: Option<ChildStdin>,
     fixture: Fixture,
@@ -2709,7 +2714,7 @@ struct StandInSession {
 }
 
 impl StandInSession {
-    fn new() -> io::Result<Self> {
+    fn with_the_hooks_of(shipped_file: &'static str) -> io::Result<Self> {
         let fixture = Fixture::new()?;
         let programs = installed_programs_of(&fixture)?;
         for name in [ESTAFETTE_PROGRAM, BRIDGE_PROGRAM] {
@@ -2722,13 +2727,16 @@ impl StandInSession {
         let mut process = plugin_command(&fixture, STAND_IN_FOR_CLAUDE_CODE)
             .envs(fixture.own_directories())
             .env("TMPDIR", fixture.temporary_directory())
+            .env(
+                "PATH",
+                format!("{}:{SYSTEM_PROGRAMS_PATH}", programs.display()),
+            )
             .stdin(Stdio::piped())
-            .stdout(fs::File::create(
-                fixture.root.join(WHAT_THE_STAND_IN_IS_GIVEN),
-            )?)
+            .stdout(fs::File::create(fixture.root.join(WHAT_THE_MODEL_READS))?)
             .stderr(Stdio::inherit())
             .spawn()?;
         Ok(Self {
+            shipped_file,
             hooks: process.stdin.take(),
             process,
             fixture,
@@ -2740,17 +2748,26 @@ impl StandInSession {
         Pid(self.process.id())
     }
 
-    /// Has the stand-in run the plugin's hooks of a session start of the kind.
+    /// Has the stand-in run its hooks of a session start of the kind.
     fn starts_by(&mut self, start: &str) -> io::Result<()> {
         let hooks = self
             .hooks
             .as_mut()
             .ok_or_else(|| io::Error::other("the session has ended"))?;
-        for hook in shipped_hooks(SESSION_START, start)? {
+        for hook in shipped_hooks(self.shipped_file, SESSION_START, start)? {
             let way = if hook.is_async { "async" } else { "waited-for" };
             writeln!(hooks, "{way}\n{}", hook.line)?;
         }
         Ok(())
+    }
+
+    /// The parents, nearest first, of each bridge that serves the session.
+    fn parents_of_its_bridges(&self) -> Result<Vec<Vec<Pid>>, ProcessTableError> {
+        let entries = SystemProcessTable.list()?;
+        Ok(other_bridges_of(self.pid(), self.pid(), &entries)
+            .into_iter()
+            .map(|bridge| line_of_parents(&entries, bridge))
+            .collect())
     }
 }
 
@@ -2774,22 +2791,22 @@ fn line_of_parents(entries: &[ProcessEntry], pid: Pid) -> Vec<Pid> {
     .collect()
 }
 
-/// Order of 29 December, point 6: the bridge that the plugin's own hooks start stands beneath its Claude Code, which so takes its messages for those of its own child.
+/// Claude Code takes for its own child's what comes from a process beneath it, so the bridge that a shipped hook starts must stand there.
 #[test]
-fn the_bridge_that_the_plugin_starts_is_a_child_of_its_claude_code() {
-    let mut session = StandInSession::new().unwrap();
+fn the_bridge_that_a_shipped_hook_starts_is_a_child_of_its_claude_code() {
+    for shipped_file in [SHIPPED_PLUGIN_HOOKS, SHIPPED_HOOK_BY_HAND] {
+        let mut session = StandInSession::with_the_hooks_of(shipped_file).unwrap();
 
-    session.starts_by(NEW_SESSION).unwrap();
-    wait_until_the_bridge_serves(&session.fixture, session.pid()).unwrap();
+        session.starts_by(NEW_SESSION).unwrap();
+        wait_until_the_bridge_serves(&session.fixture, session.pid()).unwrap();
 
-    let entries = SystemProcessTable.list().unwrap();
-    let bridges = other_bridges_of(session.pid(), session.pid(), &entries);
-    assert_eq!(bridges.len(), 1, "{bridges:?}");
-    for bridge in bridges {
-        let parents = line_of_parents(&entries, bridge);
+        let parents = session.parents_of_its_bridges().unwrap();
+        assert_eq!(parents.len(), 1, "{parents:?}");
         assert!(
-            parents.contains(&session.pid()),
-            "the bridge {bridge} has the parents {parents:?} and not Claude Code, {}",
+            parents
+                .iter()
+                .all(|parents| parents.contains(&session.pid())),
+            "a bridge has the parents {parents:?} and not Claude Code, {}, started by {shipped_file}",
             session.pid()
         );
     }
