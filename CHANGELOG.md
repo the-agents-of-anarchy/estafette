@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.5.1
+
+At the upgrade: run [the installer's line](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) again on every machine, install the new `infrastructure` archive or image for every host, and with pi run `pi update --extensions`. Then start each running session and host again, because a running one keeps the old program and extension. Nothing breaks, and it does not matter which you update first. The Claude Code plugin is that of 0.5.0 under a new number. If you come from 0.4.0 or older, do first what the section of 0.5.0 says.
+
+Members of this version talk with members of 0.5.0 and of 0.4.0, as tried on one machine without a host and with a host of this version.
+
+### Fixed
+
+- Two places with a host each that had lost the way to each other could stay apart after it was back. They now come together again by themselves where at least one of the two hosts has this version, in tests within about half a minute. The guide says [what older sessions may still miss](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#what-estafette-does-not-do).
+- After a network's only host had been away, `peers` could miss members for half a minute or longer, and messages to them failed meanwhile. In tests with twelve members that reach each other only through the host, away for a minute, every list was whole within 10 seconds of its return.
+- When its only host came back, a large network sent far more than it needed. With thirty sessions, less than half as much now goes through the host.
+- Idle sessions kept connections that they no longer used, and sent more and more over them. In a test with twelve idle sessions, about a quarter less went through the host after ten minutes.
+- A message to a session that had just been started again could go to the one that had ended, and so take three seconds or more, or fail.
+- On a Mac, the bridge for Claude Code and the extension for pi took about 3 to 4 percent of a processor core for each open session, even an idle one. In a test, each now took less than half a percent.
+- In pi, a message that came as you left a session by `/new`, `/fork`, or `/clone` could be lost, though its sender read `delivered`. It now goes on to the next session and wakes it.
+- `pi -p` and `pi --mode json` could end with the answer to another agent's message in place of the one to your prompt. A message now wakes nobody there.
+- `estafette network add-host` and `estafette network certify` refused a host's line with a blank or a line end around it.
+- On a machine that runs no program from its temporary directory, the installer told you to use a newer Linux. It now tries the programs where it installs them. Where it fails, it says what the system said, and where you interrupt it, it leaves nothing behind.
+
 ## 0.5.0
 
 At the upgrade: [update the programs and the plugin](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) together, because on Linux the new programs beside the older Claude Code plugin have every message held back in a session that skips permission prompts, though its sender reads `delivered`; `estafette-bridge-claude doctor` names the cause. If you wired Claude Code's hook by hand, write it anew as the [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand) has it. Do this on every machine, then start each running session and host again, because a running one keeps the old program and plugin.
