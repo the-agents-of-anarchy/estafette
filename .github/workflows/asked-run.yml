@@ -1,0 +1,60 @@
+name: asked run
+
+on:
+    push:
+        branches:
+            - ask-github/**
+
+permissions:
+    actions: write
+
+jobs:
+    asked:
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        steps:
+            - shell: bash
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  ASKED: ${{ github.event.head_commit.message }}
+              run: |
+                  bytes_of_a_notice=3500
+                  notices_of_a_step=10
+                  characters_of_a_name=200
+                  notices_said=0
+                  say() { local text=${1//'%'/%25}; text=${text//$'\r'/%0D}; echo "::notice title=$((++notices_said))::${text//$'\n'/%0A}"; }
+                  refuse() { say "$1"; exit 1; }
+                  line="$(sed 1,2d <<<"$ASKED")"
+                  [[ $line =~ ^(why|again|cancel)\ [0-9]{1,20}$ || $line =~ ^start\ [A-Za-z0-9][A-Za-z0-9_.-]*\.ya?ml\ [A-Za-z0-9][A-Za-z0-9_./-]*$ ]] ||
+                      refuse "refused: the body is one line, why <run> | again <run> | cancel <run> | start <workflow file> <ref>"
+                  read -r verb target ref <<<"$line"
+                  actions="repos/$GITHUB_REPOSITORY/actions"
+                  post() {
+                      answer="$(gh api -X POST "$@" 2>&1)" || refuse "GitHub refused '$line': $answer"
+                      say "GitHub took '$line'${answer:+: $answer}"
+                  }
+                  case $verb in
+                      again) post "$actions/runs/$target/rerun-failed-jobs" ;;
+                      cancel) post "$actions/runs/$target/cancel" ;;
+                      start) post "$actions/workflows/$target/dispatches" -f "ref=$ref" ;;
+                      why)
+                          failed="$(gh api "$actions/runs/$target/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "failure")
+                              | (first(.steps[] | select(.conclusion == "failure")) // {name: "no step", completed_at}) as $step
+                              | [.id, $step.completed_at, .name, $step.name] | @tsv' 2>&1)" || refuse "GitHub refused '$line': $failed"
+                          [[ $failed ]] || { say "run $target has no failed job"; exit 0; }
+                          notices_of_a_job=$((notices_of_a_step / $(wc -l <<<"$failed")))
+                          status=0
+                          while IFS=$'\t' read -r job ended name step; do
+                              log="$(gh api "$actions/jobs/$job/logs" 2>&1)" || status=1
+                              parts="$(mktemp -d)"
+                              awk -v ended="${ended%Z}" '
+                                  /^[0-9]+-/ && substr($0, 1, length(ended)) > ended { exit }
+                                  { sub(/^[0-9-]+T[0-9:.]+Z /, ""); kept[++count] = $0; if (/##\[error\]/) error = count }
+                                  END { if (error) count = error; for (i = 1; i <= count; i++) print kept[i] }
+                              ' <<<"$log" | fold -b -w "$((bytes_of_a_notice - 1))" | tac | split -C "$bytes_of_a_notice" - "$parts/"
+                              for part in $(ls "$parts" | head -n "$((notices_of_a_job > 0 ? notices_of_a_job : 1))" | tac); do
+                                  say "${name:0:characters_of_a_name} / ${step:0:characters_of_a_name}"$'\n'"$(tac "$parts/$part")"
+                              done
+                          done <<<"$failed"
+                          exit "$status" ;;
+                  esac
