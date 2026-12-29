@@ -44,10 +44,10 @@ main() {
     clear_up() {
         rm -rf "$scratch"
         emptied=$directory
-        while [ "$emptied" != "$standing" ] && rmdir "$emptied" 2>/dev/null; do emptied=$(dirname "$emptied"); done
+        while [ "$emptied" != "$standing" ] && { [ ! -e "$emptied" ] || rmdir "$emptied" 2>/dev/null; }; do emptied=$(dirname "$emptied"); done
     }
     trap clear_up EXIT
-    trap 'exit 1' HUP INT TERM
+    trap 'exit 1' HUP INT PIPE TERM
     { mkdir -p "$directory" && scratch=$(mktemp -d "$directory/.estafette-install.XXXXXX"); } 2>/dev/null ||
         refuse "$directory cannot be written to, so set ESTAFETTE_INSTALL_DIR to a directory you own and run this again."
     fetch() { # address, file name

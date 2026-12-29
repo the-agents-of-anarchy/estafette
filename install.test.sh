@@ -3,6 +3,7 @@
 main() {
     set -eu
     installer=$(dirname "$0")/install.sh
+    shell=sh
     scratch=$(mktemp -d)
     releases=$scratch/releases
     failures=0
@@ -47,12 +48,25 @@ main() {
     expect "Installed estafette $version: estafette and estafette-bridge-claude are in $only_here." "PATH=$(machine_running_programs_only_from "$only_here"):$system_path" ESTAFETTE_INSTALL_DIR="$only_here"
     expect_to_hold "$only_here" "$(printf 'estafette\nestafette-bridge-claude')"
 
+    shell_that_runs_no_exit_trap_at_a_signal=/bin/dash
+    [ ! -x "$shell_that_runs_no_exit_trap_at_a_signal" ] || shell=$shell_that_runs_no_exit_trap_at_a_signal
+    unread=$scratch/unread
+    run_installer PATH=$system_path ESTAFETTE_INSTALL_DIR="$unread" 2>/dev/null | :
+    expect_to_hold "$unread" "$(printf 'estafette\nestafette-bridge-claude')"
+
     interrupted=$scratch/interrupted
     mkdir "$interrupted"
     run_installer "PATH=$(machine_that_once_unpacked "ls -ld \"\$4\" | cut -c 1-10 >'$scratch/rights'; kill -TERM \$PPID"):$system_path" ESTAFETTE_INSTALL_DIR="$interrupted/new/bin" >/dev/null 2>&1 || true
     expect_to_hold "$interrupted" ''
+    shell=sh
     printed=$(cat "$scratch/rights")
     [ "$printed" = drwx------ ] || report_failure 'the programs unpacked where the person alone has rights'
+
+    halfway=$scratch/halfway
+    mkdir "$halfway"
+    longer_than_any_name=$(printf '%0300d' 0)
+    run_installer PATH=$system_path ESTAFETTE_INSTALL_DIR="$halfway/made/$longer_than_any_name" >/dev/null 2>&1 || true
+    expect_to_hold "$halfway" ''
 
     that_kills_the_program="echo 'kill -KILL \$\$' | tee -a \"\$4\"/*/estafette >/dev/null"
     nowhere=$scratch/nowhere
@@ -106,7 +120,7 @@ sum_of() {
 }
 
 run_installer() {
-    env -i HOME="$home" ESTAFETTE_RELEASES_URL="file://$releases" "$@" sh "$installer"
+    env -i HOME="$home" ESTAFETTE_RELEASES_URL="file://$releases" "$@" "$shell" "$installer"
 }
 
 report_failure() {
