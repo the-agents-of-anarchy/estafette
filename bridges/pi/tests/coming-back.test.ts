@@ -502,10 +502,11 @@ test("a join by the card that the second form names brings name and card back wi
   assert.deepEqual(serverParameters(scene), benWithHisCard(scene));
 });
 
-test("a session kept from its server by an older program is ben's again once a newer one is installed and it is reloaded", async (t) => {
+test("a session kept from its server by an older program is ben's again over two /new, once a newer one is installed and it is reloaded", async (t) => {
   const scene = await bensSession(t, BENS_KEY);
   await scene.estafetteDoes(DOES_AS_THE_STAND_IN, HELP_THAT_NAMES_NO_KEY);
   await scene.reload();
+  await scene.replaceSession("new");
   await scene.replaceSession("new");
   assert.equal(scene.pi.mcpServers.size, 0);
 
