@@ -1163,6 +1163,11 @@ pub(crate) mod tests {
             self.binding.relay_map.clone()
         }
 
+        /// The lookup the node is fed addresses into, shared, so a test says where the node finds another while it runs.
+        pub(crate) fn fed_lookup(&self) -> MemoryLookup {
+            self.binding.address_lookup.clone()
+        }
+
         /// The node bound again on that one socket alone, giving up a path it hears nothing on for the span.
         pub(crate) async fn bound_again_on(
             self,

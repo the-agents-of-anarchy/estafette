@@ -98,6 +98,17 @@ impl NetworkTopic {
         })
     }
 
+    /// Asks the gossip layer to join the topic through the nodes too, keeping every neighbor there is.
+    ///
+    /// # Errors
+    /// `GossipError::Topic` when the gossip actor is gone.
+    pub(crate) async fn join_through(&self, nodes: Vec<EndpointId>) -> Result<(), GossipError> {
+        self.sender
+            .join_peers(nodes)
+            .await
+            .map_err(GossipError::Topic)
+    }
+
     /// Signs, macs and broadcasts the payload, refusing one past the gossip frame limit.
     ///
     /// # Errors

@@ -173,6 +173,17 @@ pub(crate) async fn deadline_reached(clock: &dyn MonotonicTime, deadline: Option
     }
 }
 
+/// Waits until the world's time is at the deadline, or forever when there is none.
+pub(crate) async fn world_deadline_reached(
+    clock: &dyn MonotonicTime,
+    deadline: Option<WorldInstant>,
+) {
+    match deadline {
+        Some(deadline) => clock.world_reached(deadline).await,
+        None => std::future::pending().await,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU64;

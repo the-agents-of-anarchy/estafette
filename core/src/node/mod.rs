@@ -11,6 +11,7 @@ mod peer_rows;
 mod presence;
 mod relay_loss;
 mod send;
+mod silent_hosts;
 mod taken_messages;
 
 pub use crate::errors::DoctorCommand;
@@ -43,3 +44,4 @@ pub(crate) use presence::{
 };
 pub use presence::{Identity, Network, Node, NodeEffects, ReadRegistryKeys};
 pub use send::{BroadcastResult, Delivery, Undelivered};
+pub(crate) use silent_hosts::SilentHostSearch;

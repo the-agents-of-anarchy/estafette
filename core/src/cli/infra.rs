@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use clap::Subcommand;
 use clap::builder::TypedValueParser;
-use iroh::{RelayUrl, SecretKey, Signature};
+use iroh::{EndpointId, RelayUrl, SecretKey, Signature};
 use iroh_gossip::Gossip;
 #[cfg(feature = "relay")]
 use iroh_relay::server::{
@@ -47,8 +47,9 @@ use crate::net::relay_check::RelayCheck;
 use crate::net::way_to_relays::{LONGEST_LABEL, has_labels_of_a_name};
 use crate::node::{
     Clock, INFRASTRUCTURE_RECORD_INTERVAL, KnownHostAddress, KnownHosts, Network, NodeError,
-    broadcast_recording_outcome, known_host_addresses, next_recorded_gossip_event, record_counters,
-    seed_lookup_with_known_hosts, serve, snapshot_due_after, taken_without_a_row_record,
+    SilentHostSearch, broadcast_recording_outcome, known_host_addresses,
+    next_recorded_gossip_event, record_counters, seed_lookup_with_known_hosts, serve,
+    snapshot_due_after, taken_without_a_row_record,
 };
 use crate::payload::{DescribedPayload, OpenedPayload, ZERO_MAC, ZERO_SIGNATURE};
 use crate::wire::{
@@ -841,9 +842,10 @@ enum Wake {
     RecordDue,
     SnapshotDue,
     ToldOfOwnRelay(TransportEvent),
+    SilentHostsFound(Vec<EndpointId>),
 }
 
-/// The bootstrap node of spec 3.14: joined to the topic, broadcasting this host's record, learning other hosts, never rebinding.
+/// The bootstrap node of spec 3.14: joined to the topic, broadcasting this host's record, learning other hosts and looking for those it no longer hears, never rebinding.
 struct BootstrapNode {
     key: SecretKey,
     certificate: Signature,
@@ -857,6 +859,7 @@ struct BootstrapNode {
     records_due: Option<Instant>,
     snapshot_due: Instant,
     own_relay: OwnRelay,
+    silent_hosts: SilentHostSearch,
     clock: Clock,
     monotonic: MonotonicClock,
     report: RunRecord,
@@ -888,6 +891,12 @@ impl BootstrapNode {
         let own_relay = OwnRelay::watched_through(
             &endpoint,
             domain.url.clone(),
+            Arc::clone(&check_relay),
+            Arc::clone(&monotonic),
+        );
+        let silent_hosts = SilentHostSearch::of_the_host_on(
+            &endpoint,
+            domain.url.clone(),
             check_relay,
             Arc::clone(&monotonic),
         );
@@ -896,6 +905,8 @@ impl BootstrapNode {
         let topic = NetworkTopic::join(&gossip, keys, owner, bootstrap, Arc::clone(&monotonic))
             .await
             .map_err(|source| Failure::Node(NodeError::Topic(source)))?;
+        let known_hosts = files.network.into_known_hosts();
+        known_hosts.listen_from(monotonic.world_now());
         Ok(Self {
             key: files.key,
             certificate: files.certificate,
@@ -904,11 +915,12 @@ impl BootstrapNode {
             router,
             gossip,
             topic,
-            known_hosts: files.network.into_known_hosts(),
+            known_hosts,
             last_record: files.last_record,
             records_due: None,
             snapshot_due: snapshot_due_after(monotonic.now()),
             own_relay,
+            silent_hosts,
             clock,
             monotonic,
             report,
@@ -928,11 +940,12 @@ impl BootstrapNode {
                 Wake::RecordDue => self.broadcast_record(filesystem).await,
                 Wake::SnapshotDue => self.record_counters(),
                 Wake::ToldOfOwnRelay(told) => (self.report)(told.into()),
+                Wake::SilentHostsFound(hosts) => self.join_through(hosts).await,
             }
         }
     }
 
-    /// Waits for the stop, the next record due, the next counters snapshot, something to tell of the host's own relay, or the next topic event, in that order of precedence so a busy topic never delays any other.
+    /// Waits for the stop, the next record due, the next counters snapshot, something to tell of the host's own relay, a host found that this one does not hear, or the next topic event, in that order of precedence so a busy topic never delays any other.
     async fn next_wake(&mut self, stopped: &mut StopRequested) -> Wake {
         tokio::select! {
             biased;
@@ -940,6 +953,7 @@ impl BootstrapNode {
             () = deadline_reached(&*self.monotonic, self.records_due) => Wake::RecordDue,
             () = self.monotonic.reached(self.snapshot_due) => Wake::SnapshotDue,
             told = self.own_relay.next_told() => Wake::ToldOfOwnRelay(told),
+            hosts = self.silent_hosts.next_found(&self.known_hosts, &self.endpoint) => Wake::SilentHostsFound(hosts),
             event = next_recorded_gossip_event(&mut self.topic, None, &*self.report) => Wake::Topic(event),
         }
     }
@@ -966,6 +980,13 @@ impl BootstrapNode {
             )) => {}
         }
         Ok(())
+    }
+
+    /// Joins the topic through the hosts too, recording why the topic failed if it did.
+    async fn join_through(&self, hosts: Vec<EndpointId>) {
+        if let Err(failure) = self.topic.join_through(hosts).await {
+            (self.report)(crate::event::GossipEvent::TopicFailed(failure).into());
+        }
     }
 
     /// Learns from another host's record, its own relay staying alone in its relay map (spec 3.14), and records every other payload as taken without a row, since a host holds no peer table.
@@ -1114,11 +1135,14 @@ mod tests {
     use std::net::Ipv4Addr;
     use std::os::unix::fs::PermissionsExt;
     use std::pin::Pin;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Mutex, PoisonError};
     use std::time::Duration;
 
+    use iroh::TransportAddr;
     #[cfg(feature = "relay")]
     use iroh::Watcher;
+    use iroh::address_lookup::MemoryLookup;
     use iroh::dns::DnsResolver;
     use iroh_gossip::{ALPN as GOSSIP_ALPN, Gossip};
     use iroh_relay::tls::CaTlsConfig;
@@ -1141,8 +1165,9 @@ mod tests {
     use crate::keys::{render_public_key, render_secret_key};
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, PAYLOAD_ACCEPTED, SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS,
-        counters_snapshot_one_interval_on, deadline_of_the_gossip_join_timeout,
-        every_connection_reads_as_gone, register_recording_to, test_salt, was_taken_at,
+        connections_open_with, counters_snapshot_one_interval_on,
+        deadline_of_the_gossip_join_timeout, every_connection_reads_as_gone, register_recording_to,
+        test_salt, was_taken_at,
     };
     use crate::net::direct::{
         ClientTimeouts, DirectClient, HEARING_SAMPLE_INTERVAL, HeldConnections,
@@ -1158,10 +1183,12 @@ mod tests {
     use crate::net::relay_check::{RelayAnswer, relay_check_as_a_member};
     use crate::net::way_to_relays::{WayOut, WayToRelays};
     use crate::node::{Identity, Node, NodeEffects};
-    use crate::test_clocks::StandingClock;
+    use crate::test_clocks::{ShiftedClock, StandingClock};
     #[cfg(feature = "relay")]
     use crate::test_relays::RelayBehindAPort;
-    use crate::test_relays::{LOOPBACK_NAME, every_relay_answers, web_server_certified_for};
+    use crate::test_relays::{
+        LOOPBACK_NAME, answered_by, every_relay_answers, web_server_certified_for,
+    };
     use crate::test_vanished::Vanished;
     use crate::test_waits::{
         EventsOfEachEnd, KeptEvent, OrFailTheTest, PROBE_NONCE, RecordedEvent, TOPIC_FAILED,
@@ -1378,6 +1405,7 @@ mod tests {
         endpoint: BoundEndpoint,
         relay_map: iroh::RelayMap,
         register: HeldConnections,
+        fed_lookup: MemoryLookup,
     }
 
     struct Plan {
@@ -1483,6 +1511,7 @@ mod tests {
                                 endpoint: endpoint.endpoint().clone(),
                                 relay_map: endpoint.relay_map(),
                                 register: endpoint.held_connections(),
+                                fed_lookup: endpoint.fed_lookup(),
                             });
                         });
                         Ok(endpoint)
@@ -3090,10 +3119,15 @@ mod tests {
             .unwrap_or_default()
     }
 
+    /// Whether the event's fields are those of an Infrastructure record the host of the seed signed.
+    fn is_a_record_of(fields: &crate::event::EventFields, seed: u8) -> bool {
+        fields.contains(&(KIND_FIELD, serde_json::Value::from(INFRASTRUCTURE_KIND)))
+            && fields.contains(&(PEER_FIELD, short_id(seed)))
+    }
+
     /// Whether the event's fields are those of an Infrastructure record the second host signed.
     fn is_the_second_hosts_record(fields: &crate::event::EventFields) -> bool {
-        fields.contains(&(KIND_FIELD, serde_json::Value::from(INFRASTRUCTURE_KIND)))
-            && fields.contains(&(PEER_FIELD, short_id(SECOND_HOST_SEED)))
+        is_a_record_of(fields, SECOND_HOST_SEED)
     }
 
     async fn saved_within(
@@ -3185,6 +3219,152 @@ mod tests {
         let kept = second_scratch.saved_host(HOST_SEED).unwrap();
         assert_eq!(kept.origin, HostOrigin::Configured);
         assert!(kept.ts.is_some_and(|ts| ts >= FROZEN_CLOCK_SECONDS));
+    }
+
+    /// How long a host hears nothing of another before it looks for it, and how long from one such look to the next (point 6 of `spec/each-host-is-known-by-itself.md`).
+    const SPEC_SILENT_AFTER: Duration = Duration::from_secs(10);
+    const SPEC_LOOKED_FOR_EVERY: Duration = Duration::from_secs(30);
+    const NEIGHBOR_DOWN_EVENT: &str = "gossip.neighbor_down";
+
+    /// Two running hosts that each found the other at its address, the way between them open until the test closes it.
+    struct TwoHosts {
+        first: Bound,
+        second: Bound,
+        first_recorded: tokio::sync::mpsc::UnboundedReceiver<RecordedEvent>,
+        second_recorded: tokio::sync::mpsc::UnboundedReceiver<RecordedEvent>,
+        clock: ShiftedClock,
+        way_is_open: Arc<AtomicBool>,
+    }
+
+    impl TwoHosts {
+        /// Waits until each host has taken a record of the other.
+        async fn hear_each_other(&mut self) {
+            for (recorded, other) in [
+                (&mut self.first_recorded, SECOND_HOST_SEED),
+                (&mut self.second_recorded, HOST_SEED),
+            ] {
+                next_recorded_meeting(
+                    recorded,
+                    PAYLOAD_ACCEPTED,
+                    |fields| is_a_record_of(fields, other),
+                    HOST_LEARNED_WAIT,
+                )
+                .await
+                .or_fail_the_test();
+            }
+        }
+
+        /// Closes the way between the hosts: every connection between them ends, no relay answers, and neither finds the other where it looks, once each has seen the other go.
+        async fn part(&mut self) {
+            self.way_is_open.store(false, Ordering::SeqCst);
+            for (at, other) in [(&self.first, &self.second), (&self.second, &self.first)] {
+                at.fed_lookup
+                    .set_endpoint_info(iroh::EndpointAddr::from_parts(
+                        other.host,
+                        [TransportAddr::Relay(other.relay.clone())],
+                    ));
+            }
+            for connection in connections_open_with(
+                &self.first.register,
+                wire::WirePublicKey::from(self.second.host),
+            ) {
+                connection.close(0_u32.into(), b"the way is closed");
+            }
+            for recorded in [&mut self.first_recorded, &mut self.second_recorded] {
+                next_recorded_meeting(
+                    recorded,
+                    NEIGHBOR_DOWN_EVENT,
+                    |_fields| true,
+                    PEER_JOIN_WAIT,
+                )
+                .await
+                .or_fail_the_test();
+            }
+        }
+
+        /// Opens the way between the hosts again.
+        fn meet_again(&self) {
+            for (at, other) in [(&self.first, &self.second), (&self.second, &self.first)] {
+                at.fed_lookup.set_endpoint_info(other.endpoint.addr());
+            }
+            self.way_is_open.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Runs two hosts, the second of which names the first in its file, and has the test do what it does with them.
+    async fn with_two_hosts(tag: &str, test: impl AsyncFnOnce(&mut TwoHosts)) {
+        let first_scratch = Scratch::new(&format!("{tag}-first"));
+        first_scratch.configure_network();
+        first_scratch.certify(HOST_SEED);
+        let second_scratch = Scratch::new(&format!("{tag}-second"));
+        second_scratch.configure_network_with(vec![configured_host(HOST_SEED, SPEC_RELAY_URL)]);
+        second_scratch.certify(SECOND_HOST_SEED);
+        let (first_seen, second_seen) = (Seen::default(), Seen::default());
+        let (stop_first, first_stopped) = stopped_on_signal();
+        let (stop_second, second_stopped) = stopped_on_signal();
+        let (first_record, first_recorded) = recorded_events();
+        let (second_record, second_recorded) = recorded_events();
+        let clock = ShiftedClock::default();
+        let way_is_open = Arc::new(AtomicBool::new(true));
+        let check_relay = {
+            let way_is_open = Arc::clone(&way_is_open);
+            answered_by(move |_relay| std::future::ready(way_is_open.load(Ordering::SeqCst)))
+        };
+        let first_plan = Plan {
+            stopped: first_stopped,
+            monotonic: clock.monotonic(),
+            check_relay: Arc::clone(&check_relay),
+            ..Plan::new(HOST_SEED).reporting_to(first_record)
+        };
+
+        let ((_printed, first_outcome), ()) = tokio::join!(
+            Box::pin(run_planned(&first_scratch, first_plan, &first_seen)),
+            async {
+                let first = bound_host(&first_seen, 0).await;
+                let second_plan = Plan {
+                    domain: SECOND_DOMAIN,
+                    reachable: vec![first.endpoint.addr()],
+                    stopped: second_stopped,
+                    monotonic: clock.monotonic(),
+                    check_relay,
+                    ..Plan::new(SECOND_HOST_SEED).reporting_to(second_record)
+                };
+                let ((_printed, second_outcome), ()) = tokio::join!(
+                    Box::pin(run_planned(&second_scratch, second_plan, &second_seen)),
+                    async {
+                        let mut hosts = TwoHosts {
+                            first,
+                            second: bound_host(&second_seen, 0).await,
+                            first_recorded,
+                            second_recorded,
+                            clock,
+                            way_is_open,
+                        };
+                        test(&mut hosts).await;
+                        stop_second.send(()).unwrap();
+                    }
+                );
+                second_outcome.unwrap();
+                stop_first.send(()).unwrap();
+            }
+        );
+        first_outcome.unwrap();
+    }
+
+    /// Spec/each-host-is-known-by-itself.md, point 6: two hosts whose way to each other was closed for longer than a silence lasts hear each other again once it is open, though no session starts.
+    #[tokio::test]
+    async fn each_host_is_known_by_itself_6_two_hosts_that_lost_each_other_hear_each_other_again_once_the_way_is_open()
+     {
+        with_two_hosts("lost-each-other", async |hosts| {
+            hosts.hear_each_other().await;
+            hosts.part().await;
+            hosts.clock.move_forward(SPEC_SILENT_AFTER);
+            hosts.meet_again();
+            hosts.clock.move_forward(SPEC_LOOKED_FOR_EVERY);
+
+            hosts.hear_each_other().await;
+        })
+        .await;
     }
 
     #[tokio::test]

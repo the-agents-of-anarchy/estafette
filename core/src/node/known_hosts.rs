@@ -45,10 +45,14 @@ const LONGEST_PAUSE_BETWEEN_LOOKS: Duration = Duration::from_secs(30);
 /// The least time between two looks at once that changes of the member's own address bring.
 const LOOKS_BROUGHT_BY_A_MOVE_INTERVAL: Duration = Duration::from_secs(5);
 
-/// What a node knows of one host: what the configuration keeps of it, its relay among that, when its record was last taken, in the world's time, so that a silence the machine slept through counts, and what the newest word on its relay told.
+/// The time between two looks of a host for another it does not hear.
+const LOOKS_FOR_A_SILENT_HOST_INTERVAL: Duration = Duration::from_secs(30);
+
+/// What a node knows of one host: what the configuration keeps of it, its relay among that, when its record was last taken and when it was last looked for in the silence since, both in the world's time, so that a silence the machine slept through counts, and what the newest word on its relay told.
 struct KnownHost {
     kept: Host,
     heard: Option<WorldInstant>,
+    looked_for: Option<WorldInstant>,
     relay: RelayEntry,
 }
 
@@ -188,8 +192,35 @@ impl KnownHost {
         Self {
             kept,
             heard: None,
+            looked_for: None,
             relay: RelayEntry::UNSPOKEN_OF,
         }
+    }
+
+    /// When a node that listens since then counts as parted from this host, none for a host never heard by a node that does not listen yet.
+    fn parted_at(&self, listening_since: Option<WorldInstant>) -> Option<WorldInstant> {
+        self.heard
+            .or(listening_since)
+            .map(|since| since.later_by(PARTED_AFTER_NO_HOST_FOR))
+    }
+
+    /// The relay at which the host given, listening since then, looks for this one, and when it does next: once it is parted from it, and the interval after each look; none for the host itself, and none while a look is under way there.
+    fn next_look_by(
+        &self,
+        host: EndpointId,
+        listening_since: Option<WorldInstant>,
+        is_looked_at: &impl Fn(&RelayUrl) -> bool,
+    ) -> Option<(RelayUrl, WorldInstant)> {
+        let KnownHostAddress { id, relay } = known_host_address(&self.kept).ok()?;
+        if id == host || is_looked_at(&relay) {
+            return None;
+        }
+        let parted_at = self.parted_at(listening_since)?;
+        let due = self.looked_for.map_or(parted_at, |last| {
+            last.later_by(LOOKS_FOR_A_SILENT_HOST_INTERVAL)
+                .max(parted_at)
+        });
+        Some((relay, due))
     }
 
     /// Whether a record of this host heard now is the first after a silence long enough to part this member from it, or the first of all.
@@ -285,6 +316,7 @@ struct HeldHosts {
     secret: String,
     owner: String,
     hosts: Vec<KnownHost>,
+    listening_since: Option<WorldInstant>,
     looks_brought_by_a_move: Option<Instant>,
     keeping: NetworkKeeping,
     newer_than_file: bool,
@@ -325,6 +357,7 @@ impl KnownHosts {
                 secret,
                 owner,
                 hosts: hosts.into_iter().map(KnownHost::named).collect(),
+                listening_since: None,
                 looks_brought_by_a_move: None,
                 keeping: keeping.into(),
                 newer_than_file: false,
@@ -422,6 +455,67 @@ impl KnownHosts {
         due
     }
 
+    /// Notes that this node listens to the network from now on, so that the silence of a host never heard counts from here.
+    pub(crate) fn listen_from(&self, now: WorldInstant) {
+        self.held().listening_since = Some(now);
+    }
+
+    /// When the host next looks for another it does not hear, none while a look is under way at the relay of each.
+    pub(super) fn next_look_for_a_silent_host(
+        &self,
+        host: EndpointId,
+        is_looked_at: impl Fn(&RelayUrl) -> bool,
+    ) -> Option<WorldInstant> {
+        let held = self.held();
+        held.hosts
+            .iter()
+            .filter_map(|other| other.next_look_by(host, held.listening_since, &is_looked_at))
+            .map(|(_relay, due)| due)
+            .min()
+    }
+
+    /// The relay of every other host that the host is due to look for and at which no look is under way, each look beginning now.
+    pub(super) fn begin_looks_for_silent_hosts(
+        &self,
+        host: EndpointId,
+        now: WorldInstant,
+        is_looked_at: impl Fn(&RelayUrl) -> bool,
+    ) -> BTreeSet<RelayUrl> {
+        let mut held = self.held();
+        let listening_since = held.listening_since;
+        held.hosts
+            .iter_mut()
+            .filter_map(|other| {
+                let (relay, due) = other.next_look_by(host, listening_since, &is_looked_at)?;
+                (due <= now).then(|| {
+                    other.looked_for = Some(now);
+                    relay
+                })
+            })
+            .collect()
+    }
+
+    /// Every other host at the relay that the host is parted from.
+    pub(super) fn silent_hosts_at(
+        &self,
+        relay: &RelayUrl,
+        host: EndpointId,
+        now: WorldInstant,
+    ) -> Vec<EndpointId> {
+        let held = self.held();
+        held.hosts
+            .iter()
+            .filter(|other| {
+                other
+                    .parted_at(held.listening_since)
+                    .is_some_and(|parted_at| parted_at <= now)
+            })
+            .filter_map(|other| known_host_address(&other.kept).ok())
+            .filter(|other| other.id != host && other.relay == *relay)
+            .map(|other| other.id)
+            .collect()
+    }
+
     /// Applies the Infrastructure rows of spec 3.8 but for the relay map, which follows the known hosts, recording whether the record was taken and returning whether it ends a silence of every host: holds a record newer than its host's last, points the lookup at its address, and saves a host not known before or what an earlier save failed to keep, recording a save that failed.
     pub(crate) fn take_infrastructure(
         &self,
@@ -506,6 +600,7 @@ impl HeldHosts {
                 self.hosts.push(KnownHost {
                     kept: learned_host(record.host, record.relay.as_str(), record.ts, kept_heard),
                     heard: Some(heard),
+                    looked_for: None,
                     relay,
                 });
                 RecordVerdict::FromNewHost
@@ -513,6 +608,7 @@ impl HeldHosts {
             Some(host) => {
                 move_known_host(&mut host.kept, record.relay.as_str(), record.ts, kept_heard)?;
                 host.heard = Some(heard);
+                host.looked_for = None;
                 RecordVerdict::FromKnownHost
             }
         };
