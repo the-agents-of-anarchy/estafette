@@ -84,6 +84,13 @@ mod a_session_that_names_no_network {
     /// The option that gives a session its name.
     const NAME_OPTION: &str = "--name";
 
+    /// What a session is told of a name that no card here has and none here is near to.
+    fn no_card_has(name: &str) -> String {
+        format!(
+            "No card here has the name `{name}`. If {name} was a member before, tell your user, and do not join as {name}. If the name is new, call `join` again with `new: true`."
+        )
+    }
+
     /// The relay of a host that no process runs.
     const SILENT_RELAY: &str = "https://relay.estafette.invalid/";
 

@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 
 use crate::local_network::{AMY, BOB};
 use crate::mcp_server::{JOIN_TOOL, PRESENCE_WAIT, call_succeeded, here, join_arguments};
+use crate::member::Member;
+use crate::scratch_machine::Card;
 use crate::usual_line::told_beside_the_usual_line;
 use crate::way_out_through_a_web_proxy::NetworkBehindAWebProxy;
 
@@ -18,7 +20,20 @@ const SUPERSEDED_EVENT: &str = "process.superseded";
 /// The longest the earlier session takes to leave where the later one's dials close its gossip links: the 15 s of silence, a rebind and the 2 s over which it hears the later one, and as long again on a machine that runs other tests beside it.
 const SUPERSEDED_WITHIN: Duration = Duration::from_secs(45);
 /// What every tool but `inbox` answers in a session that has left to a later one of its key.
-const SUPERSEDED: &str = "This key is in use by a session that joined after this one, so this one has left the network. If that session is not you, tell the person who runs you.";
+const SUPERSEDED: &str = "This key is in use by a session that joined after this one, so this one has left the network. If that session is not you, tell your user. Once it has ended, this session can join again when its estafette server is started anew.";
+
+/// A later session that alone is handed the card's key, apart from the earlier one as on another machine, once the earlier one has left the network to it.
+#[track_caller]
+fn later_session_of(hosted: &NetworkBehindAWebProxy, card: &Card, earlier: &Member) -> Member {
+    let key = HandedKey::of(hosted.network.card_key(card));
+    let later = hosted.network.giving_only_during(|| {
+        hosted.network.set_variable(KEY_VARIABLE, key.text().into());
+        hosted.network.move_to_another_runtime_directory();
+        hosted.member_claiming(card)
+    });
+    earlier.wait_for_event(SUPERSEDED_EVENT, SUPERSEDED_WITHIN);
+    later
+}
 
 /// The texts of the messages in an answer of the inbox tool.
 fn texts_in(read: &Value) -> Vec<&str> {
@@ -44,11 +59,7 @@ fn doubled_key_decision_8_the_earlier_session_says_at_every_tool_that_it_left_an
     let to_the_earlier = bob.server_mut().send(AMY, "to the earlier");
     let listed_before = earlier.server_mut().call("peers", &json!({}));
 
-    let key = HandedKey::of(network.card_key(&amy_card));
-    network.set_variable(KEY_VARIABLE, key.text().into());
-    network.move_to_another_runtime_directory();
-    let mut later = hosted.member_claiming(&amy_card);
-    earlier.wait_for_event(SUPERSEDED_EVENT, SUPERSEDED_WITHIN);
+    let mut later = later_session_of(&hosted, &amy_card, &earlier);
 
     assert!(call_succeeded(&from_the_earlier), "{from_the_earlier}");
     assert!(call_succeeded(&to_the_earlier), "{to_the_earlier}");
@@ -97,4 +108,31 @@ fn doubled_key_decision_8_the_earlier_session_says_at_every_tool_that_it_left_an
             .all(|line| line.starts_with("writing the debug trace: ")),
         "{said_by_the_earlier}"
     );
+}
+
+#[test]
+fn doubled_key_decision_8_the_earlier_session_goes_on_telling_its_way_back_once_the_later_has_ended_and_its_server_started_anew_is_the_member()
+ {
+    let hosted = NetworkBehindAWebProxy::start_reached_directly("dk2");
+    let amy_card = hosted.network.create_card(AMY);
+    let mut earlier = hosted.member_claiming(&amy_card);
+    let mut bob = hosted.member_claiming(&hosted.network.create_card(BOB));
+    bob.server_mut().peer_within(AMY, PRESENCE_WAIT, here);
+    let mut later = later_session_of(&hosted, &amy_card, &earlier);
+
+    later.server_mut().end();
+    bob.server_mut()
+        .peer_within(AMY, PRESENCE_WAIT, |amy| !here(amy));
+    let told = earlier.server_mut().call("peers", &json!({}));
+    earlier.server_mut().end();
+    let mut started_anew = hosted.member_claiming(&amy_card);
+    bob.server_mut().peer_within(AMY, PRESENCE_WAIT, here);
+    let to_the_one_started_anew = bob.server_mut().send(AMY, "welcome back");
+
+    assert_eq!(told, json!({ "code": "superseded", "message": SUPERSEDED }));
+    assert!(
+        call_succeeded(&to_the_one_started_anew),
+        "{to_the_one_started_anew}"
+    );
+    assert_eq!(started_anew.inbox_bodies(), ["welcome back"]);
 }

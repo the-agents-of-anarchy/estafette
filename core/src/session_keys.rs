@@ -70,11 +70,11 @@ impl SessionKeys {
         }
     }
 
-    /// What an agent that chose its name by itself is told to do beside giving that name to `join`, empty where that is all.
-    pub(crate) const fn also_asked_for_a_chosen_name(&self) -> &'static str {
+    /// What an agent that was given no name does to have one for `join`: a handed key has its name already, which its user knows.
+    pub(crate) const fn way_to_a_name(&self) -> &'static str {
         match self {
-            Self::CardFiles(_) => ", and add `new: true`",
-            Self::Handed(_) => "",
+            Self::CardFiles(_) => "choose one that says what you do, and add `new: true`",
+            Self::Handed(_) => "ask your user which name this key has",
         }
     }
 }

@@ -68,8 +68,8 @@ pub struct SessionToCheck {
 
 /// Where a session started here gets its member's key.
 pub enum KeysOfASession {
-    /// From the card files of this machine.
-    CardFiles,
+    /// From the card files of this machine, whether the variable for a key is not set or is set and holds nothing or blanks alone, which the doctor tells and nothing else regards.
+    CardFiles { key_variable_is_blank: bool },
     /// From the variable for a key, told by its public key alone.
     Handed(PublicKey),
     /// From nowhere, since the variable for a key holds something else and no session starts.
@@ -79,17 +79,36 @@ pub enum KeysOfASession {
 impl KeysOfASession {
     /// The keys of a session with this environment, where a variable that is empty or holds blanks alone hands none.
     pub fn in_environment(environment: impl Fn(Variable) -> Option<OsString>) -> Self {
+        let key_variable_is_set = environment(KEY_VARIABLE).is_some();
         match HandedKey::in_environment(environment) {
-            Ok(None) => Self::CardFiles,
+            Ok(None) => Self::CardFiles {
+                key_variable_is_blank: key_variable_is_set,
+            },
             Ok(Some(key)) => Self::Handed(key.public_key()),
             Err(invalid) => Self::NoKey(invalid),
+        }
+    }
+
+    /// Judges what the variable for a key holds, none where it is not set.
+    fn verdict_on_the_variable(&self) -> Option<Verdict> {
+        match self {
+            Self::CardFiles {
+                key_variable_is_blank: false,
+            } => None,
+            Self::CardFiles {
+                key_variable_is_blank: true,
+            } => Some(Verdict::Passed(format!(
+                "`{KEY_VARIABLE}` is set and empty, so no key was handed in by it; a session started here joins by a card"
+            ))),
+            Self::Handed(public_key) => Some(handed_key_shown(public_key)),
+            Self::NoKey(invalid) => Some(Verdict::Failed(invalid.to_string())),
         }
     }
 
     /// Judges whom the session meets in a network that names no host: nobody with a handed key, and else those of its cards directory.
     fn reach_without_a_host(&self) -> Verdict {
         match self {
-            Self::CardFiles | Self::NoKey(_) => Verdict::Passed(sessions_meet_only_here()),
+            Self::CardFiles { .. } | Self::NoKey(_) => Verdict::Passed(sessions_meet_only_here()),
             Self::Handed(_) => Verdict::Failed(REACH_OF_A_HANDED_KEY_WITHOUT_A_HOST.to_owned()),
         }
     }
@@ -198,6 +217,12 @@ impl<'stream, Stream: Write> Report<'stream, Stream> {
             .map_err(DoctorError)
     }
 
+    /// Prints the line on the variable for a key where it is set.
+    fn record_the_variable_for_a_key(&mut self, keys: &KeysOfASession) -> Result<(), DoctorError> {
+        keys.verdict_on_the_variable()
+            .map_or(Ok(()), |verdict| self.record(Check::HandedKey, &verdict))
+    }
+
     /// The exit status of the whole report: failure when any check failed.
     const fn exit_status(&self) -> ExitStatus {
         if self.any_failed {
@@ -227,15 +252,12 @@ pub async fn run(
         SettledNetwork::Existing(served) => served,
         SettledNetwork::New(first) => {
             report.record(Check::ConfigurationFile, &no_network_yet(first))?;
+            report.record_the_variable_for_a_key(&to_check.keys)?;
             match &to_check.keys {
-                KeysOfASession::CardFiles => {}
-                KeysOfASession::Handed(public_key) => {
-                    report.record(Check::HandedKey, &handed_key_shown(public_key))?;
+                KeysOfASession::Handed(_) => {
                     report.record(Check::KnownRelays, &to_check.keys.reach_without_a_host())?;
                 }
-                KeysOfASession::NoKey(invalid) => {
-                    report.record(Check::HandedKey, &Verdict::Failed(invalid.to_string()))?;
-                }
+                KeysOfASession::CardFiles { .. } | KeysOfASession::NoKey(_) => {}
             }
             return Ok(report.exit_status());
         }
@@ -246,8 +268,9 @@ pub async fn run(
         Check::ConfigurationFile,
         &configuration_file_verdict(directories, filesystem, &config_path, served),
     )?;
+    report.record_the_variable_for_a_key(&to_check.keys)?;
     let cards_held = match &to_check.keys {
-        KeysOfASession::CardFiles => {
+        KeysOfASession::CardFiles { .. } => {
             record_card_checks(
                 &mut report,
                 directories,
@@ -258,14 +281,7 @@ pub async fn run(
             )
             .await?
         }
-        KeysOfASession::Handed(public_key) => {
-            report.record(Check::HandedKey, &handed_key_shown(public_key))?;
-            Vec::new()
-        }
-        KeysOfASession::NoKey(invalid) => {
-            report.record(Check::HandedKey, &Verdict::Failed(invalid.to_string()))?;
-            Vec::new()
-        }
+        KeysOfASession::Handed(_) | KeysOfASession::NoKey(_) => Vec::new(),
     };
     let (relays, hosts) = known_relays_verdict(
         served,
@@ -281,7 +297,9 @@ pub async fn run(
     let nobody_seen = match hosts {
         HostsFound::NoneNamed => match &to_check.keys {
             KeysOfASession::Handed(_) => return Ok(report.exit_status()),
-            KeysOfASession::CardFiles | KeysOfASession::NoKey(_) => NOBODY_ELSE_SEEN.to_owned(),
+            KeysOfASession::CardFiles { .. } | KeysOfASession::NoKey(_) => {
+                NOBODY_ELSE_SEEN.to_owned()
+            }
         },
         HostsFound::SomeAnswering if !cards_held.is_empty() => {
             nobody_seen_beside_held_cards(&cards_held)
@@ -1043,7 +1061,9 @@ mod tests {
                     network: SettledNetwork::Existing(NetworkToServe::configured_here(
                         NETWORK_NAME.parse().unwrap(),
                     )),
-                    keys: KeysOfASession::CardFiles,
+                    keys: KeysOfASession::CardFiles {
+                        key_variable_is_blank: false,
+                    },
                 },
                 &self.directories,
                 &OperatingSystemFilesystem::of_this_process().unwrap(),

@@ -198,6 +198,18 @@ impl LocalNetwork {
             .push((name, value));
     }
 
+    /// Does the work and takes back what it gave the later runs of the binary, which run again as those before it.
+    #[cfg(feature = "relay")]
+    pub fn giving_only_during<Done>(&self, work: impl FnOnce() -> Done) -> Done {
+        let given_before = self.machine.given_variables.borrow().len();
+        let done = work();
+        self.machine
+            .given_variables
+            .borrow_mut()
+            .truncate(given_before);
+        done
+    }
+
     /// Gives every later run of the binary a runtime directory of its own, as a container has, where no session before it holds a key.
     #[cfg(feature = "relay")]
     pub fn move_to_another_runtime_directory(&self) {

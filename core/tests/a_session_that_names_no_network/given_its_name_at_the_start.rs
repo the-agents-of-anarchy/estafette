@@ -2,9 +2,6 @@
 
 use super::*;
 
-/// What `join` says of a name without a card.
-const CARDLESS_REFUSAL: &str = "No card here has the name ana. If you were given ana and it is new, call `join` again with `new: true`, which makes its card.";
-
 #[test]
 fn reads_in_the_help_what_the_name_does_one_plugin_a_harness_decision_18() {
     let home = Home::empty("named-help");
@@ -37,6 +34,7 @@ fn is_refused_a_name_that_is_none_as_a_usage_error_before_it_makes_anything_one_
 fn whose_name_has_no_card_goes_on_unjoined_makes_none_and_says_why_in_one_line_and_to_the_next_call_one_plugin_a_harness_decision_18()
  {
     let home = Home::empty("named-cardless");
+    let refusal = no_card_has("ana");
     let mut session = home.start_session("session", &[NAME_OPTION, "ana"]);
 
     session.shake_hands();
@@ -47,14 +45,14 @@ fn whose_name_has_no_card_goes_on_unjoined_makes_none_and_says_why_in_one_line_a
         [
             json!({
                 "code": "not_joined",
-                "message": format!("This session was started to join as ana and did not: {CARDLESS_REFUSAL} `join` is open to you.")
+                "message": format!("This session was started to join as ana and did not: {refusal} `join` is open to you.")
             }),
             json!({ "code": "not_joined", "message": "Join first, with the name you were given." }),
         ]
     );
     assert_eq!(
         session.standard_error(),
-        format!("{LOCAL_CREATED}did not join as ana at the start: {CARDLESS_REFUSAL}\n")
+        format!("{LOCAL_CREATED}did not join as ana at the start: {refusal}\n")
     );
     assert_eq!(home.run(&["list-cards", LOCAL]).stdout, b"");
     session.take_a_new_card_as("ana");

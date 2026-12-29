@@ -82,7 +82,7 @@ fn act_for(in_the_way: &InTheWay) -> String {
 fn no_card_named(name: &str) -> Value {
     json!({
         "code": "name_unknown",
-        "message": format!("No card here has the name {name}. If you were given {name} and it is new, call `join` again with `new: true`, which makes its card.")
+        "message": no_card_has(name)
     })
 }
 

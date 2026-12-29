@@ -795,13 +795,13 @@ impl ServerHandler for Server {
     }
 }
 
-/// What `initialize` tells an agent, as decision 18 of spec/five-tools.md words it, with what the keys of its session ask for a name it chose.
+/// What `initialize` tells an agent, as decision 18 of spec/five-tools.md words it, with the way to a name that the keys of its session leave to an agent that was given none.
 fn instructions_to_a_session_with(keys: &SessionKeys) -> String {
     format!(
-        "estafette carries text messages between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, choose one that says what you do{}.\n\n\
+        "estafette carries text messages between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, {}.\n\n\
     A message arrives only while both of you are here, and nothing waits for one who is away. `delivered` means that the member's estafette has it, not that it was read; what was not delivered, nobody has kept but you.\n\n\
     Unless messages appear to you by themselves, read `inbox` whenever you pause.",
-        keys.also_asked_for_a_chosen_name()
+        keys.way_to_a_name()
     )
 }
 
@@ -1831,6 +1831,7 @@ pub mod tests {
     use crate::dirs::{
         CardsDirectoryOverride, Directories, DirectoryFilesystem, OperatingSystemFilesystem,
     };
+    use crate::errors::tests::{SPEC_SUPERSEDED, told_that_no_card_has};
     use crate::event::Event;
     use crate::event::test_fixtures::ENTRY_CREATED;
     use crate::inbox::buffer::ReceivedMessage;
@@ -3500,22 +3501,10 @@ pub mod tests {
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
 
-        for (name, message) in [
-            (
-                "bne",
-                "No card here has the name bne. Near it is: ben. If you were given bne and it is new, call `join` again with `new: true`, which makes its card.",
-            ),
-            (
-                "sarah",
-                "No card here has the name sarah. If you were given sarah and it is new, call `join` again with `new: true`, which makes its card.",
-            ),
-        ] {
+        for (name, near) in [("bne", " Near it is: ben."), ("sarah", "")] {
             let refused = client.answer("join", json!({ "name": name })).await;
 
-            assert_eq!(
-                refused,
-                json!({ "code": "name_unknown", "message": message })
-            );
+            assert_eq!(refused, told_that_no_card_has(name, near));
             assert!(!machine.card_path(name).exists(), "{name}");
         }
     }
@@ -4052,7 +4041,7 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn a_key_is_handed_in_a_server_handed_a_key_tells_of_no_card_where_one_with_card_files_does()
+    async fn a_key_is_handed_in_point_7a_a_server_handed_a_key_has_a_nameless_agent_ask_for_the_keys_name_and_choose_none()
      {
         let _slot = node_slot().await;
         let machine = Machine::new("key-words");
@@ -4069,7 +4058,7 @@ pub mod tests {
 
         assert_eq!(
             response["result"]["instructions"],
-            "estafette carries text messages between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, choose one that says what you do.\n\nA message arrives only while both of you are here, and nothing waits for one who is away. `delivered` means that the member's estafette has it, not that it was read; what was not delivered, nobody has kept but you.\n\nUnless messages appear to you by themselves, read `inbox` whenever you pause."
+            "estafette carries text messages between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, ask your user which name this key has.\n\nA message arrives only while both of you are here, and nothing waits for one who is away. `delivered` means that the member's estafette has it, not that it was read; what was not delivered, nobody has kept but you.\n\nUnless messages appear to you by themselves, read `inbox` whenever you pause."
         );
         assert_eq!(
             joined,
@@ -4394,10 +4383,7 @@ pub mod tests {
             &Machine::new("name-cardless"),
             &[(
                 json!({ "name": "ami" }),
-                json!({
-                    "code": "name_unknown",
-                    "message": "No card here has the name ami. Near it is: amy. If you were given ami and it is new, call `join` again with `new: true`, which makes its card."
-                }),
+                told_that_no_card_has("ami", " Near it is: amy."),
             )],
         )
         .await;
@@ -7035,7 +7021,6 @@ pub mod tests {
     /// The span between two words of a later session that shows an earlier one that it lives.
     const SPEC_HEARD_OVER: Duration = Duration::from_millis(2000);
     const SUPERSEDED: &str = "process.superseded";
-    const SPEC_SUPERSEDED: &str = "This key is in use by a session that joined after this one, so this one has left the network. If that session is not you, tell the person who runs you.";
     const ADDRESS_OF_THE_LATER_SESSION: &str = "203.0.113.20:4433";
     /// How long after the earlier session the later one joined, as it tells: chosen, longer than a test takes to have the earlier one join.
     const JOINED_LATER_BY_MS: u64 = 60_000;

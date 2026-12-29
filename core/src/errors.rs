@@ -434,7 +434,7 @@ impl ErrorCode {
             Self::CardNotReplaced(refusal) => Cow::Owned(format!("{refusal} {NOTHING_CHANGED}")),
             Self::KeyWasHanded => Cow::Borrowed(JOIN_BY_THE_HANDED_KEY),
             Self::Superseded => Cow::Borrowed(
-                "This key is in use by a session that joined after this one, so this one has left the network. If that session is not you, tell the person who runs you.",
+                "This key is in use by a session that joined after this one, so this one has left the network. If that session is not you, tell your user. Once it has ended, this session can join again when its estafette server is started anew.",
             ),
             Self::OwnPortHeld { network, held } => Cow::Owned(format!(
                 "{} If your own session on it just ended, call `join` again, without `new`, in {} seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`.",
@@ -496,7 +496,7 @@ fn already_joined_message(name: &Handle) -> String {
     )
 }
 
-/// What is told of a name that no card here has, with the names near it and how to make its card.
+/// What is told of a name that no card here has, with the names near it, what to do where the name was a member's before, and how a new name gets its card.
 fn name_unknown_message(name: &Handle, near: &[Handle]) -> String {
     let name = name.as_str();
     let near = match near {
@@ -512,7 +512,7 @@ fn name_unknown_message(name: &Handle, near: &[Handle]) -> String {
         ),
     };
     format!(
-        "No card here has the name {name}.{near} If you were given {name} and it is new, call `join` again with `new: true`, which makes its card."
+        "No card here has the name `{name}`.{near} If {name} was a member before, tell your user, and do not join as {name}. If the name is new, call `join` again with `new: true`."
     )
 }
 
@@ -532,7 +532,7 @@ pub mod tests {
 
     use super::*;
     use crate::shown_card::CardFault;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     /// The command for the network of that name in a run that keeps its cards in the default directory.
     pub fn doctor_of_the_default_cards(network: &str) -> DoctorCommand {
@@ -540,6 +540,19 @@ pub mod tests {
             network: network.parse().unwrap(),
             cards_directory_option: String::new(),
         }
+    }
+
+    /// What a session reads that has left the network to a later one of its key, as part 7 of spec/what-estafette-is-handed.md words it.
+    pub const SPEC_SUPERSEDED: &str = "This key is in use by a session that joined after this one, so this one has left the network. If that session is not you, tell your user. Once it has ended, this session can join again when its estafette server is started anew.";
+
+    /// What an agent reads of a name that no card here has, with the sentence on the names near it, empty where none is.
+    pub fn told_that_no_card_has(name: &str, near: &str) -> Value {
+        json!({
+            "code": "name_unknown",
+            "message": format!(
+                "No card here has the name `{name}`.{near} If {name} was a member before, tell your user, and do not join as {name}. If the name is new, call `join` again with `new: true`."
+            )
+        })
     }
 
     /// Asserts the code and the message an agent reads of the error.
@@ -660,7 +673,7 @@ pub mod tests {
                     near: vec!["sarah".parse().unwrap(), "tara".parse().unwrap()],
                 },
                 "name_unknown",
-                "No card here has the name sara. Near it are: sarah, tara. If you were given sara and it is new, call `join` again with `new: true`, which makes its card.",
+                "No card here has the name `sara`. Near it are: sarah, tara. If sara was a member before, tell your user, and do not join as sara. If the name is new, call `join` again with `new: true`.",
             ),
             (
                 ErrorCode::NameInUse(KeySource::CardFile),
@@ -747,12 +760,9 @@ pub mod tests {
     }
 
     #[test]
-    fn doubled_key_decision_8_a_session_that_left_to_a_later_one_is_told_so_and_whom_to_tell() {
-        assert_renders(
-            &ErrorCode::Superseded,
-            "superseded",
-            "This key is in use by a session that joined after this one, so this one has left the network. If that session is not you, tell the person who runs you.",
-        );
+    fn doubled_key_decision_8_a_session_that_left_to_a_later_one_is_told_so_whom_to_tell_and_its_way_back()
+     {
+        assert_renders(&ErrorCode::Superseded, "superseded", SPEC_SUPERSEDED);
     }
 
     #[test]

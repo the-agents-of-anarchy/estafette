@@ -312,6 +312,8 @@ fn is_refused_a_new_name_and_a_second_one_and_answered_alike_when_it_asks_again(
 
 /// What the key's variable holds where it hands no key.
 const NO_KEY_HANDED: [&str; 2] = ["", " \n"];
+/// The doctor's line on a variable that is set and hands no key.
+const NO_KEY_HANDED_IN: &str = "key\tpass\t`ESTAFETTE_KEY` is set and empty, so no key was handed in by it; a session started here joins by a card";
 
 #[test]
 fn is_a_session_with_card_files_where_the_key_variable_is_empty_or_holds_blanks_alone() {
@@ -722,21 +724,46 @@ fn is_told_by_the_doctor_of_its_key_and_that_it_meets_nobody_before_any_network_
 }
 
 #[test]
-fn has_the_doctor_check_the_cards_where_the_variable_holds_nothing_or_blanks_as_where_it_is_not_set()
+fn is_told_by_the_doctor_that_no_key_was_handed_in_where_the_variable_holds_nothing_or_blanks_and_else_what_it_says_where_it_is_not_set()
  {
     for text in NO_KEY_HANDED {
         let home = Home::with_a_network_and_no_card("key-doctor-empty");
-        let unset = home.diagnosed(&[]);
+        let (code_unset, unset) = home.diagnosed(&[]);
         let home = home.with_the_key_variable_at(text);
 
-        let without_a_key = home.diagnosed(&[]);
+        let (code, report) = home.diagnosed(&[]);
 
-        assert_eq!(without_a_key, unset, "{text:?}");
+        assert_eq!(line_on(&report, "key"), Some(NO_KEY_HANDED_IN), "{text:?}");
         assert_eq!(
-            checks_of(&without_a_key.1),
-            ["config", "cards", "sidecars", "relays", "peers"],
+            checks_of(&report),
+            ["config", "key", "cards", "sidecars", "relays", "peers"],
             "{text:?}"
         );
+        assert_eq!(
+            report.replace(&format!("{NO_KEY_HANDED_IN}\n"), ""),
+            unset,
+            "{text:?}"
+        );
+        assert_eq!(code, code_unset, "{text:?}");
+    }
+}
+
+#[test]
+fn is_told_by_the_doctor_that_no_key_was_handed_in_before_any_network_is_here_and_fails_nothing_by_it()
+ {
+    for text in NO_KEY_HANDED {
+        let home = Home::empty("key-doctor-first-empty").with_the_key_variable_at(text);
+
+        let (code, report) = home.diagnosed(&[]);
+
+        assert_eq!(
+            report,
+            format!(
+                "config\tpass\tno network is here yet: the first session that joins makes `local`\n{NO_KEY_HANDED_IN}\n"
+            ),
+            "{text:?}"
+        );
+        assert_eq!(code, Some(0), "{text:?}");
     }
 }
 
