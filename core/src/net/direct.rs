@@ -2225,10 +2225,22 @@ pub(crate) mod tests {
 
     /// Binds the node of the seed, holding every connection its endpoint lets through in the register.
     async fn bind_node_holding(seed: u8, connections: HeldConnections) -> NodeEndpoint {
+        bind_node_with_relays(seed, connections, Vec::new()).await
+    }
+
+    /// Binds the node of the seed with the relays, holding every connection its endpoint lets through in the register.
+    async fn bind_node_with_relays(
+        seed: u8,
+        connections: HeldConnections,
+        relays: Vec<iroh::RelayUrl>,
+    ) -> NodeEndpoint {
         NodeEndpoint::bind(
             SecretKey::from_bytes(&[seed; KEY_LEN]),
             *keys().gate_key(),
-            crate::net::way_to_relays::WayOut::default(),
+            crate::net::way_to_relays::WayOut {
+                relays,
+                way_to_relays: Arc::default(),
+            },
             |nonce: &mut [u8; KEY_LEN]| *nonce = [0; KEY_LEN],
             |_reason| {},
             connections,
@@ -3648,37 +3660,21 @@ pub(crate) mod tests {
     async fn dialed_over_a_loopback_relay_alone() -> RelayDialedLink {
         let (relay, relay_address) = local_relay().await;
         let (this_record, this_side) = recorded_events();
-        let this_node = NodeEndpoint::bind(
-            SecretKey::from_bytes(&[SERVER_SEED; KEY_LEN]),
-            *keys().gate_key(),
-            crate::net::way_to_relays::WayOut {
-                relays: vec![relay_address.clone()],
-                way_to_relays: Arc::default(),
-            },
-            |nonce: &mut [u8; KEY_LEN]| *nonce = [0; KEY_LEN],
-            |_reason| {},
+        let this_node = bind_node_with_relays(
+            SERVER_SEED,
             HeldConnections::new(
                 Arc::new(RuntimeClock),
                 super::super::endpoint::TransportRecord::new(this_record, test_salt()),
             ),
-            crate::net::placement::EndpointPlacement::default(),
+            vec![relay_address.clone()],
         )
-        .await
-        .unwrap();
-        let peer_node = NodeEndpoint::bind(
-            SecretKey::from_bytes(&[CLIENT_SEED; KEY_LEN]),
-            *keys().gate_key(),
-            crate::net::way_to_relays::WayOut {
-                relays: vec![relay_address.clone()],
-                way_to_relays: Arc::default(),
-            },
-            |nonce: &mut [u8; KEY_LEN]| *nonce = [0; KEY_LEN],
-            |_reason| {},
+        .await;
+        let peer_node = bind_node_with_relays(
+            CLIENT_SEED,
             unrecorded_register(),
-            crate::net::placement::EndpointPlacement::default(),
+            vec![relay_address.clone()],
         )
-        .await
-        .unwrap();
+        .await;
         this_node.replace_address(iroh::EndpointAddr::from_parts(
             peer_node.endpoint().id(),
             [iroh::TransportAddr::Relay(relay_address.clone())],
