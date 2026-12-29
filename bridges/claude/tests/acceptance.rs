@@ -2691,12 +2691,21 @@ fn one_plugin_a_harness_18_the_hook_a_person_writes_into_the_settings_runs_at_th
     );
 }
 
-/// Runs each hook it reads as Claude Code does, one line saying whether to go on beside it and the next holding its command, says in its turn each line it is told to, and ends once no more can come.
+/// Runs each hook it reads as Claude Code does, one line saying whether to go on beside it and the next holding its command, with the input it was given last, says in its turn each line it is told to, and ends once no more can come.
 const STAND_IN_FOR_CLAUDE_CODE: &str = r#"
 while read -r way && IFS= read -r line; do
   case $way in
-  async) sh -c "$line" & ;;
-  waited-for) sh -c "$line" </dev/null ;;
+  given) input=$line ;;
+  async)
+    sh -c "$line" <<INPUT &
+$input
+INPUT
+    ;;
+  waited-for)
+    sh -c "$line" <<INPUT
+$input
+INPUT
+    ;;
   say) printf '%s\n' "$line" ;;
   esac
 done
@@ -2751,13 +2760,33 @@ impl StandInSession {
 
     /// Has the stand-in run its hooks of a session start of the kind.
     fn starts_by(&mut self, start: &str) -> io::Result<()> {
+        self.runs_its_hooks_of(start, &format!(r#"{{"source":"{start}"}}"#), |hook| {
+            if hook.is_async { "async" } else { "waited-for" }
+        })
+    }
+
+    /// Has the stand-in run its hooks of a start of the kind for a subagent of the session, waiting for each, since one that starts no bridge ends.
+    fn has_a_subagent_start_by(&mut self, start: &str) -> io::Result<()> {
+        self.runs_its_hooks_of(
+            start,
+            &format!(r#"{{{FIELDS_OF_A_SUBAGENT},"source":"{start}"}}"#),
+            |_hook| "waited-for",
+        )
+    }
+
+    fn runs_its_hooks_of(
+        &mut self,
+        start: &str,
+        input: &str,
+        way_to_run: impl Fn(&ShippedHook) -> &'static str,
+    ) -> io::Result<()> {
         let hooks = self
             .hooks
             .as_mut()
             .ok_or_else(|| io::Error::other("the session has ended"))?;
+        writeln!(hooks, "given\n{input}")?;
         for hook in shipped_hooks(&self.hooks_file, SESSION_START, start)? {
-            let way = if hook.is_async { "async" } else { "waited-for" };
-            writeln!(hooks, "{way}\n{}", hook.line)?;
+            writeln!(hooks, "{}\n{}", way_to_run(&hook), hook.line)?;
         }
         Ok(())
     }
@@ -3003,6 +3032,28 @@ fn every_later_start_in_a_session_leaves_the_bridge_of_its_first() {
 
         session.wait_until_its_bridges_are(&first).unwrap();
     }
+}
+
+#[test]
+fn a_subagents_starts_add_no_bridge_to_that_of_its_session_and_end_none() {
+    let mut session = StandInSession::with_the_hooks_of(SHIPPED_PLUGIN_HOOKS).unwrap();
+    session.starts_by(NEW_SESSION).unwrap();
+    wait_until_the_bridge_serves(&session.fixture, session.pid).unwrap();
+    let bridge_of_the_session = session.bridges().unwrap();
+
+    for start in [NEW_SESSION, "resume", "compact"] {
+        session.has_a_subagent_start_by(start).unwrap();
+    }
+    let read = session.read_by_the_model_up_to_the_first_prompt().unwrap();
+
+    assert_eq!(read, format!("{THE_FIRST_PROMPT}\n"));
+    assert_eq!(session.bridges().unwrap(), bridge_of_the_session);
+    let bridges_ever_started = bridge_events_lines(&session.fixture.traces_directory().unwrap())
+        .unwrap()
+        .iter()
+        .filter(|line| line.event == BRIDGE_STARTED_EVENT)
+        .count();
+    assert_eq!(bridges_ever_started, 1);
 }
 
 #[test]
