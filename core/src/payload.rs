@@ -342,6 +342,7 @@ impl MacCarrying for Request {
             Self::Message(message) => message.mac,
             Self::Probe(probe) => probe.mac,
             Self::Introduce(introduce) => introduce.mac,
+            Self::File(file) => file.mac,
         }
     }
 
@@ -350,6 +351,7 @@ impl MacCarrying for Request {
             Self::Message(message) => message.mac = mac,
             Self::Probe(probe) => probe.mac = mac,
             Self::Introduce(introduce) => introduce.mac = mac,
+            Self::File(file) => file.mac = mac,
         }
         self
     }

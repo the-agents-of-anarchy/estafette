@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -11,7 +12,7 @@ use iroh::endpoint::{Connection, RelayStatus};
 use iroh::{EndpointAddr, EndpointId, SecretKey, Watcher};
 use iroh_gossip::{ALPN as GOSSIP_ALPN, Gossip};
 use tokio::sync::{Notify, SetOnce, mpsc, oneshot};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, spawn_blocking};
 use tokio::time::Instant;
 
 use super::addresses::{endpoint_id, lookup_replaced_event, replace_lookup_entry};
@@ -31,20 +32,22 @@ use super::payload_records::{
 };
 use super::peer_rows::PeerRows;
 use super::relay_loss::{RelayLooks, RelayLossWatch, RelayWord, home_relays};
-use super::taken_messages::TakenMessages;
+use super::taken_transfers::TakenTransfers;
 use crate::card::PublicMapping;
 use crate::clock::{MonotonicClock, MonotonicTime, WorldInstant, deadline_reached, later_by};
 use crate::config::NetworkConfig;
 use crate::crypto::NetworkKeys;
 use crate::dirs::OperatingSystemFilesystem;
 use crate::errors::DoctorCommand;
-use crate::event::{Event, ProcessEvent, RunRecord};
+use crate::event::{Event, InboxEvent, ProcessEvent, RunRecord};
+use crate::file_name::FileName;
 use crate::handle::{AnnouncedHandle, LocalHandle};
 use crate::inbox::buffer::ReceivedMessage;
 use crate::inbox::socket::{Attached, InboxSocket};
 use crate::keys::{parse_network_secret, parse_public_key};
 use crate::net::direct::{
-    ClientTimeouts, DirectClient, DirectError, DirectHost, DirectServer, HeldConnections,
+    AckRefusal, ClientTimeouts, DirectClient, DirectError, DirectHost, DirectServer,
+    HeldConnections,
 };
 use crate::net::endpoint::{
     BoundEndpoint, CounterSnapshot, DIRECT_ALPN, LocationKind, NodeEndpoint, RebindCause,
@@ -59,12 +62,14 @@ use crate::peers::{
     ContactSucceeded, Effect, FailedContactKind, MetMember, Operated, Peer, WordsTaken,
     announced_sender_handle,
 };
+use crate::received_files::ReceivedFiles;
 use crate::session_start::NetworkKeeping;
 use crate::shown_card::{CardRefused, LinkedCard};
 use crate::stream_items::{Stream, StreamExt};
+use crate::transfer::Envelope;
 use crate::wire::{
-    self, Addr, Departure, Introduce, IntroduceAck, Message, Nonce, Payload, Presence,
-    PresenceRequest, Unreachable, Version,
+    self, Addr, Departure, Introduce, IntroduceAck, Message, MessageId, Nonce, Payload, Presence,
+    PresenceRequest, SentFile, Unreachable, Version,
 };
 pub use gossip_neighbors::GossipNeighbors;
 use rebind::{DEAF_TIMEOUT, EndedLook, Rebinding};
@@ -165,6 +170,8 @@ pub struct NodeEffects {
     pub report: RunRecord,
     /// The inbox socket that started with the process.
     pub inbox: Arc<InboxSocket>,
+    /// Where the files that arrive are kept.
+    pub received_files: ReceivedFiles,
     /// What answers at a relay's URL, `relay_check_as_a_member` in production; the node gives it the bound of a look.
     pub probe_relay: RelayCheck,
     /// Reads the keys of this machine's cards of the network, for a node that meets the others by dialing those cards; none for a node that meets them through hosts.
@@ -469,13 +476,15 @@ pub(super) struct NodeState {
     own_handle: OnceLock<LocalHandle>,
     client: Arc<DirectClient>,
     inbox: Arc<InboxSocket>,
+    received_files: ReceivedFiles,
+    report: RunRecord,
     attached: Attached,
     clock: Clock,
     to_loop: mpsc::UnboundedSender<LoopEvent>,
     ending: SetOnce<Ending>,
     rows: PeerRows,
     may_hold_a_neighbor: AtomicBool,
-    taken_messages: TakenMessages,
+    taken_transfers: TakenTransfers,
 }
 
 /// A stop once begun, whether its departure wait has ended, so that no wait ends before a stop begins, and whether a session that joined after this one was heard under its key since.
@@ -519,13 +528,15 @@ impl NodeState {
             own_handle: OnceLock::new(),
             client,
             inbox: Arc::clone(&effects.inbox),
+            received_files: effects.received_files.clone(),
+            report: Arc::clone(&effects.report),
             attached: effects.inbox.attached(),
             clock: Arc::clone(&effects.clock),
             to_loop,
             ending: SetOnce::new(),
             rows: PeerRows::new(own_card, held_connections, Arc::clone(&effects.report)),
             may_hold_a_neighbor: AtomicBool::new(false),
-            taken_messages: TakenMessages::default(),
+            taken_transfers: TakenTransfers::default(),
         }
     }
 
@@ -653,11 +664,11 @@ impl NodeState {
         drop(self.to_loop.send(event));
     }
 
-    /// Applies a validated Message to the table and returns the handle this node names its sender by, or none when its announced handle does not match.
-    fn take_message(
+    /// Applies what stands on a validated Message or file to the table and returns the handle this node names its sender by, or none when its announced handle does not match.
+    fn take_envelope(
         &self,
         sender: wire::WirePublicKey,
-        message: &Message,
+        message: Envelope<'_>,
         now_ms: u64,
     ) -> Option<LocalHandle> {
         announced_sender_handle(message)?;
@@ -672,6 +683,42 @@ impl NodeState {
         self.hand_to_loop(LoopEvent::Effects { effects });
         from
     }
+
+    /// Writes the file of the transfer on a thread of its own, so that no other request waits for the disk, and then tells the inbox of it as of a message from its sender, or records why it could not be written.
+    async fn keep_and_tell(
+        &self,
+        from: LocalHandle,
+        transfer: MessageId,
+        sent_at: u64,
+        name: FileName,
+        contents: Vec<u8>,
+    ) -> Result<(), AckRefusal> {
+        let files = self.received_files.clone();
+        let kept = spawn_blocking(move || files.keep(transfer, &name, &contents))
+            .await
+            .unwrap_or_else(|unfinished| Err(unfinished.into()));
+        match kept {
+            Ok(path) => {
+                let _attached = self.inbox.publish(ReceivedMessage {
+                    id: transfer,
+                    body: line_of_a_file(&from, &path),
+                    from: from.as_str().to_owned(),
+                    sent_at,
+                    received_at: self.now_ms(),
+                });
+                Ok(())
+            }
+            Err(cause) => {
+                (self.report)(InboxEvent::FileNotWritten { transfer, cause }.into());
+                Err(AckRefusal::NotWritten)
+            }
+        }
+    }
+}
+
+/// The one line by which a member learns of a file that arrived, where a message's text stands.
+fn line_of_a_file(from: &LocalHandle, path: &Path) -> String {
+    format!("{} sent you a file: {}", from.as_str(), path.display())
 }
 
 impl DirectHost for Arc<NodeState> {
@@ -689,10 +736,11 @@ impl DirectHost for Arc<NodeState> {
 
     fn receive_message(&self, sender: wire::WirePublicKey, message: Message) -> bool {
         let now_ms = self.now_ms();
-        let Some(from) = self.take_message(sender, &message, now_ms) else {
+        let Some(from) = self.take_envelope(sender, Envelope::from(&message), now_ms) else {
             return self.is_attached();
         };
-        if !self.taken_messages.note_if_new(sender, message.id, now_ms) {
+        let taking = self.taken_transfers.taking_of(sender, message.id, now_ms);
+        if taking.set(Ok(())).is_err() {
             return self.is_attached();
         }
         self.inbox.publish(ReceivedMessage {
@@ -702,6 +750,28 @@ impl DirectHost for Arc<NodeState> {
             sent_at: message.sent_at,
             received_at: now_ms,
         })
+    }
+
+    async fn receive_file(
+        &self,
+        sender: wire::WirePublicKey,
+        file: SentFile,
+    ) -> Result<bool, AckRefusal> {
+        let now_ms = self.now_ms();
+        let name =
+            FileName::try_from(file.name.as_str()).map_err(|_no_name| AckRefusal::Refused)?;
+        let from = self
+            .take_envelope(sender, Envelope::from(&file), now_ms)
+            .ok_or(AckRefusal::Refused)?;
+        let taking = self.taken_transfers.taking_of(sender, file.id, now_ms);
+        let taken = taking
+            .get_or_init(|| self.keep_and_tell(from, file.id, file.sent_at, name, file.contents))
+            .await;
+        (*taken).map(|()| self.is_attached())
+    }
+
+    fn has_arrived(&self, sender: wire::WirePublicKey, transfer: MessageId) -> bool {
+        self.taken_transfers.has(sender, transfer)
     }
 
     fn receive_introduce(&self, sender: wire::WirePublicKey, introduce: Introduce) -> IntroduceAck {
@@ -2152,6 +2222,31 @@ pub(super) mod tests {
             crate::test_slots::slots_of_this_machine(NODE_TESTS_AT_ONCE_ON_GITHUBS_RUNNER)
         });
 
+    /// The directories of every member whose files stand beneath the root.
+    fn directories_in(root: &Path) -> Directories {
+        let base = root.to_owned();
+        let environment = move |variable: Variable| match variable.name() {
+            "XDG_CONFIG_HOME" => Some(base.join("c").into_os_string()),
+            "XDG_DATA_HOME" => Some(base.join("d").into_os_string()),
+            "XDG_RUNTIME_DIR" => Some(base.join("r").into_os_string()),
+            _ => None::<OsString>,
+        };
+        Directories::establish(
+            environment,
+            &OperatingSystemFilesystem::of_this_process().unwrap(),
+            CardsDirectoryOverride::Offered(None),
+        )
+        .unwrap()
+    }
+
+    /// The files that arrive at the members whose files stand beneath the root.
+    fn received_files_in(root: &Path) -> ReceivedFiles {
+        ReceivedFiles::in_runtime_directory(
+            directories_in(root),
+            OperatingSystemFilesystem::of_this_process().unwrap(),
+        )
+    }
+
     pub(in crate::node) struct Scratch {
         root: PathBuf,
         pub(super) directories: Directories,
@@ -2166,22 +2261,9 @@ pub(super) mod tests {
                 &format!("u20-{tag}"),
             )
             .unwrap();
-            let base = root.clone();
-            let environment = move |variable: Variable| match variable.name() {
-                "XDG_CONFIG_HOME" => Some(base.join("c").into_os_string()),
-                "XDG_DATA_HOME" => Some(base.join("d").into_os_string()),
-                "XDG_RUNTIME_DIR" => Some(base.join("r").into_os_string()),
-                _ => None::<OsString>,
-            };
-            let directories = Directories::establish(
-                environment,
-                &OperatingSystemFilesystem::of_this_process().unwrap(),
-                CardsDirectoryOverride::Offered(None),
-            )
-            .unwrap();
             Self {
+                directories: directories_in(&root),
                 root,
-                directories,
                 _slot: slot,
             }
         }
@@ -2574,6 +2656,7 @@ pub(super) mod tests {
                 fill_probe_nonce: Arc::new(|nonce: &mut crate::wire::Nonce| *nonce = PROBE_NONCE),
                 report: plan.report,
                 inbox,
+                received_files: received_files_in(config_path.parent().unwrap()),
                 probe_relay: plan.probe_relay,
                 read_registry_keys: plan.read_registry_keys,
                 doctor: crate::errors::tests::doctor_of_the_default_cards("network"),
@@ -3000,6 +3083,7 @@ pub(super) mod tests {
             fill_probe_nonce: Arc::new(|nonce: &mut crate::wire::Nonce| *nonce = PROBE_NONCE),
             report: plan.report,
             inbox: scratch.inbox(plan.seed),
+            received_files: received_files_in(&scratch.root),
             probe_relay: plan.probe_relay,
             read_registry_keys: plan.read_registry_keys,
             doctor: crate::errors::tests::doctor_of_the_default_cards("network"),
@@ -3306,6 +3390,93 @@ pub(super) mod tests {
         }
     }
 
+    /// How long a file takes at most to reach a member on this machine: chosen, not measured.
+    const FILE_ARRIVES_WITHIN: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn a_file_goes_to_a_member_point_9_a_member_answers_others_while_the_disk_holds_up_a_file() {
+        const FILE_ID: MessageId = [6; 16];
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let scratch = Scratch::new("slow-disk").await;
+            let mut members = start_members(
+                &scratch,
+                vec![
+                    MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC),
+                    MemberPlan::new(SECOND_SEED, SECOND_HANDLE, SECOND_PUBLIC)
+                        .reaching(&[FIRST_SEED]),
+                ],
+            )
+            .await;
+            let second = members.pop().unwrap();
+            let first = members.pop().unwrap();
+            let receiver = first.endpoint.id();
+            let sender = Arc::new(DirectClient::new(
+                second.endpoint.clone(),
+                keys(),
+                ClientTimeouts::SPEC,
+                crate::net::direct::tests::unrecorded_register(),
+            ));
+            let message = message_to(FIRST_SEED, SECOND_HANDLE);
+            let file = SentFile {
+                v: message.v,
+                id: FILE_ID,
+                to: message.to,
+                handle: message.handle.clone(),
+                attached: message.attached,
+                sent_at: message.sent_at,
+                name: "notes".to_owned(),
+                contents: b"late".to_vec(),
+                mac: message.mac,
+            };
+            let (disk_goes_on, disk_stands) = std::sync::mpsc::channel::<()>();
+            let standing_disk = spawn_blocking(move || disk_stands.recv());
+
+            let sending = tokio::spawn({
+                let sender = Arc::clone(&sender);
+                async move {
+                    sender
+                        .send_transfer(receiver, crate::transfer::Transfer::File(file))
+                        .await
+                }
+            });
+            found_within(FILE_ARRIVES_WITHIN, "the arrival of the file", async || {
+                first
+                    .node
+                    .state
+                    .has_arrived(card(SECOND_SEED), FILE_ID)
+                    .then_some(())
+            })
+            .await
+            .or_fail_the_test();
+            let answered_meanwhile = sender.send_transfer(receiver, message).await;
+            let file_waited = !sending.is_finished();
+            disk_goes_on.send(()).unwrap();
+            standing_disk.await.unwrap().unwrap();
+
+            assert!(answered_meanwhile.is_ok_and(|ack| ack.accepted));
+            assert!(file_waited);
+            assert!(sending.await.unwrap().is_ok_and(|ack| ack.accepted));
+            let bodies: Vec<serde_json::Value> = inbox_frames(&first, 2)
+                .await
+                .into_iter()
+                .map(|frame| frame["body"].clone())
+                .collect();
+            assert_eq!(bodies[0], MESSAGE_BODY);
+            assert!(
+                bodies[1]
+                    .as_str()
+                    .is_some_and(|line| line.ends_with("/notes")),
+                "{bodies:?}"
+            );
+            drop(scratch);
+        });
+    }
+
     #[tokio::test]
     async fn test_8_message_from_a_card_whose_presence_was_never_seen_is_accepted_and_lists_the_sender_online()
      {
@@ -3331,7 +3502,7 @@ pub(super) mod tests {
 
         let message = message_to(FIRST_SEED, SECOND_HANDLE);
         let ack = sender
-            .send_message(first.endpoint.id(), message)
+            .send_transfer(first.endpoint.id(), message)
             .await
             .unwrap();
 
@@ -7398,20 +7569,20 @@ pub(super) mod tests {
             ..message_to(FIRST_SEED, NOT_AN_ANNOUNCED_HANDLE)
         };
         sender
-            .send_message(first.endpoint.id(), mismatched.clone())
+            .send_transfer(first.endpoint.id(), mismatched.clone())
             .await
             .unwrap();
         let listed_after_unknown_mismatch = first.node.peers();
         sender
-            .send_message(first.endpoint.id(), message_to(FIRST_SEED, SECOND_HANDLE))
+            .send_transfer(first.endpoint.id(), message_to(FIRST_SEED, SECOND_HANDLE))
             .await
             .unwrap();
         sender
-            .send_message(first.endpoint.id(), mismatched)
+            .send_transfer(first.endpoint.id(), mismatched)
             .await
             .unwrap();
         sender
-            .send_message(
+            .send_transfer(
                 first.endpoint.id(),
                 Message {
                     id: id_of_another_message(),
@@ -7451,7 +7622,7 @@ pub(super) mod tests {
         );
 
         let ack = sender
-            .send_message(
+            .send_transfer(
                 first.endpoint.id(),
                 message_to(FIRST_SEED, NOT_AN_ANNOUNCED_HANDLE),
             )
@@ -9850,7 +10021,7 @@ pub(super) mod tests {
             ClientTimeouts::SPEC,
             crate::net::direct::tests::unrecorded_register(),
         )
-        .send_message(first.endpoint.id(), message_to(FIRST_SEED, WITNESS_HANDLE))
+        .send_transfer(first.endpoint.id(), message_to(FIRST_SEED, WITNESS_HANDLE))
         .await
         .unwrap();
         let introduced = tokio::time::timeout(INTRODUCED_WAIT, async {
@@ -10275,7 +10446,7 @@ pub(super) mod tests {
             };
             let ack = second
                 .client
-                .send_message(first.endpoint.id(), message)
+                .send_transfer(first.endpoint.id(), message)
                 .await
                 .unwrap();
             assert!(ack.accepted);
@@ -10776,14 +10947,14 @@ pub(super) mod tests {
         for sent in [message.clone(), message, sent_afterwards] {
             accepted.push(
                 sender
-                    .send_message(first.endpoint.id(), sent)
+                    .send_transfer(first.endpoint.id(), sent)
                     .await
                     .unwrap()
                     .accepted,
             );
         }
         let accepted_of_another = another_sender
-            .send_message(first.endpoint.id(), message_to(FIRST_SEED, WITNESS_HANDLE))
+            .send_transfer(first.endpoint.id(), message_to(FIRST_SEED, WITNESS_HANDLE))
             .await
             .unwrap()
             .accepted;
@@ -10832,7 +11003,7 @@ pub(super) mod tests {
                 body: number.to_string(),
                 ..message_to(FIRST_SEED, SECOND_HANDLE)
             };
-            let answered = sender.send_message(first.endpoint.id(), numbered).await;
+            let answered = sender.send_transfer(first.endpoint.id(), numbered).await;
             assert!(answered.unwrap().accepted);
         };
         let pass = |span: Duration| {
@@ -11350,8 +11521,11 @@ pub(super) mod tests {
         assert!(later.is_ok(), "{later:?}");
         assert_eq!(joined.second.bodies(), [MESSAGE_BODY, BODY_CALLED_LATER]);
         assert_eq!(lost.close_reason(), None);
+        let first_try = [Some("held".into()), Some(lost.stable_id().into())];
+        assert_eq!(next_message_went_over(&mut joined.events).await, first_try);
         let [earlier_source, dialed] = next_message_went_over(&mut joined.events).await;
         assert_eq!(earlier_source, Some("dialed".into()));
+        assert_eq!(next_message_went_over(&mut joined.events).await, first_try);
         assert_eq!(
             next_message_went_over(&mut joined.events).await,
             [Some("held".into()), dialed]

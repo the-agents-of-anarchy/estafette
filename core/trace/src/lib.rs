@@ -36,7 +36,7 @@ pub use writer::{DROPPED_LINE_NAME, FileTrace};
 
 /// The version of the trace line format, raised when an event name or a field key is renamed or removed or a field changes meaning.
 pub const FORMAT_VERSION: u64 = 2;
-/// The key of a message's id on every event of its send, receipt and acknowledgement, in the events file of the binary and of the bridge.
+/// The key of the id of a message or a file on every event of its send, receipt and acknowledgement, in the events file of the binary and of the bridge.
 pub const MESSAGE_FIELD: &str = "message";
 /// The key of an inbox frame's number on its socket, in the events file of the binary and of the bridge.
 pub const FRAME_FIELD: &str = "frame";

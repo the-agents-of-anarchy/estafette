@@ -1,8 +1,9 @@
-//! The MCP server of spec 3.10: five static tools over standard input and output, each answered once, as text that holds JSON.
+//! The MCP server of spec 3.10: six static tools over standard input and output, each answered once, as text that holds JSON.
 
 use std::convert::Infallible;
 use std::fmt;
 use std::future::{Future, pending};
+use std::io;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -22,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::spawn_blocking;
 use tokio::time::Instant;
 
 use crate::argument_shown::shown_in_a_refusal;
@@ -31,9 +33,11 @@ use crate::clock::{MonotonicClock, before_deadline, later_by};
 use crate::config::{NetworkConfig, host_relay_url};
 use crate::crypto::GateKey;
 use crate::errors::{
-    ASK_BEFORE_SENDING_AGAIN, DoctorCommand, ErrorCode, NoHostAnswers, PortNotLetGo,
+    ASK_BEFORE_SENDING_AGAIN, DoctorCommand, ErrorCode, NOTHING_WAS_SENT, NoHostAnswers,
+    PortNotLetGo,
 };
 use crate::event::{ClaimFailure, Event, InboxEvent, ProcessEvent, RunRecord, StateEvent};
+use crate::file_to_send::{FileNotSent, FileToSend};
 use crate::handle::{AnnouncedHandle, Handle, LocalHandle, MAX_LOCAL_LENGTH};
 use crate::inbox::reading::{InboxReading, ReadingPlace};
 use crate::join_at_start::{ASKS_FOR_A_NAME_FOR, JoinAtStart, Overruled};
@@ -94,6 +98,8 @@ const NEW_ARGUMENT: &str = "new";
 const CARD_ARGUMENT: &str = "card";
 /// The argument naming whom a text goes to, spec 3.10.
 const TO_ARGUMENT: &str = "to";
+/// The argument carrying the whole path of the file to send, spec/a-file-goes-to-a-member.md point 3.
+const PATH_ARGUMENT: &str = "path";
 /// The argument carrying the text of a message, spec/five-tools.md decisions 10 and 11.
 const MESSAGE_ARGUMENT: &str = "message";
 /// The argument telling how many of the newest messages to give again, spec/five-tools.md decision 12.
@@ -122,7 +128,7 @@ pub struct ServerEffects {
     pub time_zone: TimeZoneNow,
 }
 
-/// Serves the five tools over the standard streams until the end of standard input or a signal, joining at once under the name it starts with where there is one, then says how the session ended.
+/// Serves the six tools over the standard streams until the end of standard input or a signal, joining at once under the name it starts with where there is one, then says how the session ended.
 pub async fn serve(
     standard_input: impl AsyncRead + Unpin + Send + 'static,
     standard_output: impl AsyncWrite + Unpin + Send + 'static,
@@ -205,7 +211,7 @@ async fn answer_until_closed(
     }
 }
 
-/// The handler of the five tools for the one session of this process.
+/// The handler of the six tools for the one session of this process.
 struct Server {
     session: Arc<Session>,
     join_gate: tokio::sync::Mutex<()>,
@@ -283,6 +289,7 @@ impl Server {
             ToolName::Peers => self.peers(input_of(tool, arguments)?).await,
             ToolName::Send => self.send(input_of(tool, arguments)?).await,
             ToolName::Broadcast => self.broadcast(input_of(tool, arguments)?).await,
+            ToolName::SendFile => self.send_file(input_of(tool, arguments)?).await,
             ToolName::Inbox => {
                 let InboxInput { last } = input_of(tool, arguments)?;
                 return self.inbox(last).await.map(Answer::Inbox);
@@ -337,7 +344,27 @@ impl Server {
         let MemberName(to) = input.to;
         refuse_to_send_to_oneself(&node, &to)?;
         let delivery = node.send(&to, &input.message).await;
-        match self.ending_of(&node, &to, delivery) {
+        self.told_ending(&node, to, delivery)
+    }
+
+    /// Sends the file at the input's path to the one member it names, by the way of a message, and tells how that ended.
+    async fn send_file(&self, input: SendFileInput) -> Result<NotedResult, ErrorCode> {
+        let node = self.joined_node().await?;
+        let MemberName(to) = input.to;
+        refuse_to_send_to_oneself(&node, &to)?;
+        let file = read_apart_from_the_loop(input.path).await?;
+        let delivery = node.send_file(&to, file).await;
+        self.told_ending(&node, to, delivery)
+    }
+
+    /// What the sender is told of how its one send to the name ended.
+    fn told_ending(
+        &self,
+        node: &Node,
+        to: String,
+        delivery: Result<Delivery, Undelivered>,
+    ) -> Result<NotedResult, ErrorCode> {
+        match self.ending_of(node, &to, delivery) {
             SendEnding::Arrived { attached } => Ok(ToolResult::Arrived {
                 delivered: true,
                 not_attached: if attached { Vec::new() } else { vec![to] },
@@ -411,6 +438,8 @@ impl Server {
             | ErrorCode::OwnPortNotLetGo { .. }
             | ErrorCode::SessionEnding
             | ErrorCode::SendEndedByTheStop
+            | ErrorCode::FileNotSent(_)
+            | ErrorCode::FileNotWritten
             | ErrorCode::BadRequest { .. }
             | ErrorCode::AlreadyJoined { .. }
             | ErrorCode::CardRefused(_)
@@ -799,7 +828,7 @@ impl ServerHandler for Server {
 fn instructions_to_a_session_with(keys: &SessionKeys) -> String {
     format!(
         "estafette carries text messages between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, {}.\n\n\
-    A message arrives only while both of you are here, and nothing waits for one who is away. `delivered` means that the member's estafette has it, not that it was read; what was not delivered, nobody has kept but you.\n\n\
+    A message arrives only while both of you are here, and nothing waits for one who is away. `delivered` means that the member's estafette has it, not that it was read; what was not delivered, nobody has kept but you. A file that you send with `send_file` arrives as a file and stands in no conversation.\n\n\
     Unless messages appear to you by themselves, read `inbox` whenever you pause.",
         keys.way_to_a_name()
     )
@@ -819,6 +848,23 @@ fn tool_result(
     } else {
         CallToolResult::success(text)
     })
+}
+
+/// The file at the path, read on a thread of its own, so that a slow disk holds up no other call.
+async fn read_apart_from_the_loop(path: PathBuf) -> Result<FileToSend, ErrorCode> {
+    let reading = {
+        let path = path.clone();
+        spawn_blocking(move || FileToSend::at(path))
+    };
+    reading
+        .await
+        .unwrap_or_else(|unfinished| {
+            Err(FileNotSent {
+                path,
+                fault: io::Error::from(unfinished).into(),
+            })
+        })
+        .map_err(ErrorCode::FileNotSent)
 }
 
 /// The answer as the one block of text a tool result holds.
@@ -865,7 +911,9 @@ fn no_such_tool(name: &str) -> ErrorCode {
 /// The fault as the tool tells it, first that nothing was sent where the tool sends.
 fn fault_told_by(tool: ToolName, fault: &str) -> String {
     match tool {
-        ToolName::Send | ToolName::Broadcast => format!("Nothing was sent: {fault}."),
+        ToolName::Send | ToolName::Broadcast | ToolName::SendFile => {
+            format!("{NOTHING_WAS_SENT}: {fault}.")
+        }
         ToolName::Join | ToolName::Peers | ToolName::Inbox => format!("{fault}."),
     }
 }
@@ -1000,6 +1048,14 @@ struct SendInput {
 struct BroadcastInput {
     to: Vec<MemberName>,
     message: String,
+}
+
+/// The arguments of `send_file`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SendFileInput {
+    to: MemberName,
+    path: PathBuf,
 }
 
 /// The name of a member as a tool takes it, no longer than any local name of spec 3.1.
@@ -1539,13 +1595,13 @@ macro_rules! declared_tools {
     };
 }
 
-declared_tools!(Join, Peers, Send, Broadcast, Inbox);
+declared_tools!(Join, Peers, Send, Broadcast, SendFile, Inbox);
 
 impl ToolName {
     /// Whether the tool does its work in the network, so that a session which has left it refuses the tool.
     const fn needs_the_network(self) -> bool {
         match self {
-            Self::Join | Self::Peers | Self::Send | Self::Broadcast => true,
+            Self::Join | Self::Peers | Self::Send | Self::Broadcast | Self::SendFile => true,
             Self::Inbox => false,
         }
     }
@@ -1562,6 +1618,7 @@ impl ToolName {
             Self::Peers => "peers",
             Self::Send => "send",
             Self::Broadcast => "broadcast",
+            Self::SendFile => "send_file",
             Self::Inbox => "inbox",
         }
     }
@@ -1579,6 +1636,9 @@ impl ToolName {
                 "Send a text to one member. It arrives now or not at all, and the answer says which."
             }
             Self::Broadcast => "Send one text to several members.",
+            Self::SendFile => {
+                "Send a file to one member, by its whole path. It arrives as a file and stands in no conversation, now or not at all, and the answer says which."
+            }
             Self::Inbox => {
                 "The messages that came since you last called it, the oldest first; where `more` stands, call it again. If you lost your memory of them, `last: 20` gives the last twenty again; those from before a restart are gone."
             }
@@ -1618,6 +1678,14 @@ impl ToolName {
                     &[
                         ToolInput::required(TO_ARGUMENT, InputKind::MemberNames),
                         ToolInput::required(MESSAGE_ARGUMENT, InputKind::Text),
+                    ]
+                }
+            }
+            Self::SendFile => {
+                const {
+                    &[
+                        ToolInput::required(TO_ARGUMENT, InputKind::MemberName),
+                        ToolInput::required(PATH_ARGUMENT, InputKind::Text),
                     ]
                 }
             }
@@ -1848,6 +1916,7 @@ pub mod tests {
     use crate::net::placement::{ChosenPlacement, EndpointPlacement};
     use crate::payload::{ZERO_MAC, ZERO_SIGNATURE, open_request, seal_request, seal_response};
     use crate::port_for_one_test::port_for_one_test;
+    use crate::received_files::ReceivedFiles;
     use crate::seeded_draws::Draws;
     use crate::session_keys::KeySource;
     use crate::session_keys::tests::handed_key;
@@ -1882,7 +1951,7 @@ pub mod tests {
     pub const NOTE_WITHOUT_A_HOST: &str = "this network names no host: only sessions that use the same cards directory here can meet you. To meet others, a person joins their network by its invitation, or gives this one a host; once a host is added, every session that runs here must be started again";
     const NOTE_ON_THE_UNATTACHED: &str =
         "a member under `not_attached` reads its messages only when it next looks";
-    const SPEC_TOOL_COUNT: usize = 5;
+    const SPEC_TOOL_COUNT: usize = 6;
     const SPEC_LOCAL_HANDLE_MAX_CHARACTERS: usize = 74;
     const METHOD_NOT_FOUND_CODE: i64 = -32601;
     const UNREACHABLE_RELAY: &str = "https://relay.estafette.invalid/";
@@ -2496,6 +2565,10 @@ pub mod tests {
                 }),
                 report: plan.report,
                 inbox,
+                received_files: ReceivedFiles::in_runtime_directory(
+                    machine.directories(),
+                    OperatingSystemFilesystem::of_this_process().unwrap(),
+                ),
                 probe_relay: every_relay_answers(),
                 read_registry_keys: None,
                 doctor: crate::errors::tests::doctor_of_the_default_cards(NETWORK),
@@ -2999,6 +3072,11 @@ pub mod tests {
                 json!({ "to": ["bob", "cal"], "message": "hi" }),
                 json!({ "to": "bob", "message": "hi" }),
             ),
+            (
+                "send_file",
+                json!({ "to": "bob", "path": "/notes" }),
+                json!({ "to": "bob", "message": "hi" }),
+            ),
             ("inbox", json!({ "last": 3 }), json!({ "last": "3" })),
             ("inbox", json!({}), json!({ "last": 1.5 })),
         ];
@@ -3130,6 +3208,7 @@ pub mod tests {
             ToolName::Peers => input_of::<PeersInput>(tool, arguments).is_ok(),
             ToolName::Send => input_of::<SendInput>(tool, arguments).is_ok(),
             ToolName::Broadcast => input_of::<BroadcastInput>(tool, arguments).is_ok(),
+            ToolName::SendFile => input_of::<SendFileInput>(tool, arguments).is_ok(),
             ToolName::Inbox => input_of::<InboxInput>(tool, arguments).is_ok(),
         }
     }
@@ -3176,6 +3255,7 @@ pub mod tests {
             ToolName::Peers => PeersInput::deserialize(&unknown).err(),
             ToolName::Send => SendInput::deserialize(&unknown).err(),
             ToolName::Broadcast => BroadcastInput::deserialize(&unknown).err(),
+            ToolName::SendFile => SendFileInput::deserialize(&unknown).err(),
             ToolName::Inbox => InboxInput::deserialize(&unknown).err(),
         };
         let refusal = refusal.unwrap().to_string();
@@ -3214,7 +3294,7 @@ pub mod tests {
             json_of(&result),
             json!({
                 "code": "bad_request",
-                "message": "There is no tool `delete_everything`. The tools are `join`, `peers`, `send`, `broadcast` and `inbox`."
+                "message": "There is no tool `delete_everything`. The tools are `join`, `peers`, `send`, `broadcast`, `send_file` and `inbox`."
             })
         );
         assert_eq!(result["isError"], json!(true));
@@ -3841,7 +3921,7 @@ pub mod tests {
     }
 
     /// The tools that need a name.
-    const TOOLS_THAT_NEED_A_NAME: [&str; 4] = ["peers", "send", "broadcast", "inbox"];
+    const TOOLS_THAT_NEED_A_NAME: [&str; 5] = ["peers", "send", "broadcast", "send_file", "inbox"];
 
     /// Valid arguments of the tool.
     fn arguments_of(tool: &str) -> Value {
@@ -3892,6 +3972,7 @@ pub mod tests {
                     "code": "not_joined",
                     "message": "This session was started to join as amy and did not: Another running session here has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name. `join` is open to you."
                 }),
+                told_to_join_first(),
                 told_to_join_first(),
                 told_to_join_first(),
                 told_to_join_first(),
@@ -4058,7 +4139,7 @@ pub mod tests {
 
         assert_eq!(
             response["result"]["instructions"],
-            "estafette carries text messages between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, ask your user which name this key has.\n\nA message arrives only while both of you are here, and nothing waits for one who is away. `delivered` means that the member's estafette has it, not that it was read; what was not delivered, nobody has kept but you.\n\nUnless messages appear to you by themselves, read `inbox` whenever you pause."
+            "estafette carries text messages between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, ask your user which name this key has.\n\nA message arrives only while both of you are here, and nothing waits for one who is away. `delivered` means that the member's estafette has it, not that it was read; what was not delivered, nobody has kept but you. A file that you send with `send_file` arrives as a file and stands in no conversation.\n\nUnless messages appear to you by themselves, read `inbox` whenever you pause."
         );
         assert_eq!(
             joined,
@@ -4260,7 +4341,7 @@ pub mod tests {
             ["name_in_use"; 2],
             "{refused:?}"
         );
-        assert_eq!(answers, [(); 4].map(|()| told_to_join_first()));
+        assert_eq!(answers, [(); 5].map(|()| told_to_join_first()));
     }
 
     #[tokio::test]
@@ -4680,6 +4761,8 @@ pub mod tests {
         amy.answer("join", json!({ "name": "amy", "card": card }))
             .await;
 
+        let file = machine.root.join("notes");
+        fs::write(&file, MESSAGE_BODY).unwrap();
         for tool in ToolName::ALL {
             let shown = format!("amy, seen by {}", tool.name());
             let arguments = match tool {
@@ -4687,6 +4770,7 @@ pub mod tests {
                 ToolName::Peers | ToolName::Inbox => json!({}),
                 ToolName::Send => json!({ "to": "bob", "message": MESSAGE_BODY }),
                 ToolName::Broadcast => json!({ "to": ["bob"], "message": MESSAGE_BODY }),
+                ToolName::SendFile => json!({ "to": "bob", "path": file }),
             };
             fs::write(&card, &shown).unwrap();
             let answer = amy.answer(tool.name(), arguments).await;
@@ -6190,7 +6274,7 @@ pub mod tests {
             let request = recv.read_to_end(WIRE_LIMIT_BYTES).await.unwrap();
             match open_request(&network_keys(), &request).unwrap() {
                 Request::Message(message) => (message, send),
-                Request::Introduce(_) | Request::Probe(_) => {
+                Request::Introduce(_) | Request::Probe(_) | Request::File(_) => {
                     panic!("amy sent another request than a Message")
                 }
             }
@@ -6971,6 +7055,7 @@ pub mod tests {
             ("peers", json!({})),
             ("send", json!({ "to": "bob", "message": "hi" })),
             ("broadcast", json!({ "to": ["bob"], "message": "hi" })),
+            ("send_file", json!({ "to": "bob", "path": "notes" })),
             ("inbox", json!({ "last": 1 })),
             ("unknown_tool", json!({})),
             ("join", json!({ "name": "amy" })),
@@ -7007,6 +7092,7 @@ pub mod tests {
                         "message": "No member here has that name. `peers` tells who is here."
                     }] })
                 ),
+                ("send_file", json!("bad_request")),
                 ("inbox", json!({ "messages": [] })),
                 ("unknown_tool", json!("bad_request")),
                 (
@@ -7887,12 +7973,12 @@ pub mod tests {
 
         assert_eq!(
             response["result"]["instructions"],
-            "estafette carries text messages between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, choose one that says what you do, and add `new: true`.\n\nA message arrives only while both of you are here, and nothing waits for one who is away. `delivered` means that the member's estafette has it, not that it was read; what was not delivered, nobody has kept but you.\n\nUnless messages appear to you by themselves, read `inbox` whenever you pause."
+            "estafette carries text messages between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, choose one that says what you do, and add `new: true`.\n\nA message arrives only while both of you are here, and nothing waits for one who is away. `delivered` means that the member's estafette has it, not that it was read; what was not delivered, nobody has kept but you. A file that you send with `send_file` arrives as a file and stands in no conversation.\n\nUnless messages appear to you by themselves, read `inbox` whenever you pause."
         );
     }
 
     #[tokio::test]
-    async fn five_tools_decisions_7_and_17_the_tool_list_is_the_five_tools_with_their_exact_descriptions_and_schemas()
+    async fn five_tools_decisions_7_and_17_the_tool_list_is_the_six_tools_with_their_exact_descriptions_and_schemas()
      {
         let machine = Machine::new("tool-list");
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
@@ -7947,6 +8033,16 @@ pub mod tests {
                             "message": { "type": "string" }
                         },
                         "required": ["to", "message"],
+                        "additionalProperties": false
+                    }
+                },
+                {
+                    "name": "send_file",
+                    "description": "Send a file to one member, by its whole path. It arrives as a file and stands in no conversation, now or not at all, and the answer says which.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": { "to": recipient, "path": { "type": "string" } },
+                        "required": ["to", "path"],
                         "additionalProperties": false
                     }
                 },

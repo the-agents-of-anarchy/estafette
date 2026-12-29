@@ -759,6 +759,7 @@ mod tests {
     use crate::net::endpoint::NodeEndpoint;
     use crate::net::relay_check::{RelayAnswer, relay_check_as_a_member};
     use crate::node::{Identity, Network, Node, NodeEffects};
+    use crate::received_files::ReceivedFiles;
     use crate::sidecar::{SEED_BYTES, SIDECAR_READ_LIMIT_BYTES, create_card};
     use crate::test_clocks::StandingClock;
     #[cfg(feature = "relay")]
@@ -992,6 +993,10 @@ mod tests {
                     fill_probe_nonce: Arc::new(|nonce: &mut Nonce| *nonce = PROBE_NONCE),
                     report: record_dropping_every_event(),
                     inbox,
+                    received_files: ReceivedFiles::in_runtime_directory(
+                        Directories::clone(&self.directories),
+                        OperatingSystemFilesystem::of_this_process().unwrap(),
+                    ),
                     probe_relay: every_relay_answers(),
                     read_registry_keys: None,
                     doctor: crate::errors::tests::doctor_of_the_default_cards(NETWORK_NAME),

@@ -1298,7 +1298,7 @@ pub(super) mod tests {
         let mut doubled = BesideAnotherSession::started(&scratch).await;
         let friend = client_of_the_card_reaching(SECOND_SEED, &doubled.member).await;
         friend
-            .send_message(
+            .send_transfer(
                 endpoint_id(&card(FIRST_SEED)).unwrap(),
                 message_to(FIRST_SEED, SECOND_HANDLE),
             )

@@ -31,9 +31,10 @@ use crate::payload::{
 };
 use crate::peers::{admissible_introduction_handle, announced_sender_handle};
 use crate::stream_items::StreamExt;
+use crate::transfer::{Envelope, Transfer, TransferKind};
 use crate::wire::{
     self, EncodeError, IntroduceAck, MESSAGE_BODY_LIMIT_BYTES, Message, MessageAck, Nonce, Probe,
-    ProbeAck, Request, Response, Version, WIRE_LIMIT_BYTES,
+    ProbeAck, Request, Response, SentFile, Version, WIRE_LIMIT_BYTES,
 };
 
 const SERVER_READ_TIMEOUT: Duration = Duration::from_millis(10_000);
@@ -45,6 +46,10 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(3000);
 const RESET_CODE_OVER_WIRE_LIMIT: u32 = 1;
 const RESET_CODE_READ_TIMEOUT: u32 = 2;
 const RESET_CODE_UNANSWERED: u32 = 3;
+/// What an acknowledgement gives as its reason where its sender could not write the file.
+const NOT_WRITTEN_REASON: &str = "not_written";
+/// What the events file writes of a refusal for a reason that estafette does not write.
+const UNLISTED_REASON: &str = "unlisted";
 pub(crate) const SUPERSEDED_CONNECTION_CLOSE_CODE: u32 = 410;
 pub(crate) const SUPERSEDED_CONNECTION_CLOSE_REASON: &[u8] = b"superseded";
 const HEARING_SAMPLES_PER_KEEP_ALIVE: u32 = 2;
@@ -63,12 +68,12 @@ pub(crate) const GONE_PROCESS_SILENCE: Duration =
 const SAMPLES_THAT_SETTLE_A_DOUBT: u32 =
     HEARING_SAMPLES_PER_KEEP_ALIVE.saturating_mul(UNANSWERED_KEEP_ALIVES_OF_A_GONE_PROCESS);
 
-/// What the direct server needs from the node: its identity and state, and the effects of a received Message and Introduce.
+/// What the direct server needs from the node: its identity and state, and the effects of a received Message, file and Introduce.
 pub trait DirectHost: Send + Sync + 'static {
-    /// Whether the process is Stopping, so that Messages are refused and Probes and Introduces go unanswered.
+    /// Whether the process is Stopping, so that Messages and files are refused and Probes and Introduces go unanswered.
     fn is_stopping(&self) -> bool;
 
-    /// The card public key of this process, or none for a node that holds no card and so refuses every Message.
+    /// The card public key of this process, or none for a node that holds no card and so refuses every Message and file.
     fn own_card(&self) -> Option<wire::WirePublicKey>;
 
     /// Whether an inbox client is attached to this process.
@@ -76,6 +81,20 @@ pub trait DirectHost: Send + Sync + 'static {
 
     /// Applies the Message rows of spec 3.8 to the sender, enqueues the validated message in the inbox, and returns whether an inbox client was attached as it was enqueued.
     fn receive_message(&self, sender: wire::WirePublicKey, message: Message) -> bool;
+
+    /// Applies the Message rows of spec 3.8 to the sender, keeps the validated file and tells the inbox of it, and returns whether an inbox client is attached then, or why the file is not kept, as it never is by a node that keeps none.
+    fn receive_file(
+        &self,
+        _sender: wire::WirePublicKey,
+        _file: SentFile,
+    ) -> impl Future<Output = Result<bool, AckRefusal>> + Send {
+        std::future::ready(Err(AckRefusal::Refused))
+    }
+
+    /// Whether a Message or a file of the id has arrived from the sender before, as far as this node remembers.
+    fn has_arrived(&self, _sender: wire::WirePublicKey, _transfer: wire::MessageId) -> bool {
+        false
+    }
 
     /// Applies the Introduce rows of spec 3.8 to the sender and answers with this node's own introduction.
     fn receive_introduce(
@@ -656,22 +675,51 @@ fn take_connections_left_unselected(of_card: &mut CardConnections) -> Vec<Connec
         .collect()
 }
 
-/// The kind of a direct request and, for a Message, its id.
+/// The kind of a direct request and, for one that carries something, which transfer it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestSummary {
-    Message(wire::MessageId),
+    Transfer(TransferSummary),
     Probe,
     Introduce,
 }
 
-impl RequestSummary {
-    /// The kind and message id of the request.
-    const fn of(request: &Request) -> Self {
-        match request {
-            Request::Message(message) => Self::Message(message.id),
-            Request::Probe(_) => Self::Probe,
-            Request::Introduce(_) => Self::Introduce,
+/// One try of a transfer: whether a message or a file, its id, the bytes it carries, and whether it is the second under that id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransferSummary {
+    pub kind: TransferKind,
+    pub id: wire::MessageId,
+    pub bytes: usize,
+    pub is_second_try: bool,
+}
+
+impl TransferSummary {
+    /// The first try of the transfer with the envelope.
+    const fn first_try_of(envelope: Envelope<'_>) -> Self {
+        Self {
+            kind: envelope.kind,
+            id: envelope.id,
+            bytes: envelope.bytes,
+            is_second_try: false,
         }
+    }
+}
+
+impl RequestSummary {
+    /// The kind of a request that arrived and which transfer it is, a second try where one of its id has arrived before.
+    fn of_arrived(
+        request: &Request,
+        has_arrived_before: impl FnOnce(wire::MessageId) -> bool,
+    ) -> Self {
+        let envelope = match request {
+            Request::Message(message) => Envelope::from(message),
+            Request::File(file) => Envelope::from(file),
+            Request::Probe(_) => return Self::Probe,
+            Request::Introduce(_) => return Self::Introduce,
+        };
+        Self::Transfer(TransferSummary {
+            is_second_try: has_arrived_before(envelope.id),
+            ..TransferSummary::first_try_of(envelope)
+        })
     }
 }
 
@@ -682,26 +730,36 @@ pub enum ConnectionSource {
     Dialed,
 }
 
-/// The error code a Message acknowledgement refuses with, as one of the codes estafette writes or another by none.
+/// Why an acknowledgement refuses a Message or a file, as one of the reasons estafette writes or another by none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AckRefusal {
     TooLarge,
     Refused,
+    NotWritten,
     Unlisted,
 }
 
 impl AckRefusal {
-    /// The refusal named by the reason of a Message acknowledgement.
-    fn of(reason: Option<&str>) -> Self {
-        match reason {
-            Some(code) if code == ErrorCode::TooLarge.code() => Self::TooLarge,
-            Some(code) if code == ErrorCode::Refused.code() => Self::Refused,
-            Some(_) | None => Self::Unlisted,
+    /// The refusal named by the reason of an acknowledgement.
+    pub(crate) fn of(reason: Option<&str>) -> Self {
+        [Self::TooLarge, Self::Refused, Self::NotWritten]
+            .into_iter()
+            .find(|refusal| reason == Some(refusal.word()))
+            .unwrap_or(Self::Unlisted)
+    }
+
+    /// The word an acknowledgement and the events file write the refusal as.
+    pub(crate) const fn word(self) -> &'static str {
+        match self {
+            Self::TooLarge => ErrorCode::TooLarge.code(),
+            Self::Refused => ErrorCode::Refused.code(),
+            Self::NotWritten => NOT_WRITTEN_REASON,
+            Self::Unlisted => UNLISTED_REASON,
         }
     }
 }
 
-/// How a request this node sent ended: acknowledged, acknowledged as a refused Message, or failed.
+/// How a request this node sent ended: acknowledged, acknowledged as a refused Message or file, or failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SentOutcome {
     Acknowledged,
@@ -720,7 +778,7 @@ impl SentOutcome {
     }
 }
 
-/// How a request this node served ended: answered, answered as a refused Message, or left unanswered.
+/// How a request this node served ended: answered, answered as a refused Message or file, or left unanswered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServedOutcome {
     Answered,
@@ -745,12 +803,13 @@ impl ServedOutcome {
 /// A request this node sent, and how long it took on the register's monotonic clock.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SentRequest {
-    /// The request went over a connection: which, to whom, over which connection, and how it ended.
+    /// The request went over a connection: which, to whom, over which connection and by which way, and how it ended.
     OverAConnection {
         request: RequestSummary,
         peer: ShortId,
         connection: ConnectionId,
         source: ConnectionSource,
+        way: Option<LocationKind>,
         outcome: SentOutcome,
         elapsed_ms: u64,
     },
@@ -773,11 +832,12 @@ pub enum ServedRequest {
         end: StreamEnd,
         elapsed_ms: u64,
     },
-    /// The request opened: which, and how it ended.
+    /// The request opened: which, by which way it came, and how it ended.
     Opened {
         request: RequestSummary,
         peer: ShortId,
         connection: ConnectionId,
+        way: Option<LocationKind>,
         outcome: ServedOutcome,
         elapsed_ms: u64,
     },
@@ -990,7 +1050,7 @@ impl<H: DirectHost> ServerState<H> {
         let answered = self
             .answer_stream(sender, arrived_on, &mut send, recv)
             .await;
-        if let Err(end) | Ok((_, ServedOutcome::Unanswered(end))) = answered
+        if let Err(end) | Ok((_, _, ServedOutcome::Unanswered(end))) = answered
             && let Some(code) = end.reset_code()
         {
             match send.reset(code) {
@@ -1013,10 +1073,11 @@ impl<H: DirectHost> ServerState<H> {
                     end,
                     elapsed_ms,
                 },
-                Ok((request, outcome)) => ServedRequest::Opened {
+                Ok((request, way, outcome)) => ServedRequest::Opened {
                     request,
                     peer,
                     connection,
+                    way,
                     outcome,
                     elapsed_ms,
                 },
@@ -1024,25 +1085,28 @@ impl<H: DirectHost> ServerState<H> {
         });
     }
 
-    /// Reads and opens the request, writes the response and finishes the send side, keeping an Introduce's answer counted in flight until its peer acknowledges it, and says which request it was and how the stream ended once it opened, or how the stream ended before.
+    /// Reads and opens the request, writes the response and finishes the send side, keeping an Introduce's answer counted in flight until its peer acknowledges it, and says which request it was, by which way it came and how the stream ended once it opened, or how the stream ended before.
     async fn answer_stream(
         &self,
         sender: wire::WirePublicKey,
         arrived_on: &Connection,
         send: &mut SendStream,
         mut recv: RecvStream,
-    ) -> Result<(RequestSummary, ServedOutcome), StreamEnd> {
+    ) -> Result<(RequestSummary, Option<LocationKind>, ServedOutcome), StreamEnd> {
         let request = self
             .read_request(&mut recv)
             .await
             .and_then(|request_bytes| {
                 open_request(&self.keys, &request_bytes).map_err(|_failure| StreamEnd::Unanswered)
             })?;
-        let summary = RequestSummary::of(&request);
+        let way = way_of(arrived_on);
+        let summary = RequestSummary::of_arrived(&request, |transfer| {
+            self.host.has_arrived(sender, transfer)
+        });
         let introduce_answer = (summary == RequestSummary::Introduce)
             .then(|| self.register.introduce_answers_in_flight.count(sender));
         let answered = async {
-            let response = self.answer(sender, arrived_on, request)?;
+            let response = self.answer(sender, arrived_on, request).await?;
             let outcome = ServedOutcome::of(&response);
             let response_bytes =
                 seal_response(&self.keys, response).map_err(|_failure| StreamEnd::Unanswered)?;
@@ -1057,7 +1121,7 @@ impl<H: DirectHost> ServerState<H> {
             tokio::spawn(in_flight.until_acknowledged(send.stopped()));
         }
         let outcome = answered.unwrap_or_else(ServedOutcome::Unanswered);
-        Ok((summary, outcome))
+        Ok((summary, way, outcome))
     }
 
     /// Reads the whole request within the wire limit and the read timeout.
@@ -1082,16 +1146,20 @@ impl<H: DirectHost> ServerState<H> {
     }
 
     /// The response to a validated request, or none while the process is stopping and the request is a Probe or an Introduce, or for an Introduce the node would drop, before any connection of its sender is closed.
-    fn answer(
+    async fn answer(
         &self,
         sender: wire::WirePublicKey,
         arrived_on: &Connection,
         request: Request,
     ) -> Result<Response, StreamEnd> {
         match request {
-            Request::Message(message) => {
-                Ok(Response::MessageAck(self.answer_message(sender, message)))
-            }
+            Request::Message(message) => Ok(Response::MessageAck(
+                self.answer_transfer(sender, Transfer::Message(message))
+                    .await,
+            )),
+            Request::File(file) => Ok(Response::MessageAck(
+                self.answer_transfer(sender, Transfer::File(file)).await,
+            )),
             Request::Probe(_) | Request::Introduce(_) if self.host.is_stopping() => {
                 Err(StreamEnd::Unanswered)
             }
@@ -1124,36 +1192,38 @@ impl<H: DirectHost> ServerState<H> {
         }
     }
 
-    /// Queues the message when it is acceptable and acknowledges it, accepted or with the reason it was not, carrying the attached state the queueing read.
-    fn answer_message(&self, sender: wire::WirePublicKey, message: Message) -> MessageAck {
-        let id = message.id;
-        let rejection = judge_message(self.host.own_card(), self.host.is_stopping(), &message);
-        let attached = match rejection {
-            None => self.host.receive_message(sender, message),
-            Some(_) => self.host.is_attached(),
+    /// Hands the node the message or the file when it is acceptable and acknowledges it, accepted or with the reason it was not, carrying the attached state its delivery read.
+    async fn answer_transfer(&self, sender: wire::WirePublicKey, transfer: Transfer) -> MessageAck {
+        let envelope = transfer.envelope();
+        let id = envelope.id;
+        let refusal = judge_transfer(self.host.own_card(), self.host.is_stopping(), envelope);
+        let taken = match (refusal, transfer) {
+            (Some(refusal), _) => Err(refusal),
+            (None, Transfer::Message(message)) => Ok(self.host.receive_message(sender, message)),
+            (None, Transfer::File(file)) => self.host.receive_file(sender, file).await,
         };
         MessageAck {
             v: Version::CURRENT,
             id,
-            accepted: rejection.is_none(),
-            attached,
-            reason: rejection.map(|code| code.code().to_owned()),
+            accepted: taken.is_ok(),
+            attached: taken.unwrap_or_else(|_refusal| self.host.is_attached()),
+            reason: taken.err().map(|refusal| refusal.word().to_owned()),
         }
     }
 }
 
-/// The error code a received Message is rejected with by the checks of spec 3.6 steps 3 and 4, or by the node's drop of a Message whose announced handle does not match (spec 3.1), or none when it is acceptable.
-fn judge_message(
+/// Why a received Message or file is refused by the checks of spec 3.6 steps 3 and 4, or by the node's drop of one whose announced handle does not match (spec 3.1), or none when it is acceptable.
+fn judge_transfer(
     own_card: Option<wire::WirePublicKey>,
     is_stopping: bool,
-    message: &Message,
-) -> Option<ErrorCode> {
-    if own_card != Some(message.to) || is_stopping {
-        Some(ErrorCode::Refused)
-    } else if message.body.len() > MESSAGE_BODY_LIMIT_BYTES {
-        Some(ErrorCode::TooLarge)
-    } else if announced_sender_handle(message).is_none() {
-        Some(ErrorCode::Refused)
+    envelope: Envelope<'_>,
+) -> Option<AckRefusal> {
+    if own_card != Some(envelope.to) || is_stopping {
+        Some(AckRefusal::Refused)
+    } else if envelope.bytes > MESSAGE_BODY_LIMIT_BYTES {
+        Some(AckRefusal::TooLarge)
+    } else if announced_sender_handle(envelope).is_none() {
+        Some(AckRefusal::Refused)
     } else {
         None
     }
@@ -1169,11 +1239,11 @@ enum Stay {
 }
 
 impl Stay {
-    /// How long a connection stays that the request of the kind has dialed.
-    const fn of(request: RequestSummary) -> Self {
-        match request {
-            RequestSummary::Probe => Self::WithItsProbe,
-            RequestSummary::Message(_) | RequestSummary::Introduce => Self::PastItsRequest,
+    /// How long a connection stays that the question has dialed.
+    const fn of(question: &Question<'_>) -> Self {
+        match question {
+            Question::Probe(_nonce) => Self::WithItsProbe,
+            Question::Introduce(_compose) => Self::PastItsRequest,
         }
     }
 }
@@ -1223,22 +1293,6 @@ impl PeerSlot {
 struct LockedSlot<'slot> {
     slot: &'slot PeerSlot,
     _dialing: tokio::sync::MutexGuard<'slot, ()>,
-}
-
-/// A request on its way out: a Message, or a question put to the peer's session.
-enum Outgoing<'ask> {
-    Message(Message),
-    Question(Question<'ask>, SecondTry<'ask>),
-}
-
-impl Outgoing<'_> {
-    /// The kind and message id of the request.
-    const fn summary(&self) -> RequestSummary {
-        match self {
-            Self::Message(message) => RequestSummary::Message(message.id),
-            Self::Question(question, _second_try) => question.summary(),
-        }
-    }
 }
 
 /// A Probe with its nonce, or an Introduce composed each time its connection is in hand, so nothing this node said during the dial is newer than it.
@@ -1319,11 +1373,12 @@ struct InHand {
     leaving: Leaving,
 }
 
-/// A request that went over a connection: which, whether it was held, whether this side closed it for a gone process before the request ended, and its valid response or why none came.
+/// A request that went over a connection: which, whether it was held, by which way it went, whether this side closed it for a gone process before the request ended, and its valid response or why none came.
 struct CarriedRequest {
     connection: WeakConnectionHandle,
     connection_id: ConnectionId,
     source: ConnectionSource,
+    way: Option<LocationKind>,
     closed_for_a_gone_process: bool,
     response: Result<Response, DirectError>,
 }
@@ -1335,6 +1390,13 @@ impl CarriedRequest {
             self.response,
             Err(DirectError::Unreachable | DirectError::AnswerLost)
         )
+    }
+
+    /// Whether a transfer is worth a second try: its receiver's process was found gone meanwhile, or its connection ended after it was held for an earlier request or by a rebind of this session.
+    fn calls_for_a_second_try(&self, has_a_rebind_begun: bool) -> bool {
+        let receiver_is_gone = self.response.is_err() && self.closed_for_a_gone_process;
+        let was_held = self.source == ConnectionSource::Held;
+        receiver_is_gone || (self.lost_its_connection() && (was_held || has_a_rebind_begun))
     }
 
     /// Whether the peer answered that it did not take the Message, or reset its stream.
@@ -1516,31 +1578,65 @@ impl DirectClient {
         }
     }
 
-    /// Sends the message to the peer and returns its acknowledgement of that message id, accepted or not.
+    /// Sends the message or the file to the peer, once more under its id where the first try calls for it, records each try, and returns the peer's acknowledgement of that id, accepted or not.
     ///
     /// # Errors
-    /// `DirectError` when no valid acknowledgement of the message id arrives within the connect and ack timeouts.
-    pub async fn send_message(
+    /// `DirectError` when no valid acknowledgement of the id arrives within the connect and ack timeouts.
+    pub async fn send_transfer(
         &self,
         to: EndpointId,
-        message: Message,
+        transfer: impl Into<Transfer>,
     ) -> Result<MessageAck, DirectError> {
-        let id = message.id;
-        self.exchange(
-            to,
-            Outgoing::Message(message),
-            AckDue::FromTheConnection(self.timeouts.ack),
-            |response| match response {
-                Response::MessageAck(ack) if ack.id == id => {
-                    Ok((SentOutcome::of_message_ack(&ack), ack))
-                }
-                Response::MessageAck(_) => Err(DirectError::MessageAckIdMismatch),
-                Response::ProbeAck(_) | Response::IntroduceAck(_) => {
-                    Err(DirectError::UnexpectedAck)
-                }
-            },
-        )
-        .await
+        let transfer = transfer.into();
+        let first_try = TransferSummary::first_try_of(transfer.envelope());
+        let second_try = TransferSummary {
+            is_second_try: true,
+            ..first_try
+        };
+        let recorded = |this_try: TransferSummary, began, went| {
+            let request = RequestSummary::Transfer(this_try);
+            self.recorded(to, request, began, went, |response| {
+                acknowledgement_of(this_try.id, response)
+            })
+        };
+        let due = AckDue::FromTheConnection(self.timeouts.ack);
+        let called = self.register.monotonic.now();
+        let mut endpoint = self.endpoint.subscribe();
+        let set_out = async {
+            let sealed = self.sealed(transfer.into())?;
+            let connection_due = due.connection_due(called, self.timeouts.connect);
+            let connecting = Box::pin(self.connection_across_rebinds(to, &mut endpoint));
+            let connected = self.in_hand_by(connection_due, connecting).await?;
+            Ok::<_, DirectError>((sealed, connected))
+        };
+        let (sealed, connected) = match set_out.await {
+            Ok(set_out) => set_out,
+            Err(failure) => return recorded(first_try, called, Err(failure)),
+        };
+        let ack_due = due.ack_due(called, self.register.monotonic.now());
+        let first = self.carried(to, &sealed, connected, ack_due).await;
+        let may_have_been_taken = first.response == Err(DirectError::AnswerLost);
+        let calls_for_a_second_try = first.calls_for_a_second_try(has_a_rebind_begun(&endpoint));
+        let first_end = recorded(first_try, called, Ok(first));
+        if !calls_for_a_second_try {
+            return first_end;
+        }
+        let called_again = self.register.monotonic.now();
+        let connecting = Box::pin(self.connection_across_rebinds(to, &mut endpoint));
+        let again = match self.in_hand_by(self.redial_due(ack_due), connecting).await {
+            Ok(connected) => Ok(self.carried(to, &sealed, connected, ack_due).await),
+            Err(failure) => Err(failure),
+        };
+        let tells_more_than_the_first = again.as_ref().is_ok_and(|again| {
+            again.response != Err(DirectError::Unreachable)
+                && !(may_have_been_taken && again.was_refused())
+        });
+        let second_end = recorded(second_try, called_again, again);
+        if tells_more_than_the_first {
+            second_end
+        } else {
+            first_end
+        }
     }
 
     /// Probes the peer, once more when a leaving session refuses and the closure says that a later one of the card is held, and returns its acknowledgement when it is valid for the nonce, letting go of a connection that Probes alone have used.
@@ -1556,10 +1652,8 @@ impl DirectClient {
         let answered = self
             .exchange(
                 to,
-                Outgoing::Question(
-                    Question::Probe(nonce),
-                    SecondTry::due_when(a_later_session_is_held),
-                ),
+                Question::Probe(nonce),
+                SecondTry::due_when(a_later_session_is_held),
                 AckDue::FromTheCall(self.timeouts.probe),
                 |response| match response {
                     Response::ProbeAck(ack) if ack.nonce == nonce => {
@@ -1590,10 +1684,8 @@ impl DirectClient {
     ) -> Result<IntroduceAck, DirectError> {
         self.exchange(
             to,
-            Outgoing::Question(
-                Question::Introduce(Box::new(compose)),
-                SecondTry::due_when(a_later_session_is_held),
-            ),
+            Question::Introduce(Box::new(compose)),
+            SecondTry::due_when(a_later_session_is_held),
             AckDue::FromTheConnection(self.timeouts.ack),
             |response| match response {
                 Response::IntroduceAck(ack) => Ok((SentOutcome::Acknowledged, ack)),
@@ -1603,22 +1695,40 @@ impl DirectClient {
         .await
     }
 
-    /// Sends the request, takes its acknowledgement from the response, drops from its slot a connection that brought none, and records the request sent with its outcome, its connection and how long it took.
+    /// Puts the question to the peer, takes its acknowledgement from the response, and records the request sent.
     async fn exchange<Acknowledgement>(
         &self,
         to: EndpointId,
-        request: Outgoing<'_>,
+        question: Question<'_>,
+        second_try: SecondTry<'_>,
         due: AckDue,
         acknowledgement_of: impl FnOnce(Response) -> Result<(SentOutcome, Acknowledgement), DirectError>,
     ) -> Result<Acknowledgement, DirectError> {
-        let summary = request.summary();
-        let peer = ShortId::from(to);
+        let summary = question.summary();
         let started = self.register.monotonic.now();
-        let (sent, acknowledged) = match self.exchange_over_a_connection(to, request, due).await {
+        let put = self
+            .put_over_a_connection(to, question, second_try, due)
+            .await;
+        self.recorded(to, summary, started, put, acknowledgement_of)
+    }
+
+    /// The acknowledgement taken from the response of a request that went over a connection, dropping from its slot a connection that brought none, or why the request had none in hand, recorded with its outcome, its connection and how long it took since it started.
+    fn recorded<Acknowledgement>(
+        &self,
+        to: EndpointId,
+        request: RequestSummary,
+        started: Instant,
+        went: Result<CarriedRequest, DirectError>,
+        acknowledgement_of: impl FnOnce(Response) -> Result<(SentOutcome, Acknowledgement), DirectError>,
+    ) -> Result<Acknowledgement, DirectError> {
+        let peer = ShortId::from(to);
+        let elapsed_ms = self.elapsed_ms_since(started);
+        let (sent, acknowledged) = match went {
             Ok(CarriedRequest {
                 connection,
                 connection_id,
                 source,
+                way,
                 closed_for_a_gone_process: _,
                 response,
             }) => {
@@ -1631,21 +1741,22 @@ impl DirectClient {
                     self.forget_connection(to, &connection);
                 }
                 let sent = SentRequest::OverAConnection {
-                    request: summary,
+                    request,
                     peer,
                     connection: connection_id,
                     source,
+                    way,
                     outcome,
-                    elapsed_ms: self.elapsed_ms_since(started),
+                    elapsed_ms,
                 };
                 (sent, acknowledged)
             }
             Err(failure) => {
                 let sent = SentRequest::NeverConnected {
-                    request: summary,
+                    request,
                     peer,
                     failure: failure.clone(),
-                    elapsed_ms: self.elapsed_ms_since(started),
+                    elapsed_ms,
                 };
                 (sent, Err(failure))
             }
@@ -1653,6 +1764,11 @@ impl DirectClient {
         self.register
             .record(|_transport| DirectEvent::RequestSent(sent));
         acknowledged.map(|(_outcome, acknowledgement)| acknowledgement)
+    }
+
+    /// The request as the bytes that leave, sealed under the network keys.
+    fn sealed(&self, request: Request) -> Result<Vec<u8>, DirectError> {
+        seal_request(&self.keys, request).map_err(DirectError::UnsealableRequest)
     }
 
     /// The whole milliseconds the register's monotonic clock has read since the instant.
@@ -1665,66 +1781,36 @@ impl DirectClient {
         )
     }
 
-    /// Sends the request over the held or a freshly dialed connection and returns the valid response when it is due, and says which connection carried it, or why none was in hand; a Message whose receiver's process was found gone meanwhile, or whose connection ended after it was held for an earlier request or by a rebind of this session, is sent once more; a question that a leaving session refused is put once more where a later session is held, but not one whose connection this side closed for a gone process, since a dial right then would close the living process's connections too.
-    async fn exchange_over_a_connection(
+    /// Puts the question over the held or a freshly dialed connection and returns the valid response when it is due, and says which connection carried it, or why none was in hand; one that a leaving session refused is put once more where a later session is held, but not one whose connection this side closed for a gone process, since a dial right then would close the living process's connections too.
+    async fn put_over_a_connection(
         &self,
         to: EndpointId,
-        request: Outgoing<'_>,
+        mut question: Question<'_>,
+        mut second_try: SecondTry<'_>,
         due: AckDue,
     ) -> Result<CarriedRequest, DirectError> {
-        let seal =
-            |request| seal_request(&self.keys, request).map_err(DirectError::UnsealableRequest);
         let called = self.register.monotonic.now();
         let connection_due = due.connection_due(called, self.timeouts.connect);
-        let ack_due_from_now = || due.ack_due(called, self.register.monotonic.now());
-        match request {
-            Outgoing::Message(message) => {
-                let sealed = seal(Request::Message(message))?;
-                let mut endpoint = self.endpoint.subscribe();
-                let connected = self
-                    .in_hand_by(
-                        connection_due,
-                        Box::pin(self.connection_across_rebinds(to, &mut endpoint)),
-                    )
-                    .await?;
-                let ack_due = ack_due_from_now();
-                let first = self.carried(to, &sealed, connected, ack_due).await;
-                let receiver_is_gone = first.response.is_err() && first.closed_for_a_gone_process;
-                let was_held = first.source == ConnectionSource::Held;
-                if receiver_is_gone
-                    || (first.lost_its_connection() && (was_held || has_a_rebind_begun(&endpoint)))
-                {
-                    Ok(self
-                        .carried_once_more(to, &sealed, ack_due, first, &mut endpoint)
-                        .await)
-                } else {
-                    Ok(first)
-                }
-            }
-            Outgoing::Question(mut question, mut second_try) => {
-                let stay = Stay::of(question.summary());
-                let refused =
-                    AnsweredByAnother::FailsAtOnceUnlessALeavingSessionRefuses(&mut second_try);
-                let connected = self
-                    .in_hand_by(connection_due, self.connection_at_once(to, stay, refused))
-                    .await?;
-                let ack_due = ack_due_from_now();
-                let first = self
-                    .carried(to, &seal(question.request())?, connected, ack_due)
-                    .await;
-                let was_turned_away = first.was_refused()
-                    || (first.lost_its_connection() && !first.closed_for_a_gone_process);
-                if !(was_turned_away && second_try.take()) {
-                    return Ok(first);
-                }
-                let dialing = self.connection_at_once(to, stay, AnsweredByAnother::GoesOn);
-                match self.in_hand_by(self.redial_due(ack_due), dialing).await {
-                    Ok(connected) => Ok(self
-                        .carried(to, &seal(question.request())?, connected, ack_due)
-                        .await),
-                    Err(_unreachable) => Ok(first),
-                }
-            }
+        let stay = Stay::of(&question);
+        let refused = AnsweredByAnother::FailsAtOnceUnlessALeavingSessionRefuses(&mut second_try);
+        let connected = self
+            .in_hand_by(connection_due, self.connection_at_once(to, stay, refused))
+            .await?;
+        let ack_due = due.ack_due(called, self.register.monotonic.now());
+        let first = self
+            .carried(to, &self.sealed(question.request())?, connected, ack_due)
+            .await;
+        let was_turned_away = first.was_refused()
+            || (first.lost_its_connection() && !first.closed_for_a_gone_process);
+        if !(was_turned_away && second_try.take()) {
+            return Ok(first);
+        }
+        let dialing = self.connection_at_once(to, stay, AnsweredByAnother::GoesOn);
+        match self.in_hand_by(self.redial_due(ack_due), dialing).await {
+            Ok(connected) => Ok(self
+                .carried(to, &self.sealed(question.request())?, connected, ack_due)
+                .await),
+            Err(_unreachable) => Ok(first),
         }
     }
 
@@ -1751,11 +1837,13 @@ impl DirectClient {
         ack_due: Option<Instant>,
     ) -> CarriedRequest {
         let process_end = self.register.process_end_of(&connection);
+        let way_at_the_start = way_of(&connection);
         let response = self.round_trip(&connection, leaving, sealed, ack_due).await;
         let carried = CarriedRequest {
             connection: connection.weak_handle(),
             connection_id: ConnectionId::of(&connection),
             source,
+            way: way_of(&connection).or(way_at_the_start),
             closed_for_a_gone_process: process_end.is_told(),
             response,
         };
@@ -1763,35 +1851,6 @@ impl DirectClient {
             self.forget_connection(to, &carried.connection);
         }
         carried
-    }
-
-    /// Sends the sealed Message once more, its acknowledgement due when the first one's was, and gives the first one's end when this one did not leave whole or was refused after the first had left, since the receiver may have taken the first.
-    async fn carried_once_more(
-        &self,
-        to: EndpointId,
-        sealed: &[u8],
-        ack_due: Option<Instant>,
-        first: CarriedRequest,
-        endpoint: &mut watch::Receiver<ClientEndpoint>,
-    ) -> CarriedRequest {
-        let Ok(connected) = self
-            .in_hand_by(
-                self.redial_due(ack_due),
-                Box::pin(self.connection_across_rebinds(to, endpoint)),
-            )
-            .await
-        else {
-            return first;
-        };
-        let again = self.carried(to, sealed, connected, ack_due).await;
-        let first_may_have_been_taken = first.response == Err(DirectError::AnswerLost);
-        if again.response == Err(DirectError::Unreachable)
-            || (again.was_refused() && first_may_have_been_taken)
-        {
-            first
-        } else {
-            again
-        }
     }
 
     /// Writes the sealed request on a new stream and reads the response before the register's clock reads the ack's due instant, giving the request up once its connection is left without a path, as unreached while still being written and as an answer lost after that.
@@ -2120,6 +2179,31 @@ impl From<ReadToEndError> for DirectError {
     }
 }
 
+/// The acknowledgement of the transfer of the id that the response is, with the outcome it reports.
+fn acknowledgement_of(
+    transfer: wire::MessageId,
+    response: Response,
+) -> Result<(SentOutcome, MessageAck), DirectError> {
+    match response {
+        Response::MessageAck(ack) if ack.id == transfer => {
+            Ok((SentOutcome::of_message_ack(&ack), ack))
+        }
+        Response::MessageAck(_) => Err(DirectError::MessageAckIdMismatch),
+        Response::ProbeAck(_) | Response::IntroduceAck(_) => Err(DirectError::UnexpectedAck),
+    }
+}
+
+/// How the connection reaches its peer now: by the path selected, or by the first open one while none is, none once no path is open.
+fn way_of(connection: &Connection) -> Option<LocationKind> {
+    let open: Vec<(bool, LocationKind)> = connection
+        .paths()
+        .iter()
+        .map(|path| (path.is_selected(), LocationKind::of(path.remote_addr())))
+        .collect();
+    let first = open.first().map(|(_is_selected, kind)| *kind);
+    selected_kind(open).or(first)
+}
+
 /// Whether a rebind has begun since the client's endpoint was last awaited.
 fn has_a_rebind_begun(endpoint: &watch::Receiver<ClientEndpoint>) -> bool {
     endpoint.has_changed().unwrap_or(false)
@@ -2324,7 +2408,7 @@ pub(crate) mod tests {
         async fn answers_a_message(&self) {
             let answered = self
                 .client
-                .send_message(
+                .send_transfer(
                     self.server_node.endpoint().id(),
                     message_to(card_of(SERVER_SEED), BODY),
                 )
@@ -2408,7 +2492,7 @@ pub(crate) mod tests {
         let ack = rig
             .link
             .client
-            .send_message(
+            .send_transfer(
                 rig.link.server_node.endpoint().id(),
                 message_to(card_of(SERVER_SEED), BODY),
             )
@@ -2451,7 +2535,7 @@ pub(crate) mod tests {
         let ack = rig
             .link
             .client
-            .send_message(
+            .send_transfer(
                 rig.link.server_node.endpoint().id(),
                 message_to(card_of(CLIENT_SEED), BODY),
             )
@@ -2470,7 +2554,7 @@ pub(crate) mod tests {
         let ack = rig
             .link
             .client
-            .send_message(
+            .send_transfer(
                 rig.link.server_node.endpoint().id(),
                 message_to(card_of(SERVER_SEED), BODY),
             )
@@ -2493,7 +2577,7 @@ pub(crate) mod tests {
         let over = rig
             .link
             .client
-            .send_message(
+            .send_transfer(
                 server,
                 message_to(
                     card_of(SERVER_SEED),
@@ -2505,7 +2589,7 @@ pub(crate) mod tests {
         let at_limit = rig
             .link
             .client
-            .send_message(
+            .send_transfer(
                 server,
                 message_to(
                     card_of(SERVER_SEED),
@@ -2527,7 +2611,7 @@ pub(crate) mod tests {
         let ack = rig
             .link
             .client
-            .send_message(
+            .send_transfer(
                 rig.link.server_node.endpoint().id(),
                 message_to(
                     card_of(CLIENT_SEED),
@@ -2816,7 +2900,7 @@ pub(crate) mod tests {
         let ack = rig
             .link
             .client
-            .send_message(
+            .send_transfer(
                 rig.link.server_node.endpoint().id(),
                 message_to(card_of(SERVER_SEED), BODY),
             )
@@ -3776,6 +3860,79 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(feature = "relay")]
+    #[tokio::test]
+    async fn a_file_goes_to_a_member_point_13_a_message_that_a_relay_carried_is_recorded_so_at_both_ends()
+     {
+        let (_relay, relay_address) = local_relay().await;
+        let (record, mut recorded) = recorded_events();
+        let node = bind_node_with_relays(
+            SERVER_SEED,
+            HeldConnections::new(
+                Arc::new(RuntimeClock),
+                super::super::endpoint::TransportRecord::new(record, test_salt()),
+            ),
+            vec![relay_address.clone()],
+        )
+        .await;
+        let host = RecordingHost::with_card(card_of(SERVER_SEED));
+        let _router = node.endpoint().start_router(|protocols| {
+            protocols.accept(DIRECT_ALPN, DirectServer::new(keys(), host, &node))
+        });
+        let peer = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .secret_key(SecretKey::from_bytes(&[CLIENT_SEED; KEY_LEN]))
+            .alpns(vec![DIRECT_ALPN.to_vec()])
+            .clear_ip_transports()
+            .relay_mode(iroh::RelayMode::Custom(
+                std::iter::once(relay_address.clone()).collect(),
+            ))
+            .bind()
+            .await
+            .unwrap();
+        let at_the_relay =
+            |id| iroh::EndpointAddr::from_parts(id, [TransportAddr::Relay(relay_address.clone())]);
+        peer.online().await;
+        node.replace_address(at_the_relay(peer.id()));
+
+        let sending = DirectClient::new(
+            node.endpoint().clone(),
+            keys(),
+            ClientTimeouts::SPEC,
+            node.held_connections(),
+        );
+        let (answer, ()) = tokio::join!(
+            sending.send_transfer(peer.id(), message_to(card_of(CLIENT_SEED), BODY)),
+            async {
+                let connection = peer.accept().await.unwrap().await.unwrap();
+                let (mut send, mut receive) = connection.accept_bi().await.unwrap();
+                receive.read_to_end(WIRE_LIMIT_BYTES).await.unwrap();
+                send.write_all(&sealed_accepting_message_ack(MESSAGE_ID))
+                    .await
+                    .unwrap();
+                send.finish().unwrap();
+                let _taken = send.stopped().await;
+            }
+        );
+        let to_the_node = peer
+            .connect(at_the_relay(node.endpoint().id()), DIRECT_ALPN)
+            .await
+            .unwrap();
+        let request = Request::Message(message_to(card_of(SERVER_SEED), BODY));
+        raw_exchange(&to_the_node, &seal_request(&keys(), request).unwrap())
+            .await
+            .unwrap();
+
+        assert!(answer.is_ok_and(|ack| ack.accepted));
+        for name in ["direct.request_sent", "direct.request_served"] {
+            let request = next_recorded(&mut recorded, name).await.or_fail_the_test();
+            assert_eq!(
+                field(&request, "way"),
+                Some(&serde_json::Value::from("relay")),
+                "{request:?}"
+            );
+        }
+    }
+
     /// The longest iroh holds a connection, and its last path with it, once no packet of the peer arrives: the idle timeout, which the next keep-alive starts anew once.
     #[cfg(feature = "relay")]
     const IDLE_CONNECTION_CLOSED_WITHIN: Duration =
@@ -3939,7 +4096,7 @@ pub(crate) mod tests {
         ended_relay.shutdown().await.unwrap();
 
         let sent_to_the_ended_relay = join_all(SEEDS_OF_CARDS_AT_THE_ENDED_RELAY.map(|seed| {
-            client.send_message(
+            client.send_transfer(
                 reached_at(seed, &ended_address),
                 message_to(card_of(seed), BODY),
             )
@@ -3953,7 +4110,7 @@ pub(crate) mod tests {
         );
         let called = Instant::now();
         let answer = client
-            .send_message(
+            .send_transfer(
                 reached_at(SERVER_SEED, &living_address),
                 message_to(card_of(SERVER_SEED), BODY),
             )
@@ -4019,7 +4176,7 @@ pub(crate) mod tests {
         answered_within(
             SEND_ANSWERED_WITHIN,
             SEND_AWAITED,
-            client.send_message(server_id, message_to(card_of(SERVER_SEED), BODY)),
+            client.send_transfer(server_id, message_to(card_of(SERVER_SEED), BODY)),
         )
         .await
         .or_fail_the_test()
@@ -4033,7 +4190,7 @@ pub(crate) mod tests {
         answered_within(
             SEND_ANSWERED_WITHIN,
             SEND_AWAITED,
-            client.send_message(server_id, message_to(card_of(CLIENT_SEED), BODY)),
+            client.send_transfer(server_id, message_to(card_of(CLIENT_SEED), BODY)),
         )
         .await
         .or_fail_the_test()
@@ -4053,41 +4210,36 @@ pub(crate) mod tests {
             vec![
                 ("kind", serde_json::Value::from("message")),
                 ("message", serde_json::Value::from(MESSAGE_ID_TEXT)),
+                ("bytes", serde_json::Value::from(BODY.len())),
                 ("peer", serde_json::Value::from(server_short.clone())),
                 ("connection", connection.clone()),
                 ("connection_source", serde_json::Value::from("dialed")),
+                ("way", serde_json::Value::from("direct")),
                 ("outcome", serde_json::Value::from("acknowledged")),
                 ("elapsed_ms", serde_json::Value::from(SERVER_HANDLING_MS)),
             ]
         );
-        assert_eq!(
-            field(&first_served, "kind"),
-            Some(&serde_json::Value::from("message"))
-        );
-        assert_eq!(
-            field(&first_served, "message"),
-            Some(&serde_json::Value::from(MESSAGE_ID_TEXT))
-        );
-        assert_eq!(
-            field(&first_served, "peer"),
-            Some(&serde_json::Value::from(client_short))
-        );
-        assert_eq!(
-            field(&first_served, "outcome"),
-            Some(&serde_json::Value::from("answered"))
-        );
-        assert_eq!(
-            field(&first_served, "elapsed_ms"),
-            Some(&serde_json::Value::from(SERVER_HANDLING_MS))
-        );
+        for (name, value) in [
+            ("kind", serde_json::Value::from("message")),
+            ("message", serde_json::Value::from(MESSAGE_ID_TEXT)),
+            ("bytes", serde_json::Value::from(BODY.len())),
+            ("way", serde_json::Value::from("direct")),
+            ("peer", serde_json::Value::from(client_short)),
+            ("outcome", serde_json::Value::from("answered")),
+            ("elapsed_ms", serde_json::Value::from(SERVER_HANDLING_MS)),
+        ] {
+            assert_eq!(field(&first_served, name), Some(&value), "{name}");
+        }
         assert_eq!(
             refused_sent,
             vec![
                 ("kind", serde_json::Value::from("message")),
                 ("message", serde_json::Value::from(MESSAGE_ID_TEXT)),
+                ("bytes", serde_json::Value::from(BODY.len())),
                 ("peer", serde_json::Value::from(server_short)),
                 ("connection", connection),
                 ("connection_source", serde_json::Value::from("held")),
+                ("way", serde_json::Value::from("direct")),
                 ("outcome", serde_json::Value::from("refused")),
                 ("code", serde_json::Value::from("refused")),
                 ("elapsed_ms", serde_json::Value::from(0)),
@@ -5806,12 +5958,12 @@ pub(crate) mod tests {
 
         let to_server_id = link
             .client
-            .send_message(server, message_to(card_of(SERVER_SEED), BODY))
+            .send_transfer(server, message_to(card_of(SERVER_SEED), BODY))
             .await
             .unwrap();
         let to_client_card = link
             .client
-            .send_message(server, message_to(card_of(CLIENT_SEED), BODY))
+            .send_transfer(server, message_to(card_of(CLIENT_SEED), BODY))
             .await
             .unwrap();
         let probed = link.client.probe(server, PROBE_NONCE).await.unwrap();
@@ -5985,7 +6137,7 @@ pub(crate) mod tests {
         );
 
         let outcome = client_under_another_secret
-            .send_message(
+            .send_transfer(
                 rig.link.server_node.endpoint().id(),
                 message_to(card_of(SERVER_SEED), BODY),
             )
@@ -6133,7 +6285,7 @@ pub(crate) mod tests {
 
         let outcome = link
             .client
-            .send_message(
+            .send_transfer(
                 link.server_node.endpoint().id(),
                 message_to(card_of(SERVER_SEED), BODY),
             )
@@ -6226,7 +6378,7 @@ pub(crate) mod tests {
         let started = Instant::now();
         let outcome = link
             .client
-            .send_message(
+            .send_transfer(
                 link.server_node.endpoint().id(),
                 message_to(card_of(SERVER_SEED), BODY),
             )
@@ -6256,7 +6408,7 @@ pub(crate) mod tests {
         let probed = link.client.probe(peer, PROBE_NONCE).await;
         let sent = link
             .client
-            .send_message(peer, message_to(card_of(SERVER_SEED), BODY))
+            .send_transfer(peer, message_to(card_of(SERVER_SEED), BODY))
             .await;
 
         assert_eq!(probed.map(|ack| ack.nonce), Ok(PROBE_NONCE));
@@ -6281,7 +6433,7 @@ pub(crate) mod tests {
         let started = Instant::now();
         let outcome = link
             .client
-            .send_message(
+            .send_transfer(
                 link.server_node.endpoint().id(),
                 message_to(card_of(SERVER_SEED), BODY),
             )
@@ -6373,7 +6525,7 @@ pub(crate) mod tests {
                 SEND_ENDS_WITHIN,
                 "end of the send",
                 self.client
-                    .send_message(card, message_to(card.into(), BODY)),
+                    .send_transfer(card, message_to(card.into(), BODY)),
             )
             .await
             .or_fail_the_test()
@@ -6719,7 +6871,7 @@ pub(crate) mod tests {
         let sender = Arc::clone(&client);
         let first = tokio::spawn(async move {
             sender
-                .send_message(peer, message_to(card_of(SERVER_SEED), BODY))
+                .send_transfer(peer, message_to(card_of(SERVER_SEED), BODY))
                 .await
         });
         answered_within(DIRECT_ANSWER_WAIT, "first Message taken", first_taken)
@@ -6728,7 +6880,8 @@ pub(crate) mod tests {
             .unwrap();
         client.drop_connection_held_or_dialed(peer).await;
         clock.move_forward(SPEC_ACK_TIMEOUT.saturating_sub(ONE_MILLISECOND_SHORT));
-        let mut later = Box::pin(client.send_message(peer, message_to(card_of(SERVER_SEED), BODY)));
+        let mut later =
+            Box::pin(client.send_transfer(peer, message_to(card_of(SERVER_SEED), BODY)));
         assert!(answered_at_once(&mut later).await.is_none());
 
         clock.move_forward(ONE_MILLISECOND_SHORT);
@@ -6756,6 +6909,14 @@ pub(crate) mod tests {
         assert_eq!(server.connections(), 1);
     }
 
+    /// The first try of the Message that `message_to` makes with `BODY`.
+    const FIRST_TRY_OF_THE_MESSAGE: TransferSummary = TransferSummary {
+        kind: TransferKind::Message,
+        id: MESSAGE_ID,
+        bytes: BODY.len(),
+        is_second_try: false,
+    };
+
     /// Asks the peer of the rig by one request of the kind and requires its answer.
     async fn require_answered(rig: &Rig, request: RequestSummary) {
         let client = &rig.link.client;
@@ -6766,8 +6927,8 @@ pub(crate) mod tests {
                 .introduce(peer, introduction_from_client())
                 .await
                 .err(),
-            RequestSummary::Message(_) => client
-                .send_message(peer, message_to(card_of(SERVER_SEED), BODY))
+            RequestSummary::Transfer(_) => client
+                .send_transfer(peer, message_to(card_of(SERVER_SEED), BODY))
                 .await
                 .err(),
         };
@@ -6779,7 +6940,7 @@ pub(crate) mod tests {
      {
         const PROBE: RequestSummary = RequestSummary::Probe;
         const INTRODUCE: RequestSummary = RequestSummary::Introduce;
-        const MESSAGE: RequestSummary = RequestSummary::Message(MESSAGE_ID);
+        const MESSAGE: RequestSummary = RequestSummary::Transfer(FIRST_TRY_OF_THE_MESSAGE);
         let one_after_the_other: [(&[RequestSummary], usize); 6] = [
             (&[PROBE], 0),
             (&[PROBE, PROBE], 0),
@@ -6839,11 +7000,11 @@ pub(crate) mod tests {
 
         let first = link
             .client
-            .send_message(peer, message_to(card_of(SERVER_SEED), BODY))
+            .send_transfer(peer, message_to(card_of(SERVER_SEED), BODY))
             .await;
         let second = link
             .client
-            .send_message(peer, message_to(card_of(SERVER_SEED), BODY))
+            .send_transfer(peer, message_to(card_of(SERVER_SEED), BODY))
             .await;
 
         assert_eq!(first, Err(DirectError::Timeout));
@@ -6874,9 +7035,10 @@ pub(crate) mod tests {
         for _request in 0..REQUESTS_UNTIL_AN_ID_COMES_AGAIN {
             let request = link
                 .client
-                .exchange_over_a_connection(
+                .put_over_a_connection(
                     peer,
-                    Outgoing::Question(Question::Probe(PROBE_NONCE), SecondTry::due_when(|| false)),
+                    Question::Probe(PROBE_NONCE),
+                    SecondTry::due_when(|| false),
                     AckDue::FromTheCall(SPEC_PROBE_TIMEOUT),
                 )
                 .await
@@ -6982,7 +7144,7 @@ pub(crate) mod tests {
         let started = tokio::time::Instant::now();
         let sent = link
             .client
-            .send_message(peer, message_to(card_of(SERVER_SEED), BODY))
+            .send_transfer(peer, message_to(card_of(SERVER_SEED), BODY))
             .await;
         let answered_after = started.elapsed();
         let slot_left_empty = link.client.slot_of(peer).held().is_none();
@@ -7021,7 +7183,7 @@ pub(crate) mod tests {
         link.client.follow(client_node.endpoint().clone());
         let sent_afterwards = link
             .client
-            .send_message(peer, message_to(card_of(SERVER_SEED), BODY))
+            .send_transfer(peer, message_to(card_of(SERVER_SEED), BODY))
             .await;
 
         assert!(sent_afterwards.is_ok_and(|ack| ack.accepted));
@@ -7184,7 +7346,7 @@ pub(crate) mod tests {
             let mut one = Box::pin(
                 begun
                     .client
-                    .send_message(peer, message_to(card_of(SERVER_SEED), body)),
+                    .send_transfer(peer, message_to(card_of(SERVER_SEED), body)),
             );
             assert!(answered_at_once(&mut one).await.is_none());
             sending.push(one);
@@ -7229,7 +7391,7 @@ pub(crate) mod tests {
         let mut sending = Box::pin(
             begun
                 .client
-                .send_message(peer, message_to(card_of(SERVER_SEED), BODY)),
+                .send_transfer(peer, message_to(card_of(SERVER_SEED), BODY)),
         );
         assert!(answered_at_once(&mut sending).await.is_none());
 
@@ -7280,7 +7442,7 @@ pub(crate) mod tests {
         let silent_socket = point_the_server_at_a_silent_socket(&link);
         let mut sending = Box::pin(
             link.client
-                .send_message(peer, message_to(card_of(SERVER_SEED), BODY)),
+                .send_transfer(peer, message_to(card_of(SERVER_SEED), BODY)),
         );
         assert!(answered_at_once(&mut sending).await.is_none());
 
@@ -7317,7 +7479,7 @@ pub(crate) mod tests {
         }
         let mut sending = Box::pin(
             link.client
-                .send_message(peer, message_to(card_of(SERVER_SEED), BODY)),
+                .send_transfer(peer, message_to(card_of(SERVER_SEED), BODY)),
         );
         assert!(answered_at_once(&mut sending).await.is_none());
 
@@ -7537,7 +7699,7 @@ pub(crate) mod tests {
                 .or_fail_the_test();
                 let reset = link
                     .client
-                    .send_message(peer, message_to(card_of(SERVER_SEED), BODY))
+                    .send_transfer(peer, message_to(card_of(SERVER_SEED), BODY))
                     .await;
                 link.answers_a_message().await;
                 let first_returned_in_time = matches!(
@@ -7717,11 +7879,34 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn observability_decision_9_each_request_is_read_as_its_kind_and_a_message_with_its_id() {
+    fn a_file_goes_to_a_member_point_13_each_request_is_read_as_its_kind_and_what_it_carries_with_its_id_and_bytes()
+     {
+        let message = message_to(card_of(SERVER_SEED), BODY);
+        let contents = vec![0; BODY.len().saturating_add(1)];
+        let bytes = contents.len();
+        let file = SentFile {
+            v: message.v,
+            id: message.id,
+            to: message.to,
+            handle: message.handle.clone(),
+            attached: message.attached,
+            sent_at: message.sent_at,
+            name: "a name".to_owned(),
+            contents,
+            mac: message.mac,
+        };
         let cases = [
             (
-                Request::Message(message_to(card_of(SERVER_SEED), BODY)),
-                RequestSummary::Message(MESSAGE_ID),
+                Request::Message(message),
+                RequestSummary::Transfer(FIRST_TRY_OF_THE_MESSAGE),
+            ),
+            (
+                Request::File(file),
+                RequestSummary::Transfer(TransferSummary {
+                    kind: TransferKind::File,
+                    bytes,
+                    ..FIRST_TRY_OF_THE_MESSAGE
+                }),
             ),
             (
                 Request::Probe(Probe {
@@ -7737,7 +7922,18 @@ pub(crate) mod tests {
             ),
         ];
 
-        assert_each_arm(&cases, RequestSummary::of, cases.len());
+        assert_each_arm(
+            &cases,
+            |request| RequestSummary::of_arrived(request, |_transfer| false),
+            cases.len(),
+        );
+        assert_eq!(
+            RequestSummary::of_arrived(&cases[0].0, |transfer| transfer == MESSAGE_ID),
+            RequestSummary::Transfer(TransferSummary {
+                is_second_try: true,
+                ..FIRST_TRY_OF_THE_MESSAGE
+            })
+        );
     }
 
     /// A request whose stream did not open, take every byte and finish reached nobody whole, since the peer reads a request to its end.
@@ -8116,7 +8312,7 @@ pub(crate) mod tests {
     async fn message_under_way_to(script: Vec<StreamScript>) -> UnderWay<MessageAck> {
         under_way_to(script, |client, peer| async move {
             client
-                .send_message(peer, message_to(card_of(SERVER_SEED), BODY))
+                .send_transfer(peer, message_to(card_of(SERVER_SEED), BODY))
                 .await
         })
         .await
@@ -8373,11 +8569,11 @@ pub(crate) mod tests {
             vec![accepting.clone(), StreamScript::Silent, accepting],
             |client, peer| async move {
                 client
-                    .send_message(peer, message_to(card_of(SERVER_SEED), BODY))
+                    .send_transfer(peer, message_to(card_of(SERVER_SEED), BODY))
                     .await
                     .unwrap();
                 client
-                    .send_message(peer, message_to(card_of(SERVER_SEED), BODY))
+                    .send_transfer(peer, message_to(card_of(SERVER_SEED), BODY))
                     .await
             },
         )

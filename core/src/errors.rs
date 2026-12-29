@@ -1,4 +1,5 @@
 use crate::dirs::{Directories, FileTextReader, InTheWay};
+use crate::file_to_send::{FileFault, FileNotSent};
 use crate::handle::{Handle, HandleError};
 use crate::join_at_start::ASKS_FOR_A_NAME_FOR;
 use crate::net::placement::HeldPort;
@@ -17,6 +18,8 @@ use std::path::Path;
 
 /// What a sender does about a message of which nobody can know whether it arrived.
 pub const ASK_BEFORE_SENDING_AGAIN: &str = "Ask before you send it again.";
+/// What begins the refusal of a send that was not tried.
+pub const NOTHING_WAS_SENT: &str = "Nothing was sent";
 /// What a sender without an answer knows of its message.
 const MAY_HAVE_THE_MESSAGE: &str = "It may or may not have the message.";
 
@@ -177,6 +180,10 @@ pub enum ErrorCode {
     /// The stop of this session ended the send before its message left.
     SendEndedByTheStop,
     TooLarge,
+    /// This session cannot send the file.
+    FileNotSent(FileNotSent),
+    /// The member could not write the file where it keeps what arrives.
+    FileNotWritten,
     BadRequest {
         fault: String,
     },
@@ -294,8 +301,13 @@ impl ErrorCode {
             Self::Refused
             | Self::SessionEnding
             | Self::SendEndedByTheStop
+            | Self::FileNotWritten
             | Self::AnswerUnreadable => "refused",
-            Self::TooLarge => "too_large",
+            Self::TooLarge
+            | Self::FileNotSent(FileNotSent {
+                fault: FileFault::TooLarge { .. },
+                ..
+            }) => "too_large",
             Self::Superseded => "superseded",
             Self::CardRefused(_) | Self::CardNotReplaced(_) => "card_refused",
             Self::BadRequest { .. }
@@ -304,6 +316,14 @@ impl ErrorCode {
             | Self::NobodyNamed
             | Self::AlreadyJoined { .. }
             | Self::KeyWasHanded
+            | Self::FileNotSent(FileNotSent {
+                fault:
+                    FileFault::NotAWholePath
+                    | FileFault::NoRegularFile
+                    | FileFault::Unreadable { .. }
+                    | FileFault::NameRefused,
+                ..
+            })
             | Self::ArgumentNotAName { .. } => "bad_request",
         }
     }
@@ -340,6 +360,8 @@ impl ErrorCode {
             | Self::SessionEnding
             | Self::SendEndedByTheStop
             | Self::TooLarge
+            | Self::FileNotSent(_)
+            | Self::FileNotWritten
             | Self::BadRequest { .. }
             | Self::AlreadyJoined { .. }
             | Self::CardRefused(_)
@@ -389,7 +411,7 @@ impl ErrorCode {
                 "Nothing was sent, since your own name is in `to`. Name other members alone; `peers` tells who is here.",
             ),
             Self::NoHostAnswers(no_host_answers) => {
-                Cow::Owned(format!("Nothing was sent: {no_host_answers}."))
+                Cow::Owned(format!("{NOTHING_WAS_SENT}: {no_host_answers}."))
             }
             Self::NameAmbiguous => Cow::Borrowed(
                 "More than one member has that name, so nothing was sent. Send it again shortly.",
@@ -428,6 +450,10 @@ impl ErrorCode {
             Self::TooLarge => Cow::Owned(format!(
                 "The message is over the limit of {MESSAGE_BODY_LIMIT_BYTES} bytes, so nothing was sent. Send it in parts."
             )),
+            Self::FileNotSent(refusal) => Cow::Owned(refusal.to_string()),
+            Self::FileNotWritten => Cow::Borrowed(
+                "That member's estafette could not write the file on its machine, so it does not have it. Tell that member by `send`, and send the file again once its disk takes it.",
+            ),
             Self::BadRequest { fault } => Cow::Owned(fault.clone()),
             Self::AlreadyJoined { name } => Cow::Owned(already_joined_message(name)),
             Self::CardRefused(refusal) => Cow::Owned(format!("{refusal} {NOTHING_JOINED}")),

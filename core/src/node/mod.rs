@@ -12,7 +12,7 @@ mod presence;
 mod relay_loss;
 mod send;
 mod silent_hosts;
-mod taken_messages;
+mod taken_transfers;
 
 pub use crate::errors::DoctorCommand;
 pub(crate) use addresses::replace_lookup_entry;

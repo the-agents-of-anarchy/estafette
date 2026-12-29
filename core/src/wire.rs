@@ -416,6 +416,7 @@ wire_enum! {
         Message(Message) as First,
         Probe(Probe) as Second,
         Introduce(Introduce) as Third,
+        File(SentFile) as Fourth,
     }
 }
 
@@ -429,6 +430,21 @@ wire_struct! {
         pub attached: bool,
         pub sent_at: u64,
         pub body: String,
+        pub mac: Mac,
+    }
+}
+
+wire_struct! {
+    /// A file to a card, carried in a direct request, with what a message carries beside its body.
+    pub struct SentFile {
+        pub v: Version,
+        pub id: MessageId,
+        pub to: WirePublicKey,
+        pub handle: String,
+        pub attached: bool,
+        pub sent_at: u64,
+        pub name: String,
+        pub contents: Vec<u8>,
         pub mac: Mac,
     }
 }
@@ -463,7 +479,7 @@ wire_enum! {
 }
 
 wire_struct! {
-    /// The answer to a message: whether it was accepted and, when not, why.
+    /// The answer to a message or a file: whether it was accepted and, when not, why.
     pub struct MessageAck {
         pub v: Version,
         pub id: MessageId,
@@ -685,6 +701,7 @@ mod tests {
     const SPEC_REQUEST_VARIANT_INDICES: [u8; 3] = [0, 1, 2];
     const REQUEST_PROBE_INDEX: u8 = SPEC_REQUEST_VARIANT_INDICES[1];
     const REQUEST_INTRODUCE_INDEX: u8 = SPEC_REQUEST_VARIANT_INDICES[2];
+    const FILE_REQUEST_INDEX: u8 = 3;
     const SPEC_RESPONSE_VARIANT_INDICES: [u8; 3] = [0, 1, 2];
     const RESPONSE_INTRODUCE_ACK_INDEX: u8 = SPEC_RESPONSE_VARIANT_INDICES[2];
     const SPEC_PAYLOAD_VARIANT_INDICES: [u8; 5] = [0, 1, 2, 3, 4];
@@ -1591,6 +1608,20 @@ mod tests {
             }
         }
 
+        fn file(&mut self) -> SentFile {
+            SentFile {
+                v: Version::CURRENT,
+                id: self.array(),
+                to: self.public_key(),
+                handle: self.text(HANDLE_CAP_CHARACTERS),
+                attached: self.flag(),
+                sent_at: self.next_word(),
+                name: self.text(ROUND_TRIP_BODY_CAP_CHARACTERS),
+                contents: self.blob(ROUND_TRIP_PUBLIC_CAP_BYTES),
+                mac: self.mac(),
+            }
+        }
+
         fn probe(&mut self) -> Probe {
             Probe {
                 v: Version::CURRENT,
@@ -1740,6 +1771,36 @@ mod tests {
     #[test]
     fn spec_3_6_introduce_round_trips() {
         assert_every_case_round_trips(|seed| Request::Introduce(seed.introduce()));
+    }
+
+    #[test]
+    fn a_file_goes_to_a_member_a_file_round_trips() {
+        assert_every_case_round_trips(|seed| Request::File(seed.file()));
+    }
+
+    #[test]
+    fn a_file_goes_to_a_member_a_file_stands_behind_the_three_requests_of_before() {
+        let seed = &mut Seeded::for_case(0);
+
+        assert_eq!(
+            variant_index_of(&Request::File(seed.file())),
+            FILE_REQUEST_INDEX
+        );
+    }
+
+    #[test]
+    fn a_file_goes_to_a_member_point_5_the_largest_file_under_the_longest_names_fits_the_wire_limit()
+     {
+        const LONGEST_FILE_NAME_BYTES: usize = 255;
+        let largest = Request::File(SentFile {
+            handle: "\u{1f980}".repeat(HANDLE_CAP_CHARACTERS),
+            sent_at: u64::MAX,
+            name: "n".repeat(LONGEST_FILE_NAME_BYTES),
+            contents: vec![0xff; MESSAGE_BODY_LIMIT_BYTES],
+            ..Seeded::for_case(0).file()
+        });
+
+        assert!(encode(&largest).unwrap().len() <= SPEC_WIRE_LIMIT_BYTES);
     }
 
     #[test]

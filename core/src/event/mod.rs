@@ -202,7 +202,7 @@ impl From<StateEvent> for Event {
     }
 }
 
-/// The message id as the events file writes it, under the key every event of a message's send and receipt shares.
+/// The id of a message or a file as the events file writes it, under the key every event of its send and receipt shares.
 fn message_field(message: MessageId) -> (&'static str, Value) {
     (
         estafette_trace::MESSAGE_FIELD,
@@ -258,7 +258,7 @@ mod tests {
 
     const RELAY_PORT: u16 = 443;
     const DEFERRED_MS: u64 = 2000;
-    const PINNED_EVENT_NAMES: [&str; 87] = [
+    const PINNED_EVENT_NAMES: [&str; 88] = [
         "process.command_failed",
         "process.network_created",
         "process.host_prepared",
@@ -336,6 +336,7 @@ mod tests {
         "state.counters",
         "inbox.accept_failed",
         "inbox.frame_delivered",
+        "inbox.file_not_written",
         "inbox.client_connected",
         "inbox.client_gone",
         "tool.handshake_failed",

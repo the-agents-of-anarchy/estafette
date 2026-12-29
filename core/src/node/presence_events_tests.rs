@@ -1205,7 +1205,7 @@ async fn observability_decision_9_a_member_records_entries_an_introduce_and_a_me
         ClientTimeouts::SPEC,
         unrecorded_register(),
     )
-    .send_message(member.endpoint.id(), message_to(FIRST_SEED, PIN_HANDLE))
+    .send_transfer(member.endpoint.id(), message_to(FIRST_SEED, PIN_HANDLE))
     .await
     .unwrap();
     let created_by_message = next_recorded(&mut recorded, ENTRY_CREATED)
@@ -1676,7 +1676,9 @@ impl ScriptedAnswers {
     fn to(&self, request: &[u8]) -> DirectAnswer {
         match open_request(&keys(), request) {
             Ok(Request::Probe(_)) => self.probe.clone(),
-            Ok(Request::Message(_) | Request::Introduce(_)) | Err(_) => self.other.clone(),
+            Ok(Request::Message(_) | Request::Introduce(_) | Request::File(_)) | Err(_) => {
+                self.other.clone()
+            }
         }
     }
 }

@@ -1873,7 +1873,7 @@ pub(super) mod tests {
         .await;
         let client = Arc::clone(&presence_loop.client);
         let send = || {
-            client.send_message(
+            client.send_transfer(
                 secret_key(PEER_SEED).public(),
                 message_to(PEER_SEED, FIRST_HANDLE),
             )
@@ -6578,7 +6578,7 @@ pub(super) mod tests {
             let peer = QuietNode::answering(PEER_SEED, &[]).await;
             let _connected = listing.is_reached_by(&peer).await;
             client
-                .send_message(
+                .send_transfer(
                     secret_key(PEER_SEED).public(),
                     message_to(PEER_SEED, FIRST_HANDLE),
                 )

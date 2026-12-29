@@ -8,9 +8,8 @@ use crate::card::is_card_public;
 use crate::handle::{AnnouncedHandle, LocalHandle};
 use crate::payload::{PayloadDropRule, ToldPublicFacts};
 use crate::shown_card::CardOfAMember;
-use crate::wire::{
-    Addr, Departure, Introduce, IntroduceAck, Message, Presence, Unreachable, WirePublicKey,
-};
+use crate::transfer::{Envelope, TransferKind};
+use crate::wire::{Addr, Departure, Introduce, IntroduceAck, Presence, Unreachable, WirePublicKey};
 
 /// How old a payload may be and still count as a word of now.
 pub const ANNOUNCEMENT_MAX_AGE_MS: u64 = 300_000;
@@ -436,6 +435,7 @@ pub enum TableCause {
     Introduce,
     IntroduceAck,
     Message,
+    File,
     ContactFailed(FailedContactKind),
     ContactSucceeded(ContactSucceeded),
 }
@@ -491,9 +491,12 @@ impl MovesTheTable for IntroduceAck {
     }
 }
 
-impl MovesTheTable for Message {
+impl MovesTheTable for Envelope<'_> {
     fn cause(&self) -> TableCause {
-        TableCause::Message
+        match self.kind {
+            TransferKind::Message => TableCause::Message,
+            TransferKind::File => TableCause::File,
+        }
     }
 }
 
@@ -980,13 +983,14 @@ impl PeerTable {
         })
     }
 
-    /// Takes a validated Message from `card`, inserting an unseen sender Online and asking to introduce this node to it, unless a Departure held for the card was sent at or after the Message.
-    pub fn receive_message(
+    /// Takes a validated Message or file from `card` by what stands on it, inserting an unseen sender Online and asking to introduce this node to it, unless a Departure held for the card was sent at or after it.
+    pub fn receive_message<'transfer>(
         &mut self,
         card: WirePublicKey,
-        message: &Message,
+        message: impl Into<Envelope<'transfer>>,
         now_ms: u64,
     ) -> Operated<Vec<Effect>> {
+        let message = message.into();
         self.operate_after_forgetting_expired(now_ms, |table, changes| {
             let Some(handle) = announced_sender_handle(message) else {
                 return Vec::new();
@@ -996,15 +1000,15 @@ impl PeerTable {
                     changes,
                     card,
                     &handle,
-                    message,
+                    &message,
                     departure_seq,
                     now_ms,
                 );
                 return Vec::new();
             }
-            let effects = table.insert_if_unseen(changes, card, &handle, now_ms, message);
+            let effects = table.insert_if_unseen(changes, card, &handle, now_ms, &message);
             let word = table.take_word();
-            table.change_entry(changes, card, now_ms, message, |peer| {
+            table.change_entry(changes, card, now_ms, &message, |peer| {
                 peer.take_message(message, word, now_ms);
             });
             effects
@@ -1266,7 +1270,7 @@ impl PeerTable {
         changes: &mut Vec<TableChange>,
         card: WirePublicKey,
         handle: &AnnouncedHandle,
-        message: &Message,
+        message: &Envelope<'_>,
         departure_seq: u64,
         now_ms: u64,
     ) {
@@ -1333,8 +1337,8 @@ fn creation_of(
     }
 }
 
-/// The handle a Message announces its sender by, or none when the text is outside the announced-handle grammar and the node drops the Message (spec 3.1).
-pub fn announced_sender_handle(message: &Message) -> Option<AnnouncedHandle> {
+/// The handle a Message or a file announces its sender by, or none when the text is outside the announced-handle grammar and the node drops it (spec 3.1).
+pub fn announced_sender_handle(message: Envelope<'_>) -> Option<AnnouncedHandle> {
     message.handle.parse().ok()
 }
 
@@ -1686,7 +1690,7 @@ impl Peer {
     }
 
     /// Records a Message: its attached flag unless a Presence or Message sent after it told that, seen now, a direct contact.
-    fn take_message(&mut self, message: &Message, word: WordsTaken, now_ms: u64) {
+    fn take_message(&mut self, message: Envelope<'_>, word: WordsTaken, now_ms: u64) {
         if self
             .attached_told_at
             .is_none_or(|told_at| told_at <= message.sent_at)

@@ -87,7 +87,7 @@ impl OffTopicSender {
         self.endpoint.replace_address(to);
         self.runtime
             .handle()
-            .block_on(self.client.send_message(recipient, message))
+            .block_on(self.client.send_transfer(recipient, message))
     }
 }
 

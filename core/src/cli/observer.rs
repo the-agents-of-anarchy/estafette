@@ -53,6 +53,7 @@ use crate::node::{
 };
 use crate::payload::{DescribedPayload, OpenedPayload, ZERO_MAC};
 use crate::peers::{Effect, Peer, WordsTaken};
+use crate::received_files::ReceivedFiles;
 use crate::session_keys::{KeyLockNotMade, KeyLockRefused, KeyLocks, MemberKey, TakenKey};
 use crate::session_start::SessionNetwork;
 use crate::sidecar::{SEED_BYTES, SidecarError, claim};
@@ -521,6 +522,7 @@ async fn send_as_operator(
             fill_probe_nonce,
             report: Arc::clone(&report),
             inbox,
+            received_files: ReceivedFiles::in_runtime_directory(directories.clone(), network_files),
             probe_relay,
             read_registry_keys: registry_reader_at(
                 &setup.placement,
@@ -1486,7 +1488,18 @@ pub(crate) mod tests {
                     );
                     let inbox_path = self.directories.inbox_socket_file(u32::from(plan.seed));
                     let config_path = self.root.join(format!("{}-network.toml", plan.seed));
-                    tokio::spawn(start_member(plan, endpoint, inbox, inbox_path, config_path))
+                    let received_files = ReceivedFiles::in_runtime_directory(
+                        Directories::clone(&self.directories),
+                        *operating_system_filesystem(),
+                    );
+                    tokio::spawn(start_member(
+                        plan,
+                        endpoint,
+                        inbox,
+                        inbox_path,
+                        config_path,
+                        received_files,
+                    ))
                 })
                 .collect();
             let mut members = Vec::new();
@@ -1622,6 +1635,7 @@ pub(crate) mod tests {
         inbox: Arc<InboxSocket>,
         inbox_path: PathBuf,
         config_path: PathBuf,
+        received_files: ReceivedFiles,
     ) -> Member {
         let address = endpoint.endpoint().addr();
         let lookup_endpoint = endpoint.endpoint().clone();
@@ -1658,6 +1672,7 @@ pub(crate) mod tests {
                 fill_probe_nonce: Arc::new(|nonce: &mut Nonce| *nonce = PROBE_NONCE),
                 report: record_dropping_every_event(),
                 inbox: Arc::clone(&inbox),
+                received_files,
                 probe_relay: every_relay_answers(),
                 read_registry_keys: None,
                 doctor: crate::errors::tests::doctor_of_the_default_cards(NETWORK_NAME),

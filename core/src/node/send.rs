@@ -1,11 +1,15 @@
 use crate::errors::ErrorCode;
-use crate::net::direct::{DirectError, DirectHost};
+use crate::file_to_send::FileToSend;
+use crate::net::direct::{AckRefusal, DirectError, DirectHost};
 use crate::node::addresses::endpoint_id;
 use crate::node::presence::Node;
 use crate::payload::ZERO_MAC;
 use crate::peers::{Peer, Status};
 use crate::stream_items::join_all;
-use crate::wire::{self, MESSAGE_BODY_LIMIT_BYTES, Message, MessageAck, MessageId, Nonce, Version};
+use crate::transfer::Transfer;
+use crate::wire::{
+    self, MESSAGE_BODY_LIMIT_BYTES, Message, MessageAck, MessageId, Nonce, SentFile, Version,
+};
 
 /// What a delivered message reports: its id and whether the recipient's inbox has a client attached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,14 +82,50 @@ enum Recipient {
     OutOfReach,
 }
 
+/// What a send carries to its member.
+enum Carried<'send> {
+    Text(&'send str),
+    File(FileToSend),
+}
+
+impl Carried<'_> {
+    /// `too_large` when what is carried is over the limit of a message.
+    const fn refuse_oversized(&self) -> Result<(), ErrorCode> {
+        let bytes = match self {
+            Self::Text(body) => body.len(),
+            Self::File(file) => file.contents.len(),
+        };
+        if bytes > MESSAGE_BODY_LIMIT_BYTES {
+            Err(ErrorCode::TooLarge)
+        } else {
+            Ok(())
+        }
+    }
+}
+
 impl Node {
     /// Sends the body to the one peer whose effective handle is `to`, by the send algorithm of spec 3.10.
     ///
     /// # Errors
     /// `Undelivered` naming why the message was not delivered, one of the codes of spec 3.10, with the message's id once one was minted.
     pub async fn send(&self, to: &str, body: &str) -> Result<Delivery, Undelivered> {
+        self.send_carried(to, Carried::Text(body)).await
+    }
+
+    /// Sends the file to the one peer whose effective handle is `to`, by the way of a message.
+    ///
+    /// # Errors
+    /// `Undelivered` as for a message, and where the peer could not write the file.
+    pub async fn send_file(&self, to: &str, file: FileToSend) -> Result<Delivery, Undelivered> {
+        self.send_carried(to, Carried::File(file)).await
+    }
+
+    /// Sends what is carried to the one peer whose effective handle is `to`.
+    async fn send_carried(&self, to: &str, carried: Carried<'_>) -> Result<Delivery, Undelivered> {
         let recipient = self.recipient_named(to).map_err(Undelivered::BeforeMint)?;
-        refuse_oversized(body).map_err(Undelivered::BeforeMint)?;
+        carried
+            .refuse_oversized()
+            .map_err(Undelivered::BeforeMint)?;
         let recipient = match recipient {
             Recipient::Listed(card) => card,
             Recipient::Left => return Err(Undelivered::BeforeMint(ErrorCode::MemberLeft)),
@@ -93,9 +133,9 @@ impl Node {
                 return Err(Undelivered::BeforeMint(ErrorCode::Unreachable));
             }
         };
-        let message = self.message_for(recipient, body);
-        let id = message.id;
-        self.deliver(recipient, message)
+        let transfer = self.transfer_to(recipient, carried);
+        let id = transfer.envelope().id;
+        self.deliver(recipient, id, transfer)
             .await
             .map_err(|code| Undelivered::AfterMint { code, id })
     }
@@ -123,18 +163,34 @@ impl Node {
         }
     }
 
-    /// The Message that carries the body to the recipient under a fresh id stamped with its send time.
-    fn message_for(&self, recipient: wire::WirePublicKey, body: &str) -> Message {
+    /// The Message or the file that takes what is carried to the recipient under a fresh id stamped with its send time.
+    fn transfer_to(&self, to: wire::WirePublicKey, carried: Carried<'_>) -> Transfer {
         let sent_at = self.state.now_ms();
-        Message {
-            v: Version::CURRENT,
-            id: self.message_id_stamped(sent_at),
-            to: recipient,
-            handle: self.own_handle().as_str().to_owned(),
-            attached: self.state.is_attached(),
-            sent_at,
-            body: body.to_owned(),
-            mac: ZERO_MAC,
+        let id = self.message_id_stamped(sent_at);
+        let handle = self.own_handle().as_str().to_owned();
+        let attached = self.state.is_attached();
+        match carried {
+            Carried::Text(body) => Transfer::Message(Message {
+                v: Version::CURRENT,
+                id,
+                to,
+                handle,
+                attached,
+                sent_at,
+                body: body.to_owned(),
+                mac: ZERO_MAC,
+            }),
+            Carried::File(FileToSend { name, contents }) => Transfer::File(SentFile {
+                v: Version::CURRENT,
+                id,
+                to,
+                handle,
+                attached,
+                sent_at,
+                name: name.into(),
+                contents,
+                mac: ZERO_MAC,
+            }),
         }
     }
 
@@ -148,17 +204,17 @@ impl Node {
             .into_bytes()
     }
 
-    /// Writes the message to the recipient, waits for its ack, and records the contact, but none for a send the stop ended, and has the recipient probed after a failure that this node's own rebind may have brought about.
+    /// Writes the transfer of the id to the recipient, waits for its ack, and records the contact, but none for a send the stop ended, and has the recipient probed after a failure that this node's own rebind may have brought about.
     async fn deliver(
         &self,
         recipient: wire::WirePublicKey,
-        message: Message,
+        id: MessageId,
+        transfer: Transfer,
     ) -> Result<Delivery, ErrorCode> {
         let target = endpoint_id(&recipient).ok_or(ErrorCode::Unreachable)?;
-        let id = message.id;
         let own_endpoint = self.client.watched_endpoint();
         let words_taken_at_send = self.state.words_taken();
-        match self.client.send_message(target, message).await {
+        match self.client.send_transfer(target, transfer).await {
             Ok(ack) => {
                 self.state.contact_succeeded(recipient);
                 delivery_of(&ack, id)
@@ -205,21 +261,12 @@ const fn only_card(matches: &[wire::WirePublicKey]) -> Result<wire::WirePublicKe
     }
 }
 
-/// `too_large` when the body is over the message body limit.
-const fn refuse_oversized(body: &str) -> Result<(), ErrorCode> {
-    if body.len() > MESSAGE_BODY_LIMIT_BYTES {
-        Err(ErrorCode::TooLarge)
-    } else {
-        Ok(())
-    }
-}
-
-/// The error code a recipient's refusal reason names, `refused` when it names no code the recipient sends.
+/// The error code a recipient's refusal reason names, `refused` when it names none that the recipient writes.
 fn refusal_error(reason: Option<&str>) -> ErrorCode {
-    if reason == Some(ErrorCode::TooLarge.code()) {
-        ErrorCode::TooLarge
-    } else {
-        ErrorCode::Refused
+    match AckRefusal::of(reason) {
+        AckRefusal::TooLarge => ErrorCode::TooLarge,
+        AckRefusal::NotWritten => ErrorCode::FileNotWritten,
+        AckRefusal::Refused | AckRefusal::Unlisted => ErrorCode::Refused,
     }
 }
 
@@ -482,7 +529,7 @@ mod tests {
         };
         assert!(
             introducing
-                .send_message(member.endpoint.id(), introduction)
+                .send_transfer(member.endpoint.id(), introduction)
                 .await
                 .unwrap()
                 .accepted
@@ -1034,7 +1081,7 @@ mod tests {
     impl AckingAnotherMessageId {
         fn answer(&self, request: Request) -> Response {
             match request {
-                Request::Message(_) => Response::MessageAck(MessageAck {
+                Request::Message(_) | Request::File(_) => Response::MessageAck(MessageAck {
                     v: Version::CURRENT,
                     id: ANOTHER_MESSAGE_ID,
                     accepted: true,
@@ -1421,6 +1468,10 @@ mod tests {
             ErrorCode::KeyWasHanded,
         ];
         assert_eq!(refusal_error(Some("too_large")), ErrorCode::TooLarge);
+        assert_eq!(
+            refusal_error(Some("not_written")),
+            ErrorCode::FileNotWritten
+        );
         for reason in &other_codes {
             assert_eq!(refusal_error(Some(reason.code())), ErrorCode::Refused);
         }

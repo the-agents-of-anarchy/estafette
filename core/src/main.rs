@@ -52,6 +52,7 @@ use estafette::net::placement::{EndpointNotBound, EndpointPlacement};
 use estafette::net::relay_check::{RelayCheck, relay_check_as_a_member};
 use estafette::net::way_to_relays::{WayOut, WayToRelays};
 use estafette::node::{DoctorCommand, Exit, Network, NodeEffects, NodeError, ShutdownSignal};
+use estafette::received_files::ReceivedFiles;
 use estafette::session_keys::{HandedKey, HandedKeyInvalid, KeyLockNotMade, KeyLocks, SessionKeys};
 use estafette::session_start::{SessionNetwork, SessionStart};
 use estafette::trace::iroh_lines::{self, IrohLinesRefused};
@@ -991,12 +992,13 @@ fn serve_mcp(
             inbox_recorder(Arc::clone(&process.record)),
         )
         .map_err(CommandLineFailure::InboxSocket)?;
+        let received_files = ReceivedFiles::in_runtime_directory(directories.clone(), filesystem);
         let key_locks = KeyLocks::in_runtime_directory(directories, wall_clock_of(&process))
             .once_tried()
             .map_err(CommandLineFailure::KeyLockNotMade)?;
         let signals = forward_shutdown_signals()?;
         let effects = server_effects(
-            Arc::new(inbox),
+            (Arc::new(inbox), received_files),
             key_locks,
             process,
             placement,
@@ -1083,9 +1085,9 @@ fn relay_check_of(process: &ProcessRecord) -> Result<RelayCheck, CommandLineFail
     .map_err(CommandLineFailure::RelayTrust)
 }
 
-/// The side effects of the MCP server and its node: the clocks, a secure random source, the question asked of relays, the locks of the keys, the endpoint binding where the placement says and recording its transport to the process, the run record, the command that checks the network, and the reading of every kept member's key where the session's own is kept beside them and the placement calls for it.
+/// The side effects of the MCP server and its node: the clocks, a secure random source, the inbox and where the files that arrive are kept, the question asked of relays, the locks of the keys, the endpoint binding where the placement says and recording its transport to the process, the run record, the command that checks the network, and the reading of every kept member's key where the session's own is kept beside them and the placement calls for it.
 fn server_effects(
-    inbox: Arc<InboxSocket>,
+    (inbox, received_files): (Arc<InboxSocket>, ReceivedFiles),
     key_locks: KeyLocks,
     process: ProcessRecord,
     placement: EndpointPlacement,
@@ -1100,6 +1102,7 @@ fn server_effects(
             fill_probe_nonce: Arc::new(|nonce: &mut Nonce| fill_with_secure_random_bytes(nonce)),
             report: Arc::clone(&process.record),
             inbox,
+            received_files,
             probe_relay: relay_check_of(&process)?,
             read_registry_keys: match keys {
                 SessionKeys::CardFiles(files) => {

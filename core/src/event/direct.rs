@@ -3,15 +3,19 @@ use serde_json::Value;
 
 use super::transport::connection_field;
 use super::{AreaEvent, CODE_FIELD, EventFields, KIND_FIELD, OUTCOME_FIELD, message_field};
-use crate::errors::ErrorCode;
 use crate::net::direct::{
-    AckRefusal, ConnectionSource, DirectError, RequestSummary, SentOutcome, SentRequest,
-    ServedOutcome, ServedRequest, StreamEnd,
+    ConnectionSource, DirectError, RequestSummary, SentOutcome, SentRequest, ServedOutcome,
+    ServedRequest, StreamEnd, TransferSummary,
 };
+use crate::net::endpoint::LocationKind;
+use crate::transfer::TransferKind;
 
 const CONNECTION_SOURCE_FIELD: &str = "connection_source";
 const ERROR_FIELD: &str = "error";
 const ELAPSED_FIELD: &str = "elapsed_ms";
+const BYTES_FIELD: &str = "bytes";
+const SECOND_TRY_FIELD: &str = "second_try";
+const WAY_FIELD: &str = "way";
 
 super::event_names! {
     /// The names of the direct protocol events.
@@ -29,9 +33,9 @@ pub enum DirectEvent {
         peer: EndpointId,
         reason: DirectError,
     },
-    /// This node sent a direct request: its kind and message id, the peer, the connection it rode and whether that was held or dialed, its outcome and error code, and its elapsed time.
+    /// This node sent a direct request: its kind and what tells its transfer from every other, the peer, the connection it rode, whether that was held or dialed and the way it took, its outcome and error code, and its elapsed time.
     RequestSent(SentRequest),
-    /// This node served a direct request: its kind and message id once it opened, the peer, the connection, its outcome and error code, and its elapsed time.
+    /// This node served a direct request: its kind and what tells its transfer from every other once it opened, the peer, the connection and the way it took, its outcome and error code, and its elapsed time.
     RequestServed(ServedRequest),
 }
 
@@ -64,7 +68,7 @@ impl AreaEvent for DirectEvent {
     }
 }
 
-/// The fields of a request this node sent: its kind, the peer, the connection and whether it was held or dialed when one was in hand, the outcome and the elapsed time.
+/// The fields of a request this node sent: its kind, the peer, the connection, whether it was held or dialed and its way when one was in hand, the outcome and the elapsed time.
 fn sent_request_fields(sent: &SentRequest) -> EventFields {
     match sent {
         SentRequest::OverAConnection {
@@ -72,6 +76,7 @@ fn sent_request_fields(sent: &SentRequest) -> EventFields {
             peer,
             connection,
             source,
+            way,
             outcome,
             elapsed_ms,
         } => [
@@ -81,6 +86,7 @@ fn sent_request_fields(sent: &SentRequest) -> EventFields {
                 connection_field(*connection),
                 (CONNECTION_SOURCE_FIELD, Value::from(source_text(*source))),
             ],
+            way_fields(*way),
             sent_outcome_fields(outcome),
             vec![(ELAPSED_FIELD, Value::from(*elapsed_ms))],
         ]
@@ -100,18 +106,20 @@ fn sent_request_fields(sent: &SentRequest) -> EventFields {
     }
 }
 
-/// The fields of a request this node served: its kind once it opened, the peer, the connection, the outcome and the elapsed time.
+/// The fields of a request this node served: its kind once it opened, the peer, the connection, its way, the outcome and the elapsed time.
 fn served_request_fields(served: &ServedRequest) -> EventFields {
     match served {
         ServedRequest::Opened {
             request,
             peer,
             connection,
+            way,
             outcome,
             elapsed_ms,
         } => [
             request_fields(*request),
             vec![peer.field(), connection_field(*connection)],
+            way_fields(*way),
             served_outcome_fields(*outcome),
             vec![(ELAPSED_FIELD, Value::from(*elapsed_ms))],
         ]
@@ -130,15 +138,43 @@ fn served_request_fields(served: &ServedRequest) -> EventFields {
     }
 }
 
-/// The kind of a request and, for a Message, its id as the inbox writes it.
+/// The kind of a request and, for a Message or a file, its id as the inbox writes it, its bytes, and that it is a second try where it is one.
 fn request_fields(request: RequestSummary) -> EventFields {
     match request {
-        RequestSummary::Message(id) => {
-            vec![(KIND_FIELD, Value::from("message")), message_field(id)]
+        RequestSummary::Transfer(TransferSummary {
+            kind,
+            id,
+            bytes,
+            is_second_try,
+        }) => {
+            let mut fields = vec![
+                (KIND_FIELD, Value::from(kind_text(kind))),
+                message_field(id),
+                (BYTES_FIELD, Value::from(bytes)),
+            ];
+            if is_second_try {
+                fields.push((SECOND_TRY_FIELD, Value::from(true)));
+            }
+            fields
         }
         RequestSummary::Probe => vec![(KIND_FIELD, Value::from("probe"))],
         RequestSummary::Introduce => vec![(KIND_FIELD, Value::from("introduce"))],
     }
+}
+
+/// Whether a transfer is a Message or a file, as the events file writes it.
+const fn kind_text(kind: TransferKind) -> &'static str {
+    match kind {
+        TransferKind::Message => "message",
+        TransferKind::File => "file",
+    }
+}
+
+/// How the path that carried a request reaches the peer, nothing where none was open.
+fn way_fields(way: Option<LocationKind>) -> EventFields {
+    way.map(|kind| (WAY_FIELD, Value::from(kind.word())))
+        .into_iter()
+        .collect()
 }
 
 /// Whether a request rode a held or a dialed connection, as the events file writes it.
@@ -149,22 +185,13 @@ const fn source_text(source: ConnectionSource) -> &'static str {
     }
 }
 
-/// The error code a Message acknowledgement refused with, as the events file writes it.
-const fn refusal_text(refusal: AckRefusal) -> &'static str {
-    match refusal {
-        AckRefusal::TooLarge => ErrorCode::TooLarge.code(),
-        AckRefusal::Refused => ErrorCode::Refused.code(),
-        AckRefusal::Unlisted => "unlisted",
-    }
-}
-
 /// How a request this node sent ended, as fields: the outcome, and the refusal's code or the failure.
 fn sent_outcome_fields(outcome: &SentOutcome) -> EventFields {
     match outcome {
         SentOutcome::Acknowledged => vec![(OUTCOME_FIELD, Value::from("acknowledged"))],
         SentOutcome::Refused(refusal) => vec![
             (OUTCOME_FIELD, Value::from("refused")),
-            (CODE_FIELD, Value::from(refusal_text(*refusal))),
+            (CODE_FIELD, Value::from(refusal.word())),
         ],
         SentOutcome::Failed(failure) => vec![
             (OUTCOME_FIELD, Value::from("failed")),
@@ -179,7 +206,7 @@ fn served_outcome_fields(outcome: ServedOutcome) -> EventFields {
         ServedOutcome::Answered => vec![(OUTCOME_FIELD, Value::from("answered"))],
         ServedOutcome::Refused(refusal) => vec![
             (OUTCOME_FIELD, Value::from("refused")),
-            (CODE_FIELD, Value::from(refusal_text(refusal))),
+            (CODE_FIELD, Value::from(refusal.word())),
         ],
         ServedOutcome::Unanswered(end) => vec![
             (OUTCOME_FIELD, Value::from("unanswered")),
@@ -222,6 +249,7 @@ mod tests {
     use crate::each_arm::assert_each_arm;
     use crate::event::test_fixtures::ENCODE_FAILURE_ONE_BYTE_PAST_THE_WIRE_LIMIT;
     use crate::event::{Event, ShortId, write_run_record};
+    use crate::net::direct::AckRefusal;
     use crate::payload::OpenError;
 
     const PEER_KEY_BYTE: u8 = 7;
@@ -342,20 +370,42 @@ mod tests {
         let cases = [
             (AckRefusal::TooLarge, "too_large"),
             (AckRefusal::Refused, "refused"),
+            (AckRefusal::NotWritten, "not_written"),
             (AckRefusal::Unlisted, "unlisted"),
         ];
 
-        assert_each_arm(&cases, |refusal| refusal_text(*refusal), cases.len());
+        assert_each_arm(&cases, |refusal| refusal.word(), cases.len());
     }
 
     #[test]
-    fn observability_decision_9_each_request_kind_is_written_as_a_word_and_a_message_with_its_id() {
+    fn a_file_goes_to_a_member_point_13_each_request_kind_is_written_as_a_word_and_a_transfer_with_its_id_bytes_and_try()
+     {
+        const FIRST_TRY_OF_A_MESSAGE: TransferSummary = TransferSummary {
+            kind: TransferKind::Message,
+            id: MESSAGE_ID,
+            bytes: 12,
+            is_second_try: false,
+        };
         let cases = [
             (
-                RequestSummary::Message(MESSAGE_ID),
+                RequestSummary::Transfer(FIRST_TRY_OF_A_MESSAGE),
                 vec![
                     ("kind", Value::from("message")),
                     ("message", Value::from(MESSAGE_ID_TEXT)),
+                    ("bytes", Value::from(12)),
+                ],
+            ),
+            (
+                RequestSummary::Transfer(TransferSummary {
+                    kind: TransferKind::File,
+                    is_second_try: true,
+                    ..FIRST_TRY_OF_A_MESSAGE
+                }),
+                vec![
+                    ("kind", Value::from("file")),
+                    ("message", Value::from(MESSAGE_ID_TEXT)),
+                    ("bytes", Value::from(12)),
+                    ("second_try", Value::from(true)),
                 ],
             ),
             (RequestSummary::Probe, vec![("kind", Value::from("probe"))]),

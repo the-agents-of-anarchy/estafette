@@ -1,4 +1,7 @@
 #[cfg(test)]
+#[path = "one_machine/a_file_goes_to_a_member.rs"]
+mod a_file_goes_to_a_member;
+#[cfg(test)]
 #[path = "one_machine/announced_addresses_of_a_member.rs"]
 mod announced_addresses_of_a_member;
 #[cfg(test)]
@@ -1736,8 +1739,8 @@ mod spec_3_15_with_one_member {
 
     /// Spec 3.15 test 6: the two joins are written within this long of each other.
     const SPEC_SIMULTANEOUS_JOIN_WINDOW: Duration = Duration::from_millis(100);
-    /// The tools of spec/five-tools.md decision 7, in the order the tool list gives them.
-    const SPEC_TOOL_NAMES: [&str; 5] = ["join", "peers", "send", "broadcast", "inbox"];
+    /// The tools of spec/five-tools.md decision 7 and of spec/a-file-goes-to-a-member.md point 3, in the order the tool list gives them.
+    const SPEC_TOOL_NAMES: [&str; 6] = ["join", "peers", "send", "broadcast", "send_file", "inbox"];
     /// The gate timeout of spec 3.14 (3000 ms) with slack: how long a gate closing may take to be recorded.
     const SPEC_GATE_TIMEOUT_WITH_SLACK: Duration = Duration::from_secs(5);
     /// The event a member records for each gossip connection its gate closes (spec/observability.md decision 9).

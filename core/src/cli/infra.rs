@@ -1183,6 +1183,7 @@ mod tests {
     use crate::net::relay_check::{RelayAnswer, relay_check_as_a_member};
     use crate::net::way_to_relays::{WayOut, WayToRelays};
     use crate::node::{Identity, Node, NodeEffects};
+    use crate::received_files::ReceivedFiles;
     use crate::test_clocks::{ShiftedClock, StandingClock};
     #[cfg(feature = "relay")]
     use crate::test_relays::RelayBehindAPort;
@@ -2678,10 +2679,10 @@ mod tests {
                     crate::net::direct::tests::unrecorded_register(),
                 );
                 let to_host = client
-                    .send_message(host.id(), message_to(wire::WirePublicKey::from(host.id())))
+                    .send_transfer(host.id(), message_to(wire::WirePublicKey::from(host.id())))
                     .await;
                 let to_peer_card = client
-                    .send_message(
+                    .send_transfer(
                         host.id(),
                         message_to(wire::WirePublicKey::from(secret_key(PEER_SEED).public())),
                     )
@@ -3812,6 +3813,10 @@ mod tests {
                 fill_probe_nonce: Arc::new(|nonce: &mut wire::Nonce| *nonce = PROBE_NONCE),
                 report: Arc::new(|_record| {}),
                 inbox: Arc::new(inbox),
+                received_files: ReceivedFiles::in_runtime_directory(
+                    scratch.directories.clone(),
+                    OperatingSystemFilesystem::of_this_process().unwrap(),
+                ),
                 probe_relay: every_relay_answers(),
                 read_registry_keys: None,
                 doctor: crate::errors::tests::doctor_of_the_default_cards(NETWORK),

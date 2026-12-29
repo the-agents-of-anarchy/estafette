@@ -173,6 +173,7 @@ const fn cause_name(cause: TableCause) -> &'static str {
         TableCause::IntroduceAck => "introduce_ack",
         TableCause::ContactFailed(FailedContactKind::Introduce) => "introduce_failed",
         TableCause::Message => "message",
+        TableCause::File => "file",
         TableCause::ContactSucceeded(ContactSucceeded::Probe) => "probe_answered",
         TableCause::ContactFailed(FailedContactKind::Probe) => "probe_failed",
         TableCause::ContactSucceeded(ContactSucceeded::Send) => "send_acknowledged",
@@ -335,7 +336,7 @@ mod tests {
         }
     }
 
-    const OBSERVABILITY_DECISION_9_CAUSE_WORDS: [(TableCause, &str); 11] = [
+    const OBSERVABILITY_DECISION_9_CAUSE_WORDS: [(TableCause, &str); 12] = [
         (TableCause::Presence, "presence"),
         (TableCause::Departure, "departure"),
         (TableCause::Unreachable, "unreachable"),
@@ -346,6 +347,7 @@ mod tests {
             "introduce_failed",
         ),
         (TableCause::Message, "message"),
+        (TableCause::File, "file"),
         (
             TableCause::ContactSucceeded(ContactSucceeded::Probe),
             "probe_answered",

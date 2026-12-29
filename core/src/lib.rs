@@ -15,6 +15,8 @@ mod drawn_units;
 mod each_arm;
 mod errors;
 pub mod event;
+mod file_name;
+mod file_to_send;
 #[cfg(test)]
 #[path = "../tests/common/fresh_directory.rs"]
 mod fresh_directory;
@@ -33,6 +35,7 @@ mod peers;
 #[cfg(test)]
 #[path = "../tests/common/port_for_one_test.rs"]
 mod port_for_one_test;
+pub mod received_files;
 #[cfg(test)]
 #[path = "../tests/common/remove_scratch.rs"]
 mod remove_scratch;
@@ -61,6 +64,7 @@ mod test_waits;
 #[path = "../tests/common/this_process_directory.rs"]
 mod this_process_directory;
 pub mod trace;
+mod transfer;
 #[cfg(test)]
 #[path = "../tests/common/wall_clock.rs"]
 mod wall_clock;

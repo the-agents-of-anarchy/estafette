@@ -23,6 +23,7 @@ super::event_names! {
     InboxEventName {
         AcceptFailed => "inbox.accept_failed",
         FrameDelivered => "inbox.frame_delivered",
+        FileNotWritten => "inbox.file_not_written",
         ClientConnected => "inbox.client_connected",
         ClientGone => "inbox.client_gone",
         ToolAnswered => "tool.answered",
@@ -37,6 +38,11 @@ super::event_names! {
 pub enum InboxEvent {
     /// The inbox socket could not accept a client.
     AcceptFailed(io::Error),
+    /// A file that a member sent could not be written where the files that arrive are kept.
+    FileNotWritten {
+        transfer: MessageId,
+        cause: io::Error,
+    },
     /// A message entered the inbox as the numbered frame, with a client attached or none.
     FrameDelivered {
         message: MessageId,
@@ -119,6 +125,7 @@ impl AreaEvent for InboxEvent {
         match self {
             Self::AcceptFailed(_) => InboxEventName::AcceptFailed,
             Self::FrameDelivered { .. } => InboxEventName::FrameDelivered,
+            Self::FileNotWritten { .. } => InboxEventName::FileNotWritten,
             Self::ClientConnected { .. } => InboxEventName::ClientConnected,
             Self::ClientGone { .. } => InboxEventName::ClientGone,
             Self::ToolAnswered { .. } => InboxEventName::ToolAnswered,
@@ -138,6 +145,9 @@ impl AreaEvent for InboxEvent {
             | Self::SendAnswered { .. } => None,
             Self::AcceptFailed(source) => Some(format!(
                 "the inbox socket could not accept a client: {source}"
+            )),
+            Self::FileNotWritten { cause, .. } => Some(format!(
+                "a file that a member sent could not be written: {cause}"
             )),
             Self::HandshakeFailed(source) => Some(format!(
                 "the MCP handshake failed: {}",
@@ -163,6 +173,7 @@ impl AreaEvent for InboxEvent {
                 (FRAME_FIELD, Value::from(*frame)),
                 (ATTACHED_FIELD, Value::from(*attached)),
             ],
+            Self::FileNotWritten { transfer, .. } => vec![message_field(*transfer)],
             Self::ClientConnected { clients } | Self::ClientGone { clients } => {
                 vec![(CLIENTS_FIELD, Value::from(*clients))]
             }

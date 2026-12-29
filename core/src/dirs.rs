@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::clock::ThreadClock;
 use crate::handle::Handle;
 use crate::keys::render_public_key;
+use crate::wire::{MessageId, message_id_text};
 pub use estafette_private_entry::ProcessUserUnknown;
 use estafette_private_entry::{
     EntryFacts, ITSELF_FROM_INSIDE, is_unsafe_directory, process_user_id,
@@ -44,6 +45,7 @@ const LAST_RECORD_TIMESTAMP_EXTENSION: &str = "ts";
 const CERTIFICATE_CACHE_EXTENSION: &str = "certs";
 const INBOX_SOCKET_EXTENSION: &str = "sock";
 const KEY_LOCK_EXTENSION: &str = "lock";
+const RECEIVED_FILES_SUBDIRECTORY: &str = "files";
 /// The name, which no key has, of the file that shows whether a lock can be made beside the inbox sockets.
 const KEY_LOCK_TRIAL: &str = "trial";
 
@@ -527,6 +529,19 @@ impl Directories {
     pub fn inbox_socket_file(&self, process_id: u32) -> PathBuf {
         self.runtime
             .join(format!("{process_id}.{INBOX_SOCKET_EXTENSION}"))
+    }
+
+    /// The directory holding the files that arrived at this user's processes.
+    #[must_use]
+    pub(crate) fn received_files_directory(&self) -> PathBuf {
+        self.runtime.join(RECEIVED_FILES_SUBDIRECTORY)
+    }
+
+    /// The directory holding the one file that arrived by the transfer.
+    #[must_use]
+    pub(crate) fn received_file_directory(&self, transfer: MessageId) -> PathBuf {
+        self.received_files_directory()
+            .join(message_id_text(transfer))
     }
 
     /// The file whose lock the one session of the member with the public key holds on this machine.
