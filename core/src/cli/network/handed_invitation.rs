@@ -10,7 +10,7 @@ use super::{
     OR_AN_INVITATION_OF_THIS_VERSION, configuration_of_invitation, giving_a_network_up,
     invited_network, write_new_network_file,
 };
-use crate::cli::handed::{INVITATION_VARIABLE, handed_text};
+use crate::cli::handed::{INVITATION_VARIABLE, handed_text, invitation_from_a_file};
 use crate::cli::lines::add_host_command;
 use crate::config::{
     COMMAND_LOCK_WAIT, ConfigError, HELD_BY_ANOTHER, HostAtTwoRelays, NetworkConfig,
@@ -122,15 +122,19 @@ impl From<InviteError> for InvitationRefused {
 impl fmt::Display for InvitationRefused {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unreadable(refusal) => refusal.fmt(formatter),
+            Self::Unreadable(refusal) => {
+                write!(formatter, "{refusal}{}", invitation_from_a_file())
+            }
             Self::Unusable(reason) => write!(
                 formatter,
-                "{reason}; hand over an invitation that `estafette network show-invitation <network>` prints where the network was made"
+                "{reason}; hand over an invitation that `estafette network show-invitation <network>` prints where the network was made{}",
+                invitation_from_a_file()
             ),
             Self::OfAnotherName { named } => write!(
                 formatter,
-                "the invitation in {INVITATION_VARIABLE} is of another network than {named}: name that one, or put there the one that `estafette network show-invitation {named}` prints, or unset the variable",
-                named = named.as_str()
+                "the invitation in {INVITATION_VARIABLE} is of another network than {named}: name that one, or put there the one that `estafette network show-invitation {named}` prints, or unset the variable{from_a_file}",
+                named = named.as_str(),
+                from_a_file = invitation_from_a_file()
             ),
             Self::AnotherNetworkStands {
                 network,

@@ -17,6 +17,13 @@ use estafette::wire::{HostAddr, Invitation, Version, WirePublicKey, WireRelayUrl
 use estafette_trace::{VARIABLES, Variable};
 use iroh::SecretKey;
 
+/// How each refusal that wants an invitation ends: with the line that hands it over.
+macro_rules! invitation_from_a_file {
+    () => {
+        ". `ESTAFETTE_INVITATION=\"$(cat <file>)\"` before the command puts it there from a file that only you can read; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine shows how to bring one here\n"
+    };
+}
+
 const INVITATION_VARIABLE: &str = "ESTAFETTE_INVITATION";
 const INVITED: &str = "handed";
 const NEW_HOST_DOMAIN: &str = "relay-three.example";
@@ -970,7 +977,10 @@ fn that_names_no_host_is_refused_with_the_reason_and_writes_nothing_decision_4()
         assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{refused:?}");
         assert_eq!(
             told_by(&refused),
-            "the invitation in ESTAFETTE_INVITATION names no host, and sessions that share no machine meet through a host alone: where the network was made, make one with `estafette network prepare-host <network> '<domain>'`, and hand over the invitation it has then\n"
+            concat!(
+                "the invitation in ESTAFETTE_INVITATION names no host, and sessions that share no machine meet through a host alone: where the network was made, make one with `estafette network prepare-host <network> '<domain>'`, and hand over the invitation it has then",
+                invitation_from_a_file!()
+            )
         );
         assert!(!home.networks_directory().exists());
     }
@@ -989,7 +999,10 @@ fn beside_another_name_on_the_command_line_is_a_usage_error_decision_5() {
         assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{refused:?}");
         assert_eq!(
             told_by(&refused),
-            "the invitation in ESTAFETTE_INVITATION is of another network than garden: name that one, or put there the one that `estafette network show-invitation garden` prints, or unset the variable\n"
+            concat!(
+                "the invitation in ESTAFETTE_INVITATION is of another network than garden: name that one, or put there the one that `estafette network show-invitation garden` prints, or unset the variable",
+                invitation_from_a_file!()
+            )
         );
         assert_eq!(home.network_file_names(), files_before);
     }
@@ -1002,12 +1015,18 @@ fn beside_the_name_local_is_refused_by_the_doctor_also_where_no_network_is_here_
         (
             "another",
             line_of(&invitation()),
-            "the invitation in ESTAFETTE_INVITATION is of another network than local: name that one, or put there the one that `estafette network show-invitation local` prints, or unset the variable\n",
+            concat!(
+                "the invitation in ESTAFETTE_INVITATION is of another network than local: name that one, or put there the one that `estafette network show-invitation local` prints, or unset the variable",
+                invitation_from_a_file!()
+            ),
         ),
         (
             "none",
             "no invitation".to_owned(),
-            "ESTAFETTE_INVITATION holds no invitation: the text must start with `estafette-invite-1:`; put the whole line there that `estafette network show-invitation <network>` prints where the network was made\n",
+            concat!(
+                "ESTAFETTE_INVITATION holds no invitation: the text must start with `estafette-invite-1:`; put the whole line there that `estafette network show-invitation <network>` prints where the network was made",
+                invitation_from_a_file!()
+            ),
         ),
     ] {
         let home = Home::empty(&format!("doctor-local-handed-{tag}")).handed(&text);
@@ -1157,7 +1176,10 @@ fn whose_relay_is_no_https_url_is_refused_by_the_name_of_what_holds_it_and_never
     );
     assert_eq!(
         told_by(&handed),
-        "ESTAFETTE_INVITATION: the host relay of entry 1 in hosts must be an https URL of at most 128 bytes; hand over an invitation that `estafette network show-invitation <network>` prints where the network was made\n"
+        concat!(
+            "ESTAFETTE_INVITATION: the host relay of entry 1 in hosts must be an https URL of at most 128 bytes; hand over an invitation that `estafette network show-invitation <network>` prints where the network was made",
+            invitation_from_a_file!()
+        )
     );
 }
 

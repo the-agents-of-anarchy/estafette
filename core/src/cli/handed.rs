@@ -8,14 +8,36 @@ pub(super) use estafette_trace::{INVITATION_VARIABLE, OWNER_LINE_PREFIX};
 use iroh::SecretKey;
 
 use super::network::{
-    Failure, HandedInvitation, InvitationRefused, NetworkFilesystem, load_configured_network,
-    owner_key,
+    Failure, GUIDE_ADDRESS, HandedInvitation, InvitationRefused, NetworkFilesystem,
+    load_configured_network, owner_key,
 };
 use crate::config::{JOIN_NETWORK_COMMAND, NetworkConfig, create_network_command};
 use crate::dirs::Directories;
 use crate::event::ExitStatus;
 use crate::handle::Handle;
 use crate::keys::{parse_secret_key, render_key_bytes};
+
+/// The guide's section that brings the owner key to a machine that lacks it.
+const GUIDE_SECTION_ON_ANOTHER_MACHINES_HOST: &str = "#prepare-a-host-on-another-machine";
+/// The guide's section that brings the invitation to a machine that lacks it.
+const GUIDE_SECTION_ON_A_SECOND_MACHINE: &str = "#add-a-second-machine";
+
+/// How a refusal that wants the owner key ends: with what hands it over unseen.
+fn owner_key_from_a_file() -> String {
+    secret_from_a_file(OWNER_KEY_VARIABLE, GUIDE_SECTION_ON_ANOTHER_MACHINES_HOST)
+}
+
+/// How a refusal that wants an invitation ends: with what hands it over unseen.
+pub(super) fn invitation_from_a_file() -> String {
+    secret_from_a_file(INVITATION_VARIABLE, GUIDE_SECTION_ON_A_SECOND_MACHINE)
+}
+
+/// What sets the variable for one command with the secret in no command line, and where the guide shows how the file comes to stand.
+fn secret_from_a_file(variable: Variable, guide_section: &str) -> String {
+    format!(
+        ". `{variable}=\"$(cat <file>)\"` before the command puts it there from a file that only you can read; {GUIDE_ADDRESS}{guide_section} shows how to bring one here"
+    )
+}
 
 /// The text the environment hands over in the variable, without the blanks at its ends, none where that leaves nothing.
 pub fn handed_text(
@@ -55,19 +77,22 @@ impl fmt::Display for HandedRefused {
         match self {
             Self::NoOwnerKey { network } => write!(
                 formatter,
-                "network {name} has no owner key file here: put in {OWNER_KEY_VARIABLE} the line that `estafette network show-owner-key {name}` prints where the network was made, or wherever else that file is kept",
-                name = network.as_str()
+                "network {name} has no owner key file here: put in {OWNER_KEY_VARIABLE} the line that `estafette network show-owner-key {name}` prints where the network was made, or wherever else that file is kept{from_a_file}",
+                name = network.as_str(),
+                from_a_file = owner_key_from_a_file()
             ),
             Self::NoNetwork { network } => write!(
                 formatter,
-                "network {name} has no configuration file here: put in {INVITATION_VARIABLE} the invitation that `estafette network show-invitation {name}` prints where the network is, or join it here with {JOIN_NETWORK_COMMAND}, or make a new one with {make_it}",
+                "network {name} has no configuration file here: put in {INVITATION_VARIABLE} the invitation that `estafette network show-invitation {name}` prints where the network is, or join it here with {JOIN_NETWORK_COMMAND}, or make a new one with {make_it}{from_a_file}",
                 name = network.as_str(),
-                make_it = create_network_command(network.as_str())
+                make_it = create_network_command(network.as_str()),
+                from_a_file = invitation_from_a_file()
             ),
             Self::NotAnOwnerLine { network } => write!(
                 formatter,
-                "{OWNER_KEY_VARIABLE} holds no owner key: copy the whole line again that `estafette network show-owner-key {}` prints, `{OWNER_LINE_PREFIX}` and 64 lowercase hexadecimal characters",
-                network.as_str()
+                "{OWNER_KEY_VARIABLE} holds no owner key: copy the whole line again that `estafette network show-owner-key {}` prints, `{OWNER_LINE_PREFIX}` and 64 lowercase hexadecimal characters{}",
+                network.as_str(),
+                owner_key_from_a_file()
             ),
             Self::Invitation(refusal) => write!(formatter, "{refusal}"),
             Self::OwnerKeyDiffers { path } => write!(

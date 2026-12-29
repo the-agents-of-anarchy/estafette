@@ -56,6 +56,20 @@ mod network_commands {
     use estafette_trace::Variable;
     use iroh::{PublicKey, SecretKey, Signature};
 
+    /// How each refusal that wants the owner key ends: with the line that hands it over.
+    macro_rules! owner_key_from_a_file {
+        () => {
+            ". `ESTAFETTE_OWNER_KEY=\"$(cat <file>)\"` before the command puts it there from a file that only you can read; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#prepare-a-host-on-another-machine shows how to bring one here"
+        };
+    }
+
+    /// How each refusal that wants an invitation ends: with the line that hands it over.
+    macro_rules! invitation_from_a_file {
+        () => {
+            ". `ESTAFETTE_INVITATION=\"$(cat <file>)\"` before the command puts it there from a file that only you can read; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine shows how to bring one here"
+        };
+    }
+
     const BINARY: &str = env!("CARGO_BIN_EXE_estafette");
     const OWNER_ONLY_FILE_MODE: u32 = 0o600;
     const PERMISSION_BITS_MASK: u32 = 0o777;
@@ -688,7 +702,10 @@ mod network_commands {
         assert!(stdout_of(&prepared).starts_with(SETUP_LINE_PREFIX));
         require_refused(
             &handed_blanks_alone,
-            "network home-lab has no configuration file here: put in ESTAFETTE_INVITATION the invitation that `estafette network show-invitation home-lab` prints where the network is, or join it here with `estafette network join '<invitation>'`, or make a new one with `estafette network create home-lab`",
+            concat!(
+                "network home-lab has no configuration file here: put in ESTAFETTE_INVITATION the invitation that `estafette network show-invitation home-lab` prints where the network is, or join it here with `estafette network join '<invitation>'`, or make a new one with `estafette network create home-lab`",
+                invitation_from_a_file!()
+            ),
         );
     }
 
@@ -737,7 +754,10 @@ mod network_commands {
         assert!(stdout_of(&prepared).starts_with(SETUP_LINE_PREFIX));
         require_refused(
             &handed_blanks_alone,
-            "network home-lab has no owner key file here: put in ESTAFETTE_OWNER_KEY the line that `estafette network show-owner-key home-lab` prints where the network was made, or wherever else that file is kept",
+            concat!(
+                "network home-lab has no owner key file here: put in ESTAFETTE_OWNER_KEY the line that `estafette network show-owner-key home-lab` prints where the network was made, or wherever else that file is kept",
+                owner_key_from_a_file!()
+            ),
         );
     }
 
@@ -796,7 +816,7 @@ mod network_commands {
             "network home-lab already stands here with another secret or owner than the invitation in ESTAFETTE_INVITATION, so nothing was written. To use it as it is, unset the variable and give the name home-lab. To put the invited one in its place, end its sessions, and its host if one runs here, and move home-lab.toml, and home-lab.owner.key if it is there, out of `{}`. Keep the owner key: without it that network never gets another host",
             config_file.parent().unwrap().display()
         );
-        let differing_name = "the invitation in ESTAFETTE_INVITATION is of another network than home-lab: name that one, or put there the one that `estafette network show-invitation home-lab` prints, or unset the variable".to_owned();
+        let differing_name = concat!("the invitation in ESTAFETTE_INVITATION is of another network than home-lab: name that one, or put there the one that `estafette network show-invitation home-lab` prints, or unset the variable", invitation_from_a_file!()).to_owned();
         let differing_owner_key = format!(
             "ESTAFETTE_OWNER_KEY holds another key than {}: unset the variable, since the file wins; nothing was written",
             owner.machine.owner_key_file(NETWORK).display()
@@ -842,10 +862,19 @@ mod network_commands {
         let owner = Owner::with_one_host("handed-unusable");
         let stranger = Owner::with_one_host("handed-unusable-stranger");
         let elsewhere = Machine::fresh("handed-unusable-elsewhere");
-        let no_owner_key = "ESTAFETTE_OWNER_KEY holds no owner key: copy the whole line again that `estafette network show-owner-key home-lab` prints, `estafette-owner-1:` and 64 lowercase hexadecimal characters";
+        let no_owner_key = concat!(
+            "ESTAFETTE_OWNER_KEY holds no owner key: copy the whole line again that `estafette network show-owner-key home-lab` prints, `estafette-owner-1:` and 64 lowercase hexadecimal characters",
+            owner_key_from_a_file!()
+        );
         let foreign_owner_key = "ESTAFETTE_OWNER_KEY: this owner key is not the one network home-lab names, so no session would accept a host it certifies, and nothing was written: prepare the host where the network was made";
-        let no_invitation = "ESTAFETTE_INVITATION holds no invitation: the text must start with `estafette-invite-1:`; put the whole line there that `estafette network show-invitation <network>` prints where the network was made";
-        let cut_invitation = "ESTAFETTE_INVITATION holds no invitation: the text is cut short or damaged; put the whole line there that `estafette network show-invitation <network>` prints where the network was made";
+        let no_invitation = concat!(
+            "ESTAFETTE_INVITATION holds no invitation: the text must start with `estafette-invite-1:`; put the whole line there that `estafette network show-invitation <network>` prints where the network was made",
+            invitation_from_a_file!()
+        );
+        let cut_invitation = concat!(
+            "ESTAFETTE_INVITATION holds no invitation: the text is cut short or damaged; put the whole line there that `estafette network show-invitation <network>` prints where the network was made",
+            invitation_from_a_file!()
+        );
         let digits = owner.key_line.strip_prefix(OWNER_LINE_PREFIX).unwrap();
         let cut_owner_line = owner.key_line.split_at(owner.key_line.len() - 1).0;
         let upper_digits = format!("{OWNER_LINE_PREFIX}{}", digits.to_uppercase());
@@ -856,7 +885,10 @@ mod network_commands {
             owner
                 .invitation
                 .replacen("estafette-invite-1:01", "estafette-invite-1:02", 1);
-        let another_version = "ESTAFETTE_INVITATION holds an invitation of another version of estafette: use the version that printed it, or an invitation that this one prints";
+        let another_version = concat!(
+            "ESTAFETTE_INVITATION holds an invitation of another version of estafette: use the version that printed it, or an invitation that this one prints",
+            invitation_from_a_file!()
+        );
         let cases = [
             (OWNER_KEY_VARIABLE, digits, USAGE_ERROR, no_owner_key),
             (
@@ -938,15 +970,24 @@ mod network_commands {
         let cases = [
             (
                 with_a_relay_that_is_no_url,
-                "ESTAFETTE_INVITATION: the host relay of entry 1 in hosts must be an https URL of at most 128 bytes; hand over an invitation that `estafette network show-invitation <network>` prints where the network was made",
+                concat!(
+                    "ESTAFETTE_INVITATION: the host relay of entry 1 in hosts must be an https URL of at most 128 bytes; hand over an invitation that `estafette network show-invitation <network>` prints where the network was made",
+                    invitation_from_a_file!()
+                ),
             ),
             (
                 with_a_host_of_no_key,
-                "ESTAFETTE_INVITATION: the host's node id is not an Ed25519 public key; hand over an invitation that `estafette network show-invitation <network>` prints where the network was made",
+                concat!(
+                    "ESTAFETTE_INVITATION: the host's node id is not an Ed25519 public key; hand over an invitation that `estafette network show-invitation <network>` prints where the network was made",
+                    invitation_from_a_file!()
+                ),
             ),
             (
                 with_an_owner_of_no_key,
-                "ESTAFETTE_INVITATION: the invitation's owner is not an Ed25519 public key; hand over an invitation that `estafette network show-invitation <network>` prints where the network was made",
+                concat!(
+                    "ESTAFETTE_INVITATION: the invitation's owner is not an Ed25519 public key; hand over an invitation that `estafette network show-invitation <network>` prints where the network was made",
+                    invitation_from_a_file!()
+                ),
             ),
         ];
 
@@ -987,7 +1028,10 @@ mod network_commands {
         require_refused_with(
             USAGE_ERROR,
             &refused,
-            "the invitation in ESTAFETTE_INVITATION is of another network than home-lab: name that one, or put there the one that `estafette network show-invitation home-lab` prints, or unset the variable",
+            concat!(
+                "the invitation in ESTAFETTE_INVITATION is of another network than home-lab: name that one, or put there the one that `estafette network show-invitation home-lab` prints, or unset the variable",
+                invitation_from_a_file!()
+            ),
         );
     }
 
@@ -1010,11 +1054,17 @@ mod network_commands {
 
         require_refused(
             &without_the_key,
-            "network home-lab has no owner key file here: put in ESTAFETTE_OWNER_KEY the line that `estafette network show-owner-key home-lab` prints where the network was made, or wherever else that file is kept",
+            concat!(
+                "network home-lab has no owner key file here: put in ESTAFETTE_OWNER_KEY the line that `estafette network show-owner-key home-lab` prints where the network was made, or wherever else that file is kept",
+                owner_key_from_a_file!()
+            ),
         );
         require_refused(
             &without_the_network,
-            "network home-lab has no configuration file here: put in ESTAFETTE_INVITATION the invitation that `estafette network show-invitation home-lab` prints where the network is, or join it here with `estafette network join '<invitation>'`, or make a new one with `estafette network create home-lab`",
+            concat!(
+                "network home-lab has no configuration file here: put in ESTAFETTE_INVITATION the invitation that `estafette network show-invitation home-lab` prints where the network is, or join it here with `estafette network join '<invitation>'`, or make a new one with `estafette network create home-lab`",
+                invitation_from_a_file!()
+            ),
         );
     }
 
