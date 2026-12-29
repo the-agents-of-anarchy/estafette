@@ -42,6 +42,7 @@ What breaks, and how you mend it:
 - The image and the service lines of the guide start a host with `--no-debug`, so it writes no debug files. The [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#a-hosts-debug-files) says how to turn them on, and a service of yours writes them until you add the option.
 - The guide now hands keys, invitations, and a host's setup line over in files that only you can read, so none stands in your shell's history. A session container's settings, and an image made of that container, hold no key and no invitation either, unless your container platform hands over variables alone.
 - The skill `transport` has the agent join first, and make an identity only where its name has none.
+- Once two places with a host each have been apart for an hour, `send` answers `unreachable` for a member of the other place, even after the way between them is back; 0.4.0 still tried to reach that member. Start one session anew, in either place, and send again once `peers` lists the member.
 
 ### Fixed
 

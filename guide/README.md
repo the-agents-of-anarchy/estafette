@@ -579,7 +579,7 @@ Give them 1.5 GB of disk. Each start of the host writes up to 256 MiB of them, a
 
 While your only host is down, no new session can join. Sessions that reach each other directly go on talking; those whose messages pass through the host cannot.
 
-A second host covers for the first. Set it up in the same way under another domain, on another server. Members that are running learn it by themselves. If you set it up by hand, copy the configuration only after it names the first host; without that entry the second would stand alone.
+A second host covers for the first, with [one limit where the two stand in two places](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#what-estafette-does-not-do). Set it up in the same way under another domain, on another server. Members that are running learn it by themselves. If you set it up by hand, copy the configuration only after it names the first host; without that entry the second would stand alone.
 
 The host renews its certificate by itself after two thirds of its lifetime. Do not delete `~/.local/share/estafette/infra/local.certs`: Let's Encrypt issues only five certificates for one name in seven days, and all users of `sslip.io` share one weekly allowance.
 
@@ -886,6 +886,7 @@ These limits are known:
 
 - It was not tried on networks that block UDP, or behind symmetric or carrier-grade NAT, which some mobile and office networks use.
 - When one of two hosts stops, messages can fail for many minutes between members that have no direct path to each other and cannot reach the other host's UDP port 7842. In two tests, some members got through again after one minute, and others still failed at times after eight. With that port open, none failed in two more.
+- When two places with a host each lose the way to each other, they can stay apart after it is back. Until they meet again, `peers` in each place misses members of the other, and nobody is told. In one test of this version, they met again within a minute after a break of two minutes. In another, they were still apart a quarter of an hour after a break of an hour; every send across then answered `unreachable`, and no message was lost in silence. In a test of 0.4.0, which behaves the same here, they were still apart seven minutes after a break of 90 seconds. To bring them together, start one session anew, in either place; lists may still lack somebody for some seconds.
 
 ## Download or build it yourself
 
