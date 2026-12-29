@@ -47,6 +47,15 @@ session_has_a_messaging_socket_for_the_bridge() {
   [ -n "${CLAUDE_CODE_MESSAGING_SOCKET:-}" ] && [ -n "${CLAUDE_CODE_MESSAGING_TOKEN:-}" ]
 }
 
+why_no_bridge_starts() {
+  missing=$(missing_programs)
+  if [ -n "$missing" ]; then
+    give_claude_as_session_start_context "estafette is not installed (missing:$missing)"
+  elif ! session_has_a_messaging_socket_for_the_bridge; then
+    print_as_one_line "$why_no_message_appears_by_itself"
+  fi
+}
+
 estafette_names_in_the_help_of_its_server() {
   estafette help mcp 2>/dev/null | grep -qF -- "$1"
 }
@@ -469,7 +478,7 @@ fi
 if [ -z "${CLAUDE_PLUGIN_DATA:-}" ]; then
   case "$1" in
   server) start_the_server ;;
-  bridge | tell-of-an-older-estafette) ;;
+  bridge | tell-why-no-bridge-starts | tell-of-an-older-estafette) ;;
   keep-the-name-of-a-join)
     name=$(name_of_a_successful_join "$input_of_the_hook")
     [ -z "$name" ] || tell_beside_an_answered_join "$name" "$name"
@@ -532,14 +541,10 @@ tell-of-messages-before-a-compaction)
   what_a_session_is_told compaction "$(kept_name_of "$CLAUDE_CODE_SESSION_ID")" "$(name_of_the_server_of_claude_code "$2")"
   ;;
 bridge)
-  missing=$(missing_programs)
-  if [ -n "$missing" ]; then
-    give_claude_as_session_start_context "estafette is not installed (missing:$missing)"
-  elif ! session_has_a_messaging_socket_for_the_bridge; then
-    print_as_one_line "$why_no_message_appears_by_itself"
-  else
-    nohup estafette-bridge-claude run "$2" >/dev/null 2>&1 </dev/null &
-  fi
+  [ -n "$(why_no_bridge_starts)" ] || exec estafette-bridge-claude run "$2" >/dev/null 2>&1 </dev/null
+  ;;
+tell-why-no-bridge-starts)
+  why_no_bridge_starts
   ;;
 tell-of-an-older-estafette)
   [ -z "$(missing_programs)" ] || exit 0

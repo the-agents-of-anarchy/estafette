@@ -5,7 +5,7 @@ use std::io::{self, BufRead, Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
@@ -17,8 +17,8 @@ use common::{
     BRIDGE, BRIDGE_ALIVE_EVENT, Fixture, bridge_alive_line_stamped_from, bridge_events_lines,
     events_lines_of, watch_each_file_in,
 };
-use estafette_bridge_claude::discover::Pid;
-use estafette_bridge_claude::doctor::dropped_frames_path;
+use estafette_bridge_claude::discover::{Pid, ProcessEntry, ProcessTable, SystemProcessTable};
+use estafette_bridge_claude::doctor::{dropped_frames_path, other_bridges_of};
 use estafette_private_entry::{OWNER_ONLY_FILE_MODE, create_unique_temporary_file};
 use estafette_trace::{Program, TraceDirectory, VARIABLES, Variable, events_trace_file_name};
 use estafette_trace_reader::{WritingProcess, parse_trace_lines};
@@ -63,8 +63,13 @@ const NO_SUCH_FILE_ERROR_NUMBER: i32 = 2;
 const BRIDGE_START_DEADLINE: Duration = Duration::from_secs(30);
 
 fn wait_until_the_bridge_has_started(fixture: &Fixture) -> Result<(), String> {
+    wait_until_the_bridge_serves(fixture, Pid(std::process::id()))
+}
+
+/// Waits until the bridge of the harness process has decided to stay and serves it.
+fn wait_until_the_bridge_serves(fixture: &Fixture, harness_pid: Pid) -> Result<(), String> {
     let temporary_directory = fixture.temporary_directory();
-    let dropped_frames_file = dropped_frames_path(&temporary_directory, Pid(std::process::id()));
+    let dropped_frames_file = dropped_frames_path(&temporary_directory, harness_pid);
     let mut watch = GrowthWatch::of_path(&temporary_directory)?;
     let started = first_found_as_files_grow(
         &mut watch,
@@ -753,7 +758,7 @@ const COMMENT_SIGN: char = '#';
 const ANY_OTHER_WAY: &str = "*";
 const SERVER_WAY: &str = "server";
 /// The programs the plugin's script calls, each of which a stand-in takes the place of.
-const PROGRAMS_OF_THE_PLUGIN_SCRIPT: [&str; 17] = [
+const PROGRAMS_OF_THE_PLUGIN_SCRIPT: [&str; 16] = [
     "awk",
     "cat",
     CLOCK_PROGRAM,
@@ -763,7 +768,6 @@ const PROGRAMS_OF_THE_PLUGIN_SCRIPT: [&str; 17] = [
     "grep",
     "mkdir",
     "mv",
-    "nohup",
     PROCESS_LIST_PROGRAM,
     "rm",
     "sed",
@@ -822,8 +826,9 @@ const PROGRAMS_GIVEN_THE_KEY_NOTE: &str = "programs-given-the-key";
 const KEY_HANDED_IN_FILE: &str = "key-handed-in";
 const SESSION_AFTER_A_CLEAR: &str = "0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9";
 /// Each way of the plugin's script, in an order in which each finds what an earlier one left, with the session Claude Code runs it for and the input it hands it.
-const WAYS_OF_THE_PLUGIN_SCRIPT: [(&str, &str, &str); 8] = [
+const WAYS_OF_THE_PLUGIN_SCRIPT: [(&str, &str, &str); 9] = [
     ("bridge", SESSION, ""),
+    ("tell-why-no-bridge-starts", SESSION, ""),
     ("tell-of-an-older-estafette", SESSION, ""),
     (
         "keep-the-name-of-a-join",
@@ -2380,14 +2385,15 @@ fn plugin_command(fixture: &Fixture, line: &str) -> Command {
     command
 }
 
-/// One command the plugin has Claude Code run on an event, and the seconds after which Claude Code ends it, with every process it started, where the plugin says so.
-struct PluginHook {
-    command: Command,
+/// One command line of the shipped hooks file, the seconds after which Claude Code ends it, with every process it started, where the plugin says so, and whether Claude Code goes on beside it.
+struct ShippedHook {
+    line: String,
     seconds_waited_for: Option<u64>,
+    is_async: bool,
 }
 
-/// The commands of the shipped hooks file whose matcher takes what the event tells, each as Claude Code runs it from this process, with the programs the fixture's home holds.
-fn plugin_hooks(fixture: &Fixture, event: &str, told: &str) -> io::Result<Vec<PluginHook>> {
+/// The command lines of the shipped hooks file whose matcher takes what the event tells.
+fn shipped_hooks(event: &str, told: &str) -> io::Result<Vec<ShippedHook>> {
     let hooks: serde_json::Value = serde_json::from_str(SHIPPED_PLUGIN_HOOKS)?;
     hooks
         .pointer(&format!("/hooks/{event}"))
@@ -2407,12 +2413,30 @@ fn plugin_hooks(fixture: &Fixture, event: &str, told: &str) -> io::Result<Vec<Pl
                 .get("command")
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| io::Error::other(format!("a hook with no command: {hook}")))?;
-            Ok(PluginHook {
-                command: plugin_command(fixture, line),
+            Ok(ShippedHook {
+                line: line.to_owned(),
                 seconds_waited_for: hook.get("timeout").and_then(serde_json::Value::as_u64),
+                is_async: hook.get("async") == Some(&Value::Bool(true)),
             })
         })
         .collect()
+}
+
+/// One command the plugin has Claude Code run on an event, and the seconds after which Claude Code ends it where the plugin says so.
+struct PluginHook {
+    command: Command,
+    seconds_waited_for: Option<u64>,
+}
+
+/// The commands of the shipped hooks file whose matcher takes what the event tells, each as Claude Code runs it from this process, with the programs the fixture's home holds.
+fn plugin_hooks(fixture: &Fixture, event: &str, told: &str) -> io::Result<Vec<PluginHook>> {
+    Ok(shipped_hooks(event, told)?
+        .into_iter()
+        .map(|hook| PluginHook {
+            command: plugin_command(fixture, &hook.line),
+            seconds_waited_for: hook.seconds_waited_for,
+        })
+        .collect())
 }
 
 /// What the plugin's session-start hooks together give Claude to read.
@@ -2663,6 +2687,112 @@ fn one_plugin_a_harness_18_the_hook_a_person_writes_into_the_settings_runs_at_th
         starts(include_str!("../hooks/session-start.json")),
         starts(SHIPPED_PLUGIN_HOOKS)
     );
+}
+
+/// Runs each hook it reads as Claude Code does, one line saying whether to go on beside it and the next holding its command, and ends once no more can come.
+const STAND_IN_FOR_CLAUDE_CODE: &str = r#"
+while read -r way && IFS= read -r line; do
+  case $way in
+  async) sh -c "$line" & ;;
+  waited-for) sh -c "$line" </dev/null ;;
+  esac
+done
+"#;
+const WHAT_THE_STAND_IN_IS_GIVEN: &str = "what the hooks write for the model";
+
+/// A session of a stand-in for Claude Code, whose hooks it starts itself, with the programs built beside this test.
+struct StandInSession {
+    process: Child,
+    hooks: Option<ChildStdin>,
+    fixture: Fixture,
+    _messaging_socket: UnixListener,
+}
+
+impl StandInSession {
+    fn new() -> io::Result<Self> {
+        let fixture = Fixture::new()?;
+        let programs = installed_programs_of(&fixture)?;
+        for name in [ESTAFETTE_PROGRAM, BRIDGE_PROGRAM] {
+            std::os::unix::fs::symlink(
+                Path::new(BRIDGE).with_file_name(name),
+                programs.join(name),
+            )?;
+        }
+        let messaging_socket = UnixListener::bind(&fixture.messaging_socket)?;
+        let mut process = plugin_command(&fixture, STAND_IN_FOR_CLAUDE_CODE)
+            .envs(fixture.own_directories())
+            .env("TMPDIR", fixture.temporary_directory())
+            .stdin(Stdio::piped())
+            .stdout(fs::File::create(
+                fixture.root.join(WHAT_THE_STAND_IN_IS_GIVEN),
+            )?)
+            .stderr(Stdio::inherit())
+            .spawn()?;
+        Ok(Self {
+            hooks: process.stdin.take(),
+            process,
+            fixture,
+            _messaging_socket: messaging_socket,
+        })
+    }
+
+    fn pid(&self) -> Pid {
+        Pid(self.process.id())
+    }
+
+    /// Has the stand-in run the plugin's hooks of a session start of the kind.
+    fn starts_by(&mut self, start: &str) -> io::Result<()> {
+        let hooks = self
+            .hooks
+            .as_mut()
+            .ok_or_else(|| io::Error::other("the session has ended"))?;
+        for hook in shipped_hooks(SESSION_START, start)? {
+            let way = if hook.is_async { "async" } else { "waited-for" };
+            writeln!(hooks, "{way}\n{}", hook.line)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for StandInSession {
+    fn drop(&mut self) {
+        drop(self.hooks.take());
+        end_and_reap(&mut self.process);
+    }
+}
+
+/// The pids of the processes above the process in the table, nearest first.
+fn line_of_parents(entries: &[ProcessEntry], pid: Pid) -> Vec<Pid> {
+    std::iter::successors(Some(pid), |child| {
+        entries
+            .iter()
+            .find(|entry| entry.pid == *child)
+            .map(|entry| entry.parent_pid)
+    })
+    .skip(1)
+    .take(entries.len())
+    .collect()
+}
+
+/// Order of 29 December, point 6: the bridge that the plugin's own hooks start stands beneath its Claude Code, which so takes its messages for those of its own child.
+#[test]
+fn the_bridge_that_the_plugin_starts_is_a_child_of_its_claude_code() {
+    let mut session = StandInSession::new().unwrap();
+
+    session.starts_by(NEW_SESSION).unwrap();
+    wait_until_the_bridge_serves(&session.fixture, session.pid()).unwrap();
+
+    let entries = SystemProcessTable.list().unwrap();
+    let bridges = other_bridges_of(session.pid(), session.pid(), &entries);
+    assert_eq!(bridges.len(), 1, "{bridges:?}");
+    for bridge in bridges {
+        let parents = line_of_parents(&entries, bridge);
+        assert!(
+            parents.contains(&session.pid()),
+            "the bridge {bridge} has the parents {parents:?} and not Claude Code, {}",
+            session.pid()
+        );
+    }
 }
 
 const ESTAFETTE_ARGUMENTS_FILE: &str = "estafette-arguments";

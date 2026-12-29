@@ -6,7 +6,13 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/estafette.sh\" bridge \"$PPID\""
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/estafette.sh\" tell-why-no-bridge-starts",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/estafette.sh\" bridge \"$PPID\"",
+            "async": true
           },
           {
             "type": "command",
