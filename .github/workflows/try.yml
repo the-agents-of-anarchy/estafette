@@ -39,7 +39,6 @@ jobs:
             - run: sudo sysctl -w net.ipv4.ip_unprivileged_port_start=0
             - run: just gate::install-audit
             - run: just gate::install-nextest
-            - run: echo "CACHES_OF_THE_SAME_BRANCH=${GITHUB_REF_NAME%/*}/" >> "$GITHUB_ENV"
             - id: earlier-build
               uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
@@ -47,9 +46,7 @@ jobs:
                       ~/.cargo/registry
                       target
                   key: ${{ github.ref_name }}:${{ github.run_id }}
-                  restore-keys: |
-                      ${{ github.ref_name }}:
-                      ${{ env.CACHES_OF_THE_SAME_BRANCH }}
+                  restore-keys: "${{ github.ref_name }}:"
             - run: |
                   words=()
                   while IFS= read -r -d '' word; do words+=("$word"); done < <(git log -1 --format=%b | base64 --decode)
