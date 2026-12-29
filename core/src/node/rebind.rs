@@ -5231,11 +5231,16 @@ pub(super) mod tests {
 
     /// How many reports that a member is unreachable were broadcast among the events kept.
     fn unreachable_told(kept: &std::sync::Mutex<Vec<KeptEvent>>) -> usize {
+        told_of_kind(kept, UNREACHABLE_KIND)
+    }
+
+    /// How many payloads of the kind were broadcast among the events kept.
+    fn told_of_kind(kept: &std::sync::Mutex<Vec<KeptEvent>>, kind: &str) -> usize {
         kept.lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .filter(|(name, fields, _line)| {
-                *name == PAYLOAD_BROADCAST && fields.contains(&(KIND, UNREACHABLE_KIND.into()))
+                *name == PAYLOAD_BROADCAST && fields.contains(&(KIND, kind.into()))
             })
             .count()
     }
@@ -6841,6 +6846,100 @@ pub(super) mod tests {
         drop(scratch);
     }
 
+    #[tokio::test]
+    async fn a_dead_member_1_a_turn_that_comes_due_beside_a_presence_that_waits_does_not_probe_its_sender()
+     {
+        let scratch = Scratch::new("still-turn").await;
+        let clock = StandingClock::standing_now();
+        let (mut presence_loop, witness) = joined_loop_and_a_witness(&scratch, &clock).await;
+        let address = Addr::from_endpoint_report([LIVE_RELAY.to_owned()], []);
+        list_the_peer_at(&mut presence_loop, address.clone()).await;
+        presence_loop
+            .life_questions
+            .begin_a_turn(clock.now(), presence_loop.state.rows.words_taken());
+        presence_loop.life_questions.due = clock.now();
+        signed_payload_waits_for(
+            &presence_loop,
+            &witness,
+            PEER_SEED,
+            presence_of_the_peer_at(address),
+        )
+        .await;
+
+        let after_the_turn = answered_within(
+            PAYLOAD_WAIT,
+            "turn taken by the loop",
+            Box::pin(taken_through(
+                woken_by(presence_loop, Wake::LifeQuestionDue),
+                |wake| matches!(wake, Wake::LifeQuestionDue),
+            )),
+        )
+        .await
+        .or_fail_the_test();
+
+        let (probes_made, _outcomes) = after_the_turn
+            .state
+            .rows
+            .exchanges_with(card(PEER_SEED), DirectContact::Probe);
+        assert_eq!(probes_made, 0);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_dead_member_4_a_failed_probe_of_one_that_outlived_a_report_asks_everybody_unless_its_presence_waits()
+     {
+        let scratch = Scratch::new("still-outlived").await;
+        let clock = StandingClock::standing_now();
+        let (mut presence_loop, witness) = joined_loop_and_a_witness(&scratch, &clock).await;
+        let address = Addr::from_endpoint_report([LIVE_RELAY.to_owned()], []);
+        list_the_peer_at(&mut presence_loop, address.clone()).await;
+        let now_ms = presence_loop.state.now_ms();
+        let Payload::Unreachable(report) =
+            unreachable_about(PEER_SEED, WITNESS_SEED, wall_clock_ms())
+        else {
+            panic!("a report is a payload of its own kind");
+        };
+        presence_loop.state.rows.take_unreachable(&report, now_ms);
+        let status_once_reported = status_listed(&presence_loop.state);
+        let Payload::Presence(mut outliving) = presence_of_the_peer_at(address.clone()) else {
+            panic!("a Presence is a payload of its own kind");
+        };
+        outliving.seq = outliving.seq.saturating_sub(1);
+        drop(presence_loop.state.rows.take_presence(&outliving, now_ms));
+        let (report, kept) = events_kept();
+        presence_loop.report = report;
+        let asked_of_everybody = || told_of_kind(&kept, PRESENCE_REQUEST_KIND);
+        let words_taken_at_send = presence_loop.state.rows.words_taken();
+        signed_payload_waits_for(
+            &presence_loop,
+            &witness,
+            PEER_SEED,
+            presence_of_the_peer_at(address),
+        )
+        .await;
+
+        let after_the_presence = failed_probe_taken_by(presence_loop, words_taken_at_send).await;
+        let asked_beside_the_presence = asked_of_everybody();
+        let words_taken_at_send = after_the_presence.state.rows.words_taken();
+        let after_the_silence =
+            failed_probe_taken_by(after_the_presence, words_taken_at_send).await;
+
+        assert!(
+            matches!(status_once_reported, Status::Unreachable { .. }),
+            "{status_once_reported:?}"
+        );
+        assert_eq!(asked_beside_the_presence, 0);
+        assert_eq!(asked_of_everybody(), 1);
+        assert_eq!(
+            (
+                status_listed(&after_the_silence.state),
+                unreachable_told(&kept)
+            ),
+            (Status::Online, 0)
+        );
+        drop(scratch);
+    }
+
     /// The loop once it has begun the look of a member whose silence has lasted the deaf timeout.
     async fn at_the_look_of_a_silent_member(
         mut presence_loop: Box<PresenceLoop>,
@@ -6893,6 +6992,24 @@ pub(super) mod tests {
         let witness =
             Witness::joined_through(WITNESS_SEED, None, presence_loop.endpoint.endpoint()).await;
         (presence_loop, witness)
+    }
+
+    /// As `silent_loop_and_a_witness`, once the loop has taken its join and the witness as its neighbor, each of which has it speak to all.
+    async fn joined_loop_and_a_witness(
+        scratch: &Scratch,
+        clock: &StandingClock,
+    ) -> (Box<PresenceLoop>, Witness) {
+        let (presence_loop, witness) = silent_loop_and_a_witness(scratch, clock).await;
+        let joined = answered_within(
+            PAYLOAD_WAIT,
+            "witness taken as a neighbor by the loop",
+            Box::pin(taken_through(presence_loop, |wake| {
+                matches!(wake, Wake::Topic(Some(Ok(GossipEvent::NeighborUp(_)))))
+            })),
+        )
+        .await
+        .or_fail_the_test();
+        (joined, witness)
     }
 
     /// Has the witness broadcast a payload of its own and waits until it lies unread in the loop's topic.
