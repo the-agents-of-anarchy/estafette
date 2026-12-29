@@ -153,6 +153,8 @@ const REQUEST_SERVED_EVENT: &str = "direct.request_served";
 const FILE_NOT_WRITTEN_EVENT: &str = "inbox.file_not_written";
 /// The field of an events line telling how many bytes a request carries (point 13).
 const BYTES_FIELD: &str = "bytes";
+/// The field of an events line telling how many milliseconds a request took (point 13).
+const ELAPSED_FIELD: &str = "elapsed_ms";
 /// The field of an events line telling that a request bears the id of an earlier one (point 13).
 const SECOND_TRY_FIELD: &str = "second_try";
 /// The longest a member takes to write an event of a request that has ended: chosen, not measured.
@@ -652,20 +654,12 @@ fn a_file_goes_to_a_member_points_9_and_13_a_file_whose_answer_was_cut_goes_once
     );
 }
 
-/// The names of the fields of an events line, in their order.
-fn field_names(line: &TraceLine) -> Vec<&str> {
-    line.fields()
-        .iter()
-        .map(|(name, _value)| name.as_str())
-        .collect()
-}
-
 /// The fields of the events line without those whose values differ from one transfer and one end to the next.
 fn told_of_the_transfer(line: &TraceLine) -> Vec<(String, Value)> {
     line.fields()
         .iter()
         .filter(|(name, _value)| {
-            !["connection", "connection_source", "elapsed_ms"].contains(&name.as_str())
+            !["connection", "connection_source", ELAPSED_FIELD].contains(&name.as_str())
         })
         .cloned()
         .collect()
@@ -714,25 +708,14 @@ fn a_file_goes_to_a_member_points_10_13_and_15_both_ends_tell_a_file_as_they_tel
             told_of_the_transfer(&served[0]),
             told(short_id_of_node(met.pair.amy_card.id), "answered")
         );
-        println!("{kind} at its sender: {:?}", sent[0]);
-        println!("{kind} at its receiver: {:?}", served[0]);
-        for (member, line) in [(&met.pair.amy, &sent[0]), (&met.pair.bob, &served[0])] {
-            let of_the_transfer = member.wait_until(
-                "every event of the transfer",
-                REQUEST_RECORDED_WITHIN,
-                |lines| {
-                    let told: Vec<TraceLine> = lines
-                        .into_iter()
-                        .filter(|line| line.value(MESSAGE_FIELD) == Some(id))
-                        .collect();
-                    (told.len() > 1).then_some(told)
-                },
-            );
-            assert!(field_names(line).contains(&"elapsed_ms"));
-            for line in of_the_transfer {
-                println!("  {line:?}");
-            }
-        }
+        assert!(sent[0].value(ELAPSED_FIELD).is_some_and(Value::is_u64));
+        assert!(served[0].value(ELAPSED_FIELD).is_some_and(Value::is_u64));
+        assert_eq!(
+            met.files_holding(id.as_str().unwrap().as_bytes(), &[])
+                .len(),
+            2,
+            "the events files of both ends"
+        );
     }
 
     let sought = [
