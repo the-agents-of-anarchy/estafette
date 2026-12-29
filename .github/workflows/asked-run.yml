@@ -31,6 +31,7 @@ jobs:
                   actions="repos/$GITHUB_REPOSITORY/actions"
                   post() {
                       answer="$(gh api -X POST "$@" 2>&1)" || refuse "GitHub refused '$line': $answer"
+                      answer=${answer#\{\}}
                       say "GitHub took '$line'${answer:+: $answer}"
                   }
                   case $verb in
