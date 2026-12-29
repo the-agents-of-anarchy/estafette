@@ -129,6 +129,11 @@ install-nextest:
 test: nextest-pin-held
     cargo nextest run {{ every_test }} --test-threads {{ tests_at_once_in_the_whole_run }} --no-fail-fast --status-level skip --final-status-level fail
 
+[doc("Run the tests of the workspace that a cargo-nextest filterset matches, with the relay feature on, as an author runs named tests: just gate::test-named 'test(send) or test(inbox)'; reads the worktree, pushes nothing, tells every failure, and fails on a filterset that matches no test or that cargo-nextest refuses")]
+[group('verify')]
+test-named filterset: nextest-pin-held
+    cargo nextest run {{ every_test }} --filterset {{ quote(filterset) }} --no-fail-fast
+
 [doc("Run one part of the tests that `test` runs, cut into so many parts by cargo-nextest, which deals the tests out in turn and so leaves no new one over, each test in a process of its own, none tried twice, every failure told: just gate::test-part 2 4 runs the second of four; CI runs each part in a job of its own")]
 [group('verify')]
 test-part part parts: nextest-pin-held
