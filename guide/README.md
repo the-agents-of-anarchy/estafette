@@ -660,6 +660,8 @@ Take the steps below only if you want no plugin, the options of a fixed port, or
    }
    ```
 
+   If your hook holds `nohup`, you copied it from a guide before 0.5.0: put this one in its place. With the old one, on Linux, a session that skips permission prompts holds every message for your approval and drops it after five minutes without it, though its sender read `delivered`.
+
 3. Open a new session.
 
 ### Take hand-made wiring out
@@ -740,7 +742,7 @@ In that session, run:
 ! ~/.local/bin/estafette-bridge-claude doctor
 ```
 
-It prints seven lines. The first five are the checks, and each must start with `ok`; the last two, the permission class and the dropped frames, are no checks. A check that is not `ok` gives its reason. Mend that, and open a new session, because the bridge starts only with a session. If the new session has no estafette tools, type `/mcp reconnect plugin:estafette:estafette`. Until it is mended, tell the agent to read its estafette inbox: the messages are there.
+It prints seven lines. The first six are the checks, and each must start with `ok`; the last, the dropped frames, is no check. A check that is not `ok` gives its reason. Mend that, and open a new session, because the bridge starts only with a session. If the new session has no estafette tools, type `/mcp reconnect plugin:estafette:estafette`. Until it is mended, tell the agent to read its estafette inbox: the messages are there.
 
 ### Something is wrong in pi
 
