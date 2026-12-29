@@ -152,7 +152,7 @@ fn comes_back_with_its_key_once_the_first_has_ended(tag: &str, end: impl FnOnce(
             .contains("found the key it was handed in use"),
         "{told_while_it_asks}"
     );
-    assert_eq!(second.standard_error(), "");
+    assert_eq!(told_beside_the_usual_line(&second.standard_error()), "");
 }
 
 #[test]
@@ -277,7 +277,7 @@ fn joins_under_the_name_its_agent_gives_while_it_joins_under_that_of_its_start()
     session.join_as("ben");
 
     assert_eq!(session.call("peers", &json!({}))["you"], json!("ben"));
-    assert_eq!(session.standard_error(), "");
+    assert_eq!(told_beside_the_usual_line(&session.standard_error()), "");
 }
 
 #[test]

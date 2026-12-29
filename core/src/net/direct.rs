@@ -5812,9 +5812,12 @@ pub(crate) mod tests {
             let peer = refusing_once.endpoint().id();
             let serving = tokio::spawn({
                 let server = server.clone();
+                let clients_sockets = link.client_node.endpoint().sockets_dialed_from();
                 async move {
-                    refusing_once.endpoint().accept().await.unwrap().refuse();
-                    while let Some(let_in) = refusing_once.endpoint().accept().await {
+                    let refusing = refusing_once.endpoint();
+                    let refused = refusing.next_dial_from(&clients_sockets).await;
+                    refused.unwrap().refuse();
+                    while let Some(let_in) = refusing.next_dial_from(&clients_sockets).await {
                         let server = server.clone();
                         tokio::spawn(async move { server.accept(let_in.await.unwrap()).await });
                     }

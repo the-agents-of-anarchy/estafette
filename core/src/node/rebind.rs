@@ -5767,7 +5767,12 @@ pub(super) mod tests {
                 async {
                     tokio::join!(
                         member.connect(secret_key(PEER_SEED).public(), DIRECT_ALPN),
-                        async { self.endpoint.endpoint().accept().await.unwrap().await }
+                        async {
+                            let members_sockets = member.sockets_dialed_from();
+                            let session = self.endpoint.endpoint();
+                            let dial = session.next_dial_from(&members_sockets).await;
+                            dial.unwrap().await
+                        }
                     )
                 },
             )

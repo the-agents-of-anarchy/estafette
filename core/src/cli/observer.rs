@@ -4183,12 +4183,14 @@ pub(crate) mod tests {
             &sessions,
         );
         let earlier_joined_ms = wall_clock_ms();
+        let observers_sockets = observation.endpoint.endpoint().sockets_dialed_from();
+        let next_dial = || sessions.endpoint().next_dial_from(&observers_sockets);
 
         take_presence_of_a_session(&observation, earlier_joined_ms, address.clone());
         let asked_of_the_leaving_session = answered_within(
             PAYLOAD_WAIT,
             "dial of the observer to the leaving session",
-            sessions.endpoint().accept(),
+            next_dial(),
         )
         .await
         .or_fail_the_test()
@@ -4199,7 +4201,7 @@ pub(crate) mod tests {
             acked = ack_not_yet_applied(&mut observation) => acked,
             never = async {
                 loop {
-                    let let_in = sessions.endpoint().accept().await.unwrap().await.unwrap();
+                    let let_in = next_dial().await.unwrap().await.unwrap();
                     later.accept(let_in).await.unwrap();
                 }
             } => never,
