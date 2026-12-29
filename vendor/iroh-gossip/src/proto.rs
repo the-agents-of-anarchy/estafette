@@ -128,7 +128,11 @@ impl<PI> From<(PI, Option<PeerData>)> for PeerInfo<PI> {
 
 #[cfg(test)]
 mod test {
-    use std::{collections::HashSet, env, fmt, str::FromStr};
+    use std::{
+        collections::{HashSet, VecDeque},
+        env, fmt,
+        str::FromStr,
+    };
 
     use n0_future::time::{Duration, Instant};
     use n0_tracing_test::traced_test;
@@ -510,6 +514,46 @@ mod test {
                 "network {seed}"
             );
         }
+    }
+
+    /// Has the member take in the event, and all members every message that comes of it.
+    fn take_in(members: &mut [State<u64, ChaCha12Rng>], member: u64, event: InEvent<u64>) {
+        let mut waiting = VecDeque::from([(member, event)]);
+        while let Some((at, event)) = waiting.pop_front() {
+            for out in members[at as usize].handle(event, Instant::now(), None) {
+                if let OutEvent::SendMessage(to, message) = out {
+                    waiting.push_back((to, InEvent::RecvMessage(at, message)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_member_that_lists_nobody_and_hears_one_that_lists_it_is_its_neighbor_again() {
+        let topic: TopicId = [0u8; 32].into();
+        let mut members: Vec<State<u64, ChaCha12Rng>> = (0..2)
+            .map(|me| {
+                let rng = ChaCha12Rng::seed_from_u64(me);
+                State::new(me, Default::default(), Config::default(), rng)
+            })
+            .collect();
+        for (member, through) in [(0, vec![]), (1, vec![0])] {
+            let join = InEvent::Command(topic, Command::Join(through));
+            take_in(&mut members, member, join);
+        }
+        let neighbors = |member: &State<u64, ChaCha12Rng>| -> Vec<u64> {
+            let topic = member.state(&topic).unwrap();
+            topic.swarm.active_view.iter().copied().collect()
+        };
+        take_in(&mut members, 1, InEvent::PeerDisconnected(0));
+        assert_eq!(neighbors(&members[0]), vec![1]);
+        assert_eq!(neighbors(&members[1]), Vec::<u64>::new());
+
+        let word = Command::Broadcast(b"a word".to_vec().into(), Scope::Swarm);
+        take_in(&mut members, 0, InEvent::Command(topic, word));
+
+        assert_eq!(neighbors(&members[0]), vec![1]);
+        assert_eq!(neighbors(&members[1]), vec![0]);
     }
 
     const LONGER_THAN_ANY_ANSWER_TAKES: Duration = Duration::from_secs(2 * 60);

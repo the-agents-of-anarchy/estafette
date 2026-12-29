@@ -2476,6 +2476,7 @@ pub(crate) mod tests {
     const SEED_OF_THE_DIAL_IN_VAIN_TEST: u64 = 15;
     const SEED_OF_THE_UNANSWERED_JOIN_TEST: u64 = 16;
     const SEED_OF_THE_SHUFFLE_ANSWER_TEST: u64 = 17;
+    const SEED_OF_THE_ONE_WAY_LINK_TEST: u64 = 20;
     const PAST_THE_CUT_OF_THE_OLDER_SEND_LOOP: Duration = Duration::from_secs(6);
     const THE_LAST_BROADCAST: &[u8] = b"the last broadcast";
     const MOST_BYTES_OF_A_HELD_STREAM: usize = 4096;
@@ -2717,17 +2718,22 @@ pub(crate) mod tests {
 
     /// Waits for neighbor-up of the peer on the topic.
     async fn neighbor_up_within_the_bound(receiver: &mut GossipReceiver, peer: EndpointId) {
-        let up = async {
+        told_by_the_topic(receiver, Event::NeighborUp(peer)).await;
+    }
+
+    /// Waits until the topic tells of the event.
+    async fn told_by_the_topic(receiver: &mut GossipReceiver, awaited: Event) {
+        let telling = async {
             while let Some(event) = receiver.next().await {
-                if matches!(event, Ok(Event::NeighborUp(up)) if up == peer) {
+                if matches!(event, Ok(event) if event == awaited) {
                     return true;
                 }
             }
             false
         };
         assert!(
-            within_close_bound("the peer's join to make it a neighbor", up).await,
-            "the topic ended before the peer was a neighbor"
+            within_close_bound(&format!("the topic to tell of {awaited:?}"), telling).await,
+            "the topic ended before it told of {awaited:?}"
         );
     }
 
@@ -3098,6 +3104,28 @@ pub(crate) mod tests {
 
     /// The word with which the peer leaves the topic, told to the member that asked it to join.
     fn leave_of(peer: EndpointId, member: EndpointId, topic: TopicId) -> ProtoMessage {
+        let leaves = ProtoCommand::Quit;
+        told_a_neighbor(peer, member, topic, leaves, |message| {
+            message.message.is_disconnect()
+        })
+    }
+
+    /// The broadcast of the peer that lists the member as its neighbor on the topic.
+    fn broadcast_of(peer: EndpointId, member: EndpointId, topic: TopicId) -> ProtoMessage {
+        let broadcasts = ProtoCommand::Broadcast(Bytes::from_static(b"a word"), Scope::Swarm);
+        told_a_neighbor(peer, member, topic, broadcasts, |message| {
+            matches!(message.message, proto::topic::Message::Gossip(_))
+        })
+    }
+
+    /// The first message of the kind that the peer, asked by the member to join the topic, sends it at the command.
+    fn told_a_neighbor(
+        peer: EndpointId,
+        member: EndpointId,
+        topic: TopicId,
+        command: ProtoCommand,
+        is_of_the_kind: impl Fn(&ProtoMessage) -> bool,
+    ) -> ProtoMessage {
         let mut state = proto::State::new(
             peer,
             Default::default(),
@@ -3109,16 +3137,13 @@ pub(crate) mod tests {
         state.handle(joins, now, None).for_each(drop);
         let asked = InEvent::RecvMessage(member, join_request_of(member, peer, topic));
         state.handle(asked, now, None).for_each(drop);
-        let leaves = InEvent::Command(topic, ProtoCommand::Quit);
-        let leave = state
-            .handle(leaves, now, None)
+        let told = state
+            .handle(InEvent::Command(topic, command), now, None)
             .find_map(|out_event| match out_event {
-                OutEvent::SendMessage(_, message) if message.message.is_disconnect() => {
-                    Some(message)
-                }
+                OutEvent::SendMessage(_, message) if is_of_the_kind(&message) => Some(message),
                 _ => None,
             });
-        leave.expect("a disconnect to the member")
+        told.expect("a message to the member")
     }
 
     /// The shuffle that the origin starts on the topic, as the passer hands it on to the member.
@@ -3264,6 +3289,29 @@ pub(crate) mod tests {
                 !actor.connection_tasks.is_empty()
             })
             .await;
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn a_member_left_without_a_neighbor_is_the_neighbor_of_a_host_that_came_back_and_lists_it(
+    ) {
+        let (relay_map, _relay) = relay_running().await;
+        let rng = &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_ONE_WAY_LINK_TEST);
+        let topic: TopicId = blake3::hash(b"one_way_link").into();
+        let member = RunningMember::start(rng, relay_map.clone()).await;
+        let host = endpoint_online(rng, relay_map).await;
+        let (member_id, host_id) = (member.endpoint.id(), host.id());
+        let (_sender, mut receiver) = member.subscribed(topic, vec![]).await.split();
+        let before = connected(&host, &member.endpoint).await;
+        told(&before, &join_request_of(host_id, member_id, topic)).await;
+        neighbor_up_within_the_bound(&mut receiver, host_id).await;
+        told(&before, &leave_of(host_id, member_id, topic)).await;
+        told_by_the_topic(&mut receiver, Event::NeighborDown(host_id)).await;
+
+        let after = connected(&host, &member.endpoint).await;
+        told(&after, &broadcast_of(host_id, member_id, topic)).await;
+
+        neighbor_up_within_the_bound(&mut receiver, host_id).await;
     }
 
     /// The payload the member of the number broadcasts at the place among its broadcasts of the round.

@@ -280,7 +280,8 @@ impl<PI: PeerIdentity, R: Rng> State<PI, R> {
                     }
                     Message::Gossip(message) => {
                         self.gossip
-                            .handle(GossipIn::RecvMessage(from, message), now, io)
+                            .handle(GossipIn::RecvMessage(from, message), now, io);
+                        self.swarm.handle(SwarmIn::ListedBy(from), io)
                     }
                 }
             }

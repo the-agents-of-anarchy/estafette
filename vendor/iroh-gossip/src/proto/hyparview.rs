@@ -36,6 +36,8 @@ pub enum InEvent<PI> {
     TimerExpired(Timer<PI>),
     /// A peer was disconnected on the IO layer.
     PeerDisconnected(PI),
+    /// A peer wrote what is written to neighbors alone.
+    ListedBy(PI),
     /// Send a join request to a peer.
     RequestJoin(PI),
     /// Update the peer data that is transmitted on join requests.
@@ -333,6 +335,7 @@ where
                 Timer::AnswerOverdue { peer, number } => self.on_answer_overdue(peer, number, io),
             },
             InEvent::PeerDisconnected(peer) => self.handle_connection_closed(peer, io),
+            InEvent::ListedBy(peer) => self.on_listed_by(peer, io),
             InEvent::RequestJoin(peer) => self.handle_join(peer, io),
             InEvent::UpdatePeerData(data) => {
                 self.me_data = Some(data);
@@ -423,6 +426,20 @@ where
             Message::Join(self.me_data.clone()),
         ));
         self.wait_for_an_answer(peer, LastWord::Join, LONGEST_WAIT_FOR_AN_ANSWER, io);
+    }
+
+    /// Makes the peer our neighbor too where we have room, and tells it that it is none where we have not, unless we just told it so.
+    fn on_listed_by(&mut self, peer: PI, io: &mut impl IO<PI>) {
+        let was_told = matches!(self.last_word_to(&peer), Some(LastWord::Farewell { .. }));
+        if self.active_view.contains(&peer) || was_told {
+            return;
+        }
+        if self.active_is_full() {
+            self.send_disconnect(peer, true, io);
+        } else {
+            let priority = self.priority_of_a_request();
+            self.add_active_unchecked(peer, priority, Some(LastWord::Confirmation), io);
+        }
     }
 
     /// We received a disconnect message.
@@ -1189,6 +1206,60 @@ mod tests {
 
             assert!(host.active_view.contains(&GUEST), "seed {seed}");
         }
+    }
+
+    #[test]
+    fn a_member_with_room_has_one_that_lists_it_as_a_neighbor_too_and_tells_it_so() {
+        for (neighbors, priority) in [(0, Priority::High), (4, Priority::Low)] {
+            let mut member = member_with_neighbors(neighbors, 0);
+
+            let told = written_to_the_guest_at(&mut member, InEvent::ListedBy(GUEST));
+
+            let confirmation = Message::Neighbor(Neighbor {
+                priority,
+                data: None,
+            });
+            assert_eq!(told, vec![confirmation], "with {neighbors} neighbors");
+            assert!(member.active_view.contains(&GUEST));
+        }
+    }
+
+    #[test]
+    fn a_member_whose_request_was_not_answered_has_the_peer_that_lists_it_as_a_neighbor() {
+        for unanswered in [
+            InEvent::RequestJoin(GUEST),
+            InEvent::RecvMessage(1, forwarded_join_of_the_guest()),
+        ] {
+            let mut member = member_with_neighbors(0, 0);
+            written_to_the_guest_at(&mut member, unanswered);
+            assert!(!member.active_view.contains(&GUEST));
+
+            written_to_the_guest_at(&mut member, InEvent::ListedBy(GUEST));
+
+            assert!(member.active_view.contains(&GUEST));
+        }
+    }
+
+    #[test]
+    fn a_full_member_tells_one_that_wrongly_lists_it_once_that_it_is_no_neighbor() {
+        let mut member = member_with_neighbors(5, 0);
+
+        let told = written_to_the_guest_at(&mut member, InEvent::ListedBy(GUEST));
+
+        assert!(matches!(told.last(), Some(Message::Disconnect(_))));
+
+        let told_again = written_to_the_guest_at(&mut member, InEvent::ListedBy(GUEST));
+
+        assert_eq!(told_again, vec![]);
+    }
+
+    #[test]
+    fn a_member_writes_nothing_to_a_neighbor_that_lists_it() {
+        let mut member = host_of_a_guest(0);
+
+        let written = written_to_the_guest_at(&mut member, InEvent::ListedBy(GUEST));
+
+        assert_eq!(written, vec![]);
     }
 
     /// Has the member take in the event, and returns the timer it schedules for an answer.
