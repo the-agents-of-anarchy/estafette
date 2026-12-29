@@ -759,7 +759,7 @@ Type `/estafette` in the session. pi also warns by itself when no message can be
 
 pi has a known fault with messages: one that arrives while pi is still preparing a prompt you typed can make pi refuse the prompt; send it again.
 
-When you leave a session by `/new`, `/fork`, or `/clone`, a message that its model has not answered goes on to the next session and wakes it. When you leave by `/resume` or quit pi, it stays in that session, and your next prompt there brings it to the model. A message can still count as delivered although you never see it, if it comes as you quit a session in which nobody has said a word yet, or as a session ends whose server you registered yourself: if you expected one, ask its sender.
+When you leave a session by `/new`, `/fork`, or `/clone`, a message that its model has not answered goes on to the next session and wakes it. When you leave by `/resume` or quit pi, it stays in that session, and your next prompt there brings it to the model. A message can still count as delivered although you never see it, if it comes as you leave, by `/resume` or by quitting pi, a session in which nobody has said a word yet, or as a session ends whose server you registered yourself: if you expected one, ask its sender.
 
 ### Agents do not see each other
 
