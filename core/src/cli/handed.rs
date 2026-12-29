@@ -15,6 +15,7 @@ use crate::config::{JOIN_NETWORK_COMMAND, NetworkConfig, create_network_command}
 use crate::dirs::Directories;
 use crate::event::ExitStatus;
 use crate::handle::Handle;
+use crate::invite::digits_in_line;
 use crate::keys::{parse_secret_key, render_key_bytes};
 
 /// The guide's section that brings the owner key to a machine that lacks it.
@@ -39,14 +40,14 @@ fn secret_from_a_file(variable: Variable, guide_section: &str) -> String {
     )
 }
 
-/// The text the environment hands over in the variable, without the blanks at its ends, none where that leaves nothing.
+/// The text the environment hands over in the variable, none where that is unset or holds blanks alone.
 pub fn handed_text(
     environment: impl Fn(Variable) -> Option<OsString>,
     variable: Variable,
 ) -> Option<String> {
     environment(variable)
-        .map(|text| text.to_string_lossy().trim().to_owned())
-        .filter(|text| !text.is_empty())
+        .map(|text| text.to_string_lossy().into_owned())
+        .filter(|text| !text.chars().all(char::is_whitespace))
 }
 
 /// What the environment hands a machine that may hold neither the owner key's file nor the network's.
@@ -136,7 +137,7 @@ pub(super) fn owner_line_of(key: &SecretKey) -> String {
 
 /// Reads the owner key from its line, none when the value is no such line.
 fn owner_key_in_line(value: &str) -> Option<SecretKey> {
-    let digits = value.strip_prefix(OWNER_LINE_PREFIX)?;
+    let digits = digits_in_line(OWNER_LINE_PREFIX, value)?;
     let key = parse_secret_key(digits).ok()?;
     (render_key_bytes(&key.to_bytes()) == digits).then_some(key)
 }

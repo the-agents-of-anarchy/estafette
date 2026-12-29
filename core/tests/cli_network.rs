@@ -729,6 +729,32 @@ mod network_commands {
     }
 
     #[test]
+    fn spec_3_13_blanks_around_the_host_line_given_to_add_host_or_certify_count_for_nothing() {
+        let host = host_address(7, "https://relay-one.example/");
+        let line = host_line(&host);
+        for (case, pasted) in [format!("{line}\n"), format!(" \t{line}\r\n")]
+            .iter()
+            .enumerate()
+        {
+            let machine = Machine::fresh(&format!("pasted-host-line-{case}"));
+            stdout_of(&machine.run(&["network", "create", NETWORK]));
+
+            let certified = machine.run(&["network", "certify", NETWORK, pasted]);
+            let added = machine.run(&["network", "add-host", NETWORK, pasted]);
+
+            assert_eq!(
+                stdout_of(&certified),
+                stdout_of(&machine.run(&["network", "certify", NETWORK, &line])),
+                "case {case}"
+            );
+            assert_eq!(stdout_of(&added), "", "case {case}");
+            let config = NetworkConfig::load(&machine.config_file(NETWORK)).unwrap();
+            assert_eq!(config.hosts.len(), 1, "case {case}");
+            assert_eq!(config.hosts[0].id, host.id, "case {case}");
+        }
+    }
+
+    #[test]
     fn host_from_one_line_decision_14_blanks_around_the_owner_key_count_for_nothing() {
         let owner = Owner::with_one_host("handed-key-blanks");
         let elsewhere = Machine::fresh("handed-key-blanks-elsewhere");

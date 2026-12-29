@@ -21,6 +21,7 @@ use crate::clock::{MonotonicClock, MonotonicTime, paused_for};
 use crate::dirs::{Directories, RUNTIME_DIRECTORY_VARIABLE};
 use crate::errors::ErrorCode;
 use crate::handle::Handle;
+use crate::invite::digits_in_line;
 use crate::keys::{HEX_CHARS_PER_KEY, parse_secret_key, render_key_bytes};
 use crate::sidecar::{HeldSidecar, lock_within_the_retry_window};
 use crate::trace::Clock;
@@ -101,7 +102,7 @@ impl HandedKey {
 
     /// The key that the text hands over, none where it is any other text.
     fn in_text(text: &str) -> Option<Self> {
-        let digits = text.strip_prefix(MEMBER_KEY_PREFIX)?;
+        let digits = digits_in_line(MEMBER_KEY_PREFIX, text)?;
         parse_secret_key(digits).ok().map(Self)
     }
 

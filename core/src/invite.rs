@@ -101,14 +101,17 @@ pub(crate) fn render_with_prefix<T: Wire>(
     Ok(format!("{prefix}{}", HEXLOWER.encode(&bytes)))
 }
 
+/// The digits a line holds after its prefix, blanks and line ends around the line counting for nothing, none where it starts otherwise.
+pub(crate) fn digits_in_line<'line>(prefix: &str, line: &'line str) -> Option<&'line str> {
+    line.trim().strip_prefix(prefix)
+}
+
 /// Parses the structure from the prefix followed by lowercase hexadecimal wire bytes.
 pub(crate) fn parse_with_prefix<T: Wire>(
     prefix: &'static str,
     text: &str,
 ) -> Result<T, InviteError> {
-    let hex = text
-        .strip_prefix(prefix)
-        .ok_or(InviteError::WrongPrefix { expected: prefix })?;
+    let hex = digits_in_line(prefix, text).ok_or(InviteError::WrongPrefix { expected: prefix })?;
     let bytes = HEXLOWER
         .decode(hex.as_bytes())
         .map_err(|_decoding| InviteError::CutOrDamaged)?;
@@ -260,6 +263,24 @@ mod tests {
         for cut in HOST_LINE_PREFIX.len()..PINNED_HOST_LINE.len() {
             let refusal = parse_host_line(PINNED_HOST_LINE.split_at(cut).0).unwrap_err();
             assert_eq!(refusal.to_string(), COPY_AGAIN, "cut at {cut}");
+        }
+    }
+
+    #[test]
+    fn spec_3_13_a_blank_or_a_line_end_inside_a_line_is_refused() {
+        let hex = pinned_host_hex();
+        let (first_half, second_half) = hex.split_at(hex.len() / 2);
+        for inside in [" ", "\t", "\n", "\r\n"] {
+            for broken in [
+                format!("{inside}{hex}"),
+                format!("{first_half}{inside}{second_half}"),
+            ] {
+                assert_eq!(
+                    parse_host_line(&host_line_of_hex(&broken)),
+                    Err(InviteError::CutOrDamaged),
+                    "{broken:?}"
+                );
+            }
         }
     }
 

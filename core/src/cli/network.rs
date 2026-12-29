@@ -148,9 +148,9 @@ fn host_line_help() -> String {
 /// What serves in place of an invitation that another version of estafette printed.
 const OR_AN_INVITATION_OF_THIS_VERSION: &str = "or an invitation that this one prints";
 
-/// Parses the invitation given to `network join`, blanks at its ends left out, telling of one of another version that an invitation of this version serves too.
+/// Parses the invitation given to `network join`, telling of one of another version that an invitation of this version serves too.
 fn parse_invitation_to_join_by(text: &str) -> Result<Invitation, String> {
-    parse_invitation(text.trim()).map_err(|refusal| {
+    parse_invitation(text).map_err(|refusal| {
         if refusal == InviteError::OfAnotherVersion {
             format!("{refusal}, {OR_AN_INVITATION_OF_THIS_VERSION}")
         } else {
