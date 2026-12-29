@@ -25,9 +25,9 @@ pub use entry::{
     EntryFacts, EntryKind, ProcessUserUnknown, UntrustedEntry, process_user_id, same_entry,
 };
 pub use files::{
-    LeftBehind, create_new_owner_only_file, create_unique_temporary_file, numbered_temporary_path,
-    open_without_waiting, remove_file_if_present, with_cleanup_outcome, write_atomically,
-    write_atomically_where, write_new_file_atomically, write_new_file_by_way_of,
+    LeftBehind, Leftover, create_new_owner_only_file, create_unique_temporary_file,
+    numbered_temporary_path, open_without_waiting, remove_file_if_present, with_cleanup_outcome,
+    write_atomically, write_atomically_where, write_new_file_atomically, write_new_file_by_way_of,
 };
 pub use modes::{OWNER_ONLY_FILE_MODE, PERMISSION_BITS_MASK};
 pub use open_files::{OPEN_FILES_ENOUGH_FOR_A_LONG_SESSION, raise_open_file_limit};

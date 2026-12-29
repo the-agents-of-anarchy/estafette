@@ -10,6 +10,7 @@ use crate::handle::LocalHandle;
 use crate::mcp::ToolName;
 use crate::node::{Delivery, Undelivered};
 use crate::wire::MessageId;
+use estafette_private_entry::Leftover;
 use estafette_trace::FRAME_FIELD;
 
 const ATTACHED_FIELD: &str = "attached";
@@ -24,6 +25,7 @@ super::event_names! {
         AcceptFailed => "inbox.accept_failed",
         FrameDelivered => "inbox.frame_delivered",
         FileNotWritten => "inbox.file_not_written",
+        FileLeftBehind => "inbox.temporary_file_left_behind",
         ClientConnected => "inbox.client_connected",
         ClientGone => "inbox.client_gone",
         ToolAnswered => "tool.answered",
@@ -42,6 +44,11 @@ pub enum InboxEvent {
     FileNotWritten {
         transfer: MessageId,
         cause: io::Error,
+    },
+    /// A file that a member sent has its name, and the temporary file it was written in could not be removed.
+    FileLeftBehind {
+        transfer: MessageId,
+        leftover: Leftover,
     },
     /// A message entered the inbox as the numbered frame, with a client attached or none.
     FrameDelivered {
@@ -126,6 +133,7 @@ impl AreaEvent for InboxEvent {
             Self::AcceptFailed(_) => InboxEventName::AcceptFailed,
             Self::FrameDelivered { .. } => InboxEventName::FrameDelivered,
             Self::FileNotWritten { .. } => InboxEventName::FileNotWritten,
+            Self::FileLeftBehind { .. } => InboxEventName::FileLeftBehind,
             Self::ClientConnected { .. } => InboxEventName::ClientConnected,
             Self::ClientGone { .. } => InboxEventName::ClientGone,
             Self::ToolAnswered { .. } => InboxEventName::ToolAnswered,
@@ -148,6 +156,9 @@ impl AreaEvent for InboxEvent {
             )),
             Self::FileNotWritten { cause, .. } => Some(format!(
                 "a file that a member sent could not be written: {cause}"
+            )),
+            Self::FileLeftBehind { leftover, .. } => Some(format!(
+                "a file that a member sent was written, and {leftover}"
             )),
             Self::HandshakeFailed(source) => Some(format!(
                 "the MCP handshake failed: {}",
@@ -173,7 +184,9 @@ impl AreaEvent for InboxEvent {
                 (FRAME_FIELD, Value::from(*frame)),
                 (ATTACHED_FIELD, Value::from(*attached)),
             ],
-            Self::FileNotWritten { transfer, .. } => vec![message_field(*transfer)],
+            Self::FileNotWritten { transfer, .. } | Self::FileLeftBehind { transfer, .. } => {
+                vec![message_field(*transfer)]
+            }
             Self::ClientConnected { clients } | Self::ClientGone { clients } => {
                 vec![(CLIENTS_FIELD, Value::from(*clients))]
             }

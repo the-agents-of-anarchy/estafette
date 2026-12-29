@@ -57,55 +57,79 @@ pub fn write_new_file_atomically(
     mode: u32,
     remove_temporary: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    write_new_file_by_way_of(path, path, contents.as_bytes(), mode, remove_temporary)
+    write_new_file_by_way_of(path, path, contents.as_bytes(), mode, remove_temporary)?.map_or(
+        Ok(()),
+        |leftover| {
+            Err(io::Error::other(LeftBehind {
+                failure: io::Error::other(format!("{} was written", path.display())),
+                leftover,
+            }))
+        },
+    )
 }
 
-/// Writes the contents as [`write_new_file_atomically`] does, at the first free numbered temporary name of `temporary` on the way, which can be short where the path's own name leaves no room for a number.
+/// Writes the contents as [`write_new_file_atomically`] does, by way of a temporary name of `temporary`, and returns the temporary file that it could not remove once the path stood.
+///
+/// That name can be short where the path's own leaves no room for a number.
 ///
 /// # Errors
 ///
-/// Fails as [`write_new_file_atomically`] does.
+/// Fails, the path not written, with `AlreadyExists` when it exists and with the operating system's error when the file cannot be written or linked, naming the temporary file when `remove_temporary` then fails to remove it.
 pub fn write_new_file_by_way_of(
     temporary: &Path,
     path: &Path,
     contents: &[u8],
     mode: u32,
     remove_temporary: impl FnOnce(&Path) -> io::Result<()>,
-) -> io::Result<()> {
+) -> io::Result<Option<Leftover>> {
     let (file, temporary_path) = create_unique_temporary_file(temporary, mode)?;
     let linked = link_after_syncing(file, &temporary_path, path, contents);
     let removal = remove_temporary(&temporary_path);
     match linked {
-        Ok(()) => removal.map_err(|cleanup| {
-            with_cleanup_outcome(
-                io::Error::other(format!("{} was written", path.display())),
-                &temporary_path,
-                Err(cleanup),
-            )
-        }),
+        Ok(()) => Ok(removal.err().map(|cleanup| Leftover {
+            path: temporary_path,
+            cleanup,
+        })),
         Err(failure) => Err(with_cleanup_outcome(failure, &temporary_path, removal)),
     }
 }
 
-/// A failure whose cleanup failed too: the failure, the file left behind and why its removal failed.
+/// A file left behind and why its removal failed; its text is the sentence naming both.
+#[derive(Debug)]
+pub struct Leftover {
+    path: PathBuf,
+    cleanup: io::Error,
+}
+
+impl std::fmt::Display for Leftover {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{} was left behind: {}",
+            self.path.display(),
+            self.cleanup
+        )
+    }
+}
+
+/// A failure whose cleanup failed too: the failure and what was left behind.
 #[derive(Debug)]
 pub struct LeftBehind {
     failure: io::Error,
-    path: PathBuf,
-    cleanup: io::Error,
+    leftover: Leftover,
 }
 
 impl LeftBehind {
     /// The sentence naming the file left behind and why its removal failed.
     #[must_use]
     pub fn sentence(&self) -> String {
-        format!("{} was left behind: {}", self.path.display(), self.cleanup)
+        self.leftover.to_string()
     }
 }
 
 impl std::fmt::Display for LeftBehind {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{}; {}", self.failure, self.sentence())
+        write!(formatter, "{}; {}", self.failure, self.leftover)
     }
 }
 
@@ -124,8 +148,10 @@ pub fn with_cleanup_outcome(
             failure.kind(),
             LeftBehind {
                 failure,
-                path: left_behind.to_owned(),
-                cleanup: cleanup_failure,
+                leftover: Leftover {
+                    path: left_behind.to_owned(),
+                    cleanup: cleanup_failure,
+                },
             },
         ),
     }

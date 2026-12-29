@@ -62,7 +62,7 @@ use crate::peers::{
     ContactSucceeded, Effect, FailedContactKind, MetMember, Operated, Peer, WordsTaken,
     announced_sender_handle,
 };
-use crate::received_files::ReceivedFiles;
+use crate::received_files::{KeptFile, ReceivedFiles};
 use crate::session_start::NetworkKeeping;
 use crate::shown_card::{CardRefused, LinkedCard};
 use crate::stream_items::{Stream, StreamExt};
@@ -684,7 +684,7 @@ impl NodeState {
         from
     }
 
-    /// Writes the file of the transfer on a thread of its own, so that no other request waits for the disk, and then tells the inbox of it as of a message from its sender, or records why it could not be written.
+    /// Writes the file of the transfer on a thread of its own, so that no other request waits for the disk, and then tells the inbox of it as of a message from its sender and records what else of it was left, or records why it could not be written.
     async fn keep_and_tell(
         &self,
         from: LocalHandle,
@@ -698,7 +698,10 @@ impl NodeState {
             .await
             .unwrap_or_else(|unfinished| Err(unfinished.into()));
         match kept {
-            Ok(path) => {
+            Ok(KeptFile { path, leftover }) => {
+                if let Some(leftover) = leftover {
+                    (self.report)(InboxEvent::FileLeftBehind { transfer, leftover }.into());
+                }
                 let _attached = self.inbox.publish(ReceivedMessage {
                     id: transfer,
                     body: line_of_a_file(&from, &path),
@@ -2033,12 +2036,14 @@ pub(super) mod tests {
     use crate::test_vanished::Vanished;
     use crate::test_waits::{
         LOOPBACK_ANY_PORT, OrFailTheTest, PROBE_NONCE, RecordedEvent, StandingDisk, TOPIC_JOINED,
-        WaitMissed, answered_at_once, answered_within, first_heard_from, first_waiting_from,
-        found_within, next_recorded, next_recorded_described, next_recorded_meeting,
-        record_dropping_every_event, recorded_events, recorded_until, run_with_one_blocking_thread,
-        secret_key, short_id_field, unexpectedly_found_within, wall_clock_ms,
+        WaitMissed, answered_at_once, answered_within, events_kept, first_heard_from,
+        first_waiting_from, found_within, next_recorded, next_recorded_described,
+        next_recorded_meeting, record_dropping_every_event, recorded_events, recorded_until,
+        run_with_one_blocking_thread, secret_key, short_id_field, unexpectedly_found_within,
+        wall_clock_ms,
     };
     use crate::wire::{Infrastructure, SignatureBytes};
+    use estafette_private_entry::remove_file_if_present;
     use estafette_trace::Variable;
 
     const NETWORK_SECRET: [u8; KEY_LEN] = [33; KEY_LEN];
@@ -2420,6 +2425,7 @@ pub(super) mod tests {
         placement: EndpointPlacement,
         way_out: WayOut,
         linked_card: Option<LinkedCard>,
+        remove_temporary: fn(&Path) -> std::io::Result<()>,
     }
 
     impl MemberPlan {
@@ -2445,6 +2451,18 @@ pub(super) mod tests {
                 placement: EndpointPlacement::default(),
                 way_out: WayOut::default(),
                 linked_card: None,
+                remove_temporary: remove_file_if_present,
+            }
+        }
+
+        /// The plan whose member takes the temporary name of a file that arrived away as told.
+        fn removing_temporaries_by(
+            self,
+            remove_temporary: fn(&Path) -> std::io::Result<()>,
+        ) -> Self {
+            Self {
+                remove_temporary,
+                ..self
             }
         }
 
@@ -2656,7 +2674,8 @@ pub(super) mod tests {
                 fill_probe_nonce: Arc::new(|nonce: &mut crate::wire::Nonce| *nonce = PROBE_NONCE),
                 report: plan.report,
                 inbox,
-                received_files: received_files_in(config_path.parent().unwrap()),
+                received_files: received_files_in(config_path.parent().unwrap())
+                    .removing_temporaries_by(plan.remove_temporary),
                 probe_relay: plan.probe_relay,
                 read_registry_keys: plan.read_registry_keys,
                 doctor: crate::errors::tests::doctor_of_the_default_cards("network"),
@@ -3394,6 +3413,8 @@ pub(super) mod tests {
     const FILE_ARRIVES_WITHIN: Duration = Duration::from_secs(10);
 
     const FILE_ID: MessageId = [6; 16];
+    /// The id as a path has it.
+    const FILE_ID_TEXT: &str = "06060606-0606-0606-0606-060606060606";
 
     /// A file for the first member as the second one announces it.
     fn file_for_the_first() -> SentFile {
@@ -3514,6 +3535,61 @@ pub(super) mod tests {
             assert_eq!(bodies[1], MESSAGE_BODY, "one line of the file and no other");
             drop(scratch);
         });
+    }
+
+    #[tokio::test]
+    async fn a_file_goes_to_a_member_point_9_a_file_that_has_its_name_has_arrived_though_its_temporary_name_stays()
+     {
+        let scratch = Scratch::new("leftover").await;
+        let (record, events) = events_kept();
+        let first = start_members(
+            &scratch,
+            vec![
+                MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                    .with_report(record)
+                    .removing_temporaries_by(|_temporary| {
+                        Err(std::io::ErrorKind::PermissionDenied.into())
+                    }),
+            ],
+        )
+        .await
+        .pop()
+        .unwrap();
+        let files = directories_in(&scratch.root).received_files_directory();
+        let kept = files.join(FILE_ID_TEXT).join("notes");
+        let left_behind = files.join(format!("{FILE_ID_TEXT}.0.tmp"));
+
+        let taken = first
+            .node
+            .state
+            .receive_file(card(SECOND_SEED), file_for_the_first())
+            .await;
+
+        assert_eq!(taken, Ok(false));
+        assert_eq!(std::fs::read(&kept).unwrap(), b"late");
+        assert_eq!(
+            inbox_frames(&first, 1).await[0]["body"],
+            format!("{SECOND_HANDLE} sent you a file: {}", kept.display())
+        );
+        let told: Vec<_> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, _fields, line)| name.starts_with("inbox.") && line.is_some())
+            .cloned()
+            .collect();
+        assert_eq!(
+            told,
+            [(
+                "inbox.temporary_file_left_behind",
+                vec![("message", serde_json::Value::from(FILE_ID_TEXT))],
+                Some(format!(
+                    "a file that a member sent was written, and {} was left behind: permission denied",
+                    left_behind.display()
+                ))
+            )]
+        );
+        drop(scratch);
     }
 
     #[tokio::test]

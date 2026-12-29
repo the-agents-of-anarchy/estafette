@@ -258,7 +258,7 @@ mod tests {
 
     const RELAY_PORT: u16 = 443;
     const DEFERRED_MS: u64 = 2000;
-    const PINNED_EVENT_NAMES: [&str; 88] = [
+    const PINNED_EVENT_NAMES: [&str; 89] = [
         "process.command_failed",
         "process.network_created",
         "process.host_prepared",
@@ -337,6 +337,7 @@ mod tests {
         "inbox.accept_failed",
         "inbox.frame_delivered",
         "inbox.file_not_written",
+        "inbox.temporary_file_left_behind",
         "inbox.client_connected",
         "inbox.client_gone",
         "tool.handshake_failed",
