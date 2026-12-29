@@ -13,6 +13,8 @@ card_paths_in_json_given_to_servers_directory=${CLAUDE_PLUGIN_DATA:-}/servers-wi
 sessions_left_directory=${CLAUDE_PLUGIN_DATA:-}/sessions-left
 days_before_what_is_kept_is_looked_at=30
 seconds_a_resumed_session_waits_for_its_server=5
+seconds_between_two_looks_for_its_server=0.1
+program_that_pauses_between_two_looks=sleep
 option_that_names_a_session=--name
 option_that_links_a_card=--card
 variable_that_hands_a_key=ESTAFETTE_KEY
@@ -358,6 +360,7 @@ the_server_of_claude_code_starts_in_time() {
   last_second_of_the_wait=$(($(date +%s) + seconds_a_resumed_session_waits_for_its_server))
   until [ -e "$server_file" ]; do
     [ "$(date +%s)" -lt "$last_second_of_the_wait" ] || return 1
+    "$program_that_pauses_between_two_looks" "$seconds_between_two_looks_for_its_server"
   done
 }
 

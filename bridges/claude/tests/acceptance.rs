@@ -777,11 +777,38 @@ const PROCESS_LIST_PROGRAM: &str = "ps";
 const CAT_WHERE_NO_PROCESS_HAS_A_STATUS_FILE: &str =
     "#!/bin/sh\ncase \"$1\" in /proc/*/stat) exit 1 ;; esac\nexec /bin/cat \"$@\"\n";
 const STAND_IN_FOR_CAT: &str = "cat-of-a-stand-in";
+const STAND_IN_FOR_A_PAUSE: &str = "pause-of-a-stand-in";
+const NOTES_TO_COME: &str = "notes-to-come";
+/// Puts the server's note that was taken away back in its place.
+const BRINGS_THE_SERVERS_NOTE_BACK: &str =
+    "#!/bin/sh\nexec /bin/mv \"$HOME\"/notes-to-come/* \"$CLAUDE_PLUGIN_DATA/servers/\"\n";
+const INPUT_OF_A_RESUME: &str = r#"{"source":"resume"}"#;
 /// The program that tells on a Mac by which mark its present start is known.
 const BOOT_MARK_PROGRAM: &str = "sysctl";
 /// Tells a made-up mark of the machine's start, whatever it is asked, since a system may have no such program where programs are looked for.
 const TELLS_A_BOOT_MARK: &str = "#!/bin/sh\necho 6f1c0a52-1d3b-4f7e-9c04-2b8a5d9e7f10\n";
 const STAND_IN_FOR_A_BOOT_MARK: &str = "boot-mark-of-a-stand-in";
+/// The constant of the plugin's script that names the program it pauses with between two looks.
+const PAUSING_PROGRAM_CONSTANT: &str = "program_that_pauses_between_two_looks";
+
+/// The program that the plugin's script pauses with, as its own constant names it.
+fn pausing_program() -> &'static str {
+    SHIPPED_PLUGIN_SCRIPT
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix(PAUSING_PROGRAM_CONSTANT)?
+                .strip_prefix('=')
+        })
+        .unwrap_or_default()
+}
+
+/// Every program the plugin's script calls, the one it pauses with among them.
+fn programs_of_the_plugin_script() -> impl Iterator<Item = &'static str> {
+    PROGRAMS_OF_THE_PLUGIN_SCRIPT
+        .into_iter()
+        .chain([pausing_program()])
+}
+
 /// Those of them that make the digest of an invitation, the second started only where the first is absent.
 const PROGRAMS_THAT_MAKE_A_DIGEST: [&str; 2] = ["sha256sum", "shasum"];
 const STAND_IN_FOR_A_DIGEST: &str = "digest-of-a-stand-in";
@@ -804,7 +831,7 @@ const WAYS_OF_THE_PLUGIN_SCRIPT: [(&str, &str, &str); 8] = [
         r#"{"tool_input":{"name":"anna","card":"/cards/anna.card.md"},"tool_response":[{"type":"text","text":"{\"joined\":\"anna\"}"}]}"#,
     ),
     (SERVER_WAY, SESSION, ""),
-    ("enter-a-session", SESSION, r#"{"source":"resume"}"#),
+    ("enter-a-session", SESSION, INPUT_OF_A_RESUME),
     ("tell-of-messages-before-a-compaction", SESSION, ""),
     ("note-the-session-left", SESSION, ""),
     (
@@ -814,10 +841,23 @@ const WAYS_OF_THE_PLUGIN_SCRIPT: [(&str, &str, &str); 8] = [
     ),
 ];
 
+/// Moves what the plugin noted of its server to where the stand-in of the pause brings it back from.
+fn take_the_servers_note_away(fixture: &Fixture) -> io::Result<()> {
+    let away = fixture
+        .root
+        .join(common::HOME_DIRECTORY)
+        .join(NOTES_TO_COME);
+    fs::create_dir_all(&away)?;
+    for note in fs::read_dir(fixture.root.join("plugin-data/servers"))? {
+        let note = note?;
+        fs::rename(note.path(), away.join(note.file_name()))?;
+    }
+    Ok(())
+}
+
 /// The programs of the plugin's script on a machine that has, of those that make a digest, the one given alone.
 fn programs_of_the_plugin_script_beside(digest: &str) -> impl Iterator<Item = &'static str> {
-    PROGRAMS_OF_THE_PLUGIN_SCRIPT
-        .into_iter()
+    programs_of_the_plugin_script()
         .filter(move |program| *program == digest || !PROGRAMS_THAT_MAKE_A_DIGEST.contains(program))
 }
 
@@ -881,6 +921,10 @@ fn search_path_of_stand_ins(
                     CAT_WHERE_NO_PROCESS_HAS_A_STATUS_FILE,
                 )?;
                 directory.join(STAND_IN_FOR_CAT)
+            }
+            pausing if pausing == pausing_program() => {
+                install_program(fixture, STAND_IN_FOR_A_PAUSE, BRINGS_THE_SERVERS_NOTE_BACK)?;
+                directory.join(STAND_IN_FOR_A_PAUSE)
             }
             BOOT_MARK_PROGRAM => {
                 install_program(fixture, STAND_IN_FOR_A_BOOT_MARK, TELLS_A_BOOT_MARK)?;
@@ -1040,6 +1084,9 @@ fn a_key_is_handed_in_point_5_of_all_that_the_plugins_script_starts_the_server_a
 
         for (way, session, handed_in) in WAYS_OF_THE_PLUGIN_SCRIPT {
             fs::write(&input, handed_in).unwrap();
+            if handed_in == INPUT_OF_A_RESUME {
+                take_the_servers_note_away(&fixture).unwrap();
+            }
             let mut command = command_of_the_way(&fixture, way).unwrap();
             command
                 .env("PATH", &search_path)
@@ -1193,10 +1240,14 @@ fn a_key_is_handed_in_point_5_each_list_of_programs_is_what_its_script_calls() {
     let settings: Value = serde_json::from_str(SHIPPED_HOOK_BY_HAND).unwrap();
     let hook_by_hand = lines_of_the_hooks(&settings).collect::<Vec<_>>().join("\n");
     let link_card = fs::read_to_string(LINK_CARD).unwrap();
-    let scripts: [(&str, &[&str]); 3] = [
-        (SHIPPED_PLUGIN_SCRIPT, &PROGRAMS_OF_THE_PLUGIN_SCRIPT),
-        (&hook_by_hand, &PROGRAMS_OF_THE_HOOK_BY_HAND),
-        (&link_card, &PROGRAMS_OF_LINK_CARD),
+    let plugin_script = SHIPPED_PLUGIN_SCRIPT.replace(
+        &format!("\"${PAUSING_PROGRAM_CONSTANT}\""),
+        pausing_program(),
+    );
+    let scripts: [(&str, Vec<&str>); 3] = [
+        (&plugin_script, programs_of_the_plugin_script().collect()),
+        (&hook_by_hand, PROGRAMS_OF_THE_HOOK_BY_HAND.to_vec()),
+        (&link_card, PROGRAMS_OF_LINK_CARD.to_vec()),
     ];
 
     for (script, listed) in scripts {
@@ -2862,6 +2913,7 @@ impl PluginMachine {
             PROCESS_LIST_PROGRAM,
             ClaudeCode::TELL_THE_START_TO_PS,
         )?;
+        install_program(&fixture, pausing_program(), MOVES_THE_CLOCK)?;
         fs::create_dir(Self::working_directory_under(&fixture.root))?;
         Ok(Self {
             data_directory_told: Some(Self::plugin_data_under(&fixture.root)),
@@ -4653,8 +4705,9 @@ const REPEATS_OF_AN_INVITATION_LONGER_THAN_A_PIPE: usize = 10_000;
 
 /// The programs that the script starts as the system has them, of those that make a digest the one given.
 fn system_programs_of_the_plugin_script(digest: &str) -> impl Iterator<Item = &'static str> {
-    programs_of_the_plugin_script_beside(digest)
-        .filter(|program| !PROGRAMS_A_MACHINE_STANDS_IN_FOR.contains(program))
+    programs_of_the_plugin_script_beside(digest).filter(|program| {
+        !PROGRAMS_A_MACHINE_STANDS_IN_FOR.contains(program) && *program != pausing_program()
+    })
 }
 
 impl PluginMachine {
@@ -4671,6 +4724,7 @@ impl PluginMachine {
         for (program, stand_in) in [
             (BOOT_MARK_PROGRAM, ClaudeCode::TELL_THE_BOOT_MARK),
             (PROCESS_LIST_PROGRAM, ClaudeCode::TELL_THE_START_TO_PS),
+            (pausing_program(), MOVES_THE_CLOCK),
         ] {
             let answering =
                 stand_in.replace("#!/bin/sh\n", TELLS_WHAT_IT_AND_THOSE_BESIDE_IT_WERE_GIVEN);
@@ -6664,31 +6718,36 @@ fn one_plugin_a_harness_21_a_conversation_moved_to_a_new_claude_code_is_told_tha
 }
 
 const CLOCK_PROGRAM: &str = "date";
-/// A clock that each look moves on by one second, and that has the server's note appear at the look told of.
+/// The clock of a test: the whole seconds in the tenths that its pauses have moved it on by.
 const CLOCK_OF_A_TEST: &str = r#"#!/bin/sh
-looks=$(cat "$HOME/looks-at-the-clock" 2>/dev/null)
-looks=$((${looks:-0} + 1))
-echo "$looks" >"$HOME/looks-at-the-clock"
-[ "$looks" != "${SERVER_STARTS_AT_LOOK:-}" ] || mv "$HOME/note-to-come" "$NOTE_OF_THE_SERVER"
-echo "$looks"
+tenths=$(cat "$HOME/tenths-passed" 2>/dev/null)
+echo $((${tenths:-0} / 10))
 "#;
-const LOOKS_AT_THE_CLOCK_FILE: &str = "looks-at-the-clock";
+/// Moves the test's clock on by a tenth of a second where it is asked to pause so long, and has the server's note appear at the pause told of.
+const MOVES_THE_CLOCK: &str = r#"#!/bin/sh
+[ "$*" = 0.1 ] || exit 1
+tenths=$(cat "$HOME/tenths-passed" 2>/dev/null)
+tenths=$((${tenths:-0} + 1))
+echo "$tenths" >"$HOME/tenths-passed"
+[ "$tenths" != "${SERVER_STARTS_AT_PAUSE:-}" ] || mv "$HOME/note-to-come" "$NOTE_OF_THE_SERVER"
+"#;
+const TENTHS_PASSED_FILE: &str = "tenths-passed";
 const NOTE_TO_COME_FILE: &str = "note-to-come";
-const SERVER_STARTS_AT_LOOK: &str = "SERVER_STARTS_AT_LOOK";
+const SERVER_STARTS_AT_PAUSE: &str = "SERVER_STARTS_AT_PAUSE";
 const NOTE_OF_THE_SERVER: &str = "NOTE_OF_THE_SERVER";
-/// The looks a session takes at the clock until it shows five seconds past the first.
-const LOOKS_UNTIL_A_WAIT_IS_GIVEN_UP: usize = 6;
+/// The pauses of a tenth of a second that make up the five seconds a session waits for its server.
+const PAUSES_UNTIL_A_WAIT_IS_GIVEN_UP: usize = 50;
 
 /// When the server of a resumed conversation that another Claude Code joined in starts.
 #[derive(Clone, Copy, Debug)]
 enum ServerStarts {
     BeforeTheHook,
-    AtLook(usize),
+    AtPause(usize),
     Never,
 }
 
-/// What a resumed session is told, and how often it looked at the clock, beside a server that was started with the id Claude Code began with.
-fn told_and_looks_of_a_resume(starts: ServerStarts) -> io::Result<(String, usize)> {
+/// What a resumed session is told, and how often it paused, beside a server that was started with the id Claude Code began with.
+fn told_and_pauses_of_a_resume(starts: ServerStarts) -> io::Result<(String, usize)> {
     let mut machine = PluginMachine::new()?;
     machine.claude_code = ClaudeCode::AnotherProcess;
     machine.joined_as(SESSION, "anna")?;
@@ -6696,47 +6755,47 @@ fn told_and_looks_of_a_resume(starts: ServerStarts) -> io::Result<(String, usize
     if !matches!(starts, ServerStarts::Never) {
         machine.arguments_of_the_server_of(FOURTH_SESSION)?;
     }
-    told_and_looks_as_the_session_is_resumed(&mut machine, starts)
+    told_and_pauses_as_the_session_is_resumed(&mut machine, starts)
 }
 
-/// What the session resumed on the machine is told, and how often it looks at the clock, where the server of its own Claude Code, noted already, is to be seen so.
-fn told_and_looks_as_the_session_is_resumed(
+/// What the session resumed on the machine is told, and how often it pauses, where the server of its own Claude Code, noted already, is to be seen so.
+fn told_and_pauses_as_the_session_is_resumed(
     machine: &mut PluginMachine,
     starts: ServerStarts,
 ) -> io::Result<(String, usize)> {
     install_program(&machine.fixture, CLOCK_PROGRAM, CLOCK_OF_A_TEST)?;
     let home = machine.fixture.root.join(common::HOME_DIRECTORY);
     let note = machine.server_file_of(machine.claude_code);
-    if let ServerStarts::AtLook(look) = starts {
+    if let ServerStarts::AtPause(pause) = starts {
         fs::rename(&note, home.join(NOTE_TO_COME_FILE))?;
         machine.persons_variables = vec![
-            (SERVER_STARTS_AT_LOOK, look.to_string().into()),
+            (SERVER_STARTS_AT_PAUSE, pause.to_string().into()),
             (NOTE_OF_THE_SERVER, note.into()),
         ];
     }
     let told = machine.told_at_the_start_of(SESSION, "resume")?;
-    let looks = fs::read_to_string(home.join(LOOKS_AT_THE_CLOCK_FILE))
+    let pauses = fs::read_to_string(home.join(TENTHS_PASSED_FILE))
         .ok()
-        .and_then(|looks| looks.trim().parse().ok())
+        .and_then(|tenths| tenths.trim().parse().ok())
         .unwrap_or(0);
-    Ok((told, looks))
+    Ok((told, pauses))
 }
 
 /// A name kept under the session's own id that its server was not given is told of at the start, once that server has started.
 #[test]
 fn one_plugin_a_harness_21_a_resume_beside_a_server_that_was_given_no_name_is_told_to_join() {
-    for (starts, told, looks) in [
-        (ServerStarts::BeforeTheHook, told_to_join_as("anna"), 1),
-        (ServerStarts::AtLook(3), told_to_join_as("anna"), 3),
+    for (starts, told, pauses) in [
+        (ServerStarts::BeforeTheHook, told_to_join_as("anna"), 0),
+        (ServerStarts::AtPause(3), told_to_join_as("anna"), 3),
         (
             ServerStarts::Never,
             String::new(),
-            LOOKS_UNTIL_A_WAIT_IS_GIVEN_UP,
+            PAUSES_UNTIL_A_WAIT_IS_GIVEN_UP,
         ),
     ] {
         assert_eq!(
-            told_and_looks_of_a_resume(starts).unwrap(),
-            (told, looks),
+            told_and_pauses_of_a_resume(starts).unwrap(),
+            (told, pauses),
             "{starts:?}"
         );
     }
@@ -6755,7 +6814,7 @@ fn one_plugin_a_harness_21_a_resume_of_a_session_with_no_kept_name_waits_for_no_
             .fixture
             .root
             .join(common::HOME_DIRECTORY)
-            .join(LOOKS_AT_THE_CLOCK_FILE)
+            .join(TENTHS_PASSED_FILE)
             .exists()
     );
 }
@@ -6882,7 +6941,7 @@ fn one_plugin_a_harness_21_a_resume_waits_for_its_own_server_beside_the_note_of_
         machine.arguments_of_the_server_of(SESSION).unwrap();
 
         assert_eq!(
-            told_and_looks_as_the_session_is_resumed(&mut machine, ServerStarts::AtLook(3))
+            told_and_pauses_as_the_session_is_resumed(&mut machine, ServerStarts::AtPause(3))
                 .unwrap(),
             (String::new(), 3),
             "{starts_told_by:?}"
