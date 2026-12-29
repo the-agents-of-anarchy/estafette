@@ -194,7 +194,7 @@ Neither your shell's history nor a command line holds her key or the invitation:
 
 A session that is handed the invitation writes the network, its secret included, into `~/.config/estafette/networks/local.toml`, which only you can read. To keep it off the server's disk, do one of two things before her first start there:
 
-- Close that folder to writing, with `mkdir -p ~/.config/estafette && chmod 500 ~/.config/estafette`. Her session then holds the network in its own memory. As `root`, who may write anywhere, take the other way.
+- Close the folder of that file to writing, and the one above it, with `mkdir -p ~/.config/estafette/networks && chmod 500 ~/.config/estafette ~/.config/estafette/networks`. Her session then holds the network in its own memory. As `root`, who may write anywhere, take the other way.
 - Write `XDG_CONFIG_HOME=/run/user/1000` before the line that starts her, with your own number, as `id -u` prints it, in place of `1000`. The file then stands in that folder, which is in memory and yours alone. Every other program of her session looks for its settings there too.
 
 To see that she arrived, run `estafette show-peers local` on the laptop. Her line says `online`.
@@ -298,7 +298,7 @@ Claude Code and pi hold both strings in their own environment. Their shell tools
 
 To judge a container before a session starts in it, write `~/.local/bin/estafette doctor local` in place of `claude` in the line of step 5. Its line `key` shows the member's public key, the same in every container that holds this key. `estafette show-peers` and `estafette test-send` read the invitation too. If the container already holds another network of that name, the start is refused and nothing is written; the message names both ways out.
 
-With the invitation, estafette starts wherever it can write into `/tmp`; where it cannot write into `~/.config/estafette`, it holds the network in memory, and where it cannot write into `~/.local/share/estafette`, it writes no debug file and makes no card unless `ESTAFETTE_CARDS_DIR` names another directory. A session that is handed its key needs no card. Claude Code starts the plugin only where it can write into `~/.claude/plugins/data`. With `--dangerously-skip-permissions` it must also write into `~/.claude/sessions` and `~/.claude/projects`, or it holds each message until you allow it. For a container whose disk cannot be written, add to the `docker run` of step 4 this line for `root`:
+With the invitation, estafette starts wherever it can write into `/tmp`; where it can write neither into `~/.config/estafette` nor into a folder in it, it holds the network in memory, and where it can write neither into `~/.local/share/estafette` nor into a folder in it, it writes no debug file and makes no card unless `ESTAFETTE_CARDS_DIR` names another directory. A session that is handed its key needs no card. Claude Code starts the plugin only where it can write into `~/.claude/plugins/data`. With `--dangerously-skip-permissions` it must also write into `~/.claude/sessions` and `~/.claude/projects`, or it holds each message until you allow it. For a container whose disk cannot be written, add to the `docker run` of step 4 this line for `root`:
 
 ```
 --tmpfs /root/.local/share/estafette:mode=700 --tmpfs /root/.claude/plugins/data --tmpfs /tmp
