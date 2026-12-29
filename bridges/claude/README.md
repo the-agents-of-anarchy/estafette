@@ -30,11 +30,11 @@ The bridge exits when the session ends; while it cannot read the process table, 
 
 The plugin keeps the name a session joined with, one file per session under `names/` in the data directory that Claude Code gives it, readable by you alone, and starts the session's server with it: `estafette mcp --name <name>`. So a session resumed as Claude Code starts, or whose server is reconnected, joins again with that name without a word of its agent. A new session and a fork get none; `/clear` hands the name on to the new session id.
 
-A member is its key, so a kept name goes only with the key the session joined by. Where `ESTAFETTE_KEY` held a key, its SHA-256 stands on the file's second line and never the key; a file with one line, as an older plugin kept, counts as kept without a key, and a variable that is set and empty is none. The server is given `--name` and `--card` only where the key at hand is that one. Else it is given neither, nothing kept is changed or forgotten, and the session started the way it was started before comes back. `/clear` hands the key's digest on with the name, and a `join` that is answered keeps the new name with the key at hand.
+A member is its key, so a kept name goes only with the key the session joined by. Where `ESTAFETTE_KEY` held a key, its SHA-256 stands on the file's second line and never the key; a file with one line, as an older plugin kept, counts as kept without a key, and a variable that is set and empty is none. The server is given `--name` and `--card` only where the key at hand is that one, and the program does not ignore a handed key. Else it is given neither, nothing kept is changed or forgotten, and the session started the way it was started before comes back. `/clear` hands the key's digest on with the name, and a `join` that is answered keeps the new name with the key at hand.
 
 So that [a card is linked once](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#show-the-others-a-card), the plugin keeps the path that a `join` gave for that member, apart for each `ESTAFETTE_INVITATION`, or none, and each `ESTAFETTE_KEY`, or none, under `card-paths-of-networks/`, where a folder bears an invitation's SHA-256, followed by the handed key's where one was handed, and never the invitation or the key, readable by you alone, and starts the member's server with `--card <path>` where the program knows the option. A session that can be shown messages is told once, beside an answered `join` on its own server, when that server knows the option and was not given the card, and the card's file is there.
 
-`/resume`, `/branch` and `/clear` inside a running Claude Code change the session and leave the server as it is. The plugin therefore keeps under `servers/`, for each running Claude Code, the name its server was started with or took by a `join`. A `join` under the name of another session's server is not kept as the session's own.
+`/resume`, `/branch` and `/clear` inside a running Claude Code change the session and leave the server as it is. The plugin therefore keeps under `servers/`, for each running Claude Code, the name its server was started with or took by a `join`, or that it has none. It tells one Claude Code from every other by the boot it runs in, its start and its process id, so that a container started after another, or a process id used again, finds nothing of the earlier one. A `join` under the name of another session's server is not kept as the session's own.
 
 A name is forgotten once Claude Code has deleted the transcript of its session, without which nobody can resume it; the plugin looks at each `join` and `/clear`, among the names written more than 30 days ago. What it keeps for a Claude Code is forgotten when a later server starts, once it is as old and no process of that id runs.
 
@@ -49,7 +49,7 @@ Where that name was kept without a handed key and one is at hand, as with a memb
 | moment | its own server, joined | a server without a name, a name kept | another session's server | no messaging socket |
 |---|---|---|---|---|
 | a new session | nothing | nothing | cannot be: its server is its own | why nothing appears |
-| a forked session | reconnect: a fork has no name, so its source's server is another's | nothing | reconnect | why nothing appears |
+| a forked session | reconnect: a fork has no name, so its source's server is another's | goes on | reconnect | why nothing appears |
 | a resumed session | nothing | join | reconnect | why nothing appears |
 | an answered `join` | answering, card | | reconnect | answering `inbox` |
 | a refused `join` | nothing | nothing | nothing | nothing |
@@ -59,12 +59,19 @@ Where that name was kept without a handed key and one is at hand, as with a memb
 - answering: messages appear here by themselves; one shown without `from` is answered with estafette's `send` to its `from-name`, one with `from` by `SendMessage`.
 - answering `inbox`: what `inbox` gives is answered with estafette's `send`, to the name in its `from`.
 - reading again: `inbox` with `last: 20` gives up to twenty of the messages that came since the server started, which the session may no longer remember.
+- goes on: the conversation goes on in a new Claude Code, whose server has not joined; if the session was a member, it calls `join` with that name, which is refused as long as the first session runs. `claude --resume --fork-session`, `←`, `/background` and "Move to background and exit" go on so. It is said where this machine keeps some name by the key at hand; where the plugin knows the session the fork came from, a name of that session alone counts.
 - reconnect: the server here serves another session; ask the user to type `/mcp reconnect plugin:estafette:estafette` before sending or joining.
 - join: others reach this session once it calls `join` with the name it had.
 - why nothing appears: Claude Code gives the session no messaging socket, and what to do about it.
 - card: once a session, where the server was not given the member's kept card and its file is there: it is not shown yet; call `join` again with `card`.
 
-A session that never joined is told nothing of this but `reconnect` and `why nothing appears`. Where a program is missing, or older than the plugin, its `help mcp` naming no `--card`, the plugin says so as a session starts, resumes or forks, with the line that installs it. Beside an older program that names `--name` it goes on with the table but for what concerns a card; beside one that does not, or with a program missing, it says nothing of the table, save why nothing appears beside an older program.
+A session that never joined is told nothing of this but `reconnect` and `why nothing appears`, and what follows about a program. Where a program is missing, or older than the plugin, its `help mcp` naming no `--card`, the plugin says so as a session starts, resumes or forks, with the line that installs it. Beside an older program that names `--name` it goes on with the table but for what concerns a card; beside one that does not, or with a program missing, it says nothing of the table, save why nothing appears beside an older program.
+
+A program whose `help mcp` does not name `ESTAFETTE_KEY` is older than handed keys and ignores it. Where a key is handed beside one, the session is told not to call `join`, as it starts, resumes or forks and again after `/clear` and after a compaction, nothing that asks it to `join` is said, and the server is started without a name.
+
+Each text that says to restart says the way back too where the server, as the plugin starts it, ends at once: `estafette` is missing, or there is a name to give and no `--name`, or the program requires a network's name, or it fails at `help`. If the new session has no estafette tools, type `/mcp reconnect plugin:estafette:estafette`, since Claude Code leaves a server alone for 15 minutes after it failed.
+
+None of this is told to a subagent or a teammate, which Claude Code names in a hook's input by `agent_id`: for one, the plugin says, keeps and starts nothing.
 
 ## Debug trace
 
