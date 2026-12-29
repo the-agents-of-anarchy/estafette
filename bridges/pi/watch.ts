@@ -1,6 +1,6 @@
 import { type Frame, followInbox, type InboxEvents } from "./inbox.ts";
 import type { Reach } from "./reach.ts";
-import { lookForServers, type MachineOfServers } from "./servers.ts";
+import { lookForServers, type MachineOfServers, type SeenBefore } from "./servers.ts";
 
 /** One server, by the number of the last message taken from it and, once its connection closed, why. */
 interface Followed {
@@ -15,6 +15,7 @@ export class ServerWatch {
   readonly #events: Omit<InboxEvents, "closed">;
   readonly #session: AbortSignal;
   readonly #followed = new Map<number, Followed>();
+  #ofStrangers: SeenBefore["ofStrangers"] = new Map();
   #unseen: string | undefined = "the first look is not over yet";
 
   constructor(machine: MachineOfServers, events: Omit<InboxEvents, "closed">, session: AbortSignal) {
@@ -25,8 +26,12 @@ export class ServerWatch {
 
   /** Looks for the servers, lets go of those seen to have ended and connects to each that runs and is not connected. */
   async look(): Promise<void> {
-    const { running, ended, unseen } = await lookForServers(this.#machine, this.#followed.keys());
+    const { running, ended, unseen, ofStrangers } = await lookForServers(this.#machine, {
+      known: this.#followed.keys(),
+      ofStrangers: this.#ofStrangers,
+    });
     this.#unseen = unseen;
+    this.#ofStrangers = ofStrangers;
     for (const pid of ended) {
       this.#followed.get(pid)?.ended.abort();
       this.#followed.delete(pid);

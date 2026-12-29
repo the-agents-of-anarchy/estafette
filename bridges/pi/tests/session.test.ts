@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, rename } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { test } from "node:test";
 
 import { nextEvent } from "./bounded.ts";
@@ -7,6 +7,10 @@ import { Scene, type StandInServer } from "./scene.ts";
 import { EVENT_WITHIN_MS } from "./stand-in-pi.ts";
 
 const LONGER_THAN_A_REPEATED_BODY_IS_HELD_MS = 30_001;
+/** The process every other one descends from, which no session started. */
+const FIRST_PROCESS = 1;
+/** Larger than any process id of the systems pi runs on. */
+const NO_PROCESS_HAS_THIS_ID = 99_999_999;
 const TRUE_PS = 'exec /bin/ps "$@"';
 
 test("the server is registered with every tool declared, from ~/.local/bin before PATH", async (t) => {
@@ -27,6 +31,34 @@ test("a program that stands in PATH alone is found there", async (t) => {
   const server = scene.pi.mcpServers.get("estafette");
   assert.ok(server !== undefined && "command" in server);
   assert.equal(server.command, `${elsewhere.home}/elsewhere/estafette`);
+});
+
+test("a look asks ps for this session's own server alone, one process at a time, beside a stranger, another session's server and a dead one's socket", async (t) => {
+  const scene = await Scene.of(t, { processTree: undefined });
+  const server = await scene.connected();
+  await scene.startServerOfAnotherSession();
+  for (const pid of [FIRST_PROCESS, NO_PROCESS_HAS_THIS_ID]) await writeFile(`${scene.socketDirectory}/${pid}.sock`, "");
+  await scene.look();
+  const asked = `${scene.home}/asked-of-ps`;
+  await scene.psDoes(`echo "$*" >> "${asked}"; ${TRUE_PS}`);
+
+  await scene.look();
+
+  assert.equal(await readFile(asked, "utf8"), `-o pid=,ppid=,args= -p ${server.pid}\n`);
+});
+
+test("a server that takes the process id, and so the socket's name, of a stranger is followed by its own socket", async (t) => {
+  const scene = await Scene.of(t, { showsProcessesAsFiles: true });
+  await scene.startSession();
+  const server = await scene.startServer();
+  await scene.showsProcess(server.pid, { parent: FIRST_PROCESS });
+  await scene.look();
+  const { client } = await scene.strangerListensInPlaceOf(server);
+  await scene.showsProcess(server.pid, { parent: scene.machine.pid });
+
+  await scene.look();
+
+  await client;
 });
 
 test("the server of another session is not followed", async (t) => {

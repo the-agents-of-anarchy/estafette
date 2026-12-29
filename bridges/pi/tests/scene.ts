@@ -260,11 +260,11 @@ export class Scene {
     return async () => (await until(EVENT_WITHIN_MS, `the extension runs \`${program}\``, pids))[0]!;
   }
 
-  /** Shows a process as Linux's `/proc` does, in a tree of the test's own. */
-  async #showInOwnTree({ pid }: StandInServer): Promise<void> {
+  /** Shows a server as Linux's `/proc` does, in a tree of the test's own, as a child of the process given. */
+  async showsProcess(pid: number | undefined, { parent }: { parent: number }): Promise<void> {
     const directory = this.shownAt(pid);
     await mkdir(directory, { recursive: true });
-    await writeFile(`${directory}/stat`, `${pid} (node) S ${this.machine.pid} 1 1`);
+    await writeFile(`${directory}/stat`, `${pid} (node) S ${parent} 1 1`);
     await writeFile(`${directory}/cmdline`, ["node", `${this.home}/.local/bin/estafette`, "mcp", ""].join("\0"));
   }
 
@@ -350,7 +350,7 @@ export class Scene {
   async connected(): Promise<StandInServer> {
     await this.startSession();
     const server = await this.startServer();
-    if (this.machine.processTree === `${this.home}/proc`) await this.#showInOwnTree(server);
+    if (this.machine.processTree === `${this.home}/proc`) await this.showsProcess(server.pid, { parent: this.machine.pid });
     await this.look();
     await server.tells("clientSince");
     return server;
