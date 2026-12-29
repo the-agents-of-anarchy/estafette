@@ -249,6 +249,24 @@ test("a message that comes to a session opened again goes on without those that 
   await wantShown(scene, ["two"], 1);
 });
 
+test("a session that handed messages on twice hands on neither those of the first time nor those of the second again", async (t) => {
+  const { scene, server } = await meeting(t);
+  await shownInABrokenRun(scene, server, "one");
+  const left = scene.pi;
+  await scene.replaceSession("new");
+  await scene.replaceSession("resume", new StandInPi({ openedAgain: left, copiedFrom: left }));
+  const openedAgain = scene.pi;
+  const serverOpenedAgain = await scene.startServer();
+  serverOpenedAgain.deliverAsItEnds("anna", "two");
+  await scene.replaceSession("new");
+
+  await scene.replaceSession("resume", new StandInPi({ openedAgain, copiedFrom: openedAgain }));
+  assert.deepEqual(scene.bodies(), ["one", "two"]);
+  await scene.replaceSession("new");
+
+  await wantShown(scene, [], 0);
+});
+
 test("a copy that is left before it started hands on once what was left to it", async (t) => {
   const { scene, server } = await meeting(t);
   await shownInABrokenRun(scene, server, "one");
