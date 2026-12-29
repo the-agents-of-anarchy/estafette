@@ -256,13 +256,13 @@ fn list_every_process(columns: &str) -> Result<String, ProcessTableError> {
     text_of_listing(&run_ps(&[PS_ALL_PROCESSES_FLAG], columns)?)
 }
 
-/// Lists one process with the given output columns, giving none for one that ended, which `ps` tells as it does a failure without a word, so that it must still list this process.
+/// Lists one process with the given output columns, giving none where `ps` lists nothing and still lists this process, since it ends the same way where it fails.
 #[cfg(target_os = "macos")]
 fn list_one_process(pid: Pid, columns: &str) -> Result<Option<String>, ProcessTableError> {
     let list = |pid: Pid| run_ps(&[PS_ONE_PROCESS_FLAG, &pid.to_string()], columns);
     let listing = list(pid)?;
-    let is_silent = listing.stdout.is_empty() && listing.stderr.is_empty();
-    if is_silent && listing.status.code() == Some(PS_EXIT_CODE_WHERE_NONE_IS_LISTED) {
+    if listing.stdout.is_empty() && listing.status.code() == Some(PS_EXIT_CODE_WHERE_NONE_IS_LISTED)
+    {
         return text_of_listing(&list(Pid(std::process::id()))?).map(|_this_process| None);
     }
     text_of_listing(&listing).map(Some)

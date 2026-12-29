@@ -174,6 +174,9 @@ const WORDS_OF_THE_RUN: &str = "$*";
 /// The process every other one descends from, which no session started.
 #[cfg(target_os = "macos")]
 const FIRST_PROCESS: u32 = 1;
+/// An id of a process in a container that shares the directory, larger than any of this system, which `ps` refuses with a word.
+#[cfg(target_os = "macos")]
+const PROCESS_OF_A_CONTAINER: u32 = 4_194_304;
 /// How many looks must have begun before the last whole one is judged, which is then not the first.
 #[cfg(target_os = "macos")]
 const LOOKS_WATCHED: usize = 3;
@@ -208,7 +211,7 @@ fn a_look_asks_the_system_for_the_session_and_its_own_server_alone_beside_strang
     let strangers = [FIRST_PROCESS, std::os::unix::process::parent_id()];
     let listener_named_for = |pid| UnixListener::bind(runtime.join(format!("{pid}.sock"))).unwrap();
     let _listening = strangers.map(listener_named_for);
-    drop(listener_named_for(ended));
+    drop([ended, PROCESS_OF_A_CONTAINER].map(listener_named_for));
     let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let mut watch = GrowthWatch::of_path(&note).unwrap();
     let _bridge = fixture
@@ -248,7 +251,7 @@ fn a_look_asks_the_system_for_the_session_and_its_own_server_alone_beside_strang
         Some(&[Some(member.pid()); 2][..]),
         "once for its command line and once for its executable: {asked:?}"
     );
-    for pid in strangers.into_iter().chain([ended]) {
+    for pid in strangers.into_iter().chain([ended, PROCESS_OF_A_CONTAINER]) {
         assert!(
             asked.iter().filter(|asked| **asked == Some(pid)).count() <= 1,
             "process {pid} was asked for again: {asked:?}"
