@@ -5155,7 +5155,7 @@ pub(super) mod tests {
         drop(scratch);
     }
 
-    /// A member's loop, not yet running, that knows a host at each relay and lost them all, and what its looks hold as long as they are under way.
+    /// A member's loop, not yet running, on a clock that stands, that knows a host at each relay and lost them all, and what its looks hold as long as they are under way.
     async fn loop_whose_relays_are_down(
         scratch: &Scratch,
         relays: &[(u8, &str)],
@@ -5163,21 +5163,22 @@ pub(super) mod tests {
     ) -> (Box<PresenceLoop>, Arc<()>) {
         let held_by_a_look = Arc::new(());
         let held = Arc::clone(&held_by_a_look);
+        let probe = answered_by(move |relay| {
+            let held = Arc::clone(&held);
+            let is_answered = answers(relay);
+            async move {
+                if !is_answered {
+                    std::future::pending::<()>().await;
+                }
+                drop(held);
+                true
+            }
+        });
         let mut presence_loop = idle_presence_loop(
             scratch,
-            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_relay_probe(answered_by(
-                move |relay| {
-                    let held = Arc::clone(&held);
-                    let is_answered = answers(relay);
-                    async move {
-                        if !is_answered {
-                            std::future::pending::<()>().await;
-                        }
-                        drop(held);
-                        true
-                    }
-                },
-            )),
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                .with_monotonic(StandingClock::standing_an_hour_ahead().monotonic())
+                .with_relay_probe(probe),
         )
         .await;
         presence_loop.known_hosts = Arc::new(KnownHosts::new(
