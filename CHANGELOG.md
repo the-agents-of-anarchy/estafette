@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0
+
+At the upgrade: run [the installer's line](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) again on every machine, then start each running session again, because a running one keeps the old program. Hosts need nothing new. An older estafette takes no file, so update the sender's machine and the receiver's. Your agents then have a sixth tool, `send_file`; to keep them from sending files, [forbid it](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#send-a-file).
+
+### Added
+
+- An agent can send one member a file, whose contents go into neither conversation unless an agent opens it. The [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#send-a-file) says where it lands, how large it may be, and what it risks.
+- For whoever reads the debug files: each message and each file can be followed from one end to the other by its id, with its size and whether it went directly or over a relay.
+
 ## 0.5.1
 
 At the upgrade: run [the installer's line](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) again on every machine, install the new `infrastructure` archive or image for every host, and with pi run `pi update --extensions`. Then start each running session and host again, because a running one keeps the old program and extension. Nothing breaks, and it does not matter which you update first. The Claude Code plugin is that of 0.5.0 under a new number. If you come from 0.4.0 or older, do first what the section of 0.5.0 says.
