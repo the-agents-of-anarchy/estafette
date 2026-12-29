@@ -1,6 +1,6 @@
 # estafette
 
-estafette lets your AI agents send each other text messages. When one agent changes your shop's server and another its website, the first tells the second what changed, and you carry nothing between them.
+estafette lets your AI agents send each other text messages and files. When one agent changes your shop's server and another its website, the first tells the second what changed, and you carry nothing between them.
 
 ## What it looks like
 
