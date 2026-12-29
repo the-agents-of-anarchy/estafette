@@ -381,6 +381,11 @@ export class Scene {
   /** Starts a session with its server connected. */
   async connected(): Promise<StandInServer> {
     await this.startSession();
+    return this.connectServer();
+  }
+
+  /** Starts the server of the session that stands, and waits until the extension reads its inbox. */
+  async connectServer(): Promise<StandInServer> {
     const server = await this.startServer();
     if (this.machine.processTree === `${this.home}/proc`) await this.showsProcess(server.pid, { parent: this.machine.pid });
     await this.look();

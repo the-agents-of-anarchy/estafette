@@ -51,6 +51,14 @@ const inbox = net.createServer((client) => {
   client.on("error", () => clients.delete(client));
 });
 
+/** Ends as the program does, which still serves a client that connected before. */
+function end() {
+  isEnding = true;
+  lastFrames.forEach(orders.deliver);
+  inbox.close(() => process.exit(0));
+  orders.closeClients();
+}
+
 const orders = {
   join({ name, card }) {
     const linked = card ?? handed.card;
@@ -89,9 +97,4 @@ readline
     const { order, value } = JSON.parse(line);
     orders[order](value);
   })
-  .on("close", () => {
-    isEnding = true;
-    lastFrames.forEach(orders.deliver);
-    inbox.close(() => process.exit(0));
-    orders.closeClients();
-  });
+  .on("close", () => setImmediate(end));

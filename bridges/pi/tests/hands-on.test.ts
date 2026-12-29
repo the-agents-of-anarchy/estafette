@@ -119,9 +119,7 @@ async function answeredByTheNewOne(t: TestContext): Promise<{ scene: Scene; serv
   const { scene, server } = await meeting(t);
   await shownInABrokenRun(scene, server, "one");
   await scene.replaceSession("new");
-  const serverOfTheNewOne = await scene.startServer();
-  await scene.look();
-  await serverOfTheNewOne.tells("clientSince");
+  const serverOfTheNewOne = await scene.connectServer();
   assert.equal(scene.pi.requests.at(-1)!.at(-1), WAKE_AT_THE_START);
   await scene.pi.finishAnswer();
   return { scene, server: serverOfTheNewOne };
@@ -154,9 +152,7 @@ test("a message behind which the person went back in the tree wakes nobody, and 
   await shownInABrokenRun(scene, server, "one");
   await scene.replaceSession("new");
   scene.pi.goBackBeforeTheLastPrompt();
-  const serverOfTheNewOne = await scene.startServer();
-  await scene.look();
-  await serverOfTheNewOne.tells("clientSince");
+  const serverOfTheNewOne = await scene.connectServer();
   assert.equal(scene.pi.requests.length, 0);
 
   serverOfTheNewOne.deliver("carol", "two");
@@ -172,9 +168,7 @@ test("a message that comes once a prompt at the start has brought those from bef
   await shownInABrokenRun(scene, server, "one");
   await scene.replaceSession("new");
   await scene.pi.prompt("go on with the plan");
-  const serverOfTheNewOne = await scene.startServer();
-  await scene.look();
-  await serverOfTheNewOne.tells("clientSince");
+  const serverOfTheNewOne = await scene.connectServer();
   await scene.pi.finishAnswer();
 
   serverOfTheNewOne.deliver("anna", "two");
@@ -239,7 +233,7 @@ test("a message that comes to a session opened again goes on without those that 
   const left = scene.pi;
   await scene.replaceSession("new");
   await scene.replaceSession("resume", new StandInPi({ openedAgain: left, copiedFrom: left }));
-  const serverOpenedAgain = await scene.startServer();
+  const serverOpenedAgain = await scene.connectServer();
   serverOpenedAgain.deliverAsItEnds("anna", "two");
 
   await scene.replaceSession("new");
@@ -256,7 +250,7 @@ test("a session that handed messages on twice hands on neither those of the firs
   await scene.replaceSession("new");
   await scene.replaceSession("resume", new StandInPi({ openedAgain: left, copiedFrom: left }));
   const openedAgain = scene.pi;
-  const serverOpenedAgain = await scene.startServer();
+  const serverOpenedAgain = await scene.connectServer();
   serverOpenedAgain.deliverAsItEnds("anna", "two");
   await scene.replaceSession("new");
 
