@@ -40,8 +40,8 @@ jobs:
                       start) post "$actions/workflows/$target/dispatches" -f "ref=$ref" ;;
                       why)
                           failed="$(gh api "$actions/runs/$target/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "failure")
-                              | (first(.steps[] | select(.conclusion == "failure")) // {name: "no step", completed_at}) as $step
-                              | [.id, $step.completed_at, .name, $step.name] | @tsv' 2>&1)" || refuse "GitHub refused '$line': $failed"
+                              | (first(.steps[]? | select(.conclusion == "failure")) // {name: "no step"}) as $step
+                              | [.id, $step.completed_at // .completed_at, .name, $step.name] | @tsv' 2>&1)" || refuse "GitHub refused '$line': $failed"
                           [[ $failed ]] || { say "run $target has no failed job"; exit 0; }
                           notices_of_a_job=$((notices_of_a_step / $(wc -l <<<"$failed")))
                           status=0
