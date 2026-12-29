@@ -8228,6 +8228,31 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn doubled_key_decision_11_a_question_whose_connection_is_closed_for_a_gone_process_is_not_put_again_where_a_later_session_is_held()
+     {
+        for asked in Asked::EVERY {
+            let under_way = under_way_to(
+                vec![StreamScript::Silent, asked.answer()],
+                move |client, peer| async move { asked.put_to(peer, &client, true).await },
+            )
+            .await;
+
+            under_way.told_of_the_next_process();
+            let answered = answered_within(
+                DIRECT_ANSWER_WAIT,
+                "the end of a question whose connection was closed for a gone process",
+                under_way.sending,
+            )
+            .await
+            .or_fail_the_test()
+            .unwrap();
+
+            assert_eq!(answered, Err(DirectError::AnswerLost), "{asked:?}");
+            assert_eq!(under_way.server.connections(), 1, "{asked:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn spec_3_10_a_message_that_cannot_be_sent_again_fails_as_the_one_that_may_have_been_taken()
      {
         let under_way = message_under_way_to(vec![StreamScript::Silent]).await;
