@@ -530,14 +530,26 @@ impl Actor {
         let (send_tx, send_rx) = mpsc::channel(SEND_QUEUE_CAP);
         let conn_id = conn.stable_id();
 
-        let queue = match self.peers.entry(peer_id) {
-            Entry::Occupied(entry)
-                if origin == ConnOrigin::Dial && entry.get().is_let_go_once_sent() =>
-            {
-                entry.remove().into_queue()
+        let queue = match (self.peers.entry(peer_id), origin) {
+            (Entry::Occupied(mut entry), origin) => {
+                let last_messages = match origin {
+                    ConnOrigin::Dial => entry.get_mut().take_queue_if_let_go(),
+                    ConnOrigin::Accept => None,
+                };
+                match last_messages {
+                    Some(queue) => {
+                        entry.remove();
+                        queue
+                    }
+                    None => entry.get_mut().accept_conn(send_tx, conn_id),
+                }
             }
-            Entry::Occupied(mut entry) => entry.get_mut().accept_conn(send_tx, conn_id),
-            Entry::Vacant(entry) => {
+            (Entry::Vacant(_), ConnOrigin::Dial) => {
+                debug!(peer = %peer_id.fmt_short(), "peer was let go of before the dial ended");
+                conn.close(CLOSED_WITHOUT_USE.0.into(), CLOSED_WITHOUT_USE.1);
+                return;
+            }
+            (Entry::Vacant(entry), ConnOrigin::Accept) => {
                 entry.insert(PeerState::Active {
                     active_send_tx: send_tx,
                     active_conn_id: conn_id,
@@ -594,7 +606,7 @@ impl Actor {
             self.latest_made.remove(&peer_id);
         }
         if conn.close_reason().is_none() {
-            conn.close(0u32.into(), b"close from disconnect");
+            conn.close(CLOSED_WITHOUT_USE.0.into(), CLOSED_WITHOUT_USE.1);
         }
         let reason = conn.close_reason().expect("just closed");
         let error = task_result.err();
@@ -789,6 +801,9 @@ impl Actor {
 
 type ConnId = usize;
 
+/// The code and the reason a connection that nobody uses any more is closed with.
+const CLOSED_WITHOUT_USE: (u32, &[u8]) = (0, b"close from disconnect");
+
 /// What becomes of a dialed connection once every message that waited for it was sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OnceSent {
@@ -810,22 +825,14 @@ enum PeerState {
 }
 
 impl PeerState {
-    /// Whether the peer was let go of while the messages for it still wait for the dial.
-    fn is_let_go_once_sent(&self) -> bool {
-        matches!(
-            self,
-            Self::Pending {
-                once_sent: OnceSent::LetGo,
-                ..
-            }
-        )
-    }
-
-    /// The messages that wait for a connection to the peer.
-    fn into_queue(self) -> Vec<ProtoMessage> {
+    /// The messages that still wait for the dial to a peer let go of meanwhile, whose connection has no use past them.
+    fn take_queue_if_let_go(&mut self) -> Option<Vec<ProtoMessage>> {
         match self {
-            Self::Pending { queue, .. } => queue,
-            Self::Active { .. } => Vec::new(),
+            Self::Pending {
+                queue,
+                once_sent: OnceSent::LetGo,
+            } => Some(std::mem::take(queue)),
+            Self::Pending { .. } | Self::Active { .. } => None,
         }
     }
 
@@ -1318,10 +1325,10 @@ pub(crate) mod tests {
                                 continue;
                             }
                         };
-                        let connection = connecting
-                            .await
-                            .std_context("await incoming connection")?;
-                        gossip.handle_connection(connection).await?
+                        match connecting.await {
+                            Ok(connection) => gossip.handle_connection(connection).await?,
+                            Err(err) => warn!("incoming connection closed at once: {err:#}"),
+                        }
                     }
                 }
             }
@@ -2477,6 +2484,7 @@ pub(crate) mod tests {
     const SEED_OF_THE_UNANSWERED_JOIN_TEST: u64 = 16;
     const SEED_OF_THE_SHUFFLE_ANSWER_TEST: u64 = 17;
     const SEED_OF_THE_ONE_WAY_LINK_TEST: u64 = 20;
+    const SEED_OF_THE_DIAL_HELD_BACK_TEST: u64 = 18;
     const PAST_THE_CUT_OF_THE_OLDER_SEND_LOOP: Duration = Duration::from_secs(6);
     const THE_LAST_BROADCAST: &[u8] = b"the last broadcast";
     const MOST_BYTES_OF_A_HELD_STREAM: usize = 4096;
@@ -3312,6 +3320,33 @@ pub(crate) mod tests {
         told(&after, &broadcast_of(host_id, member_id, topic)).await;
 
         neighbor_up_within_the_bound(&mut receiver, host_id).await;
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn a_dial_that_ends_after_its_peer_was_let_go_of_closes_its_connection() {
+        let (relay_map, _relay) = relay_running().await;
+        let rng = &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_DIAL_HELD_BACK_TEST);
+        let topic: TopicId = blake3::hash(b"dial_held_back").into();
+        let member = RunningMember::start(rng, relay_map.clone()).await;
+        let peer = endpoint_online(rng, relay_map).await;
+        let known = MemoryLookup::new();
+        known.add_endpoint_info(peer.addr());
+        member.endpoint.address_lookup().unwrap().add(known);
+        let _topic = member.subscribed(topic, vec![peer.id()]).await;
+        let held_back = within_close_bound("the member's dial", peer.accept())
+            .await
+            .unwrap();
+        let peers_own = connected(&peer, &member.endpoint).await;
+        let leave = leave_of(peer.id(), member.endpoint.id(), topic);
+        told(&peers_own, &leave).await;
+        messages_until_the_stream_ends(&peers_own).await;
+
+        let dialed = within_close_bound("the member's dial to end", held_back)
+            .await
+            .unwrap();
+
+        closed_within_the_bound("the connection of the dial held back", &dialed).await;
     }
 
     /// The payload the member of the number broadcasts at the place among its broadcasts of the round.
