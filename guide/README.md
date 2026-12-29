@@ -298,7 +298,7 @@ Claude Code and pi hold both strings in their own environment. Their shell tools
 
 To judge a container before a session starts in it, write `~/.local/bin/estafette doctor local` in place of `claude` in the line of step 5. Its line `key` shows the member's public key, the same in every container that holds this key. `estafette show-peers` and `estafette test-send` read the invitation too. If the container already holds another network of that name, the start is refused and nothing is written; the message names both ways out.
 
-With the invitation, estafette starts wherever it can write into `/tmp`; where it can write neither into `~/.config/estafette` nor into a folder in it, it holds the network in memory, and where it can write neither into `~/.local/share/estafette` nor into a folder in it, it writes no debug file and makes no card unless `ESTAFETTE_CARDS_DIR` names another directory. A session that is handed its key needs no card. Claude Code starts the plugin only where it can write into `~/.claude/plugins/data`. With `--dangerously-skip-permissions` it must also write into `~/.claude/sessions` and `~/.claude/projects`, or it holds each message until you allow it. For a container whose disk cannot be written, add to the `docker run` of step 4 this line for `root`:
+With the invitation, estafette starts wherever it can write into `/tmp`; where it can write neither into `~/.config/estafette` nor into a folder in it, it holds the network in memory, and where it can write neither into `~/.local/share/estafette` nor into a folder in it, it writes no debug file and makes no card unless `ESTAFETTE_CARDS_DIR` names another directory. A session that is handed its key needs no card. Claude Code starts the plugin only where it can write into `~/.claude/plugins/data`. The rest of `~/.claude` need not be writable, with `--dangerously-skip-permissions` either: messages are shown all the same, though Claude Code then keeps no transcript. For a container whose disk cannot be written, add to the `docker run` of step 4 this line for `root`:
 
 ```
 --tmpfs /root/.local/share/estafette:mode=700 --tmpfs /root/.claude/plugins/data --tmpfs /tmp
@@ -307,7 +307,7 @@ With the invitation, estafette starts wherever it can write into `/tmp`; where i
 Or this one for the user `dev`:
 
 ```
---tmpfs /home/dev/.local/share/estafette:mode=700,uid=1000,gid=1000 --tmpfs /home/dev/.claude/plugins/data:uid=1000,gid=1000 --tmpfs /home/dev/.claude/sessions:uid=1000,gid=1000 --tmpfs /home/dev/.claude/projects:uid=1000,gid=1000 --tmpfs /tmp
+--tmpfs /home/dev/.local/share/estafette:mode=700,uid=1000,gid=1000 --tmpfs /home/dev/.claude/plugins/data:uid=1000,gid=1000 --tmpfs /tmp
 ```
 
 If you would rather let agents make their own cards than hand them keys, leave step 3 out, make `~/estafette-ben` with `mkdir -m 700`, leave `ESTAFETTE_KEY` out of the line of step 5, make a directory with `mkdir ~/estafette-cards`, add `-v "$HOME/estafette-cards:/estafette-cards" -e ESTAFETTE_CARDS_DIR=/estafette-cards` to `docker run`, and leave that directory, which the container's user must be able to write, to containers: the cards in it outlast each rebuild.
@@ -854,7 +854,7 @@ The answer contains `\"from\":\"operator\"` and `\"message\":\"hello from the te
    claude plugin update estafette@estafette
    ```
 
-   A plugin of 0.4.0 beside a program of 0.3.0, as when you skip step 2, says at each start that the program is older, shows no card, and otherwise goes on as before; the program refuses a `join` with `card`.
+   A plugin of 0.4.0 beside a program of 0.3.0, as when you skip step 2, says at each start that the program is older, shows no card, and otherwise goes on as before; the program refuses a `join` with `card`. A program of 0.5.0 beside a plugin of 0.4.0, as when you skip this step, has its messages held on Linux in a session that skips permission prompts, so update both.
 
 4. Resume the sessions. Coming from 0.2.2 or older, have each join once under its old name, because none was kept; after that, with the plugin or the extension, a resumed session comes back under its name by itself, under the key it joined by. In a network with a host, if a first message fails, send it again after 20 seconds. A running session keeps the old version until it ends.
 5. On a host's server, install the new `infrastructure` archive. If an earlier guide set the host up, add `--no-debug` to its `ExecStart` line if it is not there, and run `sudo systemctl daemon-reload`. Then run `sudo systemctl restart estafette-host`. If it is your only host, wait half a minute before you judge the result: in three tests, 12 to 16 seconds after the restart, sends failed for up to 4 seconds, and then all was as before. Start no session while your only host is away: that session may not see some members for minutes after the host is back. For the host's container, pull the image, remove the container, and run the same `docker run` line; the volume keeps its files. For sessions in containers, build the image again without Docker's cache, with `docker build --no-cache`, or it keeps the old programs and the old plugin.
