@@ -19,6 +19,8 @@ use common::{
     BRIDGE, BRIDGE_ALIVE_EVENT, Fixture, bridge_alive_line_stamped_from, bridge_events_lines,
     events_lines_of, watch_each_file_in,
 };
+#[cfg(target_os = "macos")]
+use estafette_bridge_claude::discover::socket_files_in;
 use estafette_bridge_claude::discover::{
     Pid, ProcessEntry, ProcessTable, ProcessTableError, SystemProcessTable,
 };
@@ -207,6 +209,9 @@ fn a_look_asks_the_system_for_the_session_and_its_own_server_alone_beside_strang
     let member = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
     assert!(call_succeeded(&member.claimed), "{}", member.claimed);
     let runtime = runtime_directory_of(&fixture).unwrap();
+    let [server] = socket_files_in(&runtime).unwrap()[..] else {
+        panic!("the session's server alone has a socket by now");
+    };
     let ended: u32 = exited_harness_pid().unwrap().parse().unwrap();
     let strangers = [FIRST_PROCESS, std::os::unix::process::parent_id()];
     let listener_named_for = |pid| UnixListener::bind(runtime.join(format!("{pid}.sock"))).unwrap();
@@ -248,7 +253,7 @@ fn a_look_asks_the_system_for_the_session_and_its_own_server_alone_beside_strang
     let last_whole_look = asked.rsplit(|pid| *pid == Some(session)).nth(1);
     assert_eq!(
         last_whole_look,
-        Some(&[Some(member.pid()); 2][..]),
+        Some(&[Some(server.pid.0); 2][..]),
         "once for its command line and once for its executable: {asked:?}"
     );
     for pid in strangers.into_iter().chain([ended, PROCESS_OF_A_CONTAINER]) {

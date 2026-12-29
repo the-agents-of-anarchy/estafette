@@ -205,7 +205,7 @@ pub struct Member {
     input: ChildStdin,
     answers: Receiver<MemberLine>,
     next_request_id: u64,
-    process: Spawned,
+    _process: Spawned,
 }
 
 impl Member {
@@ -223,15 +223,10 @@ impl Member {
             input: process.0.stdin.take().ok_or(MISSING_PIPE)?,
             answers: forward_json_lines(process.0.stdout.take().ok_or(MISSING_PIPE)?),
             next_request_id: FIRST_REQUEST_ID,
-            process,
+            _process: process,
         };
         member.shake_hands()?;
         Ok(member)
-    }
-
-    /// The process id of the member's server.
-    pub fn pid(&self) -> u32 {
-        self.process.0.id()
     }
 
     /// Completes the MCP handshake.
