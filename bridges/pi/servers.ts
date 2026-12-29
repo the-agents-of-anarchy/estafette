@@ -29,7 +29,7 @@ type Answers = ReadonlyMap<number, Process | "ended">;
 /** The sockets in the runtime directory: by the process id each is named for, which made it, the mark of its file, which no file has that had the name before or takes it later. */
 type Sockets = ReadonlyMap<number, string>;
 
-/** What earlier looks leave to the next: the servers known by then, and the sockets that no server of this pi made. */
+/** What earlier looks leave to the next: the servers known by then, and the sockets that were found to be of no server of this pi and are not asked about. */
 export interface SeenBefore {
   readonly known: Iterable<number>;
   readonly ofStrangers: Sockets;
@@ -83,7 +83,7 @@ async function sightOf(machine: MachineOfServers, before: SeenBefore, patience: 
   };
 }
 
-/** Tells whether the process that made a socket has ended or is no child of the pi with that id, neither of which ever changes. */
+/** Tells whether the process that made a socket has ended or is no child of the pi with that id, which holds as the system answers now: a debugger that lets go gives a process its parent back. */
 function isStranger(answer: Process | "ended" | undefined, piPid: number): boolean {
   return answer === "ended" || (answer !== undefined && answer.parent !== piPid);
 }

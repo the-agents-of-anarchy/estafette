@@ -2,6 +2,9 @@ import { type Frame, followInbox, type InboxEvents } from "./inbox.ts";
 import type { Reach } from "./reach.ts";
 import { lookForServers, type MachineOfServers, type SeenBefore } from "./servers.ts";
 
+/** How many looks go by for each one that asks about the sockets of strangers too, so that a server that one look took for a stranger's is found within a minute. */
+const LOOKS_FOR_EACH_WHOLE_ONE = 30;
+
 /** One server, by the number of the last message taken from it and, once its connection closed, why. */
 interface Followed {
   lastSeq: number;
@@ -16,6 +19,7 @@ export class ServerWatch {
   readonly #session: AbortSignal;
   readonly #followed = new Map<number, Followed>();
   #ofStrangers: SeenBefore["ofStrangers"] = new Map();
+  #looks = 0;
   #unseen: string | undefined = "the first look is not over yet";
 
   constructor(machine: MachineOfServers, events: Omit<InboxEvents, "closed">, session: AbortSignal) {
@@ -26,6 +30,8 @@ export class ServerWatch {
 
   /** Looks for the servers, lets go of those seen to have ended and connects to each that runs and is not connected. */
   async look(): Promise<void> {
+    if (this.#looks % LOOKS_FOR_EACH_WHOLE_ONE === 0) this.#ofStrangers = new Map();
+    this.#looks += 1;
     const { running, ended, unseen, ofStrangers } = await lookForServers(this.#machine, {
       known: this.#followed.keys(),
       ofStrangers: this.#ofStrangers,

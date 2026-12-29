@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { test } from "node:test";
 
-import { nextEvent } from "./bounded.ts";
+import { nextEvent, until } from "./bounded.ts";
 import { Scene, type StandInServer } from "./scene.ts";
 import { EVENT_WITHIN_MS } from "./stand-in-pi.ts";
 
@@ -11,6 +11,7 @@ const LONGER_THAN_A_REPEATED_BODY_IS_HELD_MS = 30_001;
 const FIRST_PROCESS = 1;
 /** Larger than any process id of the systems pi runs on. */
 const NO_PROCESS_HAS_THIS_ID = 99_999_999;
+const LOOKS_IN_A_MINUTE = 30;
 const TRUE_PS = 'exec /bin/ps "$@"';
 
 test("the server is registered with every tool declared, from ~/.local/bin before PATH", async (t) => {
@@ -59,6 +60,40 @@ test("a server that takes the process id, and so the socket's name, of a strange
   await scene.look();
 
   await client;
+});
+
+test("a server that had another parent for one look, as beneath a debugger, is followed again within a minute", async (t) => {
+  const scene = await Scene.of(t, { showsProcessesAsFiles: true });
+  const server = await scene.connected();
+  await scene.showsProcess(server.pid, { parent: FIRST_PROCESS });
+  await scene.look();
+  await server.tells("clientLeft");
+  await scene.showsProcess(server.pid, { parent: scene.machine.pid });
+
+  await scene.lookTimes(LOOKS_IN_A_MINUTE);
+
+  await server.tells("clientSince");
+});
+
+test("a socket whose file changed in place, as one that was given a dead one's inode, is asked about anew", async (t) => {
+  const scene = await Scene.of(t, { showsProcessesAsFiles: true });
+  await scene.startSession();
+  const server = await scene.startServer();
+  await scene.showsProcess(server.pid, { parent: FIRST_PROCESS });
+  await scene.look();
+  await scene.showsProcess(server.pid, { parent: scene.machine.pid });
+  const socket = `${scene.socketDirectory}/${server.pid}.sock`;
+  const before = await lstat(socket, { bigint: true });
+  const after = await until(EVENT_WITHIN_MS, "the file system moves the time of change", async () => {
+    await chmod(socket, Number(before.mode));
+    const now = await lstat(socket, { bigint: true });
+    return now.ctimeNs === before.ctimeNs ? undefined : now;
+  });
+
+  await scene.look();
+
+  assert.equal(after.ino, before.ino);
+  await server.tells("clientSince");
 });
 
 test("the server of another session is not followed", async (t) => {
