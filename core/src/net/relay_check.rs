@@ -1,4 +1,4 @@
-//! What answers at a relay's URL, the one question a member asks before a rebind and while it holds one back, and the doctor asks of every relay: a connection made as a member makes it, over HTTPS with the roots members trust.
+//! What answers at a relay's URL, the one question a member asks of every relay before a rebind and while it holds one back, and of a relay that is down until it answers, a host asks of its own relay, and the doctor asks of every relay: a connection made as a member makes it, over HTTPS with the roots members trust.
 
 use std::fmt;
 use std::future::Future;
