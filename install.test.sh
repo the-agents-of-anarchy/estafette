@@ -54,10 +54,24 @@ main() {
     run_installer PATH=$system_path ESTAFETTE_INSTALL_DIR="$unread" 2>/dev/null | :
     expect_to_hold "$unread" "$(printf 'estafette\nestafette-bridge-claude')"
 
-    interrupted=$scratch/interrupted
-    mkdir "$interrupted"
-    run_installer "PATH=$(machine_that_once_unpacked "ls -ld \"\$4\" | cut -c 1-10 >'$scratch/rights'; kill -TERM \$PPID"):$system_path" ESTAFETTE_INSTALL_DIR="$interrupted/new/bin" >/dev/null 2>&1 || true
-    expect_to_hold "$interrupted" ''
+    that_signals_each_shell_of_the_installer="PATH=$system_path
+mktemp \"\$@\"
+signalled=\$PPID
+while ps -o args= -p \$signalled | grep -qF -e '$installer'; do
+    above=\$(ps -o ppid= -p \$signalled)
+    kill -QUIT \$signalled
+    signalled=\$above
+done"
+    signalled_early=$scratch/signalled-early
+    expect "Installed estafette $version: estafette and estafette-bridge-claude are in $signalled_early." "PATH=$(machine_whose mktemp "$that_signals_each_shell_of_the_installer"):$system_path" ESTAFETTE_INSTALL_DIR="$signalled_early"
+    expect_to_hold "$signalled_early" "$(printf 'estafette\nestafette-bridge-claude')"
+
+    for signal in QUIT TERM; do
+        interrupted=$scratch/interrupted-by-$signal
+        mkdir "$interrupted"
+        run_installer "PATH=$(machine_that_once_unpacked "ls -ld \"\$4\" | cut -c 1-10 >'$scratch/rights'; kill -$signal \$PPID"):$system_path" ESTAFETTE_INSTALL_DIR="$interrupted/new/bin" >/dev/null 2>&1 || true
+        expect_to_hold "$interrupted" ''
+    done
     shell=sh
     printed=$(cat "$scratch/rights")
     [ "$printed" = drwx------ ] || report_failure 'the programs unpacked where the person alone has rights'
@@ -77,7 +91,7 @@ main() {
     expect_refusal "no directory could be made in $full/new/bin (mktemp: No space left on device), so nothing was installed; mend that, or set ESTAFETTE_INSTALL_DIR to another directory, and run this again." "PATH=$(machine_whose mktemp "echo 'mktemp: No space left on device' >&2; exit 1"):$system_path" ESTAFETTE_INSTALL_DIR="$full/new/bin"
     expect_to_hold "$full" ''
 
-    expect_refusal "estafette-$version-.*\.tar\.gz could not be unpacked (tar: gzip: Cannot exec), so nothing was installed; mend that and run this again." "PATH=$(machine_whose tar "echo 'tar: gzip: Cannot exec' >&2; exit 2"):$system_path" ESTAFETTE_INSTALL_DIR="$full/new/bin"
+    expect_refusal "estafette-$version-.*\.tar\.gz could not be unpacked (tar: gzip: Cannot exec), so nothing was installed; check the disk space, or mend what is named here, and run this again." "PATH=$(machine_whose tar "echo 'tar: gzip: Cannot exec' >&2; exit 2"):$system_path" ESTAFETTE_INSTALL_DIR="$full/new/bin"
 
     expect_refusal "file://$releases/download/v0.0.0/SHA256SUMS could not be downloaded (curl: (37) .*), so nothing was installed; check the version, the connection and the disk space, and run this again." PATH=$system_path ESTAFETTE_VERSION=0.0.0 ESTAFETTE_INSTALL_DIR="$full/new/bin"
 

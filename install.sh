@@ -53,11 +53,11 @@ main() {
         while [ "$emptied" != "$standing" ] && { [ ! -e "$emptied" ] || rmdir "$emptied" 2>/dev/null; }; do emptied=$(dirname "$emptied"); done
     }
     trap clear_up EXIT
-    trap '' HUP INT PIPE TERM
+    trap '' HUP INT PIPE QUIT TERM
     made=$(mkdir -p "$directory" 2>&1 && mktemp -d "$directory/.estafette-install.XXXXXX" 2>&1) ||
         refuse "no directory could be made in $directory ($(what_was_said $? "$made")), so nothing was installed; mend that, or set ESTAFETTE_INSTALL_DIR to another directory, and run this again."
     scratch=$directory/.estafette-install.${made##*/.estafette-install.}
-    trap 'exit 1' HUP INT PIPE TERM
+    trap 'exit 1' HUP INT PIPE QUIT TERM
     fetch() { # address, file name
         failure=$(curl -fsSL -o "$scratch/$2" "$1" 2>&1) ||
             refuse "$1 could not be downloaded ($(what_was_said $? "$failure")), so nothing was installed; check the version, the connection and the disk space, and run this again."
@@ -81,7 +81,7 @@ main() {
     set -- $($sum "$scratch/$archive")
     [ "${1:-}" = "$expected" ] || refuse "$archive has the sum ${1:-none} where the release lists $expected, so nothing was installed; run this again, and report it if it repeats."
     failure=$(tar -xzof "$scratch/$archive" -C "$scratch" 2>&1) ||
-        refuse "$archive could not be unpacked ($(what_was_said $? "$failure")), so nothing was installed; mend that and run this again."
+        refuse "$archive could not be unpacked ($(what_was_said $? "$failure")), so nothing was installed; check the disk space, or mend what is named here, and run this again."
     unpacked=$scratch/${archive%.tar.gz}
     failure=$("$unpacked/estafette" --help 2>&1 >/dev/null) ||
         refuse "the downloaded estafette does not run in $directory ($(what_was_said $? "$failure")), so nothing was installed; where this directory lets no program run, set ESTAFETTE_INSTALL_DIR to one that does; otherwise use Linux with glibc 2.35 or newer, or $from_source."
