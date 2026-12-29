@@ -213,7 +213,7 @@ struct TakenRecord {
     ends_a_silence: bool,
 }
 
-/// The known hosts of spec 3.8, with the newest record `ts` held for each and where they are kept, shared by the presence loop and the stopping session.
+/// The known hosts of spec 3.8, one entry for each from which all that judges a host is read, and where they are kept, shared by the presence loop and the stopping session.
 pub struct KnownHosts {
     held: Mutex<HeldHosts>,
 }
