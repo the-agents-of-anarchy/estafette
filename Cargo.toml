@@ -10,6 +10,7 @@ nix = { version = "=0.32.0", default-features = false }
 notify = { version = "=8.2.2", default-features = false, features = ["macos_kqueue"] }
 
 [patch.crates-io]
+iroh = { path = "vendor/iroh" }
 iroh-gossip = { path = "vendor/iroh-gossip" }
 
 [profile.release]
