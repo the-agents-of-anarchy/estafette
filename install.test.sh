@@ -28,8 +28,24 @@ main() {
     either_harness='Next: connect Claude Code or pi and open two sessions'
     expect "$either_harness, as https://github.com/the-agents-of-anarchy/estafette#start shows." PATH=$system_path
 
+    plugin_update_line='If you use the Claude Code plugin, update it too, or messages can be held unseen: claude plugin marketplace update estafette && claude plugin update estafette@estafette'
+    for program in estafette estafette-bridge-claude; do
+        write_program "$scratch/only-$program/$program"
+        expect_last_line "$plugin_update_line" PATH=$system_path ESTAFETTE_INSTALL_DIR="$scratch/only-$program"
+    done
+
+    first=$scratch/first
+    expect_no_word_of_the_plugin 0 "Installed estafette $version: estafette and estafette-bridge-claude are in $first." PATH=$system_path ESTAFETTE_INSTALL_DIR="$first"
+    expect_last_line "$plugin_update_line" PATH=$system_path ESTAFETTE_INSTALL_DIR="$first"
+
+    broken=$scratch/broken
+    write_program "$broken/estafette"
+    write_program "$broken/estafette-bridge-claude"
+    ln -s "$scratch/no-such-directory/file" "$broken/.estafette-bridge-claude.new"
+    expect_no_word_of_the_plugin 1 "estafette install: estafette-bridge-claude could not be put into $broken, so free some disk space and run this again." PATH=$system_path ESTAFETTE_INSTALL_DIR="$broken"
+
     [ "$failures" -eq 0 ] || exit 1
-    printf 'install.sh names the file for the PATH line, and Claude Code or pi in its last line\n'
+    printf 'install.sh names the file for the PATH line, Claude Code or pi in its next step, and the plugin update after a replacement only\n'
 }
 
 uname_of() {
@@ -61,13 +77,41 @@ sum_of() {
     if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d ' ' -f 1
 }
 
+run_installer() {
+    env -i HOME="$home" ESTAFETTE_RELEASES_URL="file://$releases" "$@" sh "$installer"
+}
+
+report_failure() {
+    failures=$((failures + 1))
+    printf 'expected %s\nprinted:\n%s\n\n' "$1" "$printed" >&2
+}
+
 expect() {
     expected=$1
     shift
-    printed=$(env -i HOME="$home" ESTAFETTE_RELEASES_URL="file://$releases" "$@" sh "$installer" 2>&1) || true
+    printed=$(run_installer "$@" 2>&1) || true
     printf '%s\n' "$printed" | grep -qxF -e "$expected" && return
-    failures=$((failures + 1))
-    printf 'expected: %s\nprinted:\n%s\n\n' "$expected" "$printed" >&2
+    report_failure "the line: $expected"
+}
+
+expect_last_line() {
+    expected=$1
+    shift
+    status=0
+    printed=$(run_installer "$@") || status=$?
+    [ "$status" -eq 0 ] && [ "$(printf '%s\n' "$printed" | tail -n 1)" = "$expected" ] && return
+    report_failure "exit 0 and, last on stdout: $expected"
+}
+
+expect_no_word_of_the_plugin() {
+    expected_status=$1
+    expected=$2
+    shift 2
+    status=0
+    printed=$(run_installer "$@" 2>&1) || status=$?
+    [ "$status" -eq "$expected_status" ] && printf '%s\n' "$printed" | grep -qxF -e "$expected" &&
+        ! printf '%s\n' "$printed" | grep -qF -e 'claude plugin' && return
+    report_failure "exit $expected_status, no word of the plugin, and the line: $expected"
 }
 
 main

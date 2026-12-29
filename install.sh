@@ -69,7 +69,9 @@ main() {
     fi
 
     { mkdir -p "$directory" && [ -w "$directory" ]; } 2>/dev/null || refuse "$directory cannot be written to, so set ESTAFETTE_INSTALL_DIR to a directory you own and run this again."
+    replaced=
     for program in estafette estafette-bridge-claude; do
+        [ ! -e "$directory/$program" ] || replaced=yes
         # A copy renamed into place replaces a program that is running.
         { cp "$unpacked/$program" "$directory/.$program.new" && mv -f "$directory/.$program.new" "$directory/$program"; } ||
             refuse "$program could not be put into $directory, so free some disk space and run this again."
@@ -94,6 +96,7 @@ main() {
         *) printf '%s is not on your PATH%s; add this line to %s: export PATH="%s:$PATH"\n' "$directory" "${others:+, so your shell runs $others instead of what was just installed}" "$profile" "$directory" ;;
     esac
     printf 'Next: connect Claude Code or pi and open two sessions, as %s#start shows.\n' "$repository"
+    [ -z "$replaced" ] || printf 'If you use the Claude Code plugin, update it too, or messages can be held unseen: claude plugin marketplace update estafette && claude plugin update estafette@estafette\n'
 }
 
 main
