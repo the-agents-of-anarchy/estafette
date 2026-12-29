@@ -1269,7 +1269,7 @@ impl PresenceLoop {
             }
             Wake::RelayLossDue => self.take_lost_relays().await,
             Wake::RelayLookDue => self.begin_due_relay_looks(),
-            Wake::RelayLookEnded(answers) => self.take_relay_answers(&answers).await,
+            Wake::RelayLookEnded(answers) => self.take_answers_of_relays_down(answers).await,
             Wake::RebindDue(cause) => return self.rebind(cause).await,
             Wake::LookEnded(look) => return self.take_look(look).await,
             Wake::MemberJoinDue => self.ask_members_to_join().await,

@@ -329,7 +329,8 @@ impl PresenceLoop {
         mut self: Box<Self>,
         EndedLook { began_at, answers }: EndedLook,
     ) -> ControlFlow<(), Box<Self>> {
-        self.take_relay_answers(&answers).await;
+        self.judge_the_relays_by(&answers);
+        self.have_the_relay_map_follow_the_hosts().await;
         let (due, cause) = self.rebinding.next_rebind();
         if !self.may_rebind() || self.monotonic.world_now() < due {
             return ControlFlow::Continue(self);
@@ -493,9 +494,13 @@ impl PresenceLoop {
         }
     }
 
-    /// Judges the relays by what a look found, which the relay map follows at once.
-    pub(super) async fn take_relay_answers(&self, answers: &RelayAnswers) {
-        self.judge_the_relays_by(answers);
+    /// Puts each relay that answered a look at one that was down back in use, which the relay map follows at once; one that did not answer stays as it is, in use where a later look was answered meanwhile.
+    pub(super) async fn take_answers_of_relays_down(&self, answers: RelayAnswers) {
+        let answered: RelayAnswers = answers
+            .into_iter()
+            .filter(|(_relay, answered)| *answered)
+            .collect();
+        self.judge_the_relays_by(&answered);
         self.have_the_relay_map_follow_the_hosts().await;
     }
 
@@ -5155,6 +5160,26 @@ pub(super) mod tests {
         drop(scratch);
     }
 
+    /// Spec/each-host-is-known-by-itself.md, points 2 and 3: a look that ran out of time after a later one was answered takes the relay down no more.
+    #[tokio::test]
+    async fn each_host_is_known_by_itself_3_a_look_that_fails_once_a_later_one_was_answered_leaves_the_relay_in_use()
+     {
+        let scratch = Scratch::new("looks-crossed").await;
+        let (presence_loop, _held_by_a_look) =
+            loop_whose_relays_are_down(&scratch, &[(LIVE_HOST_SEED, LIVE_RELAY)], |_relay| true)
+                .await;
+        let relay = relay_url(LIVE_RELAY);
+
+        for later_then_earlier in [true, false] {
+            presence_loop
+                .take_answers_of_relays_down(vec![(relay.clone(), later_then_earlier)])
+                .await;
+
+            assert!(presence_loop.endpoint.relay_map().contains(&relay));
+        }
+        drop(scratch);
+    }
+
     /// A member's loop, not yet running, on a clock that stands, that knows a host at each relay and lost them all, and what its looks hold as long as they are under way.
     async fn loop_whose_relays_are_down(
         scratch: &Scratch,
@@ -5218,7 +5243,7 @@ pub(super) mod tests {
         )
         .await
         .or_fail_the_test();
-        presence_loop.take_relay_answers(&answers).await;
+        presence_loop.take_answers_of_relays_down(answers).await;
 
         let relay_map = presence_loop.endpoint.relay_map();
         assert!(relay_map.contains(&relay_url(LIVE_RELAY)));
