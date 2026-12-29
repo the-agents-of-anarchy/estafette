@@ -277,7 +277,7 @@ A container needs two strings and a way out to the web. The invitation brings it
 
    ```sh
    (umask 077 && estafette network show-invitation local > ~/estafette-ben/invitation) &&
-   docker run -it --mount "type=bind,source=$HOME/estafette-ben,target=/estafette,readonly" --tmpfs /root/.config/estafette:mode=700 'your-image'
+   docker run -it --mount "type=bind,source=$HOME/estafette-ben,target=/estafette,readonly" --tmpfs /root/.config/estafette:mode=700 'your-image' bash
    ```
 
    For the user `dev`, write `--tmpfs /home/dev/.config/estafette:mode=700,uid=1000,gid=1000` in place of the `--tmpfs` there. It keeps in memory the network's file, which a session writes with the network's secret in it.
