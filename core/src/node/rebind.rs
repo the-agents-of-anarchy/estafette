@@ -2574,18 +2574,17 @@ pub(super) mod tests {
         .await
         .or_fail_the_test();
         asking_clock.move_forward(SPEC_DEAF_TIMEOUT);
-        let ask_at_the_rebinds_join = request_seq(
-            witness
-                .payload_where(
-                    REBINDS_JOIN_ONCE_DEAF_WITHIN,
-                    presence_request_by(SECOND_SEED),
-                )
-                .await,
-        );
-        witness
-            .payload_where(PAYLOAD_WAIT, presence_from(FIRST_SEED))
+        let ask_at_the_rebinds_join = recorded_seq(
+            &recorded_until(
+                &mut asking_events,
+                PAYLOAD_BROADCAST,
+                |fields| fields.contains(&(KIND, serde_json::Value::from(PRESENCE_REQUEST_KIND))),
+                REBINDS_JOIN_ONCE_DEAF_WITHIN,
+            )
             .await
-            .expect("a Presence from the first member on the witness's topic");
+            .or_fail_the_test()
+            .1,
+        );
         let (before_the_answering_member_took_the_ask, _ask) = recorded_until(
             &mut answering_events,
             PAYLOAD_ACCEPTED,
@@ -2597,7 +2596,30 @@ pub(super) mod tests {
         )
         .await
         .or_fail_the_test();
+        let answer = recorded_seq(
+            &recorded_until(
+                &mut answering_events,
+                PAYLOAD_BROADCAST,
+                |fields| fields.contains(&(KIND, serde_json::Value::from(PRESENCE_KIND))),
+                PAYLOAD_WAIT,
+            )
+            .await
+            .or_fail_the_test()
+            .1,
+        );
+        let (mut is_ask_heard, mut is_answer_heard) = (false, false);
+        let both_in_either_order = witness
+            .payload_where(PAYLOAD_WAIT, |payload| {
+                is_ask_heard |= matches!(payload, Payload::PresenceRequest(request) if request.requester == card(SECOND_SEED) && request.seq == ask_at_the_rebinds_join);
+                is_answer_heard |= matches!(payload, Payload::Presence(presence) if presence.card == card(FIRST_SEED) && presence.seq == answer);
+                is_ask_heard && is_answer_heard
+            })
+            .await;
 
+        assert!(
+            both_in_either_order.is_ok(),
+            "on the witness's topic, the ask at the rebind's join heard: {is_ask_heard}, the first member's answer to it heard: {is_answer_heard}"
+        );
         assert!(request_seq(first_ask) < ask_at_the_rebinds_join);
         assert_eq!(
             rebinds_among(&before_the_answering_member_took_the_ask),
@@ -2666,6 +2688,13 @@ pub(super) mod tests {
             panic!("a Presence was expected");
         };
         ToldPublicFacts::of(&presence.public).joined_ms
+    }
+
+    /// The seq of the payload a recorded event tells of.
+    fn recorded_seq(fields: &EventFields) -> u64 {
+        crate::net::direct::tests::field(fields, SEQ)
+            .and_then(serde_json::Value::as_u64)
+            .expect("the seq of the payload the event tells of")
     }
 
     fn request_seq(payload: Result<Payload, WaitMissed>) -> u64 {
