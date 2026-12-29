@@ -377,8 +377,22 @@ the_server_of_a_resumed_session_was_given_no_name() {
   [ -n "$(name_for_the_server)" ] && the_server_of_claude_code_starts_in_time "$1" && [ -z "$(name_of_the_server_of_claude_code "$1")" ]
 }
 
+a_name_is_kept_for_the_key_at_hand() {
+  key_mark=$(mark_of_the_key_at_hand) || return 1
+  for record_file in "$names_directory"/*; do
+    [ -f "$record_file" ] || continue
+    { read -r name_line; read -r key_mark_line || key_mark_line=; } <"$record_file"
+    [ "$key_mark_line" != "$key_mark" ] || return 0
+  done
+  return 1
+}
+
 the_forked_conversation_may_be_of_a_member() {
-  [ -z "$1" ] || [ -n "$(name_kept_for_the_key_at_hand "$1")" ]
+  if [ -n "$1" ]; then
+    [ -n "$(name_kept_for_the_key_at_hand "$1")" ]
+  else
+    a_name_is_kept_for_the_key_at_hand
+  fi
 }
 
 what_a_session_is_told() {

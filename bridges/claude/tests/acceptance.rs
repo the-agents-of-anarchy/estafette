@@ -6724,6 +6724,42 @@ fn one_plugin_a_harness_21_a_conversation_moved_to_a_new_claude_code_is_told_tha
     }
 }
 
+/// A fork that Claude Code left no word of the session before says nothing where no name was ever kept here, or only one kept for another key than the one at hand.
+#[test]
+fn one_plugin_a_harness_21_a_moved_conversation_is_told_of_a_join_only_where_a_name_is_kept_for_the_key_at_hand()
+ {
+    let goes_on = one_line(&[TOLD_THAT_THE_CONVERSATION_GOES_ON]);
+    let never_joined = None;
+    for (joined_with, at_hand, told) in [
+        (never_joined, None, ""),
+        (never_joined, Some(SECRET_DIGITS), ""),
+        (Some(None), Some(SECRET_DIGITS), ""),
+        (Some(Some(SECRET_DIGITS)), None, ""),
+        (Some(Some(SECRET_DIGITS)), Some(ANOTHER_KEYS_DIGITS), ""),
+        (Some(Some(SECRET_DIGITS)), Some(SECRET_DIGITS), &goes_on),
+        (Some(None), None, &goes_on),
+    ] {
+        let mut machine = PluginMachine::new().unwrap();
+        if let Some(key) = joined_with {
+            machine.claude_code = ClaudeCode::AnotherProcess;
+            machine.hands_the_key(key);
+            machine.joined_as(SESSION, "anna").unwrap();
+            machine.claude_code = ClaudeCode::ThisProcess;
+        }
+        machine.hands_the_key(at_hand);
+
+        assert_eq!(
+            machine
+                .told_at_the_start_of(CLEARED_SESSION, "fork")
+                .unwrap(),
+            told,
+            "joined with a key: {:?}, at hand: {:?}",
+            joined_with.map(|key| key.is_some()),
+            at_hand.is_some()
+        );
+    }
+}
+
 const CLOCK_PROGRAM: &str = "date";
 /// The clock of a test: the whole seconds in the tenths that its pauses have moved it on by.
 const CLOCK_OF_A_TEST: &str = r#"#!/bin/sh
