@@ -389,10 +389,16 @@ test("a message that reached the server before the extension found it goes on", 
 
 test("a session that is left waits no longer for a server that does not end than pi lets one", async (t) => {
   const { scene, server } = await meeting(t);
-  server.deliver("anna", "one");
-  scene.pi.endServer = () => setImmediate(() => scene.runOutOfPatience());
+  const takenBack = new Happening();
+  scene.pi.endServer = takenBack.happen;
 
-  await scene.replaceSession("new");
+  const replaced = scene.replaceSession("new");
+  await takenBack.within(EVENT_WITHIN_MS, "the extension takes its server back");
+  server.deliver("anna", "one");
+  server.writeRaw("no message\n");
+  await scene.pi.until("the extension has read the message, by telling of the line behind it", () => scene.warnings().length === 1);
+  scene.runOutOfPatience();
+  await replaced;
   await server.end();
 
   await scene.look();
