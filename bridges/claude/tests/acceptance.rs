@@ -764,7 +764,7 @@ const PROGRAMS_OF_THE_PLUGIN_SCRIPT: [&str; 17] = [
     "mkdir",
     "mv",
     "nohup",
-    "readlink",
+    PROCESS_LIST_PROGRAM,
     "rm",
     "sed",
     "sha256sum",
@@ -772,6 +772,11 @@ const PROGRAMS_OF_THE_PLUGIN_SCRIPT: [&str; 17] = [
     BOOT_MARK_PROGRAM,
     "tr",
 ];
+const PROCESS_LIST_PROGRAM: &str = "ps";
+/// Reads every file as the system's `cat` does but the status file of a process, as on a machine that has none.
+const CAT_WHERE_NO_PROCESS_HAS_A_STATUS_FILE: &str =
+    "#!/bin/sh\ncase \"$1\" in /proc/*/stat) exit 1 ;; esac\nexec /bin/cat \"$@\"\n";
+const STAND_IN_FOR_CAT: &str = "cat-of-a-stand-in";
 /// The program that tells on a Mac by which mark its present start is known.
 const BOOT_MARK_PROGRAM: &str = "sysctl";
 /// Tells a made-up mark of the machine's start, whatever it is asked, since a system may have no such program where programs are looked for.
@@ -868,6 +873,14 @@ fn search_path_of_stand_ins(
             digest if PROGRAMS_THAT_MAKE_A_DIGEST.contains(&digest) => {
                 install_program(fixture, STAND_IN_FOR_A_DIGEST, MAKES_A_DIGEST)?;
                 directory.join(STAND_IN_FOR_A_DIGEST)
+            }
+            "cat" => {
+                install_program(
+                    fixture,
+                    STAND_IN_FOR_CAT,
+                    CAT_WHERE_NO_PROCESS_HAS_A_STATUS_FILE,
+                )?;
+                directory.join(STAND_IN_FOR_CAT)
             }
             BOOT_MARK_PROGRAM => {
                 install_program(fixture, STAND_IN_FOR_A_BOOT_MARK, TELLS_A_BOOT_MARK)?;
@@ -2740,38 +2753,49 @@ enum ClaudeCode {
     AnotherProcess,
     /// One of this process's id on another machine that shares the plugin's data directory.
     OnAnotherMachine,
-    /// One of this process's id in a container that shares the machine's start and the plugin's data directory.
-    InAContainer,
+    /// One of this process's id that started at another moment of the machine's present start: a container beside or after another, or an id used again.
+    StartedApartWithTheSameId,
 }
 
 impl ClaudeCode {
     const fn boot_mark(self) -> &'static str {
         match self {
-            Self::ThisProcess | Self::AnotherProcess | Self::InAContainer => {
+            Self::ThisProcess | Self::AnotherProcess | Self::StartedApartWithTheSameId => {
                 "6f1c0a52-1d3b-4f7e-9c04-2b8a5d9e7f10"
             }
             Self::OnAnotherMachine => "b7a94e31-58c2-4a6d-8f15-0c3e9d2b6a47",
         }
     }
 
-    const fn process_namespace(self) -> &'static str {
+    const fn process_start(self) -> &'static str {
         match self {
-            Self::ThisProcess | Self::AnotherProcess | Self::OnAnotherMachine => "4026531836",
-            Self::InAContainer => "4026532601",
+            Self::ThisProcess | Self::AnotherProcess | Self::OnAnotherMachine => "4811",
+            Self::StartedApartWithTheSameId => "90277",
         }
     }
 
     const BOOT_MARK: &str = "BOOT_MARK";
     const TELL_THE_BOOT_MARK: &str =
         "#!/bin/sh\n[ \"$*\" = '-n kern.bootsessionuuid' ] && printf '%s\\n' \"$BOOT_MARK\"\n";
-    const PROCESS_NAMESPACE: &str = "PROCESS_NAMESPACE";
-    const TELL_THE_PROCESS_NAMESPACE: &str = "#!/bin/sh\n[ \"$*\" = /proc/self/ns/pid ] && printf 'pid:[%s]\\n' \"$PROCESS_NAMESPACE\"\n";
+    const PROCESS_START: &str = "PROCESS_START";
+    /// Answers for the status file of a process as a Linux does where the machine is one, with a name that holds brackets, and reads every other file.
+    const TELL_THE_START_IN_A_STATUS_FILE: &str = r#"#!/bin/sh
+case "$1" in
+/proc/*/stat)
+  [ "$STARTS_STAND_IN_A_STATUS_FILE" = yes ] || exit 1
+  printf '1 (claude (a) code) S 0 1 1 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 %s 0 0\n' "$PROCESS_START"
+  ;;
+*) exec /bin/cat "$@" ;;
+esac
+"#;
+    /// Tells when a process started as `ps` does, in words around the moment that the machine has for it.
+    const TELL_THE_START_TO_PS: &str = "#!/bin/sh\n[ \"$1 $2 $3\" = '-o lstart= -p' ] && printf 'Mon Dec 29 %s 2026\\n' \"$PROCESS_START\"\n";
 
     /// The command as this Claude Code runs it.
     fn running(self, command: &Command) -> Command {
         let mut run = Command::new(SHELL);
         match self {
-            Self::ThisProcess | Self::OnAnotherMachine | Self::InAContainer => {
+            Self::ThisProcess | Self::OnAnotherMachine | Self::StartedApartWithTheSameId => {
                 run.args(["-c", r#"exec "$@""#])
             }
             Self::AnotherProcess => run.args(["-c", r#""$@"; exit $?"#]),
@@ -2786,7 +2810,7 @@ impl ClaudeCode {
                     .filter_map(|(name, held)| Some((name, held?))),
             )
             .env(Self::BOOT_MARK, self.boot_mark())
-            .env(Self::PROCESS_NAMESPACE, self.process_namespace())
+            .env(Self::PROCESS_START, self.process_start())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         run
@@ -2801,10 +2825,20 @@ fn fields_of_an_answered_join(asked: &str, answer: &str) -> String {
     )
 }
 
+/// Where a machine tells when a process of it started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StartsToldBy {
+    AStatusFile,
+    Ps,
+}
+
+const STARTS_STAND_IN_A_STATUS_FILE: &str = "STARTS_STAND_IN_A_STATUS_FILE";
+
 /// A machine whose Claude Code has the plugin, with an `estafette` that tells its arguments.
 struct PluginMachine {
     fixture: Fixture,
     claude_code: ClaudeCode,
+    starts_told_by: StartsToldBy,
     /// What `CLAUDE_PLUGIN_DATA` holds, where Claude Code sets it.
     data_directory_told: Option<PathBuf>,
     has_a_messaging_socket: bool,
@@ -2822,12 +2856,18 @@ impl PluginMachine {
         )?;
         install_program(&fixture, BRIDGE_PROGRAM, BRIDGE_THAT_TELLS_ITS_ARGUMENTS)?;
         install_program(&fixture, BOOT_MARK_PROGRAM, ClaudeCode::TELL_THE_BOOT_MARK)?;
-        install_program(&fixture, "readlink", ClaudeCode::TELL_THE_PROCESS_NAMESPACE)?;
+        install_program(&fixture, "cat", ClaudeCode::TELL_THE_START_IN_A_STATUS_FILE)?;
+        install_program(
+            &fixture,
+            PROCESS_LIST_PROGRAM,
+            ClaudeCode::TELL_THE_START_TO_PS,
+        )?;
         fs::create_dir(Self::working_directory_under(&fixture.root))?;
         Ok(Self {
             data_directory_told: Some(Self::plugin_data_under(&fixture.root)),
             fixture,
             claude_code: ClaudeCode::ThisProcess,
+            starts_told_by: StartsToldBy::AStatusFile,
             has_a_messaging_socket: true,
             persons_variables: Vec::new(),
         })
@@ -2856,7 +2896,12 @@ impl PluginMachine {
 
     /// The variables by which Claude Code tells what it starts for the session of that session and of the plugin's data directory.
     fn variables_of(&self, session: &str) -> Vec<(&'static str, OsString)> {
+        let in_a_status_file = match self.starts_told_by {
+            StartsToldBy::AStatusFile => "yes",
+            StartsToldBy::Ps => "no",
+        };
         std::iter::once((SESSION_ID, session.into()))
+            .chain([(STARTS_STAND_IN_A_STATUS_FILE, in_a_status_file.into())])
             .chain(
                 self.data_directory_told
                     .iter()
@@ -3162,7 +3207,7 @@ fn one_plugin_a_harness_18_two_sessions_cleared_at_once_each_keep_their_own_name
     for other_claude_code in [
         ClaudeCode::AnotherProcess,
         ClaudeCode::OnAnotherMachine,
-        ClaudeCode::InAContainer,
+        ClaudeCode::StartedApartWithTheSameId,
     ] {
         let mut machine = PluginMachine::new().unwrap();
         for (session, name) in [(SESSION, "anna"), (OTHER_SESSION, "ben")] {
@@ -3321,10 +3366,13 @@ fn one_plugin_a_harness_18_without_a_data_directory_the_plugin_reaches_for_no_fi
 impl PluginMachine {
     /// Where the plugin keeps the name of the server that a Claude Code of this process's id runs.
     fn server_file_of(&self, claude_code: ClaudeCode) -> PathBuf {
+        let start = match self.starts_told_by {
+            StartsToldBy::AStatusFile => claude_code.process_start().to_owned(),
+            StartsToldBy::Ps => format!("MonDec29{}2026", claude_code.process_start()),
+        };
         self.plugin_data().join("servers").join(format!(
-            "{}-{}-{}",
+            "{}-{start}-{}",
             claude_code.boot_mark(),
-            claude_code.process_namespace(),
             std::process::id()
         ))
     }
@@ -4185,7 +4233,7 @@ impl PluginMachine {
 fn one_plugin_a_harness_18_what_is_kept_of_a_claude_code_is_forgotten_once_that_one_is_long_gone() {
     let mut machine = PluginMachine::new().unwrap();
     machine.joined_as(SESSION, "anna").unwrap();
-    machine.claude_code = ClaudeCode::InAContainer;
+    machine.claude_code = ClaudeCode::StartedApartWithTheSameId;
     machine.arguments_of_the_server_of(SESSION).unwrap();
     let of_running_ones = machine.files_of_claude_codes().unwrap();
     machine.claude_code = ClaudeCode::AnotherProcess;
@@ -4598,7 +4646,7 @@ const PROGRAMS_A_MACHINE_STANDS_IN_FOR: [&str; 4] = [
     ESTAFETTE_PROGRAM,
     BRIDGE_PROGRAM,
     BOOT_MARK_PROGRAM,
-    "readlink",
+    PROCESS_LIST_PROGRAM,
 ];
 /// More of an invitation than a pipe holds, so that whoever writes it into one stays until it is read.
 const REPEATS_OF_AN_INVITATION_LONGER_THAN_A_PIPE: usize = 10_000;
@@ -4622,7 +4670,7 @@ impl PluginMachine {
         }
         for (program, stand_in) in [
             (BOOT_MARK_PROGRAM, ClaudeCode::TELL_THE_BOOT_MARK),
-            ("readlink", ClaudeCode::TELL_THE_PROCESS_NAMESPACE),
+            (PROCESS_LIST_PROGRAM, ClaudeCode::TELL_THE_START_TO_PS),
         ] {
             let answering =
                 stand_in.replace("#!/bin/sh\n", TELLS_WHAT_IT_AND_THOSE_BESIDE_IT_WERE_GIVEN);
@@ -6511,6 +6559,8 @@ const NODE_NAME_PROGRAM: &str = "uname";
 /// Tells the node name that a file in the home directory holds.
 const TELLS_THE_NODE_NAME: &str = "#!/bin/sh\nexec cat \"$HOME/node-name\"\n";
 const NODE_NAME_FILE: &str = "node-name";
+/// The start is the 22nd field of a process's status file, and the field after its name is the 3rd.
+const FIELDS_BETWEEN_A_NAME_AND_ITS_START: usize = 19;
 
 #[test]
 fn one_plugin_a_harness_21_a_session_finds_its_server_after_the_machines_node_name_has_changed() {
@@ -6546,12 +6596,34 @@ fn mark_of_this_start_of_the_machine() -> io::Result<String> {
     Ok(told.trim().to_owned())
 }
 
+/// When this process started, as its own system tells it: the ticks since the boot, or the moment in letters and digits.
+fn start_of_this_process() -> io::Result<String> {
+    if cfg!(target_os = "linux") {
+        let status = fs::read_to_string("/proc/self/stat")?;
+        let after_the_name = status.rsplit_once(") ").map_or("", |(_, rest)| rest);
+        return Ok(after_the_name
+            .split(' ')
+            .nth(FIELDS_BETWEEN_A_NAME_AND_ITS_START)
+            .unwrap_or_default()
+            .to_owned());
+    }
+    let told = Command::new("/bin/ps")
+        .args(["-o", "lstart=", "-p", &std::process::id().to_string()])
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC0")
+        .output_within(COMMAND_ENDS_WITHIN)?;
+    Ok(String::from_utf8_lossy(&told.stdout)
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect())
+}
+
 /// The note of a running server stands under what stays as long as the machine is up, asked of the system itself.
 #[test]
 fn one_plugin_a_harness_21_a_server_is_noted_under_the_mark_of_the_machines_present_start() {
     let machine = PluginMachine::new().unwrap();
     let installed = installed_programs_of(&machine.fixture).unwrap();
-    for stand_in in [BOOT_MARK_PROGRAM, "readlink"] {
+    for stand_in in [BOOT_MARK_PROGRAM, "cat", PROCESS_LIST_PROGRAM] {
         fs::remove_file(installed.join(stand_in)).unwrap();
     }
 
@@ -6562,11 +6634,10 @@ fn one_plugin_a_harness_21_a_server_is_noted_under_the_mark_of_the_machines_pres
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     let mark = mark_of_this_start_of_the_machine().unwrap();
+    let start = start_of_this_process().unwrap();
     assert_ne!(mark, "");
-    assert!(
-        matches!(noted.as_slice(), [name] if name.starts_with(&format!("{mark}-"))),
-        "{noted:?} under {mark}"
-    );
+    assert_ne!(start, "");
+    assert_eq!(noted, [format!("{mark}-{start}-{}", std::process::id())]);
 }
 
 /// A conversation that Claude Code moves into a new process goes on under a new id, beside a server that was given no name, whether or not that server has started.
@@ -6622,12 +6693,20 @@ fn told_and_looks_of_a_resume(starts: ServerStarts) -> io::Result<(String, usize
     machine.claude_code = ClaudeCode::AnotherProcess;
     machine.joined_as(SESSION, "anna")?;
     machine.claude_code = ClaudeCode::ThisProcess;
-    install_program(&machine.fixture, CLOCK_PROGRAM, CLOCK_OF_A_TEST)?;
-    let home = machine.fixture.root.join(common::HOME_DIRECTORY);
-    let note = machine.server_file_of(ClaudeCode::ThisProcess);
     if !matches!(starts, ServerStarts::Never) {
         machine.arguments_of_the_server_of(FOURTH_SESSION)?;
     }
+    told_and_looks_as_the_session_is_resumed(&mut machine, starts)
+}
+
+/// What the session resumed on the machine is told, and how often it looks at the clock, where the server of its own Claude Code, noted already, is to be seen so.
+fn told_and_looks_as_the_session_is_resumed(
+    machine: &mut PluginMachine,
+    starts: ServerStarts,
+) -> io::Result<(String, usize)> {
+    install_program(&machine.fixture, CLOCK_PROGRAM, CLOCK_OF_A_TEST)?;
+    let home = machine.fixture.root.join(common::HOME_DIRECTORY);
+    let note = machine.server_file_of(machine.claude_code);
     if let ServerStarts::AtLook(look) = starts {
         fs::rename(&note, home.join(NOTE_TO_COME_FILE))?;
         machine.persons_variables = vec![
@@ -6765,4 +6844,48 @@ fn one_plugin_a_harness_21_the_program_built_beside_this_plugin_takes_a_handed_k
         machine.told_at_the_start_of(SESSION, NEW_SESSION).unwrap(),
         ""
     );
+}
+
+/// A Claude Code that comes after another of the same id in the same start of the machine finds none of its notes, so a fork before the server's note is told that it has not joined.
+#[test]
+fn one_plugin_a_harness_21_a_fork_is_told_it_has_not_joined_though_an_earlier_claude_code_of_the_same_id_did()
+ {
+    for starts_told_by in [StartsToldBy::AStatusFile, StartsToldBy::Ps] {
+        let mut machine = PluginMachine::new().unwrap();
+        machine.starts_told_by = starts_told_by;
+        machine.joined_as(SESSION, "anna").unwrap();
+
+        machine.claude_code = ClaudeCode::StartedApartWithTheSameId;
+
+        assert_eq!(
+            machine
+                .told_at_the_start_of(CLEARED_SESSION, "fork")
+                .unwrap(),
+            one_line(&[TOLD_THAT_THE_CONVERSATION_GOES_ON]),
+            "{starts_told_by:?}"
+        );
+    }
+}
+
+/// The note of an earlier Claude Code of the same id, whose server was given no name, is not taken for the one that is still to come.
+#[test]
+fn one_plugin_a_harness_21_a_resume_waits_for_its_own_server_beside_the_note_of_an_earlier_claude_code()
+ {
+    for starts_told_by in [StartsToldBy::AStatusFile, StartsToldBy::Ps] {
+        let mut machine = PluginMachine::new().unwrap();
+        machine.starts_told_by = starts_told_by;
+        machine.claude_code = ClaudeCode::AnotherProcess;
+        machine.joined_as(SESSION, "anna").unwrap();
+        machine.claude_code = ClaudeCode::ThisProcess;
+        machine.arguments_of_the_server_of(FOURTH_SESSION).unwrap();
+        machine.claude_code = ClaudeCode::StartedApartWithTheSameId;
+        machine.arguments_of_the_server_of(SESSION).unwrap();
+
+        assert_eq!(
+            told_and_looks_as_the_session_is_resumed(&mut machine, ServerStarts::AtLook(3))
+                .unwrap(),
+            (String::new(), 3),
+            "{starts_told_by:?}"
+        );
+    }
 }

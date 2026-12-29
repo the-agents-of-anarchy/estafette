@@ -181,10 +181,17 @@ mark_of_this_start_of_the_machine() {
   PATH="$PATH:/usr/sbin" sysctl -n kern.bootsessionuuid 2>/dev/null || cat /proc/sys/kernel/random/boot_id 2>/dev/null
 }
 
+start_of_process() {
+  if status_of_the_process=$(cat "/proc/$1/stat" 2>/dev/null); then
+    set -- ${status_of_the_process##*')' }
+    printf '%s' "${20}"
+  else
+    TZ=UTC0 ps -o lstart= -p "$1" | tr -cd '[:alnum:]'
+  fi
+}
+
 mark_of_claude_code() {
-  process_namespace=$(readlink /proc/self/ns/pid 2>/dev/null)
-  process_namespace=${process_namespace#*'['}
-  printf '%s' "$(mark_of_this_start_of_the_machine)-${process_namespace%']'}-$1"
+  printf '%s' "$(mark_of_this_start_of_the_machine)-$(start_of_process "$1")-$1"
 }
 
 server_file_of_claude_code() {
