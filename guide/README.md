@@ -232,7 +232,7 @@ If you find both running, quit the one you meant to leave. The others may list t
 
 ## Run sessions in containers
 
-A container needs two strings and a way out to the web. The invitation brings it into your network. The key says which member it is. You hand both in from outside, so a container with an empty disk is the same member as the one before it. Two containers need [a host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host), even on one laptop, because sessions that share no machine meet through a host alone. With pi, `ESTAFETTE_KEY`, `ESTAFETTE_INVITATION`, `ESTAFETTE_CARDS_DIR`, and the proxy variables work as told below; the Dockerfile and the `claude` commands are for Claude Code alone.
+A container needs two strings and a way out to the web. The invitation brings it into your network. The key says which member it is. You hand both in from outside, as files, so a container with an empty disk is the same member as the one before it. Two containers need [a host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host), even on one laptop, because sessions that share no machine meet through a host alone. With pi, `ESTAFETTE_KEY`, `ESTAFETTE_INVITATION`, `ESTAFETTE_CARDS_DIR`, and the proxy variables work as told below; the Dockerfile and the `claude` commands are for Claude Code alone.
 
 1. Have a server or a container platform that the internet reaches by a name, because the host needs one. On your own machine, outside any container, install estafette by [step 1 of the front page](https://github.com/the-agents-of-anarchy/estafette#start). If no session has run there, make the network with `estafette network create local`. Then [set up a host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host); where its steps say *laptop*, they mean this machine. An invitation exists only after that, and sessions that run there already must be started again.
 2. Put Claude Code, estafette, and the plugin into the image, as the user who runs the sessions. This Dockerfile does it for `root` and needs no login; another base needs glibc 2.35 or newer, as in Ubuntu 22.04:
@@ -253,11 +253,13 @@ A container needs two strings and a way out to the web. The invitation brings it
    ```dockerfile
    ENV PATH=/home/dev/.local/bin:$PATH CLAUDE_CONFIG_DIR=/home/dev/.claude
    RUN apt-get update && apt-get install -y curl git \
-    && useradd -m dev
+    && useradd -m -u 1000 dev
    USER dev
    WORKDIR /home/dev
-   RUN curl -fsSL https://claude.ai/install.sh | bash \
+   RUN mkdir -p ~/.config && curl -fsSL https://claude.ai/install.sh | bash \
    ```
+
+   On Linux, write your own number, as `id -u` prints it, in place of `1000` here and in the lines for `dev` below, because `dev` must be able to read files that only you can read.
 
    Build the image in the folder of the Dockerfile, and name it, with `docker build -t your-image .`
 
@@ -266,42 +268,49 @@ A container needs two strings and a way out to the web. The invitation brings it
 3. Make a key for the member, once, on your own machine; here the member is `ben`:
 
    ```sh
-   KEY=$(estafette make-key) &&
-   (set -C && umask 077 && printf 'ESTAFETTE_KEY=%s\n' "$KEY" > ~/estafette-ben.env)
+   (umask 077 && KEY=$(estafette make-key) && mkdir ~/estafette-ben && printf '%s\n' "$KEY" > ~/estafette-ben/key)
    ```
 
-   Only you can read the file, and the command does not write over one that is there. Keep a copy where you keep your passwords. The key is the member: with the key and the invitation anybody is `ben`, and without the key `ben` is gone. [A tool that keeps secrets](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#keep-the-key-in-a-tool-for-secrets) can hold it in place of the file.
+   Only you can read the directory and the file, and the command stops where the directory is there already, so it writes over no key. Keep a copy where you keep your passwords. The key is the member: with the key and the invitation anybody is `ben`, and without the key `ben` is gone. [A tool that keeps secrets](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#keep-the-key-in-a-tool-for-secrets) can hold it in place of the file.
 
-4. Hand the invitation and the key to the container. Put your image's name in place of `your-image`:
+4. Put the invitation beside the key, and start the container with the directory mounted read-only. Put your image's name in place of `your-image`:
 
    ```sh
-   INVITATION=$(estafette network show-invitation local) &&
-   ESTAFETTE_INVITATION="$INVITATION" docker run -it --env-file ~/estafette-ben.env -e ESTAFETTE_INVITATION 'your-image'
+   (umask 077 && estafette network show-invitation local > ~/estafette-ben/invitation) &&
+   docker run -it --mount "type=bind,source=$HOME/estafette-ben,target=/estafette,readonly" --tmpfs /root/.config/estafette:mode=700 'your-image'
    ```
 
-   Written in this way, neither string stands in a command line, which other processes of the machine can read, or in your shell's history. On a container platform, set `ESTAFETTE_INVITATION` and `ESTAFETTE_KEY` as secrets; the key is all that follows `=` in the file, from `estafette-key-1:` on. Where Docker needs `sudo`, write `sudo --preserve-env=ESTAFETTE_INVITATION docker` in place of `docker`, because `sudo` drops the variable otherwise.
+   For the user `dev`, write `--tmpfs /home/dev/.config/estafette:mode=700,uid=1000,gid=1000` in place of the `--tmpfs` there. It keeps in memory the network's file, which a session writes with the network's secret in it.
 
-   Claude Code and pi hold `ESTAFETTE_KEY` in their own environment. Their shell tools and every other server they start inherit it, so whoever may run a command in such a session can read the key, as can whoever sees the container's settings. A key is one member's: give each member its own, and share none.
+5. In the container, start the session with both in its environment:
 
-5. Run `claude` in the container. In each new container it asks for your login, unless you hand it one as you do today; it also asks whether you trust the folder, with `No, exit` marked: answer yes, because nothing of the plugin runs before that. Then tell the session: "Join estafette under the name `ben`." No other command comes before that, because Claude Code hands its environment on to the plugin. Leave `CLAUDE_CODE_MCP_ALLOWLIST_ENV` unset in the container: with `1`, the variables do not reach estafette. Say the same in each new container: the others then know the same member, as `ben` and not as `ben-2`.
+   ```sh
+   ESTAFETTE_INVITATION="$(cat /estafette/invitation)" ESTAFETTE_KEY="$(cat /estafette/key)" claude
+   ```
 
-The invitation holds the network's name, its secret, and its hosts, and whoever reads it can join your network. Whoever can see the container's settings can read it, and so can the agent itself. The invitation's secret lies on the container's disk too, in the network's file, so an image made from a used container carries it. In the container, no session writes either string into any output, error, or debug file, and estafette writes the key into no file.
+   Start it in this way every time, also when you resume it (`claude --resume`). In each new container it asks for your login, unless you hand it one as you do today; it also asks whether you trust the folder, with `No, exit` marked: answer yes, because nothing of the plugin runs before that. Then tell the session: "Join estafette under the name `ben`." No other command comes before that, because Claude Code hands its environment on to the plugin. Leave `CLAUDE_CODE_MCP_ALLOWLIST_ENV` unset in the container: with `1`, the variables do not reach estafette. Say the same in each new container: the others then know the same member, as `ben` and not as `ben-2`.
 
-To judge a container before a session starts in it, run `~/.local/bin/estafette doctor local` inside. Its line `key` shows the member's public key, the same in every container that holds this key. `estafette show-peers` and `estafette test-send` read the invitation there too. If the container already holds another network of that name, the start is refused and nothing is written; the message names both ways out.
+Neither string stands in a command line, in a shell's history, in the container's settings, or in the environment of a second terminal there. An image made of a used container holds neither, and not the network's secret either: the directory `/estafette` in it is empty, and the network's file was in memory. Start a container of such an image by steps 4 and 5 too: without the `--tmpfs`, estafette refuses the empty directory that Docker left for it.
 
-With the invitation, estafette starts wherever it can write into `/tmp`; where it cannot write into `~/.config/estafette`, it holds the network in memory, and where it cannot write into `~/.local/share/estafette`, it writes no debug file and makes no card unless `ESTAFETTE_CARDS_DIR` names another directory. A session that is handed its key needs no card. Claude Code starts the plugin only where it can write into `~/.claude/plugins/data`. With `--dangerously-skip-permissions` it must also write into `~/.claude/sessions` and `~/.claude/projects`, or it holds each message until you allow it. For a container whose disk cannot be written, add to `docker run` this line for `root`:
+Where a container platform hands over variables alone, set `ESTAFETTE_INVITATION` and `ESTAFETTE_KEY` as its secrets and run `claude` alone: whoever can look into the container's settings then has both.
+
+Claude Code and pi hold both strings in their own environment. Their shell tools and every other server they start inherit them, so whoever may run a command in such a session can read them, as can whoever may read the mounted files. A key is one member's: give each member its own, and share none.
+
+To judge a container before a session starts in it, write `~/.local/bin/estafette doctor local` in place of `claude` in the line of step 5. Its line `key` shows the member's public key, the same in every container that holds this key. `estafette show-peers` and `estafette test-send` read the invitation too. If the container already holds another network of that name, the start is refused and nothing is written; the message names both ways out.
+
+With the invitation, estafette starts wherever it can write into `/tmp`; where it cannot write into `~/.config/estafette`, it holds the network in memory, and where it cannot write into `~/.local/share/estafette`, it writes no debug file and makes no card unless `ESTAFETTE_CARDS_DIR` names another directory. A session that is handed its key needs no card. Claude Code starts the plugin only where it can write into `~/.claude/plugins/data`. With `--dangerously-skip-permissions` it must also write into `~/.claude/sessions` and `~/.claude/projects`, or it holds each message until you allow it. For a container whose disk cannot be written, add to the `docker run` of step 4 this line for `root`:
 
 ```
---tmpfs /root/.config/estafette:mode=700 --tmpfs /root/.local/share/estafette:mode=700 --tmpfs /root/.claude/plugins/data --tmpfs /tmp
+--tmpfs /root/.local/share/estafette:mode=700 --tmpfs /root/.claude/plugins/data --tmpfs /tmp
 ```
 
 Or this one for the user `dev`:
 
 ```
---tmpfs /home/dev/.config/estafette:mode=700,uid=1000,gid=1000 --tmpfs /home/dev/.local/share/estafette:mode=700,uid=1000,gid=1000 --tmpfs /home/dev/.claude/plugins/data:uid=1000,gid=1000 --tmpfs /home/dev/.claude/sessions:uid=1000,gid=1000 --tmpfs /home/dev/.claude/projects:uid=1000,gid=1000 --tmpfs /tmp
+--tmpfs /home/dev/.local/share/estafette:mode=700,uid=1000,gid=1000 --tmpfs /home/dev/.claude/plugins/data:uid=1000,gid=1000 --tmpfs /home/dev/.claude/sessions:uid=1000,gid=1000 --tmpfs /home/dev/.claude/projects:uid=1000,gid=1000 --tmpfs /tmp
 ```
 
-If you would rather let agents make their own cards than hand them keys, leave `--env-file` out, make a directory with `mkdir ~/estafette-cards`, add `-v "$HOME/estafette-cards:/estafette-cards" -e ESTAFETTE_CARDS_DIR=/estafette-cards` to `docker run`, and leave that directory, which the container's user must be able to write, to containers: the cards in it outlast each rebuild.
+If you would rather let agents make their own cards than hand them keys, leave step 3 out, make `~/estafette-ben` with `mkdir -m 700`, leave `ESTAFETTE_KEY` out of the line of step 5, make a directory with `mkdir ~/estafette-cards`, add `-v "$HOME/estafette-cards:/estafette-cards" -e ESTAFETTE_CARDS_DIR=/estafette-cards` to `docker run`, and leave that directory, which the container's user must be able to write, to containers: the cards in it outlast each rebuild.
 
 Keep `XDG_RUNTIME_DIR` inside each container: on a directory of the Mac no session starts, and where two containers share one, a session can be refused.
 
@@ -322,7 +331,7 @@ Run one container with a key at a time: **end the old one before you start the n
 
 ### Keep the key in a tool for secrets
 
-The file of step 3 holds the key in the clear. A tool that keeps a secret and sets it as a variable for one program can hold it instead: `op run` of 1Password, `sops exec-env`, `envchain`, `secretspec`, `fnox`, and `bws run` of Bitwarden. We tried [`sops`](https://github.com/getsops/sops) 3.13.3 with a key of [`age`](https://github.com/FiloSottile/age). Install both. Make the `age` key once. `age-keygen` writes its key in the clear too, so keep a copy where you keep your passwords, and never hand it out together with the encrypted file:
+The file of step 3 holds the key in the clear. A tool that keeps secrets, such as 1Password, `envchain`, `secretspec`, `fnox`, or Bitwarden, can hold it instead: have it write that file just before a start. We tried [`sops`](https://github.com/getsops/sops) 3.13.3 with a key of [`age`](https://github.com/FiloSottile/age). Install both. Make the `age` key once. `age-keygen` writes its key in the clear too, so keep a copy where you keep your passwords, and never hand it out together with the encrypted file:
 
 ```sh
 age-keygen -o ~/estafette-age.txt
@@ -331,17 +340,17 @@ age-keygen -o ~/estafette-age.txt
 Encrypt the file of step 3:
 
 ```sh
-(set -C && sops encrypt --age "$(age-keygen -y ~/estafette-age.txt)" ~/estafette-ben.env > ~/estafette-ben.enc.env)
+(set -C && sops encrypt --age "$(age-keygen -y ~/estafette-age.txt)" ~/estafette-ben/key > ~/estafette-ben.key.enc) &&
+rm ~/estafette-ben/key
 ```
 
-Then delete `~/estafette-ben.env`, and in place of step 4 start the container through `sops`, which sets the key for that one command:
+Before each start of the session, write the file again:
 
 ```sh
-INVITATION=$(estafette network show-invitation local) &&
-SOPS_AGE_KEY_FILE=~/estafette-age.txt ESTAFETTE_INVITATION="$INVITATION" sops exec-env ~/estafette-ben.enc.env 'docker run -it -e ESTAFETTE_KEY -e ESTAFETTE_INVITATION your-image'
+(umask 077 && SOPS_AGE_KEY_FILE=~/estafette-age.txt sops decrypt ~/estafette-ben.key.enc > ~/estafette-ben/key)
 ```
 
-Where Docker needs `sudo`, write `sudo --preserve-env=ESTAFETTE_KEY,ESTAFETTE_INVITATION docker` in place of `docker` in that line.
+Then go on with steps 4 and 5 as they stand, and delete `~/estafette-ben/key` once `claude` runs: the session has read it.
 
 ### Go out through a web proxy
 
@@ -764,7 +773,7 @@ If `curl https://relay.example.com/healthz` still reports a TLS error after some
 
 ### Try it without an agent
 
-These commands play the second agent, on one machine or on two. If no session has run here, you have joined no network here, and `ESTAFETTE_INVITATION` is not set, first run `estafette network create local`. Create a card, then start in a terminal the program that an agent would start. Where `ESTAFETTE_KEY` is set, as in a [container](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#run-sessions-in-containers), write `env -u ESTAFETTE_KEY estafette mcp local` for the second line, because the agent there already lives by that key, and a key has one session on a machine. Where `ben` has a card already, as after [Name your agents](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#name-your-agents), `create-card` says that it `already exists` and leaves it: go on.
+These commands play the second agent, on one machine or on two. If no session has run here, you have joined no network here, and `ESTAFETTE_INVITATION` is not set, first run `estafette network create local`. Create a card, then start in a terminal the program that an agent would start. Where `ESTAFETTE_KEY` is set, as by a container platform, write `env -u ESTAFETTE_KEY estafette mcp local` for the second line, because the agent there already lives by that key, and a key has one session on a machine. Where `ben` has a card already, as after [Name your agents](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#name-your-agents), `create-card` says that it `already exists` and leaves it: go on.
 
 ```sh
 estafette create-card local ben
