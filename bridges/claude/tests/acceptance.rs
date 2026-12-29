@@ -881,7 +881,7 @@ fn install_stand_in(fixture: &Fixture, name: &str, hands_on_to: &Path) -> io::Re
              if printf '%s' \"${{{}-}}\" | /usr/bin/cmp -s - \"$HOME/{KEY_HANDED_IN_FILE}\"; then value=same; else value=other; fi\n\
              printf '%s: %s\\n' \"{name} $*\" \"$value\" >>\"$HOME/{PROGRAMS_GIVEN_THE_KEY_NOTE}\"\n\
              fi\n\
-             [ \"{name} $*\" != 'estafette help mcp' ] || printf '      --name <NAME>\\n      --card <PATH>\\n'\n\
+             [ \"{name} $*\" != 'estafette help mcp' ] || printf '      --name <NAME>\\n          unless ESTAFETTE_KEY hands the key\\n      --card <PATH>\\n'\n\
              exec '{}' \"$@\"\n",
             Variable::MemberKey.name(),
             hands_on_to.display()
@@ -2335,6 +2335,7 @@ HELP
 "#;
 /// Answers `help mcp` as the released `estafette` 0.4.0 does in what the plugin asks of it: it takes a name and a card, and knows no handed key.
 const ESTAFETTE_0_4_0: &str = r#"#!/bin/sh
+[ "$*" = "help mcp" ] || printf '%s\n' "$*" >>"$HOME/estafette-arguments"
 [ "$*" != "help mcp" ] || printf '      --name <NAME>\n          Join under this name at the start, before `join` is called; its card must be here already\n      --card <PATH>\n'
 "#;
 const A_PROGRAM_THAT_IGNORES_THE_KEY_IS_TOLD_OF: &str = "estafette is installed but older than handed keys and ignores `ESTAFETTE_KEY`, so do not call `join`; the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards.\n";
@@ -3037,7 +3038,10 @@ impl PluginMachine {
         if !ended.status.success() || !ended.stderr.is_empty() {
             return Err(io::Error::other(format!("the server failed: {ended:?}")));
         }
-        fs::read_to_string(arguments)
+        Ok(fs::read_to_string(arguments)?
+            .split_inclusive('\n')
+            .filter(|run| *run != "help mcp\n")
+            .collect())
     }
 }
 
@@ -3754,6 +3758,7 @@ impl Situation {
             Socket::Withheld if at_a_start => one_line(&[TOLD_WHY_NONE_APPEARS]),
             Socket::Withheld | Socket::Given => String::new(),
         };
+        let loses_its_context = matches!(self.moment, Moment::Cleared | Moment::Compacted);
         let of_an_ignored_key = if self.has_a_handed_key_ignored() {
             A_PROGRAM_THAT_IGNORES_THE_KEY_IS_TOLD_OF
         } else {
@@ -3761,14 +3766,16 @@ impl Situation {
         };
         match self.programs {
             Programs::OfThisPlugin => none_appears_at_a_start + &self.told_by_its_column(),
-            Programs::WithoutHandedKeys if at_a_start => {
+            Programs::WithoutHandedKeys if at_a_start || loses_its_context => {
                 none_appears_at_a_start + of_an_ignored_key + &self.told_by_its_column()
             }
             Programs::WithoutTheCard if at_a_start => {
                 none_appears_at_a_start + AN_OLDER_PROGRAM_IS_TOLD_OF + &self.told_by_its_column()
             }
             Programs::WithoutHandedKeys | Programs::WithoutTheCard => self.told_by_its_column(),
-            Programs::Older if at_a_start && self.has_a_handed_key_ignored() => {
+            Programs::Older
+                if (at_a_start || loses_its_context) && self.has_a_handed_key_ignored() =>
+            {
                 none_appears_at_a_start + of_an_ignored_key
             }
             Programs::Older
@@ -6947,4 +6954,30 @@ fn one_plugin_a_harness_21_a_resume_waits_for_its_own_server_beside_the_note_of_
             "{starts_told_by:?}"
         );
     }
+}
+
+/// A server that would join by a card of the kept name, where the program ignores the handed key, is given no name; after a clear and a compaction the session is told again why it is not to join.
+#[test]
+fn one_plugin_a_harness_21_beside_an_ignored_key_the_server_gets_no_name_and_the_session_is_told_again_after_it_lost_its_context()
+ {
+    let mut machine = PluginMachine::new().unwrap();
+    machine.hands_the_key(Some(SECRET_DIGITS));
+    machine.joined_as(SESSION, ANNAS_NAME).unwrap();
+    install_program(&machine.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_4_0).unwrap();
+
+    assert_eq!(
+        machine.arguments_of_the_server_of(SESSION).unwrap(),
+        "mcp\n"
+    );
+    assert_eq!(
+        [
+            machine.told_at_the_start_of(SESSION, "compact"),
+            machine.switched((SESSION, "clear"), (CLEARED_SESSION, "clear")),
+        ]
+        .map(Result::unwrap),
+        [
+            A_PROGRAM_THAT_IGNORES_THE_KEY_IS_TOLD_OF,
+            A_PROGRAM_THAT_IGNORES_THE_KEY_IS_TOLD_OF,
+        ]
+    );
 }

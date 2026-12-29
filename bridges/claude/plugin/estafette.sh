@@ -64,6 +64,10 @@ the_program_ignores_the_handed_key() {
   [ -n "$member_key_for_the_server" ] && ! estafette_takes_a_handed_key
 }
 
+tell_of_a_program_that_ignores_the_handed_key() {
+  give_claude_as_session_start_context 'estafette is installed but older than handed keys and ignores `ESTAFETTE_KEY`, so do not call `join`'
+}
+
 print_a_request_to_join() {
   the_program_ignores_the_handed_key || printf "$@"
 }
@@ -127,6 +131,11 @@ the_record_is_of_the_key_at_hand() {
 name_kept_for_the_key_at_hand() {
   record=$(kept_record_of "$1")
   ! the_record_is_of_the_key_at_hand "$record" || name_in_record "$record"
+}
+
+name_for_the_server() {
+  name_to_give=$(name_kept_for_the_key_at_hand "$CLAUDE_CODE_SESSION_ID")
+  [ -z "$name_to_give" ] || the_program_ignores_the_handed_key || printf '%s' "$name_to_give"
 }
 
 name_kept_for_another_key() {
@@ -365,7 +374,7 @@ the_server_of_claude_code_starts_in_time() {
 }
 
 the_server_of_a_resumed_session_was_given_no_name() {
-  [ -n "$(name_kept_for_the_key_at_hand "$CLAUDE_CODE_SESSION_ID")" ] && the_server_of_claude_code_starts_in_time "$1" && [ -z "$(name_of_the_server_of_claude_code "$1")" ]
+  [ -n "$(name_for_the_server)" ] && the_server_of_claude_code_starts_in_time "$1" && [ -z "$(name_of_the_server_of_claude_code "$1")" ]
 }
 
 the_forked_conversation_may_be_of_a_member() {
@@ -374,6 +383,9 @@ the_forked_conversation_may_be_of_a_member() {
 
 what_a_session_is_told() {
   [ -z "$(missing_programs)" ] || return 0
+  case $1 in
+  clear | compaction) ! the_program_ignores_the_handed_key || tell_of_a_program_that_ignores_the_handed_key ;;
+  esac
   estafette_takes_a_name || return 0
   case "$1 $(state_beside_the_session "$2" "$3" "$1")" in
   'clear no-socket') print_as_one_line "$why_no_message_appears_by_itself" ;;
@@ -446,7 +458,7 @@ fi
 
 case "$1" in
 server)
-  name=$(name_kept_for_the_key_at_hand "$CLAUDE_CODE_SESSION_ID")
+  name=$(name_for_the_server)
   card_path_in_json=$(kept_card_path_in_json_of_member_the_program_takes "$name")
   keep_name_of_the_server_of_claude_code "$PPID" "$name"
   keep_member_and_card_path_in_json_given_to_the_server_of_claude_code "$PPID" "$name" "$card_path_in_json"
@@ -511,7 +523,7 @@ bridge)
 tell-of-an-older-estafette)
   [ -z "$(missing_programs)" ] || exit 0
   if the_program_ignores_the_handed_key; then
-    give_claude_as_session_start_context 'estafette is installed but older than handed keys and ignores `ESTAFETTE_KEY`, so do not call `join`'
+    tell_of_a_program_that_ignores_the_handed_key
   elif ! estafette_takes_a_card; then
     after_a_failed_start=
     if ! estafette_takes_a_name && [ -n "$(name_kept_for_the_key_at_hand "$CLAUDE_CODE_SESSION_ID")" ]; then
