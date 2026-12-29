@@ -125,14 +125,14 @@ test("beside a handed key and an older program, the person is told once their ow
   assert.deepEqual(more, []);
 });
 
-test("the program asked for its help beside a handed key is handed pi's environment without that key, and has 5 seconds", async (t) => {
+test("beside a handed key the program is asked for its help once, with pi's environment without that key", async (t) => {
   const scene = await Scene.of(t, { variables: HANDED });
-  await scene.estafetteDoes(DOES_AS_THE_STAND_IN, `${WRITES_ITS_ENVIRONMENT}\n${DOES_AS_THE_STAND_IN}`);
+  await scene.estafetteDoes(DOES_AS_THE_STAND_IN, `${WRITES_ITS_ENVIRONMENT}\necho asked >> "$0.asked"\n${DOES_AS_THE_STAND_IN}`);
 
   await scene.startSession();
 
   assert.equal(scene.pi.mcpServers.size, 1);
-  assert.deepEqual(scene.patiencesInMs, [5_000]);
+  assert.equal(await readFile(`${scene.home}/.local/bin/estafette.asked`, "utf8"), "asked\n");
   await wantAllButTheKey(scene, `${scene.home}/.local/bin/estafette.environment`);
 });
 

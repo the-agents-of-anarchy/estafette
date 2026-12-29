@@ -97,8 +97,6 @@ export class Scene {
   onPause: () => void = () => {};
   #now = 0;
   readonly #patiences: AbortController[] = [];
-  /** How long the extension gave to each thing it has waited for, in the order it asked. */
-  readonly patiencesInMs: number[] = [];
   readonly #looks = new Set<() => Promise<void>>();
   readonly #underWay = new Set<() => Promise<void>>();
   readonly #left: StandInPi[] = [];
@@ -126,8 +124,7 @@ export class Scene {
           this.#looks.delete(act);
         };
       },
-      giveUpAfter: (milliseconds) => {
-        this.patiencesInMs.push(milliseconds);
+      giveUpAfter: () => {
         const patience = new AbortController();
         this.#patiences.push(patience);
         return patience.signal;
