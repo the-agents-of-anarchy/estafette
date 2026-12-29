@@ -21,6 +21,8 @@ export class ServerWatch {
   #ofStrangers: SeenBefore["ofStrangers"] = new Map();
   #looks = 0;
   #unseen: string | undefined = "the first look is not over yet";
+  #tellClosed: () => void = () => {};
+  #lastLook = Promise.resolve();
 
   constructor(machine: MachineOfServers, events: Omit<InboxEvents, "closed">, session: AbortSignal) {
     this.#machine = machine;
@@ -28,8 +30,14 @@ export class ServerWatch {
     this.#session = session;
   }
 
-  /** Looks for the servers, lets go of those seen to have ended and connects to each that runs and is not connected. */
-  async look(): Promise<void> {
+  /** Looks for the servers once the look before is over, so that none is under way behind the last one. */
+  look(): Promise<void> {
+    this.#lastLook = this.#lastLook.then(() => this.#look());
+    return this.#lastLook;
+  }
+
+  /** Lets go of the servers seen to have ended and connects to each that runs and is not connected. */
+  async #look(): Promise<void> {
     if (this.#looks % LOOKS_FOR_EACH_WHOLE_ONE === 0) this.#ofStrangers = new Map();
     this.#looks += 1;
     const { running, ended, unseen, ofStrangers } = await lookForServers(this.#machine, {
@@ -43,6 +51,15 @@ export class ServerWatch {
       this.#followed.delete(pid);
     }
     await Promise.all(running.map(({ pid, socket }) => this.#connect(pid, socket)));
+  }
+
+  /** Waits until a connection closes, by when all that its server gave was taken, or until the patience ends; at once where none is open. */
+  closing(patience: AbortSignal): Promise<void> {
+    if (![...this.#followed.values()].some(({ brokenBy }) => brokenBy === undefined)) return Promise.resolve();
+    return new Promise((over) => {
+      this.#tellClosed = over;
+      patience.addEventListener("abort", () => over());
+    });
   }
 
   /** Tells whether one server alone is followed, so that no message can have come from another. */
@@ -76,6 +93,7 @@ export class ServerWatch {
       },
       closed: (cause) => {
         followed.brokenBy = cause;
+        this.#tellClosed();
       },
     };
     await followInbox(socket, followed.lastSeq, events, AbortSignal.any([this.#session, followed.ended.signal]));

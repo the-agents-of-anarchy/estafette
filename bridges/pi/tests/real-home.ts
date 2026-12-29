@@ -90,6 +90,11 @@ export class RealHome {
     return pi;
   }
 
+  /** Has a pi of its own answer a prompt with parameters of its command line, and gives what it printed. */
+  runPi(...parameters: string[]): Promise<string> {
+    return RealPi.run(parameters, this.#environment, this.path);
+  }
+
   /** Joins another member under a name, and ends it with the test. */
   async member(name: string): Promise<Member> {
     const member = new Member(this.program, this.#environment, this.path);

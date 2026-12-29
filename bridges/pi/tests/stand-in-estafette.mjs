@@ -20,7 +20,9 @@ const directory = `${process.env.XDG_RUNTIME_DIR}/estafette-${process.env.STAND_
 mkdirSync(directory, { recursive: true, mode: 0o700 });
 const socket = `${directory}/${process.pid}.sock`;
 const frames = [];
+const lastFrames = [];
 const clients = new Set();
+let isEnding = false;
 const tell = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
 const lineOf = (frame) => `${JSON.stringify(frame)}\n`;
 
@@ -40,6 +42,7 @@ const inbox = net.createServer((client) => {
     for (const frame of frames) if (frame.seq > since) client.write(lineOf(frame));
     clients.add(client);
     tell({ clientSince: since });
+    if (isEnding) client.end();
   });
   client.on("close", () => {
     clients.delete(client);
@@ -59,6 +62,9 @@ const orders = {
     const frame = { seq: frames.length + 1, ...message };
     frames.push(frame);
     for (const client of clients) client.write(lineOf(frame));
+  },
+  deliverAsItEnds(message) {
+    lastFrames.push(message);
   },
   writeRaw(text) {
     for (const client of clients) client.write(text);
@@ -83,4 +89,9 @@ readline
     const { order, value } = JSON.parse(line);
     orders[order](value);
   })
-  .on("close", () => process.exit(0));
+  .on("close", () => {
+    isEnding = true;
+    lastFrames.forEach(orders.deliver);
+    inbox.close(() => process.exit(0));
+    orders.closeClients();
+  });

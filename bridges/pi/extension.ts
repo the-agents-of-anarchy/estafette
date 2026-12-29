@@ -8,7 +8,7 @@ import { faultBesideAHandedKey, findProgram, NOT_INSTALLED } from "./program.ts"
 import { handedKey, runWithoutKey } from "./run-without-key.ts";
 import { drawMessage } from "./screen.ts";
 import { Session } from "./session.ts";
-import { JOIN_TOOL, SERVER_NAME } from "./tools.ts";
+import { JOIN_TOOL, SEND_TOOL, SERVER_NAME } from "./tools.ts";
 
 const SECTION_NAME = "estafette";
 const RUN_ENDS_WITHIN_MS = 5_000;
@@ -60,32 +60,32 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string, fault: strin
   pi.registerMessageRenderer(MESSAGE_TYPE, drawMessage);
   if (fault !== undefined) tellAtEachStart(pi, fault);
   pi.on("session_start", (_, context) => {
-    const member = keptMember.take(context.sessionManager);
+    if (session !== undefined) return;
+    const { member, messages } = keptMember.take(context.sessionManager);
     if (fault === undefined) {
       const args = ["mcp", ...optionsOf(member)];
       pi.registerMcpServer(SERVER_NAME, { command: program, args, exposure: "direct" });
     }
-    session?.close();
     session = new Session(pi, context, machine, fault === undefined);
+    session.delivery.takeOver(messages);
   });
   pi.on("tool_result", (result, { sessionManager }) => {
     if (result.toolName === JOIN_TOOL) keptMember.keep(result, sessionManager);
   });
   pi.on("session_shutdown", async (end, context) => {
-    session?.close();
-    session?.delivery.show();
-    if (end.reason !== "reload") session?.delivery.leave();
+    const isLeft = end.reason !== "reload";
+    await session?.end(() => fault === undefined && takeServerBack(pi), isLeft);
+    if (isLeft) await endRun(context, machine);
+    keptMember.leave(end, context.sessionManager, session?.delivery.end() ?? []);
     session = undefined;
-    keptMember.leave(end, context.sessionManager);
-    if (end.reason === "quit") await endRun(context, machine);
   });
   pi.on("before_agent_start", async (run, { sessionManager }) => {
     const section = await instructions.section(keptMember.memberKeptForAnotherKey(sessionManager));
     if (section !== undefined) run.systemPromptOptions.sections[SECTION_NAME] = section;
-    session?.delivery.show();
+    session?.delivery.joinRunsStart();
   });
-  pi.on("turn_end", ({ outcome }) => {
-    if (outcome !== "error") session?.delivery.show();
+  pi.on("turn_end", ({ outcome, toolResults }) => {
+    if (outcome !== "error") session?.delivery.joinTurnsEnd(toolResults.length > 0);
   });
   pi.on("agent_before_settle", ({ outcome }) => (outcome === "completed" && session?.delivery.joinRunsEnd() ? { continue: true } : undefined));
   pi.on("agent_settled", ({ aborted }) => session?.delivery.settle(aborted));
@@ -102,6 +102,12 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string, fault: strin
   });
 }
 
+/** Takes the server back, and tells whether pi ends one for it: none where the person registered a server of the same name, which runs in its place and whose tools pi goes on to offer. */
+function takeServerBack(pi: ExtensionAPI): boolean {
+  pi.unregisterMcpServer(SERVER_NAME);
+  return !pi.getAllTools().some(({ name, exposure }) => name === SEND_TOOL && exposure !== "hidden");
+}
+
 /** Gives the options that start a server as a member, of which a session that never joined has none. */
 function optionsOf(member: Member | undefined): string[] {
   if (member === undefined) return [];
@@ -109,8 +115,9 @@ function optionsOf(member: Member | undefined): string[] {
   return ["--name", member.name, ...card];
 }
 
-/** Ends the run that goes on as pi quits, since pi writes what was shown during a turn only as the turn ends, and pi 1.2.0 does not wait for that. */
+/** Ends the run that goes on as a session is left, since pi writes what was shown during a turn only as the turn ends, and pi 1.2.0 does not wait for that. */
 async function endRun(context: ExtensionContext, machine: Pick<Machine, "now" | "pause">): Promise<void> {
+  if (context.isIdle()) return;
   const giveUpAt = machine.now() + RUN_ENDS_WITHIN_MS;
   context.abort();
   while (!context.isIdle() && machine.now() < giveUpAt) await machine.pause(ASK_EVERY_MS);

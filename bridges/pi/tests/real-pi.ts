@@ -47,6 +47,11 @@ export class RealPi {
     await run(EVENT_WITHIN_MS, `pi has installed ${source}`, [PI, "install", source], { env: environment, cwd: directory });
   }
 
+  /** Has pi answer a prompt on its standard output and end, and gives what it printed. */
+  static run(parameters: readonly string[], environment: Environment, directory: string): Promise<string> {
+    return run(EVENT_WITHIN_MS, "pi has printed its answer", [PI, ...parameters], { env: environment, cwd: directory });
+  }
+
   /** What pi told of extensions that failed. */
   get failures(): string[] {
     return this.#pi.records.filter(({ type }) => type === "extension_error").map(({ error }) => String(error));
@@ -222,6 +227,15 @@ export class Member {
       const { last_heard: lastHeard } = (await this.#call("peers", { name })) as { last_heard: string };
       return Date.parse(lastHeard) >= since ? true : undefined;
     });
+  }
+
+  /** Sends a message once to a member, for whose session the extension takes messages by then. */
+  async sendToTheExtension(to: string, body: string): Promise<void> {
+    await until(EVENT_WITHIN_MS, `the extension takes the messages of ${to}`, async () => {
+      const { here, not_attached: notAttached = [] } = (await this.#call("peers", {})) as { here: { name: string }[]; not_attached?: string[] };
+      return here.some(({ name }) => name === to) && !notAttached.includes(to) ? true : undefined;
+    });
+    await this.send(to, body);
   }
 
   /** Waits until this member lists another as here no more. */

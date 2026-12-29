@@ -239,9 +239,12 @@ test("a message is drawn in a form of its own that names its sender and holds no
   assert.doesNotMatch(drawn, /Reply with/);
 });
 
-test("a session that ends lets go of its server and looks for none", async (t) => {
+test("a session that ends lets go at once of a server that the person registered in the place of the extension's, and looks for none", async (t) => {
   const scene = await Scene.of(t);
-  const server = await scene.connected();
+  scene.pi.runsServerOfThePerson = true;
+  await scene.startSession();
+  const server = await scene.startServerThePersonRegistered();
+  await scene.look();
 
   await scene.pi.unload("new");
   await server.tells("clientLeft");

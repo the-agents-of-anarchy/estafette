@@ -12,6 +12,7 @@ import { isSendToolOfAnotherServer, SEND_TOOL } from "./tools.ts";
 import { ServerWatch } from "./watch.ts";
 
 const LOOK_EVERY_MS = 2_000;
+const LONGER_THAN_PI_LETS_A_SERVER_END_MS = 3_000;
 
 /** What a person is told when the limits leave out a message. */
 function leftOutByLimits(from: string): string {
@@ -30,8 +31,10 @@ export class Session {
   readonly #machine: Machine;
   readonly #limits = new Limits();
   readonly #leftOut = { byLimits: 0, unreadable: 0 };
+  readonly #ending = new AbortController();
   readonly #closing = new AbortController();
   readonly #watch: ServerWatch;
+  #answeringTool = () => this.#nameOfAnsweringTool();
   #isAServerDue: boolean;
 
   constructor(
@@ -54,13 +57,13 @@ export class Session {
     const stopDelivering = machine.every(LOOK_EVERY_MS, async () => this.delivery.deliver());
     const stopLooking = machine.every(LOOK_EVERY_MS, async () => {
       await this.#watch.look();
-      if (this.#closing.signal.aborted) return;
+      if (this.#ending.signal.aborted) return;
       const reach = this.#watch.reach();
       this.#isAServerDue ||= isServerRunning(reach);
       alarm.hear(this.#isAServerDue ? faultOfReach(reach) : undefined, machine.now());
     });
-    this.#closing.signal.addEventListener("abort", stopDelivering);
-    this.#closing.signal.addEventListener("abort", stopLooking);
+    this.#ending.signal.addEventListener("abort", stopDelivering);
+    this.#ending.signal.addEventListener("abort", stopLooking);
   }
 
   /** Whether a server that is not there is a fault: one is to run, or one was followed. */
@@ -75,8 +78,14 @@ export class Session {
     this.#context.ui.notify(text, allIsWell ? "info" : "warning");
   }
 
-  /** Lets go of every server and stops looking. */
-  close(): void {
+  /** Ends the watch over the servers: takes what they still give, which waits from now on, until the one that an act takes back has closed its inbox, if the act says that there is one, and lets go of the others. */
+  async end(takeServerBack: () => boolean, isLeft: boolean): Promise<void> {
+    this.delivery.hold(isLeft);
+    this.#ending.abort();
+    await this.#watch.look();
+    const answeringTool = this.#nameOfAnsweringTool();
+    this.#answeringTool = () => answeringTool;
+    if (takeServerBack()) await this.#watch.closing(this.#machine.giveUpAfter(LONGER_THAN_PI_LETS_A_SERVER_END_MS));
     this.#closing.abort();
   }
 
@@ -87,7 +96,7 @@ export class Session {
   }
 
   /** Gives the name of the tool that answers a message, or nothing where the message may have come from a server under another name. */
-  #answeringTool(): string | undefined {
+  #nameOfAnsweringTool(): string | undefined {
     const isKnown = this.#watch.followsOneServer && this.#isDeclaredAsTheOnlySendTool();
     return isKnown ? SEND_TOOL : undefined;
   }

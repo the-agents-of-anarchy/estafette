@@ -44,6 +44,11 @@ export class StandInServer {
     return this.#lines.records.splice(place, 1)[0]![name];
   }
 
+  /** Tells whether the server has told such an event that no test waited for. */
+  hasTold(name: ServerEvent): boolean {
+    return this.#lines.records.some((event) => name in event);
+  }
+
   /** Calls the tool `join` of the server and gives its answer. */
   async join(input: object): Promise<JoinAnswer> {
     this.#order("join", input);
@@ -52,8 +57,17 @@ export class StandInServer {
 
   /** Hands the server one message for its inbox. */
   deliver(from: string, body: string): void {
+    this.#hand("deliver", from, body);
+  }
+
+  /** Hands the server one message that comes to its inbox only as it ends. */
+  deliverAsItEnds(from: string, body: string): void {
+    this.#hand("deliverAsItEnds", from, body);
+  }
+
+  #hand(order: string, from: string, body: string): void {
     this.#delivered += 1;
-    this.#order("deliver", {
+    this.#order(order, {
       id: `${this.pid}-${this.#delivered}`,
       from,
       body,
@@ -111,7 +125,7 @@ export class Scene {
       uid: process.getuid?.(),
       environment: { HOME: home, PATH: `${home}/bin:${process.env["PATH"]}`, XDG_RUNTIME_DIR: home, ...variables },
       processTree: process.platform === "linux" ? "/proc" : undefined,
-      leftMembers: new Map(),
+      leftBySessions: new Map(),
       now: () => this.#now,
       pause: async (milliseconds) => {
         this.pass(milliseconds);
@@ -164,7 +178,7 @@ export class Scene {
 
   /** Loads the extension and starts a session, as pi does. */
   async startSession(reason: SessionStartEvent["reason"] = "startup"): Promise<void> {
-    await estafetteInPi(this.pi.api, this.machine);
+    await this.#load();
     await this.pi.fire("session_start", { reason });
   }
 
@@ -177,10 +191,26 @@ export class Scene {
 
   /** Ends the session and starts the one that follows it in the same process, as pi does with a fresh extension. */
   async replaceSession(reason: "new" | "resume" | "fork", successor = new StandInPi()): Promise<void> {
+    await this.#leaveTo(reason, successor);
+    await this.startSession(reason);
+  }
+
+  /** Ends the session and loads the extension for the one that follows it, which does not start yet, as while pi waits for an extension that is told of the start before this one. */
+  async replaceSessionWithoutStart(reason: "new" | "fork", successor = new StandInPi()): Promise<void> {
+    await this.#leaveTo(reason, successor);
+    await this.#load();
+  }
+
+  /** Ends the session for another in its place. */
+  async #leaveTo(reason: string, successor: StandInPi): Promise<void> {
     await this.pi.unload(reason, successor.file);
     this.#left.push(this.pi);
     this.pi = successor;
-    await this.startSession(reason);
+  }
+
+  /** Loads the extension for the session. */
+  #load(): Promise<void> {
+    return estafetteInPi(this.pi.api, this.machine);
   }
 
   /** Reloads the extension within its session, as pi does with a fresh one. */
@@ -193,7 +223,9 @@ export class Scene {
   async startServer(): Promise<StandInServer> {
     const config = this.pi.mcpServers.get("estafette");
     if (config === undefined || !("command" in config)) throw new Error("the extension registered no server");
-    return this.#started([config.command, ...(config.args ?? [])]);
+    const server = await this.#started([config.command, ...(config.args ?? [])]);
+    this.pi.endServer = () => void server.end();
+    return server;
   }
 
   /** Starts a server as pi starts one that the person registered by hand, on a program of their own naming, and waits until it listens. */

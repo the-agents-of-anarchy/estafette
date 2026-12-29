@@ -1,4 +1,4 @@
-import type { LeftMembers } from "./kept-member.ts";
+import type { LeftBySessions } from "./kept-member.ts";
 
 /** What the extension takes from the machine it runs on. */
 export interface Machine {
@@ -9,7 +9,7 @@ export interface Machine {
   /** Where the system shows each process as files, by its id, or nothing where `ps` tells of them. */
   readonly processTree: string | undefined;
   /** What sessions leave to those that replace them in this process. */
-  readonly leftMembers: LeftMembers;
+  readonly leftBySessions: LeftBySessions;
   /** Gives a time in milliseconds that only grows. */
   now(): number;
   pause(milliseconds: number): Promise<void>;

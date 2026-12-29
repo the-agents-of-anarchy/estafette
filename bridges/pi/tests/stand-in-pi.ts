@@ -49,7 +49,7 @@ class Refusal extends Error {}
 
 /** Stands in for one pi session in every state a message can meet: its branch, what each request holds, and what a person is told. */
 export class StandInPi {
-  readonly id = randomUUID();
+  readonly id: string;
   /** Where pi keeps the session, or nothing for one it keeps in memory alone. */
   readonly file: string | undefined;
   readonly requests: string[][] = [];
@@ -79,6 +79,13 @@ export class StandInPi {
   toolsOfOthers: string[] = [];
   /** Whether the extension asked pi to end the run. */
   isToldToAbort = false;
+  /** Whether pi prints its last answer and ends, as `pi -p` does. */
+  isPrinting = false;
+  /** Whether pi runs a server of the person's in the place of the extension's, by the same name. */
+  runsServerOfThePerson = false;
+  #sendToolExposure = "direct";
+  /** Ends the server that the extension registered, as pi does once it is taken back. */
+  endServer: () => void = () => {};
   /** Makes the next run fail before its first request. */
   failsTheNextRun = false;
   /** What happens inside a run between a turn's end and what follows it, as a compaction there or the wait before a retry. */
@@ -86,7 +93,8 @@ export class StandInPi {
 
   #loading: Loading = { isOver: false };
 
-  constructor({ isInMemory = false, copiedFrom }: { isInMemory?: boolean; copiedFrom?: StandInPi } = {}) {
+  constructor({ isInMemory = false, copiedFrom, openedAgain }: { isInMemory?: boolean; copiedFrom?: StandInPi; openedAgain?: StandInPi } = {}) {
+    this.id = openedAgain?.id ?? randomUUID();
     this.file = isInMemory ? undefined : `/sessions/${this.id}.jsonl`;
     for (const { id: _, parentId: __, ...entry } of copiedFrom === undefined ? [] : copiedFrom.#entries) this.#place(entry);
   }
@@ -96,13 +104,21 @@ export class StandInPi {
     on: (name: string, handler: Handler) => {
       this.#handlers.set(name, [...(this.#handlers.get(name) ?? []), handler]);
     },
-    registerMcpServer: (name: string, config: McpServerConfig) => this.mcpServers.set(name, config),
+    registerMcpServer: (name: string, config: McpServerConfig) => {
+      this.mcpServers.set(name, config);
+      this.#sendToolExposure = "direct";
+    },
+    unregisterMcpServer: (name: string) => {
+      if (!this.mcpServers.delete(name) || this.runsServerOfThePerson) return;
+      this.#sendToolExposure = "hidden";
+      this.endServer();
+    },
     registerCommand: (name: string, command: Omit<RegisteredCommand, "name" | "sourceInfo">) =>
       this.#commands.set(name, command),
     registerMessageRenderer: (type: string, renderer: MessageRenderer<unknown>) => this.#renderers.set(type, renderer),
     appendEntry: (customType: string, data: unknown) => this.#place({ type: "custom", customType, data: structuredClone(data) }),
     sendMessage: (message: SentMessage, options?: SendOptions) => this.#take(message, options),
-    getActiveTools: () => [...this.activeTools],
+    getActiveTools: () => this.activeTools.filter((name) => name !== "mcp__estafette__send" || this.#sendToolExposure !== "hidden"),
     getAllTools: () =>
       this.serverInstructions === undefined
         ? []
@@ -111,12 +127,13 @@ export class StandInPi {
             ...this.toolsOfOthers.map((name) => ({ name })),
             {
               name: "mcp__estafette__send",
+              exposure: this.#sendToolExposure,
               namespace: { name: "mcp__estafette", instructions: this.serverInstructions },
             },
           ],
   } as unknown as ExtensionAPI;
 
-  readonly #contextOfPi = {
+  readonly #contextOfPi = withMode(() => (this.isPrinting ? "print" : "tui"), {
     isIdle: () => !this.#isRunning && !this.#isMovingBranch,
     abort: () => {
       this.isToldToAbort = true;
@@ -133,7 +150,7 @@ export class StandInPi {
         this.#changes.emit("change");
       },
     },
-  } as unknown as ExtensionCommandContext;
+  }) as unknown as ExtensionCommandContext;
 
   /** The part of pi's API that extensions loaded by now are handed. */
   get api(): ExtensionAPI {
@@ -142,6 +159,12 @@ export class StandInPi {
 
   get #context(): ExtensionCommandContext {
     return whileLoaded(this.#contextOfPi, this.#loading);
+  }
+
+  /** What `pi -p` prints once its prompts are over: the entry the session ends in where that is an answer, else nothing. */
+  get printed(): string | undefined {
+    const last = this.#branch().findLast(({ type }) => type === "message" || type === "custom_message");
+    return last?.type === "message" && last.message.role === "assistant" ? last.message.content : undefined;
   }
 
   /** Everything pi keeps of the session, on whatever branch. */
@@ -385,15 +408,15 @@ export class StandInPi {
 
   async #endTurn(answer: Answer, outcome: TurnEndEvent["outcome"]): Promise<boolean> {
     this.#place({ type: "message", message: { role: "assistant", content: "noted", stopReason: answer } });
-    return this.#boundary("turn_end", outcome);
+    return this.#boundary("turn_end", outcome, answer === "toolUse" ? ["what the tool answered"] : []);
   }
 
   /** Asks each extension at an end inside a run whether to go on, which pi can only where something stands behind the last answer, and after an error at the run's end alone. */
-  async #boundary(name: "turn_end" | "agent_before_settle", outcome: TurnEndEvent["outcome"]): Promise<boolean> {
+  async #boundary(name: "turn_end" | "agent_before_settle", outcome: TurnEndEvent["outcome"], toolResults: readonly string[] = []): Promise<boolean> {
     let goesOn = false;
     const context = this.#context;
     for (const handler of this.#handlers.get(name) ?? []) {
-      const answer = (await this.#ask(handler, { type: name, outcome, entries: [], continue: goesOn }, context)) as TurnEndEventResult | undefined;
+      const answer = (await this.#ask(handler, { type: name, outcome, toolResults, entries: [], continue: goesOn }, context)) as TurnEndEventResult | undefined;
       goesOn = answer?.continue ?? goesOn;
     }
     this.#keepShownDuringRun();
@@ -433,6 +456,11 @@ export class StandInPi {
     );
     this.#changes.emit("change");
   }
+}
+
+/** Gives a part of pi the mode that pi runs in, read anew each time. */
+function withMode<Part extends object>(mode: () => ExtensionContext["mode"], part: Part): Part {
+  return Object.defineProperty(part, "mode", { get: mode });
 }
 
 /** The text of a message an extension sent. */

@@ -309,23 +309,33 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     assert.match(model.requests[asked]!.messages.at(-2)!.text, /\nduring the move\n/);
   });
 
-  await t.test("a message during a compaction as the session reloads is kept", async () => {
+  await t.test("a message during a compaction as the session reloads is kept and wakes it", async () => {
     const { held, compacted } = await duringACompaction("before the reload", (compacted) => compacted);
     held.answer();
     await compacted;
+    const asked = model.requests.length;
+    const woken = pi.mark();
     const serverEnded = await pi.serverEndedBy(() => pi.begin("/reload-now"));
+    await woken("agent_settled");
+    assert.equal(model.requests.length, asked + 1);
     await shownOnce("before the reload");
     await carol.hears("ben", serverEnded);
   });
 
-  await t.test("a message during a compaction as a new session starts is kept in the one left behind", async () => {
+  await t.test("a message during a compaction as a new session starts is kept in the one left behind, and wakes the new one", async () => {
     const file = await pi.sessionFile();
     const { compacted } = await duringACompaction("before the new session", isCutShort);
     const asked = model.requests.length;
+    const held = model.holdNext();
     const serverEnded = await pi.serverEndedBy(() => pi.command("new_session"));
     await compacted;
-    assert.equal(model.requests.length, asked);
     assert.equal(await timesKept(file, "before the new session"), 1);
+    await held.asked("the message that the session before was given");
+    const woken = pi.mark();
+    held.answer();
+    await woken("agent_settled");
+    assert.equal(model.requests.length, asked + 1);
+    await shownOnce("before the new session");
     await carol.hears("ben", serverEnded);
   });
 
@@ -346,7 +356,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     await anna.hears("ben", serverEnded);
     await pi.answers(toBen(anna, "five"));
 
-    assert.deepEqual(await pi.bodiesOfPeers(), ["five"]);
+    assert.deepEqual(await pi.bodiesOfPeers(), ["before the new session", "five"]);
   });
 
   await t.test("a message during a compaction as pi ends is kept in its session", async () => {

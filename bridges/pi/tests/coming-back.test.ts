@@ -535,3 +535,13 @@ test("a name that an older version of the extension kept is not given to a hande
   assert.deepEqual(serverParameters(scene), ["mcp"]);
   assert.ok(await isTold(scene, toldOfACardFilesConversation("ben")));
 });
+
+test("a member that an older version of the extension left as it was updated in a running pi goes on over /new", async (t) => {
+  const scene = await Scene.of(t);
+  const successor = new StandInPi();
+  scene.machine.leftBySessions.set(successor.file, { name: "ben", keyMark: undefined });
+
+  await scene.startSessionIn(successor);
+
+  assert.deepEqual(serverParameters(scene), ["mcp", "--name", "ben"]);
+});
