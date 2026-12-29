@@ -457,6 +457,11 @@ mod test {
 
             network.run_duration(Duration::from_secs(30));
 
+            assert_eq!(
+                members_without_a_neighbor(&network, topic),
+                Vec::<u64>::new(),
+                "network {seed}"
+            );
             let neighbors = |member: u64| network.neighbors(&member, &topic).unwrap();
             let one_way: Vec<(u64, u64)> = (0..MEMBERS_THAT_SHUFFLE)
                 .flat_map(|member| {
@@ -467,6 +472,43 @@ mod test {
                 .filter(|&(member, other)| !neighbors(other).contains(&member))
                 .collect();
             assert_eq!(one_way, vec![], "network {seed}");
+        }
+    }
+
+    /// The members that have no neighbor.
+    fn members_without_a_neighbor(network: &Network<u64, ChaCha12Rng>, topic: TopicId) -> Vec<u64> {
+        network
+            .peer_ids()
+            .filter(|member| network.neighbors(member, &topic).unwrap().is_empty())
+            .collect()
+    }
+
+    const MEMBERS_THAT_JOIN_EACH_OTHER: u64 = 24;
+    /// Seeds of networks in which a member that kept count of requests long ended asked nobody any more.
+    const SEEDS_THAT_LEFT_ONE_ALONE: [u64; 3] = [72, 128, 684];
+    const PAST_THE_FIRST_SHUFFLE: Duration = Duration::from_secs(70);
+
+    #[test]
+    fn members_that_all_join_each_other_at_once_each_have_a_neighbor() {
+        let topic: TopicId = [0u8; 32].into();
+        for seed in SEEDS_THAT_LEFT_ONE_ALONE {
+            let rng = ChaCha12Rng::seed_from_u64(seed);
+            let mut network = Network::new(Config::default().into(), rng);
+            for member in 0..MEMBERS_THAT_JOIN_EACH_OTHER {
+                network.insert(member);
+            }
+            for member in 0..MEMBERS_THAT_JOIN_EACH_OTHER {
+                let others = (0..MEMBERS_THAT_JOIN_EACH_OTHER).filter(|other| *other != member);
+                network.command(member, topic, Command::Join(others.collect()));
+            }
+
+            network.run_duration(PAST_THE_FIRST_SHUFFLE);
+
+            assert_eq!(
+                members_without_a_neighbor(&network, topic),
+                Vec::<u64>::new(),
+                "network {seed}"
+            );
         }
     }
 

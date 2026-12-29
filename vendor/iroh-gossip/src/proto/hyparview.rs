@@ -24,7 +24,7 @@ fn first_wait_after_refusals(config: &Config) -> Duration {
     config.neighbor_request_timeout * 2
 }
 
-/// The longest wait for a peer's answer to a join or to a forwarded one, past which a dial that finds nobody has failed too.
+/// The longest wait for a peer to answer our last word to it, past which a dial that finds nobody has failed too.
 const LONGEST_WAIT_FOR_AN_ANSWER: Duration = Duration::from_secs(60);
 
 /// Input event for HyParView
@@ -70,10 +70,12 @@ pub enum Event<PI> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Timer<PI> {
     DoShuffle,
-    PendingNeighborRequest(PI),
     AskRefusedPeersAgain,
-    /// A peer asked to join, or to be a neighbor, has had its time to answer.
-    RequestUnanswered(PI),
+    /// The peer has had its time to answer the word of that number.
+    AnswerOverdue {
+        peer: PI,
+        number: u64,
+    },
 }
 
 /// Messages that we can send and receive from peers within the topic.
@@ -237,6 +239,31 @@ pub struct Stats {
     total_connections: usize,
 }
 
+/// What we last wrote to a peer of our standing with it, kept until the peer answers or has had its time to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LastWord {
+    /// We asked to join the swarm through the peer, which is no neighbor.
+    Join,
+    /// We asked the peer, which is no neighbor, to be one.
+    Request,
+    /// We took the peer as a neighbor as it joined through us, and it is to answer that it took us too.
+    Welcome,
+    /// We told a neighbor, once more or because it asked, that it is one.
+    Confirmation,
+    /// We told the peer that it is no neighbor, and what it wrote before it read that may still come.
+    Farewell {
+        /// Whether its answer to our welcome is among that.
+        answer_due: bool,
+    },
+}
+
+/// A last word, and the number that tells it from every other.
+#[derive(Debug)]
+struct Written {
+    word: LastWord,
+    number: u64,
+}
+
 /// The state of the HyParView protocol
 #[derive(Debug)]
 pub struct State<PI, RG = ThreadRng> {
@@ -256,10 +283,10 @@ pub struct State<PI, RG = ThreadRng> {
     rng: RG,
     /// Statistics
     pub(crate) stats: Stats,
-    /// The set of neighbor requests we sent out but did not yet receive a reply for
-    pending_neighbor_requests: HashSet<PI>,
-    /// The peers that were no neighbors as we asked them to make us one, and whose answer is still to come
-    asked: HashSet<PI>,
+    /// Our last word to each peer that may still answer it
+    last_words: HashMap<PI, Written>,
+    /// How many last words were written so far
+    words_written: u64,
     /// The opaque user peer data we received for other peers
     peer_data: HashMap<PI, PeerData>,
     /// List of peers that are disconnecting, but which we want to keep in the passive set once the connection closes
@@ -288,8 +315,8 @@ where
             shuffle_scheduled: false,
             rng,
             stats: Stats::default(),
-            pending_neighbor_requests: Default::default(),
-            asked: Default::default(),
+            last_words: Default::default(),
+            words_written: 0,
             peer_data: Default::default(),
             alive_disconnect_peers: Default::default(),
             refused: Default::default(),
@@ -302,11 +329,8 @@ where
             InEvent::RecvMessage(from, message) => self.handle_message(from, message, io),
             InEvent::TimerExpired(timer) => match timer {
                 Timer::DoShuffle => self.handle_shuffle_timer(io),
-                Timer::PendingNeighborRequest(peer) => self.handle_pending_neighbor_timer(peer, io),
                 Timer::AskRefusedPeersAgain => self.ask_refused_peers_again(io),
-                Timer::RequestUnanswered(peer) => {
-                    self.asked.remove(&peer);
-                }
+                Timer::AnswerOverdue { peer, number } => self.on_answer_overdue(peer, number, io),
             },
             InEvent::PeerDisconnected(peer) => self.handle_connection_closed(peer, io),
             InEvent::RequestJoin(peer) => self.handle_join(peer, io),
@@ -343,30 +367,67 @@ where
 
     /// Whether the peer is a neighbor, or asked for an answer still to come.
     pub(crate) fn is_neighbor_or_asked(&self, peer: &PI) -> bool {
-        self.active_view.contains(peer) || self.asked.contains(peer)
+        self.active_view.contains(peer)
+            || matches!(
+                self.last_word_to(peer),
+                Some(LastWord::Join | LastWord::Request)
+            )
+    }
+
+    fn last_word_to(&self, peer: &PI) -> Option<LastWord> {
+        self.last_words.get(peer).map(|written| written.word)
+    }
+
+    /// Forgets our last word to the peer, which was answered or is to be answered no more, and returns it.
+    fn end_last_word_to(&mut self, peer: &PI) -> Option<LastWord> {
+        self.last_words.remove(peer).map(|written| written.word)
+    }
+
+    /// Keeps the word as our last to the peer, until it answers or the wait is over.
+    fn wait_for_an_answer(
+        &mut self,
+        peer: PI,
+        word: LastWord,
+        wait: Duration,
+        io: &mut impl IO<PI>,
+    ) {
+        self.words_written += 1;
+        let number = self.words_written;
+        self.last_words.insert(peer, Written { word, number });
+        io.push(OutEvent::ScheduleTimer(
+            wait,
+            Timer::AnswerOverdue { peer, number },
+        ));
+    }
+
+    /// Ends the word of the number, if it is still our last to the peer, and searches on where it had asked for something.
+    fn on_answer_overdue(&mut self, peer: PI, number: u64, io: &mut impl IO<PI>) {
+        let is_last = |written: &Written| written.number == number;
+        if !self.last_words.get(&peer).is_some_and(is_last) {
+            return;
+        }
+        match self.end_last_word_to(&peer) {
+            Some(LastWord::Request) => {
+                self.passive_view.remove(&peer);
+                self.refill_active_from_passive(&[], io);
+            }
+            Some(LastWord::Join) => self.refill_active_from_passive(&[], io),
+            Some(LastWord::Welcome | LastWord::Confirmation | LastWord::Farewell { .. }) | None => {
+            }
+        }
     }
 
     fn handle_join(&mut self, peer: PI, io: &mut impl IO<PI>) {
-        self.asked.insert(peer);
         io.push(OutEvent::SendMessage(
             peer,
             Message::Join(self.me_data.clone()),
         ));
-        self.wait_for_an_answer(peer, io);
-    }
-
-    /// Schedules the end of a request to the peer that is never answered.
-    fn wait_for_an_answer(&self, peer: PI, io: &mut impl IO<PI>) {
-        io.push(OutEvent::ScheduleTimer(
-            LONGEST_WAIT_FOR_AN_ANSWER,
-            Timer::RequestUnanswered(peer),
-        ));
+        self.wait_for_an_answer(peer, LastWord::Join, LONGEST_WAIT_FOR_AN_ANSWER, io);
     }
 
     /// We received a disconnect message.
     fn on_disconnect(&mut self, peer: PI, details: Disconnect, io: &mut impl IO<PI>) {
-        self.asked.remove(&peer);
-        let asked = self.pending_neighbor_requests.remove(&peer);
+        let asked = self.end_last_word_to(&peer) == Some(LastWord::Request);
         if self.active_view.contains(&peer) {
             self.remove_active(
                 &peer,
@@ -392,8 +453,7 @@ where
 
     /// A connection was closed by the peer.
     fn handle_connection_closed(&mut self, peer: PI, io: &mut impl IO<PI>) {
-        self.asked.remove(&peer);
-        self.pending_neighbor_requests.remove(&peer);
+        self.end_last_word_to(&peer);
         if self.active_view.contains(&peer) {
             self.remove_active(&peer, RemovalReason::ConnectionClosed, io);
         } else if !self.alive_disconnect_peers.remove(&peer) {
@@ -410,7 +470,10 @@ where
     }
 
     fn send_disconnect(&mut self, peer: PI, alive: bool, io: &mut impl IO<PI>) {
-        self.asked.remove(&peer);
+        let answer_due = self.last_word_to(&peer) == Some(LastWord::Welcome);
+        let farewell = LastWord::Farewell { answer_due };
+        let wait = self.config.neighbor_request_timeout;
+        self.wait_for_an_answer(peer, farewell, wait, io);
         // Before disconnecting, send a `ShuffleReply` with some of our nodes to
         // prevent the other node from running out of connections. This is especially
         // relevant if the other node just joined the swarm.
@@ -427,10 +490,10 @@ where
     }
 
     fn on_join(&mut self, peer: PI, data: Option<PeerData>, io: &mut impl IO<PI>) {
-        self.pending_neighbor_requests.remove(&peer);
         // "A node that receives a join request will start by adding the new
         // node to its active view, even if it has to drop a random node from it. (6)"
-        self.add_active(peer, data.clone(), Priority::High, true, io);
+        let welcome = Some(LastWord::Welcome);
+        self.add_active(peer, data.clone(), Priority::High, welcome, io);
 
         // "The contact node c will then send to all other nodes in its active view a ForwardJoin
         // request containing the new node identifier. Associated to the join procedure,
@@ -455,7 +518,16 @@ where
         // If the peer is already in our active view, we renew our neighbor relationship.
         if self.active_view.contains(&peer_id) {
             self.insert_peer_info(message.peer, io);
-            self.send_neighbor(peer_id, Priority::High, io);
+            if self.last_word_to(&peer_id).is_none() {
+                let word = LastWord::Confirmation;
+                self.send_neighbor(
+                    peer_id,
+                    Priority::High,
+                    word,
+                    LONGEST_WAIT_FOR_AN_ANSWER,
+                    io,
+                );
+            }
         }
         // "i) If the time to live is equal to zero or if the number of nodes in p’s active view is equal to one,
         // it will add the new node to its active view (7)"
@@ -465,8 +537,16 @@ where
             // we only send the Neighbor message. We will add the peer to our active view once we receive a
             // reply from our neighbor.
             // This prevents us adding unreachable peers to our active view.
-            self.send_neighbor(peer_id, Priority::High, io);
-            self.wait_for_an_answer(peer_id, io);
+            if self.last_word_to(&peer_id) != Some(LastWord::Request) {
+                let word = LastWord::Request;
+                self.send_neighbor(
+                    peer_id,
+                    Priority::High,
+                    word,
+                    LONGEST_WAIT_FOR_AN_ANSWER,
+                    io,
+                );
+            }
         } else {
             // "ii) If the time to live is equal to PRWL, p will insert the new node into its passive view"
             if message.ttl == self.config.passive_random_walk_length {
@@ -476,9 +556,7 @@ where
             // "iv) If, at this point, n has not been inserted
             // in p’s active view, p will forward the request to a random node in its active view
             // (different from the one from which the request was received)."
-            if !self.active_view.contains(&peer_id)
-                && !self.pending_neighbor_requests.contains(&peer_id)
-            {
+            if self.last_word_to(&peer_id) != Some(LastWord::Request) {
                 match self
                     .active_view
                     .pick_random_without(&[&sender], &mut self.rng)
@@ -498,20 +576,23 @@ where
         }
     }
 
-    /// Handle a [`Message::Neighbor`], an answer from a neighbor dropped since we wrote to it counting as a request of low priority, so that both of us learn how it ends.
+    /// Handle a [`Message::Neighbor`], the answer to a welcome that we have taken back since counting as a request of low priority, so that both of us learn how it ends.
     fn on_neighbor(&mut self, from: PI, details: Neighbor, io: &mut impl IO<PI>) {
-        let was_asked = self.asked.remove(&from);
-        let is_reply = self.pending_neighbor_requests.remove(&from);
-        let was_dropped_since = is_reply && !was_asked && !self.active_view.contains(&from);
-        let (priority, do_reply) = match was_dropped_since {
-            true => (Priority::Low, true),
-            false => (details.priority, !is_reply),
+        let confirmation = Some(LastWord::Confirmation);
+        let (priority, reply) = match self.end_last_word_to(&from) {
+            Some(LastWord::Request | LastWord::Welcome | LastWord::Confirmation) => {
+                (details.priority, None)
+            }
+            Some(LastWord::Farewell { answer_due: true }) => (Priority::Low, confirmation),
+            Some(LastWord::Farewell { answer_due: false } | LastWord::Join) | None => {
+                (details.priority, confirmation)
+            }
         };
         // "A node q that receives a high priority neighbor request will always accept the request, even
         // if it has to drop a random member from its active view (again, the member that is dropped will
         // receive a Disconnect notification). If a node q receives a low priority Neighbor request, it will
         // only accept the request if it has a free slot in its active view, otherwise it will refuse the request."
-        if !self.add_active(from, details.data, priority, do_reply, io) {
+        if !self.add_active(from, details.data, priority, reply, io) {
             self.send_disconnect(from, true, io);
         }
     }
@@ -654,9 +735,13 @@ where
     }
 
     fn refill_active_from_passive(&mut self, skip_peers: &[&PI], io: &mut impl IO<PI>) {
-        if self.active_view.len() + self.pending_neighbor_requests.len()
-            >= self.config.active_view_capacity
-        {
+        let requested: Vec<PI> = self
+            .last_words
+            .iter()
+            .filter(|(_, written)| written.word == LastWord::Request)
+            .map(|(peer, _)| *peer)
+            .collect();
+        if self.active_view.len() + requested.len() >= self.config.active_view_capacity {
             return;
         }
         // "When a node p suspects that one of the nodes present in its active view has failed
@@ -666,12 +751,8 @@ where
         // at random and a new attempt is made. The procedure is repeated until a connection is established
         // with success." (p7)
         let mut skip_peers = skip_peers.to_vec();
-        skip_peers.extend(self.pending_neighbor_requests.iter());
-        let priority = match self.active_view.is_empty() {
-            true => Priority::High,
-            false => Priority::Low,
-        };
-        if priority == Priority::Low {
+        skip_peers.extend(requested.iter());
+        if self.priority_of_a_request() == Priority::Low {
             skip_peers.extend(self.refused.iter());
         }
 
@@ -680,16 +761,25 @@ where
             .pick_random_without(&skip_peers, &mut self.rng)
             .copied()
         {
-            self.send_neighbor(node, priority, io);
-            // schedule a timer that checks if the node replied with a neighbor message,
-            // otherwise try again with another passive node.
-            io.push(OutEvent::ScheduleTimer(
-                self.config.neighbor_request_timeout,
-                Timer::PendingNeighborRequest(node),
-            ));
+            self.ask_to_be_a_neighbor(node, io);
         } else if !self.refused.is_empty() {
             self.wait_to_ask_refused_peers_again(io);
         }
+    }
+
+    /// The priority of what we ask, high as we have no neighbor.
+    fn priority_of_a_request(&self) -> Priority {
+        match self.active_view.is_empty() {
+            true => Priority::High,
+            false => Priority::Low,
+        }
+    }
+
+    /// Asks the peer to be our neighbor, and another once it has not answered in time.
+    fn ask_to_be_a_neighbor(&mut self, peer: PI, io: &mut impl IO<PI>) {
+        let priority = self.priority_of_a_request();
+        let wait = self.config.neighbor_request_timeout;
+        self.send_neighbor(peer, priority, LastWord::Request, wait, io);
     }
 
     /// Schedules the timer that has the refused peers asked again, unless it is.
@@ -712,14 +802,6 @@ where
         self.refused_peers_timer_scheduled = false;
         self.refused.clear();
         self.refill_active_from_passive(&[], io);
-    }
-
-    fn handle_pending_neighbor_timer(&mut self, peer: PI, io: &mut impl IO<PI>) {
-        self.asked.remove(&peer);
-        if self.pending_neighbor_requests.remove(&peer) {
-            self.passive_view.remove(&peer);
-            self.refill_active_from_passive(&[], io);
-        }
     }
 
     fn remove_active_by_index(
@@ -778,7 +860,7 @@ where
         peer: PI,
         data: Option<PeerData>,
         priority: Priority,
-        reply: bool,
+        reply: Option<LastWord>,
         io: &mut impl IO<PI>,
     ) -> bool {
         if peer == self.me {
@@ -786,8 +868,8 @@ where
         }
         self.insert_peer_info((peer, data).into(), io);
         if self.active_view.contains(&peer) {
-            if reply {
-                self.send_neighbor(peer, priority, io);
+            if let Some(word) = reply {
+                self.send_neighbor(peer, priority, word, LONGEST_WAIT_FOR_AN_ANSWER, io);
             }
             return true;
         }
@@ -811,7 +893,7 @@ where
         &mut self,
         peer: PI,
         priority: Priority,
-        reply: bool,
+        reply: Option<LastWord>,
         io: &mut impl IO<PI>,
     ) {
         self.passive_view.remove(&peer);
@@ -819,23 +901,27 @@ where
             self.wait_after_refusals = first_wait_after_refusals(&self.config);
             debug!(other = ?peer, "add to active view");
             io.push(OutEvent::EmitEvent(Event::NeighborUp(peer)));
-            if reply {
-                self.send_neighbor(peer, priority, io);
+            if let Some(word) = reply {
+                self.send_neighbor(peer, priority, word, LONGEST_WAIT_FOR_AN_ANSWER, io);
             }
         }
     }
 
-    fn send_neighbor(&mut self, peer: PI, priority: Priority, io: &mut impl IO<PI>) {
-        if self.pending_neighbor_requests.insert(peer) {
-            if !self.active_view.contains(&peer) {
-                self.asked.insert(peer);
-            }
-            let message = Message::Neighbor(Neighbor {
-                priority,
-                data: self.me_data.clone(),
-            });
-            io.push(OutEvent::SendMessage(peer, message));
-        }
+    /// Sends a Neighbor message to the peer, whose answer makes of it what the word says.
+    fn send_neighbor(
+        &mut self,
+        peer: PI,
+        priority: Priority,
+        word: LastWord,
+        wait: Duration,
+        io: &mut impl IO<PI>,
+    ) {
+        let message = Message::Neighbor(Neighbor {
+            priority,
+            data: self.me_data.clone(),
+        });
+        io.push(OutEvent::SendMessage(peer, message));
+        self.wait_for_an_answer(peer, word, wait, io);
     }
 }
 
@@ -992,6 +1078,163 @@ mod tests {
         fn loses(&mut self, neighbor: u32) {
             self.takes(InEvent::PeerDisconnected(neighbor));
         }
+    }
+
+    const HOST: u32 = 0;
+    const GUEST: u32 = 99;
+
+    /// The request, or the answer to one, that a peer without a neighbor writes.
+    fn neighbor_of_high_priority() -> Message<u32> {
+        Message::Neighbor(Neighbor {
+            priority: Priority::High,
+            data: None,
+        })
+    }
+
+    /// What the member writes to the guest as it takes in the message from the peer.
+    fn written_to_the_guest(
+        host: &mut State<u32, ChaCha12Rng>,
+        from: u32,
+        message: Message<u32>,
+    ) -> Vec<Message<u32>> {
+        written_to_the_guest_at(host, InEvent::RecvMessage(from, message))
+    }
+
+    /// What the member writes to the guest as it takes in the event.
+    fn written_to_the_guest_at(
+        host: &mut State<u32, ChaCha12Rng>,
+        event: InEvent<u32>,
+    ) -> Vec<Message<u32>> {
+        let mut out = VecDeque::new();
+        host.handle(event, &mut out);
+        out.into_iter()
+            .filter_map(|event| match event {
+                topic::OutEvent::SendMessage(GUEST, topic::Message::Swarm(message)) => {
+                    Some(message)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A member with that many neighbors.
+    fn member_with_neighbors(neighbors: u32, seed: u64) -> State<u32, ChaCha12Rng> {
+        let rng = ChaCha12Rng::seed_from_u64(seed);
+        let mut member = State::new(HOST, None, Config::default(), rng);
+        for neighbor in 1..=neighbors {
+            member.active_view.insert(neighbor);
+        }
+        member
+    }
+
+    /// A member with four neighbors, and the guest that has just joined through it.
+    fn host_of_a_guest(seed: u64) -> State<u32, ChaCha12Rng> {
+        let mut host = member_with_neighbors(4, seed);
+        let welcome = written_to_the_guest(&mut host, GUEST, Message::Join(None));
+        assert_eq!(welcome, vec![neighbor_of_high_priority()]);
+        host
+    }
+
+    /// The guest's join at the end of its way through the swarm.
+    fn forwarded_join_of_the_guest() -> Message<u32> {
+        Message::ForwardJoin(ForwardJoin {
+            peer: PeerInfo {
+                id: GUEST,
+                data: None,
+            },
+            ttl: Ttl(0),
+        })
+    }
+
+    /// Has newcomers join until the member drops the guest for one of them.
+    fn drop_the_guest(host: &mut State<u32, ChaCha12Rng>) {
+        for newcomer in 100.. {
+            let written = written_to_the_guest(host, newcomer, Message::Join(None));
+            if !host.active_view.contains(&GUEST) {
+                assert!(matches!(written.last(), Some(Message::Disconnect(_))));
+                return;
+            }
+        }
+    }
+
+    #[test]
+    fn a_dropped_member_that_asks_with_high_priority_is_taken_by_the_one_that_dropped_it() {
+        for seed in 0..SEEDS {
+            let mut host = host_of_a_guest(seed);
+            written_to_the_guest(&mut host, GUEST, neighbor_of_high_priority());
+            let renewal = written_to_the_guest(&mut host, 1, forwarded_join_of_the_guest());
+            assert_eq!(renewal, vec![neighbor_of_high_priority()]);
+            drop_the_guest(&mut host);
+
+            let answer = written_to_the_guest(&mut host, GUEST, neighbor_of_high_priority());
+
+            assert!(host.active_view.contains(&GUEST), "seed {seed}");
+            assert_eq!(answer, vec![neighbor_of_high_priority()], "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn an_answer_that_comes_after_its_peer_was_dropped_takes_the_place_of_no_neighbor() {
+        for seed in 0..SEEDS {
+            let mut host = host_of_a_guest(seed);
+            drop_the_guest(&mut host);
+            let neighbors = host.active_view.clone();
+
+            let late = written_to_the_guest(&mut host, GUEST, neighbor_of_high_priority());
+
+            assert!(matches!(late.last(), Some(Message::Disconnect(_))));
+            assert_eq!(host.active_view, neighbors, "seed {seed}");
+
+            written_to_the_guest(&mut host, GUEST, neighbor_of_high_priority());
+
+            assert!(host.active_view.contains(&GUEST), "seed {seed}");
+        }
+    }
+
+    /// Has the member take in the event, and returns the timer it schedules for an answer.
+    fn timer_of_the_answer(
+        member: &mut State<u32, ChaCha12Rng>,
+        event: InEvent<u32>,
+    ) -> InEvent<u32> {
+        let mut out = VecDeque::new();
+        member.handle(event, &mut out);
+        let timer = out.into_iter().find_map(|event| match event {
+            topic::OutEvent::ScheduleTimer(_, topic::Timer::Swarm(timer))
+                if matches!(timer, Timer::AnswerOverdue { .. }) =>
+            {
+                Some(timer)
+            }
+            _ => None,
+        });
+        InEvent::TimerExpired(timer.expect("a timer for the answer"))
+    }
+
+    #[test]
+    fn the_time_of_a_request_ends_that_request_and_no_later_one_to_the_same_peer() {
+        let mut member = member_with_neighbors(0, 0);
+        let first = timer_of_the_answer(&mut member, InEvent::RequestJoin(GUEST));
+        written_to_the_guest_at(&mut member, InEvent::PeerDisconnected(GUEST));
+        assert!(!member.is_neighbor_or_asked(&GUEST));
+        let second = timer_of_the_answer(&mut member, InEvent::RequestJoin(GUEST));
+
+        written_to_the_guest_at(&mut member, first);
+
+        assert!(member.is_neighbor_or_asked(&GUEST));
+
+        written_to_the_guest_at(&mut member, second);
+
+        assert!(!member.is_neighbor_or_asked(&GUEST));
+    }
+
+    #[test]
+    fn a_member_whose_join_is_never_answered_asks_a_peer_it_knows() {
+        let mut member = member_with_neighbors(0, 0);
+        let overdue = timer_of_the_answer(&mut member, InEvent::RequestJoin(1));
+        member.passive_view.insert(GUEST);
+
+        let asked = written_to_the_guest_at(&mut member, overdue);
+
+        assert_eq!(asked, vec![neighbor_of_high_priority()]);
     }
 
     #[test]
