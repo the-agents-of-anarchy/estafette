@@ -2566,6 +2566,18 @@ fn claude_code_plugin_5_where_no_program_is_installed_both_are_told_of_as_missin
 }
 
 #[test]
+fn claude_code_plugin_5_a_server_that_could_not_start_for_want_of_its_program_is_told_how_its_tools_come_back()
+ {
+    let fixture = Fixture::new().unwrap();
+    install_program(&fixture, BRIDGE_PROGRAM, BRIDGE_THAT_TELLS_ITS_ARGUMENTS).unwrap();
+
+    assert_eq!(
+        told_by_the_plugin_at_session_start(&fixture).unwrap(),
+        A_MISSING_SERVER_PROGRAM_IS_TOLD_OF
+    );
+}
+
+#[test]
 fn claude_code_plugin_5_a_missing_program_is_told_of_by_name_with_the_line_that_installs_it() {
     let fixture = Fixture::new().unwrap();
     install_program(&fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_1_0).unwrap();
@@ -2576,7 +2588,10 @@ fn claude_code_plugin_5_a_missing_program_is_told_of_by_name_with_the_line_that_
     );
 }
 
-const BOTH_MISSING_PROGRAMS_ARE_TOLD_OF: &str = "estafette is not installed (missing: estafette estafette-bridge-claude); the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards.\n";
+const BOTH_MISSING_PROGRAMS_ARE_TOLD_OF: &str = "estafette is not installed (missing: estafette estafette-bridge-claude); the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards. If the new session has no estafette tools, ask the user to type `/mcp reconnect plugin:estafette:estafette`, since Claude Code leaves a server alone for 15 minutes after it failed.\n";
+const A_MISSING_SERVER_PROGRAM_IS_TOLD_OF: &str = "estafette is not installed (missing: estafette); the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards. If the new session has no estafette tools, ask the user to type `/mcp reconnect plugin:estafette:estafette`, since Claude Code leaves a server alone for 15 minutes after it failed.\n";
+/// An older program that was started to join under a kept name ends at once, so its server had failed.
+const AN_OLDER_PROGRAM_THAT_ENDED_IS_TOLD_OF: &str = "estafette is installed but older than this plugin, which is made for a newer one; the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards. If the new session has no estafette tools, ask the user to type `/mcp reconnect plugin:estafette:estafette`, since Claude Code leaves a server alone for 15 minutes after it failed.\n";
 const A_MISSING_BRIDGE_IS_TOLD_OF: &str = "estafette is not installed (missing: estafette-bridge-claude); the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards.\n";
 
 /// Writes the arguments it was started with among the words of the hook that started it.
@@ -3187,7 +3202,10 @@ fn claude_code_plugin_5_a_session_with_an_older_program_is_told_that_it_is_older
 
     assert_eq!(
         [beside_the_named_server, beside_an_unnamed_server],
-        [AN_OLDER_PROGRAM_IS_TOLD_OF; 2]
+        [
+            AN_OLDER_PROGRAM_IS_TOLD_OF,
+            AN_OLDER_PROGRAM_THAT_ENDED_IS_TOLD_OF
+        ]
     );
 }
 
@@ -3652,6 +3670,11 @@ impl Situation {
             Programs::WithoutHandedKeys | Programs::WithoutTheCard => self.told_by_its_column(),
             Programs::Older if at_a_start && self.has_a_handed_key_ignored() => {
                 none_appears_at_a_start + of_an_ignored_key
+            }
+            Programs::Older
+                if matches!((self.moment, self.name), (Moment::Resumed, KeptName::Kept)) =>
+            {
+                none_appears_at_a_start + AN_OLDER_PROGRAM_THAT_ENDED_IS_TOLD_OF
             }
             Programs::Older if at_a_start => none_appears_at_a_start + AN_OLDER_PROGRAM_IS_TOLD_OF,
             Programs::WithoutTheBridge if at_a_start => A_MISSING_BRIDGE_IS_TOLD_OF.to_owned(),

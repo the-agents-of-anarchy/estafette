@@ -22,13 +22,14 @@ that_messages_appear_by_themselves='Messages appear here by themselves.'
 how_a_message_is_answered="Answer a message the way it came: \`from\` absent, \`mcp__plugin_estafette_estafette__send\` to \`from-name\`; \`from\` present, \`SendMessage\`."
 how_a_shown_message_comes_and_is_answered="$that_messages_appear_by_themselves $how_a_message_is_answered"
 that_the_conversation_goes_on_in_a_new_session='This conversation goes on in a new session of Claude Code, whose estafette has not joined; if you were a member, call `join` with that name; it is refused as long as the first session still runs.'
+how_the_tools_come_back_after_a_failed_start='If the new session has no estafette tools, ask the user to type `/mcp reconnect plugin:estafette:estafette`, since Claude Code leaves a server alone for 15 minutes after it failed.'
 how_a_message_inbox_gives_is_answered="What \`inbox\` gives came over estafette: answer it with \`mcp__plugin_estafette_estafette__send\`, to the name in \`from\`."
 what_a_compaction_may_have_lost="Messages from other agents may have come that you no longer remember after this compaction. The estafette tool \`inbox\` with \`last: 20\` gives up to twenty that came since this session's server started; an empty answer may mean that the server was started again, not that none came."
 why_no_message_appears_by_itself='Messages from other agents will not appear by themselves in this session: Claude Code gives it no messaging socket that estafette can use, which needs Claude Code 2.1.228 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched. If this Claude Code is older, tell the user to update it and to open a new session; if it is not, tell the user to type `/status`, which gives the reason under `Peer address`. Meanwhile, call the estafette tool `inbox` to see what came.'
 
 give_claude_as_session_start_context() {
-  printf '%s; the line that installs it is `%s`, to be run only on the user'\''s word, and this session must be restarted afterwards.\n' \
-    "$1" 'curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh'
+  printf '%s; the line that installs it is `%s`, to be run only on the user'\''s word, and this session must be restarted afterwards.%s\n' \
+    "$1" 'curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh' "${2:+ $2}"
 }
 
 missing_programs() {
@@ -488,7 +489,9 @@ tell-of-messages-before-a-compaction)
 bridge)
   missing=$(missing_programs)
   if [ -n "$missing" ]; then
-    give_claude_as_session_start_context "estafette is not installed (missing:$missing)"
+    after_a_failed_start=
+    command -v estafette >/dev/null || after_a_failed_start=$how_the_tools_come_back_after_a_failed_start
+    give_claude_as_session_start_context "estafette is not installed (missing:$missing)" "$after_a_failed_start"
   elif ! session_has_a_messaging_socket_for_the_bridge; then
     print_as_one_line "$why_no_message_appears_by_itself"
   else
@@ -500,7 +503,11 @@ tell-of-an-older-estafette)
   if the_program_ignores_the_handed_key; then
     give_claude_as_session_start_context 'estafette is installed but older than handed keys and ignores `ESTAFETTE_KEY`, so do not call `join`'
   elif ! estafette_takes_a_card; then
-    give_claude_as_session_start_context 'estafette is installed but older than this plugin, which is made for a newer one'
+    after_a_failed_start=
+    if ! estafette_takes_a_name && [ -n "$(name_kept_for_the_key_at_hand "$CLAUDE_CODE_SESSION_ID")" ]; then
+      after_a_failed_start=$how_the_tools_come_back_after_a_failed_start
+    fi
+    give_claude_as_session_start_context 'estafette is installed but older than this plugin, which is made for a newer one' "$after_a_failed_start"
   fi
   ;;
 esac

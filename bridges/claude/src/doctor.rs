@@ -482,7 +482,7 @@ fn judge_binary_process_found(
     let sockets = binary_sockets_under(harness_pid, runtime_inputs, entries);
     if sockets.is_empty() {
         return Verdict::Failed(
-            "estafette does not run in this session: open a new session, or look at `/mcp` for why it stopped".to_owned(),
+            "estafette does not run in this session: open a new session, or look at `/mcp` for why it stopped; if the new session has no estafette tools, type `/mcp reconnect plugin:estafette:estafette`, since Claude Code leaves a server alone for 15 minutes after it failed".to_owned(),
         );
     }
     check_runtime_directory(
@@ -1621,7 +1621,7 @@ mod tests {
         assert_eq!(
             report.verdict(Check::BinaryProcessFound),
             &Verdict::Failed(
-                "estafette does not run in this session: open a new session, or look at `/mcp` for why it stopped"
+                "estafette does not run in this session: open a new session, or look at `/mcp` for why it stopped; if the new session has no estafette tools, type `/mcp reconnect plugin:estafette:estafette`, since Claude Code leaves a server alone for 15 minutes after it failed"
                     .to_owned()
             )
         );
