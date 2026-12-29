@@ -1,22 +1,23 @@
 //! The known hosts of spec 3.8: the hosts the configuration names and the Infrastructure records that add or move them, kept with the network.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::mem::{Discriminant, discriminant};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use iroh::{EndpointAddr, EndpointId, RelayUrl, TransportAddr};
+use tokio::time::Instant;
 
 use super::addresses::{lookup_replaced_event, replace_lookup_entry};
 use super::node_error::NodeError;
 use super::payload_records::admission_record;
-use crate::clock::{MILLIS_PER_SECOND, WorldInstant};
+use crate::clock::{MILLIS_PER_SECOND, MonotonicTime, WorldInstant, later_by};
 use crate::config::{
     ConfigError, Host, HostOrigin, NetworkConfig, StandingNetworkFiles, UnixMillis, host_relay_url,
 };
 use crate::event::{ConfigurationRewrite, Event, GossipEvent, ShortId};
 use crate::keys::render_key_bytes;
-use crate::net::endpoint::NodeEndpoint;
+use crate::net::endpoint::{KnownRelay, KnownRelays, NodeEndpoint};
 use crate::payload::{DescribedPayload, PayloadDropRule, ValidInfrastructure};
 use crate::session_start::NetworkKeeping;
 use crate::wire;
@@ -34,18 +35,109 @@ pub const INFRASTRUCTURE_RECORD_INTERVAL: Duration = Duration::from_secs(5);
 pub(super) const PARTED_AFTER_NO_HOST_FOR: Duration =
     INFRASTRUCTURE_RECORD_INTERVAL.saturating_mul(2);
 
-/// When a member last took the record of a host, of any, in the world's time, so that a silence its machine slept through counts.
-#[derive(Default)]
-pub(super) struct HostHeard {
-    at: Option<WorldInstant>,
+/// The pause between the first look at a relay that is down and the second, each later pause twice as long as the one before up to the longest.
+const FIRST_PAUSE_BETWEEN_LOOKS: Duration = Duration::from_secs(5);
+/// The longest pause between two looks at a relay that is down.
+const LONGEST_PAUSE_BETWEEN_LOOKS: Duration = Duration::from_secs(30);
+
+/// What a node knows of one host: what the configuration keeps of it, its relay among that, when its record was last taken, in the world's time, so that a silence the machine slept through counts, and whether its relay is down.
+struct KnownHost {
+    kept: Host,
+    heard: Option<WorldInstant>,
+    relay: RelayState,
 }
 
-impl HostHeard {
-    /// Notes a host's record taken, and tells whether it ends a silence of every host that parted this member from them; since no payload of a member begins such a silence, what a member sends at its end cannot bring it back.
-    pub(super) fn ends_a_silence(&mut self, now: WorldInstant) -> bool {
-        self.at
-            .replace(now)
-            .is_some_and(|last| now >= last.later_by(PARTED_AFTER_NO_HOST_FOR))
+/// Whether a relay is in use, as it is until it is down, or down, as it is until it answers a look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RelayState {
+    InUse,
+    Down(NextLook),
+}
+
+/// When a relay that is down is looked at next, and the pause from that look to the one after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct NextLook {
+    due: Instant,
+    pause_after: Duration,
+}
+
+impl NextLook {
+    /// The first look at a relay that went down, due at once.
+    const fn first(now: Instant) -> Self {
+        Self {
+            due: now,
+            pause_after: FIRST_PAUSE_BETWEEN_LOOKS,
+        }
+    }
+
+    /// The look after this one, which begins now.
+    fn after_this(self, now: Instant) -> Self {
+        Self {
+            due: later_by(now, self.pause_after),
+            pause_after: self
+                .pause_after
+                .saturating_add(self.pause_after)
+                .min(LONGEST_PAUSE_BETWEEN_LOOKS),
+        }
+    }
+}
+
+impl RelayState {
+    /// The state once the relay's connection was lost for the relay loss wait: down and looked at at once, or down as it was.
+    const fn lost(self, now: Instant) -> Self {
+        match self {
+            Self::InUse => Self::Down(NextLook::first(now)),
+            Self::Down(_) => self,
+        }
+    }
+
+    /// The state once a look at the relay has ended.
+    fn looked_at(self, answered: bool, now: Instant) -> Self {
+        match self {
+            _ if answered => Self::InUse,
+            Self::InUse => Self::Down(NextLook::first(now).after_this(now)),
+            Self::Down(_) => self,
+        }
+    }
+
+    /// The state once a new record of the relay's host was taken, which brings the next look at once.
+    const fn host_heard(self, now: Instant) -> Self {
+        match self {
+            Self::InUse => Self::InUse,
+            Self::Down(next) => Self::Down(NextLook { due: now, ..next }),
+        }
+    }
+
+    /// When the relay is looked at next, none while it is in use.
+    const fn next_look_due(self) -> Option<Instant> {
+        match self {
+            Self::InUse => None,
+            Self::Down(next) => Some(next.due),
+        }
+    }
+
+    /// The state once a look at the relay begins.
+    fn look_begun(self, now: Instant) -> Self {
+        match self {
+            Self::InUse => Self::InUse,
+            Self::Down(next) => Self::Down(next.after_this(now)),
+        }
+    }
+}
+
+impl KnownHost {
+    /// The host of the configuration, not heard yet, its relay in use.
+    const fn named(kept: Host) -> Self {
+        Self {
+            kept,
+            heard: None,
+            relay: RelayState::InUse,
+        }
+    }
+
+    /// Whether the relay is this host's.
+    fn is_at(&self, relay: &RelayUrl) -> bool {
+        host_relay_url(&self.kept.relay).is_some_and(|own| own == *relay)
     }
 }
 
@@ -108,18 +200,17 @@ pub fn seed_lookup_with_known_hosts(
     seeded
 }
 
-/// What a valid Infrastructure record the node holds does to the known hosts.
+/// Whether the record a node took is of a host it knew.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecordVerdict {
     FromKnownHost,
     FromNewHost,
 }
 
-/// What a node does with the relay of a host record it takes: a member adds it to its relay map unless it is on loopback alone (`spec/network-on-one-machine.md` decision 1), a bootstrap host keeps its own relay alone (spec 3.14).
-#[derive(Debug, Clone, Copy)]
-pub enum RelayOfRecord {
-    AddToRelayMap,
-    LeaveOutOfRelayMap,
+/// What a record that a node took tells it: whether it knew the host, and whether the record ends a silence of every host that parted this member from them; since no payload of a member begins such a silence, what a member sends at its end cannot bring it back.
+struct TakenRecord {
+    verdict: RecordVerdict,
+    ends_a_silence: bool,
 }
 
 /// The known hosts of spec 3.8, with the newest record `ts` held for each and where they are kept, shared by the presence loop and the stopping session.
@@ -128,7 +219,9 @@ pub struct KnownHosts {
 }
 
 struct HeldHosts {
-    config: NetworkConfig,
+    secret: String,
+    owner: String,
+    hosts: Vec<KnownHost>,
     keeping: NetworkKeeping,
     newer_than_file: bool,
     last_save: LastSave,
@@ -158,9 +251,16 @@ enum SaveOccasion {
 impl KnownHosts {
     /// The known hosts as the configuration names them, kept where it is.
     pub(super) fn new(config: NetworkConfig, keeping: impl Into<NetworkKeeping>) -> Self {
+        let NetworkConfig {
+            secret,
+            owner,
+            hosts,
+        } = config;
         Self {
             held: Mutex::new(HeldHosts {
-                config,
+                secret,
+                owner,
+                hosts: hosts.into_iter().map(KnownHost::named).collect(),
                 keeping: keeping.into(),
                 newer_than_file: false,
                 last_save: LastSave::Succeeded,
@@ -176,81 +276,111 @@ impl KnownHosts {
 
     /// Whether no host is known.
     pub(super) fn is_empty(&self) -> bool {
-        self.held().config.hosts.is_empty()
+        self.held().hosts.is_empty()
     }
 
     /// The node id and relay of every known host whose id parses and whose relay is an https URL within the wire's limit.
     pub(super) fn addresses(&self) -> Vec<KnownHostAddress> {
         self.held()
-            .config
             .hosts
             .iter()
-            .filter_map(|host| known_host_address(host).ok())
+            .filter_map(|host| known_host_address(&host.kept).ok())
             .collect()
     }
 
     /// Every configured host a rebind leaves out because its id does not parse or its relay is refused.
     pub(super) fn skipped(&self) -> Vec<SkippedHost> {
         self.held()
-            .config
             .hosts
             .iter()
             .enumerate()
             .filter_map(|(index, host)| {
-                known_host_address(host)
+                known_host_address(&host.kept)
                     .err()
                     .map(|reason| SkippedHost { index, reason })
             })
             .collect()
     }
 
-    /// The known host whose relay is `relay`, if any holds a relay that `host_relay_url` accepts equal to it.
-    pub(super) fn host_with_relay(&self, relay: &RelayUrl) -> Option<ShortId> {
-        self.addresses()
-            .into_iter()
-            .find(|host| host.relay == *relay)
-            .map(|host| ShortId::from(host.id))
+    /// The relay of every known host, whether it is in use and whose it is, the first host's where several have one.
+    pub(super) fn relays(&self) -> KnownRelays {
+        let mut relays = KnownRelays::new();
+        for host in &self.held().hosts {
+            if let Ok(KnownHostAddress { id, relay }) = known_host_address(&host.kept) {
+                relays.entry(relay).or_insert_with(|| KnownRelay {
+                    host: ShortId::from(id),
+                    is_in_use: host.relay == RelayState::InUse,
+                });
+            }
+        }
+        relays
     }
 
-    /// Applies the Infrastructure rows of spec 3.8, recording and returning whether the record was taken: holds a record newer than its host's last, points the lookup at its address, adds its relay as `relay` says, and saves a host not known before or what an earlier save failed to keep, recording a save that failed.
-    pub(crate) async fn take_infrastructure(
+    /// Takes the relay for down since its connection was lost for the relay loss wait.
+    pub(super) fn relay_lost(&self, relay: &RelayUrl, now: Instant) {
+        self.held().change_relay(relay, |state| state.lost(now));
+    }
+
+    /// Takes the relay for in use since it answered a look, or for down since it did not.
+    pub(super) fn relay_looked_at(&self, relay: &RelayUrl, answered: bool, now: Instant) {
+        self.held()
+            .change_relay(relay, |state| state.looked_at(answered, now));
+    }
+
+    /// When a relay that is down is looked at next, none while none is down.
+    pub(super) fn next_look_due(&self) -> Option<Instant> {
+        self.held()
+            .hosts
+            .iter()
+            .filter_map(|host| host.relay.next_look_due())
+            .min()
+    }
+
+    /// Every relay whose look is due, which begins now.
+    pub(super) fn begin_due_looks(&self, now: Instant) -> BTreeSet<RelayUrl> {
+        let mut held = self.held();
+        let due: BTreeSet<RelayUrl> = held
+            .hosts
+            .iter()
+            .filter(|host| host.relay.next_look_due().is_some_and(|due| due <= now))
+            .filter_map(|host| host_relay_url(&host.kept.relay))
+            .collect();
+        for relay in &due {
+            held.change_relay(relay, |state| state.look_begun(now));
+        }
+        due
+    }
+
+    /// Applies the Infrastructure rows of spec 3.8 but for the relay map, which follows the known hosts, recording whether the record was taken and returning whether it ends a silence of every host: holds a record newer than its host's last, points the lookup at its address, and saves a host not known before or what an earlier save failed to keep, recording a save that failed.
+    pub(crate) fn take_infrastructure(
         &self,
         valid: &ValidInfrastructure,
         now_ms: u64,
+        clock: &dyn MonotonicTime,
         endpoint: &NodeEndpoint,
-        relay: RelayOfRecord,
         files: &(impl StandingNetworkFiles + Sync),
         report: &(dyn Fn(Event) + Send + Sync),
     ) -> bool {
-        let admitted = self.held().take_record(valid, now_ms);
+        let admitted = self.held().take_record(valid, now_ms, clock);
         report(admission_record(
             valid.record().facts(),
             None,
             admitted.as_ref().err().copied(),
         ));
-        let Ok(verdict) = admitted else {
+        let Ok(taken) = admitted else {
             return false;
         };
         replace_lookup_entry(endpoint, &valid.record().host, &valid.record().addr);
         if let Some(event) = lookup_replaced_event(endpoint, &valid.record().host, None) {
             report(event);
         }
-        match relay {
-            RelayOfRecord::AddToRelayMap => {
-                endpoint.hold_relay_alive(valid.relay());
-                endpoint
-                    .add_relay(valid.relay().clone(), ShortId::from(&valid.record().host))
-                    .await;
-            }
-            RelayOfRecord::LeaveOutOfRelayMap => {}
-        }
-        let is_save_due =
-            verdict == RecordVerdict::FromNewHost || self.held().last_save != LastSave::Succeeded;
+        let is_save_due = taken.verdict == RecordVerdict::FromNewHost
+            || self.held().last_save != LastSave::Succeeded;
         if is_save_due {
             self.held()
                 .save(files, now_ms, SaveOccasion::Record, report);
         }
-        true
+        taken.ends_a_silence
     }
 
     /// Keeps the known hosts with the network only when a held record is newer than the kept one (spec 3.3), recording a save that failed, and returns what became of the file.
@@ -270,30 +400,76 @@ impl KnownHosts {
 }
 
 impl HeldHosts {
-    /// Holds the relay and `ts` of a record newer than the newest held for its host and within the future bound, adding a host never known before, or names the rule that drops the record.
+    /// Holds the relay and `ts` of a record newer than the newest held for its host and within the future bound, adding a host never known before, notes the host heard now, and brings the next look at its relay at once where that is down; or names the rule that drops the record.
     fn take_record(
         &mut self,
         valid: &ValidInfrastructure,
         now_ms: u64,
-    ) -> Result<RecordVerdict, PayloadDropRule> {
+        clock: &dyn MonotonicTime,
+    ) -> Result<TakenRecord, PayloadDropRule> {
         let record = valid.record();
         refuse_past_future_bound(record.ts, now_ms)?;
-        let id = record.host;
-        let heard = UnixMillis(now_ms);
-        let verdict = match self.config.hosts.iter_mut().find(|host| host.id == id) {
+        let heard = clock.world_now();
+        let ends_a_silence = self
+            .last_heard()
+            .is_some_and(|last| heard >= last.later_by(PARTED_AFTER_NO_HOST_FOR));
+        let relay = self.relay_state(valid.relay()).host_heard(clock.now());
+        let kept_heard = UnixMillis(now_ms);
+        let verdict = match self
+            .hosts
+            .iter_mut()
+            .find(|host| host.kept.id == record.host)
+        {
             None => {
-                self.config
-                    .hosts
-                    .push(learned_host(id, record.relay.as_str(), record.ts, heard));
+                self.hosts.push(KnownHost {
+                    kept: learned_host(record.host, record.relay.as_str(), record.ts, kept_heard),
+                    heard: Some(heard),
+                    relay,
+                });
                 RecordVerdict::FromNewHost
             }
             Some(host) => {
-                move_known_host(host, record.relay.as_str(), record.ts, heard)?;
+                move_known_host(&mut host.kept, record.relay.as_str(), record.ts, kept_heard)?;
+                host.heard = Some(heard);
                 RecordVerdict::FromKnownHost
             }
         };
+        self.change_relay(valid.relay(), |_before| relay);
         self.newer_than_file = true;
-        Ok(verdict)
+        Ok(TakenRecord {
+            verdict,
+            ends_a_silence,
+        })
+    }
+
+    /// When any host was last heard, none before the first record taken.
+    fn last_heard(&self) -> Option<WorldInstant> {
+        self.hosts.iter().filter_map(|host| host.heard).max()
+    }
+
+    /// The state of the relay, in use where no known host has it.
+    fn relay_state(&self, relay: &RelayUrl) -> RelayState {
+        self.hosts
+            .iter()
+            .find(|host| host.is_at(relay))
+            .map_or(RelayState::InUse, |host| host.relay)
+    }
+
+    /// Has the state of the relay become another, alike for every host that has it.
+    fn change_relay(&mut self, relay: &RelayUrl, becomes: impl FnOnce(RelayState) -> RelayState) {
+        let state = becomes(self.relay_state(relay));
+        for host in self.hosts.iter_mut().filter(|host| host.is_at(relay)) {
+            host.relay = state;
+        }
+    }
+
+    /// The configuration of the network with the hosts as they are known now.
+    fn config(&self) -> NetworkConfig {
+        NetworkConfig {
+            secret: self.secret.clone(),
+            owner: self.owner.clone(),
+            hosts: self.hosts.iter().map(|host| host.kept.clone()).collect(),
+        }
     }
 
     /// Keeps the known hosts with the network (spec 3.3), recording a save that failed where it is to be told.
@@ -304,7 +480,7 @@ impl HeldHosts {
         occasion: SaveOccasion,
         report: &(dyn Fn(Event) + Send + Sync),
     ) -> ConfigurationRewrite {
-        match self.keeping.keep(&self.config, files, seconds_of(now_ms)) {
+        match self.keeping.keep(&self.config(), files, seconds_of(now_ms)) {
             Ok(rewrite) => {
                 self.newer_than_file = false;
                 self.last_save = LastSave::Succeeded;
@@ -400,26 +576,27 @@ const fn seconds_of(milliseconds: u64) -> u64 {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::clock::{BlockingClock, ThreadClock};
+    use crate::clock::{BlockingClock, RuntimeClock, ThreadClock};
     use crate::config::OwnNetworkText;
     use crate::config::tests::held_by_another_program;
     use crate::dirs::FileTextReader;
     use crate::dirs::OperatingSystemFilesystem;
     use crate::keys::HEX_CHARS_PER_KEY;
-    use crate::net::endpoint::tests::addresses_looked_up;
     use crate::node::presence::tests::{
         FIRST_SEED, FROZEN_CLOCK_MS, HOST_RELAY, HOST_SEED, NETWORK_FILE_NAME, OWNER_SEED,
-        PROPERTY_CASES, bind, card, config_with_hosts, infrastructure_of, keys, relay_url,
+        PROPERTY_CASES, SECOND_HOST_RELAY, SECOND_HOST_SEED, bind, config_with_hosts,
+        infrastructure_of, keys, relay_url,
     };
     use crate::payload::OpenedPayload;
     use crate::seeded_draws::Draws;
+    use crate::test_clocks::StandingClock;
     use crate::test_waits::secret_key;
-    use std::collections::BTreeSet;
     use std::num::NonZeroU64;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const SPEC_HELD_TOLD_AFTER_MS: u64 = 1000;
+    const SPEC_FIRST_PAUSE: Duration = Duration::from_secs(5);
     const SCRIPTED_FILE: &str = "/scripted/network.toml";
     const MILLIS_IN_AN_HOUR: u64 = 3_600_000;
     const SAVES_OF_A_DRAWN_SEQUENCE: u32 = 24;
@@ -434,12 +611,10 @@ pub(super) mod tests {
         AtSave::RefusesTheWrite,
     ];
     const DRAWN_GAPS_MS: [u64; 5] = [0, 1, 500, 999, 1000];
-    const UNHELD_RELAY: &str = "https://relay-unheld.estafette.invalid/";
     const NOT_A_NODE_ID_BYTE: u8 = 2;
     const NOT_A_NODE_ID: wire::WirePublicKey =
         wire::WirePublicKey::from_bytes([NOT_A_NODE_ID_BYTE; crate::crypto::KEY_LEN]);
     const NOT_A_RELAY_URL: &str = "not a relay url";
-    const NEVER_FED_SEED: u8 = 92;
     const PLAIN_HTTP_RELAY: &str = "http://relay-plain.estafette.invalid/";
     const SPEC_REFUSAL_ACCEPTED: &str =
         "64 lowercase hexadecimal characters and a relay of an https URL of at most 128 bytes";
@@ -498,26 +673,6 @@ pub(super) mod tests {
             | OpenedPayload::Unreachable(_)
             | OpenedPayload::PresenceRequest(_) => panic!("an infrastructure record was sealed"),
         }
-    }
-
-    /// Spec 3.8: the known host whose relay a relay map edit concerns is named by its five-byte id, and a relay no known host has names none.
-    #[test]
-    fn spec_3_8_the_known_host_with_a_relay_is_found_by_that_relay_alone() {
-        let known_hosts = KnownHosts::new(
-            config_with_hosts(vec![Host {
-                id: wire::WirePublicKey::from(secret_key(HOST_SEED).public()),
-                relay: HOST_RELAY.to_owned(),
-                ts: None,
-                origin: HostOrigin::Configured,
-            }]),
-            PathBuf::new(),
-        );
-
-        assert_eq!(
-            known_hosts.host_with_relay(&relay_url(HOST_RELAY)),
-            Some(ShortId::from(&card(HOST_SEED)))
-        );
-        assert_eq!(known_hosts.host_with_relay(&relay_url(UNHELD_RELAY)), None);
     }
 
     /// Spec 3.5 and 3.8: a configuration with a host whose id or relay does not parse refuses the start, naming the host by its configured id.
@@ -622,23 +777,20 @@ pub(super) mod tests {
         );
         let known_hosts = KnownHosts::new(config_with_hosts(Vec::new()), PathBuf::new());
 
-        known_hosts
-            .take_infrastructure(
-                &record,
-                FROZEN_CLOCK_MS,
-                &endpoint,
-                RelayOfRecord::LeaveOutOfRelayMap,
-                &files(),
-                &|_event| {},
-            )
-            .await;
+        known_hosts.take_infrastructure(
+            &record,
+            FROZEN_CLOCK_MS,
+            &RuntimeClock,
+            &endpoint,
+            &files(),
+            &|_event| {},
+        );
 
         let held: Vec<wire::WirePublicKey> = known_hosts
             .held()
-            .config
             .hosts
             .iter()
-            .map(|host| host.id)
+            .map(|host| host.kept.id)
             .collect();
         assert_eq!(
             held,
@@ -665,16 +817,14 @@ pub(super) mod tests {
             let path = root.join(format!("{case}-{NETWORK_FILE_NAME}"));
             config_with_hosts(Vec::new()).write_over(&path);
             let known_hosts = KnownHosts::new(config_with_hosts(Vec::new()), path.clone());
-            known_hosts
-                .take_infrastructure(
-                    &record,
-                    FROZEN_CLOCK_MS,
-                    &endpoint,
-                    RelayOfRecord::LeaveOutOfRelayMap,
-                    &files(),
-                    &|_event| {},
-                )
-                .await;
+            known_hosts.take_infrastructure(
+                &record,
+                FROZEN_CLOCK_MS,
+                &RuntimeClock,
+                &endpoint,
+                &files(),
+                &|_event| {},
+            );
 
             let rewrite = known_hosts.held().save(
                 &files(),
@@ -747,16 +897,14 @@ pub(super) mod tests {
         );
         let known_hosts = KnownHosts::new(config_with_hosts(Vec::new()), path.clone());
         let told = Told::default();
-        known_hosts
-            .take_infrastructure(
-                &record,
-                FROZEN_CLOCK_MS,
-                &endpoint,
-                RelayOfRecord::LeaveOutOfRelayMap,
-                &files(),
-                &told.report(),
-            )
-            .await;
+        known_hosts.take_infrastructure(
+            &record,
+            FROZEN_CLOCK_MS,
+            &RuntimeClock,
+            &endpoint,
+            &files(),
+            &told.report(),
+        );
         assert_eq!(told.lines(), Vec::<String>::new());
         (root, path, known_hosts, holder)
     }
@@ -845,16 +993,14 @@ pub(super) mod tests {
                 (AtSave::Takes, first_ts.saturating_add(1)),
             ] {
                 disk.behaves(at_save);
-                known_hosts
-                    .take_infrastructure(
-                        &valid_record(opened_record(HOST_SEED, HOST_RELAY, ts).unwrap()),
-                        FROZEN_CLOCK_MS,
-                        &endpoint,
-                        RelayOfRecord::LeaveOutOfRelayMap,
-                        &disk,
-                        &|_event| {},
-                    )
-                    .await;
+                known_hosts.take_infrastructure(
+                    &valid_record(opened_record(HOST_SEED, HOST_RELAY, ts).unwrap()),
+                    FROZEN_CLOCK_MS,
+                    &RuntimeClock,
+                    &endpoint,
+                    &disk,
+                    &|_event| {},
+                );
             }
 
             assert_eq!(disk.files_replaced(), 1, "after {failure:?}");
@@ -1054,16 +1200,14 @@ pub(super) mod tests {
         let first_ts = FROZEN_CLOCK_MS / MILLIS_PER_SECOND;
 
         for ts in [first_ts, first_ts + 1] {
-            known_hosts
-                .take_infrastructure(
-                    &valid_record(opened_record(HOST_SEED, HOST_RELAY, ts).unwrap()),
-                    FROZEN_CLOCK_MS,
-                    &endpoint,
-                    RelayOfRecord::LeaveOutOfRelayMap,
-                    &files(),
-                    &|event| told.lock().unwrap().extend(event.run_record_line()),
-                )
-                .await;
+            known_hosts.take_infrastructure(
+                &valid_record(opened_record(HOST_SEED, HOST_RELAY, ts).unwrap()),
+                FROZEN_CLOCK_MS,
+                &RuntimeClock,
+                &endpoint,
+                &files(),
+                &|event| told.lock().unwrap().extend(event.run_record_line()),
+            );
         }
         let rewrite = known_hosts.save_if_newer_than_file(&files(), FROZEN_CLOCK_MS, &|_event| {});
 
@@ -1072,76 +1216,187 @@ pub(super) mod tests {
         assert_eq!(rewrite, ConfigurationRewrite::NotNeeded);
     }
 
-    /// Spec 3.14: a member adds the relay of a host record from a new host to its relay map, and a bootstrap host leaves it out.
-    #[tokio::test]
-    async fn spec_3_14_a_host_record_adds_its_relay_to_a_members_relay_map_and_not_to_a_bootstrap_hosts()
-     {
-        let record = valid_record(
-            opened_record(HOST_SEED, HOST_RELAY, FROZEN_CLOCK_MS / MILLIS_PER_SECOND).unwrap(),
-        );
-        let cases = [
-            (RelayOfRecord::AddToRelayMap, true),
-            (RelayOfRecord::LeaveOutOfRelayMap, false),
-        ];
-
-        for (relay_of_record, relay_map_holds_the_host_relay) in cases {
-            let endpoint = bind(FIRST_SEED).await;
-            let known_hosts = KnownHosts::new(config_with_hosts(Vec::new()), PathBuf::new());
-
+    /// What the known hosts say of the host's relay: whether it is in use, and when it is looked at next.
+    fn of_the_hosts_relay(known_hosts: &KnownHosts) -> (Option<bool>, Option<Instant>) {
+        (
             known_hosts
-                .take_infrastructure(
-                    &record,
-                    FROZEN_CLOCK_MS,
-                    &endpoint,
-                    relay_of_record,
-                    &files(),
-                    &|_event| {},
-                )
-                .await;
+                .relays()
+                .get(&relay_url(HOST_RELAY))
+                .map(|known| known.is_in_use),
+            known_hosts.next_look_due(),
+        )
+    }
 
-            assert_eq!(
-                endpoint.relay_map().contains(&relay_url(HOST_RELAY)),
-                relay_map_holds_the_host_relay,
-                "{relay_of_record:?}"
-            );
+    /// Spec/each-host-is-known-by-itself.md, points 2 and 3: a record of its host that is taken, and no refused one, brings the next look at a relay that is down at once, and leaves the relay down.
+    #[tokio::test]
+    async fn each_host_is_known_by_itself_3_a_record_taken_of_its_host_brings_the_next_look_at_a_relay_that_is_down_and_does_not_put_it_back()
+     {
+        let endpoint = bind(FIRST_SEED).await;
+        let known_hosts = KnownHosts::new(config_with_hosts(Vec::new()), PathBuf::new());
+        let clock = StandingClock::standing_now();
+        let first_ts = FROZEN_CLOCK_MS / MILLIS_PER_SECOND;
+        let take_record_of = |ts| {
+            known_hosts.take_infrastructure(
+                &valid_record(opened_record(HOST_SEED, HOST_RELAY, ts).unwrap()),
+                FROZEN_CLOCK_MS,
+                &clock,
+                &endpoint,
+                &files(),
+                &|_event| {},
+            )
+        };
+        take_record_of(first_ts);
+        let at_the_first_record = of_the_hosts_relay(&known_hosts);
+        let asked_at = clock.now();
+        known_hosts.relay_looked_at(&relay_url(HOST_RELAY), false, asked_at);
+        clock.move_forward(Duration::from_secs(1));
+
+        take_record_of(first_ts);
+        let after_a_refused_record = of_the_hosts_relay(&known_hosts);
+        take_record_of(first_ts + 1);
+        let after_a_record_taken = of_the_hosts_relay(&known_hosts);
+
+        assert_eq!(at_the_first_record, (Some(true), None));
+        assert_eq!(
+            after_a_refused_record,
+            (Some(false), Some(later_by(asked_at, SPEC_FIRST_PAUSE)))
+        );
+        assert_eq!(after_a_record_taken, (Some(false), Some(clock.now())));
+    }
+
+    /// The pauses between the looks at a relay that is down (point 3 of spec/each-host-is-known-by-itself.md): 5, 10 and 20 seconds, then 30 each.
+    const SPEC_PAUSES_BETWEEN_LOOKS_S: [u64; 5] = [5, 10, 20, 30, 30];
+
+    /// The known hosts of a configuration that names each seed's host at the relay.
+    fn hosts_at(relays: &[(u8, &str)]) -> KnownHosts {
+        let hosts = relays
+            .iter()
+            .map(|&(seed, relay)| Host {
+                id: wire::WirePublicKey::from(secret_key(seed).public()),
+                relay: relay.to_owned(),
+                ts: None,
+                origin: HostOrigin::Configured,
+            })
+            .collect();
+        KnownHosts::new(config_with_hosts(hosts), PathBuf::new())
+    }
+
+    /// Spec/each-host-is-known-by-itself.md, point 3: a relay is looked at when it goes down, by a lost connection or by a failed look, then after 5, 10 and 20 seconds, then every 30, whatever loss is told of it meanwhile.
+    #[test]
+    fn each_host_is_known_by_itself_3_a_relay_that_is_down_is_looked_at_after_growing_pauses_until_it_answers()
+     {
+        let relay = relay_url(HOST_RELAY);
+        let went_down = Instant::now();
+        for by_a_failed_look in [false, true] {
+            let known_hosts = hosts_at(&[(HOST_SEED, HOST_RELAY)]);
+            if by_a_failed_look {
+                known_hosts.relay_looked_at(&relay, false, went_down);
+            } else {
+                known_hosts.relay_lost(&relay, went_down);
+                assert_eq!(known_hosts.next_look_due(), Some(went_down));
+                assert_eq!(
+                    known_hosts.begin_due_looks(went_down),
+                    BTreeSet::from([relay.clone()])
+                );
+            }
+            let mut looked_at = went_down;
+            for pause in SPEC_PAUSES_BETWEEN_LOOKS_S.map(Duration::from_secs) {
+                known_hosts.relay_looked_at(&relay, false, looked_at);
+                known_hosts.relay_lost(&relay, looked_at);
+                let due = later_by(looked_at, pause);
+                assert_eq!(known_hosts.next_look_due(), Some(due));
+                assert_eq!(known_hosts.begin_due_looks(looked_at), BTreeSet::new());
+                assert_eq!(
+                    known_hosts.begin_due_looks(due),
+                    BTreeSet::from([relay.clone()])
+                );
+                looked_at = due;
+            }
+            assert!(!known_hosts.relays()[&relay].is_in_use);
+
+            known_hosts.relay_looked_at(&relay, true, looked_at);
+
+            assert!(known_hosts.relays()[&relay].is_in_use);
+            assert_eq!(known_hosts.next_look_due(), None);
         }
     }
 
-    /// Spec 3.8: an accepted record of a host, and no refused one, brings back the look at a relay held down, though the relay map held that relay all along.
+    /// Spec/each-host-is-known-by-itself.md, point 1: whether hosts were silent is read from when each was last heard, so a record ends a silence only when no host was heard for 10 seconds before it.
     #[tokio::test]
-    async fn spec_3_8_a_relay_held_down_is_looked_at_again_once_a_record_of_its_host_is_taken() {
+    async fn each_host_is_known_by_itself_1_a_record_ends_a_silence_only_where_no_host_was_heard_for_10_s()
+     {
         let endpoint = bind(FIRST_SEED).await;
-        let known_hosts = KnownHosts::new(config_with_hosts(Vec::new()), PathBuf::new());
+        let known_hosts = hosts_at(&[
+            (HOST_SEED, HOST_RELAY),
+            (SECOND_HOST_SEED, SECOND_HOST_RELAY),
+        ]);
+        let clock = StandingClock::standing_now();
         let first_ts = FROZEN_CLOCK_MS / MILLIS_PER_SECOND;
-        let take_record_of = async |ts| {
-            known_hosts
-                .take_infrastructure(
-                    &valid_record(opened_record(HOST_SEED, HOST_RELAY, ts).unwrap()),
-                    FROZEN_CLOCK_MS,
-                    &endpoint,
-                    RelayOfRecord::AddToRelayMap,
-                    &files(),
-                    &|_event| {},
+
+        let ends_a_silence: Vec<bool> = [
+            (0, HOST_SEED, HOST_RELAY),
+            (8, SECOND_HOST_SEED, SECOND_HOST_RELAY),
+            (3, HOST_SEED, HOST_RELAY),
+            (10, SECOND_HOST_SEED, SECOND_HOST_RELAY),
+            (0, HOST_SEED, HOST_RELAY),
+        ]
+        .into_iter()
+        .zip(first_ts..)
+        .map(|((seconds_later, seed, relay), ts)| {
+            clock.move_forward(Duration::from_secs(seconds_later));
+            known_hosts.take_infrastructure(
+                &valid_record(opened_record(seed, relay, ts).unwrap()),
+                FROZEN_CLOCK_MS,
+                &clock,
+                &endpoint,
+                &files(),
+                &|_event| {},
+            )
+        })
+        .collect();
+
+        assert_eq!(ends_a_silence, [false, false, false, true, false]);
+    }
+
+    /// Spec/each-host-is-known-by-itself.md, points 1 and 2: a relay that two hosts have is down or in use for both, also for a host learned at it while it is down.
+    #[tokio::test]
+    async fn each_host_is_known_by_itself_1_hosts_at_one_relay_agree_on_whether_it_is_down() {
+        let endpoint = bind(FIRST_SEED).await;
+        let relay = relay_url(HOST_RELAY);
+        let known_hosts = hosts_at(&[(HOST_SEED, HOST_RELAY)]);
+        let clock = StandingClock::standing_now();
+        known_hosts.relay_lost(&relay, clock.now());
+
+        known_hosts.take_infrastructure(
+            &valid_record(
+                opened_record(
+                    SECOND_HOST_SEED,
+                    HOST_RELAY,
+                    FROZEN_CLOCK_MS / MILLIS_PER_SECOND,
                 )
-                .await
-        };
-        let never_fed = secret_key(NEVER_FED_SEED).public();
-        take_record_of(first_ts).await;
-        endpoint.hold_relays_as_probed(&[(relay_url(HOST_RELAY), false)]);
-        let while_down = addresses_looked_up(endpoint.endpoint(), never_fed).await;
-        take_record_of(first_ts).await;
-        let after_a_refused_record = addresses_looked_up(endpoint.endpoint(), never_fed).await;
-
-        take_record_of(first_ts + 1).await;
-        let once_its_host_is_heard = addresses_looked_up(endpoint.endpoint(), never_fed).await;
-
-        assert_eq!(while_down, None);
-        assert_eq!(after_a_refused_record, None);
-        assert_eq!(
-            once_its_host_is_heard,
-            Some(BTreeSet::from([TransportAddr::Relay(relay_url(
-                HOST_RELAY
-            ))]))
+                .unwrap(),
+            ),
+            FROZEN_CLOCK_MS,
+            &clock,
+            &endpoint,
+            &files(),
+            &|_event| {},
         );
+        let states = || -> Vec<RelayState> {
+            known_hosts
+                .held()
+                .hosts
+                .iter()
+                .map(|host| host.relay)
+                .collect()
+        };
+        let once_learned = states();
+        known_hosts.relay_looked_at(&relay, true, clock.now());
+
+        assert_eq!(
+            once_learned,
+            [RelayState::Down(NextLook::first(clock.now())); 2]
+        );
+        assert_eq!(states(), [RelayState::InUse; 2]);
     }
 }

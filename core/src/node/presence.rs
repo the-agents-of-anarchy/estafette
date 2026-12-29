@@ -23,15 +23,14 @@ use super::direct_requests::{DirectAnswer, DirectRequest, DirectRequester, send_
 use super::doubled_key::{DoubledKey, HeardOfAnother, LivingSuccessor, SHOWS_LIFE_AGAIN_AFTER};
 use super::init::{Init, InitAction, InitEvent, PendingHandle};
 use super::known_hosts::{
-    HostHeard, KnownHosts, PARTED_AFTER_NO_HOST_FOR, RelayOfRecord, known_host_addresses,
-    seed_lookup_with_known_hosts,
+    KnownHosts, PARTED_AFTER_NO_HOST_FOR, known_host_addresses, seed_lookup_with_known_hosts,
 };
 use super::node_error::{NetworkKeyField, NodeError};
 use super::payload_records::{
     broadcast_recording_outcome, named_admission_record, next_recorded_gossip_event,
 };
 use super::peer_rows::PeerRows;
-use super::relay_loss::{RelayLossWatch, home_relays};
+use super::relay_loss::{RelayAnswers, RelayLooks, RelayLossWatch, home_relays};
 use super::taken_messages::TakenMessages;
 use crate::card::PublicMapping;
 use crate::clock::{MonotonicClock, MonotonicTime, WorldInstant, deadline_reached, later_by};
@@ -947,6 +946,8 @@ enum Wake {
     ObserverWaitOver,
     ReannounceDue,
     RelayLossDue,
+    RelayLookDue,
+    RelayLookEnded(RelayAnswers),
     RebindDue(RebindCause),
     LookEnded(EndedLook),
     MemberJoinDue,
@@ -990,6 +991,8 @@ impl Wake {
             | Self::ObserverWaitOver
             | Self::ReannounceDue
             | Self::RelayLossDue
+            | Self::RelayLookDue
+            | Self::RelayLookEnded(_)
             | Self::MemberJoinDue
             | Self::SnapshotDue
             | Self::CardLookDue
@@ -1027,9 +1030,9 @@ struct PresenceLoop {
     doubled_key: DoubledKey,
     request_seqs: RequestSeqs,
     relay_loss: RelayLossWatch,
+    relay_looks: RelayLooks,
     known_hosts: Arc<KnownHosts>,
     network_files: OperatingSystemFilesystem,
-    host_heard: HostHeard,
     neighbors: GossipNeighbors,
     unjudged: BTreeSet<EndpointId>,
     rebinding: Rebinding,
@@ -1105,9 +1108,9 @@ impl PresenceLoop {
             doubled_key,
             request_seqs: RequestSeqs::default(),
             relay_loss: RelayLossWatch::default(),
+            relay_looks: RelayLooks::default(),
             known_hosts: Arc::new(KnownHosts::new(network.config, network.keeping)),
             network_files: effects.network_files,
-            host_heard: HostHeard::default(),
             neighbors: GossipNeighbors::default(),
             unjudged: BTreeSet::new(),
             rebinding: Rebinding::new(silent_since, effects.probe_relay),
@@ -1184,6 +1187,7 @@ impl PresenceLoop {
             Init::AwaitingJoin { .. } | Init::Done => None,
         };
         let relay_loss_due = self.relay_loss.next_deadline();
+        let relay_look_due = self.relay_look_due();
         let next_rebind = self.next_rebind();
         let member_join_due = self.rebinding.next_ask();
         let registry_round_due = self.registry_round_due();
@@ -1208,6 +1212,8 @@ impl PresenceLoop {
             () = deadline_reached(&*self.monotonic, observer_wait_over) => Wake::ObserverWaitOver,
             () = deadline_reached(&*self.monotonic, self.announcer.put_off_until()) => Wake::ReannounceDue,
             () = deadline_reached(&*self.monotonic, relay_loss_due) => Wake::RelayLossDue,
+            () = deadline_reached(&*self.monotonic, relay_look_due) => Wake::RelayLookDue,
+            answers = self.relay_looks.next_ended() => Wake::RelayLookEnded(answers),
             cause = rebind_cause_once_due(&*self.monotonic, next_rebind) => Wake::RebindDue(cause),
             look = self.rebinding.look_ended() => Wake::LookEnded(look),
             () = deadline_reached(&*self.monotonic, member_join_due) => Wake::MemberJoinDue,
@@ -1261,7 +1267,9 @@ impl PresenceLoop {
                 self.announcer.end_put_off();
                 self.reconsider_announcement().await;
             }
-            Wake::RelayLossDue => self.remove_lost_relays().await,
+            Wake::RelayLossDue => self.take_lost_relays().await,
+            Wake::RelayLookDue => self.begin_due_relay_looks(),
+            Wake::RelayLookEnded(answers) => self.take_relay_answers(&answers).await,
             Wake::RebindDue(cause) => return self.rebind(cause).await,
             Wake::LookEnded(look) => return self.take_look(look).await,
             Wake::MemberJoinDue => self.ask_members_to_join().await,
@@ -1503,23 +1511,16 @@ impl PresenceLoop {
                 self.state.rows.take_unreachable(&report, now_ms);
             }
             OpenedPayload::Infrastructure(record) => {
-                let relay = if self.endpoint.is_on_loopback_alone() {
-                    RelayOfRecord::LeaveOutOfRelayMap
-                } else {
-                    RelayOfRecord::AddToRelayMap
-                };
-                let is_taken = self
-                    .known_hosts
-                    .take_infrastructure(
-                        &record,
-                        now_ms,
-                        &self.endpoint,
-                        relay,
-                        &self.network_files,
-                        &*self.report,
-                    )
-                    .await;
-                if is_taken && self.host_heard.ends_a_silence(self.monotonic.world_now()) {
+                let ends_a_silence = self.known_hosts.take_infrastructure(
+                    &record,
+                    now_ms,
+                    &*self.monotonic,
+                    &self.endpoint,
+                    &self.network_files,
+                    &*self.report,
+                );
+                self.have_the_relay_map_follow_the_hosts().await;
+                if ends_a_silence {
                     self.catch_up_after_a_separation().await;
                 }
             }
@@ -1653,10 +1654,11 @@ impl PresenceLoop {
         self.send_requests(requests);
     }
 
-    /// Ends the look under way and dials no card of the registry any more, says that this session departs, or ends the farewell at once where a later session of its key was heard, since the card stays, and records the stop's counters.
+    /// Ends every look under way and dials no card of the registry any more, says that this session departs, or ends the farewell at once where a later session of its key was heard, since the card stays, and records the stop's counters.
     async fn depart(&mut self, stopped_at_ms: u64) {
         self.registry_meeting = None;
         self.rebinding.end_look();
+        self.relay_looks = RelayLooks::default();
         if self.doubled_key.has_heard_a_later_one() {
             self.state.note_the_successor_of_a_stop();
         } else {
@@ -1813,21 +1815,30 @@ impl PresenceLoop {
         }
     }
 
-    /// Removes every home relay still disconnected the relay-loss wait after it was lost.
-    async fn remove_lost_relays(&mut self) {
+    /// Takes every home relay still disconnected the relay-loss wait after it was lost for down, which the relay map follows.
+    async fn take_lost_relays(&mut self) {
         let statuses = self.endpoint.endpoint().home_relay_status().get();
-        for relay in self
-            .relay_loss
-            .lost_relays(&home_relays(&statuses), self.monotonic.now())
-        {
-            self.remove_relay_naming_its_host(&relay).await;
+        let now = self.monotonic.now();
+        for relay in self.relay_loss.lost_relays(&home_relays(&statuses), now) {
+            self.known_hosts.relay_lost(&relay, now);
         }
+        self.have_the_relay_map_follow_the_hosts().await;
     }
 
-    /// Removes the relay from the relay map, naming the known host that owns it, if any.
-    async fn remove_relay_naming_its_host(&self, relay: &iroh::RelayUrl) {
-        let host = self.known_hosts.host_with_relay(relay);
-        self.endpoint.remove_relay(relay, host).await;
+    /// Has the relay map hold the relay of every known host whose relay is in use, and no other.
+    async fn have_the_relay_map_follow_the_hosts(&self) {
+        self.endpoint
+            .hold_relays_in_use(&self.known_hosts.relays())
+            .await;
+    }
+
+    /// When a relay that is down is looked at next, never once a stop has begun.
+    fn relay_look_due(&self) -> Option<Instant> {
+        if self.state.is_stopping() {
+            None
+        } else {
+            self.known_hosts.next_look_due()
+        }
     }
 }
 
@@ -1947,6 +1958,8 @@ pub(super) mod tests {
     };
     use crate::shown_card::{CardFault, CardOfAMember};
     use crate::test_clocks::{ShiftedClock, StandingClock};
+    #[cfg(feature = "relay")]
+    use crate::test_relays::RelayBehindAPort;
     use crate::test_relays::every_relay_answers;
     use crate::test_vanished::Vanished;
     use crate::test_waits::{
@@ -4208,6 +4221,15 @@ pub(super) mod tests {
         removed.is_some()
     }
 
+    /// Waits until the relay map of the member holds the relay, which it gains once the record that names it is saved.
+    async fn relay_in_the_map_within(member: &Member, relay: &str, within: Duration) {
+        found_within(within, "relay of a host in the relay map", async || {
+            relay_map_holds(&member.endpoint, relay).await.then_some(())
+        })
+        .await
+        .or_fail_the_test();
+    }
+
     #[tokio::test]
     async fn test_22_a_host_added_while_members_run_is_in_the_relay_map_lookup_and_configuration_within_1000_ms()
      {
@@ -4232,7 +4254,7 @@ pub(super) mod tests {
         assert_eq!(saved.relay, HOST_RELAY);
         assert_eq!(saved.ts, Some(record_ts));
         assert!(matches!(saved.origin, HostOrigin::Learned { .. }));
-        assert!(relay_map_holds(&member.endpoint, HOST_RELAY).await);
+        relay_in_the_map_within(&member, HOST_RELAY, SPEC_HOST_ADDED_WITHIN).await;
         let looked_up = lookup_entry(&member.endpoint, HOST_SEED).await.unwrap();
         assert_eq!(
             looked_up.relay_urls().cloned().collect::<Vec<_>>(),
@@ -4261,22 +4283,17 @@ pub(super) mod tests {
         host_saved_within(&member.config_path, HOST_SEED, PAYLOAD_WAIT)
             .await
             .or_fail_the_test();
-        member
-            .endpoint
-            .remove_relay_past_the_guard(&relay_url(HOST_RELAY))
-            .await
-            .unwrap();
 
         witness
             .broadcast_as(
                 HOST_SEED,
-                replayed_infrastructure_of(HOST_SEED, HOST_RELAY, record_ts),
+                replayed_infrastructure_of(HOST_SEED, MOVED_HOST_RELAY, record_ts),
             )
             .await;
         witness
             .broadcast_as(
                 HOST_SEED,
-                replayed_infrastructure_of(HOST_SEED, HOST_RELAY, record_ts - 1),
+                replayed_infrastructure_of(HOST_SEED, MOVED_HOST_RELAY, record_ts - 1),
             )
             .await;
         witness
@@ -4288,7 +4305,8 @@ pub(super) mod tests {
         host_saved_within(&member.config_path, SECOND_HOST_SEED, PAYLOAD_WAIT)
             .await
             .or_fail_the_test();
-        assert!(!relay_map_holds(&member.endpoint, HOST_RELAY).await);
+        assert!(relay_map_holds(&member.endpoint, HOST_RELAY).await);
+        assert!(!relay_map_holds(&member.endpoint, MOVED_HOST_RELAY).await);
         assert_eq!(
             saved_host(&member.config_path, HOST_SEED).unwrap().ts,
             Some(record_ts)
@@ -4297,7 +4315,7 @@ pub(super) mod tests {
         witness
             .broadcast_as(
                 HOST_SEED,
-                infrastructure_of(HOST_SEED, HOST_RELAY, record_ts + 1),
+                infrastructure_of(HOST_SEED, MOVED_HOST_RELAY, record_ts + 1),
             )
             .await;
         witness
@@ -4309,7 +4327,8 @@ pub(super) mod tests {
         host_saved_within(&member.config_path, THIRD_HOST_SEED, PAYLOAD_WAIT)
             .await
             .or_fail_the_test();
-        assert!(relay_map_holds(&member.endpoint, HOST_RELAY).await);
+        assert!(!relay_map_holds(&member.endpoint, HOST_RELAY).await);
+        assert!(relay_map_holds(&member.endpoint, MOVED_HOST_RELAY).await);
         assert_eq!(
             saved_host(&member.config_path, HOST_SEED).unwrap().ts,
             Some(record_ts + 1)
@@ -4348,8 +4367,8 @@ pub(super) mod tests {
             .or_fail_the_test();
 
         assert!(saved_host(&member.config_path, HOST_SEED).is_none());
+        relay_in_the_map_within(&member, SECOND_HOST_RELAY, SPEC_HOST_ADDED_WITHIN).await;
         assert!(!relay_map_holds(&member.endpoint, HOST_RELAY).await);
-        assert!(relay_map_holds(&member.endpoint, SECOND_HOST_RELAY).await);
         drop(scratch);
     }
 
@@ -7600,17 +7619,17 @@ pub(super) mod tests {
                 PathBuf::new(),
             ));
 
-            let removals_in_order = (0..owned.len())
-                .map(|step| {
+            let removals_in_order =
+                std::iter::once((unowned, None)).chain((0..owned.len()).map(|step| {
                     let (seed, relay) =
                         &owned[(usize::try_from(first_removed).unwrap() + step) % owned.len()];
                     (relay.clone(), Some(*seed))
-                })
-                .chain([(unowned, None)]);
+                }));
             for (relay, owner_seed) in removals_in_order {
                 presence_loop
-                    .remove_relay_naming_its_host(&relay_url(&relay))
-                    .await;
+                    .known_hosts
+                    .relay_lost(&relay_url(&relay), presence_loop.monotonic.now());
+                presence_loop.have_the_relay_map_follow_the_hosts().await;
                 let removal = next_recorded_meeting(
                     &mut events,
                     RELAY_MAP_EDITED,
@@ -7643,7 +7662,7 @@ pub(super) mod tests {
     #[cfg(feature = "relay")]
     const RELAY_REMOVAL_FIRST_HOST_SEED: u8 = 100;
     #[cfg(feature = "relay")]
-    const HOME_RELAY: &str = "transport.home_relay";
+    pub(in crate::node) const HOME_RELAY: &str = "transport.home_relay";
     pub(in crate::node) const PRESENCE_DEFERRED: &str = "gossip.presence_deferred";
     /// The longest a member takes to announce once its handed clock reads the end of the reannounce interval.
     #[cfg(feature = "relay")]
@@ -7695,24 +7714,6 @@ pub(super) mod tests {
             later_by(started, SPEC_JOIN_TIMEOUT),
             later_by(now, SPEC_RELAY_LOSS_WAIT),
             later_by(started, SPEC_STATE_SNAPSHOT_INTERVAL),
-        ])
-    }
-
-    /// The deadlines a member alone with a configured host on a standing clock holds once the clock has read the join timeout, a witness has spoken and the member took its relay for lost: the observer wait, the join timeout, the relay loss wait now asked, the end of the reannounce interval, the deaf timeout from the start and from now, the snapshot, and the first turn to ask who lives, a minute after the ask at the join ran out with nobody listed.
-    #[cfg(feature = "relay")]
-    fn deadlines_of_a_member_with_a_host_relay(
-        started: tokio::time::Instant,
-        now: tokio::time::Instant,
-    ) -> BTreeSet<tokio::time::Instant> {
-        BTreeSet::from([
-            later_by(started, SPEC_OBSERVER_WAIT),
-            later_by(started, SPEC_JOIN_TIMEOUT),
-            later_by(now, SPEC_RELAY_LOSS_WAIT),
-            later_by(now, SPEC_REANNOUNCE_INTERVAL),
-            later_by(started, SPEC_DEAF_TIMEOUT),
-            later_by(now, SPEC_DEAF_TIMEOUT),
-            later_by(started, SPEC_STATE_SNAPSHOT_INTERVAL),
-            later_by(now, SPEC_TURN_INTERVAL),
         ])
     }
 
@@ -7917,7 +7918,7 @@ pub(super) mod tests {
         drop(scratch);
     }
 
-    /// A member's run on the standing clock whose relay map gained the relay of a host record and lost a local relay no known host owns, with every event the member recorded from its start to its drop.
+    /// A member's run whose only host moved to another relay, which the relay map gained as it lost the one before, with every event the member recorded from its start to its drop.
     #[cfg(feature = "relay")]
     struct RelayMapGainedAndLostARelay {
         added_relay: RelayUrl,
@@ -7941,69 +7942,26 @@ pub(super) mod tests {
         taken.push((name, found));
     }
 
-    /// Runs a member with a known host whose relay is not the local one it is bound to, adds the relay of a witnessed host record, then stops the local relay and moves the clock past the relay loss wait.
+    /// Runs a member connected to the relay of its only host until a witnessed record of that host has moved it to another relay.
     #[cfg(feature = "relay")]
     async fn relay_map_gaining_and_losing_a_relay(
         scratch: &Scratch,
     ) -> RelayMapGainedAndLostARelay {
-        let clock = StandingClock::standing_an_hour_ahead();
-        let started = clock.now();
-        let (relay, removed_relay) = local_relay().await;
+        let relay = RelayBehindAPort::stalled().await;
+        relay.answer();
+        let removed_relay = relay_url(relay.url());
         let added_relay = relay_url(SECOND_HOST_RELAY);
         let (record, mut events) = recorded_events();
-        let endpoint = endpoint_recording_to(vec![removed_relay.clone()], &record).await;
-        let member_endpoint = endpoint.endpoint().clone();
-        let starting = tokio::spawn(start_member(
+        let (member_endpoint, starting) = spawn_member(
+            scratch,
             MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
-                .with_monotonic(clock.monotonic())
-                .with_host_relays(&[(HOST_SEED, HOST_RELAY)])
+                .with_host_relays(&[(HOST_SEED, relay.url())])
+                .going_out(relay.way_out())
+                .with_register(register_recording_to(Arc::clone(&record)))
                 .with_report(record),
-            endpoint,
-            (
-                scratch.inbox(FIRST_SEED),
-                scratch.directories.inbox_socket_file(u32::from(FIRST_SEED)),
-            ),
-            scratch.network_file(FIRST_SEED),
-        ));
-        let witness = Witness::joined_through(WITNESS_SEED, None, &member_endpoint).await;
-        let mut recorded = Vec::new();
-        let (member, ()) = tokio::join!(async { starting.await.unwrap() }, async {
-            take_until_recorded(
-                &mut events,
-                &mut recorded,
-                STATE_COUNTERS,
-                |_fields| true,
-                PAYLOAD_WAIT,
-            )
-            .await;
-            clock.move_forward(SPEC_JOIN_TIMEOUT);
-            take_until_recorded(
-                &mut events,
-                &mut recorded,
-                OWN_HANDLE_ASSIGNED,
-                |_fields| true,
-                PAYLOAD_WAIT,
-            )
-            .await;
-        });
-        witness
-            .broadcast_as(
-                SECOND_HOST_SEED,
-                infrastructure_of(
-                    SECOND_HOST_SEED,
-                    added_relay.as_str(),
-                    wall_clock_ms() / 1000,
-                ),
-            )
-            .await;
-        take_until_recorded(
-            &mut events,
-            &mut recorded,
-            RELAY_MAP_EDITED,
-            |fields| fields.contains(&("edit", serde_json::Value::from("added"))),
-            HOME_RELAY_STATUS_WITHIN,
         )
         .await;
+        let mut recorded = Vec::new();
         take_until_recorded(
             &mut events,
             &mut recorded,
@@ -8012,28 +7970,24 @@ pub(super) mod tests {
             HOME_RELAY_STATUS_WITHIN,
         )
         .await;
-        relay.shutdown().await.unwrap();
-        take_until_recorded(
-            &mut events,
-            &mut recorded,
-            HOME_RELAY,
-            |fields| fields.contains(&("connected", serde_json::Value::from(false))),
-            HOME_RELAY_STATUS_WITHIN,
-        )
-        .await;
-        clock
-            .asked_exactly(
-                "the relay loss wait",
-                &deadlines_of_a_member_with_a_host_relay(started, clock.now()),
+        let witness = Witness::joined_through(WITNESS_SEED, None, &member_endpoint).await;
+        let member = starting.await.unwrap();
+        witness
+            .broadcast_as(
+                HOST_SEED,
+                infrastructure_of(
+                    HOST_SEED,
+                    added_relay.as_str(),
+                    wall_clock_ms() / MILLIS_PER_SECOND,
+                ),
             )
             .await;
-        clock.move_forward(SPEC_RELAY_LOSS_WAIT);
         take_until_recorded(
             &mut events,
             &mut recorded,
             RELAY_MAP_EDITED,
             |fields| fields.contains(&("edit", serde_json::Value::from("removed"))),
-            RELAY_LOSS_REMOVAL_SLACK,
+            HOME_RELAY_STATUS_WITHIN,
         )
         .await;
         drop(member);

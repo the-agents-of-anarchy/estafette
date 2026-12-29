@@ -47,9 +47,8 @@ use crate::net::relay_check::RelayCheck;
 use crate::net::way_to_relays::{LONGEST_LABEL, has_labels_of_a_name};
 use crate::node::{
     Clock, INFRASTRUCTURE_RECORD_INTERVAL, KnownHostAddress, KnownHosts, Network, NodeError,
-    RelayOfRecord, broadcast_recording_outcome, known_host_addresses, next_recorded_gossip_event,
-    record_counters, seed_lookup_with_known_hosts, serve, snapshot_due_after,
-    taken_without_a_row_record,
+    broadcast_recording_outcome, known_host_addresses, next_recorded_gossip_event, record_counters,
+    seed_lookup_with_known_hosts, serve, snapshot_due_after, taken_without_a_row_record,
 };
 use crate::payload::{DescribedPayload, OpenedPayload, ZERO_MAC, ZERO_SIGNATURE};
 use crate::wire::{
@@ -925,7 +924,7 @@ impl BootstrapNode {
         loop {
             match self.next_wake(&mut stopped).await {
                 Wake::Stopped => return Ok(()),
-                Wake::Topic(event) => self.take_topic_event(event, filesystem).await?,
+                Wake::Topic(event) => self.take_topic_event(event, filesystem)?,
                 Wake::RecordDue => self.broadcast_record(filesystem).await,
                 Wake::SnapshotDue => self.record_counters(),
                 Wake::ToldOfOwnRelay(told) => (self.report)(told.into()),
@@ -946,7 +945,7 @@ impl BootstrapNode {
     }
 
     /// Starts the record broadcasts at the join, takes each payload, and ignores every other event.
-    async fn take_topic_event(
+    fn take_topic_event(
         &mut self,
         event: Option<Result<GossipEvent, GossipError>>,
         filesystem: &impl InfrastructureFilesystem,
@@ -958,7 +957,7 @@ impl BootstrapNode {
             }
             Some(Ok(GossipEvent::Joined)) => self.records_due = Some(self.monotonic.now()),
             Some(Ok(GossipEvent::Payload(payload))) => {
-                self.take_payload(*payload, filesystem).await;
+                self.take_payload(*payload, filesystem);
             }
             Some(Ok(
                 GossipEvent::JoinTimedOut
@@ -969,25 +968,19 @@ impl BootstrapNode {
         Ok(())
     }
 
-    /// Learns from another host's record without adding its relay (spec 3.14), and records every other payload as taken without a row, since a host holds no peer table.
-    async fn take_payload(
-        &self,
-        payload: OpenedPayload,
-        filesystem: &impl InfrastructureFilesystem,
-    ) {
+    /// Learns from another host's record, its own relay staying alone in its relay map (spec 3.14), and records every other payload as taken without a row, since a host holds no peer table.
+    fn take_payload(&self, payload: OpenedPayload, filesystem: &impl InfrastructureFilesystem) {
         let now_ms = (self.clock)();
         match payload {
             OpenedPayload::Infrastructure(record) if record.record().host != self.host() => {
-                self.known_hosts
-                    .take_infrastructure(
-                        &record,
-                        now_ms,
-                        &self.endpoint,
-                        RelayOfRecord::LeaveOutOfRelayMap,
-                        filesystem,
-                        &*self.report,
-                    )
-                    .await;
+                self.known_hosts.take_infrastructure(
+                    &record,
+                    now_ms,
+                    &*self.monotonic,
+                    &self.endpoint,
+                    filesystem,
+                    &*self.report,
+                );
             }
             unapplied @ (OpenedPayload::Infrastructure(_)
             | OpenedPayload::Presence(_)

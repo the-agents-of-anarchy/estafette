@@ -26,7 +26,7 @@ use crate::node::presence::{
     LoopEvent, PresenceLoop, home_relay_changes, own_address_changes, record_counters, serve,
     snapshot_due_after,
 };
-use crate::node::relay_loss::RelayLossWatch;
+use crate::node::relay_loss::{RelayAnswers, RelayLossWatch};
 use crate::payload::OpenedPayload;
 use crate::peers::{Effect, Status};
 use crate::stream_items::join_all;
@@ -145,9 +145,6 @@ impl MemberJoins {
         };
     }
 }
-
-/// Each relay asked, with whether it answered as a relay within the look's bound.
-type RelayAnswers = Vec<(RelayUrl, bool)>;
 
 /// A look at the relays under way beside the loop, its answers in a mutex nobody locks, since the loop is shared between threads and a question under way may not be.
 struct Look {
@@ -309,11 +306,11 @@ impl PresenceLoop {
         if self.member_neighbors().is_some() {
             self.rebinding.look = Some(Look {
                 began_at: self.monotonic.world_now(),
-                answers: Mutex::new(Box::pin(self.probe_known_relays())),
+                answers: Mutex::new(Box::pin(self.look_at(self.known_relays()))),
             });
             return ControlFlow::Continue(self);
         }
-        let probing = self.probe_known_relays();
+        let probing = self.look_at(self.known_relays());
         let state = Arc::clone(&self.state);
         let probed_unless_stopped = async {
             tokio::select! {
@@ -322,14 +319,17 @@ impl PresenceLoop {
             }
         };
         let ((), probed) = tokio::join!(self.close_for_rebind(cause), probed_unless_stopped);
-        self.rejoin_on_a_fresh_endpoint(probed).await
+        self.judge_the_relays_by(&probed);
+        self.record_probes(&probed);
+        self.rejoin_on_a_fresh_endpoint().await
     }
 
-    /// Rebinds when a relay answered the look or no other member is a gossip neighbor any more, and holds the rebind back otherwise; does neither when the member may not rebind or has been heard since the look began, so that no rebind is due.
+    /// Judges the relays by what the look found, then rebinds when a relay answered it or no other member is a gossip neighbor any more, and holds the rebind back otherwise; does neither when the member may not rebind or has been heard since the look began, so that no rebind is due.
     pub(super) async fn take_look(
         mut self: Box<Self>,
         EndedLook { began_at, answers }: EndedLook,
     ) -> ControlFlow<(), Box<Self>> {
+        self.take_relay_answers(&answers).await;
         let (due, cause) = self.rebinding.next_rebind();
         if !self.may_rebind() || self.monotonic.world_now() < due {
             return ControlFlow::Continue(self);
@@ -345,7 +345,8 @@ impl PresenceLoop {
             }
             Some(_) | None => {
                 self.close_for_rebind(cause).await;
-                self.rejoin_on_a_fresh_endpoint(answers).await
+                self.record_probes(&answers);
+                self.rejoin_on_a_fresh_endpoint().await
             }
         }
     }
@@ -370,13 +371,9 @@ impl PresenceLoop {
         self.close_endpoint().await;
     }
 
-    /// Holds each probed relay as it answered, strips those that did not from the other members' addresses and joins the topic again on a fresh endpoint, stopping the loop when no endpoint or topic comes of it.
-    async fn rejoin_on_a_fresh_endpoint(
-        self: Box<Self>,
-        probed: RelayAnswers,
-    ) -> ControlFlow<(), Box<Self>> {
-        self.endpoint.hold_relays_as_probed(&probed);
-        let down = self.relays_found_down(probed);
+    /// Strips the relays that are down from the other members' addresses and joins the topic again on a fresh endpoint, stopping the loop when no endpoint or topic comes of it.
+    async fn rejoin_on_a_fresh_endpoint(self: Box<Self>) -> ControlFlow<(), Box<Self>> {
+        let down = self.relays_down();
         self.strip_relays_from_members(&down);
         let mut rebound = self.on_a_fresh_endpoint().await?;
         rebound.leave_queued_failures_unjudged();
@@ -394,13 +391,14 @@ impl PresenceLoop {
         rebound.subscribe_through(bootstrap).await
     }
 
-    /// Lets go of the closed endpoint with everything here that keeps its sockets, binds a fresh one where the old one was placed, and serves it with a fresh gossip instance, stopping the loop when none is bound.
+    /// Lets go of the closed endpoint with everything here that keeps its sockets, binds a fresh one where the old one was placed with every relay in use, and serves it with a fresh gossip instance, stopping the loop when none is bound.
     async fn on_a_fresh_endpoint(mut self: Box<Self>) -> ControlFlow<(), Box<Self>> {
         let known_relays = self.known_relays();
         self.client.release_endpoint().await;
         drop(self.router);
         drop(self.gossip);
         let binding = self.endpoint.released().await;
+        binding.hold_relays_in_use(&self.known_hosts.relays());
         let bound = bound_once_its_port_is_free(
             &binding,
             &known_relays,
@@ -487,29 +485,49 @@ impl PresenceLoop {
         }
     }
 
-    /// The relays that did not answer the probe, recording each probe's answer.
-    fn relays_found_down(&self, probed: RelayAnswers) -> BTreeSet<RelayUrl> {
-        probed
-            .into_iter()
-            .inspect(|(relay, answered)| self.record_probe(relay, *answered))
-            .filter(|(_, answered)| !answered)
-            .map(|(relay, _)| relay)
-            .collect()
+    /// Takes each relay for in use or for down as it answered.
+    fn judge_the_relays_by(&self, answers: &RelayAnswers) {
+        let now = self.monotonic.now();
+        for (relay, answered) in answers {
+            self.known_hosts.relay_looked_at(relay, *answered, now);
+        }
+    }
+
+    /// Judges the relays by what a look found, which the relay map follows at once.
+    pub(super) async fn take_relay_answers(&self, answers: &RelayAnswers) {
+        self.judge_the_relays_by(answers);
+        self.have_the_relay_map_follow_the_hosts().await;
+    }
+
+    /// Begins every look at a relay that is due, each relay in a look of its own.
+    pub(super) fn begin_due_relay_looks(&mut self) {
+        for relay in self.known_hosts.begin_due_looks(self.monotonic.now()) {
+            let look = self.look_at(BTreeSet::from([relay]));
+            self.relay_looks.begin(look);
+        }
     }
 
     /// The relays of the known hosts.
     fn known_relays(&self) -> BTreeSet<RelayUrl> {
+        self.known_hosts.relays().into_keys().collect()
+    }
+
+    /// The relays of the known hosts that are down.
+    fn relays_down(&self) -> BTreeSet<RelayUrl> {
         self.known_hosts
-            .addresses()
+            .relays()
             .into_iter()
-            .map(|host| host.relay)
+            .filter(|(_, known)| !known.is_in_use)
+            .map(|(relay, _)| relay)
             .collect()
     }
 
-    /// Asks each relay of the known hosts whether it answers as a relay before the node's clock reads the look's bound past now.
-    fn probe_known_relays(&self) -> impl Future<Output = RelayAnswers> + Send + use<> {
-        let relays = self.known_relays();
-        let web_proxy = self.endpoint.web_proxy_to(&relays);
+    /// Asks each of the relays, on the way a node that knows every relay of the known hosts goes there, whether it answers as a relay before the node's clock reads the look's bound past now.
+    fn look_at(
+        &self,
+        relays: BTreeSet<RelayUrl>,
+    ) -> impl Future<Output = RelayAnswers> + Send + 'static + use<> {
+        let web_proxy = self.endpoint.web_proxy_to(&self.known_relays());
         let probe_relay = Arc::clone(&self.rebinding.probe_relay);
         let monotonic = Arc::clone(&self.monotonic);
         let deadline = later_by(monotonic.now(), LOOK_BOUND);
@@ -535,13 +553,15 @@ impl PresenceLoop {
         }
     }
 
-    /// Records whether the relay answered the probe.
-    fn record_probe(&self, relay: &RelayUrl, answered: bool) {
-        self.endpoint
-            .record(|transport| TransportEvent::RelayProbed {
-                location: transport.locate(&TransportAddr::Relay(relay.clone())),
-                answered,
-            });
+    /// Records whether each relay answered the look of a rebind.
+    fn record_probes(&self, probed: &RelayAnswers) {
+        for (relay, answered) in probed {
+            self.endpoint
+                .record(|transport| TransportEvent::RelayProbed {
+                    location: transport.locate(&TransportAddr::Relay(relay.clone())),
+                    answered: *answered,
+                });
+        }
     }
 
     /// Strips the relays found down from the lookup entry of every other member, recording each entry it changes.
@@ -780,7 +800,7 @@ pub(super) mod tests {
     use estafette_trace::Variable;
     use iroh::SecretKey;
     use iroh::dns::DnsResolver;
-    use iroh::{EndpointAddr, EndpointId, TransportAddr};
+    use iroh::{EndpointAddr, EndpointId, RelayUrl, TransportAddr};
     use iroh_gossip::ALPN as GOSSIP_ALPN;
     use iroh_relay::tls::CaTlsConfig;
     use rustls::pki_types::CertificateDer;
@@ -796,7 +816,9 @@ pub(super) mod tests {
     use crate::config::{Host, HostOrigin};
     use crate::dirs::scratch::private_directory_creator_of_this_process;
     use crate::errors::ErrorCode;
-    use crate::event::{Event, EventFields, RunRecord, ShortId, TransportEvent};
+    use crate::event::{Event, EventFields, RunRecord, TransportEvent};
+    #[cfg(feature = "relay")]
+    use crate::net::direct::tests::register_recording_to;
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN, IROH_DOCUMENTED_CLOSE_LATENCY, PAYLOAD_ACCEPTED,
         REQUEST_SENT, SPEC_CONNECT_TIMEOUT, SPEC_DEAF_TIMEOUT, SPEC_PROBE_TIMEOUT,
@@ -836,6 +858,10 @@ pub(super) mod tests {
         second_reader_of, settable_clock, short_peer_id, spawn_member, start_members,
         start_members_reaching, status_within, taken_through, unreachable_about,
         wake_ready_at_once, woken_by,
+    };
+    #[cfg(feature = "relay")]
+    use crate::node::presence::tests::{
+        HOME_RELAY, PAYLOAD_DROPPED, RELAY_MAP_EDITED, SPEC_RELAY_LOSS_WAIT,
     };
     use crate::node::presence::{LoopEvent, Node, NodeState, RunningLoop, Wake, presence_request};
     use crate::payload::{OpenedPayload, ToldPublicFacts, ZERO_MAC, ZERO_SIGNATURE};
@@ -4950,6 +4976,282 @@ pub(super) mod tests {
         drop(scratch);
     }
 
+    #[cfg(feature = "relay")]
+    const HOME_RELAY_CHANGES_WITHIN: Duration = Duration::from_secs(10);
+    /// The longest a member that lost its relay for 600 ms goes without it (point 14 of `spec/each-host-is-known-by-itself.md`).
+    #[cfg(feature = "relay")]
+    const LOST_RELAY_IS_BACK_WITHIN: Duration = Duration::from_secs(6);
+    /// How long the relay was lost in point 14 of `spec/each-host-is-known-by-itself.md`.
+    #[cfg(feature = "relay")]
+    const RELAY_LOST_FOR: Duration = Duration::from_millis(600);
+
+    /// A member on a clock the test moves, connected to the relay of its only host, which stands behind a port of the test's.
+    #[cfg(feature = "relay")]
+    struct MemberAtItsHostsRelay {
+        starting: JoinHandle<Member>,
+        endpoint: BoundEndpoint,
+        relay: RelayBehindAPort,
+        clock: StandingClock,
+        events: tokio::sync::mpsc::UnboundedReceiver<RecordedEvent>,
+    }
+
+    #[cfg(feature = "relay")]
+    impl MemberAtItsHostsRelay {
+        /// Starts the member as the plan has it, asking relays by the probe made for this one, and returns once the relay is its home relay.
+        async fn connected(
+            scratch: &Scratch,
+            plan: MemberPlan,
+            probe_of: impl FnOnce(&RelayBehindAPort) -> RelayCheck,
+        ) -> Self {
+            let relay = RelayBehindAPort::stalled().await;
+            relay.answer();
+            let clock = StandingClock::standing_an_hour_ahead();
+            let (record, events) = recorded_events();
+            let probe = probe_of(&relay);
+            let (endpoint, starting) = spawn_member(
+                scratch,
+                plan.with_host_relays(&[(HOST_SEED, relay.url())])
+                    .going_out(relay.way_out())
+                    .with_relay_probe(probe)
+                    .with_register(register_recording_to(Arc::clone(&record)))
+                    .with_monotonic(clock.monotonic())
+                    .with_report(record),
+            )
+            .await;
+            let mut member = Self {
+                starting,
+                endpoint,
+                relay,
+                clock,
+                events,
+            };
+            member.takes_its_home_relay_for(true).await;
+            member
+        }
+
+        /// Waits until the member takes its home relay for connected, or for lost.
+        async fn takes_its_home_relay_for(&mut self, connected: bool) -> Vec<RecordedEvent> {
+            recorded_until(
+                &mut self.events,
+                HOME_RELAY,
+                |fields| field(fields, "connected") == Some(&connected.into()),
+                HOME_RELAY_CHANGES_WITHIN,
+            )
+            .await
+            .or_fail_the_test()
+            .0
+        }
+
+        /// Waits until the relay map gains the relay, or loses it, and gives every event before that.
+        async fn has_the_relay_map_edited(&mut self, edit: &str) -> Vec<RecordedEvent> {
+            recorded_until(
+                &mut self.events,
+                RELAY_MAP_EDITED,
+                |fields| fields.contains(&("edit", edit.into())),
+                HOME_RELAY_CHANGES_WITHIN,
+            )
+            .await
+            .or_fail_the_test()
+            .0
+        }
+
+        /// Has the relay go away for longer than the relay loss wait, after which the relay map holds it no more.
+        async fn loses_its_relay(&mut self) {
+            self.relay.go_away();
+            self.takes_its_home_relay_for(false).await;
+            self.clock
+                .moved_by_the_span_a_waiter_waits("the relay loss wait", SPEC_RELAY_LOSS_WAIT)
+                .await;
+            self.has_the_relay_map_edited("removed").await;
+        }
+    }
+
+    #[cfg(feature = "relay")]
+    #[tokio::test]
+    async fn each_host_is_known_by_itself_4_a_rebind_that_finds_a_lost_relay_answering_binds_with_it()
+     {
+        let scratch = Scratch::new("binds-with-it").await;
+        let is_rebinding = Arc::new(AtomicBool::new(false));
+        let answers_a_rebind_alone = {
+            let is_rebinding = Arc::clone(&is_rebinding);
+            answered_by(move |_relay| {
+                let is_rebinding = Arc::clone(&is_rebinding);
+                async move { is_rebinding.load(Ordering::SeqCst) }
+            })
+        };
+        let mut member = MemberAtItsHostsRelay::connected(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC),
+            |_relay| answers_a_rebind_alone,
+        )
+        .await;
+        member.loses_its_relay().await;
+        member.relay.answer();
+
+        is_rebinding.store(true, Ordering::SeqCst);
+        member.clock.move_forward(SPEC_JOIN_TIMEOUT);
+        recorded_until(&mut member.events, REBINDING, |_fields| true, PAYLOAD_WAIT)
+            .await
+            .or_fail_the_test();
+        let (during_the_rebind, _counters) = recorded_until(
+            &mut member.events,
+            STATE_COUNTERS,
+            |fields| was_taken_at(fields, REBOUND_MOMENT),
+            SNAPSHOT_AT_THE_REBIND_WITHIN,
+        )
+        .await
+        .or_fail_the_test();
+
+        let added = during_the_rebind
+            .iter()
+            .filter(|(name, fields)| {
+                *name == RELAY_MAP_EDITED && fields.contains(&("edit", "added".into()))
+            })
+            .count();
+        assert_eq!(added, 1, "{during_the_rebind:?}");
+        member.takes_its_home_relay_for(true).await;
+        drop(member.starting.await.unwrap());
+        drop(scratch);
+    }
+
+    #[cfg(feature = "relay")]
+    #[tokio::test]
+    async fn each_host_is_known_by_itself_14_a_relay_lost_for_600_ms_is_back_within_6_s_of_a_clock_an_hour_off()
+     {
+        const AN_HOUR_MS: u64 = 3_600_000;
+        let scratch = Scratch::new("hour-off").await;
+        let mut member = MemberAtItsHostsRelay::connected(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                .with_clock(Arc::new(|| wall_clock_ms().saturating_sub(AN_HOUR_MS))),
+            |relay| asked_as_production_asks([relay.certificate()]),
+        )
+        .await;
+        let witness = Witness::joined_through(WITNESS_SEED, None, &member.endpoint).await;
+        member.loses_its_relay().await;
+        member
+            .clock
+            .move_forward(RELAY_LOST_FOR.saturating_sub(SPEC_RELAY_LOSS_WAIT));
+        member.relay.answer();
+
+        witness
+            .broadcast_as(
+                HOST_SEED,
+                infrastructure_of(
+                    HOST_SEED,
+                    member.relay.url(),
+                    wall_clock_ms() / MILLIS_PER_SECOND,
+                ),
+            )
+            .await;
+        next_recorded(&mut member.events, PAYLOAD_DROPPED)
+            .await
+            .or_fail_the_test();
+        member
+            .clock
+            .move_forward(LOST_RELAY_IS_BACK_WITHIN.saturating_sub(RELAY_LOST_FOR));
+
+        member.has_the_relay_map_edited("added").await;
+        drop(scratch);
+    }
+
+    /// A member's loop, not yet running, that knows a host at each relay and lost them all, and what its looks hold as long as they are under way.
+    async fn loop_whose_relays_are_down(
+        scratch: &Scratch,
+        relays: &[(u8, &str)],
+        answers: impl Fn(RelayUrl) -> bool + Send + Sync + 'static,
+    ) -> (Box<PresenceLoop>, Arc<()>) {
+        let held_by_a_look = Arc::new(());
+        let held = Arc::clone(&held_by_a_look);
+        let mut presence_loop = idle_presence_loop(
+            scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_relay_probe(answered_by(
+                move |relay| {
+                    let held = Arc::clone(&held);
+                    let is_answered = answers(relay);
+                    async move {
+                        if !is_answered {
+                            std::future::pending::<()>().await;
+                        }
+                        drop(held);
+                        true
+                    }
+                },
+            )),
+        )
+        .await;
+        presence_loop.known_hosts = Arc::new(KnownHosts::new(
+            config_with_hosts(
+                relays
+                    .iter()
+                    .map(|(seed, relay)| configured_host_of(card(*seed), relay))
+                    .collect(),
+            ),
+            std::path::PathBuf::new(),
+        ));
+        for (_seed, relay) in relays {
+            presence_loop
+                .known_hosts
+                .relay_lost(&relay_url(relay), presence_loop.monotonic.now());
+        }
+        (presence_loop, held_by_a_look)
+    }
+
+    #[tokio::test]
+    async fn each_host_is_known_by_itself_3_a_relay_that_answers_is_back_though_the_look_at_another_still_waits()
+     {
+        let scratch = Scratch::new("looks-apart").await;
+        let (mut presence_loop, _held_by_a_look) = loop_whose_relays_are_down(
+            &scratch,
+            &[(LIVE_HOST_SEED, LIVE_RELAY), (DEAD_HOST_SEED, DEAD_RELAY)],
+            |relay| relay == relay_url(LIVE_RELAY),
+        )
+        .await;
+        presence_loop.have_the_relay_map_follow_the_hosts().await;
+
+        presence_loop.begin_due_relay_looks();
+        let answers = answered_within(
+            PAYLOAD_WAIT,
+            "end of the look at the relay that answers",
+            presence_loop.relay_looks.next_ended(),
+        )
+        .await
+        .or_fail_the_test();
+        presence_loop.take_relay_answers(&answers).await;
+
+        let relay_map = presence_loop.endpoint.relay_map();
+        assert!(relay_map.contains(&relay_url(LIVE_RELAY)));
+        assert!(!relay_map.contains(&relay_url(DEAD_RELAY)));
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn each_host_is_known_by_itself_3_a_stop_ends_the_look_under_way_and_begins_no_other() {
+        let scratch = Scratch::new("looks-stopped").await;
+        let (mut presence_loop, held_by_a_look) =
+            loop_whose_relays_are_down(&scratch, &[(DEAD_HOST_SEED, DEAD_RELAY)], |_relay| false)
+                .await;
+        let held_by_the_probe_alone = Arc::strong_count(&held_by_a_look);
+        presence_loop.begin_due_relay_looks();
+        found_within(PAYLOAD_WAIT, "look under way", async || {
+            (Arc::strong_count(&held_by_a_look) > held_by_the_probe_alone).then_some(())
+        })
+        .await
+        .or_fail_the_test();
+        assert!(presence_loop.relay_look_due().is_some());
+
+        presence_loop.state.start_stopping();
+        presence_loop.depart(FROZEN_CLOCK_MS).await;
+
+        assert_eq!(presence_loop.relay_look_due(), None);
+        found_within(PAYLOAD_WAIT, "end of the look under way", async || {
+            (Arc::strong_count(&held_by_a_look) == held_by_the_probe_alone).then_some(())
+        })
+        .await
+        .or_fail_the_test();
+        drop(scratch);
+    }
+
     /// What a proxy answers for a host behind it that is gone.
     const HOST_GONE_ANSWER: &str = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n";
 
@@ -5497,13 +5799,11 @@ pub(super) mod tests {
         let scratch = Scratch::new("older-answer").await;
         let mut listing = LoopListingAPeer::holding_the_peer_by_a_presence(&scratch).await;
         let presence_loop = &mut listing.presence_loop;
-        presence_loop
-            .endpoint
-            .add_relay(
-                relay_url(LIVE_RELAY),
-                ShortId::from(secret_key(LIVE_HOST_SEED).public()),
-            )
-            .await;
+        presence_loop.known_hosts = Arc::new(KnownHosts::new(
+            config_with_hosts(vec![configured_host_of(card(LIVE_HOST_SEED), LIVE_RELAY)]),
+            std::path::PathBuf::new(),
+        ));
+        presence_loop.have_the_relay_map_follow_the_hosts().await;
         let left = presence_loop.state.rows.words_taken();
         let while_it_named_no_relay = looks_for_the_peer_at(presence_loop).await;
         let names_its_own_relay =
@@ -5628,10 +5928,7 @@ pub(super) mod tests {
             .presence_loop
             .close_for_rebind(RebindCause::Deaf)
             .await;
-        let flow = listing
-            .presence_loop
-            .rejoin_on_a_fresh_endpoint(Vec::new())
-            .await;
+        let flow = listing.presence_loop.rejoin_on_a_fresh_endpoint().await;
         let ControlFlow::Continue(rebound) = flow else {
             panic!("the rebind stopped the loop");
         };

@@ -1,10 +1,12 @@
-//! The relay-loss wait of spec 3.8: a home relay leaves the relay map only once it has stayed disconnected for the wait.
+//! How a relay goes down and comes back: the relay-loss wait of spec 3.8, after which a home relay that stayed disconnected leaves the relay map, and the looks under way at relays that are down.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::time::Duration;
 
 use iroh::RelayUrl;
 use iroh::endpoint::RelayStatus;
+use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::clock::later_by;
@@ -68,6 +70,33 @@ impl RelayLossWatch {
             self.due.remove(url);
         }
         lost
+    }
+}
+
+/// Whether each relay asked answered as a relay within the look's bound.
+pub(super) type RelayAnswers = Vec<(RelayUrl, bool)>;
+
+/// The looks under way at relays that are down, each beside the loop and ended with this.
+#[derive(Default)]
+pub(super) struct RelayLooks {
+    under_way: JoinSet<RelayAnswers>,
+}
+
+impl RelayLooks {
+    /// Begins the look, whatever others are under way, so that a relay that answers waits for no other's bound.
+    pub(super) fn begin(&mut self, look: impl Future<Output = RelayAnswers> + Send + 'static) {
+        self.under_way.spawn(look);
+    }
+
+    /// Waits for the next look to end and takes what it found, or waits forever while none is under way.
+    pub(super) async fn next_ended(&mut self) -> RelayAnswers {
+        loop {
+            match self.under_way.join_next().await {
+                Some(Ok(answers)) => return answers,
+                Some(Err(_failed)) => {}
+                None => std::future::pending().await,
+            }
+        }
     }
 }
 

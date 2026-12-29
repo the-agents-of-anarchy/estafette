@@ -22,8 +22,8 @@ pub(crate) use direct_requests::{
 };
 pub(crate) use init::observer_wait_over_at;
 pub(crate) use known_hosts::{
-    HostUnparsed, INFRASTRUCTURE_RECORD_INTERVAL, KnownHostAddress, KnownHosts, RelayOfRecord,
-    SkippedHost, known_host_addresses, seed_lookup_with_known_hosts,
+    HostUnparsed, INFRASTRUCTURE_RECORD_INTERVAL, KnownHostAddress, KnownHosts, SkippedHost,
+    known_host_addresses, seed_lookup_with_known_hosts,
 };
 pub(crate) use lifecycle::PORT_LET_GO_WITHIN;
 pub use lifecycle::{

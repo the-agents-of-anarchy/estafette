@@ -1,9 +1,9 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use iroh::address_lookup::{AddressLookup, Error as AddressLookupError, Item, MemoryLookup};
@@ -92,14 +92,14 @@ pub struct NodeEndpoint {
     binding: Binding,
 }
 
-/// What every endpoint of the node is bound with, kept across rebinds: the card key, where it is placed, the ports the last one had unless its user chose one or it is on loopback alone, the address lookup the node feeds, the relays it holds in the relay map it edits, the way to the relays, and the gate's key, nonce source, closing sink and connection register, the source and the sink shared with each gate a rebind builds.
+/// What every endpoint of the node is bound with, kept across rebinds: the card key, where it is placed, the ports the last one had unless its user chose one or it is on loopback alone, the address lookup the node feeds, the relay map it holds the relays in use in, the way to the relays, and the gate's key, nonce source, closing sink and connection register, the source and the sink shared with each gate a rebind builds.
 #[derive(Clone)]
 pub(crate) struct Binding {
     secret_key: SecretKey,
     placement: EndpointPlacement,
     ports_had: PortsHad,
     address_lookup: MemoryLookup,
-    relays: HeldRelays,
+    relay_map: RelayMap,
     way_to_relays: Arc<WayToRelays>,
     gate_key: GateKey,
     fill_nonce: FillGateNonce,
@@ -127,7 +127,7 @@ impl NodeEndpoint {
             placement,
             ports_had: PortsHad::default(),
             address_lookup: MemoryLookup::new(),
-            relays: HeldRelays::of(known_relays.iter().cloned().collect()),
+            relay_map: known_relays.iter().cloned().collect(),
             way_to_relays: way_out.way_to_relays,
             gate_key,
             fill_nonce: Arc::new(fill_nonce),
@@ -212,30 +212,18 @@ impl NodeEndpoint {
         }
     }
 
-    /// Adds the relay of the known host to the relay map unless the map already holds it, so a held relay keeps its entry, recording an addition.
-    pub async fn add_relay(&self, relay: RelayUrl, host: ShortId) {
-        if !self.binding.relays.relay_map.contains(&relay) {
-            let entry = Arc::new(RelayConfig::from(relay.clone()));
-            self.endpoint.iroh.insert_relay(relay.clone(), entry).await;
-            self.record_relay_map_edit(RelayMapEdit::Added, Some(host), &relay);
-        }
-    }
-
-    /// Holds each probed relay for alive when it answered, and for down, so that no card is looked for at it, when it did not.
-    pub(crate) fn hold_relays_as_probed(&self, probed: &[(RelayUrl, bool)]) {
-        self.binding.relays.hold_as_probed(probed);
-    }
-
-    /// Holds the relay for alive, its host having been heard.
-    pub(crate) fn hold_relay_alive(&self, relay: &RelayUrl) {
-        self.binding.relays.hold_alive(relay);
-    }
-
-    /// Removes the relay from the relay map, recording a removal when the map held it and naming the known host it belongs to, if any.
-    pub async fn remove_relay(&self, relay: &RelayUrl, host: Option<ShortId>) {
-        if self.binding.relays.relay_map.contains(relay) {
-            self.endpoint.iroh.remove_relay(relay).await;
-            self.record_relay_map_edit(RelayMapEdit::Removed, host, relay);
+    /// Has the relay map hold every known relay in use and no other, a held relay keeping its entry, and recording each edit; one on loopback alone goes out to no relay and holds none.
+    pub(crate) async fn hold_relays_in_use(&self, known: &KnownRelays) {
+        for (edit, relay) in self.binding.relay_map_edits(known) {
+            match edit {
+                RelayMapEdit::Added => {
+                    let entry = Arc::new(RelayConfig::from(relay.clone()));
+                    self.endpoint.iroh.insert_relay(relay, entry).await;
+                }
+                RelayMapEdit::Removed => {
+                    self.endpoint.iroh.remove_relay(&relay).await;
+                }
+            }
         }
     }
 
@@ -243,15 +231,6 @@ impl NodeEndpoint {
     #[must_use]
     pub(crate) fn web_proxy_to(&self, relays: &BTreeSet<RelayUrl>) -> Option<WebProxy> {
         self.binding.way_to_relays.web_proxy_to(relays).cloned()
-    }
-
-    /// Records an edit of the relay map: what it did, the known host the relay belongs to, and where the relay is.
-    fn record_relay_map_edit(&self, edit: RelayMapEdit, host: Option<ShortId>, relay: &RelayUrl) {
-        self.record(|transport| TransportEvent::RelayMapEdited {
-            edit,
-            host,
-            location: transport.locate(&TransportAddr::Relay(relay.clone())),
-        });
     }
 }
 
@@ -572,6 +551,49 @@ async fn dropped_off_the_runtime(endpoint: Endpoint) {
 }
 
 impl Binding {
+    /// Has the relay map of the endpoint bound next hold every known relay in use and no other, recording each edit.
+    pub(crate) fn hold_relays_in_use(&self, known: &KnownRelays) {
+        for (edit, relay) in self.relay_map_edits(known) {
+            match edit {
+                RelayMapEdit::Added => {
+                    let entry = Arc::new(RelayConfig::from(relay.clone()));
+                    self.relay_map.insert(relay, entry);
+                }
+                RelayMapEdit::Removed => {
+                    self.relay_map.remove(&relay);
+                }
+            }
+        }
+    }
+
+    /// Every edit that has the relay map hold the known relays in use and no other, each recorded with the known host the relay belongs to and where it is; none on loopback alone.
+    fn relay_map_edits(&self, known: &KnownRelays) -> Vec<(RelayMapEdit, RelayUrl)> {
+        let is_in_use = |relay: &RelayUrl| known.get(relay).is_some_and(|known| known.is_in_use);
+        let added = known
+            .keys()
+            .filter(|relay| is_in_use(relay) && !self.relay_map.contains(relay))
+            .map(|relay| (RelayMapEdit::Added, relay.clone()));
+        let removed = self
+            .relay_map
+            .urls::<Vec<RelayUrl>>()
+            .into_iter()
+            .filter(|relay| !is_in_use(relay))
+            .map(|relay| (RelayMapEdit::Removed, relay));
+        let edits: Vec<(RelayMapEdit, RelayUrl)> = match &self.placement {
+            EndpointPlacement::OnEveryAddress(_) => added.chain(removed).collect(),
+            EndpointPlacement::OnLoopbackAlone => Vec::new(),
+        };
+        for (edit, relay) in &edits {
+            self.connections
+                .record(|transport| TransportEvent::RelayMapEdited {
+                    edit: *edit,
+                    host: known.get(relay).map(|known| known.host),
+                    location: transport.locate(&TransportAddr::Relay(relay.clone())),
+                });
+        }
+        edits
+    }
+
     /// Binds an endpoint where the placement says, on every address keeping the ports the last one had, and going out to its relays the way of a node that knows the relays given, since the relay map may have lost one.
     ///
     /// # Errors
@@ -644,12 +666,12 @@ impl Binding {
             Endpoint::builder(presets::Minimal)
                 .secret_key(self.secret_key.clone())
                 .alpns(vec![DIRECT_ALPN.to_vec(), GOSSIP_ALPN.to_vec()])
-                .relay_mode(RelayMode::Custom(self.relays.relay_map.clone()))
+                .relay_mode(RelayMode::Custom(self.relay_map.clone()))
                 .transport_config(quic_transport_config().build())
                 .address_lookup(self.address_lookup.clone())
                 .address_lookup(RelaysOfTheKnownHosts {
                     fed: self.address_lookup.clone(),
-                    relays: self.relays.clone(),
+                    relay_map: self.relay_map.clone(),
                 })
                 .hooks(gate),
             known_relays,
@@ -660,67 +682,28 @@ impl Binding {
 /// The provenance of what the relays of the known hosts say of a card, which tells it from what the node was fed.
 const RELAYS_OF_THE_KNOWN_HOSTS_PROVENANCE: &str = "relays_of_the_known_hosts";
 
-/// The relay map, and of its relays those a rebind found down, none of which is alive until it answers a later rebind or its host is heard.
-#[derive(Debug, Clone)]
-struct HeldRelays {
-    relay_map: RelayMap,
-    found_down: Arc<Mutex<BTreeSet<RelayUrl>>>,
+/// What a node knows of the relay of a known host: whose it is, and whether it is in use, which it is until it is down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct KnownRelay {
+    pub(crate) host: ShortId,
+    pub(crate) is_in_use: bool,
 }
 
-impl HeldRelays {
-    /// The relays of the map, none of them found down yet.
-    fn of(relay_map: RelayMap) -> Self {
-        Self {
-            relay_map,
-            found_down: Arc::default(),
-        }
-    }
-
-    /// The relays of the map that are held for alive now.
-    fn alive(&self) -> Vec<RelayUrl> {
-        let found_down = self.found_down();
-        let mut relays: Vec<RelayUrl> = self.relay_map.urls();
-        relays.retain(|relay| !found_down.contains(relay));
-        relays
-    }
-
-    /// Holds each probed relay for alive when it answered, and for down when it did not.
-    fn hold_as_probed(&self, probed: &[(RelayUrl, bool)]) {
-        let mut found_down = self.found_down();
-        for (relay, answered) in probed {
-            if *answered {
-                found_down.remove(relay);
-            } else {
-                found_down.insert(relay.clone());
-            }
-        }
-    }
-
-    /// Holds the relay for alive.
-    fn hold_alive(&self, relay: &RelayUrl) {
-        self.found_down().remove(relay);
-    }
-
-    /// The relays found down, locked for one operation.
-    fn found_down(&self) -> MutexGuard<'_, BTreeSet<RelayUrl>> {
-        self.found_down
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-}
+/// Every relay of the known hosts.
+pub(crate) type KnownRelays = BTreeMap<RelayUrl, KnownRelay>;
 
 /// Names the relays of the known hosts for a card whose fed address names none, since a session tells others of itself before it knows its own relay.
 #[derive(Debug)]
 struct RelaysOfTheKnownHosts {
     fed: MemoryLookup,
-    relays: HeldRelays,
+    relay_map: RelayMap,
 }
 
 impl AddressLookup for RelaysOfTheKnownHosts {
-    /// The relays held for alive now, as where the card may be reached, none when there is none or the fed address names a relay.
+    /// The relays in use now, as where the card may be reached, none when there is none or the fed address names a relay.
     fn resolve(&self, card: EndpointId) -> Option<BoxStream<Result<Item, AddressLookupError>>> {
         let fed = self.fed.get_endpoint_info(card).map(EndpointAddr::from);
-        let relays = self.relays.alive();
+        let relays: Vec<RelayUrl> = self.relay_map.urls();
         if relays.is_empty() || fed.is_some_and(|fed| fed.relay_urls().next().is_some()) {
             return None;
         }
@@ -1177,7 +1160,7 @@ pub(crate) mod tests {
     impl NodeEndpoint {
         /// The relay map the endpoint dials through, shared, so a test reads each relay it gains or loses without editing it.
         pub(crate) fn relay_map(&self) -> RelayMap {
-            self.binding.relays.relay_map.clone()
+            self.binding.relay_map.clone()
         }
 
         /// The node bound again on that one socket alone, giving up a path it hears nothing on for the span.
@@ -2350,14 +2333,16 @@ pub(crate) mod tests {
             )]))
         );
 
-        member.remove_relay(&held_at_binding, None).await;
+        member
+            .hold_relays_in_use(&relays_of_one_host(&[(&held_at_binding, false)]))
+            .await;
         assert_eq!(
             addresses_looked_up(&member.endpoint, tested_peer()).await,
             None
         );
 
         member
-            .add_relay(learned_later.clone(), ShortId::from(tested_peer()))
+            .hold_relays_in_use(&relays_of_one_host(&[(&learned_later, true)]))
             .await;
         assert_eq!(
             addresses_looked_up(&member.endpoint, tested_peer()).await,
@@ -2365,32 +2350,31 @@ pub(crate) mod tests {
         );
     }
 
+    /// The relays of one known host, each with whether it is in use.
+    fn relays_of_one_host(relays: &[(&RelayUrl, bool)]) -> KnownRelays {
+        relays
+            .iter()
+            .map(|&(relay, is_in_use)| {
+                let known = KnownRelay {
+                    host: ShortId::from(tested_peer()),
+                    is_in_use,
+                };
+                (relay.clone(), known)
+            })
+            .collect()
+    }
+
     #[tokio::test]
-    async fn spec_3_6_a_relay_held_down_is_left_out_of_the_look_until_it_answers_a_probe() {
-        let first = relay_url(FIRST_HOST_RELAY);
-        let second = relay_url(SECOND_HOST_RELAY);
-        let member = bind_node_with_relays(
-            MEMBER_SEED,
-            MEMBER_SECRET,
-            vec![first.clone(), second.clone()],
-        )
-        .await;
-        let at = |relays: &[&RelayUrl]| {
-            Some(
-                relays
-                    .iter()
-                    .map(|relay| TransportAddr::Relay((*relay).clone()))
-                    .collect::<BTreeSet<_>>(),
-            )
-        };
+    async fn each_host_is_known_by_itself_5_an_endpoint_on_loopback_alone_holds_no_relay_of_a_known_host()
+     {
+        let learned = relay_url(FIRST_HOST_RELAY);
+        let session = bind_node_on_loopback_alone(MEMBER_SEED).await;
 
-        member.hold_relays_as_probed(&[(second.clone(), false)]);
-        let while_down = addresses_looked_up(&member.endpoint, tested_peer()).await;
-        member.hold_relays_as_probed(&[(second.clone(), true)]);
-        let once_it_answers = addresses_looked_up(&member.endpoint, tested_peer()).await;
+        session
+            .hold_relays_in_use(&relays_of_one_host(&[(&learned, true)]))
+            .await;
 
-        assert_eq!(while_down, at(&[&first]));
-        assert_eq!(once_it_answers, at(&[&first, &second]));
+        assert!(!session.relay_map().contains(&learned));
     }
 
     #[tokio::test]
@@ -2448,13 +2432,16 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_8_relay_loss_removes_a_relay_and_a_newer_record_adds_it_back() {
+    async fn each_host_is_known_by_itself_2_the_relay_map_loses_a_relay_that_is_down_and_gains_each_in_use()
+     {
         let first_relay = relay_url(FIRST_HOST_RELAY);
         let second_relay = relay_url(SECOND_HOST_RELAY);
         let member =
             bind_node_with_relays(MEMBER_SEED, MEMBER_SECRET, vec![first_relay.clone()]).await;
 
-        member.remove_relay(&first_relay, None).await;
+        member
+            .hold_relays_in_use(&relays_of_one_host(&[(&first_relay, false)]))
+            .await;
         assert!(
             member
                 .endpoint
@@ -2464,26 +2451,20 @@ pub(crate) mod tests {
         );
 
         member
-            .add_relay(first_relay.clone(), ShortId::from(tested_peer()))
+            .hold_relays_in_use(&relays_of_one_host(&[
+                (&first_relay, true),
+                (&second_relay, true),
+            ]))
             .await;
-        assert!(
-            member
-                .endpoint
-                .remove_relay_past_the_guard(&first_relay)
-                .await
-                .is_some()
-        );
-
-        member
-            .add_relay(second_relay.clone(), ShortId::from(tested_peer()))
-            .await;
-        assert!(
-            member
-                .endpoint
-                .remove_relay_past_the_guard(&second_relay)
-                .await
-                .is_some()
-        );
+        for relay in [&first_relay, &second_relay] {
+            assert!(
+                member
+                    .endpoint
+                    .remove_relay_past_the_guard(relay)
+                    .await
+                    .is_some()
+            );
+        }
     }
 
     #[tokio::test]
@@ -2505,11 +2486,17 @@ pub(crate) mod tests {
         .await;
         crate::net::direct::tests::recorded_so_far(&mut recorded);
 
+        let unheld_relay = relay_url(UNKNOWN_HOST_RELAY);
         member
-            .remove_relay(&relay_url(UNKNOWN_HOST_RELAY), None)
+            .hold_relays_in_use(&relays_of_one_host(&[
+                (&unheld_relay, false),
+                (&held_relay, true),
+            ]))
             .await;
         let after_the_absent_relay = crate::net::direct::tests::recorded_so_far(&mut recorded);
-        member.remove_relay(&held_relay, None).await;
+        member
+            .hold_relays_in_use(&relays_of_one_host(&[(&held_relay, false)]))
+            .await;
         let after_the_held_relay = crate::net::direct::tests::recorded_so_far(&mut recorded);
 
         let edits = |events: &[crate::test_waits::RecordedEvent]| {
@@ -2547,7 +2534,7 @@ pub(crate) mod tests {
             .await;
 
         member
-            .add_relay(first_relay.clone(), ShortId::from(tested_peer()))
+            .hold_relays_in_use(&relays_of_one_host(&[(&first_relay, true)]))
             .await;
 
         let entry = member
@@ -2897,7 +2884,7 @@ pub(crate) mod tests {
         let outsider = bind_plain_endpoint(OUTSIDER_SEED).await;
         member.replace_address(peer.endpoint.addr());
         member
-            .add_relay(added_relay.clone(), ShortId::from(tested_peer()))
+            .hold_relays_in_use(&relays_of_one_host(&[(&added_relay, true)]))
             .await;
         let before = member.endpoint.clone();
 
