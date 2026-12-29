@@ -1,6 +1,7 @@
 //! A session handed its member's key in `ESTAFETTE_KEY`, points 1, 1a, 2, 3, 4, 5 and 7 of the specification "A key is handed in", through the shipped binary.
 
 use std::ffi::OsStr;
+use std::net::TcpListener;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixListener;
 
@@ -701,10 +702,10 @@ fn invitation_to_a_host_at(relay: &str) -> Invitation {
 #[test]
 fn has_the_doctor_say_of_a_named_host_what_it_says_with_card_files_where_the_variable_holds_no_key()
 {
-    let relay_nobody_listens_at =
-        format!("https://{}:{}/", Ipv4Addr::LOCALHOST, port_for_one_test());
-    let home = Home::empty("key-none-hosted")
-        .handed(&line_of(&invitation_to_a_host_at(&relay_nobody_listens_at)));
+    let never_answering = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let silent_relay = format!("https://{}/", never_answering.local_addr().unwrap());
+    let home =
+        Home::empty("key-none-hosted").handed(&line_of(&invitation_to_a_host_at(&silent_relay)));
     let (_, unset) = home.diagnosed(&[]);
     let home = home.with_the_key_variable_at("anna");
 
@@ -713,9 +714,7 @@ fn has_the_doctor_say_of_a_named_host_what_it_says_with_card_files_where_the_var
     let relays = line_on(&report, "relays");
     assert_eq!(relays, line_on(&unset, "relays"));
     assert!(
-        relays.is_some_and(
-            |line| line.starts_with(&format!("relays\tfail\t{relay_nobody_listens_at} "))
-        ),
+        relays.is_some_and(|line| line.starts_with(&format!("relays\tfail\t{silent_relay} "))),
         "{report}"
     );
 }
