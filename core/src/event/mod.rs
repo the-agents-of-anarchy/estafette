@@ -238,7 +238,7 @@ mod tests {
     use super::transport::TransportEventName;
     use super::*;
 
-    const SPEC_FORMAT_VERSION: u64 = 2;
+    const SPEC_FORMAT_VERSION: u64 = 3;
 
     /// Every name an event of the binary can carry, area by area.
     fn every_event_name() -> impl Iterator<Item = &'static str> {

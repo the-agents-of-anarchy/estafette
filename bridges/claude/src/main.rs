@@ -3864,7 +3864,7 @@ mod tests {
     const RUN_HEX: &str = "a1b2c3d4e5f60718";
     fn trace_line(n: u64, rest: &str) -> String {
         format!(
-            "{{\"v\":2,\"run\":\"{RUN_HEX}\",\"n\":{n},\"mono_ms\":7,\"wall_ms\":951868799123,{rest}}}\n"
+            "{{\"v\":3,\"run\":\"{RUN_HEX}\",\"n\":{n},\"mono_ms\":7,\"wall_ms\":951868799123,{rest}}}\n"
         )
     }
 

@@ -25,7 +25,7 @@ mod observability {
     use super::scratch_run::{ONE_EVENT, frozen_clocks, one_event_line, scratch_run};
     use estafette_trace::{FORMAT_VERSION, TraceBounds, TraceEffects, TraceStop};
 
-    const FORMAT_VERSION_THE_LINES_PIN: u64 = 2;
+    const FORMAT_VERSION_THE_LINES_PIN: u64 = 3;
 
     #[test]
     fn observability_decision_11_every_written_line_carries_the_format_version_2() {

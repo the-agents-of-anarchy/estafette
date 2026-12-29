@@ -268,7 +268,7 @@ pub(crate) mod tests {
         assert_eq!(
             fs::read_to_string(traces.join(format!("{run_name}.raw.jsonl"))).unwrap(),
             format!(
-                "{{\"v\":2,\"run\":\"{}\",\"n\":0,\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{LEAP_DAY_LAST_SECOND_MS}{}",
+                "{{\"v\":3,\"run\":\"{}\",\"n\":0,\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{LEAP_DAY_LAST_SECOND_MS}{}",
                 run_hex(&RUN_BYTES),
                 raw_first_line_after_header()
             )
@@ -301,7 +301,7 @@ pub(crate) mod tests {
     fn clock_line(n: u64, node: Option<&str>) -> String {
         let node = node.map_or_else(String::new, |node| format!(",\"node\":\"{node}\""));
         format!(
-            "{{\"v\":2,\"run\":\"{}\",\"n\":{n},\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{NOW_MS}{node},\"event\":\"process.clock_before_unix_epoch\"}}\n",
+            "{{\"v\":3,\"run\":\"{}\",\"n\":{n},\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{NOW_MS}{node},\"event\":\"process.clock_before_unix_epoch\"}}\n",
             run_hex(&RUN_BYTES)
         )
     }
@@ -353,7 +353,7 @@ pub(crate) mod tests {
 
         let header = |n: u64| {
             format!(
-                "{{\"v\":2,\"run\":\"{}\",\"n\":{n},\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{NOW_MS}",
+                "{{\"v\":3,\"run\":\"{}\",\"n\":{n},\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{NOW_MS}",
                 run_hex(&RUN_BYTES)
             )
         };
@@ -406,7 +406,7 @@ pub(crate) mod tests {
     /// The raw line numbered `n` of the test raw event.
     fn raw_line(n: u64) -> String {
         format!(
-            "{{\"v\":2,\"run\":\"{}\",\"n\":{n},\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{NOW_MS},\"event\":\"{}\"}}\n",
+            "{{\"v\":3,\"run\":\"{}\",\"n\":{n},\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{NOW_MS},\"event\":\"{}\"}}\n",
             run_hex(&RUN_BYTES),
             iroh_line_event()
         )
@@ -440,7 +440,7 @@ pub(crate) mod tests {
         const MOST_LINES_WRITTEN: NonZeroU64 = NonZeroU64::new(12).unwrap();
         const EXACT_FILL_SLACK_BYTES: u64 = 0;
         let not_safe_to_post = format!(
-            "{{\"v\":2,\"run\":\"{}\",\"n\":0,\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{NOW_MS}{}",
+            "{{\"v\":3,\"run\":\"{}\",\"n\":0,\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{NOW_MS}{}",
             run_hex(&RUN_BYTES),
             raw_first_line_after_header()
         );

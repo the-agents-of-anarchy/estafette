@@ -311,7 +311,7 @@ mod tests {
 
     use super::*;
 
-    const SPEC_FORMAT_VERSION: u64 = 2;
+    const SPEC_FORMAT_VERSION: u64 = 3;
     const SPEC_DROPPED_LINE_NAME: &str = "dropped";
     const PINNED_EVENT_NAMES: [&str; 21] = [
         "process.started",

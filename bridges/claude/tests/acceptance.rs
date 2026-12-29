@@ -1525,7 +1525,7 @@ fn bridge_run() -> String {
 
 fn events_line(event: &str, wall_ms: u64) -> String {
     format!(
-        "{{\"v\":2,\"run\":\"{BRIDGE_RUN_HEX}\",\"n\":0,\"mono_ms\":0,\"wall_ms\":{wall_ms},\"event\":\"{event}\"}}\n"
+        "{{\"v\":3,\"run\":\"{BRIDGE_RUN_HEX}\",\"n\":0,\"mono_ms\":0,\"wall_ms\":{wall_ms},\"event\":\"{event}\"}}\n"
     )
 }
 
