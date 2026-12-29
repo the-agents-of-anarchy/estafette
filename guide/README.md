@@ -407,7 +407,7 @@ scp -p ~/estafette-host-relay.example.com.env you@203.0.113.10:
 
 The file is named for the domain, so each host has its own. If one of that name is there already, the first line prints its name, and nothing else happens. The file holds the host's key and the network's secret, so whoever reads it is the host. `prepare-host` shows them once and refuses a second host for the same domain. Keep the laptop's copy where you keep passwords, as the host's backup.
 
-To prepare a host from a machine that holds neither file, set `ESTAFETTE_OWNER_KEY` to the line `estafette network show-owner-key local` prints and `ESTAFETTE_INVITATION` to the one `estafette network show-invitation local` prints, both on the machine that made the network, then run `prepare-host` on the machine that holds neither. Keep the owner key where you keep passwords, since whoever reads it can add a relay. Prepare each domain once, since a second line for one domain makes a second host that takes the first one's members. The network's file does not name such a host yet: once it serves, run `estafette network add-host local 'estafette-host-1:...'` on the machine that made the network, with the address line the host printed at its start, and then print the invitation.
+You can also do this step [on another machine](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#prepare-a-host-on-another-machine), which holds neither the network's file nor the owner's key.
 
 **3. Server: run the host as a service**, under your own user, so that it survives your logout and a reboot.
 
@@ -480,6 +480,26 @@ In each form, `curl https://relay.example.com/healthz` tells whether the host an
 Such a host does not tell members their public address, which UDP port 7842 does on a server of its own. Two sessions behind different routers then connect directly only if a router opens a port by itself; in the lab run below none did. Without that, all their messages pass through the host and stop when it stops. Sessions in one home network can still reach each other directly, and any session can reach one on a machine with a public address.
 
 A lab run of 2026-12-24, with version 0.1.0 on a Mac and two rented Linux servers, showed it. Two members behind routers connected directly in 11 of 11 starts with the port open and in 0 of 11 with it closed; every first message arrived all the same. Those messages were as fast as direct ones, because the host stood in the same data center as the receiver; a host far from both members would be slower.
+
+### Prepare a host on another machine
+
+The machine that makes the setup line needs the owner's key and the invitation, each in a file that only you can read. Here it is `you@198.51.100.7`, with estafette installed. On the machine that made the network, send both:
+
+```sh
+estafette network show-owner-key local | ssh you@198.51.100.7 'umask 077 && cat > estafette-owner.key'
+estafette network show-invitation local | ssh you@198.51.100.7 'umask 077 && cat > estafette.invitation'
+```
+
+On the other machine, hand both to the one command that needs them. The last line deletes them once it worked:
+
+```sh
+(umask 077 && ! ls ~/estafette-host-relay.example.com.env 2>/dev/null &&
+ SETUP=$(ESTAFETTE_OWNER_KEY="$(cat ~/estafette-owner.key)" ESTAFETTE_INVITATION="$(cat ~/estafette.invitation)" estafette network prepare-host local relay.example.com) &&
+ printf 'ESTAFETTE_HOST_SETUP=%s\n' "$SETUP" > ~/estafette-host-relay.example.com.env) &&
+rm ~/estafette-owner.key ~/estafette.invitation
+```
+
+Whoever reads the owner's key can add a host, so leave no copy of it there. Go on with the file as in the steps above. Prepare each domain once, since a second line for one domain makes a second host that takes the first one's members. The network's file does not name such a host yet: once it serves, run `estafette network add-host local 'estafette-host-1:...'` on the machine that made the network, with the address line the host printed at its start, and then print the invitation.
 
 ### By hand, step by step
 
