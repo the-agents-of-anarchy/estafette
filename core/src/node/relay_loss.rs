@@ -1,20 +1,26 @@
-//! How a relay goes down and comes back: the relay-loss wait of spec 3.8, after which a home relay that stayed disconnected leaves the relay map, and the looks under way at relays that are down.
+//! How a relay goes down and comes back: the relay-loss wait of spec 3.8, after which a home relay that stayed disconnected leaves the relay map, and the looks at relays, one at a time at each.
 
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::time::Duration;
 
-use iroh::RelayUrl;
 use iroh::endpoint::RelayStatus;
+use iroh::{RelayUrl, TransportAddr};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use crate::clock::later_by;
-use crate::net::relay_check::RelayFailure;
+use crate::clock::{MonotonicClock, before_deadline, later_by};
+use crate::event::TransportEvent;
+use crate::net::endpoint::NodeEndpoint;
+use crate::net::relay_check::{RelayCheck, RelayFailure};
+use crate::net::way_to_relays::WebProxy;
 
 /// How long a home relay stays disconnected before it leaves the relay map (spec:778, spec:1010).
 const RELAY_LOSS_WAIT: Duration = Duration::from_millis(500);
+
+/// How long a look beside the loop waits for a relay, longer than the look before a rebind, so that a relay with a slow handshake is found too (points 3 and 6 of `spec/each-host-is-known-by-itself.md`).
+pub(super) const LOOK_BESIDE_THE_LOOP_BOUND: Duration = Duration::from_secs(10);
 
 /// What is said of a relay, and the moment it speaks of: an answer of the one it came at, a loss of the one it was seen at, a look that failed of the one it began at.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +36,54 @@ pub(super) enum RelaySaying {
     Answered,
     Lost,
     Failed(RelayFailure),
+}
+
+/// Asks the relay, through the web proxy where one is given, whether it answers as a relay before the clock reads the bound past now.
+pub(super) fn look_at(
+    relay: RelayUrl,
+    web_proxy: Option<WebProxy>,
+    check_relay: &RelayCheck,
+    clock: &MonotonicClock,
+    bound: Duration,
+) -> impl Future<Output = RelayWord> + Send + 'static + use<> {
+    let check_relay = RelayCheck::clone(check_relay);
+    let clock = MonotonicClock::clone(clock);
+    let began_at = clock.now();
+    async move {
+        let answer = before_deadline(
+            &*clock,
+            Some(later_by(began_at, bound)),
+            check_relay(relay.clone(), web_proxy.as_ref()),
+        )
+        .await;
+        match RelayFailure::of(answer.as_ref()) {
+            None => RelayWord {
+                relay,
+                moment: clock.now(),
+                says: RelaySaying::Answered,
+            },
+            Some(failure) => RelayWord {
+                relay,
+                moment: began_at,
+                says: RelaySaying::Failed(failure),
+            },
+        }
+    }
+}
+
+/// Records what each word of a look found at its relay.
+pub(super) fn record_looks(endpoint: &NodeEndpoint, words: &[RelayWord]) {
+    for word in words {
+        let failure = match word.says {
+            RelaySaying::Answered => None,
+            RelaySaying::Failed(failure) => Some(failure),
+            RelaySaying::Lost => continue,
+        };
+        endpoint.record(|transport| TransportEvent::RelayProbed {
+            location: transport.locate(&TransportAddr::Relay(word.relay.clone())),
+            failure,
+        });
+    }
 }
 
 /// One home relay and whether the endpoint is connected to it.
@@ -96,7 +150,7 @@ impl RelayLossWatch {
     }
 }
 
-/// The looks under way at relays that are down, at most one at each relay, each beside the loop and ended with this.
+/// The looks under way at relays, at most one at each relay, each beside the loop and ended with this.
 #[derive(Default)]
 pub(super) struct RelayLooks {
     under_way: BTreeMap<RelayUrl, watch::Receiver<Option<RelayWord>>>,

@@ -26,7 +26,9 @@ use crate::node::presence::{
     LoopEvent, PresenceLoop, home_relay_changes, own_address_changes, record_counters, serve,
     snapshot_due_after,
 };
-use crate::node::relay_loss::{RelayLossWatch, RelaySaying, RelayWord};
+use crate::node::relay_loss::{
+    LOOK_BESIDE_THE_LOOP_BOUND, RelayLossWatch, RelaySaying, RelayWord, look_at, record_looks,
+};
 use crate::payload::OpenedPayload;
 use crate::peers::{Effect, Status};
 use crate::stream_items::join_all;
@@ -38,8 +40,6 @@ pub(super) const DEAF_TIMEOUT: Duration = Duration::from_secs(15);
 const REBIND_INTERVAL: Duration = Duration::from_secs(20);
 /// How long the look before a rebind waits for the known hosts' relays to answer as relays: a name lookup, TCP, TLS and the relay's own answer, about four round trips (decision 7 of `spec/members-without-a-host.md`).
 const REBIND_LOOK_BOUND: Duration = Duration::from_millis(3000);
-/// How long a look beside the loop waits for a relay that is down, longer than the look before a rebind, so that a relay with a slow handshake comes back too (point 3 of `spec/each-host-is-known-by-itself.md`).
-const RELAY_DOWN_LOOK_BOUND: Duration = Duration::from_secs(10);
 /// The time between two looks at whether a rebind held back may go ahead (decision 2 of `spec/members-without-a-host.md`).
 const HELD_REBIND_LOOK_INTERVAL: Duration = Duration::from_millis(5000);
 /// How long after a rebind's join the member waits for a member neighbor before asking to join the members (spec:782, spec:1020).
@@ -326,7 +326,7 @@ impl PresenceLoop {
             }
         };
         let ((), probed) = tokio::join!(self.close_for_rebind(cause), probed_unless_stopped);
-        self.record_probes(&probed);
+        record_looks(&self.endpoint, &probed);
         self.judge_the_relays_by(probed);
         self.rejoin_on_a_fresh_endpoint().await
     }
@@ -340,13 +340,13 @@ impl PresenceLoop {
         self.have_the_relay_map_follow_the_hosts().await;
         let (due, cause) = self.rebinding.next_rebind();
         if !self.may_rebind() || self.monotonic.world_now() < due {
-            self.record_probes(&news);
+            record_looks(&self.endpoint, &news);
             return ControlFlow::Continue(self);
         }
         let a_relay_answered = self.has_an_answer_that_stands(&words);
         match self.member_neighbors() {
             Some(member_neighbors) if !a_relay_answered => {
-                self.record_probes(&news);
+                record_looks(&self.endpoint, &news);
                 if !self.rebinding.is_holding_back() {
                     (self.report)(TransportEvent::RebindHeld { member_neighbors }.into());
                 }
@@ -355,7 +355,7 @@ impl PresenceLoop {
             }
             Some(_) | None => {
                 self.close_for_rebind(cause).await;
-                self.record_probes(&words);
+                record_looks(&self.endpoint, &words);
                 self.rejoin_on_a_fresh_endpoint().await
             }
         }
@@ -516,7 +516,7 @@ impl PresenceLoop {
     /// Judges the relay by what a look at it found while it was down, recording what is new, and has the relay map follow at once.
     pub(super) async fn take_the_word_of_a_look(&self, word: RelayWord) {
         let news = self.judge_the_relays_by(vec![word]);
-        self.record_probes(&news);
+        record_looks(&self.endpoint, &news);
         self.have_the_relay_map_follow_the_hosts().await;
     }
 
@@ -528,7 +528,7 @@ impl PresenceLoop {
                 self.relay_looks.is_looked_at(relay)
             });
         for relay in due {
-            let look = self.look_at(relay.clone(), RELAY_DOWN_LOOK_BOUND);
+            let look = self.look_at(relay.clone(), LOOK_BESIDE_THE_LOOP_BOUND);
             self.relay_looks.begin(relay, look);
         }
     }
@@ -585,46 +585,13 @@ impl PresenceLoop {
         relay: RelayUrl,
         bound: Duration,
     ) -> impl Future<Output = RelayWord> + Send + 'static + use<> {
-        let web_proxy = self.endpoint.web_proxy_to(&self.known_relays());
-        let probe_relay = Arc::clone(&self.rebinding.probe_relay);
-        let monotonic = Arc::clone(&self.monotonic);
-        let began_at = monotonic.now();
-        async move {
-            let answer = before_deadline(
-                &*monotonic,
-                Some(later_by(began_at, bound)),
-                probe_relay(relay.clone(), web_proxy.as_ref()),
-            )
-            .await;
-            match RelayFailure::of(answer.as_ref()) {
-                None => RelayWord {
-                    relay,
-                    moment: monotonic.now(),
-                    says: RelaySaying::Answered,
-                },
-                Some(failure) => RelayWord {
-                    relay,
-                    moment: began_at,
-                    says: RelaySaying::Failed(failure),
-                },
-            }
-        }
-    }
-
-    /// Records what each word of a look found at its relay.
-    fn record_probes(&self, words: &[RelayWord]) {
-        for word in words {
-            let failure = match word.says {
-                RelaySaying::Answered => None,
-                RelaySaying::Failed(failure) => Some(failure),
-                RelaySaying::Lost => continue,
-            };
-            self.endpoint
-                .record(|transport| TransportEvent::RelayProbed {
-                    location: transport.locate(&TransportAddr::Relay(word.relay.clone())),
-                    failure,
-                });
-        }
+        look_at(
+            relay,
+            self.endpoint.web_proxy_to(&self.known_relays()),
+            &self.rebinding.probe_relay,
+            &self.monotonic,
+            bound,
+        )
     }
 
     /// Strips the relays found down from the lookup entry of every other member, recording each entry it changes.
