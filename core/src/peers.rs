@@ -14,8 +14,8 @@ use crate::wire::{
 
 /// How old a payload may be and still count as a word of now.
 pub const ANNOUNCEMENT_MAX_AGE_MS: u64 = 300_000;
-/// How long a member that left stays listed.
-const GONE_ENTRY_RETENTION: Duration = Duration::from_millis(3_600_000);
+/// How long a member that left, or that nobody could reach, stays listed by the wall clock, which a sleep of the machine does not stop.
+const AWAY_ENTRY_RETENTION: Duration = Duration::from_millis(3_600_000);
 /// How often, at most, a node asks every member to announce itself because a card whose Departure it holds answered it: more than once, since an ask or its answer is lost with the link it goes over.
 const PRESENCE_ASKS_PER_DEPARTURE: u8 = 3;
 /// How long after a node last heard a card an Introduce of that card may be the one a newcomer sends right after its Presence.
@@ -98,8 +98,11 @@ use kept::{Expiring, Kept};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Online,
-    Unreachable,
-    /// Departed at `since_ms` by this node's clock; the entry is removed once the gone entry retention passes.
+    /// Reached by nobody since `since_ms` by this node's clock; the entry is removed once the away entry retention passes.
+    Unreachable {
+        since_ms: u64,
+    },
+    /// Departed at `since_ms` by this node's clock; the entry is removed once the away entry retention passes.
     Gone {
         since_ms: u64,
     },
@@ -111,7 +114,7 @@ impl Status {
     pub const fn wire_word(self) -> &'static str {
         match self {
             Self::Online => ONLINE_STATUS_WORD,
-            Self::Unreachable => UNREACHABLE_STATUS_WORD,
+            Self::Unreachable { .. } => UNREACHABLE_STATUS_WORD,
             Self::Gone { .. } => GONE_STATUS_WORD,
         }
     }
@@ -132,6 +135,8 @@ pub struct Peer {
     pub last_seen: u64,
     /// When the session last taken for the card's joined.
     joined: Joined,
+    /// When that session last told, by this node's clock, a word that carries when it joined; an answered Probe and a Message, which any session of the card may have sent, leave this.
+    session_told_ms: u64,
     /// When the latest session of the card the entry ever held joined, whichever it holds now.
     latest_met: Joined,
     /// When this node, by its own clock, last heard two sessions of the card: one while the entry held another, or the held one after a Departure, which was then another's; `None` while it never has.
@@ -143,6 +148,8 @@ pub struct Peer {
     last_direct_contact_ms: Option<u64>,
     last_told: LastTold,
     question: Question,
+    /// Whether the member spoke after it was last told of as unreachable and has had no direct contact with this node since, so that a Probe which fails may fail for this node alone.
+    outlived_a_report: bool,
     /// The `public` mapping it had sent before the table last forgot it, shown until it sends one again.
     shown_before: Option<Vec<u8>>,
 }
@@ -223,7 +230,7 @@ pub enum Effect {
     BroadcastUnreachable(WirePublicKey),
     /// Ask every member to announce itself.
     RequestPresence,
-    /// Announce this node again, since a card has lost sight of it.
+    /// Announce this node again, since a card has lost sight of it or may not reach it either.
     AnnounceSelf,
 }
 
@@ -551,6 +558,7 @@ pub struct PeerTable {
     tombstones: Kept<Tombstone>,
     former: FormerMembers,
     words_taken: WordsTaken,
+    asked_everybody: WordsTaken,
 }
 
 impl PeerTable {
@@ -564,12 +572,39 @@ impl PeerTable {
             tombstones: Kept::new(),
             former: FormerMembers::none_yet(),
             words_taken: WordsTaken::NONE,
+            asked_everybody: WordsTaken::NONE,
         }
     }
 
     /// How many words of its cards this table has taken, for a request that leaves now.
     pub(crate) const fn words_taken(&self) -> WordsTaken {
         self.words_taken
+    }
+
+    /// Notes that this node asks every member to announce itself now, returning how many words were taken by then.
+    pub(crate) const fn everybody_is_asked(&mut self) -> WordsTaken {
+        self.asked_everybody = self.words_taken;
+        self.asked_everybody
+    }
+
+    /// The cards listed Online.
+    pub(crate) fn cards_here(&self, now_ms: u64) -> impl Iterator<Item = WirePublicKey> {
+        self.peers
+            .values(now_ms)
+            .filter(|peer| !peer.is_away())
+            .map(|peer| peer.card)
+    }
+
+    /// Whether the card is listed Online and told nothing since so many words were taken, no answer to a request among them.
+    pub(crate) fn is_here_and_silent_since(
+        &self,
+        card: WirePublicKey,
+        since: WordsTaken,
+        now_ms: u64,
+    ) -> bool {
+        self.peers.get(&card, now_ms).is_some_and(|peer| {
+            !peer.is_away() && !peer.last_told.here.stands_against_the_outcome_of(since)
+        })
     }
 
     /// Counts one more word of a card and returns the count with it.
@@ -641,6 +676,28 @@ impl PeerTable {
         })
     }
 
+    /// Takes that a Presence was refused as no newer than what the table holds, asking to introduce this node to its card where that Presence is of an earlier session and the later one held may be dead, having told nothing for as long as a living one stays silent beside another, since the answer comes from one that lives.
+    pub(crate) fn ask_who_lives(
+        &mut self,
+        refused: &Presence,
+        a_living_one_is_silent_for: Duration,
+        now_ms: u64,
+    ) -> Operated<Vec<Effect>> {
+        let speaks = Joined::told_by(&ToldPublicFacts::of(&refused.public));
+        self.operate_after_forgetting_expired(now_ms, |table, _changes| {
+            let word = table.words_taken();
+            table
+                .peers
+                .get_mut(&refused.card, now_ms)
+                .is_some_and(|peer| {
+                    peer.asks_who_lives(speaks, a_living_one_is_silent_for, word, now_ms)
+                })
+                .then_some(Effect::SendIntroduce(refused.card))
+                .into_iter()
+                .collect()
+        })
+    }
+
     /// Whether the Presence may come from a session of the card that never took this node's own: of a card held here as departed, or at other direct addresses than the Presence names.
     fn may_have_missed_this_node(&self, presence: &Presence, now_ms: u64) -> bool {
         self.peers.get(&presence.card, now_ms).is_some_and(|held| {
@@ -702,7 +759,7 @@ impl PeerTable {
                     if peer.is_gone() {
                         Err(PayloadDropRule::ReportedCardGone)
                     } else {
-                        peer.take_unreachable_report(report.ts)
+                        peer.take_unreachable_report(report.ts, now_ms)
                     }
                 })
                 .unwrap_or(Err(PayloadDropRule::ReportedCardUnknown))
@@ -732,7 +789,7 @@ impl PeerTable {
         })
     }
 
-    /// Takes a request to `card` that failed at connect or at ack, setting it Unreachable and asking to announce that, unless it is Gone or a word of it was taken since the request left, which a failure from before it says nothing against, and, after an Introduce, asking to introduce this node to the card again where that was called for meanwhile.
+    /// Takes a request to `card` that failed at connect or at ack, setting it Unreachable and asking to announce that, unless it is Gone or a word of it was taken since the request left, which a failure from before it says nothing against, or, after a Probe of a card that outlived such a report, asking every member to announce itself and this node to be announced while the card has not stayed silent to such an ask, and, after an Introduce, asking to introduce this node to the card again where that was called for meanwhile.
     pub fn direct_contact_failed(
         &mut self,
         card: WirePublicKey,
@@ -741,12 +798,12 @@ impl PeerTable {
         words_taken_at_send: WordsTaken,
     ) -> Operated<Vec<Effect>> {
         self.operate_after_forgetting_expired(now_ms, |table, changes| {
+            let asked_everybody = table.asked_everybody;
             table
                 .change_present_entry(changes, card, now_ms, &failed, |peer| {
-                    peer.take_failed_contact(words_taken_at_send)
+                    peer.take_failed_contact(failed, words_taken_at_send, asked_everybody, now_ms)
                 })
                 .unwrap_or_default()
-                .then_some(Effect::BroadcastUnreachable(card))
                 .into_iter()
                 .chain(
                     (failed == FailedContactKind::Introduce)
@@ -1363,10 +1420,8 @@ fn is_still_kept(period: Duration, since_ms: u64, now_ms: u64) -> bool {
 
 impl Expiring for Peer {
     fn is_kept_at(&self, now_ms: u64) -> bool {
-        match self.status {
-            Status::Gone { since_ms } => is_still_kept(GONE_ENTRY_RETENTION, since_ms, now_ms),
-            Status::Online | Status::Unreachable => true,
-        }
+        self.away_since()
+            .is_none_or(|since_ms| is_still_kept(AWAY_ENTRY_RETENTION, since_ms, now_ms))
     }
 }
 
@@ -1399,6 +1454,7 @@ impl Peer {
             status: Status::Online,
             last_seen: now_ms,
             joined: Joined::NotYetTold,
+            session_told_ms: now_ms,
             latest_met: Joined::NotYetTold,
             two_sessions_heard: None,
             seq: None,
@@ -1406,6 +1462,7 @@ impl Peer {
             last_direct_contact_ms: None,
             last_told: LastTold::NEVER,
             question: Question::NoneOut,
+            outlived_a_report: false,
             shown_before: None,
         }
     }
@@ -1420,6 +1477,14 @@ impl Peer {
         !matches!(self.status, Status::Online)
     }
 
+    /// Since when the member is not here, by this node's clock, none while it is.
+    const fn away_since(&self) -> Option<u64> {
+        match self.status {
+            Status::Online => None,
+            Status::Unreachable { since_ms } | Status::Gone { since_ms } => Some(since_ms),
+        }
+    }
+
     /// Whether the entry departed and awaits its removal.
     const fn is_gone(&self) -> bool {
         matches!(self.status, Status::Gone { .. })
@@ -1430,8 +1495,8 @@ impl Peer {
         let is_not_newer = self.seq.is_some_and(|held| seq <= held);
         match self.status {
             Status::Online if self.joined.is_later_than(joined) => true,
-            Status::Unreachable if self.joined.is_later_than(joined) => false,
-            Status::Online | Status::Unreachable | Status::Gone { .. } => {
+            Status::Unreachable { .. } if self.joined.is_later_than(joined) => false,
+            Status::Online | Status::Unreachable { .. } | Status::Gone { .. } => {
                 is_not_newer && !joined.is_later_than(self.joined)
             }
         }
@@ -1444,10 +1509,11 @@ impl Peer {
         }
     }
 
-    /// Records what a session says of itself and when it joined, forgetting the seq held of another session.
-    fn take_public_facts(&mut self, told: ToldPublicFacts) {
+    /// Records what a session says of itself now and when it joined, forgetting the seq held of another session.
+    fn take_public_facts(&mut self, told: ToldPublicFacts, now_ms: u64) {
         let joined = Joined::told_by(&told);
         self.public = Some(told.says);
+        self.session_told_ms = now_ms;
         self.latest_met = self.latest_met.max(joined);
         if joined != self.joined {
             self.joined = joined;
@@ -1463,12 +1529,17 @@ impl Peer {
         word: WordsTaken,
         now_ms: u64,
     ) {
-        self.take_public_facts(told);
+        self.take_public_facts(told, now_ms);
         self.attached = presence.attached;
         self.attached_told_at = Some(presence.seq);
         self.addr = Some(presence.addr.clone());
         self.seq = Some(presence.seq);
         self.last_seen = now_ms;
+        self.outlived_a_report = match self.status {
+            Status::Online => self.outlived_a_report,
+            Status::Unreachable { .. } => true,
+            Status::Gone { .. } => false,
+        };
         self.status = Status::Online;
         self.last_told = LastTold::all_at(word);
     }
@@ -1483,7 +1554,7 @@ impl Peer {
         let facts = ToldPublicFacts::of(introduction.public);
         self.hear_session(Joined::told_by(&facts), now_ms);
         if !self.last_told.public.stands_against_the_outcome_of(told) {
-            self.take_public_facts(facts);
+            self.take_public_facts(facts, now_ms);
             self.last_told.public = told;
         }
         if !self.last_told.attached.stands_against_the_outcome_of(told) {
@@ -1506,6 +1577,7 @@ impl Peer {
         now_ms: u64,
     ) -> bool {
         let asks_now = self.asks_about(introduction, word);
+        self.session_told_ms = now_ms;
         self.addr = Some(introduction.addr.clone());
         self.last_told.addr = word;
         self.take_introduction_contact(word, now_ms);
@@ -1520,6 +1592,21 @@ impl Peer {
             || self.addr.as_ref() != Some(introduction.addr);
         differs
             && !self.joined.is_later_than(Joined::told_by(&told))
+            && self.question.call_for(word)
+    }
+
+    /// Calls for a question where a session that joined before the one held here speaks and the held one told nothing for as long as a living one stays silent beside another, unless one is out, returning whether it leaves now.
+    fn asks_who_lives(
+        &mut self,
+        speaks: Joined,
+        a_living_one_is_silent_for: Duration,
+        word: WordsTaken,
+        now_ms: u64,
+    ) -> bool {
+        !self.is_away()
+            && self.joined.is_later_than(speaks)
+            && !is_still_kept(a_living_one_is_silent_for, self.session_told_ms, now_ms)
+            && self.question == Question::NoneOut
             && self.question.call_for(word)
     }
 
@@ -1538,7 +1625,7 @@ impl Peer {
     }
 
     /// Records an Unreachable report observed at `ts`: Unreachable, unless the held seq is above `ts` or a direct contact came after it, each named as the rule that drops the report.
-    fn take_unreachable_report(&mut self, ts: u64) -> Result<(), PayloadDropRule> {
+    fn take_unreachable_report(&mut self, ts: u64, now_ms: u64) -> Result<(), PayloadDropRule> {
         if self.seq.is_some_and(|held| ts < held) {
             return Err(PayloadDropRule::ReportOlderThanHeldSeq);
         }
@@ -1548,26 +1635,47 @@ impl Peer {
         {
             return Err(PayloadDropRule::ReportBeforeDirectContact);
         }
-        self.status = Status::Unreachable;
+        self.become_unreachable(now_ms);
         Ok(())
     }
 
-    /// Records a request that failed, returning whether it sets the entry Unreachable, which it does unless the card told since the request left that it is here.
-    const fn take_failed_contact(&mut self, words_taken_at_send: WordsTaken) -> bool {
-        let was_here_since = self
-            .last_told
-            .here
-            .stands_against_the_outcome_of(words_taken_at_send);
-        if !was_here_since {
-            self.status = Status::Unreachable;
+    /// Sets the entry Unreachable, since now unless it was so already.
+    const fn become_unreachable(&mut self, now_ms: u64) {
+        let since_ms = match self.status {
+            Status::Unreachable { since_ms } => since_ms,
+            Status::Online | Status::Gone { .. } => now_ms,
+        };
+        self.outlived_a_report = false;
+        self.status = Status::Unreachable { since_ms };
+    }
+
+    /// Records a request that failed, returning what it calls for: nothing where the card told since the request left that it is here, an ask to every member, and this node's own announcement for a card that may not reach it either, where the Probe may have failed for this node alone and the card told something since the last such ask, and else, with the entry Unreachable, the report of that.
+    fn take_failed_contact(
+        &mut self,
+        failed: FailedContactKind,
+        words_taken_at_send: WordsTaken,
+        asked_everybody: WordsTaken,
+        now_ms: u64,
+    ) -> Vec<Effect> {
+        let here = self.last_told.here;
+        if here.stands_against_the_outcome_of(words_taken_at_send) {
+            return Vec::new();
         }
-        !was_here_since
+        if failed == FailedContactKind::Probe
+            && self.outlived_a_report
+            && here.stands_against_the_outcome_of(asked_everybody)
+        {
+            return vec![Effect::RequestPresence, Effect::AnnounceSelf];
+        }
+        self.become_unreachable(now_ms);
+        vec![Effect::BroadcastUnreachable(self.card)]
     }
 
     /// Records a direct contact now: Online, told by the card's word or its acknowledgement.
     const fn take_direct_contact(&mut self, word: WordsTaken, now_ms: u64) {
         self.last_told.here = word;
         self.last_direct_contact_ms = Some(now_ms);
+        self.outlived_a_report = false;
         self.status = Status::Online;
     }
 
@@ -2145,14 +2253,17 @@ mod tests {
     fn doubled_key_decision_11_an_earlier_joined_session_takes_the_place_of_one_unreachable_and_of_one_gone_by_a_word_after_its_departure()
      {
         for earlier in [None, Some(JOINED_FIRST)] {
-            for lost in [Status::Unreachable, Status::Gone { since_ms: NOW_MS }] {
+            for lost in [
+                Status::Unreachable { since_ms: NOW_MS },
+                Status::Gone { since_ms: NOW_MS },
+            ] {
                 let mut table = PeerTable::new(OWN_CARD);
                 accept_presence(
                     &mut table,
                     &session_presence(Some(JOINED_LATER), SEQ_AN_HOUR_AHEAD),
                     NOW_MS,
                 );
-                if lost == Status::Unreachable {
+                if matches!(lost, Status::Unreachable { .. }) {
                     let _announced = table.direct_contact_failed(
                         PEER_CARD,
                         NOW_MS,
@@ -2165,7 +2276,7 @@ mod tests {
                         .admitted();
                 }
                 assert_eq!(only_peer(&table, NOW_MS).status, lost);
-                let from_now_on = if lost == Status::Unreachable {
+                let from_now_on = if matches!(lost, Status::Unreachable { .. }) {
                     NOW_MS
                 } else {
                     let replayed = session_presence(earlier, SEQ_AN_HOUR_AHEAD + 1);
@@ -2631,7 +2742,10 @@ mod tests {
     #[test]
     fn spec_3_10_a_peer_status_is_reported_as_online_unreachable_or_gone() {
         assert_eq!(Status::Online.wire_word(), "online");
-        assert_eq!(Status::Unreachable.wire_word(), "unreachable");
+        assert_eq!(
+            Status::Unreachable { since_ms: 0 }.wire_word(),
+            "unreachable"
+        );
         assert_eq!(Status::Gone { since_ms: NOW_MS }.wire_word(), "gone");
     }
 
@@ -3996,7 +4110,10 @@ mod tests {
         table
             .admit_unreachable(&unreachable_report(PEER_CARD, OBSERVED_TS), LATER_MS)
             .admitted();
-        assert_eq!(only_peer(&table, LATER_MS).status, Status::Unreachable);
+        assert_eq!(
+            only_peer(&table, LATER_MS).status,
+            Status::Unreachable { since_ms: LATER_MS }
+        );
     }
 
     fn status_after_report(presence_seq: u64, report_ts: u64, report_received_ms: u64) -> Status {
@@ -4029,7 +4146,9 @@ mod tests {
                 OLDEST_TAKEN_REPORT_TS,
                 REPORT_RECEIVED_MS
             ),
-            Status::Unreachable
+            Status::Unreachable {
+                since_ms: REPORT_RECEIVED_MS
+            }
         );
     }
 
@@ -4041,7 +4160,7 @@ mod tests {
         );
         assert_eq!(
             status_after_report(SECOND_SEQ, SECOND_SEQ, LATER_MS),
-            Status::Unreachable
+            Status::Unreachable { since_ms: LATER_MS }
         );
     }
 
@@ -4096,11 +4215,11 @@ mod tests {
         );
         assert_eq!(
             status_after_contact_then_report(by_message, OBSERVED_TS),
-            Status::Unreachable
+            Status::Unreachable { since_ms: LATER_MS }
         );
         assert_eq!(
             status_after_contact_then_report(by_presence, OBSERVED_TS + 1),
-            Status::Unreachable
+            Status::Unreachable { since_ms: LATER_MS }
         );
     }
 
@@ -4175,7 +4294,10 @@ mod tests {
                 .value,
             vec![Effect::BroadcastUnreachable(PEER_CARD)]
         );
-        assert_eq!(only_peer(&table, LATER_MS).status, Status::Unreachable);
+        assert_eq!(
+            only_peer(&table, LATER_MS).status,
+            Status::Unreachable { since_ms: LATER_MS }
+        );
         assert_eq!(
             table
                 .direct_contact_failed(
@@ -4247,7 +4369,338 @@ mod tests {
                     [Effect::BroadcastUnreachable(PEER_CARD)],
                     "{failed:?} after {word}"
                 );
-                assert_eq!(only_peer(&table, LATER_MS).status, Status::Unreachable);
+                assert_eq!(
+                    only_peer(&table, LATER_MS).status,
+                    Status::Unreachable { since_ms: LATER_MS }
+                );
+            }
+        }
+    }
+
+    /// A table whose card was told of as unreachable and then spoke by a Presence of the seq.
+    fn table_whose_card_outlived_a_report(seq: u64) -> PeerTable {
+        let mut table = table_showing_the_first_card();
+        table
+            .admit_unreachable(&unreachable_report(PEER_CARD, NOW_MS), NOW_MS)
+            .admitted();
+        accept_presence(&mut table, &presence(PEER_CARD, PEER_HANDLE, seq), NOW_MS);
+        table
+    }
+
+    /// What a request of the kind that leaves now and fails calls for.
+    fn failure_calls_for(table: &mut PeerTable, failed: FailedContactKind) -> Vec<Effect> {
+        let words_taken = table.words_taken();
+        table
+            .direct_contact_failed(PEER_CARD, LATER_MS, failed, words_taken)
+            .value
+    }
+
+    #[test]
+    fn a_dead_member_4_a_failed_probe_of_one_that_outlived_a_report_asks_everybody_first_and_tells_of_it_once_it_stays_silent()
+     {
+        let mut table = table_whose_card_outlived_a_report(LATER_MS);
+
+        for _probe in 0..3 {
+            assert_eq!(
+                failure_calls_for(&mut table, FailedContactKind::Probe),
+                [Effect::RequestPresence, Effect::AnnounceSelf]
+            );
+            assert_eq!(only_peer(&table, LATER_MS).status, Status::Online);
+        }
+        table.everybody_is_asked();
+        accept_presence(
+            &mut table,
+            &presence(PEER_CARD, PEER_HANDLE, LATER_MS + 1),
+            LATER_MS,
+        );
+        assert_eq!(
+            failure_calls_for(&mut table, FailedContactKind::Probe),
+            [Effect::RequestPresence, Effect::AnnounceSelf]
+        );
+        table.everybody_is_asked();
+
+        assert_eq!(
+            failure_calls_for(&mut table, FailedContactKind::Probe),
+            [Effect::BroadcastUnreachable(PEER_CARD)]
+        );
+        assert_eq!(
+            only_peer(&table, LATER_MS).status,
+            Status::Unreachable { since_ms: LATER_MS }
+        );
+    }
+
+    #[test]
+    fn a_dead_member_4_a_failed_send_or_introduce_and_a_probe_after_a_direct_contact_are_told_at_once()
+     {
+        for failed in [FailedContactKind::Send, FailedContactKind::Introduce] {
+            let mut table = table_whose_card_outlived_a_report(LATER_MS);
+            assert_eq!(
+                failure_calls_for(&mut table, failed),
+                [Effect::BroadcastUnreachable(PEER_CARD)],
+                "{failed:?}"
+            );
+        }
+        for contact in [ContactSucceeded::Probe, ContactSucceeded::Send] {
+            let mut table = table_whose_card_outlived_a_report(LATER_MS);
+            drop(table.direct_contact_succeeded(PEER_CARD, LATER_MS, contact));
+            assert_eq!(
+                failure_calls_for(&mut table, FailedContactKind::Probe),
+                [Effect::BroadcastUnreachable(PEER_CARD)],
+                "{contact:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dead_member_5_every_word_of_a_card_and_each_answer_to_a_request_ends_its_silence() {
+        for (word, takes_it) in WORDS_OF_THE_PEER {
+            let mut table = table_showing_the_first_card();
+            let since = table.words_taken();
+            assert!(table.is_here_and_silent_since(PEER_CARD, since, NOW_MS));
+
+            takes_it(&mut table);
+
+            assert!(
+                !table.is_here_and_silent_since(PEER_CARD, since, NOW_MS),
+                "{word}"
+            );
+        }
+    }
+
+    /// How long the held session of a key tells nothing before the word of an earlier one makes the node ask which of them lives.
+    const SPEC_SILENT_BESIDE_ANOTHER_FOR: Duration = Duration::from_millis(2500);
+    const SPEC_SILENT_BESIDE_ANOTHER_FOR_MS: u64 = 2500;
+
+    /// A table that holds the later session of the peer's key by a Presence of now.
+    fn table_holding_the_later_session() -> PeerTable {
+        let mut table = PeerTable::new(OWN_CARD);
+        accept_presence(
+            &mut table,
+            &session_presence(Some(JOINED_LATER), NOW_MS),
+            NOW_MS,
+        );
+        table
+    }
+
+    /// Whether a Presence of the session that joined then, sent and refused at the time, makes the node ask which one lives.
+    fn asks_who_lives_at(table: &mut PeerTable, joined_ms: Option<u64>, now_ms: u64) -> bool {
+        let refused = session_presence(joined_ms, now_ms);
+        assert_eq!(
+            table.admit_presence(&refused, now_ms).dropped_by(),
+            PayloadDropRule::NotNewerThanHeld
+        );
+        let asked = table
+            .ask_who_lives(&refused, SPEC_SILENT_BESIDE_ANOTHER_FOR, now_ms)
+            .value;
+        assert!(
+            asked.is_empty() || asked == [Effect::SendIntroduce(PEER_CARD)],
+            "{asked:?}"
+        );
+        !asked.is_empty()
+    }
+
+    /// The answer of the session that joined then to an Introduce of this node.
+    fn answer_of_session(joined_ms: Option<u64>) -> IntroduceAck {
+        IntroduceAck {
+            public: public_of_session(joined_ms),
+            addr: addr_of_session(joined_ms),
+            ..introduce_ack(Some(PEER_HANDLE))
+        }
+    }
+
+    #[test]
+    fn a_dead_member_8_the_word_of_an_earlier_session_asks_who_lives_one_question_at_a_time_and_the_answer_is_taken_whole()
+     {
+        for earlier in [None, Some(JOINED_FIRST)] {
+            let mut table = table_holding_the_later_session();
+            let silent_ms = NOW_MS + SPEC_SILENT_BESIDE_ANOTHER_FOR_MS;
+
+            assert!(!asks_who_lives_at(&mut table, earlier, silent_ms - 1));
+            assert!(asks_who_lives_at(&mut table, earlier, silent_ms));
+            assert!(!asks_who_lives_at(&mut table, earlier, silent_ms + 1));
+            assert_eq!(
+                held_session(&table),
+                (Some(addr_of_session(Some(JOINED_LATER))), Status::Online)
+            );
+            let left = table.words_taken();
+            let next = table
+                .receive_introduce_ack(PEER_CARD, &answer_of_session(earlier), left, silent_ms)
+                .value;
+
+            assert!(
+                !next.contains(&Effect::SendIntroduce(PEER_CARD)),
+                "{next:?}"
+            );
+            let held = only_peer(&table, silent_ms);
+            assert_eq!(held.addr, Some(addr_of_session(earlier)), "{earlier:?}");
+            assert_eq!(held.attached, answer_of_session(earlier).attached);
+            accept_presence(
+                &mut table,
+                &session_presence(earlier, silent_ms + 2),
+                silent_ms + 2,
+            );
+        }
+    }
+
+    /// What the peer's card says to the table once so many words were taken.
+    type SaidAfter = fn(&mut PeerTable, WordsTaken);
+
+    #[test]
+    fn a_dead_member_8_only_a_word_that_carries_its_join_breaks_the_silence_of_the_held_session() {
+        const TOLD_MS: u64 = NOW_MS + SPEC_SILENT_BESIDE_ANOTHER_FOR_MS - 1;
+        let left = table_holding_the_later_session().words_taken();
+        let of_the_held: [(&str, SaidAfter, bool); 5] = [
+            (
+                "an answered Probe",
+                |table, _left| {
+                    drop(table.direct_contact_succeeded(
+                        PEER_CARD,
+                        TOLD_MS,
+                        ContactSucceeded::Probe,
+                    ));
+                },
+                true,
+            ),
+            (
+                "a Message",
+                |table, _left| {
+                    drop(table.receive_message(
+                        PEER_CARD,
+                        &message_from(PEER_HANDLE, true),
+                        TOLD_MS,
+                    ));
+                },
+                true,
+            ),
+            (
+                "a Presence",
+                |table, _left| {
+                    accept_presence(
+                        table,
+                        &session_presence(Some(JOINED_LATER), TOLD_MS),
+                        TOLD_MS,
+                    );
+                },
+                false,
+            ),
+            (
+                "an Introduce",
+                |table, _left| {
+                    let introduce = introduce_of_session(Some(JOINED_LATER));
+                    drop(table.receive_introduce(PEER_CARD, &introduce, TOLD_MS));
+                },
+                false,
+            ),
+            (
+                "an IntroduceAck",
+                |table, left| {
+                    drop(table.receive_introduce_ack(
+                        PEER_CARD,
+                        &answer_of_session(Some(JOINED_LATER)),
+                        left,
+                        TOLD_MS,
+                    ));
+                },
+                false,
+            ),
+        ];
+        for (word, says, still_silent) in of_the_held {
+            let mut table = table_holding_the_later_session();
+            says(&mut table, left);
+
+            assert_eq!(
+                asks_who_lives_at(&mut table, Some(JOINED_FIRST), TOLD_MS + 1),
+                still_silent,
+                "{word}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dead_member_8_a_refused_word_of_the_held_session_or_about_one_that_left_asks_nobody() {
+        let mut table = table_holding_the_later_session();
+        let silent_ms = NOW_MS + SPEC_SILENT_BESIDE_ANOTHER_FOR_MS;
+        let played_again = session_presence(Some(JOINED_LATER), NOW_MS);
+
+        assert_eq!(
+            table
+                .ask_who_lives(&played_again, SPEC_SILENT_BESIDE_ANOTHER_FOR, silent_ms)
+                .value,
+            vec![]
+        );
+        table
+            .admit_departure(&departure(PEER_CARD, silent_ms + 1), silent_ms)
+            .admitted();
+        assert!(!asks_who_lives_at(
+            &mut table,
+            Some(JOINED_FIRST),
+            silent_ms
+        ));
+    }
+
+    const CASES_OF_TWO_LIVING_SESSIONS: u64 = 500;
+    const WORDS_OF_TWO_LIVING_SESSIONS: usize = 60;
+    /// The most milliseconds from one word of two living sessions to the next.
+    const MOST_BETWEEN_TWO_WORDS_MS: NonZeroU64 = NonZeroU64::new(4000).unwrap();
+
+    #[test]
+    fn a_dead_member_8_while_both_live_the_row_goes_to_the_earlier_at_most_once_for_each_presence_of_the_later()
+     {
+        for case in 0..CASES_OF_TWO_LIVING_SESSIONS {
+            let mut draws = Draws::seeded(case);
+            let mut table = table_holding_the_later_session();
+            let mut now_ms = NOW_MS;
+            let mut left = None;
+            let mut goes_to_the_earlier = 0;
+            let mut presences_of_the_later = 1;
+            for _word in 0..WORDS_OF_TWO_LIVING_SESSIONS {
+                now_ms += 1 + draws.below(MOST_BETWEEN_TWO_WORDS_MS);
+                let held_before = only_peer(&table, now_ms).addr;
+                match (left, draws.pick(&[true, false]), draws.pick(&[true, false])) {
+                    (Some(words_taken), true, later_answers) => {
+                        let answers = if later_answers {
+                            JOINED_LATER
+                        } else {
+                            JOINED_FIRST
+                        };
+                        let effects = table
+                            .receive_introduce_ack(
+                                PEER_CARD,
+                                &answer_of_session(Some(answers)),
+                                words_taken,
+                                now_ms,
+                            )
+                            .value;
+                        left = effects
+                            .contains(&Effect::SendIntroduce(PEER_CARD))
+                            .then(|| table.words_taken());
+                    }
+                    (_, _, true) => {
+                        accept_presence(
+                            &mut table,
+                            &session_presence(Some(JOINED_LATER), now_ms),
+                            now_ms,
+                        );
+                        presences_of_the_later += 1;
+                    }
+                    (_, _, false) => {
+                        let presence = session_presence(Some(JOINED_FIRST), now_ms);
+                        if table.admit_presence(&presence, now_ms).value.is_err() {
+                            let asked = table
+                                .ask_who_lives(&presence, SPEC_SILENT_BESIDE_ANOTHER_FOR, now_ms)
+                                .value;
+                            if !asked.is_empty() {
+                                assert_eq!(left, None, "case {case}: a second question left");
+                                left = Some(table.words_taken());
+                            }
+                        }
+                    }
+                }
+                let held = only_peer(&table, now_ms).addr;
+                goes_to_the_earlier += usize::from(
+                    held != held_before && held == Some(addr_of_session(Some(JOINED_FIRST))),
+                );
+                assert!(goes_to_the_earlier <= presences_of_the_later, "case {case}");
             }
         }
     }
@@ -4672,7 +5125,7 @@ mod tests {
                 card: PEER_CARD,
                 handle: handle.clone(),
                 from: Status::Online,
-                to: Status::Unreachable,
+                to: Status::Unreachable { since_ms: NOW_MS },
                 cause: TableCause::ContactFailed(FailedContactKind::Probe),
             }]
         );
@@ -4682,7 +5135,7 @@ mod tests {
             [TableChange::Moved {
                 card: PEER_CARD,
                 handle: handle.clone(),
-                from: Status::Unreachable,
+                from: Status::Unreachable { since_ms: NOW_MS },
                 to: Status::Gone { since_ms: NOW_MS },
                 cause: TableCause::Departure,
             }]
@@ -4725,7 +5178,7 @@ mod tests {
         TableChange::Moved {
             card: PEER_CARD,
             handle: PEER_HANDLE.parse().unwrap(),
-            from: Status::Unreachable,
+            from: Status::Unreachable { since_ms: NOW_MS },
             to: Status::Online,
             cause,
         }
@@ -5178,12 +5631,108 @@ mod tests {
         ));
         let away = table.members_away(LATER_MS).value;
         assert_eq!(away.len(), 1);
-        assert_eq!(away[0].status, Status::Unreachable);
+        assert_eq!(away[0].status, Status::Unreachable { since_ms: LATER_MS });
         assert_eq!(away[0].last_heard, NOW_MS);
         assert_eq!(away[0].card, annas_card());
 
         drop(table.direct_contact_succeeded(PEER_CARD, LATER_MS, ContactSucceeded::Probe));
         assert_eq!(names_away(&mut table, LATER_MS), Vec::<String>::new());
+    }
+
+    /// The ways an entry turns Unreachable at a time: by a request that failed and by another member's report.
+    const WAYS_TO_TURN_UNREACHABLE: [fn(&mut PeerTable, u64); 2] = [
+        |table, now_ms| {
+            let words_taken = table.words_taken();
+            drop(table.direct_contact_failed(
+                PEER_CARD,
+                now_ms,
+                FailedContactKind::Send,
+                words_taken,
+            ));
+        },
+        |table, now_ms| {
+            table
+                .admit_unreachable(&unreachable_report(PEER_CARD, now_ms), now_ms)
+                .admitted();
+        },
+    ];
+
+    #[test]
+    fn a_dead_member_6_a_row_nobody_could_reach_for_an_hour_ends_as_that_of_one_that_left_and_stands_again_with_its_next_word()
+     {
+        const LAST_LISTED_MS: u64 = LATER_MS + SPEC_GONE_ENTRY_RETENTION_MS - 1;
+        const ENDED_MS: u64 = LATER_MS + SPEC_GONE_ENTRY_RETENTION_MS;
+        for turns_unreachable in WAYS_TO_TURN_UNREACHABLE {
+            for fails_again in WAYS_TO_TURN_UNREACHABLE {
+                let mut table = PeerTable::new(OWN_CARD);
+                accept_presence(
+                    &mut table,
+                    &showing(PEER_CARD, PEER_HANDLE, CARD_OF_ANNA, NOW_MS),
+                    NOW_MS,
+                );
+                turns_unreachable(&mut table, LATER_MS);
+                fails_again(&mut table, LAST_LISTED_MS);
+                let away = MetMember {
+                    name: PEER_HANDLE.parse().unwrap(),
+                    status: Status::Unreachable { since_ms: LATER_MS },
+                    last_heard: NOW_MS,
+                    card: annas_card(),
+                };
+
+                assert_eq!(snapshot(&table, LAST_LISTED_MS).len(), 1);
+                assert_eq!(snapshot(&table, ENDED_MS), vec![]);
+                for now_ms in [LAST_LISTED_MS, ENDED_MS, WELL_PAST_THE_RETENTION_MS] {
+                    assert_eq!(table.members_away(now_ms).value, vec![away.clone()]);
+                    assert_eq!(
+                        table.member_met(PEER_HANDLE, now_ms).value,
+                        Some(away.clone())
+                    );
+                }
+
+                accept_presence(
+                    &mut table,
+                    &showing(
+                        PEER_CARD,
+                        PEER_HANDLE,
+                        CARD_OF_ANNA,
+                        WELL_PAST_THE_RETENTION_MS,
+                    ),
+                    WELL_PAST_THE_RETENTION_MS,
+                );
+                assert_eq!(
+                    only_peer(&table, WELL_PAST_THE_RETENTION_MS).status,
+                    Status::Online
+                );
+                assert_eq!(
+                    names_away(&mut table, WELL_PAST_THE_RETENTION_MS),
+                    Vec::<String>::new()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_dead_member_6_a_word_between_two_failures_begins_the_hour_anew() {
+        let failed_again_ms = LATER_MS + SPEC_GONE_ENTRY_RETENTION_MS - 1;
+        let mut table = PeerTable::new(OWN_CARD);
+        accept_presence(
+            &mut table,
+            &presence(PEER_CARD, PEER_HANDLE, NOW_MS),
+            NOW_MS,
+        );
+        let [fails, _] = WAYS_TO_TURN_UNREACHABLE;
+        fails(&mut table, LATER_MS);
+        drop(table.direct_contact_succeeded(PEER_CARD, failed_again_ms, ContactSucceeded::Probe));
+        fails(&mut table, failed_again_ms);
+
+        assert_eq!(
+            snapshot(&table, failed_again_ms + SPEC_GONE_ENTRY_RETENTION_MS - 1).len(),
+            1
+        );
+        assert_eq!(
+            snapshot(&table, failed_again_ms + SPEC_GONE_ENTRY_RETENTION_MS),
+            vec![]
+        );
     }
 
     #[test]

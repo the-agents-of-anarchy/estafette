@@ -10,7 +10,7 @@ use iroh::EndpointId;
 use super::direct_requests::DirectAnswer;
 #[cfg(test)]
 use super::direct_requests::{DirectContact, DirectExchange, DirectOutcome};
-use super::doubled_key::EARLIER_SESSION_MAY_REFUSE_FOR;
+use super::doubled_key::{EARLIER_SESSION_MAY_REFUSE_FOR, SHOWS_LIFE_AGAIN_AFTER};
 use super::payload_records::admission_record;
 #[cfg(test)]
 use crate::event::ShortId;
@@ -129,6 +129,16 @@ impl PeerRows {
         self.table().words_taken()
     }
 
+    /// Notes that this node asks every member to announce itself now, returning how many words the table had taken by then.
+    pub(super) fn everybody_is_asked(&self) -> WordsTaken {
+        self.table().everybody_is_asked()
+    }
+
+    /// The cards listed Online now.
+    pub(super) fn cards_here(&self, now_ms: u64) -> Vec<wire::WirePublicKey> {
+        self.table().cards_here(now_ms).collect()
+    }
+
     /// Whether the table holds a later session of the card beside an earlier one that may still refuse what is asked of it.
     pub(crate) fn holds_a_later_session(&self, card: wire::WirePublicKey, now_ms: u64) -> bool {
         self.table()
@@ -193,11 +203,15 @@ impl PeerRows {
         admitted
     }
 
-    /// Applies a Presence to the table, recording whether it was taken, and when it is taken closes every connection to or from its card, of any protocol, whose process no longer runs (spec 3.8, address lookup).
+    /// Applies a Presence to the table, recording whether it was taken, and when it is taken closes every connection to or from its card, of any protocol, whose process no longer runs (spec 3.8, address lookup), or, when what the table holds refuses it, asks which session of its card lives where the later one held is silent for longer than one that hears an earlier one.
     pub(crate) fn take_presence(&self, presence: &Presence, now_ms: u64) -> Vec<Effect> {
-        let admitted = self.admit(presence, now_ms);
-        let Ok(effects) = admitted else {
-            return Vec::new();
+        let effects = match self.admit(presence, now_ms) {
+            Ok(effects) => effects,
+            Err(PayloadDropRule::NotNewerThanHeld) => {
+                return self
+                    .change(|table| table.ask_who_lives(presence, SHOWS_LIFE_AGAIN_AFTER, now_ms));
+            }
+            Err(_told_nothing_of_who_lives) => return Vec::new(),
         };
         if effects.contains(&Effect::DropHeldConnection(presence.card)) {
             self.held_connections.close_silent_of(presence.card);

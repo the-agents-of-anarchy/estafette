@@ -58,6 +58,11 @@ impl GossipNeighbors {
             .any(|told| *told == Told::SinceTheLastLag)
     }
 
+    /// Whether the topic told of the node as a neighbor since it last lagged and has not told it gone.
+    pub(super) fn hold_since_the_last_lag(&self, node: EndpointId) -> bool {
+        self.told.get(&node) == Some(&Told::SinceTheLastLag)
+    }
+
     /// How many of the members are neighbors, none when no member is.
     pub(super) fn count_among(&self, members: &[EndpointId]) -> Option<NonZeroUsize> {
         NonZeroUsize::new(

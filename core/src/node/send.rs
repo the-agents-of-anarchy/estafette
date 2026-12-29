@@ -74,6 +74,8 @@ enum Recipient {
     Listed(wire::WirePublicKey),
     /// A member that left under the name and is listed no more.
     Left,
+    /// A member of the name that nobody could reach until it was listed no more.
+    OutOfReach,
 }
 
 impl Node {
@@ -87,6 +89,9 @@ impl Node {
         let recipient = match recipient {
             Recipient::Listed(card) => card,
             Recipient::Left => return Err(Undelivered::BeforeMint(ErrorCode::MemberLeft)),
+            Recipient::OutOfReach => {
+                return Err(Undelivered::BeforeMint(ErrorCode::Unreachable));
+            }
         };
         let message = self.message_for(recipient, body);
         let id = message.id;
@@ -109,13 +114,11 @@ impl Node {
     /// Whom the name stands for, or the code of a send to a name that stands for nobody or for several.
     fn recipient_named(&self, to: &str) -> Result<Recipient, ErrorCode> {
         match only_card(&cards_named(&self.peers(), to)) {
-            Err(ErrorCode::NameUnknown)
-                if self
-                    .member_met(to)
-                    .is_some_and(|met| matches!(met.status, Status::Gone { .. })) =>
-            {
-                Ok(Recipient::Left)
-            }
+            Err(ErrorCode::NameUnknown) => match self.member_met(to).map(|met| met.status) {
+                Some(Status::Gone { .. }) => Ok(Recipient::Left),
+                Some(Status::Unreachable { .. }) => Ok(Recipient::OutOfReach),
+                Some(Status::Online) | None => Err(ErrorCode::NameUnknown),
+            },
             listed => listed.map(Recipient::Listed),
         }
     }
@@ -263,8 +266,9 @@ mod tests {
         SECOND_HANDLE, SECOND_PUBLIC, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch, THIRD_HANDLE,
         THIRD_SEED, WITNESS_HANDLE, WITNESS_SEED, Witness, attached_client, bind, card,
         client_asking_for_every_frame, direct_answer_after, inbox_frames, keys, listed_within,
-        lookup_entry, message_to, settled_direct_answers, short_peer_id, start_members,
-        start_members_reaching, start_pair, start_third_through_second, status_within,
+        lookup_entry, message_to, settable_clock, settled_direct_answers, short_peer_id,
+        start_members, start_members_reaching, start_pair, start_third_through_second,
+        start_witnessed, status_within,
     };
     use crate::payload::{OpenError, ZERO_SIGNATURE, open_request, seal_response};
     use crate::peers::Status;
@@ -282,6 +286,9 @@ mod tests {
 
     const BODY: &str = "a body sent by the send tool";
     const NO_ONE: &str = "nobody";
+    const AN_HOUR_OUT_OF_REACH_MS: u64 = 3_600_000;
+    /// The longest a member takes to miss a neighbor whose endpoint has closed and to run out a probe of it.
+    const GONE_NEIGHBOR_UNREACHABLE_WITHIN: Duration = Duration::from_secs(8);
     const FIRST_CONNECTION_WAIT: Duration = Duration::from_secs(3);
     const FIRST_MATCH_SEED: u8 = 11;
     const MOST_MATCHES: usize = 8;
@@ -502,7 +509,7 @@ mod tests {
                     &member,
                     WITNESS_SEED,
                     "peer set unreachable by the refused Introduce its Message called for",
-                    |status| status == Status::Unreachable,
+                    |status| matches!(status, Status::Unreachable { .. }),
                     INTRODUCE_ROUND_TRIP,
                 )
                 .await
@@ -745,6 +752,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_dead_member_6_a_send_to_one_that_nobody_could_reach_for_an_hour_is_unreachable_without_a_dial()
+     {
+        let scratch = Scratch::new("send-out-of-reach").await;
+        let (reads_the_wall_clock, reading) = settable_clock(wall_clock_ms());
+        let (first, witness) = start_witnessed(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                .with_clock(reads_the_wall_clock),
+            Some(WITNESS_HANDLE),
+        )
+        .await;
+        listed_within(&first, WITNESS_SEED, SPEC_OBSERVER_WAIT)
+            .await
+            .or_fail_the_test();
+        witness.close().await;
+        status_within(
+            &first,
+            WITNESS_SEED,
+            "witness that is gone listed as unreachable",
+            |status| matches!(status, Status::Unreachable { .. }),
+            GONE_NEIGHBOR_UNREACHABLE_WITHIN,
+        )
+        .await
+        .or_fail_the_test();
+
+        reading.fetch_add(AN_HOUR_OUT_OF_REACH_MS, std::sync::atomic::Ordering::SeqCst);
+        let sent = first.node.send(WITNESS_HANDLE, BODY).await;
+
+        assert_eq!(first.node.peers(), Vec::<Peer>::new());
+        assert_eq!(first.node.members_away().len(), 1);
+        assert!(
+            matches!(sent, Err(Undelivered::BeforeMint(ErrorCode::Unreachable))),
+            "{sent:?}"
+        );
+        drop(scratch);
+    }
+
+    #[tokio::test]
     async fn spec_3_10_send_to_a_name_no_member_has_is_name_unknown() {
         let scratch = Scratch::new("send-unknown").await;
         let (first, _second) = start_pair(&scratch).await;
@@ -812,7 +857,7 @@ mod tests {
             .await
             .or_fail_the_test()
             .status;
-        assert_eq!(status, Status::Unreachable);
+        assert!(matches!(status, Status::Unreachable { .. }), "{status:?}");
         drop(scratch);
     }
 
@@ -1058,7 +1103,7 @@ mod tests {
             .await
             .or_fail_the_test()
             .status;
-        assert_eq!(status, Status::Unreachable);
+        assert!(matches!(status, Status::Unreachable { .. }), "{status:?}");
         drop(scratch);
     }
 
@@ -1221,7 +1266,7 @@ mod tests {
 
         let refused = first.node.send(WITNESS_HANDLE, BODY).await;
 
-        assert_eq!(before, Status::Unreachable);
+        assert!(matches!(before, Status::Unreachable { .. }), "{before:?}");
         assert_eq!(refused.map_err(ErrorCode::from), Err(ErrorCode::Refused));
         let after = listed_within(&first, WITNESS_SEED, Duration::ZERO)
             .await

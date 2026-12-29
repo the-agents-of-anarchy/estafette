@@ -1159,10 +1159,46 @@ fn judge_message(
     }
 }
 
+/// How long a connection stays held for its peer's next request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stay {
+    /// Until it closes.
+    PastItsRequest,
+    /// Until a Probe over it has ended, since Probes alone have used it.
+    WithItsProbe,
+}
+
+impl Stay {
+    /// How long a connection stays that the request of the kind has dialed.
+    const fn of(request: RequestSummary) -> Self {
+        match request {
+            RequestSummary::Probe => Self::WithItsProbe,
+            RequestSummary::Message(_) | RequestSummary::Introduce => Self::PastItsRequest,
+        }
+    }
+}
+
+/// The connection a peer's slot holds, and how long it stays there.
+#[derive(Debug)]
+struct SlotConnection {
+    connection: Connection,
+    stay: Stay,
+}
+
+impl SlotConnection {
+    /// The connection for a request whose own dial would stay as told, which keeps it where a request before it did not.
+    fn taken_for(&mut self, stay: Stay) -> Connection {
+        if stay == Stay::PastItsRequest {
+            self.stay = stay;
+        }
+        self.connection.clone()
+    }
+}
+
 /// The connection held for one peer, which a request or a stop takes out without a wait, and the lock that peer is dialed under, one dial at a time.
 #[derive(Default)]
 struct PeerSlot {
-    connection: Mutex<Option<Connection>>,
+    connection: Mutex<Option<SlotConnection>>,
     dialing: AsyncMutex<()>,
 }
 
@@ -1176,7 +1212,7 @@ impl PeerSlot {
     }
 
     /// The connection held, none during a dial, locked for one reading or change.
-    fn held(&self) -> MutexGuard<'_, Option<Connection>> {
+    fn held(&self) -> MutexGuard<'_, Option<SlotConnection>> {
         self.connection
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1507,7 +1543,7 @@ impl DirectClient {
         .await
     }
 
-    /// Probes the peer, once more when a leaving session refuses and the closure says that a later one of the card is held, and returns its acknowledgement when it is valid for the nonce.
+    /// Probes the peer, once more when a leaving session refuses and the closure says that a later one of the card is held, and returns its acknowledgement when it is valid for the nonce, letting go of a connection that Probes alone have used.
     ///
     /// # Errors
     /// `DirectError` when no valid acknowledgement arrives within the probe timeout of the call, the dial included.
@@ -1517,24 +1553,29 @@ impl DirectClient {
         nonce: Nonce,
         a_later_session_is_held: impl FnOnce() -> bool + Send,
     ) -> Result<ProbeAck, DirectError> {
-        self.exchange(
-            to,
-            Outgoing::Question(
-                Question::Probe(nonce),
-                SecondTry::due_when(a_later_session_is_held),
-            ),
-            AckDue::FromTheCall(self.timeouts.probe),
-            |response| match response {
-                Response::ProbeAck(ack) if ack.nonce == nonce => {
-                    Ok((SentOutcome::Acknowledged, ack))
-                }
-                Response::ProbeAck(_) => Err(DirectError::ProbeNonceMismatch),
-                Response::MessageAck(_) | Response::IntroduceAck(_) => {
-                    Err(DirectError::UnexpectedAck)
-                }
-            },
-        )
-        .await
+        let answered = self
+            .exchange(
+                to,
+                Outgoing::Question(
+                    Question::Probe(nonce),
+                    SecondTry::due_when(a_later_session_is_held),
+                ),
+                AckDue::FromTheCall(self.timeouts.probe),
+                |response| match response {
+                    Response::ProbeAck(ack) if ack.nonce == nonce => {
+                        Ok((SentOutcome::Acknowledged, ack))
+                    }
+                    Response::ProbeAck(_) => Err(DirectError::ProbeNonceMismatch),
+                    Response::MessageAck(_) | Response::IntroduceAck(_) => {
+                        Err(DirectError::UnexpectedAck)
+                    }
+                },
+            )
+            .await;
+        self.slot_of(to)
+            .held()
+            .take_if(|held| held.stay == Stay::WithItsProbe);
+        answered
     }
 
     /// Introduces this node to the peer by what the closure composes once a connection is in hand, once more when a leaving session refuses and a later one of the card is held, and returns the peer's introduction.
@@ -1661,10 +1702,11 @@ impl DirectClient {
                 }
             }
             Outgoing::Question(mut question, mut second_try) => {
+                let stay = Stay::of(question.summary());
                 let refused =
                     AnsweredByAnother::FailsAtOnceUnlessALeavingSessionRefuses(&mut second_try);
                 let connected = self
-                    .in_hand_by(connection_due, self.connection_at_once(to, refused))
+                    .in_hand_by(connection_due, self.connection_at_once(to, stay, refused))
                     .await?;
                 let ack_due = ack_due_from_now();
                 let first = self
@@ -1675,7 +1717,7 @@ impl DirectClient {
                 if !(was_turned_away && second_try.take()) {
                     return Ok(first);
                 }
-                let dialing = self.connection_at_once(to, AnsweredByAnother::GoesOn);
+                let dialing = self.connection_at_once(to, stay, AnsweredByAnother::GoesOn);
                 match self.in_hand_by(self.redial_due(ack_due), dialing).await {
                     Ok(connected) => Ok(self
                         .carried(to, &seal(question.request())?, connected, ack_due)
@@ -1846,6 +1888,7 @@ impl DirectClient {
                     to,
                     self.locked_once_bound(&slot, endpoint).await,
                     leaving,
+                    Stay::PastItsRequest,
                     AnsweredByAnother::GoesOn,
                 )
                 .await;
@@ -1874,35 +1917,44 @@ impl DirectClient {
         }
     }
 
-    /// The connection held for the peer or a new one, dialed from the endpoint as it stands, unreachable in a rebind.
+    /// The connection held for the peer or a new one that stays as told, dialed from the endpoint as it stands, unreachable in a rebind.
     async fn connection_at_once(
         &self,
         to: EndpointId,
+        stay: Stay,
         answered_by_another: AnsweredByAnother<'_, '_>,
     ) -> Result<InHand, DirectError> {
         let slot = self.slot_of(to);
         let held = slot.lock_dialing().await;
-        self.held_or_dialed_connection(to, held, Leaving::BesideTheOthers, answered_by_another)
-            .await
+        self.held_or_dialed_connection(
+            to,
+            held,
+            Leaving::BesideTheOthers,
+            stay,
+            answered_by_another,
+        )
+        .await
     }
 
-    /// The connection in the peer's slot, one the client knows closed counting as none and leaving the slot, or else a new one dialed by card id, under the slot's lock and held, so concurrent callers share one dial.
+    /// The connection in the peer's slot, one the client knows closed counting as none and leaving the slot, or else a new one dialed by card id that stays as told, under the slot's lock and held, so concurrent callers share one dial.
     async fn held_or_dialed_connection(
         &self,
         to: EndpointId,
         locked: LockedSlot<'_>,
         leaving: Leaving,
+        stay: Stay,
         answered_by_another: AnsweredByAnother<'_, '_>,
     ) -> Result<InHand, DirectError> {
         locked
             .slot
             .held()
-            .take_if(|connection| !is_reusable(connection));
-        let reusable = locked.slot.held().clone();
+            .take_if(|held| !is_reusable(&held.connection));
+        let reusable = locked.slot.held().as_mut().map(|held| held.taken_for(stay));
         let (connection, source) = match reusable {
             Some(connection) => (connection, ConnectionSource::Held),
             None => (
-                self.dialed_into(&locked, to, answered_by_another).await?,
+                self.dialed_into(&locked, to, stay, answered_by_another)
+                    .await?,
                 ConnectionSource::Dialed,
             ),
         };
@@ -1913,17 +1965,21 @@ impl DirectClient {
         })
     }
 
-    /// A new connection to the peer, held in its locked slot unless the client winds down, whose slots are emptied after that has begun.
+    /// A new connection to the peer, held in its locked slot for as long as told unless the client winds down, whose slots are emptied after that has begun.
     async fn dialed_into(
         &self,
         locked: &LockedSlot<'_>,
         to: EndpointId,
+        stay: Stay,
         answered_by_another: AnsweredByAnother<'_, '_>,
     ) -> Result<Connection, DirectError> {
         let dialed = self.dialed(to, answered_by_another).await?;
         let mut held = locked.slot.held();
         if !self.winding_down.initialized() {
-            *held = Some(dialed.clone());
+            *held = Some(SlotConnection {
+                connection: dialed.clone(),
+                stay,
+            });
         }
         drop(held);
         Ok(dialed)
@@ -1981,6 +2037,7 @@ impl DirectClient {
         selected_kind(
             slot.held()
                 .as_ref()
+                .map(|held| &held.connection)
                 .filter(|connection| is_reusable(connection))?
                 .paths()
                 .iter()
@@ -2022,7 +2079,7 @@ impl DirectClient {
         if let Some(failed) = failed.upgrade() {
             self.slot_of(to)
                 .held()
-                .take_if(|connection| ConnectionId::of(connection) == ConnectionId::of(&failed));
+                .take_if(|held| ConnectionId::of(&held.connection) == ConnectionId::of(&failed));
         }
     }
 
@@ -2260,6 +2317,20 @@ pub(crate) mod tests {
         client_node: NodeEndpoint,
         server_node: NodeEndpoint,
         _router: StartedRouter,
+    }
+
+    impl Link {
+        /// Sends the server a Message and requires that it accepts it.
+        async fn answers_a_message(&self) {
+            let answered = self
+                .client
+                .send_message(
+                    self.server_node.endpoint().id(),
+                    message_to(card_of(SERVER_SEED), BODY),
+                )
+                .await;
+            assert!(answered.is_ok_and(|ack| ack.accepted));
+        }
     }
 
     async fn link_to(handler: impl ProtocolHandler, timeouts: ClientTimeouts) -> Link {
@@ -6676,14 +6747,84 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn spec_3_6_requests_to_one_peer_share_one_connection() {
-        let server = ScriptedServer::replying(Some(sealed_probe_ack(PROBE_NONCE)));
+        let server = ScriptedServer::replying(Some(sealed_accepting_message_ack(MESSAGE_ID)));
         let link = link_to(server.clone(), ClientTimeouts::SPEC).await;
-        let peer = link.server_node.endpoint().id();
 
-        link.client.probe(peer, PROBE_NONCE).await.unwrap();
-        link.client.probe(peer, PROBE_NONCE).await.unwrap();
+        link.answers_a_message().await;
+        link.answers_a_message().await;
 
         assert_eq!(server.connections(), 1);
+    }
+
+    /// Asks the peer of the rig by one request of the kind and requires its answer.
+    async fn require_answered(rig: &Rig, request: RequestSummary) {
+        let client = &rig.link.client;
+        let peer = rig.link.server_node.endpoint().id();
+        let failure = match request {
+            RequestSummary::Probe => client.probe(peer, PROBE_NONCE).await.err(),
+            RequestSummary::Introduce => client
+                .introduce(peer, introduction_from_client())
+                .await
+                .err(),
+            RequestSummary::Message(_) => client
+                .send_message(peer, message_to(card_of(SERVER_SEED), BODY))
+                .await
+                .err(),
+        };
+        assert_eq!(failure, None, "{request:?}");
+    }
+
+    #[tokio::test]
+    async fn a_dead_member_5_a_connection_that_probes_alone_have_used_closes_at_both_ends_and_one_that_carried_more_stays()
+     {
+        const PROBE: RequestSummary = RequestSummary::Probe;
+        const INTRODUCE: RequestSummary = RequestSummary::Introduce;
+        const MESSAGE: RequestSummary = RequestSummary::Message(MESSAGE_ID);
+        let one_after_the_other: [(&[RequestSummary], usize); 6] = [
+            (&[PROBE], 0),
+            (&[PROBE, PROBE], 0),
+            (&[INTRODUCE, PROBE], 1),
+            (&[MESSAGE, PROBE], 1),
+            (&[PROBE, INTRODUCE, PROBE], 1),
+            (&[PROBE, MESSAGE, PROBE], 1),
+        ];
+        for (requests, stay_open) in one_after_the_other {
+            let rig = rig().await;
+            for request in requests {
+                require_answered(&rig, *request).await;
+            }
+            require_open_at_both_ends(&rig, stay_open, requests).await;
+        }
+        for taken_beside_it in [INTRODUCE, MESSAGE] {
+            let rig = rig().await;
+            tokio::join!(
+                require_answered(&rig, PROBE),
+                require_answered(&rig, taken_beside_it)
+            );
+            require_open_at_both_ends(&rig, 1, &[PROBE, taken_beside_it]).await;
+        }
+    }
+
+    /// Requires that so many connections between the two ends of the rig are open once the last request over them has been answered.
+    async fn require_open_at_both_ends(rig: &Rig, expected: usize, requests: &[RequestSummary]) {
+        for (node, card) in [
+            (&rig.link.client_node, card_of(SERVER_SEED)),
+            (&rig.link.server_node, card_of(CLIENT_SEED)),
+        ] {
+            found_within(
+                CLOSE_KNOWN_WAIT,
+                &format!("{expected} connections open after {requests:?}"),
+                async || (connections_held_open_from(node, card).len() == expected).then_some(()),
+            )
+            .await
+            .or_fail_the_test();
+        }
+        let peer = rig.link.server_node.endpoint().id();
+        assert_eq!(
+            usize::from(rig.link.client.slot_of(peer).held().is_some()),
+            expected,
+            "{requests:?}"
+        );
     }
 
     #[tokio::test]
@@ -6712,13 +6853,13 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn spec_3_8_dropping_the_held_connection_makes_the_next_request_dial_afresh() {
-        let server = ScriptedServer::replying(Some(sealed_probe_ack(PROBE_NONCE)));
+        let server = ScriptedServer::replying(Some(sealed_accepting_message_ack(MESSAGE_ID)));
         let link = link_to(server.clone(), ClientTimeouts::SPEC).await;
         let peer = link.server_node.endpoint().id();
 
-        link.client.probe(peer, PROBE_NONCE).await.unwrap();
+        link.answers_a_message().await;
         link.client.drop_connection_held_or_dialed(peer).await;
-        link.client.probe(peer, PROBE_NONCE).await.unwrap();
+        link.answers_a_message().await;
 
         assert_eq!(server.connections(), 2);
     }
@@ -6760,6 +6901,7 @@ pub(crate) mod tests {
         let mut dialing = Box::pin(link.client.dialed_into(
             &locked,
             peer,
+            Stay::PastItsRequest,
             AnsweredByAnother::GoesOn,
         ));
         assert!(answered_at_once(&mut dialing).await.is_none());
@@ -6787,7 +6929,7 @@ pub(crate) mod tests {
                 .slot_of(peer)
                 .held()
                 .as_ref()
-                .is_none_or(|connection| connection.close_reason().is_none())
+                .is_none_or(|held| held.connection.close_reason().is_none())
             {
                 tokio::task::yield_now().await;
             }
@@ -6799,7 +6941,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn spec_3_10_a_request_after_a_live_peer_closed_the_held_connection_dials_afresh_and_is_answered()
      {
-        let server = ScriptedServer::replying(Some(sealed_probe_ack(PROBE_NONCE)));
+        let server = ScriptedServer::replying(Some(sealed_accepting_message_ack(MESSAGE_ID)));
         let server_node = bind_node_holding(
             SERVER_SEED,
             HeldConnections::new(
@@ -6810,30 +6952,29 @@ pub(crate) mod tests {
         .await;
         let link = link_on(server_node, server.clone(), ClientTimeouts::SPEC).await;
         let peer = link.server_node.endpoint().id();
-        link.client.probe(peer, PROBE_NONCE).await.unwrap();
+        link.answers_a_message().await;
 
         let register = link.server_node.held_connections();
         register.hear_what_reached(card_of(CLIENT_SEED));
         register.close_silent_of(card_of(CLIENT_SEED));
         let known_closed =
             held_connection_known_closed_within(&link.client, peer, CLOSE_KNOWN_WAIT).await;
-        let probed_after_the_close = link.client.probe(peer, PROBE_NONCE).await;
+        link.answers_a_message().await;
 
         assert!(
             known_closed,
             "the client did not learn of the peer's close within {CLOSE_KNOWN_WAIT:?}"
         );
-        assert_eq!(probed_after_the_close.unwrap().nonce, PROBE_NONCE);
         assert_eq!(server.connections(), 2);
     }
 
     #[tokio::test]
     async fn spec_3_10_a_request_to_a_gone_peer_whose_held_connection_reads_closed_is_unreachable_within_the_connect_timeout_and_empties_the_slot()
      {
-        let server = ScriptedServer::replying(Some(sealed_probe_ack(PROBE_NONCE)));
+        let server = ScriptedServer::replying(Some(sealed_accepting_message_ack(MESSAGE_ID)));
         let link = link_to(server, ClientTimeouts::SPEC).await;
         let peer = link.server_node.endpoint().id();
-        link.client.probe(peer, PROBE_NONCE).await.unwrap();
+        link.answers_a_message().await;
 
         closed_within_the_documented_latency(link.server_node.endpoint().close()).await;
         let known_closed =
@@ -6864,10 +7005,10 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn spec_3_8_after_a_rebind_the_client_dials_afresh_from_the_new_endpoint() {
-        let server = ScriptedServer::replying(Some(sealed_probe_ack(PROBE_NONCE)));
+        let server = ScriptedServer::replying(Some(sealed_accepting_message_ack(MESSAGE_ID)));
         let link = link_to(server.clone(), ClientTimeouts::SPEC).await;
         let peer = link.server_node.endpoint().id();
-        link.client.probe(peer, PROBE_NONCE).await.unwrap();
+        link.answers_a_message().await;
 
         link.client.release_endpoint().await;
         let client_node = link
@@ -6878,8 +7019,12 @@ pub(crate) mod tests {
             .await
             .unwrap();
         link.client.follow(client_node.endpoint().clone());
+        let sent_afterwards = link
+            .client
+            .send_message(peer, message_to(card_of(SERVER_SEED), BODY))
+            .await;
 
-        link.client.probe(peer, PROBE_NONCE).await.unwrap();
+        assert!(sent_afterwards.is_ok_and(|ack| ack.accepted));
         assert_eq!(server.connections(), 2);
     }
 
@@ -7365,6 +7510,7 @@ pub(crate) mod tests {
         let server = ScriptedServer::following(vec![
             StreamScript::Silent,
             StreamScript::Reset,
+            StreamScript::Reply(sealed_accepting_message_ack(MESSAGE_ID)),
             StreamScript::Reply(sealed_probe_ack(PROBE_NONCE)),
         ]);
         let timeouts = ClientTimeouts {
@@ -7393,7 +7539,7 @@ pub(crate) mod tests {
                     .client
                     .send_message(peer, message_to(card_of(SERVER_SEED), BODY))
                     .await;
-                let redialed = link.client.probe(peer, PROBE_NONCE).await;
+                link.answers_a_message().await;
                 let first_returned_in_time = matches!(
                     timeout(FIRST_REQUEST_RETURNED_WAIT, first_return).await,
                     Ok(Ok(()))
@@ -7403,13 +7549,13 @@ pub(crate) mod tests {
                     "the first request did not return within {FIRST_REQUEST_RETURNED_WAIT:?}"
                 );
                 let on_newer = link.client.probe(peer, PROBE_NONCE).await;
-                (reset, redialed, on_newer)
+                (reset, on_newer)
             }
         );
 
         assert_eq!(slow_first, Err(DirectError::Timeout));
         assert_eq!(later.0, Err(DirectError::Refused));
-        assert!(later.1.is_ok() && later.2.is_ok());
+        assert!(later.1.is_ok(), "{:?}", later.1);
         assert_eq!(server.connections(), 2);
     }
 
@@ -8222,12 +8368,14 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn spec_3_10_a_message_whose_held_connection_this_side_closes_while_its_receiver_is_heard_goes_once_more_over_a_fresh_dial()
      {
-        let answering_the_probe = StreamScript::Reply(sealed_probe_ack(PROBE_NONCE));
         let accepting = StreamScript::Reply(sealed_accepting_message_ack(MESSAGE_ID));
         let under_way = under_way_to(
-            vec![answering_the_probe, StreamScript::Silent, accepting],
+            vec![accepting.clone(), StreamScript::Silent, accepting],
             |client, peer| async move {
-                client.probe(peer, PROBE_NONCE).await.unwrap();
+                client
+                    .send_message(peer, message_to(card_of(SERVER_SEED), BODY))
+                    .await
+                    .unwrap();
                 client
                     .send_message(peer, message_to(card_of(SERVER_SEED), BODY))
                     .await

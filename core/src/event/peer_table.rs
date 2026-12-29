@@ -272,6 +272,7 @@ mod tests {
     use super::*;
     use crate::event::{Event, EventName, write_run_record};
 
+    const UNREACHABLE: Status = Status::Unreachable { since_ms: 0 };
     const PEER_ID: wire::WirePublicKey = wire::WirePublicKey::from_bytes([
         0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab,
         0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab,
@@ -304,14 +305,14 @@ mod tests {
                 card: PEER_ID,
                 handle: handle.clone(),
                 from: Status::Online,
-                to: Status::Unreachable,
+                to: UNREACHABLE,
                 cause: TableCause::ContactFailed(FailedContactKind::Send),
             })
             .into(),
             PeerTableEvent::of_change(TableChange::Removed {
                 card: PEER_ID,
                 handle: handle.clone(),
-                status: Status::Unreachable,
+                status: UNREACHABLE,
             })
             .into(),
             PeerTableEvent::of_change(TableChange::OwnHandleAssigned {
@@ -372,7 +373,7 @@ mod tests {
                 card: PEER_ID,
                 handle: handle.clone(),
                 from: Status::Online,
-                to: Status::Unreachable,
+                to: UNREACHABLE,
                 cause,
             })
             .into();
@@ -414,7 +415,7 @@ mod tests {
         let event: Event = PeerTableEvent::of_change(TableChange::Moved {
             card: PEER_ID,
             handle: HANDLE.parse().unwrap(),
-            from: Status::Unreachable,
+            from: UNREACHABLE,
             to: Status::Online,
             cause: TableCause::Presence,
         })
@@ -426,7 +427,7 @@ mod tests {
             vec![
                 ShortId::from(&PEER_ID).field(),
                 (HANDLE_FIELD, Value::from(HANDLE)),
-                (FROM_FIELD, Value::from(Status::Unreachable.wire_word())),
+                (FROM_FIELD, Value::from(UNREACHABLE.wire_word())),
                 (TO_FIELD, Value::from(Status::Online.wire_word())),
                 (CAUSE_FIELD, Value::from(cause_name(TableCause::Presence))),
             ]

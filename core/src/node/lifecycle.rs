@@ -2527,7 +2527,11 @@ mod tests {
                 .into_iter()
                 .find(|peer| peer.card == card(SECOND_SEED))
                 .unwrap();
-            assert_eq!(listed.status, Status::Unreachable, "{ending:?}");
+            assert!(
+                matches!(listed.status, Status::Unreachable { .. }),
+                "{ending:?}: {:?}",
+                listed.status
+            );
             drop(scratch);
         }
     }

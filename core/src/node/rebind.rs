@@ -362,6 +362,8 @@ impl PresenceLoop {
         self.record_skipped_known_hosts();
         self.record_state(SnapshotMoment::Rebind);
         self.rebinding.rebound(self.monotonic.world_now());
+        self.life_questions
+            .begin_a_turn(self.monotonic.now(), self.state.words_taken());
         self.unjudged
             .extend(std::mem::take(&mut self.neighbors).left_by_the_topic());
         self.client.begin_rebind();
@@ -451,8 +453,9 @@ impl PresenceLoop {
 
     /// The node ids of the other members present: the Online peers, then the Unreachable ones.
     fn other_members(&self) -> Vec<EndpointId> {
-        let mut members = self.peers_with_status(Status::Online);
-        members.extend(self.peers_with_status(Status::Unreachable));
+        let mut members = self.peers_with_status(|status| status == Status::Online);
+        members
+            .extend(self.peers_with_status(|status| matches!(status, Status::Unreachable { .. })));
         members
     }
 
@@ -462,12 +465,12 @@ impl PresenceLoop {
     }
 
     /// The node ids of the peers whose status is `wanted`.
-    pub(super) fn peers_with_status(&self, wanted: Status) -> Vec<EndpointId> {
+    pub(super) fn peers_with_status(&self, is_wanted: impl Fn(Status) -> bool) -> Vec<EndpointId> {
         let now_ms = self.state.now_ms();
         self.state.rows.read(|table| {
             table
                 .peers(now_ms)
-                .filter(|peer| peer.status == wanted)
+                .filter(|peer| is_wanted(peer.status))
                 .filter_map(|peer| endpoint_id(&peer.card))
                 .collect()
         })
@@ -605,7 +608,7 @@ impl PresenceLoop {
     fn bootstrap_nodes(&self, hosts: &[KnownHostAddress]) -> Vec<EndpointId> {
         let mut bootstrap: Vec<EndpointId> = hosts.iter().map(|host| host.id).collect();
         bootstrap.extend(
-            self.peers_with_status(Status::Online)
+            self.peers_with_status(|status| status == Status::Online)
                 .into_iter()
                 .filter(|peer| self.endpoint.address_of(*peer).is_some()),
         );
@@ -819,18 +822,18 @@ pub(super) mod tests {
     use crate::net::way_to_relays::{WayOut, WayToRelays};
     use crate::node::direct_requests::{DirectAnswer, DirectContact, DirectOutcome, DirectRequest};
     use crate::node::known_hosts::KnownHosts;
-    use crate::node::peer_rows::PeerRows;
     use crate::node::presence::tests::{
         BUILT_FIRST_PAUSE_BETWEEN_DIALS, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, HOST_SEED, KIND,
         LOOKUP_REPLACED, MARKER_SEED, Member, MemberPlan, NEIGHBOR_DOWN, NEIGHBOR_UP, OWNER_SEED,
         PAYLOAD_BROADCAST, PAYLOAD_WAIT, PEER, PRESENCE_KIND, PRESENCE_REQUEST_KIND, SECOND_HANDLE,
-        SECOND_PUBLIC, SECOND_SEED, SEQ, SPEC_OBSERVER_WAIT, SPEC_RECORD_INTERVAL, Scratch,
-        THIRD_HANDLE, THIRD_PUBLIC, THIRD_SEED, TS, TWO_RECORDS_OF_A_HOST, UNREACHABLE_KIND,
-        UnansweredDial, WITNESS_HANDLE, WITNESS_SEED, Witness, answering_every_dial, bind, card,
-        config_with_hosts, dials_noted_from, entry_meeting_within, entry_wait_missed, frozen_clock,
-        idle_presence_loop, inbox_frames, infrastructure_of, joined_and_asked_for_presence, keys,
-        lookup_entry, member_that_learned_a_host, message_to, presence_from, presence_request_by,
-        relay_url, second_reader_of, settable_clock, short_peer_id, spawn_member, start_members,
+        SECOND_PUBLIC, SECOND_SEED, SEQ, SPEC_OBSERVER_WAIT, SPEC_RECORD_INTERVAL,
+        SPEC_TURN_INTERVAL, Scratch, THIRD_HANDLE, THIRD_PUBLIC, THIRD_SEED, TS,
+        TWO_RECORDS_OF_A_HOST, UNREACHABLE_KIND, UnansweredDial, WITNESS_HANDLE, WITNESS_SEED,
+        Witness, answering_every_dial, bind, card, config_with_hosts, dials_noted_from,
+        entry_meeting_within, entry_wait_missed, frozen_clock, idle_presence_loop, inbox_frames,
+        infrastructure_of, joined_and_asked_for_presence, keys, lookup_entry,
+        member_that_learned_a_host, message_to, presence_from, presence_request_by, relay_url,
+        second_reader_of, settable_clock, short_peer_id, spawn_member, start_members,
         start_members_reaching, status_within, taken_through, unreachable_about,
         wake_ready_at_once, woken_by,
     };
@@ -3035,7 +3038,7 @@ pub(super) mod tests {
             &member,
             PEER_SEED,
             "peer listed as unreachable",
-            |status| status == Status::Unreachable,
+            |status| matches!(status, Status::Unreachable { .. }),
             PAYLOAD_WAIT,
         )
         .await
@@ -3675,7 +3678,7 @@ pub(super) mod tests {
                 &member,
                 PEER_SEED,
                 "peer held unreachable past the stranger",
-                |status| status == Status::Unreachable,
+                |status| matches!(status, Status::Unreachable { .. }),
                 PAYLOAD_WAIT,
             )
             .await
@@ -5114,9 +5117,18 @@ pub(super) mod tests {
 
         /// Has the loop take each event that reaches it until it has applied the answer of the request of the kind it made to the peer, and returns what that request ended with.
         async fn answer_applied(&mut self, kind: DirectContact) -> Vec<DirectOutcome> {
+            self.answers_applied(kind, 1).await
+        }
+
+        /// As `answer_applied`, until so many answers to requests of the kind are applied.
+        async fn answers_applied(
+            &mut self,
+            kind: DirectContact,
+            count: usize,
+        ) -> Vec<DirectOutcome> {
             answered_within(
                 PAYLOAD_WAIT,
-                "answer of the peer applied by the loop",
+                "answers of the peer applied by the loop",
                 async {
                     loop {
                         let (_made, outcomes) = self
@@ -5124,7 +5136,7 @@ pub(super) mod tests {
                             .state
                             .rows
                             .exchanges_with(card(PEER_SEED), kind);
-                        if !outcomes.is_empty() {
+                        if outcomes.len() >= count {
                             return outcomes;
                         }
                         let event = self.presence_loop.from_hosts.recv().await.unwrap();
@@ -5190,20 +5202,27 @@ pub(super) mod tests {
                 .collect()
         }
 
+        /// The status of a member that nobody could reach from the wall clock's reading on.
+        fn unreachable_since_now(&self) -> Status {
+            Status::Unreachable {
+                since_ms: self.wall_clock.load(Ordering::SeqCst),
+            }
+        }
+
         /// The status the loop lists the peer with, and how often it told the others that a member is unreachable.
         fn said_of_the_peer(&self) -> (Status, usize) {
             (
-                status_listed(&self.presence_loop.state.rows),
+                status_listed(&self.presence_loop.state),
                 unreachable_told(&self.kept),
             )
         }
     }
 
-    /// The status the table lists the peer with.
-    fn status_listed(rows: &PeerRows) -> Status {
-        rows.read(|table| {
+    /// The status the node lists the peer with, by the node's own clock.
+    fn status_listed(node: &NodeState) -> Status {
+        node.rows.read(|table| {
             table
-                .peers(wall_clock_ms())
+                .peers(node.now_ms())
                 .find(|peer| peer.card == card(PEER_SEED))
                 .unwrap()
                 .status
@@ -5262,7 +5281,10 @@ pub(super) mod tests {
         let outcomes = listing.answer_applied(DirectContact::Probe).await;
 
         assert_eq!(outcomes, [DirectOutcome::Failed]);
-        assert_eq!(listing.said_of_the_peer(), (Status::Unreachable, 1));
+        assert_eq!(
+            listing.said_of_the_peer(),
+            (listing.unreachable_since_now(), 1)
+        );
         drop(answers_nothing);
         drop(scratch);
     }
@@ -5566,7 +5588,7 @@ pub(super) mod tests {
             async { clock.move_forward(ClientTimeouts::SPEC.connect) },
         );
         assert_eq!(sent.map_err(ErrorCode::from), Err(ErrorCode::Unreachable));
-        assert_eq!(status_listed(&node.state.rows), Status::Online);
+        assert_eq!(status_listed(&node.state), Status::Online);
         let probed = called_until_the_port_is_free(
             &clock,
             old_endpoint_holding_the_port,
@@ -5582,7 +5604,7 @@ pub(super) mod tests {
         .or_fail_the_test();
 
         assert_eq!(probed, [DirectOutcome::Acknowledged]);
-        assert_eq!(status_listed(&node.state.rows), Status::Online);
+        assert_eq!(status_listed(&node.state), Status::Online);
         assert_eq!(unreachable_told(&kept), 0);
         drop(scratch);
     }
@@ -5736,7 +5758,10 @@ pub(super) mod tests {
         let outcomes = listing.answer_applied(DirectContact::Probe).await;
 
         assert_eq!(outcomes, [DirectOutcome::Failed]);
-        assert_eq!(listing.said_of_the_peer(), (Status::Unreachable, 1));
+        assert_eq!(
+            listing.said_of_the_peer(),
+            (listing.unreachable_since_now(), 1)
+        );
         drop(scratch);
     }
 
@@ -5913,7 +5938,7 @@ pub(super) mod tests {
             assert_eq!(outcomes, [DirectOutcome::Failed], "{kind:?}");
             assert_eq!(
                 self.said_of_the_peer(),
-                (Status::Unreachable, reports_in_all),
+                (self.unreachable_since_now(), reports_in_all),
                 "{kind:?}"
             );
         }
@@ -6004,7 +6029,7 @@ pub(super) mod tests {
             assert_eq!(outcomes, [DirectOutcome::Failed], "{kind:?}");
             assert_eq!(
                 listing.said_of_the_peer(),
-                (Status::Unreachable, 1),
+                (listing.unreachable_since_now(), 1),
                 "{kind:?}"
             );
             drop(scratch);
@@ -6034,7 +6059,7 @@ pub(super) mod tests {
             assert_eq!(outcomes, [DirectOutcome::Failed], "{kind:?}");
             assert_eq!(
                 listing.said_of_the_peer(),
-                (Status::Unreachable, 1),
+                (listing.unreachable_since_now(), 1),
                 "{kind:?}"
             );
             assert_eq!(
@@ -6199,9 +6224,18 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn doubled_key_decision_11_the_first_refusal_is_told_where_the_earlier_session_took_the_place_of_an_unreachable_later_one()
+    async fn doubled_key_decision_11_the_first_refusal_ends_a_question_to_an_earlier_session_that_took_the_place_of_an_unreachable_later_one()
      {
-        for question in every_question() {
+        let unreachable = Status::Unreachable {
+            since_ms: FROZEN_CLOCK_MS,
+        };
+        let said_after_each_refusal = [
+            vec![(Status::Online, 1), (unreachable, 2)],
+            vec![(unreachable, 2)],
+        ];
+        for ((_request, kind), said_after_each_refusal) in
+            every_question().into_iter().zip(said_after_each_refusal)
+        {
             let scratch = Scratch::new("earlier-held").await;
             let (mut listing, _refusing, address) = refused_beside_two_sessions(&scratch).await;
             let state = &listing.presence_loop.state;
@@ -6210,7 +6244,23 @@ pub(super) mod tests {
                 .hears(Said::PresenceOfTheOneJoinedAt(EARLIER_JOINED_MS), &address)
                 .await;
 
-            listing.is_told_of_at_the_first_refusal(question, 2).await;
+            for (refusals_before, said) in said_after_each_refusal.into_iter().enumerate() {
+                let refusals = refusals_before + 1;
+                let asked_again = every_question()
+                    .into_iter()
+                    .filter(|(_request, asked)| *asked == kind)
+                    .map(|(request, _kind)| request)
+                    .collect();
+                listing.presence_loop.send_requests(asked_again);
+                let outcomes = listing.answers_applied(kind, refusals).await;
+
+                assert_eq!(outcomes, vec![DirectOutcome::Failed; refusals], "{kind:?}");
+                assert_eq!(
+                    listing.said_of_the_peer(),
+                    said,
+                    "{kind:?} after {refusals} refusals: a Probe asks everybody first"
+                );
+            }
             drop(scratch);
         }
     }
@@ -6248,7 +6298,7 @@ pub(super) mod tests {
             assert_eq!(outcomes, [DirectOutcome::Failed], "{kind:?}");
             assert_eq!(
                 listing.said_of_the_peer(),
-                (Status::Unreachable, 1),
+                (listing.unreachable_since_now(), 1),
                 "{kind:?}"
             );
             drop(scratch);
@@ -6404,10 +6454,7 @@ pub(super) mod tests {
 
         /// The status the member lists the peer with, and how often it told the others that a member is unreachable.
         fn said_of_the_peer(&self) -> (Status, usize) {
-            (
-                status_listed(&self.state.rows),
-                unreachable_told(&self.kept),
-            )
+            (status_listed(&self.state), unreachable_told(&self.kept))
         }
     }
 
@@ -6443,9 +6490,90 @@ pub(super) mod tests {
 
         assert_eq!(outcomes, [DirectOutcome::Failed, DirectOutcome::Failed]);
         let (status, told) = probed.said_of_the_peer();
-        assert_eq!(status, Status::Unreachable);
+        assert!(matches!(status, Status::Unreachable { .. }), "{status:?}");
         assert!(told > 0, "the others were told of nobody");
         probed.running.abort();
+        drop(scratch);
+    }
+
+    /// A state a member is in as it would next ask whether another lives.
+    type ComesAbout = fn(&mut LoopListingAPeer);
+
+    /// Has the member know a host and hear nobody for as long as makes it deaf.
+    fn falls_deaf(listing: &mut LoopListingAPeer) {
+        listing.presence_loop.known_hosts = Arc::new(KnownHosts::new(
+            config_with_hosts(vec![configured_host_of(card(LIVE_HOST_SEED), LIVE_RELAY)]),
+            std::path::PathBuf::new(),
+        ));
+        listing.clock.move_forward(SPEC_DEAF_TIMEOUT);
+    }
+
+    /// Each state with how many of two turns in it ask a silent member whether it lives.
+    const TURNS_OF_A_MEMBER: [(&str, ComesAbout, usize); 5] = [
+        ("a member beside others", |_listing| {}, 1),
+        ("one whose rebind is due", falls_deaf, 0),
+        (
+            "one whose rebind is held back",
+            |listing| {
+                falls_deaf(listing);
+                let looked_at = listing.clock.world_now();
+                listing.presence_loop.rebinding.held_back(looked_at);
+            },
+            1,
+        ),
+        (
+            "one on its way out",
+            |listing| assert!(listing.presence_loop.state.start_stopping()),
+            0,
+        ),
+        (
+            "one that a later session of its key replaced",
+            |listing| assert!(listing.presence_loop.state.give_way_to_the_successor()),
+            0,
+        ),
+    ];
+
+    #[tokio::test]
+    async fn a_dead_member_3_a_member_on_its_way_out_a_replaced_one_and_one_that_rebinds_ask_nobody_whether_it_lives()
+     {
+        for (state, comes_about, asked) in TURNS_OF_A_MEMBER {
+            let scratch = Scratch::new("asks-who-lives").await;
+            let peer = QuietNode::answering(PEER_SEED, &[]).await;
+            let mut listing = LoopListingAPeer::at(&scratch, peer.introduction.clone()).await;
+            comes_about(&mut listing);
+
+            for _turn in 0..2 {
+                let ControlFlow::Continue(presence_loop) =
+                    Box::pin(listing.presence_loop.take(Wake::LifeQuestionDue)).await
+                else {
+                    panic!("{state}: the loop ended at a turn");
+                };
+                listing.presence_loop = presence_loop;
+            }
+
+            let (made, _outcomes) = listing
+                .presence_loop
+                .state
+                .rows
+                .exchanges_with(card(PEER_SEED), DirectContact::Probe);
+            assert_eq!(made, asked, "{state}");
+            drop(scratch);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dead_member_3_a_turn_that_a_rebind_overtook_comes_a_minute_after_it() {
+        let scratch = Scratch::new("turn-after-rebind").await;
+        let peer = QuietNode::answering(PEER_SEED, &[]).await;
+        let mut listing = LoopListingAPeer::at(&scratch, peer.introduction.clone()).await;
+        listing.clock.move_forward(SPEC_TURN_INTERVAL);
+
+        listing.presence_loop = rebind_called_on(listing.presence_loop).await;
+
+        assert_eq!(
+            listing.presence_loop.life_questions.due,
+            later_by(listing.clock.now(), SPEC_TURN_INTERVAL)
+        );
         drop(scratch);
     }
 
@@ -6677,10 +6805,8 @@ pub(super) mod tests {
 
         let after_the_answer = failed_probe_taken_by(presence_loop, words_taken_at_send).await;
 
-        assert_eq!(
-            status_listed(&after_the_answer.state.rows),
-            Status::Unreachable
-        );
+        let status = status_listed(&after_the_answer.state);
+        assert!(matches!(status, Status::Unreachable { .. }), "{status:?}");
         assert_eq!(unreachable_told(&kept), 1);
         drop(scratch);
     }
@@ -6707,7 +6833,7 @@ pub(super) mod tests {
 
         assert_eq!(
             (
-                status_listed(&after_the_answer.state.rows),
+                status_listed(&after_the_answer.state),
                 unreachable_told(&kept)
             ),
             (Status::Online, 0)

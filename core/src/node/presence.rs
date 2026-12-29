@@ -72,6 +72,13 @@ use rebind::{DEAF_TIMEOUT, EndedLook, Rebinding};
 use registry_meeting::MemberMeeting;
 pub use registry_meeting::{ReadRegistryKeys, RegistryMeeting, card_answered};
 
+/// How often a member asks one of those it lists whether it lives, on the clock that stands while the machine sleeps, so that a sleep in between is no part of the minute.
+const TURN_INTERVAL: Duration = Duration::from_secs(60);
+/// How long those asked to announce themselves may stay silent before a member asks each of them whether it lives, on the clock that stands while the machine sleeps, so that who could not be heard in a sleep still has the rest of it.
+const ASK_ANSWERED_WITHIN: Duration = Duration::from_secs(5);
+/// The time from one Probe to a silent member to the next: as long as a Probe may take, so that one is out at a time.
+const NEXT_SILENT_AFTER: Duration = ClientTimeouts::SPEC.probe;
+
 /// The longest a node goes without a snapshot of its counters, so a live process writes its events file at least this often (`spec/observability.md` decisions 9 and 13).
 const STATE_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(60);
 /// A live process writes its events file more often than the trace counts it fresh.
@@ -803,6 +810,119 @@ enum LoopEvent {
     Answered { answer: DirectAnswer },
 }
 
+/// Whom a member asks next whether it lives.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AskedNext {
+    /// The next in the round of all it lists, one a turn.
+    InTurn,
+    /// The next of those who stayed silent when all were asked to announce themselves.
+    SilentToTheAsk,
+}
+
+/// The cards still to be asked whether they live, only ever in an order drawn from the random source, so that members which ask together do not all ask the same one first.
+struct ShuffledCards(Vec<wire::WirePublicKey>);
+
+impl ShuffledCards {
+    /// No cards.
+    const fn none() -> Self {
+        Self(Vec::new())
+    }
+
+    /// The cards in an order drawn from the random source.
+    fn drawn(
+        mut cards: Vec<wire::WirePublicKey>,
+        fill_random_bytes: &(dyn Fn(&mut Nonce) + Send + Sync),
+    ) -> Self {
+        cards.sort_by_cached_key(|_card| {
+            let mut drawn = Nonce::default();
+            fill_random_bytes(&mut drawn);
+            drawn
+        });
+        Self(cards)
+    }
+}
+
+/// The order in which a member asks those it lists whether they live, so that one who died is found whoever its gossip neighbors were: one a turn in a round shuffled anew at its end, and, after an ask to all, each who stayed silent.
+struct LifeQuestions {
+    asked_next: AskedNext,
+    due: Instant,
+    /// How many words were taken when the last turn began or all were asked: who told something since lives.
+    heard_since: WordsTaken,
+    left_in_the_round: ShuffledCards,
+}
+
+impl LifeQuestions {
+    /// The questions of a member that has met nobody yet, the first a turn from now.
+    fn starting_at(now: Instant, words_taken: WordsTaken) -> Self {
+        Self {
+            asked_next: AskedNext::InTurn,
+            due: later_by(now, TURN_INTERVAL),
+            heard_since: words_taken,
+            left_in_the_round: ShuffledCards::none(),
+        }
+    }
+
+    /// Goes on with the round a turn from now.
+    fn begin_a_turn(&mut self, now: Instant, words_taken: WordsTaken) {
+        self.asked_next = AskedNext::InTurn;
+        self.due = later_by(now, TURN_INTERVAL);
+        self.heard_since = words_taken;
+    }
+
+    /// Has each of those listed asked who stays silent to the ask that goes to all now, which takes the place of the round under way.
+    fn ask_the_silent_among(
+        &mut self,
+        listed: ShuffledCards,
+        now: Instant,
+        words_taken: WordsTaken,
+    ) {
+        self.asked_next = AskedNext::SilentToTheAsk;
+        self.due = later_by(now, ASK_ANSWERED_WITHIN);
+        self.heard_since = words_taken;
+        self.left_in_the_round = listed;
+    }
+
+    /// Takes the next one left in the round that is to be asked, passing over every other for this round.
+    fn next_left(
+        &mut self,
+        is_to_be_asked: impl Fn(wire::WirePublicKey) -> bool,
+    ) -> Option<wire::WirePublicKey> {
+        std::iter::from_fn(|| self.left_in_the_round.0.pop()).find(|card| is_to_be_asked(*card))
+    }
+
+    /// Takes the one to be asked now, if any: the next silent to the ask, or, once none is, one a turn that was silent since the last and is no neighbor, whose link tells its end, from a new round where none is left in this one.
+    fn take_next(
+        &mut self,
+        now: Instant,
+        words_taken: WordsTaken,
+        is_silent_since: impl Fn(wire::WirePublicKey, WordsTaken) -> bool,
+        is_neighbor: impl Fn(wire::WirePublicKey) -> bool,
+        new_round: impl FnOnce() -> ShuffledCards,
+    ) -> Option<wire::WirePublicKey> {
+        let heard_since = self.heard_since;
+        match self.asked_next {
+            AskedNext::SilentToTheAsk => {
+                let next = self.next_left(|card| is_silent_since(card, heard_since));
+                if next.is_some() {
+                    self.due = later_by(now, NEXT_SILENT_AFTER);
+                } else {
+                    self.begin_a_turn(now, words_taken);
+                }
+                next
+            }
+            AskedNext::InTurn => {
+                self.begin_a_turn(now, words_taken);
+                let is_to_be_asked =
+                    |card| !is_neighbor(card) && is_silent_since(card, heard_since);
+                self.next_left(is_to_be_asked).or_else(|| {
+                    self.left_in_the_round = new_round();
+                    self.next_left(is_to_be_asked)
+                })
+            }
+        }
+    }
+}
+
 /// Whether the presence loop still watches the inbox's attached flag, which it stops doing once the inbox is gone.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum InboxWatch {
@@ -838,6 +958,7 @@ enum Wake {
     CardAnswered(Connection),
     OtherSessionAskDue,
     HeldDepartureDue,
+    LifeQuestionDue,
 }
 
 /// What becomes of a wake while the topic has brought an event the loop has not taken: it is taken first, or after every such event, or it is dropped, since it comes again if it is still due then.
@@ -848,10 +969,12 @@ enum BesideAWaitingTopicEvent {
 }
 
 impl Wake {
-    /// What becomes of the wake beside a waiting topic event, which goes before a rebind, the end of its look, the answer of a failed request and a Departure, each judged by when somebody was last heard or by who is a neighbor.
+    /// What becomes of the wake beside a waiting topic event, which goes before a rebind, the end of its look, the answer of a failed request, a Departure and a question whether somebody lives, each judged by when somebody was last heard or by who is a neighbor.
     fn beside_a_waiting_topic_event(&self) -> BesideAWaitingTopicEvent {
         match self {
-            Self::RebindDue(_) | Self::HeldDepartureDue => BesideAWaitingTopicEvent::ComesDueAnew,
+            Self::RebindDue(_) | Self::HeldDepartureDue | Self::LifeQuestionDue => {
+                BesideAWaitingTopicEvent::ComesDueAnew
+            }
             Self::LookEnded(_) | Self::Loop(LoopEvent::Depart { .. }) => {
                 BesideAWaitingTopicEvent::GivesWay
             }
@@ -911,6 +1034,7 @@ struct PresenceLoop {
     unjudged: BTreeSet<EndpointId>,
     rebinding: Rebinding,
     registry_meeting: Option<MemberMeeting>,
+    life_questions: LifeQuestions,
     departure_hold: DepartureHold,
     fill_probe_nonce: ProbeNonceSource,
     monotonic: MonotonicClock,
@@ -957,6 +1081,7 @@ impl PresenceLoop {
         });
         let doubled_key =
             DoubledKey::unheard_of(state.own_card, &state.public(), &state.own_addr());
+        let life_questions = LifeQuestions::starting_at(subscribed, state.words_taken());
         let presence_loop = Self {
             state,
             card_key: identity.card_key,
@@ -987,6 +1112,7 @@ impl PresenceLoop {
             unjudged: BTreeSet::new(),
             rebinding: Rebinding::new(silent_since, effects.probe_relay),
             registry_meeting,
+            life_questions,
             departure_hold: DepartureHold::Released,
             wake_that_gave_way: None,
             fill_probe_nonce: effects.fill_probe_nonce,
@@ -1065,6 +1191,7 @@ impl PresenceLoop {
         let card_look_due = linked_card.is_some().then(|| self.card_pace.look_due());
         let other_session_ask_due = self.doubled_key.ask_due();
         let is_held_departure_due = self.is_held_departure_due();
+        let life_question_due = self.may_ask_who_lives().then_some(self.life_questions.due);
         tokio::select! {
             event = next_recorded_gossip_event(
                 &mut self.topic,
@@ -1091,6 +1218,7 @@ impl PresenceLoop {
             () = deadline_reached(&*self.monotonic, registry_round_due) => Wake::RegistryRoundDue,
             () = deadline_reached(&*self.monotonic, other_session_ask_due) => Wake::OtherSessionAskDue,
             () = std::future::ready(()), if is_held_departure_due => Wake::HeldDepartureDue,
+            () = deadline_reached(&*self.monotonic, life_question_due) => Wake::LifeQuestionDue,
             answered = card_answered(self.registry_meeting.as_mut().map(|meeting| &mut meeting.rounds)) => Wake::CardAnswered(answered),
         }
     }
@@ -1147,6 +1275,7 @@ impl PresenceLoop {
                 self.request_presence().await;
             }
             Wake::HeldDepartureDue => self.broadcast_held_departure().await,
+            Wake::LifeQuestionDue => self.ask_whether_the_next_lives().await,
         }
         ControlFlow::Continue(self)
     }
@@ -1238,13 +1367,44 @@ impl PresenceLoop {
         .await;
     }
 
-    /// Broadcasts a request that every member announce itself at once, signed by this node's card with a seq above its last request's, unless this node is stopping.
+    /// Broadcasts a request that every member announce itself at once, signed by this node's card with a seq above its last request's, after which each it lists that stays silent is asked whether it lives, unless this node is stopping.
     async fn request_presence(&mut self) {
         if self.state.is_stopping() {
             return;
         }
-        let seq = self.request_seqs.advance(self.state.now_ms());
+        let now_ms = self.state.now_ms();
+        self.life_questions.ask_the_silent_among(
+            ShuffledCards::drawn(self.state.rows.cards_here(now_ms), &*self.fill_probe_nonce),
+            self.monotonic.now(),
+            self.state.rows.everybody_is_asked(),
+        );
+        let seq = self.request_seqs.advance(now_ms);
         self.broadcast(presence_request(self.state.own_card, seq))
+            .await;
+    }
+
+    /// Whether this member may ask another whether it lives: it neither stops nor has left to a later session of its key, and no rebind is about to take its endpoint.
+    fn may_ask_who_lives(&self) -> bool {
+        self.state.ending.get().is_none() && !self.is_rebind_due()
+    }
+
+    /// Probes the next member to be asked whether it lives, if one is.
+    async fn ask_whether_the_next_lives(&mut self) {
+        if !self.may_ask_who_lives() {
+            return;
+        }
+        let now_ms = self.state.now_ms();
+        let rows = &self.state.rows;
+        let next = self.life_questions.take_next(
+            self.monotonic.now(),
+            rows.words_taken(),
+            |card, since| rows.read(|table| table.is_here_and_silent_since(card, since, now_ms)),
+            |card| {
+                endpoint_id(&card).is_some_and(|node| self.neighbors.hold_since_the_last_lag(node))
+            },
+            || ShuffledCards::drawn(rows.cards_here(now_ms), &*self.fill_probe_nonce),
+        );
+        self.perform(next.map(Effect::SendProbe).into_iter().collect())
             .await;
     }
 
@@ -1793,7 +1953,8 @@ pub(super) mod tests {
         LOOPBACK_ANY_PORT, OrFailTheTest, PROBE_NONCE, RecordedEvent, TOPIC_JOINED, WaitMissed,
         answered_within, first_heard_from, first_waiting_from, found_within,
         next_recorded_described, next_recorded_meeting, record_dropping_every_event,
-        recorded_events, recorded_until, secret_key, short_id_field, wall_clock_ms,
+        recorded_events, recorded_until, secret_key, short_id_field, unexpectedly_found_within,
+        wall_clock_ms,
     };
     use crate::wire::{Infrastructure, SignatureBytes};
     use estafette_trace::Variable;
@@ -1949,6 +2110,7 @@ pub(super) mod tests {
     /// The third Presence of a member that joined and answered one return, all under one reading of its wall clock.
     const SEQ_OF_THE_PRESENCE_PUT_OFF: u64 = FROZEN_CLOCK_MS + 2;
     const CONTACT_FAILED: &str = "direct.contact_failed";
+    const ENTRY_CHANGED: &str = "peers.entry_changed";
 
     fn network_secret() -> NetworkSecret {
         NetworkSecret::from_bytes(NETWORK_SECRET)
@@ -2544,7 +2706,7 @@ pub(super) mod tests {
                 &self.member,
                 MARKER_SEED,
                 "silent card held unreachable",
-                |status| status == Status::Unreachable,
+                |status| matches!(status, Status::Unreachable { .. }),
                 PAYLOAD_WAIT,
             )
             .await
@@ -5348,7 +5510,7 @@ pub(super) mod tests {
             &member,
             WITNESS_SEED,
             "witness listed as unreachable by the member",
-            |status| status == Status::Unreachable,
+            |status| matches!(status, Status::Unreachable { .. }),
             PAYLOAD_WAIT,
         )
         .await
@@ -5383,7 +5545,7 @@ pub(super) mod tests {
             &first,
             SECOND_SEED,
             "second member listed as unreachable by the first",
-            |status| status == Status::Unreachable,
+            |status| matches!(status, Status::Unreachable { .. }),
             SPEC_NEIGHBOR_DOWN_AND_PROBE_TIMEOUT,
         )
         .await;
@@ -5399,6 +5561,791 @@ pub(super) mod tests {
             unreachable_report(announced),
             (card(SECOND_SEED), card(FIRST_SEED))
         );
+        drop(scratch);
+    }
+
+    /// The time from one turn of a member to ask another it lists whether it lives to the next, as `spec/a-dead-member-leaves-every-list.md` gives it.
+    pub(in crate::node) const SPEC_TURN_INTERVAL: Duration = Duration::from_secs(60);
+    /// How long after an ask to all a member first asks one that stayed silent whether it lives, as built.
+    const BUILT_ASK_ANSWERED_WITHIN: Duration = Duration::from_secs(5);
+    /// The longest a Probe may take, after which a member asks the next one that stayed silent, as built.
+    const BUILT_NEXT_SILENT_AFTER: Duration = SPEC_PROBE_TIMEOUT;
+    /// How a wait names the timeout of a Probe that the member made.
+    const TIMEOUT_OF_THE_PROBE: &str = "the timeout of the Probe";
+
+    /// A member on a clock the test moves, whose only gossip neighbor is a witness that no list holds and that relays it the Presences of others.
+    struct MemberApart {
+        member: Member,
+        events: UnboundedReceiver<RecordedEvent>,
+        clock: StandingClock,
+        wall_clock: Arc<std::sync::atomic::AtomicU64>,
+        witness: Witness,
+        next_snapshot: Instant,
+        next_turn: Instant,
+    }
+
+    impl MemberApart {
+        /// Starts the member and returns once the ask at its join has run out with nobody listed.
+        async fn started(scratch: &Scratch) -> Self {
+            Self::joined(scratch).await.met_by_nobody().await
+        }
+
+        /// As `started`, a member whose requests time out by the clock the test moves too.
+        async fn started_with_timeouts_on_its_clock(scratch: &Scratch) -> Self {
+            let clock = StandingClock::standing_an_hour_ahead();
+            let register = HeldConnections::new(
+                clock.monotonic(),
+                crate::net::direct::tests::dropping_transport(),
+            );
+            Self::joined_on(scratch, clock, register)
+                .await
+                .met_by_nobody()
+                .await
+        }
+
+        /// Returns once the ask at the join has run out with nobody listed.
+        async fn met_by_nobody(mut self) -> Self {
+            self.take_the_next_turn(SPEC_TURN_INTERVAL).await;
+            self
+        }
+
+        /// Starts the member and returns once it has joined.
+        async fn joined(scratch: &Scratch) -> Self {
+            Self::joined_on(
+                scratch,
+                StandingClock::standing_an_hour_ahead(),
+                crate::net::direct::tests::unrecorded_register(),
+            )
+            .await
+        }
+
+        /// Starts the member on the clock, its connections in the register, and returns once it has joined.
+        async fn joined_on(
+            scratch: &Scratch,
+            clock: StandingClock,
+            register: HeldConnections,
+        ) -> Self {
+            let (reads_the_wall_clock, wall_clock) = settable_clock(wall_clock_ms());
+            let (record, events) = recorded_events();
+            let (endpoint, starting) = spawn_member(
+                scratch,
+                MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                    .with_clock(reads_the_wall_clock)
+                    .with_monotonic(clock.monotonic())
+                    .with_register(register)
+                    .with_report(record),
+            )
+            .await;
+            let witness = Witness::joined_through(WITNESS_SEED, None, &endpoint).await;
+            let joined = clock.now();
+            clock
+                .moved_by_the_span_a_waiter_waits("the observer wait", SPEC_OBSERVER_WAIT)
+                .await;
+            let member = starting.await.unwrap();
+            Self {
+                member,
+                events,
+                clock,
+                wall_clock,
+                witness,
+                next_snapshot: later_by(joined, SPEC_STATE_SNAPSHOT_INTERVAL),
+                next_turn: later_by(joined, BUILT_ASK_ANSWERED_WITHIN),
+            }
+        }
+
+        /// Has the witness relay a Presence as the other member sends it, and returns once each of the two has introduced itself to the other, after which neither has more to say.
+        async fn meets(&self, other: &Member, seed: u8, handle: &str) {
+            let relayed = Presence {
+                addr: other.node.state.own_addr(),
+                ..unattached_presence_of(seed, handle, &other.node.state.public(), wall_clock_ms())
+            };
+            self.witness
+                .broadcast_as(seed, Payload::Presence(relayed))
+                .await;
+            for (asks, asked_seed) in [(&self.member, seed), (other, FIRST_SEED)] {
+                direct_answer_after(
+                    asks,
+                    asked_seed,
+                    DirectContact::Introduce,
+                    0,
+                    DirectOutcome::Acknowledged,
+                    PAYLOAD_WAIT,
+                )
+                .await;
+            }
+        }
+
+        /// A gossip neighbor that the member lists, returned once it has answered the Introduce of a new neighbor and that of a card newly listed, after which it says nothing.
+        async fn neighbor_listed(&self) -> Witness {
+            let neighbor =
+                Witness::joined_through(MARKER_SEED, Some(MARKER_HANDLE), &self.member.endpoint)
+                    .await;
+            direct_answer_after(
+                &self.member,
+                MARKER_SEED,
+                DirectContact::Introduce,
+                1,
+                DirectOutcome::Acknowledged,
+                PAYLOAD_WAIT,
+            )
+            .await;
+            neighbor
+        }
+
+        /// Moves the clock to when the member next asks who lives and returns once it has asked and waits for the time after that, the span given later.
+        async fn take_the_next_turn(&mut self, until_the_one_after: Duration) {
+            self.pass_to(self.next_turn).await;
+            self.wait_for_a_turn_after(until_the_one_after).await;
+        }
+
+        /// Returns once the member waits to ask who lives the span from now.
+        async fn wait_for_a_turn_after(&mut self, span: Duration) {
+            self.next_turn = later_by(self.clock.now(), span);
+            self.clock
+                .asked_to_wake("the turn after the next", self.next_turn)
+                .await;
+        }
+
+        /// Moves the clock by the span that a request of the member waits, once it waits.
+        async fn run_out(&mut self, request: &str, span: Duration) {
+            let ends_at = later_by(self.clock.now(), span);
+            self.clock.asked_to_wake(request, ends_at).await;
+            self.pass_to(ends_at).await;
+        }
+
+        /// Moves the clock to the instant by way of each snapshot before it.
+        async fn pass_to(&mut self, instant: Instant) {
+            while self.next_snapshot < instant {
+                self.move_to(self.next_snapshot);
+                self.next_snapshot = later_by(self.next_snapshot, SPEC_STATE_SNAPSHOT_INTERVAL);
+                self.clock
+                    .asked_to_wake("the snapshot after the next", self.next_snapshot)
+                    .await;
+            }
+            self.move_to(instant);
+        }
+
+        /// Moves the clock to the instant.
+        fn move_to(&self, instant: Instant) {
+            self.clock
+                .move_forward(instant.saturating_duration_since(self.clock.now()));
+        }
+
+        /// Has the member ask everybody to announce themselves, and returns once it waits for those who stay silent.
+        async fn ask_everybody(&mut self) {
+            self.member.node.state.hand_to_loop(LoopEvent::Effects {
+                effects: vec![Effect::RequestPresence],
+            });
+            self.wait_for_a_turn_after(BUILT_ASK_ANSWERED_WITHIN).await;
+        }
+
+        /// How often the member has asked the card of each seed whether it lives.
+        fn probes_made<const SEEDS: usize>(&self, seeds: [u8; SEEDS]) -> [usize; SEEDS] {
+            seeds.map(|seed| {
+                self.member
+                    .node
+                    .rows()
+                    .exchanges_with(card(seed), DirectContact::Probe)
+                    .0
+            })
+        }
+
+        /// The names of those the member lists as here.
+        fn names_here(&self) -> Vec<String> {
+            self.member
+                .node
+                .peers()
+                .into_iter()
+                .filter(|peer| peer.status == Status::Online)
+                .map(|peer| peer.effective_handle.as_str().to_owned())
+                .collect()
+        }
+    }
+
+    /// The second and the third member, each the other's only gossip neighbor.
+    async fn two_beside_each_other(scratch: &Scratch) -> [Member; 2] {
+        let members = start_members(
+            scratch,
+            vec![
+                MemberPlan::new(SECOND_SEED, SECOND_HANDLE, SECOND_PUBLIC)
+                    .with_hosts(&[THIRD_SEED]),
+                MemberPlan::new(THIRD_SEED, THIRD_HANDLE, THIRD_PUBLIC).with_hosts(&[SECOND_SEED]),
+            ],
+        )
+        .await;
+        members.try_into().ok().unwrap()
+    }
+
+    /// Ends the member's process without a word to anybody.
+    async fn killed(member: Member) {
+        drop(member.node);
+        closed_within_the_documented_latency(member.endpoint.close()).await;
+    }
+
+    #[tokio::test]
+    async fn a_dead_member_1_two_that_end_by_a_kill_at_once_their_only_neighbors_each_other_leave_a_thirds_list_by_its_third_turn()
+     {
+        let scratch = Scratch::new("ended-together").await;
+        let mut apart = MemberApart::started(&scratch).await;
+        let [second, third] = two_beside_each_other(&scratch).await;
+        apart.meets(&second, SECOND_SEED, SECOND_HANDLE).await;
+        apart.meets(&third, THIRD_SEED, THIRD_HANDLE).await;
+        assert_eq!(apart.names_here().len(), 2);
+
+        tokio::join!(killed(second), killed(third));
+        for _turn in 0..3 {
+            apart.take_the_next_turn(SPEC_TURN_INTERVAL).await;
+        }
+        for seed in [SECOND_SEED, THIRD_SEED] {
+            settled_direct_answers(&apart.member, seed, DirectContact::Probe).await;
+        }
+
+        assert_eq!(apart.names_here(), Vec::<String>::new());
+        let mut told_of = BTreeSet::new();
+        while told_of.len() < 2 {
+            let told = apart
+                .witness
+                .payload_where(PAYLOAD_WAIT, |payload| {
+                    matches!(payload, Payload::Unreachable(_))
+                })
+                .await;
+            told_of.insert(unreachable_report(told).0);
+        }
+        assert_eq!(
+            told_of,
+            BTreeSet::from([card(SECOND_SEED), card(THIRD_SEED)])
+        );
+        drop(scratch);
+    }
+
+    /// The members a turn is drawn for in a property test, the most of them.
+    const MOST_ROWS_OF_A_ROUND: NonZeroU64 = NonZeroU64::new(12).unwrap();
+    /// How many turns pass before one member falls silent in a property test, the most of them.
+    const MOST_TURNS_BEFORE_A_SILENCE: NonZeroU64 = NonZeroU64::new(40).unwrap();
+    const ROUND_CASES: u64 = 500;
+
+    #[test]
+    fn a_dead_member_1_whoever_falls_silent_is_asked_within_two_rounds_and_a_round_asks_each_silent_one_once()
+     {
+        let words_taken = crate::peers::PeerTable::new(card(FIRST_SEED)).words_taken();
+        for case in 0..ROUND_CASES {
+            let mut draws = Draws::seeded(case);
+            let rows = u8::try_from(1 + draws.below(MOST_ROWS_OF_A_ROUND)).unwrap();
+            let listed: Vec<_> = (1..=rows).map(card).collect();
+            let mut order = Draws::seeded(draws.below(SEQ_VALUES));
+            let new_round = Mutex::new(move |cards| {
+                let order = Mutex::new(&mut order);
+                ShuffledCards::drawn(cards, &|drawn| {
+                    drawn.fill_with(|| order.lock().unwrap().byte());
+                })
+            });
+            let silent = card(1);
+            let falls_silent_at = draws.below(MOST_TURNS_BEFORE_A_SILENCE);
+            let now = Instant::now();
+            let mut questions = LifeQuestions::starting_at(now, words_taken);
+
+            let mut turns_until_asked = 0;
+            for turn in 0.. {
+                let heard: BTreeSet<_> = listed
+                    .iter()
+                    .copied()
+                    .filter(|card| {
+                        (turn < falls_silent_at || *card != silent) && draws.pick(&[true, false])
+                    })
+                    .collect();
+                let asked = questions.take_next(
+                    now,
+                    words_taken,
+                    |card, _since| !heard.contains(&card),
+                    |_card| false,
+                    || new_round.lock().unwrap()(listed.clone()),
+                );
+                if turn >= falls_silent_at {
+                    turns_until_asked += 1;
+                    if asked == Some(silent) {
+                        break;
+                    }
+                }
+                assert!(turns_until_asked < 2 * usize::from(rows), "case {case}");
+            }
+
+            let mut questions = LifeQuestions::starting_at(now, words_taken);
+            let one_round: BTreeSet<_> = (0..rows)
+                .filter_map(|_turn| {
+                    questions.take_next(
+                        now,
+                        words_taken,
+                        |_card, _since| true,
+                        |_card| false,
+                        || new_round.lock().unwrap()(listed.clone()),
+                    )
+                })
+                .collect();
+            assert_eq!(one_round, listed.iter().copied().collect(), "case {case}");
+        }
+    }
+
+    #[test]
+    fn a_dead_member_1_each_round_asks_all_in_an_order_of_its_own() {
+        const ROWS: u8 = 12;
+        let words_taken = crate::peers::PeerTable::new(card(FIRST_SEED)).words_taken();
+        let listed: Vec<_> = (1..=ROWS).map(card).collect();
+        let order = Mutex::new(Draws::seeded(0));
+        let now = Instant::now();
+        let mut questions = LifeQuestions::starting_at(now, words_taken);
+
+        let mut asked_in_a_round = || -> Vec<_> {
+            (0..ROWS)
+                .map(|_turn| {
+                    questions
+                        .take_next(
+                            now,
+                            words_taken,
+                            |_card, _since| true,
+                            |_card| false,
+                            || {
+                                ShuffledCards::drawn(listed.clone(), &|drawn| {
+                                    drawn.fill_with(|| order.lock().unwrap().byte());
+                                })
+                            },
+                        )
+                        .unwrap()
+                })
+                .collect()
+        };
+        let rounds = [asked_in_a_round(), asked_in_a_round()];
+
+        assert_ne!(rounds[0], rounds[1]);
+        for round in rounds {
+            assert_ne!(round, listed);
+            assert_eq!(
+                round.into_iter().collect::<BTreeSet<_>>(),
+                listed.iter().copied().collect()
+            );
+        }
+    }
+
+    /// The seeds of the cards that a loop lists in a test and that say nothing.
+    const SILENT_SEEDS: std::ops::RangeInclusive<u8> = 31..=38;
+
+    /// A loop, not yet running, that lists the card of each silent seed and draws its orders from the numbers of the seed given.
+    async fn loop_listing_the_silent(
+        scratch: &Scratch,
+        plan: MemberPlan,
+        order_seed: u64,
+    ) -> Box<PresenceLoop> {
+        let mut presence_loop = idle_presence_loop(scratch, plan).await;
+        let order = Mutex::new(Draws::seeded(order_seed));
+        presence_loop.fill_probe_nonce = Arc::new(move |drawn: &mut Nonce| {
+            drawn.fill_with(|| order.lock().unwrap().byte());
+        });
+        for seed in SILENT_SEEDS {
+            let now_ms = presence_loop.state.now_ms();
+            let presence = unattached_presence_of(
+                seed,
+                &format!("silent-{seed}"),
+                WITNESS_PUBLIC,
+                wall_clock_ms(),
+            );
+            drop(presence_loop.state.rows.take_presence(&presence, now_ms));
+        }
+        presence_loop
+    }
+
+    /// The silent seeds in the order in which the loop asks them whether they live from now on, as many turns as they are.
+    async fn silent_seeds_as_asked(presence_loop: &mut PresenceLoop) -> Vec<u8> {
+        let mut asked = Vec::new();
+        for _turn in SILENT_SEEDS {
+            presence_loop.ask_whether_the_next_lives().await;
+            let newly_asked: Vec<u8> = SILENT_SEEDS
+                .filter(|seed| !asked.contains(seed))
+                .filter(|seed| {
+                    let rows = &presence_loop.state.rows;
+                    rows.exchanges_with(card(*seed), DirectContact::Probe).0 > 0
+                })
+                .collect();
+            asked.extend(newly_asked);
+        }
+        asked
+    }
+
+    #[tokio::test]
+    async fn a_dead_member_3_two_members_that_ask_everybody_together_ask_the_silent_in_orders_of_their_own()
+     {
+        let scratch = Scratch::new("ask-together").await;
+        let mut orders = Vec::new();
+        for (plan, order_seed) in [
+            (MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC), 1),
+            (
+                MemberPlan::new(SECOND_SEED, SECOND_HANDLE, SECOND_PUBLIC),
+                2,
+            ),
+        ] {
+            let mut presence_loop = loop_listing_the_silent(&scratch, plan, order_seed).await;
+            presence_loop.request_presence().await;
+            orders.push(silent_seeds_as_asked(&mut presence_loop).await);
+        }
+
+        assert_ne!(orders[0][0], orders[1][0], "{orders:?}");
+        for order in orders {
+            assert_eq!(
+                order.into_iter().collect::<BTreeSet<_>>(),
+                SILENT_SEEDS.collect()
+            );
+        }
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_dead_member_1_a_neighbor_told_of_before_the_topic_lagged_is_asked_in_turn_and_one_told_of_since_is_not()
+     {
+        let scratch = Scratch::new("lagged-neighbor").await;
+        let mut presence_loop = loop_listing_the_silent(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC),
+            0,
+        )
+        .await;
+        for seed in SILENT_SEEDS {
+            presence_loop.neighbors.up(secret_key(seed).public());
+        }
+        presence_loop.ask_whether_the_next_lives().await;
+
+        let asked_beside_them = silent_seeds_as_asked(&mut presence_loop).await;
+        presence_loop.neighbors.topic_lagged();
+        let still_told_of = *SILENT_SEEDS.start();
+        presence_loop
+            .neighbors
+            .up(secret_key(still_told_of).public());
+        let mut asked_after_the_lag = silent_seeds_as_asked(&mut presence_loop).await;
+        asked_after_the_lag.sort_unstable();
+
+        assert_eq!(asked_beside_them, Vec::<u8>::new());
+        assert_eq!(
+            asked_after_the_lag,
+            SILENT_SEEDS.skip(1).collect::<Vec<_>>()
+        );
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_dead_member_1_a_neighbor_and_one_heard_within_the_minute_cost_no_probe_and_one_silent_for_it_costs_one()
+     {
+        let scratch = Scratch::new("turn-costs").await;
+        let mut apart = MemberApart::started(&scratch).await;
+        let [second, _third] = two_beside_each_other(&scratch).await;
+        apart.meets(&second, SECOND_SEED, SECOND_HANDLE).await;
+        let _neighbor = apart.neighbor_listed().await;
+
+        let mut probes_of_each_after_each_turn = Vec::new();
+        for _turn in 0..4 {
+            apart.take_the_next_turn(SPEC_TURN_INTERVAL).await;
+            settled_direct_answers(&apart.member, SECOND_SEED, DirectContact::Probe).await;
+            probes_of_each_after_each_turn.push(apart.probes_made([SECOND_SEED, MARKER_SEED]));
+        }
+
+        assert_eq!(
+            probes_of_each_after_each_turn,
+            [[0, 0], [1, 0], [1, 0], [2, 0]],
+            "of a member no neighbor, heard as it was met and as it answers, and of a neighbor"
+        );
+        assert_eq!(apart.names_here().len(), 2);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_dead_member_3_after_an_ask_to_all_each_silent_one_is_asked_one_at_a_time_and_one_that_spoke_is_not()
+     {
+        let scratch = Scratch::new("silent-to-the-ask").await;
+        let mut apart = MemberApart::started(&scratch).await;
+        let [second, third] = two_beside_each_other(&scratch).await;
+        apart.meets(&second, SECOND_SEED, SECOND_HANDLE).await;
+        apart.meets(&third, THIRD_SEED, THIRD_HANDLE).await;
+        let neighbor = apart.neighbor_listed().await;
+        killed(second).await;
+        let seeds = [SECOND_SEED, THIRD_SEED, MARKER_SEED];
+
+        apart.ask_everybody().await;
+        apart.meets(&third, THIRD_SEED, THIRD_HANDLE).await;
+        apart.clock.sleep_through(LONGER_THAN_ANY_SILENCE);
+        let asked_by_the_sleep = unexpectedly_found_within(ANSWER_WINDOW, async || {
+            (apart.probes_made(seeds) != [0; 3]).then(|| apart.probes_made(seeds))
+        })
+        .await;
+        let mut probes_made = Vec::new();
+        for until_the_next in [
+            BUILT_NEXT_SILENT_AFTER,
+            BUILT_NEXT_SILENT_AFTER,
+            SPEC_TURN_INTERVAL,
+        ] {
+            apart.take_the_next_turn(until_the_next).await;
+            probes_made.push(apart.probes_made(seeds).iter().sum::<usize>());
+        }
+        settled_direct_answers(&apart.member, SECOND_SEED, DirectContact::Probe).await;
+
+        assert_eq!(asked_by_the_sleep, None);
+        assert_eq!(probes_made, [1, 2, 2]);
+        assert_eq!(apart.probes_made(seeds), [1, 0, 1]);
+        assert_eq!(apart.names_here().len(), 2);
+        drop(neighbor);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_dead_member_1_a_sleep_of_the_machine_brings_no_turn_forward() {
+        let scratch = Scratch::new("turn-asleep-between").await;
+        let mut apart = MemberApart::started(&scratch).await;
+        let [second, _third] = two_beside_each_other(&scratch).await;
+        apart.meets(&second, SECOND_SEED, SECOND_HANDLE).await;
+        apart.take_the_next_turn(SPEC_TURN_INTERVAL).await;
+
+        apart.clock.sleep_through(LONGER_THAN_ANY_SILENCE);
+        let asked_by_the_sleep = unexpectedly_found_within(ANSWER_WINDOW, async || {
+            (apart.probes_made([SECOND_SEED]) != [0]).then_some(())
+        })
+        .await;
+        apart.take_the_next_turn(SPEC_TURN_INTERVAL).await;
+
+        assert_eq!(asked_by_the_sleep, None);
+        assert_eq!(apart.probes_made([SECOND_SEED]), [1]);
+        drop(scratch);
+    }
+
+    /// How long the held session of a key tells nothing before the word of an earlier one makes a member ask which of them lives.
+    const SPEC_SILENT_BESIDE_ANOTHER_FOR_MS: u64 = 2500;
+    const LATER_JOINED_AFTER_MS: u64 = 60_000;
+    /// What the card of a session says that was killed.
+    const CARD_OF_THE_KILLED: &[u8] = br#"{"role":"killed"}"#;
+
+    /// The session of the second member that lives, met by a member that then heard of a later one of its key, which stands where the living one does.
+    struct LivingBesideALater {
+        apart: MemberApart,
+        living: Member,
+        last_seq: u64,
+    }
+
+    impl LivingBesideALater {
+        /// Has the member meet the living session and then hear the first Presence of the later one.
+        async fn heard(scratch: &Scratch) -> Self {
+            let apart = MemberApart::joined(scratch).await;
+            let [living, _other] = two_beside_each_other(scratch).await;
+            apart.meets(&living, SECOND_SEED, SECOND_HANDLE).await;
+            let mut beside = Self {
+                apart,
+                living,
+                last_seq: wall_clock_ms(),
+            };
+            beside.the_later_speaks().await;
+            beside
+        }
+
+        /// Has the member hear a Presence of the second member's key with the public facts, returning once it has acted on it, as it has when it takes the witness's request sent behind, and applied the answers to what it asked.
+        async fn heard_a_presence_that_tells(&mut self, public: Vec<u8>) {
+            self.last_seq = self.last_seq.saturating_add(1);
+            let presence = Presence {
+                addr: self.living.endpoint.wire_addr(),
+                ..unattached_presence_of(SECOND_SEED, SECOND_HANDLE, &public, self.last_seq)
+            };
+            self.apart
+                .witness
+                .broadcast_as(SECOND_SEED, Payload::Presence(presence))
+                .await;
+            self.apart
+                .witness
+                .broadcast_as(
+                    WITNESS_SEED,
+                    presence_request_from(WITNESS_SEED, self.last_seq),
+                )
+                .await;
+            recorded_payload_taken(
+                &mut self.apart.events,
+                (PRESENCE_REQUEST_KIND, WITNESS_SEED, self.last_seq),
+            )
+            .await;
+            settled_direct_answers(&self.apart.member, SECOND_SEED, DirectContact::Introduce).await;
+        }
+
+        /// Has the member hear the later session.
+        async fn the_later_speaks(&mut self) {
+            let joined_ms = self
+                .living
+                .node
+                .state
+                .joined_ms
+                .saturating_add(LATER_JOINED_AFTER_MS);
+            self.heard_a_presence_that_tells(
+                PublicMapping::of(CARD_OF_THE_KILLED).json_of_a_session(joined_ms),
+            )
+            .await;
+        }
+
+        /// Has the member hear the living session.
+        async fn the_living_speaks(&mut self) {
+            let joined_ms = self.living.node.state.joined_ms;
+            self.heard_a_presence_that_tells(
+                PublicMapping::of(SECOND_PUBLIC).json_of_a_session(joined_ms),
+            )
+            .await;
+        }
+
+        /// Lets the time pass by the member's wall clock.
+        fn passes(&self, span_ms: u64) {
+            self.apart
+                .wall_clock
+                .fetch_add(span_ms, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        /// The card the member shows of the key.
+        fn shown(&self) -> Option<Vec<u8>> {
+            self.apart
+                .member
+                .node
+                .peers()
+                .into_iter()
+                .find(|peer| peer.card == card(SECOND_SEED))
+                .and_then(|peer| peer.public)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dead_member_8_a_killed_later_session_does_not_hide_the_card_of_the_earlier_one_that_lives()
+     {
+        let scratch = Scratch::new("later-was-killed").await;
+        let mut beside = LivingBesideALater::heard(&scratch).await;
+        assert_eq!(beside.shown().as_deref(), Some(CARD_OF_THE_KILLED));
+
+        beside.passes(SPEC_SILENT_BESIDE_ANOTHER_FOR_MS);
+        beside.the_living_speaks().await;
+
+        assert_eq!(beside.shown().as_deref(), Some(SECOND_PUBLIC));
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_dead_member_8_beside_a_later_session_that_lives_the_row_changes_over_once_for_each_of_its_presences()
+     {
+        let scratch = Scratch::new("both-live").await;
+        let mut beside = LivingBesideALater::heard(&scratch).await;
+
+        for _presence_of_the_later in 0..3 {
+            beside.the_living_speaks().await;
+            assert_eq!(
+                beside.shown().as_deref(),
+                Some(CARD_OF_THE_KILLED),
+                "changed over to the earlier before the later was silent"
+            );
+            beside.passes(SPEC_SILENT_BESIDE_ANOTHER_FOR_MS);
+            for _word_of_the_living in 0..2 {
+                beside.the_living_speaks().await;
+                assert_eq!(beside.shown().as_deref(), Some(SECOND_PUBLIC));
+            }
+            beside.the_later_speaks().await;
+            assert_eq!(beside.shown().as_deref(), Some(CARD_OF_THE_KILLED));
+        }
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_dead_member_4_a_living_member_this_one_alone_cannot_reach_is_told_of_once_in_ten_turns_and_again_once_it_dies()
+     {
+        let scratch = Scratch::new("unreached-alone").await;
+        let mut apart = MemberApart::started_with_timeouts_on_its_clock(&scratch).await;
+        let answers_nothing = tokio::net::UdpSocket::bind(LOOPBACK_ANY_PORT)
+            .await
+            .unwrap();
+        let silent_address = answers_nothing.local_addr().unwrap();
+        let mut seq = wall_clock_ms();
+        let mut spoken = || {
+            seq += 1;
+            let presence = Presence {
+                addr: Addr::from_endpoint_report([], [silent_address]),
+                ..unattached_presence_of(SECOND_SEED, SECOND_HANDLE, SECOND_PUBLIC, seq)
+            };
+            (seq, Payload::Presence(presence))
+        };
+        let (_seq, met) = spoken();
+        apart.witness.broadcast_as(SECOND_SEED, met).await;
+        apart
+            .run_out("the connect timeout of the Introduce", SPEC_CONNECT_TIMEOUT)
+            .await;
+        status_within(
+            &apart.member,
+            SECOND_SEED,
+            "member that this one cannot reach listed as unreachable",
+            |status| matches!(status, Status::Unreachable { .. }),
+            PAYLOAD_WAIT,
+        )
+        .await
+        .or_fail_the_test();
+        let (seq, heard_that_it_was_told_of) = spoken();
+        apart
+            .witness
+            .broadcast_as(SECOND_SEED, heard_that_it_was_told_of)
+            .await;
+        recorded_payload_taken(&mut apart.events, (PRESENCE_KIND, SECOND_SEED, seq)).await;
+        next_recorded_meeting(
+            &mut apart.events,
+            ENTRY_CHANGED,
+            |_back_on_the_list| true,
+            PAYLOAD_WAIT,
+        )
+        .await
+        .or_fail_the_test();
+        apart.take_the_next_turn(SPEC_TURN_INTERVAL).await;
+
+        let mut since_it_was_told_of = Vec::new();
+        for _turn in 0..10 {
+            apart.take_the_next_turn(SPEC_TURN_INTERVAL).await;
+            apart
+                .run_out(TIMEOUT_OF_THE_PROBE, SPEC_PROBE_TIMEOUT)
+                .await;
+            apart.wait_for_a_turn_after(BUILT_ASK_ANSWERED_WITHIN).await;
+            let (seq, presence) = spoken();
+            apart.witness.broadcast_as(SECOND_SEED, presence).await;
+            let (before, _taken) = recorded_until(
+                &mut apart.events,
+                PAYLOAD_ACCEPTED,
+                |fields| fields.contains(&(SEQ, seq.into())),
+                PAYLOAD_WAIT,
+            )
+            .await
+            .or_fail_the_test();
+            since_it_was_told_of.extend(before);
+            apart.take_the_next_turn(SPEC_TURN_INTERVAL).await;
+        }
+
+        assert_eq!(apart.probes_made([SECOND_SEED]), [10]);
+        let changes = |events: &[RecordedEvent]| {
+            events
+                .iter()
+                .filter(|(name, _fields)| *name == ENTRY_CHANGED)
+                .count()
+        };
+        assert_eq!(
+            broadcasts_of(&since_it_was_told_of, UNREACHABLE_KIND).len(),
+            0
+        );
+        assert_eq!(changes(&since_it_was_told_of), 0);
+        assert_eq!(
+            broadcasts_of(&since_it_was_told_of, PRESENCE_KIND).len(),
+            10,
+            "announcements of the member that asked everybody at each of its ten failed Probes"
+        );
+        assert_eq!(apart.names_here(), [SECOND_HANDLE]);
+
+        apart.take_the_next_turn(SPEC_TURN_INTERVAL).await;
+        apart
+            .run_out(TIMEOUT_OF_THE_PROBE, SPEC_PROBE_TIMEOUT)
+            .await;
+        apart.wait_for_a_turn_after(BUILT_ASK_ANSWERED_WITHIN).await;
+        apart.take_the_next_turn(BUILT_NEXT_SILENT_AFTER).await;
+        apart
+            .run_out(TIMEOUT_OF_THE_PROBE, SPEC_PROBE_TIMEOUT)
+            .await;
+        settled_direct_answers(&apart.member, SECOND_SEED, DirectContact::Probe).await;
+
+        assert_eq!(apart.names_here(), Vec::<String>::new());
+        drop(answers_nothing);
         drop(scratch);
     }
 
@@ -5509,7 +6456,11 @@ pub(super) mod tests {
         let listed = listed_within(&member, MARKER_SEED, Duration::ZERO)
             .await
             .or_fail_the_test();
-        assert_eq!(listed.status, Status::Unreachable);
+        assert!(
+            matches!(listed.status, Status::Unreachable { .. }),
+            "{:?}",
+            listed.status
+        );
         drop(scratch);
     }
 
@@ -6747,7 +7698,7 @@ pub(super) mod tests {
         ])
     }
 
-    /// The deadlines a member alone with a configured host on a standing clock holds once the clock has read the join timeout, a witness has spoken and the member took its relay for lost: the observer wait, the join timeout, the relay loss wait now asked, the end of the reannounce interval, the deaf timeout from the start and from now, and the snapshot.
+    /// The deadlines a member alone with a configured host on a standing clock holds once the clock has read the join timeout, a witness has spoken and the member took its relay for lost: the observer wait, the join timeout, the relay loss wait now asked, the end of the reannounce interval, the deaf timeout from the start and from now, the snapshot, and the first turn to ask who lives, a minute after the ask at the join ran out with nobody listed.
     #[cfg(feature = "relay")]
     fn deadlines_of_a_member_with_a_host_relay(
         started: tokio::time::Instant,
@@ -6761,6 +7712,7 @@ pub(super) mod tests {
             later_by(started, SPEC_DEAF_TIMEOUT),
             later_by(now, SPEC_DEAF_TIMEOUT),
             later_by(started, SPEC_STATE_SNAPSHOT_INTERVAL),
+            later_by(now, SPEC_TURN_INTERVAL),
         ])
     }
 
@@ -8585,7 +9537,10 @@ pub(super) mod tests {
             failed.map(|sent| sent.map_err(crate::errors::ErrorCode::from)),
             Ok(Err(crate::errors::ErrorCode::AnswerLost))
         );
-        assert_eq!(status_after_the_failure, Some(Status::Unreachable));
+        assert!(
+            matches!(status_after_the_failure, Some(Status::Unreachable { .. })),
+            "{status_after_the_failure:?}"
+        );
         assert!(
             matches!(resent, Ok(crate::node::Delivery { .. })),
             "{resent:?}"

@@ -1252,7 +1252,7 @@ impl KnownMember {
 const fn word_of(status: Status) -> &'static str {
     match status {
         Status::Online => STATUS_HERE,
-        Status::Unreachable | Status::Gone { .. } => status.wire_word(),
+        Status::Unreachable { .. } | Status::Gone { .. } => status.wire_word(),
     }
 }
 
@@ -5648,7 +5648,7 @@ pub mod tests {
         let anna = MetMember {
             name: "anna".parse().unwrap(),
             card: CardOfAMember::default(),
-            ..ben_met_with_a_card(Status::Unreachable, None)
+            ..ben_met_with_a_card(Status::Unreachable { since_ms: 0 }, None)
         };
         let away = vec![
             ben_met_with_a_card(

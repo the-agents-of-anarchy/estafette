@@ -208,7 +208,7 @@ impl PresenceLoop {
     /// Starts a round of dials to the registry's cards, to all of them while no member is known to be a neighbor and to those not listed online while one is, in a network without a host alone.
     pub(super) fn dial_registry_cards(&mut self) {
         let passed_over = if self.neighbors.hold_one_told_since_the_last_lag() {
-            self.peers_with_status(Status::Online)
+            self.peers_with_status(|status| status == Status::Online)
         } else {
             Vec::new()
         };
@@ -1142,7 +1142,7 @@ pub(super) mod tests {
 
     const ONLINE: &str = Status::Online.wire_word();
     const GONE: &str = Status::Gone { since_ms: 0 }.wire_word();
-    const UNREACHABLE: &str = Status::Unreachable.wire_word();
+    const UNREACHABLE: &str = Status::Unreachable { since_ms: 0 }.wire_word();
 
     /// The Departure of the card's session, sent now.
     fn departure_told_now(card: &SecretKey) -> Departure {
