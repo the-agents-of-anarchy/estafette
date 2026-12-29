@@ -24,6 +24,9 @@ fn first_wait_after_refusals(config: &Config) -> Duration {
     config.neighbor_request_timeout * 2
 }
 
+/// The longest wait for a peer's answer to a join or to a forwarded one, past which a dial that finds nobody has failed too.
+const LONGEST_WAIT_FOR_AN_ANSWER: Duration = Duration::from_secs(60);
+
 /// Input event for HyParView
 #[derive(Debug)]
 pub enum InEvent<PI> {
@@ -69,6 +72,8 @@ pub enum Timer<PI> {
     DoShuffle,
     PendingNeighborRequest(PI),
     AskRefusedPeersAgain,
+    /// A peer asked to join, or to be a neighbor, has had its time to answer.
+    RequestUnanswered(PI),
 }
 
 /// Messages that we can send and receive from peers within the topic.
@@ -299,6 +304,9 @@ where
                 Timer::DoShuffle => self.handle_shuffle_timer(io),
                 Timer::PendingNeighborRequest(peer) => self.handle_pending_neighbor_timer(peer, io),
                 Timer::AskRefusedPeersAgain => self.ask_refused_peers_again(io),
+                Timer::RequestUnanswered(peer) => {
+                    self.asked.remove(&peer);
+                }
             },
             InEvent::PeerDisconnected(peer) => self.handle_connection_closed(peer, io),
             InEvent::RequestJoin(peer) => self.handle_join(peer, io),
@@ -343,6 +351,15 @@ where
         io.push(OutEvent::SendMessage(
             peer,
             Message::Join(self.me_data.clone()),
+        ));
+        self.wait_for_an_answer(peer, io);
+    }
+
+    /// Schedules the end of a request to the peer that is never answered.
+    fn wait_for_an_answer(&self, peer: PI, io: &mut impl IO<PI>) {
+        io.push(OutEvent::ScheduleTimer(
+            LONGEST_WAIT_FOR_AN_ANSWER,
+            Timer::RequestUnanswered(peer),
         ));
     }
 
@@ -449,6 +466,7 @@ where
             // reply from our neighbor.
             // This prevents us adding unreachable peers to our active view.
             self.send_neighbor(peer_id, Priority::High, io);
+            self.wait_for_an_answer(peer_id, io);
         } else {
             // "ii) If the time to live is equal to PRWL, p will insert the new node into its passive view"
             if message.ttl == self.config.passive_random_walk_length {
