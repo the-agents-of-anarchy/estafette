@@ -8,7 +8,7 @@ use estafette::config::NetworkConfig;
 use estafette::crypto::{NetworkKeys, NetworkSecret};
 use estafette::invite::render_host_line;
 use estafette::keys::{parse_network_secret, parse_secret_key};
-use estafette::net::direct::{DirectHost, DirectServer};
+use estafette::net::direct::{AckRefusal, DirectHost, DirectServer};
 use estafette::net::endpoint::NodeEndpoint;
 use estafette::net::placement::EndpointPlacement;
 use estafette::wire::{
@@ -328,6 +328,18 @@ impl DirectHost for ScriptedMemberHost {
     }
 
     fn receive_message(&self, _sender: wire::WirePublicKey, _message: Message) -> bool {
+        false
+    }
+
+    fn receive_file(
+        &self,
+        _sender: wire::WirePublicKey,
+        _file: wire::SentFile,
+    ) -> impl Future<Output = Result<bool, AckRefusal>> + Send {
+        std::future::ready(Err(AckRefusal::Refused))
+    }
+
+    fn has_arrived(&self, _sender: wire::WirePublicKey, _transfer: wire::MessageId) -> bool {
         false
     }
 

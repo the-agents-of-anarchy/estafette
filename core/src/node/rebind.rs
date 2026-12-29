@@ -848,7 +848,8 @@ pub(super) mod tests {
         deadline_of_the_gossip_join_timeout, dropping_transport, field, test_salt, was_taken_at,
     };
     use crate::net::direct::{
-        ClientTimeouts, DirectClient, DirectError, DirectHost, DirectServer, HeldConnections,
+        AckRefusal, ClientTimeouts, DirectClient, DirectError, DirectHost, DirectServer,
+        HeldConnections,
     };
     use crate::net::endpoint::tests::{
         ROUTER_SHUTDOWN_FAILED_EVENT, addresses_looked_up, router_shutdown_left_at_its_bound_line,
@@ -1213,6 +1214,22 @@ pub(super) mod tests {
 
         fn receive_message(&self, _sender: crate::wire::WirePublicKey, message: Message) -> bool {
             self.messages.push(message.body);
+            false
+        }
+
+        fn receive_file(
+            &self,
+            _sender: crate::wire::WirePublicKey,
+            _file: crate::wire::SentFile,
+        ) -> impl Future<Output = Result<bool, AckRefusal>> + Send {
+            std::future::ready(Err(AckRefusal::Refused))
+        }
+
+        fn has_arrived(
+            &self,
+            _sender: crate::wire::WirePublicKey,
+            _transfer: crate::wire::MessageId,
+        ) -> bool {
             false
         }
 

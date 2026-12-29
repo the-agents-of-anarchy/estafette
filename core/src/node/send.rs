@@ -264,9 +264,9 @@ const fn only_card(matches: &[wire::WirePublicKey]) -> Result<wire::WirePublicKe
 /// The error code a recipient's refusal reason names, `refused` when it names none that the recipient writes.
 fn refusal_error(reason: Option<&str>) -> ErrorCode {
     match AckRefusal::of(reason) {
-        AckRefusal::TooLarge => ErrorCode::TooLarge,
-        AckRefusal::NotWritten => ErrorCode::FileNotWritten,
-        AckRefusal::Refused | AckRefusal::Unlisted => ErrorCode::Refused,
+        Some(AckRefusal::TooLarge) => ErrorCode::TooLarge,
+        Some(AckRefusal::NotWritten) => ErrorCode::FileNotWritten,
+        Some(AckRefusal::Refused) | None => ErrorCode::Refused,
     }
 }
 
@@ -400,6 +400,18 @@ mod tests {
         }
 
         fn receive_message(&self, _sender: wire::WirePublicKey, _message: Message) -> bool {
+            false
+        }
+
+        fn receive_file(
+            &self,
+            _sender: wire::WirePublicKey,
+            _file: wire::SentFile,
+        ) -> impl Future<Output = Result<bool, AckRefusal>> + Send {
+            std::future::ready(Err(AckRefusal::Refused))
+        }
+
+        fn has_arrived(&self, _sender: wire::WirePublicKey, _transfer: wire::MessageId) -> bool {
             false
         }
 

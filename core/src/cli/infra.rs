@@ -36,7 +36,7 @@ use crate::event::{ProcessEvent, RunRecord, TransportEvent};
 use crate::handle::Handle;
 use crate::invite::{InviteError, render_host_line};
 use crate::keys::{KeyError, generate_secret_key, parse_secret_key, render_secret_key};
-use crate::net::direct::DirectHost;
+use crate::net::direct::{AckRefusal, DirectHost};
 use crate::net::endpoint::{
     BoundEndpoint, EndpointBinding, NodeEndpoint, RouterShutdownFailure, SnapshotMoment,
     StartedRouter, within_the_bound,
@@ -816,6 +816,18 @@ impl DirectHost for HostAnswers {
     }
 
     fn receive_message(&self, _sender: wire::WirePublicKey, _message: Message) -> bool {
+        false
+    }
+
+    fn receive_file(
+        &self,
+        _sender: wire::WirePublicKey,
+        _file: wire::SentFile,
+    ) -> impl Future<Output = Result<bool, AckRefusal>> + Send {
+        std::future::ready(Err(AckRefusal::Refused))
+    }
+
+    fn has_arrived(&self, _sender: wire::WirePublicKey, _transfer: wire::MessageId) -> bool {
         false
     }
 

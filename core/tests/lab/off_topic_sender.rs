@@ -1,5 +1,7 @@
 use estafette::crypto::NetworkKeys;
-use estafette::net::direct::{ClientTimeouts, DirectClient, DirectError, DirectHost, DirectServer};
+use estafette::net::direct::{
+    AckRefusal, ClientTimeouts, DirectClient, DirectError, DirectHost, DirectServer,
+};
 use estafette::net::endpoint::{DIRECT_ALPN, NodeEndpoint, StartedRouter};
 use estafette::wire::{
     self, Addr, Introduce, IntroduceAck, Message, MessageAck, MessageId, Version,
@@ -131,6 +133,18 @@ impl DirectHost for IntroducedUnderItsHandle {
     }
 
     fn receive_message(&self, _sender: wire::WirePublicKey, _message: Message) -> bool {
+        false
+    }
+
+    fn receive_file(
+        &self,
+        _sender: wire::WirePublicKey,
+        _file: wire::SentFile,
+    ) -> impl Future<Output = Result<bool, AckRefusal>> + Send {
+        std::future::ready(Err(AckRefusal::Refused))
+    }
+
+    fn has_arrived(&self, _sender: wire::WirePublicKey, _transfer: wire::MessageId) -> bool {
         false
     }
 

@@ -35,7 +35,7 @@ use crate::errors::{DoctorCommand, ErrorCode};
 use crate::event::{Event, ExitStatus, RunRecord, TransportEvent};
 use crate::handle::{Handle, LocalHandle};
 use crate::inbox::socket::{InboxSocket, InboxSocketError};
-use crate::net::direct::{ClientTimeouts, DirectClient, DirectHost};
+use crate::net::direct::{AckRefusal, ClientTimeouts, DirectClient, DirectHost};
 use crate::net::endpoint::{
     BoundEndpoint, EndpointBinding, NodeEndpoint, RouterShutdownFailure, SnapshotMoment,
     StartedRouter,
@@ -828,6 +828,18 @@ impl DirectHost for Arc<ObserverHost> {
     }
 
     fn receive_message(&self, _sender: wire::WirePublicKey, _message: Message) -> bool {
+        false
+    }
+
+    fn receive_file(
+        &self,
+        _sender: wire::WirePublicKey,
+        _file: wire::SentFile,
+    ) -> impl Future<Output = Result<bool, AckRefusal>> + Send {
+        std::future::ready(Err(AckRefusal::Refused))
+    }
+
+    fn has_arrived(&self, _sender: wire::WirePublicKey, _transfer: wire::MessageId) -> bool {
         false
     }
 
@@ -2356,6 +2368,18 @@ pub(crate) mod tests {
         }
 
         fn receive_message(&self, _sender: wire::WirePublicKey, _message: Message) -> bool {
+            false
+        }
+
+        fn receive_file(
+            &self,
+            _sender: wire::WirePublicKey,
+            _file: wire::SentFile,
+        ) -> impl Future<Output = Result<bool, AckRefusal>> + Send {
+            std::future::ready(Err(AckRefusal::Refused))
+        }
+
+        fn has_arrived(&self, _sender: wire::WirePublicKey, _transfer: wire::MessageId) -> bool {
             false
         }
 

@@ -3704,6 +3704,22 @@ pub(super) mod tests {
             false
         }
 
+        fn receive_file(
+            &self,
+            _sender: crate::wire::WirePublicKey,
+            _file: crate::wire::SentFile,
+        ) -> impl Future<Output = Result<bool, AckRefusal>> + Send {
+            std::future::ready(Err(AckRefusal::Refused))
+        }
+
+        fn has_arrived(
+            &self,
+            _sender: crate::wire::WirePublicKey,
+            _transfer: crate::wire::MessageId,
+        ) -> bool {
+            false
+        }
+
         fn receive_introduce(
             &self,
             sender: crate::wire::WirePublicKey,
@@ -10071,6 +10087,22 @@ pub(super) mod tests {
             false
         }
 
+        fn receive_file(
+            &self,
+            _sender: crate::wire::WirePublicKey,
+            _file: crate::wire::SentFile,
+        ) -> impl Future<Output = Result<bool, AckRefusal>> + Send {
+            std::future::ready(Err(AckRefusal::Refused))
+        }
+
+        fn has_arrived(
+            &self,
+            _sender: crate::wire::WirePublicKey,
+            _transfer: crate::wire::MessageId,
+        ) -> bool {
+            false
+        }
+
         fn receive_introduce(
             &self,
             _sender: crate::wire::WirePublicKey,
@@ -10406,6 +10438,22 @@ pub(super) mod tests {
 
         fn receive_message(&self, _sender: crate::wire::WirePublicKey, message: Message) -> bool {
             self.queued.lock().unwrap().push(message);
+            false
+        }
+
+        fn receive_file(
+            &self,
+            _sender: crate::wire::WirePublicKey,
+            _file: crate::wire::SentFile,
+        ) -> impl Future<Output = Result<bool, AckRefusal>> + Send {
+            std::future::ready(Err(AckRefusal::Refused))
+        }
+
+        fn has_arrived(
+            &self,
+            _sender: crate::wire::WirePublicKey,
+            _transfer: crate::wire::MessageId,
+        ) -> bool {
             false
         }
 

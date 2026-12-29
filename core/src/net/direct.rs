@@ -46,10 +46,6 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(3000);
 const RESET_CODE_OVER_WIRE_LIMIT: u32 = 1;
 const RESET_CODE_READ_TIMEOUT: u32 = 2;
 const RESET_CODE_UNANSWERED: u32 = 3;
-/// What an acknowledgement gives as its reason where its sender could not write the file.
-const NOT_WRITTEN_REASON: &str = "not_written";
-/// What the events file writes of a refusal for a reason that estafette does not write.
-const UNLISTED_REASON: &str = "unlisted";
 pub(crate) const SUPERSEDED_CONNECTION_CLOSE_CODE: u32 = 410;
 pub(crate) const SUPERSEDED_CONNECTION_CLOSE_REASON: &[u8] = b"superseded";
 const HEARING_SAMPLES_PER_KEEP_ALIVE: u32 = 2;
@@ -82,19 +78,15 @@ pub trait DirectHost: Send + Sync + 'static {
     /// Applies the Message rows of spec 3.8 to the sender, enqueues the validated message in the inbox, and returns whether an inbox client was attached as it was enqueued.
     fn receive_message(&self, sender: wire::WirePublicKey, message: Message) -> bool;
 
-    /// Applies the Message rows of spec 3.8 to the sender, keeps the validated file and tells the inbox of it, and returns whether an inbox client is attached then, or why the file is not kept, as it never is by a node that keeps none.
+    /// Applies the Message rows of spec 3.8 to the sender, keeps the validated file and tells the inbox of it, and returns whether an inbox client is attached then, or why the file is not kept.
     fn receive_file(
         &self,
-        _sender: wire::WirePublicKey,
-        _file: SentFile,
-    ) -> impl Future<Output = Result<bool, AckRefusal>> + Send {
-        std::future::ready(Err(AckRefusal::Refused))
-    }
+        sender: wire::WirePublicKey,
+        file: SentFile,
+    ) -> impl Future<Output = Result<bool, AckRefusal>> + Send;
 
     /// Whether a Message or a file of the id has arrived from the sender before, as far as this node remembers.
-    fn has_arrived(&self, _sender: wire::WirePublicKey, _transfer: wire::MessageId) -> bool {
-        false
-    }
+    fn has_arrived(&self, sender: wire::WirePublicKey, transfer: wire::MessageId) -> bool;
 
     /// Applies the Introduce rows of spec 3.8 to the sender and answers with this node's own introduction.
     fn receive_introduce(
@@ -730,40 +722,44 @@ pub enum ConnectionSource {
     Dialed,
 }
 
-/// Why an acknowledgement refuses a Message or a file, as one of the reasons estafette writes or another by none.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AckRefusal {
-    TooLarge,
-    Refused,
-    NotWritten,
-    Unlisted,
-}
-
-impl AckRefusal {
-    /// The refusal named by the reason of an acknowledgement.
-    pub(crate) fn of(reason: Option<&str>) -> Self {
-        [Self::TooLarge, Self::Refused, Self::NotWritten]
-            .into_iter()
-            .find(|refusal| reason == Some(refusal.word()))
-            .unwrap_or(Self::Unlisted)
-    }
-
-    /// The word an acknowledgement and the events file write the refusal as.
-    pub(crate) const fn word(self) -> &'static str {
-        match self {
-            Self::TooLarge => ErrorCode::TooLarge.code(),
-            Self::Refused => ErrorCode::Refused.code(),
-            Self::NotWritten => NOT_WRITTEN_REASON,
-            Self::Unlisted => UNLISTED_REASON,
+/// Declares the refusals of an acknowledgement, each with the word it is written as, so that every one that is written is read too.
+macro_rules! declared_refusals {
+    ($($refusal:ident => $word:expr),+ $(,)?) => {
+        /// Why an acknowledgement of estafette refuses a Message or a file.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum AckRefusal {
+            $($refusal),+
         }
-    }
+
+        impl AckRefusal {
+            /// The refusal that the reason of an acknowledgement names, none for a reason that estafette does not write.
+            pub(crate) fn of(reason: Option<&str>) -> Option<Self> {
+                [$(Self::$refusal),+]
+                    .into_iter()
+                    .find(|refusal| reason == Some(refusal.word()))
+            }
+
+            /// The word an acknowledgement and the events file write the refusal as.
+            pub(crate) const fn word(self) -> &'static str {
+                match self {
+                    $(Self::$refusal => $word),+
+                }
+            }
+        }
+    };
 }
 
-/// How a request this node sent ended: acknowledged, acknowledged as a refused Message or file, or failed.
+declared_refusals! {
+    TooLarge => ErrorCode::TooLarge.code(),
+    Refused => ErrorCode::Refused.code(),
+    NotWritten => "not_written",
+}
+
+/// How a request this node sent ended: acknowledged, acknowledged as a refused Message or file, with why where estafette writes that reason, or failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SentOutcome {
     Acknowledged,
-    Refused(AckRefusal),
+    Refused(Option<AckRefusal>),
     Failed(DirectError),
 }
 
@@ -778,11 +774,11 @@ impl SentOutcome {
     }
 }
 
-/// How a request this node served ended: answered, answered as a refused Message or file, or left unanswered.
+/// How a request this node served ended: answered, answered as a refused Message or file, with why where estafette writes that reason, or left unanswered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServedOutcome {
     Answered,
-    Refused(AckRefusal),
+    Refused(Option<AckRefusal>),
     Unanswered(StreamEnd),
 }
 
@@ -2331,6 +2327,18 @@ pub(crate) mod tests {
             attached_at_delivery
         }
 
+        fn receive_file(
+            &self,
+            _sender: wire::WirePublicKey,
+            _file: wire::SentFile,
+        ) -> impl Future<Output = Result<bool, AckRefusal>> + Send {
+            std::future::ready(Err(AckRefusal::Refused))
+        }
+
+        fn has_arrived(&self, _sender: wire::WirePublicKey, _transfer: wire::MessageId) -> bool {
+            false
+        }
+
         fn receive_introduce(
             &self,
             sender: wire::WirePublicKey,
@@ -3685,6 +3693,18 @@ pub(crate) mod tests {
         fn receive_message(&self, _sender: wire::WirePublicKey, _message: Message) -> bool {
             self.clock
                 .move_forward(Duration::from_millis(SERVER_HANDLING_MS));
+            false
+        }
+
+        fn receive_file(
+            &self,
+            _sender: wire::WirePublicKey,
+            _file: wire::SentFile,
+        ) -> impl Future<Output = Result<bool, AckRefusal>> + Send {
+            std::future::ready(Err(AckRefusal::Refused))
+        }
+
+        fn has_arrived(&self, _sender: wire::WirePublicKey, _transfer: wire::MessageId) -> bool {
             false
         }
 
@@ -5699,6 +5719,18 @@ pub(crate) mod tests {
 
         fn receive_message(&self, sender: wire::WirePublicKey, message: Message) -> bool {
             self.recording.receive_message(sender, message)
+        }
+
+        fn receive_file(
+            &self,
+            _sender: wire::WirePublicKey,
+            _file: wire::SentFile,
+        ) -> impl Future<Output = Result<bool, AckRefusal>> + Send {
+            std::future::ready(Err(AckRefusal::Refused))
+        }
+
+        fn has_arrived(&self, _sender: wire::WirePublicKey, _transfer: wire::MessageId) -> bool {
+            false
         }
 
         fn receive_introduce(
@@ -7786,7 +7818,8 @@ pub(crate) mod tests {
     const SPEC_TOO_LARGE_CODE: &str = "too_large";
     const SPEC_REFUSED_CODE: &str = "refused";
     const UNLISTED_REFUSAL_REASON: &str = "a reason estafette never writes";
-    const ACK_REFUSALS_APART: usize = 3;
+    const SPEC_NOT_WRITTEN_CODE: &str = "not_written";
+    const ACK_REFUSALS_APART: usize = 4;
     const SERVED_OUTCOMES_APART: usize = 2;
     const ACK_READ_FAILURES_APART: usize = 3;
     const UNANSWERED_RESET_CODE: u32 = 3;
@@ -7802,32 +7835,32 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn observability_decision_9_an_acknowledgements_reason_is_read_as_a_code_estafette_writes_or_as_unlisted()
+    fn observability_decision_9_an_acknowledgements_reason_is_read_as_one_that_estafette_writes_or_as_none()
      {
         let cases = [
-            (Some(SPEC_TOO_LARGE_CODE), AckRefusal::TooLarge),
-            (Some(SPEC_REFUSED_CODE), AckRefusal::Refused),
-            (Some(UNLISTED_REFUSAL_REASON), AckRefusal::Unlisted),
-            (None, AckRefusal::Unlisted),
+            (Some(SPEC_TOO_LARGE_CODE), Some(AckRefusal::TooLarge)),
+            (Some(SPEC_REFUSED_CODE), Some(AckRefusal::Refused)),
+            (Some(SPEC_NOT_WRITTEN_CODE), Some(AckRefusal::NotWritten)),
+            (Some(UNLISTED_REFUSAL_REASON), None),
+            (None, None),
         ];
 
         assert_each_arm(&cases, |reason| AckRefusal::of(*reason), ACK_REFUSALS_APART);
     }
 
     #[test]
-    fn observability_decision_9_every_reason_but_the_two_codes_estafette_writes_reads_as_unlisted()
-    {
-        let named = [SPEC_TOO_LARGE_CODE, SPEC_REFUSED_CODE];
+    fn observability_decision_9_every_reason_that_estafette_does_not_write_reads_as_none() {
+        let named = [
+            SPEC_TOO_LARGE_CODE,
+            SPEC_REFUSED_CODE,
+            SPEC_NOT_WRITTEN_CODE,
+        ];
         for case in 0..CATCH_ALL_CASES {
             let reason = text_beside(&named, &mut Draws::seeded(case));
             if named.contains(&reason.as_str()) {
                 continue;
             }
-            assert_eq!(
-                AckRefusal::of(Some(&reason)),
-                AckRefusal::Unlisted,
-                "reason {reason:?}"
-            );
+            assert_eq!(AckRefusal::of(Some(&reason)), None, "reason {reason:?}");
         }
     }
 
@@ -7838,12 +7871,9 @@ pub(crate) mod tests {
             (message_ack(true, None), SentOutcome::Acknowledged),
             (
                 message_ack(false, Some(SPEC_TOO_LARGE_CODE)),
-                SentOutcome::Refused(AckRefusal::TooLarge),
+                SentOutcome::Refused(Some(AckRefusal::TooLarge)),
             ),
-            (
-                message_ack(false, None),
-                SentOutcome::Refused(AckRefusal::Unlisted),
-            ),
+            (message_ack(false, None), SentOutcome::Refused(None)),
         ];
 
         assert_each_arm(&cases, SentOutcome::of_message_ack, cases.len());
@@ -7858,7 +7888,7 @@ pub(crate) mod tests {
             ),
             (
                 Response::MessageAck(message_ack(false, Some(SPEC_REFUSED_CODE))),
-                ServedOutcome::Refused(AckRefusal::Refused),
+                ServedOutcome::Refused(Some(AckRefusal::Refused)),
             ),
             (
                 Response::ProbeAck(ProbeAck {

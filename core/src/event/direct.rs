@@ -4,14 +4,16 @@ use serde_json::Value;
 use super::transport::connection_field;
 use super::{AreaEvent, CODE_FIELD, EventFields, KIND_FIELD, OUTCOME_FIELD, message_field};
 use crate::net::direct::{
-    ConnectionSource, DirectError, RequestSummary, SentOutcome, SentRequest, ServedOutcome,
-    ServedRequest, StreamEnd, TransferSummary,
+    AckRefusal, ConnectionSource, DirectError, RequestSummary, SentOutcome, SentRequest,
+    ServedOutcome, ServedRequest, StreamEnd, TransferSummary,
 };
 use crate::net::endpoint::LocationKind;
 use crate::transfer::TransferKind;
 
 const CONNECTION_SOURCE_FIELD: &str = "connection_source";
 const ERROR_FIELD: &str = "error";
+/// What stands for a refusal for a reason that estafette does not write.
+const UNLISTED_REASON: &str = "unlisted";
 const ELAPSED_FIELD: &str = "elapsed_ms";
 const BYTES_FIELD: &str = "bytes";
 const SECOND_TRY_FIELD: &str = "second_try";
@@ -191,7 +193,7 @@ fn sent_outcome_fields(outcome: &SentOutcome) -> EventFields {
         SentOutcome::Acknowledged => vec![(OUTCOME_FIELD, Value::from("acknowledged"))],
         SentOutcome::Refused(refusal) => vec![
             (OUTCOME_FIELD, Value::from("refused")),
-            (CODE_FIELD, Value::from(refusal.word())),
+            (CODE_FIELD, Value::from(refusal_text(*refusal))),
         ],
         SentOutcome::Failed(failure) => vec![
             (OUTCOME_FIELD, Value::from("failed")),
@@ -206,13 +208,18 @@ fn served_outcome_fields(outcome: ServedOutcome) -> EventFields {
         ServedOutcome::Answered => vec![(OUTCOME_FIELD, Value::from("answered"))],
         ServedOutcome::Refused(refusal) => vec![
             (OUTCOME_FIELD, Value::from("refused")),
-            (CODE_FIELD, Value::from(refusal.word())),
+            (CODE_FIELD, Value::from(refusal_text(refusal))),
         ],
         ServedOutcome::Unanswered(end) => vec![
             (OUTCOME_FIELD, Value::from("unanswered")),
             (ERROR_FIELD, Value::from(stream_end_text(end))),
         ],
     }
+}
+
+/// Why a Message or a file was refused, as the events file writes it.
+fn refusal_text(refusal: Option<AckRefusal>) -> &'static str {
+    refusal.map_or(UNLISTED_REASON, AckRefusal::word)
 }
 
 /// Why a sent request failed, as the events file writes it.
@@ -249,7 +256,6 @@ mod tests {
     use crate::each_arm::assert_each_arm;
     use crate::event::test_fixtures::ENCODE_FAILURE_ONE_BYTE_PAST_THE_WIRE_LIMIT;
     use crate::event::{Event, ShortId, write_run_record};
-    use crate::net::direct::AckRefusal;
     use crate::payload::OpenError;
 
     const PEER_KEY_BYTE: u8 = 7;
@@ -368,13 +374,13 @@ mod tests {
     #[test]
     fn observability_decision_9_each_refusal_code_is_written_as_the_wire_writes_it() {
         let cases = [
-            (AckRefusal::TooLarge, "too_large"),
-            (AckRefusal::Refused, "refused"),
-            (AckRefusal::NotWritten, "not_written"),
-            (AckRefusal::Unlisted, "unlisted"),
+            (Some(AckRefusal::TooLarge), "too_large"),
+            (Some(AckRefusal::Refused), "refused"),
+            (Some(AckRefusal::NotWritten), "not_written"),
+            (None, "unlisted"),
         ];
 
-        assert_each_arm(&cases, |refusal| refusal.word(), cases.len());
+        assert_each_arm(&cases, |refusal| refusal_text(*refusal), cases.len());
     }
 
     #[test]
@@ -427,7 +433,7 @@ mod tests {
                 vec![("outcome", Value::from("acknowledged"))],
             ),
             (
-                SentOutcome::Refused(AckRefusal::TooLarge),
+                SentOutcome::Refused(Some(AckRefusal::TooLarge)),
                 vec![
                     ("outcome", Value::from("refused")),
                     ("code", Value::from("too_large")),
@@ -454,21 +460,21 @@ mod tests {
                 vec![("outcome", Value::from("answered"))],
             ),
             (
-                ServedOutcome::Refused(AckRefusal::TooLarge),
+                ServedOutcome::Refused(Some(AckRefusal::TooLarge)),
                 vec![
                     ("outcome", Value::from("refused")),
                     ("code", Value::from("too_large")),
                 ],
             ),
             (
-                ServedOutcome::Refused(AckRefusal::Refused),
+                ServedOutcome::Refused(Some(AckRefusal::Refused)),
                 vec![
                     ("outcome", Value::from("refused")),
                     ("code", Value::from("refused")),
                 ],
             ),
             (
-                ServedOutcome::Refused(AckRefusal::Unlisted),
+                ServedOutcome::Refused(None),
                 vec![
                     ("outcome", Value::from("refused")),
                     ("code", Value::from("unlisted")),
