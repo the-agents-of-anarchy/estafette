@@ -31,6 +31,8 @@ const COMMAND_LINE_SETTINGS_NAME: &str = "--settings on Claude Code's command li
 const UNREADABLE_FILE_NOTE: &str = "(the file cannot be read)";
 const UNEXPECTED_JSON_NOTE: &str = "does not hold the JSON expected of it";
 const OPEN_A_NEW_SESSION_ADVICE: &str = "a bridge starts only with a session, so open a new one";
+const NO_BRIDGE_RUNS: &str = "no bridge runs for this session";
+const START_THE_BRIDGE_AS_A_CHILD_ADVICE: &str = "it is not, so a session that skips permission prompts holds its messages for approval and drops them after five minutes without it, though their senders read `delivered`; update the plugin with `claude plugin marketplace update estafette` and `claude plugin update estafette@estafette`, or, if you wrote the hook yourself, write it as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand has it, and open a new session";
 const UPDATE_CLAUDE_CODE_ADVICE: &str = "Claude Code gives it no messaging socket that a bridge can use, which needs Claude Code 2.1.228 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched; if yours is older, update it and open a new session, and if it is not, `/status` gives the reason under `Peer address`";
 const ACCEPT_VALUE: &str = "accept";
 const HOLD_VALUE: &str = "hold";
@@ -58,6 +60,7 @@ const PATH_SEPARATOR: char = '/';
 enum Check {
     HookInstalled,
     BridgeRunning,
+    BridgeIsAChild,
     SocketPathExists,
     NoRefuseApplies,
     BinaryProcessFound,
@@ -75,6 +78,7 @@ enum Verdict {
 pub struct DoctorReport {
     hook_installed: Verdict,
     bridge_running: Verdict,
+    bridge_is_a_child: Verdict,
     socket_path_exists: Verdict,
     no_refuse_applies: Verdict,
     binary_process_found: Verdict,
@@ -89,16 +93,18 @@ impl DoctorReport {
         match check {
             Check::HookInstalled => &self.hook_installed,
             Check::BridgeRunning => &self.bridge_running,
+            Check::BridgeIsAChild => &self.bridge_is_a_child,
             Check::SocketPathExists => &self.socket_path_exists,
             Check::NoRefuseApplies => &self.no_refuse_applies,
             Check::BinaryProcessFound => &self.binary_process_found,
         }
     }
 
-    const fn verdicts_in_report_order(&self) -> [(Check, &Verdict); 5] {
+    const fn verdicts_in_report_order(&self) -> [(Check, &Verdict); 6] {
         let Self {
             hook_installed,
             bridge_running,
+            bridge_is_a_child,
             socket_path_exists,
             no_refuse_applies,
             binary_process_found,
@@ -107,6 +113,7 @@ impl DoctorReport {
         [
             (Check::HookInstalled, hook_installed),
             (Check::BridgeRunning, bridge_running),
+            (Check::BridgeIsAChild, bridge_is_a_child),
             (Check::SocketPathExists, socket_path_exists),
             (Check::NoRefuseApplies, no_refuse_applies),
             (Check::BinaryProcessFound, binary_process_found),
@@ -127,6 +134,7 @@ impl fmt::Display for Check {
         formatter.write_str(match self {
             Self::HookInstalled => "hook installed",
             Self::BridgeRunning => "bridge process runs for this session",
+            Self::BridgeIsAChild => "bridge is a child of Claude Code",
             Self::SocketPathExists => "socket path exists",
             Self::NoRefuseApplies => "settings let messages in",
             Self::BinaryProcessFound => "binary process found",
@@ -217,6 +225,10 @@ pub fn run_doctor(
                 inputs.inside_claude_code && !inputs.bridge_has_session_access,
                 inputs.bridge_refusal.as_deref(),
             ),
+            Err(cause) => Verdict::Failed(cause.clone()),
+        },
+        bridge_is_a_child: match &listing {
+            Ok(entries) => judge_bridge_is_a_child(harness_pid, entries),
             Err(cause) => Verdict::Failed(cause.clone()),
         },
         socket_path_exists: judge_socket_path_exists(
@@ -508,29 +520,45 @@ fn judge_bridge_running(
     } else {
         bridge_refusal.unwrap_or(OPEN_A_NEW_SESSION_ADVICE)
     };
-    Verdict::Failed(format!("no bridge runs for this session: {cause}"))
+    Verdict::Failed(format!("{NO_BRIDGE_RUNS}: {cause}"))
 }
 
-/// Collects the pids of every ancestor of a process, ending on a cyclic table.
-fn ancestor_pids(pid: Pid, entries: &[ProcessEntry]) -> BTreeSet<Pid> {
-    let mut ancestors = BTreeSet::new();
+/// Judges whether every bridge of the harness process stands beneath it, since Claude Code never holds what its own child sends.
+fn judge_bridge_is_a_child(harness_pid: Option<Pid>, entries: &[ProcessEntry]) -> Verdict {
+    let Some(harness_pid) = harness_pid else {
+        return Verdict::Failed(NO_BRIDGE_RUNS.to_owned());
+    };
+    let every_bridge_is_a_child = entries
+        .iter()
+        .filter(|entry| served_harness_pid(entry) == Some(harness_pid))
+        .all(|bridge| ancestor_pids(bridge.pid, entries).contains(&harness_pid));
+    if every_bridge_is_a_child {
+        Verdict::Passed
+    } else {
+        Verdict::Failed(START_THE_BRIDGE_AS_A_CHILD_ADVICE.to_owned())
+    }
+}
+
+/// Lists the pids of the ancestors of a process, nearest first, ending on a cyclic table.
+fn ancestor_pids(pid: Pid, entries: &[ProcessEntry]) -> Vec<Pid> {
+    let mut ancestors = Vec::new();
     let mut current = pid;
-    while let Some(parent) = entries.iter().find(|entry| entry.pid == current) {
-        if !ancestors.insert(parent.parent_pid) {
+    while let Some(child) = entries.iter().find(|entry| entry.pid == current) {
+        if ancestors.contains(&child.parent_pid) {
             break;
         }
-        current = parent.parent_pid;
+        ancestors.push(child.parent_pid);
+        current = child.parent_pid;
     }
     ancestors
 }
 
-/// Finds the harness pid a running bridge serves that is an ancestor of this process.
+/// Finds the nearest ancestor of this process that a running bridge serves.
 fn harness_of_bridge_for_session(own_pid: Pid, entries: &[ProcessEntry]) -> Option<Pid> {
-    let ancestors = ancestor_pids(own_pid, entries);
-    entries
-        .iter()
-        .filter_map(served_harness_pid)
-        .find(|harness_pid| ancestors.contains(harness_pid))
+    let served: BTreeSet<Pid> = entries.iter().filter_map(served_harness_pid).collect();
+    ancestor_pids(own_pid, entries)
+        .into_iter()
+        .find(|ancestor| served.contains(ancestor))
 }
 
 /// Names the pid of every bridge process of the harness process other than this one.
@@ -1151,6 +1179,77 @@ mod tests {
         ));
     }
 
+    fn bridge_of(harness_pid: &str, pid: u32, parent_pid: u32) -> ProcessEntry {
+        ProcessEntry::from_plain_values(
+            pid,
+            parent_pid,
+            "/opt/bin/estafette-bridge-claude",
+            &["run", harness_pid],
+        )
+    }
+
+    fn child_verdict_among(entries: Vec<ProcessEntry>) -> Verdict {
+        doctor_report(&inputs_without_any_wiring(), &FixedProcessTable(entries))
+            .verdict(Check::BridgeIsAChild)
+            .clone()
+    }
+
+    #[test]
+    fn the_doctor_passes_a_bridge_at_any_depth_beneath_its_claude_code_and_fails_the_session_that_has_another()
+     {
+        let shell_of_a_hook =
+            ProcessEntry::from_plain_values(600, 100, "/bin/sh", &["-c", "estafette.sh"]);
+        for (beside_the_doctor, is_a_child) in [
+            (vec![bridge_of("100", 700, 100)], true),
+            (vec![shell_of_a_hook, bridge_of("100", 700, 600)], true),
+            (vec![bridge_of("100", 700, 1)], false),
+            (
+                vec![bridge_of("100", 700, 100), bridge_of("100", 701, 1)],
+                false,
+            ),
+            (
+                vec![bridge_of("100", 700, 100), bridge_of("999", 701, 1)],
+                true,
+            ),
+        ] {
+            let mut entries = session_with_doctor_beneath_harness_100();
+            entries.extend(beside_the_doctor);
+
+            assert_eq!(
+                child_verdict_among(entries.clone()) == Verdict::Passed,
+                is_a_child,
+                "{entries:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_doctor_judges_no_child_where_no_bridge_runs() {
+        assert_eq!(
+            child_verdict_among(session_with_doctor_beneath_harness_100()),
+            Verdict::Failed("no bridge runs for this session".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_doctor_of_a_session_within_a_session_judges_the_bridge_of_its_own() {
+        let mut entries = vec![
+            ProcessEntry::from_plain_values(50, 1, "/usr/bin/claude", &[]),
+            bridge_of("50", 60, 1),
+        ];
+        entries.extend(session_with_doctor_beneath_harness_100());
+        entries.retain(|entry| entry.pid != Pid(100));
+        entries.push(ProcessEntry::from_plain_values(
+            100,
+            50,
+            "/usr/bin/claude",
+            &[],
+        ));
+        entries.push(bridge_of("100", 700, 100));
+
+        assert_eq!(child_verdict_among(entries), Verdict::Passed);
+    }
+
     const REFUSING_SETTINGS: &str = r#"{"crossSessionInbound":"refuse"}"#;
     const ACCEPTING_SETTINGS: &str = r#"{"crossSessionInbound":"accept"}"#;
 
@@ -1165,7 +1264,7 @@ mod tests {
         let mut entries = session_with_doctor_beneath_harness_100();
         entries.push(ProcessEntry::from_plain_values(
             700,
-            1,
+            100,
             "/opt/bin/estafette-bridge-claude",
             &["run", "100"],
         ));
@@ -1220,6 +1319,10 @@ mod tests {
         let cause = "ps printed a line it cannot read".to_owned();
         assert_eq!(
             report.verdict(Check::BridgeRunning),
+            &Verdict::Failed(cause.clone())
+        );
+        assert_eq!(
+            report.verdict(Check::BridgeIsAChild),
             &Verdict::Failed(cause.clone())
         );
         assert_eq!(
@@ -1606,6 +1709,7 @@ mod tests {
             report.to_string(),
             "ok    hook installed\n\
              ok    bridge process runs for this session\n\
+             ok    bridge is a child of Claude Code\n\
              FAIL  socket path exists: CLAUDE_CODE_MESSAGING_SOCKET is not set: this session has no messaging socket\n\
              ok    settings let messages in\n\
              ok    binary process found\n\
@@ -2009,7 +2113,7 @@ mod tests {
                     )
                 })
                 .collect();
-            let ancestors = ancestor_pids(Pid(0), &entries);
+            let ancestors = BTreeSet::from_iter(ancestor_pids(Pid(0), &entries));
             let parents: BTreeSet<Pid> = entries.iter().map(|entry| entry.parent_pid).collect();
             assert!(ancestors.is_subset(&parents), "seed {seed}");
             let first_parent = entries.first().map(|entry| entry.parent_pid);

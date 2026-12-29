@@ -55,7 +55,7 @@ mod telling_ps;
 
 const NETWORK: &str = "lab";
 const CARD: &str = "ana";
-const DOCTOR_CHECK_COUNT: usize = 5;
+const DOCTOR_CHECK_COUNT: usize = 6;
 /// The event a later bridge of a session records as it leaves the session to the one that serves it.
 const ALREADY_SERVED_EVENT: &str = "process.already_served";
 /// The event the bridge records when it connects to a member's inbox.
@@ -245,6 +245,7 @@ fn spec_3_12_the_doctor_fails_the_checks_of_the_process_table_with_the_cause_whe
     );
     for check in [
         "bridge process runs for this session",
+        "bridge is a child of Claude Code",
         "binary process found",
     ] {
         let line = format!(
@@ -2758,6 +2759,22 @@ impl StandInSession {
         Ok(())
     }
 
+    /// What the doctor, run in the session, says of the check.
+    fn told_by_the_doctor_of(&mut self, check: &str) -> Result<String, String> {
+        self.hooks
+            .as_mut()
+            .ok_or("the session has ended")
+            .and_then(|hooks| {
+                writeln!(hooks, "waited-for\n{BRIDGE_PROGRAM} doctor")
+                    .map_err(|_closed| "the session is gone")
+            })?;
+        let read = self.read_by_the_model_up_to_the_first_prompt()?;
+        read.lines()
+            .find(|line| line.contains(check))
+            .map(str::to_owned)
+            .ok_or(read)
+    }
+
     /// What the model has read once the hooks let the session go on to its first prompt.
     fn read_by_the_model_up_to_the_first_prompt(&mut self) -> Result<String, String> {
         let read_file = self.fixture.root.join(WHAT_THE_MODEL_READS);
@@ -2893,6 +2910,39 @@ fn the_bridge_that_a_shipped_hook_starts_is_a_child_of_its_claude_code() {
                 .all(|parents| parents.contains(&session.pid())),
             "a bridge has the parents {parents:?} and not Claude Code, {}, started by {shipped_file}",
             session.pid()
+        );
+    }
+}
+
+/// The hook that 0.4.0 has a person write, after which the bridge is nobody's child.
+const HOOK_BY_HAND_OF_0_4_0: &str = r#"{"hooks": {"SessionStart": [{"matcher": "startup|resume|fork", "hooks": [{"type": "command", "command": "nohup estafette-bridge-claude run \"$PPID\" >/dev/null 2>&1 </dev/null &"}]}]}}"#;
+
+#[test]
+fn the_doctor_passes_a_bridge_beneath_its_claude_code_and_fails_any_other_with_what_follows_and_what_to_do()
+ {
+    for (hooks, told) in [
+        (
+            SHIPPED_PLUGIN_HOOKS,
+            "ok    bridge is a child of Claude Code",
+        ),
+        (
+            SHIPPED_HOOK_BY_HAND,
+            "ok    bridge is a child of Claude Code",
+        ),
+        (
+            HOOK_BY_HAND_OF_0_4_0,
+            "FAIL  bridge is a child of Claude Code: it is not, so a session that skips permission prompts holds its messages for approval and drops them after five minutes without it, though their senders read `delivered`; update the plugin with `claude plugin marketplace update estafette` and `claude plugin update estafette@estafette`, or, if you wrote the hook yourself, write it as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand has it, and open a new session",
+        ),
+    ] {
+        let mut session = StandInSession::with_the_hooks_of(hooks).unwrap();
+        session.starts_by(NEW_SESSION).unwrap();
+        wait_until_the_bridge_serves(&session.fixture, session.pid()).unwrap();
+
+        assert_eq!(
+            session
+                .told_by_the_doctor_of("child of Claude Code")
+                .unwrap(),
+            told
         );
     }
 }
