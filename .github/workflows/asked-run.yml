@@ -45,13 +45,13 @@ jobs:
                           notices_of_a_job=$((notices_of_a_step / $(wc -l <<<"$failed")))
                           status=0
                           while IFS=$'\t' read -r job ended name step; do
-                              log="$(gh api "$actions/jobs/$job/logs" 2>&1)" || status=1
+                              log="$(gh api "$actions/jobs/$job/logs" --allow-escape-sequences 2>&1)" || status=1
                               parts="$(mktemp -d)"
-                              awk -v ended="${ended%Z}" '
+                              <<<"$log" LC_ALL=C sed -E 's#\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[ -/]*[0-~])?|^\xef\xbb\xbf|\r##g' | awk -v ended="${ended%Z}" '
                                   /^[0-9]+-/ && substr($0, 1, length(ended)) > ended { exit }
                                   { sub(/^[0-9-]+T[0-9:.]+Z /, ""); kept[++count] = $0; if (/##\[error\]/) error = count }
                                   END { if (error) count = error; for (i = 1; i <= count; i++) print kept[i] }
-                              ' <<<"$log" | fold -b -w "$((bytes_of_a_notice - 1))" | tac | split -C "$bytes_of_a_notice" - "$parts/"
+                              ' | fold -b -w "$((bytes_of_a_notice - 1))" | tac | split -C "$bytes_of_a_notice" - "$parts/"
                               for part in $(ls "$parts" | head -n "$((notices_of_a_job > 0 ? notices_of_a_job : 1))" | tac); do
                                   say "${name:0:characters_of_a_name} / ${step:0:characters_of_a_name}"$'\n'"$(tac "$parts/$part")"
                               done
