@@ -1283,11 +1283,12 @@ struct InHand {
     leaving: Leaving,
 }
 
-/// A request that went over a connection: which, whether it was held, and its valid response or why none came.
+/// A request that went over a connection: which, whether it was held, whether this side closed it for a gone process before the request ended, and its valid response or why none came.
 struct CarriedRequest {
     connection: WeakConnectionHandle,
     connection_id: ConnectionId,
     source: ConnectionSource,
+    closed_for_a_gone_process: bool,
     response: Result<Response, DirectError>,
 }
 
@@ -1577,6 +1578,7 @@ impl DirectClient {
                 connection,
                 connection_id,
                 source,
+                closed_for_a_gone_process: _,
                 response,
             }) => {
                 let acknowledged = response.and_then(acknowledgement_of);
@@ -1622,7 +1624,7 @@ impl DirectClient {
         )
     }
 
-    /// Sends the request over the held or a freshly dialed connection and returns the valid response when it is due, and says which connection carried it, or why none was in hand; a Message whose receiver's process was found gone meanwhile, or whose connection ended after it was held for an earlier request or by a rebind of this session, is sent once more; a question that a leaving session refused is put once more where a later session is held.
+    /// Sends the request over the held or a freshly dialed connection and returns the valid response when it is due, and says which connection carried it, or why none was in hand; a Message whose receiver's process was found gone meanwhile, or whose connection ended after it was held for an earlier request or by a rebind of this session, is sent once more; a question that a leaving session refused is put once more where a later session is held, but not one whose connection this side closed for a gone process, since a dial right then would close the living process's connections too.
     async fn exchange_over_a_connection(
         &self,
         to: EndpointId,
@@ -1645,9 +1647,8 @@ impl DirectClient {
                     )
                     .await?;
                 let ack_due = ack_due_from_now();
-                let receiver_end = self.register.process_end_of(&connected.connection);
                 let first = self.carried(to, &sealed, connected, ack_due).await;
-                let receiver_is_gone = first.response.is_err() && receiver_end.is_told();
+                let receiver_is_gone = first.response.is_err() && first.closed_for_a_gone_process;
                 let was_held = first.source == ConnectionSource::Held;
                 if receiver_is_gone
                     || (first.lost_its_connection() && (was_held || has_a_rebind_begun(&endpoint)))
@@ -1669,7 +1670,8 @@ impl DirectClient {
                 let first = self
                     .carried(to, &seal(question.request())?, connected, ack_due)
                     .await;
-                let was_turned_away = first.was_refused() || first.lost_its_connection();
+                let was_turned_away = first.was_refused()
+                    || (first.lost_its_connection() && !first.closed_for_a_gone_process);
                 if !(was_turned_away && second_try.take()) {
                     return Ok(first);
                 }
@@ -1706,11 +1708,13 @@ impl DirectClient {
         }: InHand,
         ack_due: Option<Instant>,
     ) -> CarriedRequest {
+        let process_end = self.register.process_end_of(&connection);
         let response = self.round_trip(&connection, leaving, sealed, ack_due).await;
         let carried = CarriedRequest {
             connection: connection.weak_handle(),
             connection_id: ConnectionId::of(&connection),
             source,
+            closed_for_a_gone_process: process_end.is_told(),
             response,
         };
         if carried.response.is_err() || carried.was_refused() {
