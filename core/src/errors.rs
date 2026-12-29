@@ -452,7 +452,7 @@ impl ErrorCode {
             )),
             Self::FileNotSent(refusal) => Cow::Owned(refusal.to_string()),
             Self::FileNotWritten => Cow::Borrowed(
-                "That member's estafette could not write the file on its machine, so it does not have it. Tell that member by `send`, and send the file again once its disk takes it.",
+                "That member's estafette could not write the file on its machine, so it does not have it. Tell that member by `send`, and send the file again once that is mended.",
             ),
             Self::BadRequest { fault } => Cow::Owned(fault.clone()),
             Self::AlreadyJoined { name } => Cow::Owned(already_joined_message(name)),

@@ -164,7 +164,7 @@ const DISTURBERS_OF_A_LINE: [char; 9] = [
     '\u{2069}',
 ];
 /// What a sender is told of a file that its receiver could not write (point 9).
-const NOT_WRITTEN: &str = "That member's estafette could not write the file on its machine, so it does not have it. Tell that member by `send`, and send the file again once its disk takes it.";
+const NOT_WRITTEN: &str = "That member's estafette could not write the file on its machine, so it does not have it. Tell that member by `send`, and send the file again once that is mended.";
 /// The most bytes of a file that goes to a member (point 5).
 const SPEC_FILE_LIMIT_BYTES: u64 = 1_048_576;
 /// What the refusal of a send that was not tried begins with.
