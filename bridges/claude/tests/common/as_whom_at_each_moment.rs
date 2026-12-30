@@ -550,7 +550,11 @@ impl Cell {
             (
                 "the network of an earlier `ESTAFETTE_INVITATION`",
                 "may be",
-                "with that invitation again",
+                if self.person.network_named().is_some() {
+                    "with that invitation again and without `ESTAFETTE_NETWORK`"
+                } else {
+                    "with that invitation again"
+                },
             )
         };
         let leads_to = |variable: &str, network: &str| {

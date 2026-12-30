@@ -515,6 +515,7 @@ tell_a_session_that_it_is_led_to_another_network() {
     kept_network="the network \`$kept_network\`" is_or_may_be='is' way_back='without that variable'
   else
     kept_network='the network of an earlier `ESTAFETTE_INVITATION`' is_or_may_be='may be' way_back='with that invitation again'
+    [ -z "${ESTAFETTE_NETWORK:-}" ] || way_back="$way_back and without \`ESTAFETTE_NETWORK\`"
   fi
   printf 'This conversation was `%s` in %s, and %s; ' "$name" "$kept_network" "$(where_the_person_leads_the_member "$name" "$is_or_may_be" "$(said_of network "$2")")"
   if [ -n "$(said_of joined "$2")" ]; then
