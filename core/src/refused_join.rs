@@ -109,12 +109,12 @@ impl RefusedJoin {
                 | Lack::Port(PortNotHad::NotLetGo(_))
                 | Lack::OpenNetwork { .. },
             ) => EndedBy::ALaterJoin,
-            Self::ForLackOf(
-                Lack::Network(
-                    KeptOut::KeyInvalid(_) | KeptOut::NothingHandedOver | KeptOut::NoNetwork { .. },
-                )
-                | Lack::Key(KeyNotHad::LockNotMade(_)),
-            ) => EndedBy::AnotherVariable,
+            Self::ForLackOf(Lack::Network(
+                KeptOut::KeyInvalid(_) | KeptOut::NothingHandedOver | KeptOut::NoNetwork { .. },
+            )) => EndedBy::AnotherVariable,
+            Self::ForLackOf(Lack::Key(KeyNotHad::LockNotMade(_))) => {
+                EndedBy::ALaterJoinOrAnotherVariable
+            }
             Self::NameInUse(NameInUse::Here(KeySource::Handed))
             | Self::ForLackOf(Lack::Port(PortNotHad::HeldByAnother(_))) => {
                 EndedBy::WhatItSaysItself

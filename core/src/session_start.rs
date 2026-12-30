@@ -131,6 +131,8 @@ pub enum EndedBy {
     AServerStartedAnew,
     /// A server started with another variable, since this one has read its own.
     AnotherVariable,
+    /// A later `join` once the cause is put right, or a server started with another variable.
+    ALaterJoinOrAnotherVariable,
     /// What the refusal itself tells whole.
     WhatItSaysItself,
 }
@@ -144,6 +146,9 @@ impl EndedBy {
             ),
             Self::AnotherVariable => Some(
                 "This server reads its variables once, as it starts: a changed one counts only when it is started again.",
+            ),
+            Self::ALaterJoinOrAnotherVariable => Some(
+                "Once that is put right, call `join` again, without `new`; a changed variable counts only when this server is started again.",
             ),
             Self::ALaterJoin | Self::WhatItSaysItself => None,
         }

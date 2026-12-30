@@ -11,6 +11,7 @@ use crate::judged_once_at_the_start::JUDGED_ONCE_AT_THE_START;
 use crate::key_lock_file::key_lock_file;
 use crate::name_in_use::NAME_IN_USE;
 use crate::no_key_handed::{NO_KEY_HANDED, NO_KEY_HANDED_IN};
+use crate::runtime_directory::runtime_directory_beneath;
 use crate::runtime_directory_without_locks::{
     runtime_directory_without_locks_in, told_of_no_lock_at,
 };
@@ -158,8 +159,11 @@ fn is_met_with_the_key_of_a_session_that_was_closed() {
     });
 }
 
+/// The last sentence of a server on a lock that a join could not make, which the next one tries anew.
+const JOIN_AGAIN_ONCE_PUT_RIGHT: &str = "Once that is put right, call `join` again, without `new`; a changed variable counts only when this server is started again.";
+
 #[test]
-fn is_told_at_its_join_of_a_lock_that_cannot_be_made_and_of_another_runtime_directory() {
+fn is_told_at_its_join_of_a_lock_that_cannot_be_made_and_joins_in_the_same_server_once_it_can() {
     let key = SecretKey::generate();
     let home = Home::with_a_network_and_no_card("key-no-lock")
         .with_the_key_variable_at(&handed_text_of(&key));
@@ -175,7 +179,7 @@ fn is_told_at_its_join_of_a_lock_that_cannot_be_made_and_of_another_runtime_dire
         json!({
             "code": "unreachable",
             "message": format!(
-                "This session did not join: {}. {VARIABLES_READ_ONCE}",
+                "This session did not join: {}. {JOIN_AGAIN_ONCE_PUT_RIGHT}",
                 told_of_no_lock_at(&lock_file)
             )
         })
@@ -183,6 +187,34 @@ fn is_told_at_its_join_of_a_lock_that_cannot_be_made_and_of_another_runtime_dire
     let mut named = home.start_session_beside_the_keeper("named", &[NAME_OPTION, "anna"]);
     named.shake_hands();
     assert_eq!(named.call("peers", &json!({})), refused);
+    fs::remove_dir(&lock_file).unwrap();
+    session.join_as("anna");
+}
+
+#[test]
+fn joins_without_new_as_the_member_that_was_made_for_it_before_its_lock_could_not_be() {
+    let home = Home::with_a_network_and_no_card("key-no-lock-new");
+    let mut session = home.start_session_beside_the_keeper("session", &[]);
+    session.shake_hands();
+    let runtime_directory = runtime_directory_beneath(&home.root);
+    let set_mode = |mode| {
+        fs::set_permissions(&runtime_directory, Permissions::from_mode(mode)).unwrap();
+    };
+    let as_a_new_one = json!({"name": "anna", "new": true});
+
+    set_mode(UNWRITABLE_DIRECTORY_MODE);
+    let refused = session.call("join", &as_a_new_one);
+    set_mode(PRIVATE_DIRECTORY_MODE);
+    let refused_as_no_new_one = session.call("join", &as_a_new_one);
+
+    let told = refused["message"].as_str().unwrap();
+    assert!(told.ends_with(JOIN_AGAIN_ONCE_PUT_RIGHT), "{refused}");
+    assert_eq!(
+        refused_as_no_new_one["code"],
+        json!("card_not_created"),
+        "{refused_as_no_new_one}"
+    );
+    session.join_as("anna");
 }
 
 #[test]
