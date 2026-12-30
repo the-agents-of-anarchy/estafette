@@ -222,8 +222,8 @@ fn network_on_one_machine_decision_6_a_port_or_an_announced_address_is_refused_n
         &["--udp-port", "4242", "--announce", "203.0.113.7:4242"][..],
     ] {
         assert_eq!(
-            network.cause_told_at_a_start_as_amy(&[&asking(&real_keeper()), flags].concat()),
-            REFUSAL,
+            network.told_at_a_start_as_amy(&[&asking(&real_keeper()), flags].concat()),
+            format!("This session did not join: {REFUSAL}."),
             "{flags:?}"
         );
     }

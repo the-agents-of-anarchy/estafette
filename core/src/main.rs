@@ -53,7 +53,7 @@ use estafette::handle::Handle;
 use estafette::inbox::socket::{InboxSocket, InboxSocketError, OperatingSystemProcessTable};
 use estafette::inbox::whose::{SessionMark, SessionMarkInvalid};
 use estafette::keeper::Keeper;
-use estafette::mcp::{self, ServerEffects, SessionKeptOut};
+use estafette::mcp::{self, EndedBy, ServerEffects, SessionKeptOut};
 use estafette::net::direct::HeldConnections;
 use estafette::net::endpoint::{GateFailure, NodeEndpoint, TransportRecord};
 use estafette::net::placement::{EndpointNotBound, EndpointPlacement};
@@ -336,6 +336,39 @@ impl CommandLineFailure {
             | Self::RelayTrust(_)
             | Self::Trace(_)
             | Self::IrohLines(_) => ExitStatus::Failure,
+        }
+    }
+
+    /// What ends this where it keeps every session of `estafette mcp` out.
+    const fn ended_by(&self) -> EndedBy {
+        match self {
+            Self::FlagsWithoutAHost(_)
+            | Self::NoNetworkHandedOver(NoNetworkHandedOver::Keeper(_)) => EndedBy::ALaterJoin,
+            Self::MisplacedSecretLine(_)
+            | Self::WebProxy(_)
+            | Self::HandedKey(_)
+            | Self::NoNetworkHandedOver(
+                NoNetworkHandedOver::ByNobody(_) | NoNetworkHandedOver::Invitation(_),
+            ) => EndedBy::AnotherVariable,
+            Self::SessionMark(_) => EndedBy::AnotherVariableAsTheCauseSays,
+            Self::Directories(_)
+            | Self::ProcessUser(_)
+            | Self::ClockBeforeUnixEpoch
+            | Self::Gone(_)
+            | Self::KeyNotPrinted(_)
+            | Self::NetworkNotPrinted(_)
+            | Self::Runtime(_)
+            | Self::ThreadRefused
+            | Self::InboxSocket(_)
+            | Self::KeyLockNotMade(_)
+            | Self::Observer(_)
+            | Self::SignalNotHeard { .. }
+            | Self::Doctor(_)
+            | Self::RelayTrust(_)
+            | Self::Trace(_)
+            | Self::IrohLines(_) => EndedBy::AServerStartedAnew,
+            #[cfg(feature = "relay")]
+            Self::Infrastructure(_) | Self::HostNotPlaced(_) => EndedBy::AServerStartedAnew,
         }
     }
 
@@ -1197,8 +1230,10 @@ fn serve_mcp(
         match session {
             Ok((start, effects)) => mcp::serve(input, output, signals, start, effects).await,
             Err(refused) => {
+                let ended_by = refused.ended_by();
                 let kept_out = SessionKeptOut::by(
                     refused.keeping_out(),
+                    ended_by,
                     name,
                     way_to_a_name,
                     mark,
@@ -2320,6 +2355,7 @@ mod tests {
         let refusal = unix_milliseconds_of(before).unwrap_err();
         assert!(matches!(refusal, CommandLineFailure::ClockBeforeUnixEpoch));
         assert!(refusal.to_string().starts_with("the system clock reads"));
+        assert_eq!(refusal.ended_by(), EndedBy::AServerStartedAnew);
     }
 
     const PROPERTY_CASES: u64 = 200;

@@ -26,6 +26,9 @@ mod inbox_socket;
 #[path = "common/invitation_refusals.rs"]
 mod invitation_refusals;
 #[cfg(test)]
+#[path = "common/judged_once_at_the_start.rs"]
+mod judged_once_at_the_start;
+#[cfg(test)]
 #[path = "common/key_lock_file.rs"]
 mod key_lock_file;
 #[cfg(test)]
@@ -70,6 +73,9 @@ mod tools_that_need_a_name;
 #[path = "common/usual_line.rs"]
 mod usual_line;
 #[cfg(test)]
+#[path = "common/variables_read_once.rs"]
+mod variables_read_once;
+#[cfg(test)]
 #[path = "common/variables_with_another_rule.rs"]
 mod variables_with_another_rule;
 
@@ -95,6 +101,7 @@ mod a_session_that_names_no_network {
     use super::real_keeper::real_keeper;
     use super::remove_scratch::remove_scratch;
     use super::usual_line::told_beside_the_usual_line;
+    use super::variables_read_once::VARIABLES_READ_ONCE;
     use estafette::invite::render_host_line;
     use estafette::keeper::KEEPER_FLAG;
     use estafette::keys::{parse_secret_key, render_public_key};
@@ -190,19 +197,19 @@ mod a_session_that_names_no_network {
         }
     }
 
-    /// The cause that the session tells its agent at a join under the code, and nobody on standard error.
+    /// The cause that the session tells its agent at a join as `unreachable`, before the sentence that says what ends it, and nobody on standard error.
     #[track_caller]
-    fn cause_told_at_the_join_of(mut session: Session, code: &str) -> String {
+    fn cause_told_at_the_join_of(mut session: Session, what_ends_it: &str) -> String {
         session.shake_hands();
         let told = session.call("join", &json!({"name": "anna"}));
-        assert_eq!(told["code"], json!(code), "{told}");
+        assert_eq!(told["code"], json!("unreachable"), "{told}");
         assert_eq!(session.standard_error(), "");
         told["message"]
             .as_str()
             .unwrap()
             .strip_prefix("This session did not join: ")
-            .and_then(|told| told.strip_suffix('.'))
-            .unwrap()
+            .and_then(|told| told.strip_suffix(&format!(". {what_ends_it}")))
+            .unwrap_or_else(|| panic!("no cause that this ends, {what_ends_it}: {told}"))
             .to_owned()
     }
 
@@ -366,17 +373,22 @@ mod a_session_that_names_no_network {
             paths
         }
 
-        /// The cause that a session of the arguments tells its agent at a join under the code, and nobody on standard error.
+        /// The cause that a session of the arguments tells its agent at a join as `unreachable`, before the sentence that says what ends it, and nobody on standard error.
         #[track_caller]
-        fn cause_told_at_a_join(&self, code: &str, arguments: &[&str]) -> String {
-            cause_told_at_the_join_of(self.start_session("refused", arguments), code)
+        fn cause_told_at_a_join(&self, arguments: &[&str], what_ends_it: &str) -> String {
+            let session = self.start_session("refused", arguments);
+            cause_told_at_the_join_of(session, what_ends_it)
         }
 
-        /// The cause that a session of the arguments beside the keeper of this home's files tells its agent at a join under the code, and nobody on standard error.
+        /// The cause that a session of the arguments beside the keeper of this home's files tells its agent at a join as `unreachable`, before the sentence that says what ends it, and nobody on standard error.
         #[track_caller]
-        fn cause_told_at_a_join_beside_the_keeper(&self, code: &str, arguments: &[&str]) -> String {
+        fn cause_told_at_a_join_beside_the_keeper(
+            &self,
+            arguments: &[&str],
+            what_ends_it: &str,
+        ) -> String {
             let session = self.start_session_beside_the_keeper("refused", arguments);
-            cause_told_at_the_join_of(session, code)
+            cause_told_at_the_join_of(session, what_ends_it)
         }
 
         /// Starts a session beside the keeper of this home's files with the arguments, its standard error kept in a file under the label.
@@ -421,7 +433,10 @@ mod a_session_that_names_no_network {
 
         assert_eq!(
             told,
-            json!({"code": "no_network", "message": NO_NETWORK_HANDED_OVER})
+            json!({
+                "code": "no_network",
+                "message": format!("{NO_NETWORK_HANDED_OVER} {VARIABLES_READ_ONCE}")
+            })
         );
         assert_eq!(session.standard_error(), "");
         assert_eq!(home.paths_of_what_is_kept(), kept);

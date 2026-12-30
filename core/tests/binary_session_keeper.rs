@@ -20,6 +20,9 @@ mod gated_endpoint;
 #[path = "common/inbox_socket.rs"]
 mod inbox_socket;
 #[cfg(test)]
+#[path = "common/judged_once_at_the_start.rs"]
+mod judged_once_at_the_start;
+#[cfg(test)]
 #[path = "common/left_message.rs"]
 mod left_message;
 #[cfg(test)]

@@ -432,7 +432,7 @@ fn does_not_join_where_a_key_stands_in_place_of_its_mark_and_does_not_show_it() 
     let key = HandedKey::of(SecretKey::generate()).text();
     let home = Home::empty("whose-key").marked(&key);
 
-    let cause = home.cause_told_at_a_join_beside_the_keeper("unreachable", &[]);
+    let cause = home.cause_told_at_a_join_beside_the_keeper(&[], VARIABLES_READ_ONCE);
 
     assert_eq!(
         cause,

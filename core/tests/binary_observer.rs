@@ -19,6 +19,9 @@ mod files_under_a_root;
 #[path = "common/fresh_root_for_a_socket.rs"]
 mod fresh_root_for_a_socket;
 #[cfg(test)]
+#[path = "common/judged_once_at_the_start.rs"]
+mod judged_once_at_the_start;
+#[cfg(test)]
 #[path = "common/mcp_session.rs"]
 mod mcp_session;
 #[path = "common/nobody_has_that_name.rs"]
@@ -59,6 +62,7 @@ use estafette_trace::Variable;
 use files_under_a_root::{
     DATA_HOME, beside_the_keeper, binary, create_network, program_under, type_to_the_keeper,
 };
+use judged_once_at_the_start::JUDGED_ONCE_AT_THE_START;
 use mcp_session::Session;
 use member_events::{COUNTERS_EVENT, MemberEvents};
 use nobody_has_that_name::nobody_has_that_name;
@@ -796,7 +800,7 @@ fn binary_mcp_takes_no_place_of_a_session_listening_under_its_socket_name_and_te
         json!({
             "code": "unreachable",
             "message": format!(
-                "This session did not join: another process listens on {}, so this session would take its place: containers that share the runtime directory {} can name their sockets alike, so give each its own through XDG_RUNTIME_DIR.",
+                "This session did not join: another process listens on {}, so this session would take its place: containers that share the runtime directory {} can name their sockets alike, so give each its own through XDG_RUNTIME_DIR. {JUDGED_ONCE_AT_THE_START}",
                 name.display(),
                 name.parent().unwrap().display()
             )

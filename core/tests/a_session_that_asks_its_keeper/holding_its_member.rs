@@ -4,6 +4,7 @@ use std::io::Write;
 use std::net::UdpSocket;
 
 use super::*;
+use crate::judged_once_at_the_start::JUDGED_ONCE_AT_THE_START;
 use crate::runtime_directory_without_locks::{
     runtime_directory_without_locks_in, told_of_no_lock_at,
 };
@@ -162,7 +163,10 @@ fn a_key_is_handed_in_point_1a_does_not_join_in_a_runtime_directory_where_no_loc
         told,
         failure(
             "unreachable",
-            &format!("This session did not join: {}.", told_of_no_lock_at(&trial))
+            &format!(
+                "This session did not join: {}. {JUDGED_ONCE_AT_THE_START}",
+                told_of_no_lock_at(&trial)
+            )
         )
     );
     assert_eq!(home.asked(), Vec::<String>::new());

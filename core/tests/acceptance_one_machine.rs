@@ -143,6 +143,10 @@ mod two_sessions_of_one_key;
 mod usual_line;
 #[cfg(test)]
 #[cfg(feature = "relay")]
+#[path = "common/variables_read_once.rs"]
+mod variables_read_once;
+#[cfg(test)]
+#[cfg(feature = "relay")]
 #[path = "one_machine/way_out_through_a_web_proxy.rs"]
 mod way_out_through_a_web_proxy;
 #[cfg(test)]

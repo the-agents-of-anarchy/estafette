@@ -139,10 +139,13 @@ fn whose_text_is_torn_serves_its_session_which_is_told_the_cause_at_its_join() {
         told,
         json!({
             "code": "no_network",
-            "message": concat!(
-                "This session did not join: ESTAFETTE_INVITATION holds no invitation: the text is cut short or damaged; put the whole line there that `estafette-keeper network show-invitation <network>` prints where the network was made",
-                invitation_from_a_file!(),
-                "."
+            "message": format!(
+                concat!(
+                    "This session did not join: ESTAFETTE_INVITATION holds no invitation: the text is cut short or damaged; put the whole line there that `estafette-keeper network show-invitation <network>` prints where the network was made",
+                    invitation_from_a_file!(),
+                    ". {}"
+                ),
+                VARIABLES_READ_ONCE
             )
         })
     );
@@ -373,7 +376,7 @@ fn put_into_any_other_variable_that_is_read_is_told_nowhere_and_refused_by_its_n
             }
             if let (Some(belongs), false) = (refused_for, variable == KEY_VARIABLE) {
                 assert_eq!(
-                    home.cause_told_at_a_join("unreachable", &[DEBUG]),
+                    home.cause_told_at_a_join(&[DEBUG], VARIABLES_READ_ONCE),
                     refusal_of_a_line(variable, line, belongs),
                     "{variable}, text {case}"
                 );

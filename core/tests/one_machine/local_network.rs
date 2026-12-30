@@ -68,8 +68,8 @@ impl ScratchMachine {
 }
 
 impl LocalNetwork {
-    /// The cause that a session of the arguments and given the name of amy tells the person at its start as the first line of its standard error, its standard input held open until then.
-    pub fn cause_told_at_a_start_as_amy(&self, arguments: &[&str]) -> String {
+    /// What keeps a session of the arguments and given the name of amy out, as it tells the person at its start in the first line of its standard error, its standard input held open until then.
+    pub fn told_at_a_start_as_amy(&self, arguments: &[&str]) -> String {
         let mut session = self
             .machine()
             .member_command(0)
@@ -86,9 +86,8 @@ impl LocalNetwork {
         assert!(ended.status.success(), "{ended:?}");
         let told = told.unwrap().concat();
         told.trim_end()
-            .strip_prefix("did not join as amy at the start: This session did not join: ")
-            .and_then(|cause| cause.strip_suffix('.'))
-            .unwrap_or_else(|| panic!("no cause of the start stands in: {told}"))
+            .strip_prefix("did not join as amy at the start: ")
+            .unwrap_or_else(|| panic!("no refusal of the start stands in: {told}"))
             .to_owned()
     }
 

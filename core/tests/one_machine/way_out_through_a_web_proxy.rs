@@ -29,6 +29,7 @@ use crate::real_keeper::real_keeper;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use crate::scratch_machine::{Card, KeptFilesPolicy, asking};
 use crate::scripted_node::ScriptedNode;
+use crate::variables_read_once::VARIABLES_READ_ONCE;
 use crate::web_proxy::{PROXY_PASSWORD, ProxyAuthority, TlsFront, WebProxy, password_as_sent};
 
 /// The name of the stand-in host's relay, which no resolver answers, so that a member reaches it through the web proxy alone.
@@ -550,8 +551,8 @@ fn session_from_what_it_is_handed_decision_8_a_proxy_named_by_an_http_address_th
         );
     }
     assert_eq!(
-        network.cause_told_at_a_start_as_amy(&asking(&keeper)),
-        REFUSAL
+        network.told_at_a_start_as_amy(&asking(&keeper)),
+        format!("This session did not join: {REFUSAL}. {VARIABLES_READ_ONCE}")
     );
     assert_eq!(network.base_directory_files(), files_before);
 }

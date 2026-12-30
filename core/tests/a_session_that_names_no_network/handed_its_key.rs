@@ -7,6 +7,7 @@ use std::os::unix::ffi::OsStrExt;
 use super::handed_an_invitation::{FIRST_RELAY, invitation, line_of};
 use super::*;
 use crate::inbox_socket::assert_takes_a_client;
+use crate::judged_once_at_the_start::JUDGED_ONCE_AT_THE_START;
 use crate::key_lock_file::key_lock_file;
 use crate::name_in_use::NAME_IN_USE;
 use crate::no_key_handed::{NO_KEY_HANDED, NO_KEY_HANDED_IN};
@@ -173,7 +174,10 @@ fn is_told_at_its_join_of_a_lock_that_cannot_be_made_and_of_another_runtime_dire
         refused,
         json!({
             "code": "unreachable",
-            "message": format!("This session did not join: {}.", told_of_no_lock_at(&lock_file))
+            "message": format!(
+                "This session did not join: {}. {VARIABLES_READ_ONCE}",
+                told_of_no_lock_at(&lock_file)
+            )
         })
     );
     let mut named = home.start_session_beside_the_keeper("named", &[NAME_OPTION, "anna"]);
@@ -192,7 +196,7 @@ fn does_not_join_in_a_runtime_directory_where_no_lock_can_be_made_with_card_file
         let trial = runtime_directory_without_locks_in(&home.root);
 
         assert_eq!(
-            home.cause_told_at_a_join_beside_the_keeper("unreachable", &[]),
+            home.cause_told_at_a_join_beside_the_keeper(&[], JUDGED_ONCE_AT_THE_START),
             told_of_no_lock_at(&trial)
         );
     }
@@ -340,7 +344,10 @@ fn is_the_member_of_its_key_whatever_blanks_stand_around_it_and_with_its_digits_
 
 /// What each tool tells of a session whose variable holds no key.
 fn no_key_was_handed() -> Value {
-    json!({"code": "key_invalid", "message": NO_KEY_REFUSAL.trim_end()})
+    json!({
+        "code": "key_invalid",
+        "message": format!("{} {VARIABLES_READ_ONCE}", NO_KEY_REFUSAL.trim_end())
+    })
 }
 
 #[test]
