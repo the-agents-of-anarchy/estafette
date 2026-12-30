@@ -5,7 +5,7 @@ import type { TestContext } from "node:test";
 
 import { keeperBeside } from "../program.ts";
 import { type Ending, failuresOfEndings, run } from "./bounded.ts";
-import { EVENT_WITHIN_MS, Member, RealPi } from "./real-pi.ts";
+import { EVENT_WITHIN_MS, HARNESS_ASKS, Member, RealPi } from "./real-pi.ts";
 import { HELP_OF_AN_OLDER_PROGRAM, putScript } from "./scene.ts";
 import { StandInModel } from "./stand-in-model.ts";
 
@@ -23,7 +23,7 @@ interface Started {
   readonly pis: RealPi[];
 }
 
-/** A person's home in a scratch directory, with the real estafette program and its keeper, this package installed in the real pi, and a stand-in for the model. */
+/** A person's home in a scratch directory, with the real estafette program and its keeper, whose doctor alone is passed over where the harness asks for itself, this package installed in the real pi, and a stand-in for the model. */
 export class RealHome {
   readonly path: string;
   readonly program: string;
@@ -65,7 +65,7 @@ export class RealHome {
     await mkdir(dirname(home.installedProgram), { recursive: true });
     await symlink(home.program, home.installedProgram);
     await access(home.keeper);
-    await symlink(home.keeper, keeperBeside(home.installedProgram));
+    await putScript(keeperBeside(home.installedProgram), `if [ "$1" = doctor ] && [ -e '${path}/${HARNESS_ASKS}' ]; then echo "cards: ok"; exit; fi\nexec '${home.keeper}' "$@"`);
     await mkdir(`${path}/.pi/agent`, { recursive: true });
     await writeFile(`${path}/.pi/agent/models.json`, JSON.stringify(model.configuration));
     await writeFile(`${path}/.pi/agent/settings.json`, JSON.stringify(SETTINGS));

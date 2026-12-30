@@ -1,3 +1,5 @@
+import { rm, writeFile } from "node:fs/promises";
+
 import { endOfProcess, run, until } from "./bounded.ts";
 import { JsonLines, type JsonRecord } from "./json-lines.ts";
 
@@ -6,6 +8,9 @@ const PI = `${import.meta.dirname}/../node_modules/.bin/pi`;
 const DOCTORS_ANSWER = /^program: /;
 const NAMED_SERVER = /^server: runs as process (\d+)$/m;
 const LEFT_OUT_BY_LIMITS = /^left out: .*?(\d+) by the limits /m;
+
+/** The file that stands in the home while the harness asks `/estafette` for itself, beside which the home's keeper gives its doctor's word at once. */
+export const HARNESS_ASKS = "harness-asks";
 
 type Environment = Record<string, string>;
 
@@ -39,9 +44,11 @@ function firstLineOfBody(content: unknown): string | undefined {
 /** The real pi, driven over its RPC mode. */
 export class RealPi {
   readonly #pi: JsonLines;
+  readonly #home: string;
   #asked = 0;
 
   constructor(parameters: readonly string[], environment: Environment, directory: string) {
+    this.#home = directory;
     this.#pi = new JsonLines(EVENT_WITHIN_MS, [PI, "--mode", "rpc", ...parameters], { env: environment, cwd: directory, errors: "ignore" });
   }
 
@@ -133,10 +140,10 @@ export class RealPi {
 
   /** Has a member send a message that is not to be shown yet, and waits until the extension holds it, which `/estafette` tells by counting as left out the repeat sent behind it. */
   async holds({ from, to, body }: Message): Promise<void> {
-    const { leftOutByLimits: before } = await this.askDoctor();
+    const { leftOutByLimits: before } = await this.#askExtension();
     await from.send(to, body);
     await from.send(to, body);
-    await until(EVENT_WITHIN_MS, `the extension holds "${body}"`, async () => ((await this.askDoctor()).leftOutByLimits > before ? true : undefined));
+    await until(EVENT_WITHIN_MS, `the extension holds "${body}"`, async () => ((await this.#askExtension()).leftOutByLimits > before ? true : undefined));
   }
 
   /** Says yes to what an extension asks the person in one of pi's events. */
@@ -160,7 +167,7 @@ export class RealPi {
 
   /** Waits until `/estafette` names the server whose messages are shown, and gives its process id. */
   server(): Promise<number> {
-    return until(EVENT_WITHIN_MS, "/estafette names the server", async () => (await this.askDoctor()).server);
+    return until(EVENT_WITHIN_MS, "/estafette names the server", async () => (await this.#askExtension()).server);
   }
 
   /** Has an act end the session's server, and gives a time by which that has ended. */
@@ -184,6 +191,17 @@ export class RealPi {
   /** Kills pi as a crash does, leaving it no time to end anything. */
   kill(): Promise<void> {
     return this.#pi.kill();
+  }
+
+  /** Types `/estafette` for what the extension itself knows, without the seconds in which the keeper's doctor looks for other members. */
+  async #askExtension(): Promise<DoctorsAnswer> {
+    const asks = `${this.#home}/${HARNESS_ASKS}`;
+    await writeFile(asks, "");
+    try {
+      return await this.askDoctor();
+    } finally {
+      await rm(asks, { force: true });
+    }
   }
 
   /** Waits until pi has taken every line written to it, since it takes them in their order and answers this one. */

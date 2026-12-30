@@ -7,6 +7,7 @@ const THIS_FILE = basename(import.meta.filename);
 const MAKES_A_WAIT_OF_ITS_OWN = /\bonce\(|new Promise\b|withResolvers|AbortSignal\.timeout|setTimeout|"node:child_process"|"node:timers|mkfifo|\bspawn\(|\bexecFile\(/;
 const TAKES_A_FAILURE_FOR_SOMETHING = /\.catch\((?!undefinedAt\()|\.then\(.*, (?!unlessTimeRanOut\()\(|\bcatch\b.*\{|assert\.rejects\([^,]*\);/;
 const GOES_ON_FROM_ITS_OWN_ACT = /\.send\(|get_state|"prompt"|^\s*await \w+\.askDoctor\(\);|^\s*void |\.catch\(|\(\) => undefined\)/;
+const ASKS_THE_KEEPERS_DOCTOR_AGAIN_AND_AGAIN = /\buntil\(.*askDoctor\(/;
 const DRIVES_THE_REAL_PI = /^real-pi.*\.test\.ts$/;
 const COULD_START_A_PROGRAM =
   /^import (?!type\b).*\{$|^(?!import type |\} from ).*from "@earendil-works\/|child_process|node:cluster|(?<![A-Z_]\.)\bexec\b|\bregisterMcpServer\b|\b(execFile|execFileSync|execSync|execve|execCommand|getBuiltinModule|createRequire)\b|\b(spawn|spawnSync|fork|require|import)(\?\.)?\(|Bash(Tool|Operations)/;
@@ -87,6 +88,10 @@ test("no failure is taken for an answer that was expected, since it may be that 
 
 test("a test of the real pi sends and prompts through the helpers of real-pi.ts alone, which wait for the event that shows it was dealt with", async () => {
   await wantOnlyExempt(GOES_ON_FROM_ITS_OWN_ACT, { files: {}, lines: [] }, (file) => DRIVES_THE_REAL_PI.test(file));
+});
+
+test("no wait asks /estafette together with the keeper's doctor, which looks for other members for seconds each time", async () => {
+  await wantOnlyExempt(ASKS_THE_KEEPERS_DOCTOR_AGAIN_AND_AGAIN, { files: {}, lines: [] });
 });
 
 test("the extension starts no program but the server and, by run-without-key.ts, those that are not to have the member's key", async () => {
