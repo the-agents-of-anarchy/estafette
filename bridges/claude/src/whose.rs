@@ -4,6 +4,8 @@ use serde::Deserialize;
 
 /// What the tools of a server answer that nothing keeps from the network and that waits for its agent to call `join`.
 const WAITS_FOR_A_JOIN: &str = "Join first, with the name you were given.";
+/// The words between which a keeper names a network that is not on this machine.
+const AROUND_A_NETWORK_THAT_IS_NOT_HERE: (&str, &str) = ("there is no network ", " here: ");
 
 /// Whose a server is, as its inbox socket tells it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -27,6 +29,19 @@ pub enum Membership {
     Joining { joining: String },
     /// It is in no network, for what its tools answer then.
     NotJoined { not_joined: String },
+}
+
+impl Whose {
+    /// The network to look at for this server: the one it names, or else the one that is not here and so kept it out.
+    #[must_use]
+    pub fn network_to_look_at(&self) -> Option<&str> {
+        self.network.as_deref().or_else(|| {
+            let (before, after) = AROUND_A_NETWORK_THAT_IS_NOT_HERE;
+            let (_, named_first) = self.membership.what_keeps_it_out()?.split_once(before)?;
+            let (network, _) = named_first.split_once(after)?;
+            Some(network)
+        })
+    }
 }
 
 impl Membership {

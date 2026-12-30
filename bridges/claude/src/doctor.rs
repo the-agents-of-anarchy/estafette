@@ -80,7 +80,7 @@ enum Check {
 enum Verdict {
     Passed,
     PassedBy(String),
-    /// The session's server has joined under the name.
+    /// The session's server has joined under the name, in the network where it names one.
     JoinedAs(String),
     Failed(String),
     Unverified(String),
@@ -96,6 +96,8 @@ pub struct DoctorReport {
     binary_process_found: Verdict,
     /// None where the session can start without a keeper and none stands beside the program.
     keeper_found: Option<Verdict>,
+    /// The network to look at for the session's server, none where it tells of none or was not reached.
+    pub network: Option<String>,
     pub dropped_frames: Option<DroppedFrames>,
 }
 
@@ -118,6 +120,7 @@ impl DoctorReport {
             no_refuse_applies,
             binary_process_found,
             keeper_found,
+            network: _,
             dropped_frames: _,
         } = self;
         [
@@ -239,6 +242,16 @@ pub fn run_doctor(
             unverified: vec![cause.clone()],
         },
     };
+    let servers = match &listing {
+        Ok(entries) => judge_binary_process_found(
+            harness_pid,
+            entries,
+            &inputs.runtime_inputs,
+            inspect_entry,
+            look_whose,
+        ),
+        Err(cause) => JudgedServers::failed(cause.clone()),
+    };
     DoctorReport {
         hook_installed: judge_hook_installed(inputs, harness_pid, &command_line, read_text_file),
         bridge_running: match &listing {
@@ -269,17 +282,9 @@ pub fn run_doctor(
                 .cloned()
                 .chain(unreadable_settings_notes(&inputs.unreadable_settings)),
         ),
-        binary_process_found: match &listing {
-            Ok(entries) => judge_binary_process_found(
-                harness_pid,
-                entries,
-                &inputs.runtime_inputs,
-                inspect_entry,
-                look_whose,
-            ),
-            Err(cause) => Verdict::Failed(cause.clone()),
-        },
+        binary_process_found: servers.verdict,
         keeper_found: judge_keeper_found(&inputs.keeper),
+        network: servers.network,
         dropped_frames: harness_pid
             .and_then(|pid| {
                 read_state_file(&dropped_frames_path(
@@ -477,6 +482,22 @@ fn settings_flag_words(arguments: &[String]) -> Vec<FlagWords<'_>> {
         .collect()
 }
 
+/// The verdict on the session's servers, and the network to look at for the one it rests on.
+struct JudgedServers {
+    verdict: Verdict,
+    network: Option<String>,
+}
+
+impl JudgedServers {
+    /// The verdict where no server was reached, for the reason.
+    const fn failed(reason: String) -> Self {
+        Self {
+            verdict: Verdict::Failed(reason),
+            network: None,
+        }
+    }
+}
+
 /// Judges whether the binary runs in MCP mode under the harness process, in a runtime directory that is private and the user's, has joined and has its messages taken up.
 fn judge_binary_process_found(
     harness_pid: Option<Pid>,
@@ -484,15 +505,15 @@ fn judge_binary_process_found(
     runtime_inputs: &RuntimeDirectoryInputs,
     inspect_entry: &impl Fn(&Path) -> io::Result<EntryFacts>,
     look_whose: &impl Fn(&BinarySocket) -> Result<Whose, LookFailed>,
-) -> Verdict {
+) -> JudgedServers {
     let Some(harness_pid) = harness_pid else {
-        return Verdict::Failed(
+        return JudgedServers::failed(
             "the session is unknown without a running bridge, so no binary process can be looked for".to_owned(),
         );
     };
     let sockets = binary_sockets_under(harness_pid, runtime_inputs, entries);
     if sockets.is_empty() {
-        return Verdict::Failed(format!(
+        return JudgedServers::failed(format!(
             "estafette does not run in this session: open a new session; if that has no estafette tools, {RECONNECT_ADVICE}"
         ));
     }
@@ -502,7 +523,7 @@ fn judge_binary_process_found(
         inspect_entry,
     )
     .map_or_else(
-        |problem| Verdict::Failed(problem.to_string()),
+        |problem| JudgedServers::failed(problem.to_string()),
         |()| judge_servers(&sockets, look_whose),
     )
 }
@@ -538,26 +559,42 @@ fn judge_keeper_found(keeper: &KeeperFound) -> Option<Verdict> {
 fn judge_servers(
     sockets: &[BinarySocket],
     look_whose: &impl Fn(&BinarySocket) -> Result<Whose, LookFailed>,
-) -> Verdict {
+) -> JudgedServers {
     let mut faults = Vec::new();
+    let mut network = None;
     for socket in sockets {
-        let said = look_whose(socket)
-            .map_err(|failure| format!("{}: {failure}", socket.path().display()))
-            .and_then(name_of_a_reached_member);
-        match said {
-            Ok(name) => return Verdict::JoinedAs(name),
-            Err(fault) => faults.push(fault),
+        match look_whose(socket) {
+            Ok(whose) => {
+                let named = whose.network_to_look_at().map(str::to_owned);
+                match name_of_a_reached_member(whose) {
+                    Ok(member) => {
+                        return JudgedServers {
+                            verdict: Verdict::JoinedAs(member),
+                            network: named,
+                        };
+                    }
+                    Err(fault) => faults.push(fault),
+                }
+                network = network.or(named);
+            }
+            Err(failure) => faults.push(format!("{}: {failure}", socket.path().display())),
         }
     }
-    Verdict::Failed(faults.join("; "))
+    JudgedServers {
+        verdict: Verdict::Failed(faults.join("; ")),
+        network,
+    }
 }
 
-/// Gives the name by which a server is in its network where its messages are taken up, or else what is amiss with it.
+/// Gives the name by which a server is in its network, with the network's where it knows one, where its messages are taken up, or else what is amiss with it.
 fn name_of_a_reached_member(whose: Whose) -> Result<String, String> {
+    let in_its_network = whose
+        .network
+        .map_or_else(String::new, |network| format!(" in the network {network}"));
     match whose.membership {
-        Membership::Joined { name } if whose.attached => Ok(name),
+        Membership::Joined { name } if whose.attached => Ok(format!("{name}{in_its_network}")),
         Membership::Joined { name } => Err(format!(
-            "estafette has joined as {name}, and nothing takes up its messages, so none appears in this session by itself; if every check above passes, open a new session"
+            "estafette has joined as {name}{in_its_network}, and nothing takes up its messages, so none appears in this session by itself; if every check above passes, open a new session"
         )),
         Membership::Joining { joining } => Err(format!(
             "estafette has not joined yet: it still asks for the name {joining}; run this again in a minute"
@@ -1604,6 +1641,14 @@ mod tests {
     fn binary_process_verdict_when_inboxes_answer(
         look_whose: &impl Fn(&BinarySocket) -> Result<Whose, LookFailed>,
     ) -> Verdict {
+        report_when_inboxes_answer(look_whose)
+            .verdict(Check::BinaryProcessFound)
+            .clone()
+    }
+
+    fn report_when_inboxes_answer(
+        look_whose: &impl Fn(&BinarySocket) -> Result<Whose, LookFailed>,
+    ) -> DoctorReport {
         let (inputs, mut processes) = healthy_session();
         processes.0.push(ProcessEntry::from_plain_values(
             801,
@@ -1619,8 +1664,6 @@ mod tests {
             &no_such_entry,
             look_whose,
         )
-        .verdict(Check::BinaryProcessFound)
-        .clone()
     }
 
     fn another_process_listens(_: &BinarySocket) -> Result<Whose, LookFailed> {
@@ -1679,7 +1722,7 @@ mod tests {
         }
     }
 
-    /// Point 15 of the page on what the server says: the check fails where the server has not joined or where nobody takes up its messages, each with what to do.
+    /// Points 15 and 4b of the page on what the server says: the check fails where the server has not joined or where nobody takes up its messages, each with what to do, and the keeper's doctor is led to that server's network all the same.
     #[test]
     fn the_server_says_as_whom_15_the_doctor_fails_a_server_that_has_not_joined_or_whose_messages_nobody_takes_up()
      {
@@ -1703,27 +1746,30 @@ mod tests {
                     name: "ben".to_owned(),
                 },
                 false,
-                "estafette has joined as ben, and nothing takes up its messages, so none appears in this session by itself; if every check above passes, open a new session",
+                "estafette has joined as ben in the network team, and nothing takes up its messages, so none appears in this session by itself; if every check above passes, open a new session",
             ),
         ] {
             let said = Whose {
                 membership,
-                network: None,
+                network: Some("team".to_owned()),
                 attached,
             };
 
+            let report = report_when_inboxes_answer(&|socket| {
+                if socket.pid() == Pid(800) {
+                    Ok(said.clone())
+                } else {
+                    Err(LookFailed::ClosedWithoutAWord)
+                }
+            });
+
             assert_eq!(
-                binary_process_verdict_when_inboxes_answer(&|socket| {
-                    if socket.pid() == Pid(800) {
-                        Ok(said.clone())
-                    } else {
-                        Err(LookFailed::ClosedWithoutAWord)
-                    }
-                }),
-                Verdict::Failed(format!(
+                report.verdict(Check::BinaryProcessFound),
+                &Verdict::Failed(format!(
                     "{told}; /run/user/1000/estafette-1000/801.sock: the inbox socket closed without saying whose the server is"
                 ))
             );
+            assert_eq!(report.network.as_deref(), Some("team"), "{told}");
         }
     }
 

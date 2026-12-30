@@ -1043,11 +1043,11 @@ fn run_doctor_command(
         effects.look_whose,
     );
     writeln!(output, "{report}").map_err(CommandError::ReportUnwritable)?;
-    match inputs
-        .keeper
-        .that_tells_its_version()
-        .map(|keeper| effects.programs.run_doctor_of(keeper))
-    {
+    match inputs.keeper.that_tells_its_version().map(|keeper| {
+        effects
+            .programs
+            .run_doctor_of(keeper, report.network.as_deref())
+    }) {
         None | Some(KeepersDoctorEnd::Passed) => Ok(report.all_passed()),
         Some(KeepersDoctorEnd::FoundAFault) => Ok(false),
         Some(KeepersDoctorEnd::NotStarted(source)) => {
@@ -3045,7 +3045,7 @@ mod tests {
             None
         }
 
-        fn run_doctor_of(&self, _keeper: &Path) -> KeepersDoctorEnd {
+        fn run_doctor_of(&self, _keeper: &Path, _network: Option<&str>) -> KeepersDoctorEnd {
             KeepersDoctorEnd::NotStarted(io::ErrorKind::NotFound.into())
         }
     }

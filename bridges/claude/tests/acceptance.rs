@@ -165,6 +165,166 @@ fn spec_3_12_doctor_passes_every_check_for_a_bridge_beside_a_real_binary_serving
     );
 }
 
+/// The line of the bridge's doctor on a server that has joined as `CARD` in `team`.
+const JOINED_IN_TEAM: &str = "ok    binary process found: joined as ana in the network team";
+
+/// A server that has joined in `team` as `CARD`, by that network's name in its own variables alone, its programs installed.
+fn member_of_team(fixture: &mut Fixture) -> Result<Member, Box<dyn std::error::Error>> {
+    install_built_programs_of_a_server(fixture)?;
+    fixture.variables = vec![(Variable::Network.name(), TEAM_NETWORK.into())];
+    fixture.type_to_the_keeper(&["create", CARD])?;
+    let member = fixture.spawn_claimed_member(CARD)?;
+    fixture.variables.clear();
+    if member.claimed.get("joined") == Some(&json!(CARD)) {
+        Ok(member)
+    } else {
+        Err(member.claimed.to_string().into())
+    }
+}
+
+/// What the doctor of the bridge ends with and prints beside a bridge that takes up the messages of the fixture's server.
+fn told_by_the_doctor_beside_a_bridge(
+    fixture: &Fixture,
+) -> Result<(Option<i32>, String), Box<dyn std::error::Error>> {
+    let _messaging_socket = UnixListener::bind(&fixture.messaging_socket)?;
+    let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let _bridge = fixture.spawn_bridge()?;
+    if !an_inbox_client_connected_by(&fixture.traces_directory()?) {
+        return Err(told_by_the_bridge(fixture)?.into());
+    }
+    let told = fixture
+        .bridge()
+        .arg("doctor")
+        .output_within(COMMAND_ENDS_WITHIN)?;
+    Ok((told.status.code(), String::from_utf8(told.stdout)?))
+}
+
+/// Point 4b, the first row of the reader's table: the keeper would take `local`, where all is well, and the session is in `team`, whose host is dead.
+#[test]
+fn the_server_says_as_whom_4b_the_doctors_tell_the_dead_host_of_the_sessions_network_beside_another()
+ {
+    let mut fixture = Fixture::new().unwrap();
+    for typed in [
+        &["network", "create", LOCAL_NETWORK][..],
+        &["network", "create", TEAM_NETWORK],
+        &[
+            "network",
+            "prepare-host",
+            TEAM_NETWORK,
+            DOMAIN_LEADING_NOWHERE,
+        ],
+    ] {
+        fixture.type_to_the_keeper(typed).unwrap();
+    }
+    let member = member_of_team(&mut fixture).unwrap();
+
+    let (status, report) = told_by_the_doctor_beside_a_bridge(&fixture).unwrap();
+    let note = member.claimed["note"].as_str().unwrap();
+    let named_by_the_note = note
+        .split('`')
+        .find(|words| words.contains("estafette doctor"))
+        .unwrap();
+    let typed_in_a_shell = fixture
+        .program(SHELL.into())
+        .args(["-c", named_by_the_note])
+        .env(
+            "PATH",
+            format!(
+                "{}:{SYSTEM_PROGRAMS_PATH}",
+                installed_programs_of(&fixture).unwrap().display()
+            ),
+        )
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+
+    assert_eq!(status, Some(EXIT_CHECK_FAILED_CODE), "{report}");
+    let told_in_a_shell = String::from_utf8(typed_in_a_shell.stdout).unwrap();
+    for told in [&report, &told_in_a_shell] {
+        assert!(
+            told.lines().any(|line| line.starts_with("relays\tfail\t")),
+            "{told}"
+        );
+    }
+    assert!(
+        report.lines().any(|line| line == JOINED_IN_TEAM),
+        "{report}"
+    );
+}
+
+/// Point 4b, the second row of the reader's table: the keeper takes none of two networks unasked, and the session is in one of them, where all is well.
+#[test]
+fn the_server_says_as_whom_4b_the_doctors_pass_a_session_of_one_of_two_networks_without_local() {
+    let mut fixture = Fixture::new().unwrap();
+    for network in [TEAM_NETWORK, "work"] {
+        fixture
+            .type_to_the_keeper(&["network", "create", network])
+            .unwrap();
+    }
+    let _member = member_of_team(&mut fixture).unwrap();
+
+    let (status, report) = told_by_the_doctor_beside_a_bridge(&fixture).unwrap();
+
+    assert_eq!(status, Some(0), "{report}");
+    assert!(
+        report.lines().any(|line| line == JOINED_IN_TEAM),
+        "{report}"
+    );
+}
+
+/// Point 4b: the network that the server was started with is gone, and the keeper's doctor says so in place of passing the one that is here.
+#[test]
+fn the_server_says_as_whom_4b_the_doctors_tell_that_the_network_of_the_servers_start_is_gone() {
+    let mut fixture = Fixture::new().unwrap();
+    fixture
+        .type_to_the_keeper(&["network", "create", LOCAL_NETWORK])
+        .unwrap();
+    install_built_programs_of_a_server(&fixture).unwrap();
+    fixture.variables = vec![(Variable::Network.name(), TEAM_NETWORK.into())];
+    let mut member = Member::over(
+        fixture
+            .command_beside_the_keeper("mcp")
+            .args(["--name", CARD]),
+    )
+    .unwrap();
+    fixture.variables.clear();
+    let answer = member.call("peers", &json!({})).unwrap();
+    assert_eq!(answer["code"], "not_joined", "{answer}");
+
+    let (status, report) = told_by_the_doctor_beside_a_bridge(&fixture).unwrap();
+
+    assert_eq!(status, Some(EXIT_CHECK_FAILED_CODE), "{report}");
+    assert!(
+        report
+            .lines()
+            .any(|line| line.starts_with("config\tfail\tthere is no network team here: ")),
+        "{report}"
+    );
+}
+
+/// Point 4b: a server that knows no name of its network, which no keeper here has, leads the keeper's doctor nowhere.
+#[test]
+fn the_server_says_as_whom_4b_the_doctor_names_no_network_where_the_server_knows_none() {
+    let mut fixture = Fixture::new().unwrap();
+    let invitation = invitation_with_a_card_in(&fixture.root.join("cards")).unwrap();
+    install_program(&fixture, ESTAFETTE_PROGRAM, "#!/bin/sh\n").unwrap();
+    let keeper = keeper_of(env!("CARGO_PKG_VERSION"), 0);
+    install_program(&fixture, KEEPER_PROGRAM, &keeper).unwrap();
+    fixture.variables = vec![(INVITATION_VARIABLE, invitation.into())];
+    let mut member = member_handed_its_network_alone(&fixture).unwrap();
+    let answer = member.call("join", &json!({"name": CARD})).unwrap();
+    assert_eq!(answer["joined"], CARD, "{answer}");
+
+    let (_, report) = told_by_the_doctor_beside_a_bridge(&fixture).unwrap();
+
+    assert!(
+        report
+            .lines()
+            .any(|line| line == "ok    binary process found: joined as ana"),
+        "{report}"
+    );
+    assert!(report.ends_with(WHAT_THE_KEEPERS_DOCTOR_PRINTS), "{report}");
+}
+
 #[test]
 fn spec_3_12_the_bridge_connects_to_the_inbox_of_a_member_its_session_started() {
     let fixture = Fixture::new().unwrap();
@@ -3885,10 +4045,10 @@ fn the_program_keeps_no_identity_file_13_a_program_that_takes_no_keeper_is_not_s
     }
 }
 
-/// Answers as a keeper of the version given does, whose doctor prints one line, its own arguments and the member's key and the session's mark where it has them, and ends with the status given.
+/// Answers as a keeper of the version given does, whose doctor prints one line, its own arguments and the member's key, the session's mark and the network's name where it has them, and ends with the status given.
 fn keeper_of(version: &str, status_of_its_doctor: i32) -> String {
     format!(
-        "#!/bin/sh\ncase \"$*\" in\n--version) echo 'estafette-keeper {version}' ;;\ndoctor) echo \"pass  the keeper's own $*${{ESTAFETTE_KEY:-}}${{ESTAFETTE_SESSION:-}}\"; exit {status_of_its_doctor} ;;\nesac\n"
+        "#!/bin/sh\ncase \"$*\" in\n--version) echo 'estafette-keeper {version}' ;;\ndoctor) echo \"pass  the keeper's own $*${{ESTAFETTE_KEY:-}}${{ESTAFETTE_SESSION:-}}${{ESTAFETTE_NETWORK:-}}\"; exit {status_of_its_doctor} ;;\nesac\n"
     )
 }
 

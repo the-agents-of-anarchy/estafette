@@ -67,8 +67,8 @@ pub trait Programs {
     fn can_be_run(&self, path: &Path) -> bool;
     /// Gives what the keeper at the path prints when asked for its version, unless it fails.
     fn version_line_of(&self, keeper: &Path) -> Option<String>;
-    /// Runs the doctor of the keeper at the path on this process's output and tells how it ended.
-    fn run_doctor_of(&self, keeper: &Path) -> KeepersDoctorEnd;
+    /// Runs the doctor of the keeper at the path on this process's output, on the network where one is named, and tells how it ended.
+    fn run_doctor_of(&self, keeper: &Path, network: Option<&str>) -> KeepersDoctorEnd;
 }
 
 /// The operating system's programs.
@@ -91,8 +91,9 @@ impl Programs for SystemPrograms {
             .then(|| String::from_utf8_lossy(&told.stdout).into_owned())
     }
 
-    fn run_doctor_of(&self, keeper: &Path) -> KeepersDoctorEnd {
+    fn run_doctor_of(&self, keeper: &Path, network: Option<&str>) -> KeepersDoctorEnd {
         let ended = command_without_what_is_withheld(keeper)
+            .envs(network.map(|name| (Variable::Network.name(), name)))
             .arg(DOCTOR_SUBCOMMAND)
             .stdin(Stdio::null())
             .status();
