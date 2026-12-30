@@ -488,6 +488,8 @@ impl RemoteStateActor {
         if self.connections.is_empty() {
             trace!("last connection closed - clearing selected_path");
             self.state.selected_path = None;
+        } else {
+            self.select_path();
         }
     }
 
@@ -1570,6 +1572,7 @@ async fn maybe_next<S: Stream + Unpin>(maybe_stream: Option<&mut S>) -> Option<O
 #[cfg(all(test, not(wasm_browser)))]
 mod tests {
     use super::*;
+    use crate::endpoint::{Connection, Endpoint, presets};
 
     #[tokio::test]
     async fn blocked_relay_does_not_delay_direct_initial() {
@@ -1615,5 +1618,66 @@ mod tests {
                 assert_eq!(&buf[..len], b"initial");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn dial_after_the_selected_paths_connection_closed_goes_to_the_connection_left() {
+        const ALPN: &[u8] = b"test";
+        let bind = async |key: u8| {
+            Endpoint::builder(presets::Minimal)
+                .secret_key(iroh_base::SecretKey::from_bytes(&[key; 32]))
+                .alpns(vec![ALPN.to_vec()])
+                .clear_ip_transports()
+                .bind_addr("127.0.0.1:0")
+                .unwrap()
+                .bind()
+                .await
+                .unwrap()
+        };
+        let selected_path = |conn: &Connection| {
+            let paths = conn.paths();
+            let selected = paths.iter().find(|path| path.is_selected());
+            selected.map(|path| path.remote_addr().clone())
+        };
+        let local = bind(1).await;
+        let [first, second] = [bind(2).await, bind(2).await];
+        let accept_from = async |remote: &Endpoint| {
+            tokio::join!(
+                async { remote.connect(local.addr(), ALPN).await.unwrap() },
+                async { local.accept().await.unwrap().await.unwrap() }
+            )
+        };
+        let (_first_remote_conn, first_conn) = accept_from(&first).await;
+        let (_second_remote_conn, second_conn) = accept_from(&second).await;
+        let (closed, left, left_remote) = if selected_path(&first_conn).is_some() {
+            (first_conn, second_conn, second.addr())
+        } else {
+            (second_conn, first_conn, first.addr())
+        };
+
+        closed.close(0u32.into(), b"");
+        let mut closed_paths = closed.paths_stream();
+        time::timeout(Duration::from_secs(10), async {
+            while closed_paths.next().await.is_some() {}
+        })
+        .await
+        .expect("the close did not reach the RemoteStateActor");
+        let (dialed, _accepted) = tokio::join!(
+            async { local.connect(first.id(), ALPN).await.unwrap() },
+            async {
+                let incoming = tokio::select! {
+                    incoming = first.accept() => incoming,
+                    incoming = second.accept() => incoming,
+                };
+                incoming.unwrap().await.unwrap()
+            }
+        );
+
+        let path_left = left_remote.addrs.first().cloned();
+        assert_eq!(
+            [selected_path(&left), selected_path(&dialed)],
+            [path_left.clone(), path_left],
+            "the selected path of the connection left, then of the dial"
+        );
     }
 }
