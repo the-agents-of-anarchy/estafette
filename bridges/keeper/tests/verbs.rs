@@ -88,6 +88,7 @@ mod the_keeper {
 
     mod kept_on_a_disk;
     mod place;
+    mod refusals;
 
     /// The directory that all the data stands under, from the home.
     const DATA_FROM_HOME: &str = ".local";

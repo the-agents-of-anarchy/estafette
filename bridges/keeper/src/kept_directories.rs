@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use estafette::dirs::{
     Directories, DirectoriesError, DirectoryFilesystem, KEY_EXTENSION, OperatingSystemFilesystem,
@@ -15,6 +15,8 @@ use estafette_trace::{
     BaseDirectoryUnresolvable, CARDS_DIRECTORY_VARIABLE, CONFIG_HOME_VARIABLE, PRODUCT_NAME,
     Variable, non_empty_variable, xdg_base_directory,
 };
+
+use crate::card_trial::TrialFilesystem;
 
 const CONFIG_HOME_UNDER_HOME: &str = ".config";
 pub const CARDS_SUBDIRECTORY: &str = "cards";
@@ -36,7 +38,7 @@ pub fn owner_key_file_name(network: &Handle) -> String {
 
 /// The operations on directories that the keeper performs, supplied by the composition root.
 pub trait KeeperFilesystem: DirectoryFilesystem {
-    /// The path from the root, a relative one being meant from the directory where this process runs.
+    /// The path from the root, a relative one being meant from the directory where this process runs, and without each step into a missing directory and out of it again, which nobody then makes.
     ///
     /// # Errors
     ///
@@ -46,7 +48,16 @@ pub trait KeeperFilesystem: DirectoryFilesystem {
 
 impl KeeperFilesystem for OperatingSystemFilesystem {
     fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
-        std::path::absolute(path)
+        Ok(std::path::absolute(path)?
+            .components()
+            .fold(PathBuf::new(), |mut reached, step| {
+                if step == Component::ParentDir && self.nothing_stands_at(&reached) {
+                    reached.pop();
+                } else {
+                    reached.push(step);
+                }
+                reached
+            }))
     }
 }
 
