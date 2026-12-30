@@ -45,8 +45,9 @@ use crate::inbox::buffer::ReceivedMessage;
 use crate::inbox::socket::{Attached, InboxSocket};
 use crate::keeper::Keeper;
 use crate::keys::{parse_network_secret, parse_public_key};
+use crate::net::connection_end::EndedFor;
 use crate::net::direct::{
-    AckRefusal, ClientTimeouts, DirectClient, DirectError, DirectHost, DirectServer, EndedFor,
+    AckRefusal, ClientTimeouts, DirectClient, DirectError, DirectHost, DirectServer,
     HeldConnections,
 };
 use crate::net::endpoint::{

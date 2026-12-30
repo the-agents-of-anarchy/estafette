@@ -14,6 +14,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::{SetOnce, watch};
 use tokio::time::Instant;
 
+use super::connection_end::{EndedFor, SaidEnd, ToldEnd};
 use super::endpoint::{
     BoundEndpoint, Close, CloseReason, ConnectionId, DIRECT_ALPN, Direction, Location,
     LocationKind, NodeEndpoint, PathChange, Protocol, QUIC_KEEP_ALIVE_INTERVAL, TransportRecord,
@@ -194,7 +195,7 @@ impl HeldConnections {
                     left_by(
                         connection.path_events(),
                         held_connection.connection.clone(),
-                        held_connection.end.clone(),
+                        held_connection.end.told(),
                     )
                 })
             })
@@ -423,8 +424,10 @@ impl HeldConnections {
         self.held()
             .get_mut(&wire::WirePublicKey::from(connection.remote_id()))
             .and_then(|of_card| of_card.held_as(ConnectionId::of(connection)))
-            .map(|held_connection| held_connection.end.clone())
-            .unwrap_or_default()
+            .map_or_else(
+                || SaidEnd::unsaid().told(),
+                |held_connection| held_connection.end.told(),
+            )
     }
 
     /// Says why this side ends the connection, unless the register holds it no more.
@@ -434,7 +437,7 @@ impl HeldConnections {
             .get_mut(&wire::WirePublicKey::from(connection.remote_id()))
             .and_then(|of_card| of_card.held_as(ConnectionId::of(connection)))
         {
-            held_connection.say_its_end(why);
+            held_connection.end.say(why);
         }
     }
 
@@ -445,7 +448,7 @@ impl HeldConnections {
             .values()
             .flat_map(|of_card| &of_card.connections)
         {
-            held_connection.say_its_end(why);
+            held_connection.end.say(why);
         }
     }
 
@@ -464,59 +467,6 @@ impl HeldConnections {
     }
 }
 
-/// Why this side ends a connection to a card.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EndedFor {
-    /// The process at its other end is gone.
-    GoneProcess,
-    /// A request over it failed or was refused.
-    FailedRequest,
-    /// The Probe that alone used it has ended.
-    EndedProbe,
-    /// The card spoke, by a Presence or an Introduce that was taken, its address the same or not, or it left, and the connection's slot was emptied.
-    CardsWord,
-    /// A rebind closes the endpoint.
-    Rebind,
-    /// This session stops.
-    Stop,
-    /// This session leaves to a later one of its key.
-    LaterSession,
-}
-
-impl EndedFor {
-    /// Whether a dial that went to the connection's path may wait there for nobody, so that another is begun beside it: not at a card's word, whose connection closes only once every request on it was answered, nor where this side soon has no use for a dial.
-    const fn may_leave_a_dial_unanswered(self) -> bool {
-        match self {
-            Self::GoneProcess | Self::FailedRequest | Self::EndedProbe => true,
-            Self::CardsWord | Self::Rebind | Self::Stop | Self::LaterSession => false,
-        }
-    }
-
-    /// Whether it ends every connection of the endpoint, so that whatever a request over one ends with meanwhile is no other reason.
-    const fn is_the_whole_endpoints(self) -> bool {
-        match self {
-            Self::Rebind | Self::Stop | Self::LaterSession => true,
-            Self::GoneProcess | Self::FailedRequest | Self::EndedProbe | Self::CardsWord => false,
-        }
-    }
-}
-
-/// Why this side ends a connection, as its register says, and none as long as it has said nothing.
-#[derive(Debug, Clone, Default)]
-struct ToldEnd(Arc<Mutex<Option<EndedFor>>>);
-
-impl ToldEnd {
-    /// Why this side ends the connection, as far as it said.
-    fn told(&self) -> Option<EndedFor> {
-        *self.reason()
-    }
-
-    /// The reason, locked for one reading or one change.
-    fn reason(&self) -> MutexGuard<'_, Option<EndedFor>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
 /// Waits until iroh has left the path of the connection, told by the end of its path events, and says whether a dial that went there may wait for nobody, as at every end but one that this side makes for a reason of its own.
 async fn left_by(
     path_events: PathEventStream,
@@ -530,7 +480,7 @@ async fn left_by(
         .is_some_and(|closed| matches!(closed.reason, ConnectionError::LocallyClosed));
     !ended_by_this_side
         || this_sides_end
-            .told()
+            .reason()
             .is_none_or(EndedFor::may_leave_a_dial_unanswered)
 }
 
@@ -578,7 +528,7 @@ struct HeldConnection {
     last_heard: Instant,
     heard_after: Instant,
     doubt: Doubt,
-    end: ToldEnd,
+    end: SaidEnd,
 }
 
 impl HeldConnection {
@@ -593,15 +543,7 @@ impl HeldConnection {
             last_heard: now,
             heard_after: now,
             doubt: Doubt::None,
-            end: ToldEnd::default(),
-        }
-    }
-
-    /// Says why this side ends the connection, the last reason said counting but after one of the whole endpoint; the one place that says it, which nobody reaches but under the register's lock.
-    fn say_its_end(&self, why: EndedFor) {
-        let mut reason = self.end.reason();
-        if !reason.is_some_and(EndedFor::is_the_whole_endpoints) {
-            *reason = Some(why);
+            end: SaidEnd::unsaid(),
         }
     }
 
@@ -649,7 +591,7 @@ fn take_superseded(
     of_card
         .connections
         .extract_if(.., |held_connection| is_superseded(held_connection))
-        .inspect(|held_connection| held_connection.say_its_end(EndedFor::GoneProcess))
+        .inspect(|held_connection| held_connection.end.say(EndedFor::GoneProcess))
         .filter_map(|held_connection| held_connection.connection.upgrade())
         .collect()
 }
@@ -1822,7 +1764,7 @@ impl DirectClient {
             connection_id: ConnectionId::of(&connection),
             source,
             way: way_of(&connection).or(way_at_the_start),
-            closed_for_a_gone_process: end.told() == Some(EndedFor::GoneProcess),
+            closed_for_a_gone_process: end.reason() == Some(EndedFor::GoneProcess),
             response,
         };
         if carried.response.is_err() || carried.was_refused() {
@@ -10023,7 +9965,7 @@ pub(crate) mod tests {
                 says(&connection, later);
 
                 let expected = if stays { first } else { later };
-                assert_eq!(end.told(), Some(expected), "{first:?}, then {later:?}");
+                assert_eq!(end.reason(), Some(expected), "{first:?}, then {later:?}");
             }
         }
     }
@@ -10329,7 +10271,7 @@ pub(crate) mod tests {
                     .unwrap(),
             );
 
-            told.push(end.told());
+            told.push(end.reason());
         }
 
         assert_eq!(told, requests.map(|(_, _, _, expected)| expected));

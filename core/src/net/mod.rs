@@ -1,3 +1,4 @@
+pub(crate) mod connection_end;
 #[cfg(test)]
 pub(crate) mod contested_ports;
 pub mod direct;
