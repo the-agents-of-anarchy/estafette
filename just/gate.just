@@ -1,6 +1,8 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 set working-directory := '..'
 
+import 'temporary-directory-of-the-tests.just'
+
 heavy_evidence_script := source_directory() + '/heavy-evidence.py'
 no_test_sleeps_script := source_directory() + '/no-test-sleeps.py'
 audit_lock_script := source_directory() + '/audit-lock.py'
@@ -8,7 +10,6 @@ test_parts_script := source_directory() + '/test-parts.py'
 every_test := "--workspace --features estafette/relay"
 tests_at_once_in_a_part := "8"
 tests_at_once_in_the_whole_run := "num-cpus"
-temporary_directory_of_the_tests := "/tmp/estafette-tests-where-no-socket-fits-whose-root-comes-from-fresh_root_for_a_socket-instead"
 audit_pin := "0.22.2"
 nextest_pin := "0.9.154"
 uv_pin := "0.12.23"
@@ -152,7 +153,7 @@ install-audit:
 nextest-pin-held:
     [[ "$(cargo nextest --version 2>/dev/null | head -n 1) " == "cargo-nextest {{ nextest_pin }} "* ]] || { echo "cargo-nextest must be {{ nextest_pin }}: run just gate::install-nextest" >&2; exit 1; }
 
-[doc("Make the temporary directory in which `test` and `test-part` run the tests, the same one at every run")]
+[doc("Make the temporary directory in which `test`, `test-named` and `test-part` run the tests, the same one at every run")]
 [private]
 temporary-directory-of-the-tests-made:
     mkdir -p {{ quote(temporary_directory_of_the_tests) }}
@@ -167,10 +168,10 @@ install-nextest:
 test: nextest-pin-held temporary-directory-of-the-tests-made
     TMPDIR={{ quote(temporary_directory_of_the_tests) }} cargo nextest run {{ every_test }} --test-threads {{ tests_at_once_in_the_whole_run }} --no-fail-fast --status-level skip --final-status-level fail
 
-[doc("Run the tests of the workspace that a cargo-nextest filterset matches, with the relay feature on, as an author runs named tests: just gate::test-named 'test(send) or test(inbox)'; reads the worktree, pushes nothing, tells every failure, and fails on a filterset that matches no test or that cargo-nextest refuses")]
+[doc("Run the tests of the workspace that a cargo-nextest filterset matches, with the relay feature on, as an author runs named tests: just gate::test-named 'test(send) or test(inbox)'; reads the worktree, pushes nothing, tells every failure, in the same temporary directory as by `test`, and fails on a filterset that matches no test or that cargo-nextest refuses")]
 [group('verify')]
-test-named filterset: nextest-pin-held
-    cargo nextest run {{ every_test }} --filterset {{ quote(filterset) }} --no-fail-fast
+test-named filterset: nextest-pin-held temporary-directory-of-the-tests-made
+    TMPDIR={{ quote(temporary_directory_of_the_tests) }} cargo nextest run {{ every_test }} --filterset {{ quote(filterset) }} --no-fail-fast
 
 [doc("Run one part of the tests that `test` runs, cut into so many parts by cargo-nextest, which deals the tests out in turn and so leaves no new one over, each test in a process of its own, none tried twice, every failure told, in the same temporary directory as by `test`: just gate::test-part 2 4 runs the second of four; CI runs each part in a job of its own")]
 [group('verify')]

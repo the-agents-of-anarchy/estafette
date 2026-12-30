@@ -1,4 +1,4 @@
-"""Lists or clears the scratch directories that estafette's tests leave in $TMPDIR and its trial runs in /private/tmp."""
+"""Lists or clears the scratch directories that estafette's tests leave in $TMPDIR, in the gate's temporary directory and in /tmp, and its trial runs in /private/tmp."""
 
 import collections
 import functools
@@ -401,27 +401,39 @@ def print_kept(kept):
     print(f"{'total':<{width}}  {sum(kept.values()):>6}")
 
 
+def standing_once(directories):
+    """The directories that stand, each once whatever its spellings, by the first of them."""
+    by_place = {}
+    for directory in directories:
+        if os.path.isdir(directory):
+            by_place.setdefault(os.path.realpath(directory), directory)
+    return tuple(by_place.values())
+
+
 def main(arguments):
-    if arguments not in (["list"], ["clear"]):
-        sys.exit("usage: leftovers.py list|clear")
+    if len(arguments) != 2 or arguments[0] not in ("list", "clear"):
+        sys.exit("usage: leftovers.py list|clear <the gate's temporary directory>")
+    asked, temporary_directory_of_the_gate = arguments
     temporary_directory = os.environ.get("TMPDIR", "")
     if not os.path.isabs(temporary_directory) or not os.path.isdir(temporary_directory):
         sys.exit("leftovers: TMPDIR must name the temporary directory by an absolute path")
     user_id = os.getuid()
     now = time.time()
-    clearing = arguments == ["clear"]
+    clearing = asked == "clear"
 
-    held = names_held_open((temporary_directory,), user_id)
-    gone, _ = sweep(temporary_directory, held, user_id, now - QUIET_SECONDS, clearing, leftover_of_a_test)
-    print(temporary_directory)
-    print_table(gone)
+    for directory in standing_once((temporary_directory, temporary_directory_of_the_gate, TRIAL_ROOT_LINK)):
+        held = names_held_open((directory,), user_id)
+        gone, _ = sweep(directory, held, user_id, now - QUIET_SECONDS, clearing, leftover_of_a_test)
+        print(directory)
+        print_table(gone)
+        print()
 
     if not os.path.isdir(TRIAL_ROOT):
         return
     held = names_held_open((TRIAL_ROOT, TRIAL_ROOT_LINK), user_id)
     claim = functools.partial(leftover_of_a_trial, changed_before=now - TRIAL_QUIET_SECONDS)
     gone, kept = sweep(TRIAL_ROOT, held, user_id, now - QUIET_SECONDS, clearing, claim)
-    print(f"\n{TRIAL_ROOT}")
+    print(f"{TRIAL_ROOT}, trial runs")
     print_table(gone)
     print_kept(kept)
 
