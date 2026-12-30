@@ -1,5 +1,6 @@
 //! A session whose program the system refuses every new thread, as a machine or a container at its limit of processes does, through the shipped binary.
 
+use std::io;
 use std::time::{Duration, Instant};
 
 use estafette_private_entry::process_user_id;
@@ -29,27 +30,44 @@ const STANDARD_INPUT: &str = "0x0";
 /// How long the server's threads may take to stand as a test awaits them: chosen, not measured, far above the ten seconds that tokio keeps an idle one.
 const THREADS_SETTLE_WITHIN: Duration = Duration::from_secs(60);
 
-/// A thread of a server.
-#[derive(Debug)]
+/// A thread of a server as one look finds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Thread {
     name: String,
+    /// How long and how often the thread has run, which stays the same for as long as it does not run.
+    has_run: String,
     /// What the system tells of the call in which the thread stands.
     call: String,
 }
 
 impl Thread {
+    /// The thread, or the process by its first one, that the system tells of in the directory.
+    fn told_of_in(directory: &Path) -> io::Result<Self> {
+        let told = |file| fs::read_to_string(directory.join(file));
+        Ok(Self {
+            name: told("comm")?.trim_end().to_owned(),
+            has_run: told("schedstat")?,
+            call: told("syscall")?,
+        })
+    }
+
     /// Whether the thread waits for what the server's client writes.
     fn reads_standard_input(&self) -> bool {
         self.call
             .starts_with(&format!("{SYS_read} {STANDARD_INPUT} "))
     }
 
-    /// Whether the thread is one of those that answer and is at work, or ends once it has waited long enough.
-    fn is_yet_to_settle(&self) -> bool {
+    /// Whether the thread waits, for work or for a lock, however long neither comes.
+    fn waits_for_ever(&self) -> bool {
         let words: Vec<&str> = self.call.split_whitespace().collect();
-        let waits_for_work = words[0] == SYS_futex.to_string();
-        self.name == BLOCKING_THREAD
-            && (words[0] == IN_NO_CALL || (waits_for_work && words[TIME_WAITED] != FOR_EVER))
+        words[0] == SYS_futex.to_string() && words[TIME_WAITED] == FOR_EVER
+    }
+
+    /// Whether the thread is at work, or is one of those that answer and ends once it has waited long enough.
+    fn is_yet_to_settle(&self) -> bool {
+        let is_at_work = self.call.trim_end() == IN_NO_CALL;
+        let answers = self.name == BLOCKING_THREAD;
+        is_at_work || (answers && !self.waits_for_ever() && !self.reads_standard_input())
     }
 }
 
@@ -57,25 +75,20 @@ impl Session {
     /// The threads of the server now, one that ends meanwhile left out, on a system that tells where a thread stands.
     fn threads(&self) -> Vec<Thread> {
         let server = PathBuf::from(format!("/proc/{}", self.child.id()));
-        fs::read_to_string(server.join("syscall")).unwrap();
+        Thread::told_of_in(&server).unwrap();
         fs::read_dir(server.join("task"))
             .unwrap()
-            .map(|thread| thread.unwrap().path())
-            .filter_map(|thread| {
-                Some(Thread {
-                    name: fs::read_to_string(thread.join("comm"))
-                        .ok()?
-                        .trim_end()
-                        .to_owned(),
-                    call: fs::read_to_string(thread.join("syscall")).ok()?,
-                })
-            })
+            .filter_map(|thread| Thread::told_of_in(&thread.unwrap().path()).ok())
             .collect()
     }
 
     /// The server's threads once they meet the condition, failing with the last ones when the bound runs out.
     #[track_caller]
-    fn threads_once(&self, awaited: &str, condition: impl Fn(&[Thread]) -> bool) -> Vec<Thread> {
+    fn threads_once(
+        &self,
+        awaited: &str,
+        mut condition: impl FnMut(&[Thread]) -> bool,
+    ) -> Vec<Thread> {
         let asked_first = Instant::now();
         loop {
             let threads = self.threads();
@@ -90,11 +103,14 @@ impl Session {
         }
     }
 
-    /// Waits until every thread that answers and that ends for want of work has ended.
+    /// Waits until every thread that answers and that ends for want of work has ended, seen by two looks between which no thread of the server ran, so that none waits for a lock that another holds.
     #[track_caller]
     fn wait_until_the_idle_threads_ended(&self) {
+        let mut last_look = Vec::new();
         self.threads_once("end of the idle threads", |threads| {
-            !threads.iter().any(Thread::is_yet_to_settle)
+            let none_ran = threads == last_look;
+            last_look = threads.to_vec();
+            none_ran && !threads.iter().any(Thread::is_yet_to_settle)
         });
     }
 
