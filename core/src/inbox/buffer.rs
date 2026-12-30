@@ -2,27 +2,31 @@ use std::collections::VecDeque;
 
 use serde::{Serialize, Serializer};
 
+use crate::handle::AnnouncedHandle;
 use crate::wire::{MessageId, message_id_text};
 
 pub(crate) const INBOX_BUFFER_CAPACITY: usize = 1000;
 const FIRST_SEQ: u64 = 1;
 
-/// The five fields of a received message, spec D31.
+/// The five fields of a received message, spec D31, and the own name under which its receiver took it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceivedMessage {
     pub id: MessageId,
+    pub to: AnnouncedHandle,
     pub from: String,
     pub body: String,
     pub sent_at: u64,
     pub received_at: u64,
 }
 
-/// A received message numbered for the life of the process, as spec 3.11 serializes it.
+/// A received message numbered for the life of the process, as spec 3.11 serializes it, which leaves out whom it was sent to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct InboxFrame {
     seq: u64,
     #[serde(serialize_with = "message_id_as_text")]
     id: MessageId,
+    #[serde(skip)]
+    to: AnnouncedHandle,
     pub(super) from: String,
     pub(super) body: String,
     sent_at: u64,
@@ -41,6 +45,22 @@ impl InboxFrame {
     pub const fn id(&self) -> MessageId {
         self.id
     }
+
+    /// This frame as it is serialized for a client that asks whose the server is.
+    pub(super) fn naming_its_recipient(&self) -> FrameNamingItsRecipient<'_> {
+        FrameNamingItsRecipient {
+            frame: self,
+            to: self.to.as_str(),
+        }
+    }
+}
+
+/// A frame with the name its message was sent to beside its other fields.
+#[derive(Serialize)]
+pub(super) struct FrameNamingItsRecipient<'frame> {
+    #[serde(flatten)]
+    frame: &'frame InboxFrame,
+    to: &'frame str,
 }
 
 /// Writes the message id as the text the inbox, a send result and the events file give it.
@@ -70,6 +90,7 @@ impl InboxBuffer {
         let frame = InboxFrame {
             seq: self.next_seq,
             id: message.id,
+            to: message.to,
             from: message.from,
             body: message.body,
             sent_at: message.sent_at,
@@ -117,6 +138,7 @@ pub(super) mod tests {
     pub(in crate::inbox) fn message_number(n: u64) -> ReceivedMessage {
         ReceivedMessage {
             id: u128::from(n).to_be_bytes(),
+            to: "ben".parse().unwrap(),
             from: format!("from-{n}"),
             body: format!("body-{n}"),
             sent_at: SENT_AT_BASE.saturating_add(n),
@@ -194,6 +216,7 @@ pub(super) mod tests {
         let mut buffer = InboxBuffer::new();
         let frame = buffer.push(ReceivedMessage {
             id: uuid::Uuid::parse_str(MESSAGE_ID).unwrap().into_bytes(),
+            to: "ben".parse().unwrap(),
             from: "ana".to_owned(),
             body: "hello".to_owned(),
             sent_at: 1_700_000_000_123,

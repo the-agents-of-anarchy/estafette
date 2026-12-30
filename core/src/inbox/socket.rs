@@ -118,7 +118,7 @@ struct RequestLine {
 
 /// What a client asks for.
 enum ClientRequest {
-    /// The frames after a seq, and whose the server is before them and at each change but its end where the client asks that too.
+    /// The frames after a seq, and where the client asks that too, whose the server is before them and at each change but its end, and in each frame whom its message was sent to.
     Frames { since: u64, asks_whose: bool },
     /// Whose the server is now, and nothing more.
     Look,
@@ -545,7 +545,7 @@ async fn write_whose_now(
     }
 }
 
-/// Counts a client as attached and sends it the buffered frames after its seq and every frame published later, until it disconnects, and where it asks whose the server is that before them and anew at each change but the end.
+/// Counts a client as attached and sends it the buffered frames after its seq and every frame published later, until it disconnects, and where it asks whose the server is that before them and anew at each change but the end, and in each frame whom its message was sent to.
 async fn stream_frames(
     (mut reader, mut writer): (BufReader<impl AsyncRead + Unpin>, impl AsyncWrite + Unpin),
     shared: Arc<Shared>,
@@ -567,7 +567,11 @@ async fn stream_frames(
     loop {
         let frames = locked(&shared.buffer).frames_since(last_sent);
         for frame in &frames {
-            write_line(&mut writer, frame).await?;
+            if asks_whose {
+                write_line(&mut writer, &frame.naming_its_recipient()).await?;
+            } else {
+                write_line(&mut writer, frame).await?;
+            }
             last_sent = frame.seq();
         }
         tokio::select! {
@@ -1394,6 +1398,7 @@ pub(super) mod tests {
     fn message_with_id(id: &str) -> ReceivedMessage {
         ReceivedMessage {
             id: uuid::Uuid::parse_str(id).unwrap().into_bytes(),
+            to: "bob".parse().unwrap(),
             from: "amy".to_owned(),
             body: "a body no event may carry".to_owned(),
             sent_at: SENT_AT_BASE,

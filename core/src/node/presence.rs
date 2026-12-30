@@ -523,9 +523,10 @@ fn home_relay_changes(endpoint: &BoundEndpoint) -> Changes<Vec<RelayStatus>> {
     Box::pin(endpoint.home_relay_status().stream_updates_only())
 }
 
-/// What the direct server and the presence loop share: the public half of the identity, the peer table, this node's address and the inbox.
+/// What the direct server and the presence loop share: the public half of the identity, the name it asks for, the peer table, this node's address and the inbox.
 pub(super) struct NodeState {
     own_card: wire::WirePublicKey,
+    own_name: AnnouncedHandle,
     own_public: Mutex<OwnPublic>,
     joined_ms: u64,
     card_linked: Notify,
@@ -578,6 +579,7 @@ impl NodeState {
         let own_card = wire::WirePublicKey::from(identity.card_key.public());
         Self {
             own_card,
+            own_name: identity.requested_handle.clone(),
             own_public: Mutex::new(OwnPublic::of_card_file(identity.public.clone())),
             joined_ms: (effects.clock)(),
             card_linked: Notify::new(),
@@ -760,6 +762,7 @@ impl NodeState {
                 }
                 let _attached = self.inbox.publish(ReceivedMessage {
                     id: transfer,
+                    to: self.own_name.clone(),
                     body: line_of_a_file(&from, &path),
                     from: from.as_str().to_owned(),
                     sent_at,
@@ -804,6 +807,7 @@ impl DirectHost for Arc<NodeState> {
         }
         self.inbox.publish(ReceivedMessage {
             id: message.id,
+            to: self.own_name.clone(),
             from: from.as_str().to_owned(),
             body: message.body,
             sent_at: message.sent_at,
@@ -1151,7 +1155,6 @@ struct PresenceLoop {
     inbox: InboxWatch,
     own_addresses: Changes<EndpointAddr>,
     relay_statuses: Changes<Vec<RelayStatus>>,
-    requested_handle: AnnouncedHandle,
     init: Init,
     announcer: Announcer,
     card_pace: CardPace,
@@ -1232,7 +1235,6 @@ impl PresenceLoop {
             inbox: InboxWatch::Watching,
             own_addresses,
             relay_statuses,
-            requested_handle: identity.requested_handle,
             init: Init::AwaitingJoin(PendingHandle::new(assigned)),
             announcer: Announcer::default(),
             card_pace: CardPace::starting_at(subscribed),
@@ -1602,7 +1604,7 @@ impl PresenceLoop {
         let own_handle = self
             .state
             .rows
-            .change(|table| table.assign_own_handle(&self.requested_handle, now_ms));
+            .change(|table| table.assign_own_handle(&self.state.own_name, now_ms));
         drop(self.state.own_handle.set(own_handle.clone()));
         drop(assigned.send(own_handle));
     }

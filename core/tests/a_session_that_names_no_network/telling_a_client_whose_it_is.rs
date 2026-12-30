@@ -1,7 +1,8 @@
-//! A session that tells the clients of its inbox socket as whom it has joined, for which session it runs and whether anybody takes up its messages, points 1, 2, 4, 4a and 8 of spec/the-server-says-as-whom-and-for-whom.md, through the shipped binary.
+//! A session that tells the clients of its inbox socket as whom it has joined, for which session it runs and whether anybody takes up its messages, points 1, 2, 2a, 4, 4a and 8 of spec/the-server-says-as-whom-and-for-whom.md, through the shipped binary.
 
 use std::time::{Duration, Instant};
 
+use super::handed_its_key::handed_text_of_the_card_file;
 use super::handed_its_network_alone::home_that_keeps_no_network;
 use super::*;
 use crate::asking_client::AskingClient;
@@ -562,6 +563,166 @@ fn gives_a_client_that_does_not_ask_byte_for_byte_what_it_ever_got() {
     assert_eq!(first, frame_as_ever(1, "a first message to ben", &first));
     assert_eq!(second, frame_as_ever(2, "a second one", &second));
     assert_eq!(past_the_end, None);
+}
+
+/// Has the session send the other member the text, which must be delivered.
+#[track_caller]
+fn send_text(from: &mut Session, to: &str, text: &str) {
+    let sent = from.call("send", &json!({"to": to, "message": text}));
+    assert_eq!(sent["delivered"], json!(true), "{sent}");
+}
+
+/// A session that takes the place of ben's, which was killed, and what stands around it: anna, who has met ben and still lists him, and a client that asks whose the session is and has read its first line.
+struct BenComesBack {
+    anna: Session,
+    again: Session,
+    client: AskingClient,
+    home: Home,
+}
+
+impl BenComesBack {
+    /// Kills ben's session once the one that takes its place, started with the arguments, has told its client its first line.
+    fn after_a_kill(tag: &str, arguments: &[&str]) -> Self {
+        let home = Home::empty(tag);
+        let mut anna = home.start_session("anna", &[]);
+        let mut killed = home.start_session("killed", &[]);
+        anna.take_part_as("anna");
+        killed.take_part_as("ben");
+        anna.wait_until_here("ben");
+        let mut again = home.start_session("again", arguments);
+        again.shake_hands();
+        let mut client = home.follower_of(&again);
+        client.next_line().unwrap();
+        killed.child.kill().unwrap();
+        killed.exit_in_time().unwrap();
+        Self {
+            anna,
+            again,
+            client,
+            home,
+        }
+    }
+
+    /// Requires the client to be told of a text and a file, which anna sends while the session joins as ben, that each was sent to ben, before it is told that the session has joined.
+    #[track_caller]
+    fn assert_ben_is_named_by_what_comes_during(mut self, join: impl FnOnce(&mut Session)) {
+        let file = self.home.root.join("notes");
+        fs::write(&file, "a few words").unwrap();
+        let (anna, again) = (&mut self.anna, &mut self.again);
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                send_text(anna, "ben", "a word for ben");
+                let sent = anna.call("send_file", &json!({"to": "ben", "path": file}));
+                assert_eq!(sent["delivered"], json!(true), "{sent}");
+            });
+            join(again);
+        });
+
+        let [text, of_the_file, joined] = [(); 3].map(|()| self.client.next_line().unwrap());
+
+        assert_eq!(text["body"], json!("a word for ben"), "{text}");
+        assert_eq!(text["to"], json!("ben"), "{text}");
+        let line_of_the_file = of_the_file["body"].as_str().unwrap();
+        assert!(
+            line_of_the_file.starts_with("anna sent you a file: "),
+            "{of_the_file}"
+        );
+        assert_eq!(of_the_file["to"], json!("ben"), "{of_the_file}");
+        assert_eq!(joined, json!({"name": "ben", "network": LOCAL}));
+    }
+
+    /// The session once its start as ben has made way for a join as carol, with a text that anna sent to ben before and one that she sent to carol since.
+    fn made_way_for_carol(tag: &str) -> Self {
+        let mut back = Self::after_a_kill(tag, &[NAME_OPTION, "ben"]);
+        send_text(&mut back.anna, "ben", "a word for ben");
+        let during_the_start = back.client.next_line().unwrap();
+        assert_eq!(
+            during_the_start["body"],
+            json!("a word for ben"),
+            "{during_the_start}"
+        );
+        back.again.take_a_new_card_as("carol");
+        let joined = told_in_time(
+            "line of a joined session",
+            || back.client.next_line().unwrap(),
+            |told| told.get("name").is_some(),
+        );
+        assert_eq!(joined, json!({"name": "carol", "network": LOCAL}));
+        back.anna.wait_until_here("carol");
+        send_text(&mut back.anna, "carol", "a word for carol");
+        back
+    }
+}
+
+#[test]
+fn names_whom_a_text_and_a_file_were_sent_to_that_come_while_its_agent_has_it_join_point_2a() {
+    BenComesBack::after_a_kill("whose-sent-join", &[])
+        .assert_ben_is_named_by_what_comes_during(|again| again.join_as("ben"));
+}
+
+#[test]
+fn names_whom_a_text_and_a_file_were_sent_to_that_come_while_it_joins_at_its_start_point_2a() {
+    BenComesBack::after_a_kill("whose-sent-start", &[NAME_OPTION, "ben"])
+        .assert_ben_is_named_by_what_comes_during(|_again| {});
+}
+
+#[test]
+fn names_in_each_message_read_again_the_name_it_had_as_the_message_came_point_2a() {
+    let back = BenComesBack::made_way_for_carol("whose-sent-before");
+
+    let mut late = back.home.follower_of(&back.again);
+    let [whose, to_ben, to_carol] = [(); 3].map(|()| late.next_line().unwrap());
+
+    assert_eq!(whose, json!({"name": "carol", "network": LOCAL}));
+    assert_eq!(to_ben["body"], json!("a word for ben"), "{to_ben}");
+    assert_eq!(to_ben["to"], json!("ben"), "{to_ben}");
+    assert_eq!(to_carol["body"], json!("a word for carol"), "{to_carol}");
+    assert_eq!(to_carol["to"], json!("carol"), "{to_carol}");
+}
+
+#[test]
+fn names_to_a_client_that_does_not_ask_none_of_those_its_messages_were_sent_to_point_2a() {
+    let back = BenComesBack::made_way_for_carol("whose-sent-unasked");
+
+    let socket = inbox_socket_of(&back.home.root, &back.again);
+    let mut client = AskingClient::asking(&socket, &json!({"since": 0}));
+    let [to_ben, to_carol] = [(); 2].map(|()| client.next_text().unwrap());
+
+    assert_eq!(to_ben, frame_as_ever(1, "a word for ben", &to_ben));
+    assert_eq!(to_carol, frame_as_ever(2, "a word for carol", &to_carol));
+}
+
+#[test]
+fn names_in_a_message_its_own_name_and_not_the_one_the_others_know_it_by_point_2a() {
+    let home = Home::empty("whose-sent-namesake");
+    home.type_to_the_keeper(&["network", "create", LOCAL]);
+    for member in ["anna", "ben"] {
+        home.create_member(LOCAL, member);
+    }
+    let key_of_ben = handed_text_of_the_card_file(&home.key_file(LOCAL, "ben"));
+    let mut anna = home.start_session("anna", &[]);
+    anna.shake_hands();
+    anna.join_as("anna");
+    let mut namesake = Session::start(
+        home.command(&["mcp", NO_DEBUG])
+            .env(Variable::MemberKey.name(), key_of_ben),
+        home.root.join("namesake.stderr"),
+    );
+    namesake.shake_hands();
+    let joined = namesake.call("join", &json!({"name": "anna"}));
+    anna.wait_until_here("anna-2");
+    send_text(&mut anna, "anna-2", "a word for the other anna");
+
+    let mut client = home.follower_of(&namesake);
+    let [whose, sent] = [(); 2].map(|()| client.next_line().unwrap());
+
+    assert_eq!(joined["joined"], json!("anna-2"), "{joined}");
+    assert_eq!(
+        whose,
+        json!({"name": "anna", "known_as": "anna-2", "network": LOCAL})
+    );
+    assert_eq!(sent["body"], json!("a word for the other anna"), "{sent}");
+    assert_eq!(sent["to"], json!("anna"), "{sent}");
 }
 
 #[test]

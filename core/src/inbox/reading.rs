@@ -170,6 +170,7 @@ mod tests {
     fn receive(inbox: &InboxSocket, body: String) {
         let _attached = inbox.publish(ReceivedMessage {
             id: [0; 16],
+            to: "anna".parse().unwrap(),
             from: "ben".to_owned(),
             body,
             sent_at: 0,

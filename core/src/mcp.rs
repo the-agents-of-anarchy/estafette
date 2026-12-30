@@ -10082,6 +10082,7 @@ pub mod tests {
         for _message in 0..count {
             let _attached = server.effects.node.inbox.publish(ReceivedMessage {
                 id: [0; 16],
+                to: "amy".parse().unwrap(),
                 from: "bob".to_owned(),
                 body: body.clone(),
                 sent_at: 0,
