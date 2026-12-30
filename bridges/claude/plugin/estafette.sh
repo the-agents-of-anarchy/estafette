@@ -689,13 +689,14 @@ enter-a-session)
     ! session_starts_by "$input_of_the_hook" clear || tell_why_no_server_starts
     exit 0
   fi
+  if [ -z "$left" ] && the_starting_bridge_tells_what_becomes_of_the_name "$2"; then exit 0; fi
   said=
   if [ -n "$left" ] || [ -z "$(name_kept_for_another_key "$CLAUDE_CODE_SESSION_ID")" ]; then
     said=$(what_the_server_of_claude_code_says "$2")
   fi
   if session_starts_by "$input_of_the_hook" fork && [ -z "$(name_the_server_goes_by_or_where_it_is_mute_was_noted_under "$2" "$said")" ] && the_forked_conversation_may_be_of_a_member "$left"; then
     moment=fork
-  elif [ -z "$left" ] && { [ -n "$(name_the_server_goes_by "$said")" ] || the_starting_bridge_tells_what_becomes_of_the_name "$2"; }; then
+  elif [ -z "$left" ] && [ -n "$(name_the_server_goes_by "$said")" ]; then
     exit 0
   fi
   tell_by_what_the_server_of_claude_code_says "$moment" "$2" "$said"

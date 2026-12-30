@@ -8958,3 +8958,25 @@ fn the_server_says_as_whom_5_a_join_cut_by_escape_is_kept_at_a_compaction_and_as
         );
     }
 }
+
+/// A resumed session whose server was given its name is told of by the bridge, so its hook asks for nothing that it would throw away.
+#[test]
+fn the_server_says_as_whom_12_no_server_is_asked_at_a_resume_that_the_bridge_tells_the_outcome_of()
+{
+    const ASKED_FILE: &str = "bridge-was-asked";
+    let mut machine = PluginMachine::new().unwrap();
+    machine.claude_code = ClaudeCode::AnotherProcess;
+    machine.joined_as(SESSION, "anna").unwrap();
+    machine.claude_code = ClaudeCode::ThisProcess;
+    machine.arguments_of_the_server_of(SESSION).unwrap();
+    install_program(
+        &machine.fixture,
+        BRIDGE_PROGRAM,
+        &format!("#!/bin/sh\n[ \"$1\" != whose ] || echo asked >\"$HOME/{ASKED_FILE}\"\n"),
+    )
+    .unwrap();
+
+    machine.told_at_the_start_of(SESSION, "resume").unwrap();
+
+    assert!(!machine.home().join(ASKED_FILE).exists());
+}
