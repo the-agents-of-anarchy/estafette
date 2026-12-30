@@ -2129,7 +2129,7 @@ pub(crate) mod tests {
     use crate::datagram_sender::came_from_one_of;
     use crate::drawn_units::{CATCH_ALL_CASES, text_beside};
     use crate::each_arm::assert_each_arm;
-    use crate::net::contested_ports::HeldPorts;
+    use crate::net::contested_ports::{HeldPorts, is_of_a_dial};
     use crate::net::endpoint::{NodeEndpoint, StartedRouter};
     use crate::net::loopback::loopback_ports_of;
     use crate::net::placement::tests::card_with_ports_of_its_own;
@@ -8759,9 +8759,6 @@ pub(crate) mod tests {
         assert_eq!(under_way.server.connections(), 1);
     }
 
-    /// The bit of a datagram's first byte that tells a flight of a handshake from a datagram of a connection that stands (RFC 9000, section 17.2).
-    const QUIC_LONG_HEADER: u8 = 0x80;
-
     /// Waits until a flight of a dial from the sockets reaches the test's socket, passing over the datagrams of a connection that stands.
     async fn flight_of_a_dial_reached(
         at: &tokio::net::UdpSocket,
@@ -8771,7 +8768,7 @@ pub(crate) mod tests {
             loop {
                 let mut first_byte = [0];
                 let (_length, from) = at.recv_from(&mut first_byte).await.unwrap();
-                if came_from_one_of(dialers, from) && first_byte[0] & QUIC_LONG_HEADER != 0 {
+                if came_from_one_of(dialers, from) && is_of_a_dial(&first_byte) {
                     return;
                 }
             }

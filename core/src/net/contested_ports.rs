@@ -20,9 +20,16 @@ const CONNECTION_IDS_AT: usize = 5;
 /// How long the test waits for the stranger to have heard as many dials as it names.
 const STRANGER_HEARS_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Whether the datagram, of which the first byte is enough, belongs to a dial not yet answered and not to a connection that stands.
+pub fn is_of_a_dial(datagram: &[u8]) -> bool {
+    datagram
+        .first()
+        .is_some_and(|first| first & LONG_HEADER != 0)
+}
+
 /// The dialer's own connection id, which tells the dial a datagram belongs to from every other until the connection is open, none for a datagram of an open one.
 pub fn dial_of(datagram: &[u8]) -> Option<Vec<u8>> {
-    if datagram.first()? & LONG_HEADER == 0 {
+    if !is_of_a_dial(datagram) {
         return None;
     }
     let (_destination, after_the_destination) =
