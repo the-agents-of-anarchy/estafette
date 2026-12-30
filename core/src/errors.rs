@@ -413,6 +413,7 @@ impl Serialize for ErrorCode {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::argument_shown::PathInARefusal;
     use crate::net::placement::HeldPort;
     use crate::refused_join::{NameInUse, NoMember, PortNotHad};
     use crate::shown_card::CardFault;
@@ -582,7 +583,7 @@ pub mod tests {
     fn a_member_shows_a_card_decision_1_a_refused_card_has_one_code_and_its_own_sentence_with_what_was_not_done()
      {
         let refusal = CardRefused {
-            path: "/cards/anna.card.md".into(),
+            path: PathInARefusal::Shown("/cards/anna.card.md".into()),
             fault: CardFault::Blank,
         };
 

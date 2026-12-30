@@ -2041,6 +2041,7 @@ pub(super) mod tests {
     use tokio::sync::mpsc::UnboundedReceiver;
 
     use super::*;
+    use crate::argument_shown::PathInARefusal;
     use crate::clock::{MILLIS_PER_SECOND, RuntimeClock, later_by};
     use crate::config::{Host, HostOrigin, NetworkConfig};
     use crate::crypto::{KEY_LEN, NetworkKeys, NetworkSecret};
@@ -9076,7 +9077,7 @@ pub(super) mod tests {
         assert_eq!(
             showing.member.node.card_refusal(),
             Some(CardRefused {
-                path: card.path.clone(),
+                path: PathInARefusal::Shown(card.path.clone()),
                 fault: CardFault::Blank
             })
         );

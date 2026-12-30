@@ -168,9 +168,8 @@ impl Serialize for Notes {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
+    use crate::argument_shown::PathInARefusal;
     use crate::errors::tests::doctor_beside_a_keeper;
     use crate::mcp::tests::NOTE_WITHOUT_A_HOST;
     use crate::session_start::reach_of_a_handed_key_without_a_host;
@@ -214,7 +213,7 @@ mod tests {
 
     fn refusal_for(fault: CardFault) -> CardRefused {
         CardRefused {
-            path: PathBuf::from("/cards/anna.card.md"),
+            path: PathInARefusal::Shown("/cards/anna.card.md".into()),
             fault,
         }
     }

@@ -2243,6 +2243,7 @@ pub mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
+    use crate::argument_shown::PathInARefusal;
     use crate::net::endpoint::NodeEndpoint;
     use iroh::SecretKey;
     use iroh_gossip::ALPN as GOSSIP_ALPN;
@@ -2642,7 +2643,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
     /// The refusal of the file at the path as a card while it holds nothing but blanks.
     fn refusal_of_a_blank_card(path: PathBuf) -> CardRefused {
         CardRefused {
-            path,
+            path: PathInARefusal::Shown(path),
             fault: CardFault::Blank,
         }
     }

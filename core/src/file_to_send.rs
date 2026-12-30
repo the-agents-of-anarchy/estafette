@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use estafette_private_entry::open_without_waiting;
 
-use crate::argument_shown::path_shown_in_a_refusal;
+use crate::argument_shown::PathInARefusal;
 use crate::errors::NOTHING_WAS_SENT;
 use crate::file_name::{FileName, NoNameOfAFile};
 use crate::wire::MESSAGE_BODY_LIMIT_BYTES;
@@ -109,7 +109,7 @@ fn bytes_of(length: usize) -> u64 {
 
 impl fmt::Display for FileNotSent {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let path = path_shown_in_a_refusal(&self.path);
+        let path = PathInARefusal::given_to_a_tool(&self.path);
         write!(formatter, "{NOTHING_WAS_SENT}: ")?;
         match &self.fault {
             FileFault::NotAWholePath => write!(

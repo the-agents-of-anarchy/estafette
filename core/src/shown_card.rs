@@ -19,7 +19,7 @@ use serde_json::{Map, Value};
 use tokio::sync::Notify;
 use tokio::task::{JoinHandle, spawn_blocking};
 
-use crate::argument_shown::{path_shown_in_a_refusal, typed_word_shown};
+use crate::argument_shown::PathInARefusal;
 use crate::clock::MonotonicTime;
 use crate::local_time::local_time_text;
 use crate::public_mapping::{DESCRIPTION_FIELD, OWN_PUBLIC_MAX_BYTES, PublicMapping};
@@ -160,8 +160,7 @@ pub struct LinkedCard(Arc<Link>);
 /// Where a card's file is, how it is reached, and what the looks at it have found.
 struct Link {
     path: PathBuf,
-    /// The path as a refusal of the file names it.
-    named_as: PathBuf,
+    path_in_a_refusal: PathInARefusal,
     time_zone: TimeZoneNow,
     disk: Arc<dyn CardDisk>,
     findings: Mutex<Findings>,
@@ -195,8 +194,8 @@ impl LinkedCard {
         disk: Arc<dyn CardDisk>,
         clock: &dyn MonotonicTime,
     ) -> Self {
-        let named_as = path.clone();
-        Self::linked((path, named_as), time_zone, disk, clock).await
+        let path_in_a_refusal = PathInARefusal::given_to_a_tool(&path);
+        Self::linked(path, path_in_a_refusal, time_zone, disk, clock).await
     }
 
     /// Links the file at the path of the command line, whatever stands there, its refusals naming the path where a word of that line may be repeated.
@@ -205,21 +204,22 @@ impl LinkedCard {
         time_zone: TimeZoneNow,
         clock: &dyn MonotonicTime,
     ) -> Self {
-        let named_as = typed_word_shown(&path.to_string_lossy()).into();
+        let path_in_a_refusal = PathInARefusal::typed(&path);
         let disk = Arc::new(DiskOfThisMachine);
-        Self::linked((path, named_as), time_zone, disk, clock).await
+        Self::linked(path, path_in_a_refusal, time_zone, disk, clock).await
     }
 
-    /// Links the file at the first path, which its refusals name as the second, and looks at it once.
+    /// Links the file at the path, which its refusals name as far as they may, and looks at it once.
     async fn linked(
-        (path, named_as): (PathBuf, PathBuf),
+        path: PathBuf,
+        path_in_a_refusal: PathInARefusal,
         time_zone: TimeZoneNow,
         disk: Arc<dyn CardDisk>,
         clock: &dyn MonotonicTime,
     ) -> Self {
         let linked = Self(Arc::new(Link {
             path,
-            named_as,
+            path_in_a_refusal,
             time_zone,
             disk,
             findings: Mutex::default(),
@@ -337,7 +337,7 @@ impl Link {
     /// The refusal of this file for the fault.
     fn refused_for(&self, fault: CardFault) -> CardRefused {
         CardRefused {
-            path: self.named_as.clone(),
+            path: self.path_in_a_refusal.clone(),
             fault,
         }
     }
@@ -489,7 +489,7 @@ fn unix_ms(time: SystemTime) -> u64 {
 /// A file that is no card, and why; its text is the sentence an agent is told.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardRefused {
-    pub path: PathBuf,
+    pub path: PathInARefusal,
     pub fault: CardFault,
 }
 
@@ -515,7 +515,7 @@ pub enum CardFault {
 
 impl fmt::Display for CardRefused {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let path = path_shown_in_a_refusal(&self.path);
+        let path = &self.path;
         match &self.fault {
             CardFault::Unreadable { cause } => {
                 write!(formatter, "The card {path} cannot be read: {cause}.")

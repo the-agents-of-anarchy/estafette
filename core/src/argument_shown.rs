@@ -1,8 +1,8 @@
 //! What a refusal shows of an argument that may hold a secret put there by a slip.
 
-use std::borrow::Cow;
 use std::ffi::OsString;
-use std::path::Path;
+use std::fmt;
+use std::path::{Path, PathBuf};
 
 use estafette_trace::holds_a_secret_line;
 
@@ -45,14 +45,40 @@ pub fn shown_in_a_refusal(argument: &str) -> &str {
     }
 }
 
-/// What a refusal shows of the path: the path, a long run of digits in it too, or that it is not shown where it holds the start of a line with a secret in it.
-#[must_use]
-pub fn path_shown_in_a_refusal(path: &Path) -> Cow<'_, str> {
-    let shown = path.to_string_lossy();
-    if holds_a_secret_line(&shown) {
-        Cow::Borrowed(ARGUMENT_NOT_SHOWN)
-    } else {
-        shown
+/// The path that a refusal is of, as far as its sentence may name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathInARefusal {
+    Shown(PathBuf),
+    NotShown,
+}
+
+impl PathInARefusal {
+    /// The path as a word of the command line, not shown where that word is not to be repeated.
+    pub(crate) fn typed(path: &Path) -> Self {
+        Self::shown_if(may_be_repeated(&path.to_string_lossy()), path)
+    }
+
+    /// The path that an agent gave a tool, shown with a long run of digits in it too, and not where it holds the start of a line with a secret.
+    pub(crate) fn given_to_a_tool(path: &Path) -> Self {
+        Self::shown_if(!holds_a_secret_line(&path.to_string_lossy()), path)
+    }
+
+    /// The path where it may be shown.
+    fn shown_if(may_be_shown: bool, path: &Path) -> Self {
+        if may_be_shown {
+            Self::Shown(path.to_owned())
+        } else {
+            Self::NotShown
+        }
+    }
+}
+
+impl fmt::Display for PathInARefusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Shown(path) => path.display().fmt(formatter),
+            Self::NotShown => formatter.write_str(ARGUMENT_NOT_SHOWN),
+        }
     }
 }
 
