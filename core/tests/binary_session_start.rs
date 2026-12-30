@@ -620,11 +620,13 @@ mod a_session_that_names_no_network {
         let refused = session.call("join", &json!({"name": "ana", "new": true}));
 
         let told = first_line_told(&home.keeper(&["create", "ana"]));
-        assert!(
-            told.starts_with(&format!("{}cannot create ", before_the_cause("ana")))
-                && told
-                    .ends_with("; give the cards another directory through ESTAFETTE_CARDS_DIR."),
-            "{told}"
+        assert_eq!(
+            told,
+            format!(
+                "{}cannot create {}: File exists (os error 17); give the cards another directory through ESTAFETTE_CARDS_DIR. A server that is running already has to be started again for it.",
+                before_the_cause("ana"),
+                cards.join(LOCAL).display()
+            )
         );
         assert_eq!(
             refused,
