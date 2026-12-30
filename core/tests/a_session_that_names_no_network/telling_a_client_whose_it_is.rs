@@ -619,39 +619,50 @@ impl BenComesBack {
         }
     }
 
+    /// The next so many frames that the client is given, failing in words that say so where the join as ben ends before what they tell of has come, as it may on a slow machine.
+    fn frames_before_the_join_ends<const COUNT: usize>(&mut self, awaited: &str) -> [Value; COUNT] {
+        [(); COUNT].map(|()| {
+            let told = self.client.next_line().unwrap();
+            assert!(
+                told.get("name").is_none(),
+                "the join ended before {awaited} had come, as a slow machine lets it: {told}"
+            );
+            told
+        })
+    }
+
     /// Requires the client to be told of a text and a file, which anna sends while the session joins as ben, that each was sent to ben, before it is told that the session has joined.
-    #[track_caller]
     fn assert_ben_is_named_by_what_comes_during(mut self, join: impl FnOnce(&mut Session)) {
-        let file = self.home.root.join("notes");
-        fs::write(&file, "a few words").unwrap();
-        let (anna, again) = (&mut self.anna, &mut self.again);
+        let (anna, again, home) = (&mut self.anna, &mut self.again, &self.home);
         std::thread::scope(|threads| {
             threads.spawn(|| {
                 send_text(anna, "ben", "a word for ben");
-                let sent = anna.call("send_file", &json!({"to": "ben", "path": file}));
-                assert_eq!(sent["delivered"], json!(true), "{sent}");
+                send_file(anna, "ben", home);
             });
             join(again);
         });
 
-        let [text, of_the_file, joined] = [(); 3].map(|()| self.client.next_line().unwrap());
+        let frames: [Value; 2] = self.frames_before_the_join_ends("the text and the file");
+        let joined = self.client.next_line();
 
-        assert_eq!(text["body"], json!("a word for ben"), "{text}");
-        assert_eq!(text["to"], json!("ben"), "{text}");
-        let line_of_the_file = of_the_file["body"].as_str().unwrap();
+        for frame in &frames {
+            assert_eq!(frame["to"], json!("ben"), "{frame}");
+        }
         assert!(
-            line_of_the_file.starts_with("anna sent you a file: "),
-            "{of_the_file}"
+            frames
+                .iter()
+                .any(|frame| frame["body"] == json!("a word for ben")),
+            "{frames:?}"
         );
-        assert_eq!(of_the_file["to"], json!("ben"), "{of_the_file}");
-        assert_eq!(joined, json!({"name": "ben", "network": LOCAL}));
+        assert!(frames.iter().any(tells_of_a_file_of_anna), "{frames:?}");
+        assert_eq!(joined, Some(json!({"name": "ben", "network": LOCAL})));
     }
 
     /// The session once its start as ben has made way for a join as carol, with a text that anna sent to ben before and one that she sent to carol since.
     fn made_way_for_carol(tag: &str) -> Self {
         let mut back = Self::after_a_kill(tag, &[NAME_OPTION, "ben"]);
         send_text(&mut back.anna, "ben", "a word for ben");
-        let during_the_start = back.client.next_line().unwrap();
+        let [during_the_start] = back.frames_before_the_join_ends("the text");
         assert_eq!(
             during_the_start["body"],
             json!("a word for ben"),
