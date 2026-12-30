@@ -560,7 +560,7 @@ fn name_of_a_reached_member(whose: Whose) -> Result<String, String> {
             "estafette has joined as {name}, and nothing takes up its messages, so none appears in this session by itself; if every check above passes, open a new session"
         )),
         Membership::Joining { joining } => Err(format!(
-            "estafette has not joined yet: it asks for the name {joining}, for 30 seconds from its start; run this again after them"
+            "estafette has not joined yet: it still asks for the name {joining}; run this again in a minute"
         )),
         Membership::NotJoined { not_joined } => {
             Err(format!("estafette has not joined: {not_joined}"))
@@ -1696,7 +1696,7 @@ mod tests {
                     joining: "ben".to_owned(),
                 },
                 true,
-                "estafette has not joined yet: it asks for the name ben, for 30 seconds from its start; run this again after them",
+                "estafette has not joined yet: it still asks for the name ben; run this again in a minute",
             ),
             (
                 Membership::Joined {
