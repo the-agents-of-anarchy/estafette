@@ -44,7 +44,7 @@ check_the_installer_under_the_shell() {
     either_harness='Next: connect Claude Code or pi and open two sessions'
     expect "$either_harness, as https://github.com/the-agents-of-anarchy/estafette#start shows." PATH=$system_path
 
-    plugin_update_line='If you use the Claude Code plugin, update it too, or messages can be held unseen: claude plugin marketplace update estafette && claude plugin update estafette@estafette'
+    plugin_update_line='If you use the Claude Code plugin or the extension for pi, update it too, or your sessions join no network: claude plugin marketplace update estafette && claude plugin update estafette@estafette, or pi update --extensions'
     for program in $three_programs; do
         write_program "$scratch/only-$program/$program"
         expect_last_line "$plugin_update_line" PATH=$system_path ESTAFETTE_INSTALL_DIR="$scratch/only-$program"

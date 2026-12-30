@@ -215,7 +215,7 @@ main() {
         *) printf '%s is not on your PATH%s; add this line to %s: export PATH="%s:$PATH"\n' "$directory" "${others:+, so your shell runs $others instead of what was just installed}" "$profile" "$directory" ;;
     esac
     printf 'Next: connect Claude Code or pi and open two sessions, as %s#start shows.\n' "$repository"
-    [ -z "$replaced" ] || printf 'If you use the Claude Code plugin, update it too, or messages can be held unseen: claude plugin marketplace update estafette && claude plugin update estafette@estafette\n'
+    [ -z "$replaced" ] || printf 'If you use the Claude Code plugin or the extension for pi, update it too, or your sessions join no network: claude plugin marketplace update estafette && claude plugin update estafette@estafette, or pi update --extensions\n'
 }
 
 main
