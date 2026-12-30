@@ -8732,3 +8732,77 @@ fn the_server_says_as_whom_shown_4_a_hundred_looks_of_the_bridge_attach_nobody_t
     .count();
     assert_eq!(attached, 0);
 }
+
+/// Shown before it ships: a `join` whose answer never reached the agent, cut by Escape, is known from the server at the session's end, so the name goes on with a cleared session and comes back in one resumed.
+#[test]
+fn the_server_says_as_whom_shown_5_a_session_whose_join_was_cut_by_escape_comes_back_under_its_name()
+ {
+    let machine = PluginMachine::with_a_card_of_ben().unwrap();
+    machine
+        .fixture
+        .type_to_the_keeper(&["create", ANNAS_NAME])
+        .unwrap();
+    let mut anna = machine.fixture.spawn_claimed_member(ANNAS_NAME).unwrap();
+    let mut server = machine.server_of(SESSION).unwrap();
+    server.call("join", &json!({"name": BENS_NAME})).unwrap();
+
+    let after_a_clear = machine
+        .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
+        .unwrap();
+    let began = Instant::now();
+    while !anna
+        .call(PEERS_TOOL, &json!({}))
+        .unwrap()
+        .to_string()
+        .contains(BENS_NAME)
+    {
+        assert!(
+            began.elapsed() < MEMBERS_MEET_WITHIN,
+            "ben was not listed within {MEMBERS_MEET_WITHIN:?}"
+        );
+    }
+    drop(server);
+    let seen = machine.taken_up(CLEARED_SESSION).unwrap();
+
+    assert_eq!(
+        after_a_clear,
+        one_line(&[
+            TOLD_THAT_NO_MESSAGE_APPEARS,
+            TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES
+        ])
+    );
+    assert_eq!(seen.words, server_words(BENS_NAME, None));
+    assert_eq!(seen.who_is_here["you"], BENS_NAME, "{}", seen.who_is_here);
+}
+
+/// A `join` cut by Escape is known from the server as the person leaves Claude Code or its context is compacted too.
+#[test]
+fn the_server_says_as_whom_5_a_join_cut_by_escape_is_kept_at_a_compaction_and_as_claude_code_ends()
+{
+    for (moment, reason) in [
+        (SESSION_START, "compact"),
+        ("SessionEnd", "prompt_input_exit"),
+        ("SessionEnd", "logout"),
+        ("SessionEnd", "other"),
+    ] {
+        let machine = PluginMachine::new().unwrap();
+        machine.arguments_of_the_server_of(SESSION).unwrap();
+        machine
+            .its_server_says(&said_by_a_member(BENS_NAME))
+            .unwrap();
+
+        machine
+            .told_on(
+                SESSION,
+                (moment, reason),
+                &format!(r#""reason":"{reason}""#),
+            )
+            .unwrap();
+
+        assert_eq!(
+            machine.arguments_of_the_server_of(SESSION).unwrap(),
+            "mcp --name ben\n",
+            "{moment} {reason}"
+        );
+    }
+}

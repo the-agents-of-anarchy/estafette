@@ -331,6 +331,13 @@ keep_name_of_the_server_of_claude_code() {
   note_the_server_of_claude_code "$1" "$2" "$(process_of_the_server_of_claude_code "$1")"
 }
 
+keep_the_name_the_server_says_it_joined_by() {
+  joined=$(said_of joined "$2")
+  [ -n "$joined" ] && [ "$joined" != "$(name_of_the_server_of_claude_code "$1")" ] || return 0
+  keep_name_of_this_session "$joined"
+  keep_name_of_the_server_of_claude_code "$1" "$joined"
+}
+
 member_and_card_path_in_json() {
   printf '%s %s' "$1" "$2"
 }
@@ -653,6 +660,7 @@ keep-the-name-of-a-join)
   ;;
 note-the-session-left)
   keep_whole_or_not_at_all "$(session_left_file_of_claude_code "$2")" "$CLAUDE_CODE_SESSION_ID"
+  keep_the_name_the_server_says_it_joined_by "$2" "$(what_the_server_of_claude_code_says "$2")"
   ;;
 enter-a-session)
   left=$(take_the_session_left_by_claude_code "$2")
@@ -682,6 +690,7 @@ tell-of-messages-before-a-compaction)
     tell_why_no_server_starts
   else
     said=$(what_the_server_of_claude_code_says "$2")
+    keep_the_name_the_server_says_it_joined_by "$2" "$said"
     tell_by_what_the_server_of_claude_code_says compaction "$2" "$said"
   fi
   ;;
