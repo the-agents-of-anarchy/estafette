@@ -19,7 +19,7 @@ use serde_json::{Map, Value};
 use tokio::sync::Notify;
 use tokio::task::{JoinHandle, spawn_blocking};
 
-use crate::argument_shown::path_shown_in_a_refusal;
+use crate::argument_shown::{path_shown_in_a_refusal, typed_word_shown};
 use crate::clock::MonotonicTime;
 use crate::local_time::local_time_text;
 use crate::public_mapping::{DESCRIPTION_FIELD, OWN_PUBLIC_MAX_BYTES, PublicMapping};
@@ -160,6 +160,8 @@ pub struct LinkedCard(Arc<Link>);
 /// Where a card's file is, how it is reached, and what the looks at it have found.
 struct Link {
     path: PathBuf,
+    /// The path as a refusal of the file names it.
+    named_as: PathBuf,
     time_zone: TimeZoneNow,
     disk: Arc<dyn CardDisk>,
     findings: Mutex<Findings>,
@@ -178,7 +180,7 @@ struct Findings {
 
 impl LinkedCard {
     /// Links the file at the path whatever it holds now, keeping the refusal of a file that is no card or was not read in time on the clock.
-    pub async fn whatever_stands_at(
+    pub(crate) async fn whatever_stands_at(
         path: PathBuf,
         time_zone: TimeZoneNow,
         clock: &dyn MonotonicTime,
@@ -193,8 +195,31 @@ impl LinkedCard {
         disk: Arc<dyn CardDisk>,
         clock: &dyn MonotonicTime,
     ) -> Self {
+        let named_as = path.clone();
+        Self::linked((path, named_as), time_zone, disk, clock).await
+    }
+
+    /// Links the file at the path of the command line, whatever stands there, its refusals naming the path where a word of that line may be repeated.
+    pub(crate) async fn named_on_the_command_line(
+        path: PathBuf,
+        time_zone: TimeZoneNow,
+        clock: &dyn MonotonicTime,
+    ) -> Self {
+        let named_as = typed_word_shown(&path.to_string_lossy()).into();
+        let disk = Arc::new(DiskOfThisMachine);
+        Self::linked((path, named_as), time_zone, disk, clock).await
+    }
+
+    /// Links the file at the first path, which its refusals name as the second, and looks at it once.
+    async fn linked(
+        (path, named_as): (PathBuf, PathBuf),
+        time_zone: TimeZoneNow,
+        disk: Arc<dyn CardDisk>,
+        clock: &dyn MonotonicTime,
+    ) -> Self {
         let linked = Self(Arc::new(Link {
             path,
+            named_as,
             time_zone,
             disk,
             findings: Mutex::default(),
@@ -312,7 +337,7 @@ impl Link {
     /// The refusal of this file for the fault.
     fn refused_for(&self, fault: CardFault) -> CardRefused {
         CardRefused {
-            path: self.path.clone(),
+            path: self.named_as.clone(),
             fault,
         }
     }

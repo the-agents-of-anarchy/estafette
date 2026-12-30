@@ -24,6 +24,8 @@ mod real_keeper;
 mod remove_scratch;
 #[path = "common/runtime_directory.rs"]
 mod runtime_directory;
+#[path = "common/words_near_a_secret.rs"]
+mod words_near_a_secret;
 use runtime_directory::runtime_directory_of;
 
 use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
@@ -31,6 +33,7 @@ use common::this_process_directory;
 use files_under_a_root::{
     beside_the_keeper, binary, create_network, program_under, type_to_the_keeper,
 };
+use words_near_a_secret::{HOST_LINE, NOT_SHOWN, WORDS_NEAR_A_SECRET};
 
 const SCRATCH_PREFIX: &str = "estafette-binary-cards";
 const BINARY: &str = env!("CARGO_BIN_EXE_estafette");
@@ -263,9 +266,6 @@ type Words = &'static [&'static str];
 
 /// A line that a person typed to estafette 0.6.0, after the program's name, and the command of the keeper that it is answered with now.
 type TypedBefore = (Words, &'static str);
-
-/// A whole line of a host, as `run-infrastructure` prints it.
-const HOST_LINE: &str = "estafette-host-1:01abababababababababababababababababababababababababababababababab1768747470733a2f2f72656c61792e6578616d706c652e2f";
 
 const CARDS_FLAG_FORMS: &[Words] = &[&["--cards-dir", "/srv/cards"], &["--cards-dir=/srv/cards"]];
 
@@ -726,23 +726,43 @@ fn binary_answers_the_flag_for_the_cards_without_a_directory_by_what_stands_for_
     );
 }
 
-/// Lines with a word that may be a key or a part of one, which is hidden, or that comes near to one, which is not.
-const WORDS_NEAR_A_SECRET: &[TypedBefore] = &[
-    (
-        &["create-card", "acme", "estafette-key-1:0011"],
-        "ESTAFETTE_NETWORK=acme estafette-keeper create '<name>'",
-    ),
+/// The first line of what the program says as it refuses what was typed.
+fn first_line_told(root: &Path, typed: &[&str]) -> io::Result<String> {
+    let told = sentence_of_the_refusal(&run_binary(root, typed)?);
+    Ok(told.lines().take(1).collect())
+}
+
+#[test]
+fn binary_repeats_no_word_that_may_be_a_secret_whoever_answers_the_line_of_the_program_keeps_no_identity_file_point_8()
+ {
+    let root = common::scratch_root(SCRATCH_PREFIX, "words_near_a_secret").unwrap();
+    let mut told = Vec::new();
+    let mut expected = Vec::new();
+    for word in WORDS_NEAR_A_SECRET {
+        told.extend([
+            first_line_told(&root, &["create-card", NETWORK, word.typed]).unwrap(),
+            first_line_told(&root, &["mcp", word.typed]).unwrap(),
+        ]);
+        expected.extend([
+            format!(
+                "`estafette create-card` is a command of the keeper now: `ESTAFETTE_NETWORK=acme estafette-keeper create {}`",
+                word.told_or("'<name>'")
+            ),
+            format!(
+                "error: unexpected argument '{}' found",
+                word.told_or(NOT_SHOWN)
+            ),
+        ]);
+    }
+
+    assert_eq!(told, expected);
+}
+
+/// Lines with a word that may hold a secret within other text or as a path, or that comes near to it.
+const TEXTS_NEAR_A_SECRET: &[TypedBefore] = &[
     (
         &["mcp", "acme", "--cards-dir", "estafette-key-1:0011"],
         "ESTAFETTE_NETWORK=acme ESTAFETTE_CARDS_DIR='<directory>' estafette-keeper run mcp",
-    ),
-    (
-        &["create-card", "acme", "0123456789ab"],
-        "ESTAFETTE_NETWORK=acme estafette-keeper create '<name>'",
-    ),
-    (
-        &["create-card", "acme", "0123456789a"],
-        "ESTAFETTE_NETWORK=acme estafette-keeper create 0123456789a",
     ),
     (
         &["test-send", "acme", "ben", "keep 0123456789ab for me"],
@@ -759,10 +779,10 @@ const WORDS_NEAR_A_SECRET: &[TypedBefore] = &[
 ];
 
 #[test]
-fn binary_hides_a_word_of_an_old_line_that_may_be_a_key_wherever_it_was_typed_of_the_program_keeps_no_identity_file_point_8()
+fn binary_hides_a_text_or_a_path_of_an_old_line_that_may_hold_a_secret_of_the_program_keeps_no_identity_file_point_8()
  {
-    let root = common::scratch_root(SCRATCH_PREFIX, "words_near_a_secret").unwrap();
-    for (typed, of_the_keeper) in WORDS_NEAR_A_SECRET {
+    let root = common::scratch_root(SCRATCH_PREFIX, "texts_near_a_secret").unwrap();
+    for (typed, of_the_keeper) in TEXTS_NEAR_A_SECRET {
         let sentence = sentence_of_the_refusal(&run_binary(&root, typed).unwrap());
 
         assert_eq!(

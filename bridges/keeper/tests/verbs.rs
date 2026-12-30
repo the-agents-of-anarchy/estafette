@@ -43,6 +43,9 @@ mod remove_scratch;
 #[cfg(test)]
 #[path = "../../../core/tests/common/this_process_directory.rs"]
 mod this_process_directory;
+#[cfg(test)]
+#[path = "../../../core/tests/common/words_near_a_secret.rs"]
+mod words_near_a_secret;
 
 /// The verbs of the keeper, points 4 to 7 of spec/the-program-keeps-no-identity-file.md and section 3 of spec/what-estafette-is-handed.md, through the shipped program, and served to the real estafette.
 #[cfg(test)]
@@ -68,6 +71,7 @@ mod the_keeper {
     };
     use super::mcp_session::Session;
     use super::name_in_use::NAME_IN_USE;
+    use super::words_near_a_secret::{NOT_SHOWN, WORDS_NEAR_A_SECRET};
     use estafette::argument_shown::{may_hold_a_secret, shown_in_a_refusal};
     use estafette::config::{Host, HostOrigin, NetworkConfig, UnixMillis};
     use estafette::crypto::KEY_LEN;
@@ -987,8 +991,6 @@ mod the_keeper {
         )
     }
 
-    const NOT_SHOWN: &str = "<an argument which may hold a secret, not shown>";
-
     #[test]
     fn refuses_a_key_it_cannot_hand_out_in_words_that_join_passes_on_and_names_its_own_doctor() {
         let home = Home::empty("key-refused").with_members(&["anna", "ben", "dora", "hanna"]);
@@ -1018,6 +1020,36 @@ mod the_keeper {
             );
             assert_eq!(session.refusal_of_join(&json!({"name": name})), told);
         }
+    }
+
+    #[test]
+    fn repeats_no_word_of_its_command_line_that_may_be_a_secret_whoever_answers_the_line() {
+        let home = Home::empty("words-near-a-secret");
+        let first_line_told = |typed: &[&str]| -> String {
+            let ended = home
+                .command(Path::new(KEEPER), typed)
+                .output_within(COMMAND_ENDS_WITHIN)
+                .unwrap();
+            told_by(&ended).lines().take(1).collect()
+        };
+        let mut told = Vec::new();
+        let mut expected = Vec::new();
+        for word in WORDS_NEAR_A_SECRET {
+            told.extend([
+                first_line_told(&["network", word.typed]),
+                first_line_told(&["run", word.typed]),
+                first_line_told(&["create", word.typed]),
+            ]);
+            let shown = word.told_or(NOT_SHOWN);
+            expected.extend([
+                format!("error: unrecognized subcommand '{shown}'"),
+                format!("error: '{shown}' is no command that takes `--keeper`, so nothing was started; those that do: mcp, doctor, show-peers, test-send, tail, run-infrastructure"),
+                no_name_of_a_member(shown),
+            ]);
+        }
+
+        assert_eq!(told, expected);
+        assert_eq!(home.files().len(), 0);
     }
 
     #[test]

@@ -902,7 +902,8 @@ impl Server {
         let is_of_the_name = self.start.name.as_ref().is_none_or(|own| own == name);
         let path = self.start.card.clone().filter(|_path| is_of_the_name)?;
         let time_zone = Arc::clone(&self.effects.time_zone);
-        Some(LinkedCard::whatever_stands_at(path, time_zone, &*self.effects.node.monotonic).await)
+        let clock = &*self.effects.node.monotonic;
+        Some(LinkedCard::named_on_the_command_line(path, time_zone, clock).await)
     }
 
     /// The node of a join as the member whose key is taken, showing the others the linked card, started for the life of this session, or why the join was given up first.

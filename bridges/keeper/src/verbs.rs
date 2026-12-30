@@ -6,13 +6,14 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use clap::Subcommand;
+use estafette::argument_shown::typed_word_shown;
 use estafette::clock::RuntimeClock;
 use estafette::config::NetworkConfig;
 use estafette::dirs::OperatingSystemFilesystem;
-use estafette::event::ExitStatus;
+use estafette::event::{ErrorCode, ExitStatus};
 use estafette::handle::{Handle, LOCAL_NETWORK};
 use estafette::keys::{HEX_CHARS_PER_KEY, render_public_key};
-use estafette::mcp::{NAME_ARGUMENT, handle_given_as};
+use estafette::mcp::NAME_ARGUMENT;
 use estafette::network_told::{NetworkTold, text_that_names};
 use estafette::session_keys::HandedKey;
 use estafette::shown_card::{LONGEST_KEPT_LINE_BYTES, MOST_MEMBERS_REMEMBERED};
@@ -308,7 +309,13 @@ fn members_listed(network: &Handle, machine: &Machine) -> Result<Listing, Refusa
 
 /// The name of a member as it stands on the command line.
 fn member_named(name: &str) -> Result<Handle, Refusal> {
-    handle_given_as(NAME_ARGUMENT, name).map_err(Refusal::MemberMisnamed)
+    name.parse().map_err(|rule| {
+        Refusal::MemberMisnamed(ErrorCode::ArgumentNotAName {
+            argument: NAME_ARGUMENT,
+            value: typed_word_shown(name).to_owned(),
+            rule,
+        })
+    })
 }
 
 /// Prints the key that the members' files keep under the name, and holds it until the input closes.

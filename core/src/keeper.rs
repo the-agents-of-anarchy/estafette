@@ -23,6 +23,7 @@ use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::oneshot;
 use tokio::task::unconstrained;
 
+use crate::argument_shown::may_be_repeated;
 use crate::clock::{MonotonicClock, MonotonicTime, before_deadline, later_by};
 use crate::config::NetworkConfig;
 use crate::event::{ProcessEvent, RunRecord};
@@ -329,9 +330,14 @@ impl Keeper {
         self.network.get()
     }
 
-    /// The option that names this keeper to a command, as it is typed.
+    /// The option that names this keeper to a command, as it is typed, or with what stands for its path where that is not to be repeated.
     pub(crate) fn option(&self) -> String {
-        format!("{KEEPER_FLAG} {}", shell_word(&self.program))
+        let path = if may_be_repeated(&self.program.to_string_lossy()) {
+            shell_word(&self.program)
+        } else {
+            "'<path>'".to_owned()
+        };
+        format!("{KEEPER_FLAG} {path}")
     }
 
     /// The network it keeps, by the name it tells.

@@ -1,6 +1,7 @@
 //! What the commands that a person types ask their keeper for, and what they read themselves: nothing.
 
 use std::collections::BTreeSet;
+use std::os::unix::fs::symlink;
 use std::process::{Child, Stdio};
 
 use estafette::config::{Host as KeptHost, HostOrigin};
@@ -189,6 +190,25 @@ fn ask_for_the_network_once_and_test_send_for_its_member_which_it_makes_only_whe
             )
         )
     );
+}
+
+#[test]
+fn name_their_keeper_in_what_they_advise_but_where_its_path_may_hold_a_secret() {
+    let home = Home::empty("beside-long-digits");
+    for (name, is_told) in [("0123456789a", true), ("0123456789ab", false)] {
+        let keeper = home.root.join(name);
+        symlink(STAND_IN, &keeper).unwrap();
+        let keeper = keeper.to_str().unwrap();
+
+        let sent = home.estafette(&[TEST_SEND, NO_DEBUG, KEEPER_OPTION, keeper, "ben", "hello"]);
+
+        let shown = if is_told { keeper } else { "<path>" };
+        let told = told_by(&sent).1;
+        assert!(
+            told.contains(&format!("`estafette show-peers --keeper '{shown}'` lists")),
+            "{told}"
+        );
+    }
 }
 
 #[test]

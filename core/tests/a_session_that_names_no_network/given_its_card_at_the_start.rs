@@ -4,6 +4,9 @@ use super::*;
 
 pub const CARD_TEXT: &str = "ana, tests\n\nAsk me about: grammars\n";
 
+/// What stands in a sentence in place of a word that may hold a secret.
+const NOT_SHOWN: &str = "<an argument which may hold a secret, not shown>";
+
 impl Home {
     /// Writes the text to a file of that name in this home and gives its whole path.
     pub fn write_card_text(&self, file_name: &str, text: &str) -> String {
@@ -52,7 +55,12 @@ fn whose_path_is_refused_is_here_without_a_card_and_reads_why_in_the_note_what_e
     let mut cleo = home.cleo_where_ana_can_join();
     let misnamed = home.write_card_text("notes.md", CARD_TEXT);
 
-    for refused in [misnamed.as_str(), "ana.card.md"] {
+    for (refused, told_as) in [
+        (misnamed.as_str(), misnamed.as_str()),
+        ("ana.card.md", "ana.card.md"),
+        ("0123456789a.md", "0123456789a.md"),
+        ("0123456789ab.md", NOT_SHOWN),
+    ] {
         let mut ana = home
             .start_session_beside_the_keeper("ana", &[NAME_OPTION, "ana", CARD_OPTION, refused]);
         ana.shake_hands();
@@ -65,7 +73,7 @@ fn whose_path_is_refused_is_here_without_a_card_and_reads_why_in_the_note_what_e
         assert_eq!(told.get("description"), None, "{told}");
         assert!(
             own["note"].as_str().unwrap().ends_with(&format!(
-                "A card's file is given by its whole path and its name ends in card.md; {refused} is not."
+                "A card's file is given by its whole path and its name ends in card.md; {told_as} is not."
             )),
             "{own}"
         );
