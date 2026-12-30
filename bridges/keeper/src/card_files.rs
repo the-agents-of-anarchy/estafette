@@ -343,6 +343,8 @@ mod tests {
             ("ben", "benno"),
             ("parser", "praesr"),
             ("parser", "xarsex"),
+            ("parser", "pxaser"),
+            ("parser", "prxser"),
             ("abc", "cba"),
         ] {
             let (one, other): (Handle, Handle) = (one.parse().unwrap(), other.parse().unwrap());
