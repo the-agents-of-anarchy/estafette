@@ -13,8 +13,10 @@ const ENDING_SIGNALS: [Signal; 3] = [Signal::SIGINT, Signal::SIGTERM, Signal::SI
 const SIGNALS_THAT_END_A_TYPED_COMMAND: [Signal; 2] = [Signal::SIGINT, Signal::SIGTERM];
 /// The commands that take an interrupt as the end of their own look at the network, and so end by no signal then.
 const TAKE_AN_INTERRUPT_THEMSELVES: [&str; 2] = ["show-peers", "tail"];
-/// The events that tell how a process ended.
-const ENDS_IN_A_TRACE: [&str; 2] = ["process.exited", "process.signal_received"];
+/// The event that ends the trace of a process that exits.
+const EXITED: &str = "process.exited";
+/// The event that ends the trace of a process that a signal ends, and that starts the stop of a session.
+const SIGNAL_RECEIVED: &str = "process.signal_received";
 /// The member that `test-send` is where no key was handed to it.
 const TEST_SENDS_MEMBER: &str = "operator";
 /// Each verb that a session given a name asks at its start.
@@ -34,6 +36,30 @@ fn silent_at(verb: &str, tag: &str) -> Home {
     home.with_keeper_doing(verb, &never_answering())
 }
 
+/// How a process ended, as its trace is to tell it.
+#[derive(Clone, Copy)]
+enum ToldEnd {
+    ByItself,
+    By(Signal),
+}
+
+impl ToldEnd {
+    /// Whether the trace of the texts tells this end and no other.
+    fn is_told_in(self, texts: &[String]) -> bool {
+        let is_told = |event: &str, field: &str| {
+            texts
+                .iter()
+                .flat_map(|text| text.lines())
+                .any(|line| line.contains(event) && line.contains(field))
+        };
+        let has_exited = is_told(EXITED, "");
+        match self {
+            Self::ByItself => has_exited,
+            Self::By(signal) => !has_exited && is_told(SIGNAL_RECEIVED, signal.as_str()),
+        }
+    }
+}
+
 /// The exit code of an ended process, or the signal that ended it.
 fn code_and_signal_of(ended: ExitStatus) -> (Option<i32>, Option<Signal>) {
     let signal = ended
@@ -51,11 +77,10 @@ impl Home {
         }
     }
 
-    /// Whether the trace holds how the process ended, by itself or by a signal, and every file of it was cut to its last line.
-    fn holds_a_whole_trace(&self) -> bool {
+    /// Whether the trace tells that the process ended so, and every file of it was cut to its last line.
+    fn holds_a_whole_trace_of(&self, end: ToldEnd) -> bool {
         let texts = self.trace_texts();
-        let tells_the_end = |text: &String| ENDS_IN_A_TRACE.iter().any(|end| text.contains(end));
-        texts.iter().any(tells_the_end)
+        end.is_told_in(&texts)
             && texts
                 .iter()
                 .all(|text| text.is_empty() || text.ends_with('\n'))
@@ -116,7 +141,7 @@ fn leaves_no_keeper_behind_whichever_signal_ends_a_command_that_a_person_types()
             for signal in SIGNALS_THAT_END_A_TYPED_COMMAND {
                 scope.spawn(move || {
                     let home = silent_at(verb, "ended-typed");
-                    let arguments = [&[command, KEEPER_OPTION, STAND_IN, NO_DEBUG], words].concat();
+                    let arguments = [&[command, KEEPER_OPTION, STAND_IN], words].concat();
                     let running = home
                         .command(Path::new(ESTAFETTE), &arguments)
                         .stdin(Stdio::null())
@@ -132,15 +157,19 @@ fn leaves_no_keeper_behind_whichever_signal_ends_a_command_that_a_person_types()
                     home.assert_every_child_ends();
                     let takes_it_itself =
                         signal == Signal::SIGINT && TAKE_AN_INTERRUPT_THEMSELVES.contains(&command);
-                    let expected = if takes_it_itself {
-                        (Some(1), None)
+                    let (expected, told_end) = if takes_it_itself {
+                        ((Some(1), None), ToldEnd::ByItself)
                     } else {
-                        (None, Some(signal))
+                        ((None, Some(signal)), ToldEnd::By(signal))
                     };
                     assert_eq!(
                         code_and_signal_of(ended.status),
                         expected,
                         "{command} {verb} {signal}: {ended:?}"
+                    );
+                    assert!(
+                        home.holds_a_whole_trace_of(told_end),
+                        "{command} {verb} {signal}"
                     );
                 });
             }
@@ -185,7 +214,7 @@ fn doctor_and_test_send_end_by_the_signal_once_their_keeper_has_ended_and_their_
 
                         let ended = wait_with_output_within(running, COMMAND_ENDS_WITHIN).unwrap();
                         home.assert_no_run_of_the_keeper_is_left();
-                        assert!(home.holds_a_whole_trace());
+                        assert!(home.holds_a_whole_trace_of(ToldEnd::By(signal)));
                         assert_ne!(
                             home.end_of_a_look_at(TEST_SENDS_MEMBER),
                             Some(HELD_BY_A_LIVING_SESSION)
@@ -287,14 +316,16 @@ mod beside_a_child_that_nobody_reaps {
                 .any(|file| file.unwrap().file_name() == *socket)
         }
 
-        /// How long the session runs on once it has let its socket and its trace go, with its end, none where it runs on past every bound.
+        /// How long the session runs on once it has let its socket and its trace go, which tells the end given, with its exit, none where it runs on past every bound.
         fn waited_and_ended_once_let_go(
             &self,
             ending: &mut Session,
+            told_end: ToldEnd,
         ) -> (Duration, Option<ExitStatus>) {
             let process_id = ending.child.id();
             found_in_time("whole trace without a socket", || {
-                (self.holds_a_whole_trace() && !self.holds_the_socket_of(process_id)).then_some(())
+                (self.holds_a_whole_trace_of(told_end) && !self.holds_the_socket_of(process_id))
+                    .then_some(())
             });
             let let_go = Instant::now();
             let exit = ending.exit_in_time();
@@ -340,16 +371,31 @@ mod beside_a_child_that_nobody_reaps {
 
     #[test]
     fn lets_its_socket_and_its_trace_go_before_it_waits_for_a_keeper() {
-        for (command, words, verb, opens_a_socket) in [
-            ("mcp", &[NAME_OPTION, "anna"][..], "key", true),
-            ("mcp", &[NAME_OPTION, "anna"], "network", true),
-            ("doctor", &[], "network", false),
+        let by_the_signal = ToldEnd::By(Signal::SIGTERM);
+        for (command, words, verb, opens_a_socket, told_end) in [
+            (
+                "mcp",
+                &[NAME_OPTION, "anna"][..],
+                "key",
+                true,
+                ToldEnd::ByItself,
+            ),
+            (
+                "mcp",
+                &[NAME_OPTION, "anna"],
+                "network",
+                true,
+                ToldEnd::ByItself,
+            ),
+            ("doctor", &[], "network", false, by_the_signal),
+            ("test-send", &["anna", "hello"], "key", false, by_the_signal),
             #[cfg(feature = "relay")]
             (
                 RUN_INFRASTRUCTURE_COMMAND,
                 &[BIND_ADDRESS, DOMAIN],
                 "network",
                 false,
+                ToldEnd::ByItself,
             ),
         ] {
             let home = silent_at(verb, "goes-first");
@@ -366,7 +412,7 @@ mod beside_a_child_that_nobody_reaps {
             );
 
             send_signal(process_id, Signal::SIGTERM);
-            let (waited, exit) = home.waited_and_ended_once_let_go(&mut ending);
+            let (waited, exit) = home.waited_and_ended_once_let_go(&mut ending, told_end);
 
             assert!(exit.is_some(), "{command} {verb}");
             assert!(
@@ -390,7 +436,7 @@ mod beside_a_child_that_nobody_reaps {
 
         let signaled = Instant::now();
         send_signal(anna.child.id(), Signal::SIGTERM);
-        let (waited, exit) = home.waited_and_ended_once_let_go(&mut anna);
+        let (waited, exit) = home.waited_and_ended_once_let_go(&mut anna, ToldEnd::ByItself);
         let took = signaled.elapsed();
 
         home.assert_every_child_ends();
