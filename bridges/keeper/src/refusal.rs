@@ -30,7 +30,7 @@ pub const STREAM_BROKEN: u8 = 1;
 /// What stands for a member's name in a call where the typed one is not to be repeated.
 const NAME_TO_TYPE: &str = "'<name>'";
 
-/// What ends each refusal that names a variable to set or to unset, true for whoever typed the verb and for a server that hands the refusal on, since that gave the keeper its own variables as it started.
+/// What ends each refusal over a variable that the keeper reads for a server, true for whoever typed the verb and for a server that hands the refusal on, since that gave the keeper its own variables as it started.
 pub const A_RUNNING_SERVER_TOO: &str =
     "A server that is running already has to be started again for it.";
 

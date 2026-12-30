@@ -157,12 +157,36 @@ fn no_network(home: Home) -> Home {
     home.with_directory(NETWORKS_FROM_HOME, PRIVATE_DIRECTORY_MODE)
 }
 
-/// A refusal over a variable: what the variables hold, what stands and what is closed, and the words refused.
+/// Each variable that a refusal is over, and whether the keeper that a server asks reads it.
+const READ_FOR_A_SERVER: [(&str, bool); 6] = [
+    (INVITATION_VARIABLE, true),
+    (NETWORK_VARIABLE, true),
+    (CARDS_VARIABLE, true),
+    ("HOME", true),
+    ("XDG_RUNTIME_DIR", true),
+    (OWNER_KEY_VARIABLE.name(), false),
+];
+
+/// A refusal over a variable: the one it is over, what the variables hold, what stands and what is closed, and the words refused.
 struct OverAVariable {
+    variable: &'static str,
     variables: Vec<(&'static str, String)>,
     furnish: fn(Home) -> Home,
     closed: Option<(&'static str, u32)>,
     refused: Vec<&'static [&'static str]>,
+}
+
+impl OverAVariable {
+    /// One over the variable on an empty disk, where none is set and nothing is asked yet.
+    fn over(variable: &'static str) -> Self {
+        Self {
+            variable,
+            variables: Vec::new(),
+            furnish: |home| home,
+            closed: None,
+            refused: Vec::new(),
+        }
+    }
 }
 
 impl Home {
@@ -194,78 +218,65 @@ fn refusals_over_a_variable() -> Vec<OverAVariable> {
     let invited = (INVITATION_VARIABLE, invitation);
     let with_a_typed_one = |typed| [&ASKED_BY_A_SESSION[..], &[typed]].concat();
     let creating: &[&str] = &["network", "create", "local"];
+    let preparing: &[&str] = &["network", "prepare-host", OFFICE, DOMAIN];
+    let over = OverAVariable::over;
     vec![
         OverAVariable {
             variables: vec![(INVITATION_VARIABLE, "no invitation".to_owned())],
-            furnish: |home| home,
-            closed: None,
-            refused: with_a_typed_one(&["network", "prepare-host", OFFICE, DOMAIN]),
+            refused: with_a_typed_one(preparing),
+            ..over(INVITATION_VARIABLE)
         },
         OverAVariable {
             variables: vec![invited.clone(), (NETWORK_VARIABLE, "home".to_owned())],
-            furnish: |home| home,
-            closed: None,
             refused: with_a_typed_one(&["network", "prepare-host", "home", DOMAIN]),
+            ..over(INVITATION_VARIABLE)
         },
         OverAVariable {
-            variables: vec![invited],
+            variables: vec![invited.clone()],
             furnish: |home| home.with_networks(&[OFFICE]),
-            closed: None,
-            refused: with_a_typed_one(&["network", "prepare-host", OFFICE, DOMAIN]),
+            refused: with_a_typed_one(preparing),
+            ..over(INVITATION_VARIABLE)
+        },
+        OverAVariable {
+            refused: vec![preparing],
+            ..over(INVITATION_VARIABLE)
         },
         OverAVariable {
             variables: vec![(NETWORK_VARIABLE, "An Office".to_owned())],
-            furnish: |home| home,
-            closed: None,
             refused: ASKED_BY_A_SESSION.to_vec(),
+            ..over(NETWORK_VARIABLE)
         },
         OverAVariable {
-            variables: Vec::new(),
             furnish: |home| home.with_networks(&["home", OFFICE]),
-            closed: None,
             refused: with_a_typed_one(&["list"]),
+            ..over(NETWORK_VARIABLE)
         },
         OverAVariable {
-            variables: Vec::new(),
-            furnish: |home| home,
-            closed: None,
-            refused: vec![
-                &["network", "prepare-host", OFFICE, DOMAIN],
-                &["network", "show-owner-key", OFFICE],
-            ],
+            variables: vec![invited],
+            refused: vec![preparing],
+            ..over(OWNER_KEY_VARIABLE.name())
+        },
+        OverAVariable {
+            refused: vec![&["network", "show-owner-key", OFFICE]],
+            ..over(OWNER_KEY_VARIABLE.name())
         },
         OverAVariable {
             variables: vec![(OWNER_KEY_VARIABLE.name(), "no key".to_owned())],
             furnish: |home| home.with_networks(&[OFFICE]),
-            closed: None,
-            refused: vec![&["network", "prepare-host", OFFICE, DOMAIN]],
+            refused: vec![preparing],
+            ..over(OWNER_KEY_VARIABLE.name())
         },
         OverAVariable {
             variables: vec![(CARDS_VARIABLE, LINE_WITH_A_SECRET.to_owned())],
-            furnish: |home| home,
-            closed: None,
             refused: with_a_typed_one(creating),
-        },
-        OverAVariable {
-            variables: vec![("HOME", String::new())],
-            furnish: |home| home,
-            closed: None,
-            refused: with_a_typed_one(creating),
+            ..over(CARDS_VARIABLE)
         },
         OverAVariable {
             variables: vec![(CARDS_VARIABLE, "cards".to_owned())],
-            furnish: |home| home,
-            closed: None,
             refused: with_a_typed_one(creating),
+            ..over(CARDS_VARIABLE)
         },
         OverAVariable {
-            variables: vec![("XDG_RUNTIME_DIR", "<home>/runtime".to_owned())],
-            furnish: |home| home.with_directory("runtime", PRIVATE_DIRECTORY_MODE),
-            closed: Some(("runtime", UNWRITABLE_DIRECTORY_MODE)),
-            refused: vec![&["network"], creating],
-        },
-        OverAVariable {
-            variables: Vec::new(),
             furnish: |home| home.with_members(&["anna"]),
             closed: Some((CARDS_OF_LOCAL_FROM_HOME, UNREADABLE_FILE_MODE)),
             refused: vec![
@@ -275,14 +286,28 @@ fn refusals_over_a_variable() -> Vec<OverAVariable> {
                 &["members"],
                 &["list"],
             ],
+            ..over(CARDS_VARIABLE)
+        },
+        OverAVariable {
+            variables: vec![("HOME", String::new())],
+            refused: with_a_typed_one(creating),
+            ..over("HOME")
+        },
+        OverAVariable {
+            variables: vec![("XDG_RUNTIME_DIR", "<home>/runtime".to_owned())],
+            furnish: |home| home.with_directory("runtime", PRIVATE_DIRECTORY_MODE),
+            closed: Some(("runtime", UNWRITABLE_DIRECTORY_MODE)),
+            refused: vec![&["network"], creating],
+            ..over("XDG_RUNTIME_DIR")
         },
     ]
 }
 
 #[test]
-fn every_refusal_that_names_a_variable_to_set_or_to_unset_ends_with_the_start_that_a_running_server_needs()
+fn a_refusal_ends_with_the_start_that_a_running_server_needs_where_it_is_over_a_variable_read_for_one()
  {
     for OverAVariable {
+        variable,
         variables,
         furnish,
         closed,
@@ -298,15 +323,24 @@ fn every_refusal_that_names_a_variable_to_set_or_to_unset_ends_with_the_start_th
         if let Some((path, mode)) = closed {
             home.set_mode(path, mode);
         }
+        let (_name, read_for_a_server) = READ_FOR_A_SERVER
+            .into_iter()
+            .find(|(name, _read)| *name == variable)
+            .unwrap();
         for words in refused {
             let told = home.told_from_a_directory_that_is_gone(words);
 
-            assert!(
+            let case = format!("{words:?}: {}", shown_in_a_refusal(&told));
+            assert_eq!(
                 told.ends_with(&format!(". {STARTED_AGAIN}\n")),
-                "{words:?}: {}",
-                shown_in_a_refusal(&told)
+                read_for_a_server,
+                "{case}"
             );
-            assert_eq!(told.matches(STARTED_AGAIN).count(), 1, "{words:?}");
+            assert_eq!(
+                told.matches(STARTED_AGAIN).count(),
+                usize::from(read_for_a_server),
+                "{case}"
+            );
         }
         if let Some((path, _mode)) = closed {
             home.set_mode(path, PRIVATE_DIRECTORY_MODE);

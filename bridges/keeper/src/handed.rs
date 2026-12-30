@@ -72,7 +72,7 @@ impl fmt::Display for HandedRefused {
         match self {
             Self::NoOwnerKey { network } => write!(
                 formatter,
-                "network {name} has no owner key file here: put in {OWNER_KEY_VARIABLE} the line that {show_it} prints where the network was made, or wherever else that file is kept{from_a_file}. {A_RUNNING_SERVER_TOO}",
+                "network {name} has no owner key file here: put in {OWNER_KEY_VARIABLE} the line that {show_it} prints where the network was made, or wherever else that file is kept{from_a_file}",
                 name = network.as_str(),
                 show_it = show_owner_key_command(network),
                 from_a_file = owner_key_from_a_file()
@@ -88,14 +88,14 @@ impl fmt::Display for HandedRefused {
             ),
             Self::NotAnOwnerLine { network } => write!(
                 formatter,
-                "{OWNER_KEY_VARIABLE} holds no owner key: copy the whole line again that {} prints, `{OWNER_LINE_PREFIX}` and 64 lowercase hexadecimal characters{}. {A_RUNNING_SERVER_TOO}",
+                "{OWNER_KEY_VARIABLE} holds no owner key: copy the whole line again that {} prints, `{OWNER_LINE_PREFIX}` and 64 lowercase hexadecimal characters{}",
                 show_owner_key_command(network),
                 owner_key_from_a_file()
             ),
             Self::Invitation(refusal) => write!(formatter, "{refusal}"),
             Self::OwnerKeyDiffers { path } => write!(
                 formatter,
-                "{OWNER_KEY_VARIABLE} holds another key than {}: unset {OWNER_KEY_VARIABLE}, since the file wins; nothing was written. {A_RUNNING_SERVER_TOO}",
+                "{OWNER_KEY_VARIABLE} holds another key than {}: unset {OWNER_KEY_VARIABLE}, since the file wins; nothing was written",
                 path.display()
             ),
         }

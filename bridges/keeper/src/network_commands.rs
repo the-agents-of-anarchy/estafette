@@ -415,7 +415,7 @@ impl fmt::Display for Failure {
             Self::InvitationUnusable(refusal) => write!(formatter, "{refusal}"),
             Self::NoOwnerKey { network } => write!(
                 formatter,
-                "network {network} has no owner key here: run this where the network was made, or where a backup of {owner_key_file} stands beside the network's file. To make a new host without that file, {prepare_it} also takes the owner key from {OWNER_KEY_VARIABLE}, and the network from its invitation in {INVITATION_VARIABLE}. {A_RUNNING_SERVER_TOO}",
+                "network {network} has no owner key here: run this where the network was made, or where a backup of {owner_key_file} stands beside the network's file. To make a new host without that file, {prepare_it} also takes the owner key from {OWNER_KEY_VARIABLE}, and the network from its invitation in {INVITATION_VARIABLE}",
                 network = network.as_str(),
                 owner_key_file = owner_key_file_name(network),
                 prepare_it = prepare_host_command(network.as_str())
