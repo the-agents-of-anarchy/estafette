@@ -117,12 +117,7 @@ impl CardFiles {
 
     /// The refusal of a member that was not made: for one that is kept already, for a key that its holder lets go by itself, and for what a person has to end.
     fn why_no_member_is_made(&self, name: &Handle, refusal: &CardFailure) -> MemberRefused {
-        if let CardFailure::LinkedToNothing(link) = refusal {
-            MemberRefused::LinkedToNothing {
-                name: name.clone(),
-                link: link.clone(),
-            }
-        } else if refusal.is_of_a_held_key() {
+        if refusal.is_of_a_held_key() {
             MemberRefused::HeldWithoutAMember { name: name.clone() }
         } else if refusal.is_of_an_existing_card() {
             MemberRefused::NotMade {

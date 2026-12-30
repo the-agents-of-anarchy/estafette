@@ -48,14 +48,31 @@ impl FileTextReader for OperatingSystemFilesystem {
 /// A link whose file is not there, by which its name is taken and nothing can be read under it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkToNothing {
-    pub path: PathBuf,
+    path: PathBuf,
 }
 
 impl LinkToNothing {
     /// The one at the path, none where a file, a link to one or nothing at all stands there.
     pub fn at(path: &Path, filesystem: &(impl FileTextReader + ?Sized)) -> Option<Self> {
-        let leads_nowhere =
-            filesystem.is_a_link(path) && filesystem.path_exists(path).is_ok_and(|exists| !exists);
+        Self::found_by(
+            path,
+            |path| filesystem.is_a_link(path),
+            |path| filesystem.path_exists(path),
+        )
+    }
+
+    /// The one at the path on the disk of this process.
+    pub fn on_this_disk(path: &Path) -> Option<Self> {
+        Self::found_by(path, Path::is_symlink, Path::try_exists)
+    }
+
+    /// The one at the path where a link stands that is known to lead to no file.
+    fn found_by(
+        path: &Path,
+        is_a_link: impl FnOnce(&Path) -> bool,
+        path_exists: impl FnOnce(&Path) -> io::Result<bool>,
+    ) -> Option<Self> {
+        let leads_nowhere = is_a_link(path) && path_exists(path).is_ok_and(|exists| !exists);
         leads_nowhere.then(|| Self {
             path: path.to_owned(),
         })

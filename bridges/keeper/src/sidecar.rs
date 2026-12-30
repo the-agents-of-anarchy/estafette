@@ -368,17 +368,9 @@ fn failed_creation(
     }
 }
 
-/// The link at the path whose file is not there, none where it leads to one or none stands.
-fn link_to_nothing_at(path: &Path) -> Option<LinkToNothing> {
-    let leads_nowhere = path.is_symlink() && path.try_exists().is_ok_and(|exists| !exists);
-    leads_nowhere.then(|| LinkToNothing {
-        path: path.to_path_buf(),
-    })
-}
-
 /// Refuses a path that already holds an entry, a link to nothing among them.
 fn refuse_taken_name(path: &Path) -> Result<(), CreationError> {
-    if let Some(link) = link_to_nothing_at(path) {
+    if let Some(link) = LinkToNothing::on_this_disk(path) {
         return Err(CreationError::LinkedToNothing(link));
     }
     match std::fs::symlink_metadata(path) {
@@ -458,7 +450,7 @@ fn open_regular_sidecar(sidecar_path: &Path) -> Result<File, SidecarError> {
 /// Reads a missing sidecar as an invalid one, unless a link has its name, and any other failure as input-output.
 fn why_not_opened(sidecar_path: &Path, failure: io::Error) -> SidecarError {
     match failure.kind() {
-        io::ErrorKind::NotFound => link_to_nothing_at(sidecar_path).map_or(
+        io::ErrorKind::NotFound => LinkToNothing::on_this_disk(sidecar_path).map_or(
             SidecarError::Invalid(InvalidSidecar::Missing),
             SidecarError::LinkedToNothing,
         ),
