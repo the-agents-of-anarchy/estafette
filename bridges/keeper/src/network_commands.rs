@@ -40,7 +40,7 @@ use iroh::{RelayUrl, SecretKey};
 
 use crate::cards::{CardRegistryReader, NETWORK_HELP};
 use crate::handed::{HandedRefused, HandedValues, NetworkSources, owner_line_of};
-use crate::in_the_way::{FileTextReader, told_with_its_act};
+use crate::in_the_way::{FileTextReader, LinkToNothing, told_with_its_act};
 use crate::invited::InvitationNotTaken;
 use crate::kept_directories::{
     EVERY_BASE_NEEDED, KeeperFilesystem, KeptDirectories, KeptDirectoriesError,
@@ -192,9 +192,6 @@ pub trait NetworkFilesystem: DirectoryFilesystem + StandingNetworkFiles {
     ///
     /// Fails with the operating system's error when the file cannot be removed.
     fn remove_file(&self, path: &Path) -> io::Result<()>;
-
-    /// Whether a link stands at the path, which takes its name also where it leads to nothing.
-    fn is_a_link(&self, path: &Path) -> bool;
 }
 
 impl NetworkFilesystem for OperatingSystemFilesystem {
@@ -209,23 +206,6 @@ impl NetworkFilesystem for OperatingSystemFilesystem {
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         fs::remove_file(path)
     }
-
-    /// Looks at the link itself with `Path::is_symlink`.
-    fn is_a_link(&self, path: &Path) -> bool {
-        path.is_symlink()
-    }
-}
-
-/// Reads and validates the network configuration at `path` through the filesystem.
-///
-/// # Errors
-///
-/// Returns a `NetworkFileError` when the file cannot be read or is not a valid network configuration.
-pub fn read_network_config(
-    filesystem: &impl NetworkFilesystem,
-    path: &Path,
-) -> Result<NetworkConfig, NetworkFileError> {
-    network_read(path, filesystem.read_text(path))
 }
 
 /// Writes the configuration whole, without the learned hosts that expired, as the file of a network that has none here.
@@ -302,10 +282,8 @@ pub enum Failure {
         network: Handle,
         origin: OwnerKeyOrigin,
     },
-    /// The name of the owner key file is that of a link whose file is not there.
-    OwnerKeyLinkedToNothing {
-        path: PathBuf,
-    },
+    /// The name of the network's file or of its owner key is that of a link whose file is not there.
+    LinkedToNothing(LinkToNothing),
     Handed(HandedRefused),
     OwnerKeyUnreadable {
         path: PathBuf,
@@ -447,11 +425,7 @@ impl fmt::Display for Failure {
                 network.as_str(),
                 origin.act()
             ),
-            Self::OwnerKeyLinkedToNothing { path } => write!(
-                formatter,
-                "{} is a link to a file that is not there: put that file back, or move the link to another place",
-                path.display()
-            ),
+            Self::LinkedToNothing(link) => write!(formatter, "{link}"),
             Self::OwnerKeyUnreadable { path, source } => {
                 write!(
                     formatter,
@@ -967,7 +941,7 @@ impl<'typed> NetworkToCreate<'typed> {
         {
             return Err(owner_key_alone(network, owner_key_file));
         }
-        refuse_a_link_to_no_owner_key(owner_key_file, filesystem)?;
+        refuse_a_link_to_nothing(&owner_key_file, filesystem)?;
         Ok(Self { network })
     }
 }
@@ -1045,7 +1019,7 @@ pub fn names_owner(
     owner: &SecretKey,
     filesystem: &impl NetworkFilesystem,
 ) -> Option<bool> {
-    read_network_config(filesystem, config_file)
+    network_read(config_file, filesystem)
         .ok()
         .map(|config| is_owned_by(&config, owner))
 }
@@ -1135,36 +1109,29 @@ fn remove_owner_key(
     }
 }
 
-/// Refuses a name of a configuration file that is taken, by a link to nothing too, as a network that already exists.
+/// Refuses a name of a configuration file that is taken, by a network that already exists or by a link to nothing.
 fn refuse_existing_network(
     filesystem: &impl NetworkFilesystem,
     network: &Handle,
     path: &Path,
 ) -> Result<(), Failure> {
-    let exists = filesystem.path_exists(path).map_err(io_failure(path))?;
-    if exists || filesystem.is_a_link(path) {
+    if filesystem.path_exists(path).map_err(io_failure(path))? {
         Err(Failure::NetworkAlreadyExists {
             network: network.clone(),
             standing: StandingFile::Configuration(path.to_owned()),
             left_behind: None,
         })
     } else {
-        Ok(())
+        refuse_a_link_to_nothing(path, filesystem)
     }
 }
 
-/// Refuses the name of an owner key file under which nothing is read, where a link has it.
-fn refuse_a_link_to_no_owner_key(
-    owner_key_file: PathBuf,
+/// Refuses the name of a file of a network that a link has whose file is not there.
+pub fn refuse_a_link_to_nothing(
+    path: &Path,
     filesystem: &impl NetworkFilesystem,
 ) -> Result<(), Failure> {
-    if filesystem.is_a_link(&owner_key_file) {
-        Err(Failure::OwnerKeyLinkedToNothing {
-            path: owner_key_file,
-        })
-    } else {
-        Ok(())
-    }
+    LinkToNothing::at(path, filesystem).map_or(Ok(()), |link| Err(Failure::LinkedToNothing(link)))
 }
 
 /// The refusal of a network that has no file here, only its owner key.
@@ -1413,7 +1380,7 @@ pub fn load_configured_network(
     filesystem: &impl NetworkFilesystem,
 ) -> Result<(PathBuf, NetworkConfig), Failure> {
     let config_file = directories.network_config_file(network);
-    match read_network_config(filesystem, &config_file) {
+    match network_read(&config_file, filesystem) {
         Ok(config) => Ok((config_file, config)),
         Err(NetworkFileError::Read { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
             Err(Failure::NetworkNotConfigured {
@@ -1518,7 +1485,7 @@ pub fn owner_key(
     let owner_key_text = match filesystem.read_text(&owner_key_file) {
         Ok(text) => text,
         Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
-            refuse_a_link_to_no_owner_key(owner_key_file, filesystem)?;
+            refuse_a_link_to_nothing(&owner_key_file, filesystem)?;
             return Err(Failure::NoOwnerKey {
                 network: network.clone(),
             });

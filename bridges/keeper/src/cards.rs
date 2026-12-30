@@ -17,7 +17,7 @@ use estafette_private_entry::{
 use iroh::PublicKey;
 
 use crate::card::{Card, CardInvalid, CardUnusable};
-use crate::in_the_way::FileTextReader;
+use crate::in_the_way::{FileTextReader, LinkToNothing};
 use crate::kept_directories::{CARD_EXTENSION, KeptDirectories};
 use crate::member_refused::CardsKeptAway;
 use crate::sidecar::{
@@ -44,6 +44,7 @@ pub enum CardFailure {
         path: PathBuf,
         source: io::Error,
     },
+    LinkedToNothing(LinkToNothing),
     CardNameRefused {
         path: PathBuf,
         source: HandleError,
@@ -69,6 +70,7 @@ impl CardFailure {
             Self::CardsDirectoryUncreatable { .. }
             | Self::Sidecar(_)
             | Self::Unreadable { .. }
+            | Self::LinkedToNothing(_)
             | Self::CardNameRefused { .. }
             | Self::CardInvalid { .. }
             | Self::CardUnusable { .. } => None,
@@ -115,6 +117,7 @@ impl fmt::Display for CardFailure {
             Self::Unreadable { path, source } => {
                 write!(formatter, "cannot read {}: {source}", path.display())
             }
+            Self::LinkedToNothing(link) => write!(formatter, "{link}"),
             Self::CardNameRefused { path, source } => {
                 write!(
                     formatter,
@@ -204,6 +207,7 @@ pub fn key_file_refusal(
             | InvalidSidecar::KeyAmongOtherBytes
             | InvalidSidecar::TooLongForAKey,
         )
+        | SidecarError::LinkedToNothing(_)
         | SidecarError::CardHeld
         | SidecarError::Io(_) => return problem.with_its_act(&key_file),
         SidecarError::Invalid(InvalidSidecar::Missing) => format!("`{}`", card_file.display()),
@@ -366,6 +370,7 @@ impl CardPlace {
                 directory: self.cards().named.clone(),
                 source,
             },
+            CreationError::LinkedToNothing(link) => CardFailure::LinkedToNothing(link),
             CreationError::AlreadyExists { .. } | CreationError::StandingKeyUnusable { .. } => {
                 CardFailure::Sidecar(failure)
             }
@@ -417,9 +422,8 @@ pub fn listing(
                 lines_by_card_name.insert(name, line);
             }
             Err(fault) => passed_over.push_str(&tab_separated_line(&[&format!(
-                "not listed: {}: {}",
-                fault,
-                act_on_an_unusable_card(&fault, &file, filesystem, directories, network)
+                "not listed: {}",
+                told_of_an_unusable_card(&fault, &file, filesystem, directories, network)
             )])),
         }
     }
@@ -429,16 +433,19 @@ pub fn listing(
     })
 }
 
-/// What a person does about the card file that cannot be used, by its fault.
-fn act_on_an_unusable_card(
+/// What is wrong with the card file that cannot be used, and what a person does about it.
+fn told_of_an_unusable_card(
     fault: &CardFailure,
     card_file: &Path,
     filesystem: &impl CardRegistryReader,
     directories: &KeptDirectories,
     network: &Handle,
 ) -> String {
+    if let CardFailure::LinkedToNothing(link) = fault {
+        return link.to_string();
+    }
     let Ok(name) = card_name_of(card_file) else {
-        return String::from("give it the name of its member, or move it to another place");
+        return format!("{fault}: give it the name of its member, or move it to another place");
     };
     let unread = if let CardFailure::Unreadable { source, .. } = fault {
         Some(source.kind())
@@ -446,7 +453,6 @@ fn act_on_an_unusable_card(
         None
     };
     let mend = match unread {
-        Some(io::ErrorKind::NotFound) => "put back the file that this link leads to",
         Some(io::ErrorKind::PermissionDenied) => "open it to your user",
         Some(_) | None => "mend it",
     };
@@ -454,7 +460,7 @@ fn act_on_an_unusable_card(
         .path_exists(&directories.card_sidecar_file(network, &name))
         .is_ok_and(|stands| stands);
     format!(
-        "{mend}, or move it to another place and run `{}`, which {}",
+        "{fault}: {mend}, or move it to another place and run `{}`, which {}",
         card_making_command(directories, network, &name),
         if key_stands {
             "gives the key kept beside it a new card"
@@ -582,12 +588,15 @@ pub fn read_card_file(
         path: card_file.to_owned(),
         source,
     })?;
-    let text = filesystem
-        .read_text(card_file)
-        .map_err(|source| CardFailure::Unreadable {
-            path: card_file.to_owned(),
-            source,
-        })?;
+    let text = filesystem.read_text(card_file).map_err(|source| {
+        LinkToNothing::at(card_file, filesystem).map_or_else(
+            || CardFailure::Unreadable {
+                path: card_file.to_owned(),
+                source,
+            },
+            CardFailure::LinkedToNothing,
+        )
+    })?;
     let (card, public_key) = judge_card_text(&text, card_file, network)?;
     Ok(ReadCard {
         name,
@@ -738,6 +747,10 @@ mod tests {
 
         fn path_exists(&self, path: &Path) -> io::Result<bool> {
             Ok(path == self.card_file)
+        }
+
+        fn is_a_link(&self, _path: &Path) -> bool {
+            false
         }
     }
 

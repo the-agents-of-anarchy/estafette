@@ -21,7 +21,7 @@ use crate::members::Members;
 use crate::met::MetMembers;
 use crate::network_commands::{
     Failure, JudgedCommand, NetworkToServeError, create_network_unless_another_session_does,
-    network_of_this_machine, owner_key, write_first_file_of_network,
+    network_of_this_machine, owner_key, refuse_a_link_to_nothing, write_first_file_of_network,
 };
 use crate::network_file::{COMMAND_LOCK_WAIT, NetworkFileError, rewrite};
 use crate::refusal::Refusal;
@@ -269,6 +269,11 @@ pub fn keep_network(
             )
         }
     };
+    let file_name = standing.clone().unwrap_or_else(Handle::local_network);
+    refuse_a_link_to_nothing(
+        &directories.network_config_file(&file_name),
+        &machine.filesystem,
+    )?;
     let network = match standing {
         Some(network) if handed.name.as_ref().is_some_and(|told| *told != network) => {
             return Err(Refusal::OfAnotherNetwork(network));

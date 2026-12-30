@@ -16,6 +16,7 @@ use estafette_private_entry::{
 use iroh::{PublicKey, SecretKey};
 
 use crate::card::{HANDLE_FIELD, PUBLIC_KEY_FIELD};
+use crate::in_the_way::LinkToNothing;
 
 pub const CARD_FILE_MODE: u32 = 0o644;
 pub const SEED_BYTES: usize = KEY_LEN;
@@ -41,6 +42,7 @@ pub enum InvalidSidecar {
 #[derive(Debug)]
 pub enum SidecarError {
     Invalid(InvalidSidecar),
+    LinkedToNothing(LinkToNothing),
     CardHeld,
     Io(io::Error),
 }
@@ -68,6 +70,7 @@ impl fmt::Display for SidecarError {
             Self::Invalid(InvalidSidecar::PublicKeyDiffersFromCard) => {
                 formatter.write_str("the card's key file holds the key of another card")
             }
+            Self::LinkedToNothing(link) => write!(formatter, "{link}"),
             Self::CardHeld => formatter.write_str("another running session holds this card"),
             Self::Io(error) => write!(formatter, "{error}"),
         }
@@ -90,6 +93,7 @@ impl SidecarError {
                 | InvalidSidecar::TooLongForAKey
                 | InvalidSidecar::PublicKeyDiffersFromCard,
             )
+            | Self::LinkedToNothing(_)
             | Self::Io(_) => self.to_string(),
         }
     }
@@ -120,7 +124,22 @@ pub enum CreationError {
         path: PathBuf,
         refusal: SidecarError,
     },
+    LinkedToNothing(LinkToNothing),
     Io(io::Error),
+}
+
+impl CreationError {
+    /// The refusal of the key file at the path, which stands without its card.
+    pub fn of_a_standing_key(path: &Path, refusal: SidecarError) -> Self {
+        if let SidecarError::LinkedToNothing(link) = refusal {
+            Self::LinkedToNothing(link)
+        } else {
+            Self::StandingKeyUnusable {
+                path: path.to_path_buf(),
+                refusal,
+            }
+        }
+    }
 }
 
 impl fmt::Display for CreationError {
@@ -137,6 +156,7 @@ impl fmt::Display for CreationError {
                 path.display(),
                 refusal.with_its_act(path)
             ),
+            Self::LinkedToNothing(link) => write!(formatter, "{link}"),
             Self::Io(error) => write!(formatter, "{error}"),
         }
     }
@@ -195,7 +215,7 @@ pub fn is_held(sidecar_path: &Path) -> Result<bool, SidecarError> {
 /// Writes the card of the name for the key that stands at the sidecar path, else for the key of the seed, written there first, 0600 and durable, in place of a file that holds no key.
 ///
 /// # Errors
-/// `AlreadyExists` when the card or, met on writing, a key of another creation exists; `StandingKeyUnusable` when the standing key is no regular file, cannot be read, is not 0600, may hold a key among other bytes or is being replaced by another creation; `Io` when a path names no directory or a write fails, which leaves no key it wrote.
+/// `AlreadyExists` when the card or, met on writing, a key of another creation exists; `LinkedToNothing` when either name is that of a link without its file; `StandingKeyUnusable` when the standing key is no regular file, cannot be read, is not 0600, may hold a key among other bytes or is being replaced by another creation; `Io` when a path names no directory or a write fails, which leaves no key it wrote.
 pub fn create_card(
     card_path: &Path,
     sidecar_path: &Path,
@@ -226,11 +246,8 @@ fn create_card_removing_files_with(
     require_directory_of(card_path)?;
     let sidecar_directory = require_directory_of(sidecar_path)?;
     refuse_taken_name(card_path)?;
-    let standing_key =
-        key_to_keep_at(sidecar_path).map_err(|refusal| CreationError::StandingKeyUnusable {
-            path: sidecar_path.to_path_buf(),
-            refusal,
-        })?;
+    let standing_key = key_to_keep_at(sidecar_path)
+        .map_err(|refusal| CreationError::of_a_standing_key(sidecar_path, refusal))?;
     let (secret_key, origin) = match standing_key {
         Some(standing_key) => (standing_key, KeyOrigin::StoodAlone),
         None => (mint_key(sidecar_path, &seed)?, KeyOrigin::Minted),
@@ -280,16 +297,14 @@ fn key_to_keep_at(sidecar_path: &Path) -> Result<Option<SecretKey>, SidecarError
 /// Refuses what a creation of the card would refuse of the files that stand at its two paths, changing nothing.
 ///
 /// # Errors
-/// `AlreadyExists` for a name that is taken, by a link to nothing too; `StandingKeyUnusable` for a key file without its card that a creation would leave as it is, one that holds no key while another holder keeps its lock among them.
+/// `AlreadyExists` for a card that stands; `LinkedToNothing` where either name is that of a link without its file; `StandingKeyUnusable` for a key file without its card that a creation would leave as it is, one that holds no key while another holder keeps its lock among them.
 pub fn require_a_card_can_be_created(
     card_path: &Path,
     sidecar_path: &Path,
 ) -> Result<(), CreationError> {
     refuse_taken_name(card_path)?;
     let standing_key = match open_regular_sidecar(sidecar_path) {
-        Err(SidecarError::Invalid(InvalidSidecar::Missing)) => {
-            return refuse_taken_name(sidecar_path);
-        }
+        Err(SidecarError::Invalid(InvalidSidecar::Missing)) => return Ok(()),
         opened => opened,
     };
     standing_key
@@ -297,10 +312,7 @@ pub fn require_a_card_can_be_created(
             Some(_kept) => Ok(()),
             None => Ok(file.try_lock()?),
         })
-        .map_err(|refusal| CreationError::StandingKeyUnusable {
-            path: sidecar_path.to_path_buf(),
-            refusal,
-        })
+        .map_err(|refusal| CreationError::of_a_standing_key(sidecar_path, refusal))
 }
 
 /// Judges the file of a key whose card does not exist, changing nothing: a card can be made for it where it holds its key alone, or no key at all.
@@ -356,8 +368,19 @@ fn failed_creation(
     }
 }
 
+/// The link at the path whose file is not there, none where it leads to one or none stands.
+fn link_to_nothing_at(path: &Path) -> Option<LinkToNothing> {
+    let leads_nowhere = path.is_symlink() && path.try_exists().is_ok_and(|exists| !exists);
+    leads_nowhere.then(|| LinkToNothing {
+        path: path.to_path_buf(),
+    })
+}
+
 /// Refuses a path that already holds an entry, a link to nothing among them.
 fn refuse_taken_name(path: &Path) -> Result<(), CreationError> {
+    if let Some(link) = link_to_nothing_at(path) {
+        return Err(CreationError::LinkedToNothing(link));
+    }
     match std::fs::symlink_metadata(path) {
         Ok(_) => Err(CreationError::AlreadyExists {
             path: path.to_path_buf(),
@@ -421,21 +444,25 @@ fn creation_failure(error: io::Error, path: &Path) -> CreationError {
 
 /// Opens the sidecar after judging, without opening it, that it is a regular file once followed through any link, so that no open can wait on another process.
 fn open_regular_sidecar(sidecar_path: &Path) -> Result<File, SidecarError> {
-    let kind = std::fs::metadata(sidecar_path).map_err(sidecar_io_error)?;
+    let kind =
+        std::fs::metadata(sidecar_path).map_err(|failure| why_not_opened(sidecar_path, failure))?;
     if !kind.is_file() {
         return Err(SidecarError::Io(io::Error::new(
             io::ErrorKind::InvalidInput,
             "the card's key file is not a regular file",
         )));
     }
-    File::open(sidecar_path).map_err(sidecar_io_error)
+    File::open(sidecar_path).map_err(|failure| why_not_opened(sidecar_path, failure))
 }
 
-/// Reads a missing sidecar as an invalid one and any other failure as input-output.
-fn sidecar_io_error(error: io::Error) -> SidecarError {
-    match error.kind() {
-        io::ErrorKind::NotFound => SidecarError::Invalid(InvalidSidecar::Missing),
-        _ => SidecarError::Io(error),
+/// Reads a missing sidecar as an invalid one, unless a link has its name, and any other failure as input-output.
+fn why_not_opened(sidecar_path: &Path, failure: io::Error) -> SidecarError {
+    match failure.kind() {
+        io::ErrorKind::NotFound => link_to_nothing_at(sidecar_path).map_or(
+            SidecarError::Invalid(InvalidSidecar::Missing),
+            SidecarError::LinkedToNothing,
+        ),
+        _ => SidecarError::Io(failure),
     }
 }
 
@@ -1103,7 +1130,10 @@ mod tests {
 
         assert_eq!(
             outcome.unwrap_err().to_string(),
-            format!("{} already exists and was left as it is", sidecar.display())
+            format!(
+                "{} is a link to a file that is not there: put that file back, or move the link to another place",
+                sidecar.display()
+            )
         );
         assert_eq!(names_in(&directory), ["e.key"]);
     }

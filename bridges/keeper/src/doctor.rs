@@ -27,7 +27,7 @@ use crate::network_commands::{
     Failure, NetworkFilesystem, OwnerKeyOrigin, configured_networks, names_of, names_owner,
     owner_key,
 };
-use crate::network_file::{NetworkFileError, network_read};
+use crate::network_file::{NetworkFileError, network_read, why_unread};
 use crate::refusal::Refusal;
 use crate::sidecar::{CreationError, SEED_BYTES, SidecarError, claim, require_a_card_can_complete};
 
@@ -235,7 +235,9 @@ fn kept_network_verdict(
         NetworkFound::NamedAndMissing { network, refusal } => Verdict::Failed(format!(
             "{}{ITEM_SEPARATOR}until {} every other verb is refused, `create` too where a line below names it",
             told_of_an_unread_file(directories, filesystem, refusal),
-            if is_of_a_missing_file(refusal) {
+            if is_of_a_missing_file(refusal)
+                || matches!(refusal, NetworkFileError::LinkedToNothing(_))
+            {
                 "it is here".to_owned()
             } else {
                 format!("the file of {} can be looked for", network.as_str())
@@ -252,11 +254,14 @@ fn standing_network_verdict(
 ) -> Verdict {
     let verdict = configuration_file_verdict(directories, filesystem, network);
     let file = directories.network_config_file(network);
-    let Err(refusal) = network_read(&file, filesystem.read_text(&file)) else {
+    let Err(refusal) = network_read(&file, filesystem) else {
         return verdict;
     };
     match (verdict, &refusal) {
-        (Verdict::Failed(fault), NetworkFileError::Read { .. }) => Verdict::Failed(fault),
+        (
+            Verdict::Failed(fault),
+            NetworkFileError::Read { .. } | NetworkFileError::LinkedToNothing(_),
+        ) => Verdict::Failed(fault),
         (Verdict::Failed(fault), _) => Verdict::Failed(format!("{fault}{ITEM_SEPARATOR}{refusal}")),
         (Verdict::Passed(_), _) => Verdict::Failed(refusal.to_string()),
     }
@@ -282,10 +287,7 @@ fn configuration_file_verdict(
         Err(source) => Verdict::Failed(told_of_an_unread_file(
             directories,
             filesystem,
-            &NetworkFileError::Read {
-                path: path.to_owned(),
-                source,
-            },
+            &why_unread(path, source, filesystem),
         )),
     }
 }
@@ -634,6 +636,7 @@ async fn sidecars_verdict(
         let sidecar = directories.card_sidecar_file(network, &valid.name);
         match claim(&sidecar, valid.public_key.as_bytes(), clock).await {
             Ok(_) | Err(SidecarError::CardHeld) => {}
+            Err(SidecarError::LinkedToNothing(link)) => failures.push(link.to_string()),
             Err(problem) => failures.push(format!(
                 "{}: {}",
                 sidecar.display(),
@@ -683,10 +686,6 @@ fn lone_key_failure(directories: &KeptDirectories, network: &Handle, key_file: P
             key_file.display(),
             card_making_command(directories, network, &name)
         ),
-        Err(refusal) => CreationError::StandingKeyUnusable {
-            path: key_file,
-            refusal,
-        }
-        .to_string(),
+        Err(refusal) => CreationError::of_a_standing_key(&key_file, refusal).to_string(),
     }
 }

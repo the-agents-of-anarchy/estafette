@@ -23,6 +23,9 @@ pub trait FileTextReader {
     ///
     /// Fails when existence cannot be determined.
     fn path_exists(&self, path: &Path) -> io::Result<bool>;
+
+    /// Whether a link stands at the path, which takes its name also where it leads to nothing.
+    fn is_a_link(&self, path: &Path) -> bool;
 }
 
 impl FileTextReader for OperatingSystemFilesystem {
@@ -34,6 +37,38 @@ impl FileTextReader for OperatingSystemFilesystem {
     /// Asks the operating system whether the path exists.
     fn path_exists(&self, path: &Path) -> io::Result<bool> {
         path.try_exists()
+    }
+
+    /// Looks at the link itself with `Path::is_symlink`.
+    fn is_a_link(&self, path: &Path) -> bool {
+        path.is_symlink()
+    }
+}
+
+/// A link whose file is not there, by which its name is taken and nothing can be read under it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkToNothing {
+    pub path: PathBuf,
+}
+
+impl LinkToNothing {
+    /// The one at the path, none where a file, a link to one or nothing at all stands there.
+    pub fn at(path: &Path, filesystem: &(impl FileTextReader + ?Sized)) -> Option<Self> {
+        let leads_nowhere =
+            filesystem.is_a_link(path) && filesystem.path_exists(path).is_ok_and(|exists| !exists);
+        leads_nowhere.then(|| Self {
+            path: path.to_owned(),
+        })
+    }
+}
+
+impl fmt::Display for LinkToNothing {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{} is a link to a file that is not there: put that file back, or move the link to another place",
+            self.path.display()
+        )
     }
 }
 

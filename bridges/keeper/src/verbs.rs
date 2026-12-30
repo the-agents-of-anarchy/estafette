@@ -29,7 +29,7 @@ use crate::members::Members;
 use crate::met::LinesRead;
 use crate::network_commands::NetworkToServeError;
 use crate::network_file::{
-    LEARNED_HOST_EXPIRY_DAYS, NetworkFileError, network_in_text, require_keys_are_keys,
+    LEARNED_HOST_EXPIRY_DAYS, NetworkFileError, network_in_text, require_keys_are_keys, why_unread,
 };
 use crate::place::{
     FirstNetwork, PlaceForAMember, cards_seen_alone, keep_cards, keep_network, members_of,
@@ -410,10 +410,7 @@ fn network_text(worked_on: WorkedOn, machine: &Machine) -> Result<String, Refusa
     let text = machine
         .filesystem
         .read_text(&file)
-        .map_err(|source| NetworkFileError::Read {
-            path: file.clone(),
-            source,
-        })?;
+        .map_err(|source| why_unread(&file, source, &machine.filesystem))?;
     network_in_text(&file, &text)?;
     Ok(text_that_names(&network, &text))
 }

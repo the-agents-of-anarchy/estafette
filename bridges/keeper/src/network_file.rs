@@ -19,7 +19,7 @@ use estafette::program::{join_network_command, network_command};
 use estafette_private_entry::write_atomically_where;
 use iroh::PublicKey;
 
-use crate::in_the_way::{FileTextReader, told_with_its_act};
+use crate::in_the_way::{FileTextReader, LinkToNothing, told_with_its_act};
 
 /// A clock for a wait that holds its thread, read for the instant now and paused on.
 pub trait BlockingClock {
@@ -199,7 +199,7 @@ impl NetworkIdentity {
                 .try_lock_network_file(path)
                 .map_err(standing_file_error(path, write_error(path)))?;
             if let Some(lock) = locked {
-                let standing = self.own_standing_file(path, files.read_text(path))?;
+                let standing = self.own_standing_file(path, files)?;
                 let Some(hosts) = change(&standing) else {
                     return Ok(standing);
                 };
@@ -225,9 +225,14 @@ impl NetworkIdentity {
     fn own_standing_file(
         &self,
         path: &Path,
-        read: io::Result<String>,
+        files: &impl StandingNetworkFiles,
     ) -> Result<NetworkConfig, NetworkFileError> {
-        let text = read.map_err(standing_file_error(path, read_error(path)))?;
+        let text = files
+            .read_text(path)
+            .map_err(standing_file_error(path, |source| NetworkFileError::Read {
+                path: path.to_owned(),
+                source,
+            }))?;
         let standing = network_in_text(path, &text)?;
         if *self == Self::of(&standing) {
             Ok(standing)
@@ -239,12 +244,19 @@ impl NetworkIdentity {
     }
 }
 
-/// Wraps a read failure of the file at the path.
-pub fn read_error(path: &Path) -> impl FnOnce(io::Error) -> NetworkFileError {
-    |source| NetworkFileError::Read {
-        path: path.to_owned(),
-        source,
-    }
+/// Why the file at the path was not read: a link that leads to nothing has its name, or what the system says.
+pub fn why_unread(
+    path: &Path,
+    source: io::Error,
+    filesystem: &(impl FileTextReader + ?Sized),
+) -> NetworkFileError {
+    LinkToNothing::at(path, filesystem).map_or_else(
+        || NetworkFileError::Read {
+            path: path.to_owned(),
+            source,
+        },
+        NetworkFileError::LinkedToNothing,
+    )
 }
 
 /// Wraps a write failure of the file at the path.
@@ -338,6 +350,8 @@ pub fn record_host(
 pub enum NetworkFileError {
     /// What the file or the configuration to be written holds is no network's.
     Text(ConfigError),
+    /// The name of the file is that of a link whose file is not there.
+    LinkedToNothing(LinkToNothing),
     /// The text holds a key by its form and none by its bytes.
     KeyOfNoUse {
         path: PathBuf,
@@ -408,7 +422,9 @@ impl NetworkFileError {
     /// Whether no file of this network stands at the path: the file there is gone or of another network.
     pub const fn finds_no_own_file(&self) -> bool {
         match self {
-            Self::FileGone { .. } | Self::FileOfAnotherNetwork { .. } => true,
+            Self::FileGone { .. }
+            | Self::LinkedToNothing(_)
+            | Self::FileOfAnotherNetwork { .. } => true,
             Self::Read { .. }
             | Self::Write { .. }
             | Self::OutOfReach { .. }
@@ -423,6 +439,7 @@ impl fmt::Display for NetworkFileError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Text(refusal) => write!(formatter, "{refusal}"),
+            Self::LinkedToNothing(link) => write!(formatter, "{link}"),
             Self::KeyOfNoUse { path, key, source } => write!(
                 formatter,
                 "{}: the configuration's {} is not usable: {source}{}",
@@ -474,6 +491,7 @@ impl NetworkFileError {
                 told_with_its_act(self, directory, source, filesystem)
             }
             Self::FileGone { .. }
+            | Self::LinkedToNothing(_)
             | Self::FileOfAnotherNetwork { .. }
             | Self::FileHeld { .. }
             | Self::KeyOfNoUse { .. }
@@ -482,15 +500,18 @@ impl NetworkFileError {
     }
 }
 
-/// The network of the text that a read of the file at the path returned.
+/// The network of the file at the path.
 ///
 /// # Errors
-/// Returns a `NetworkFileError` when the read failed or the text is that of no network.
+/// Returns a `NetworkFileError` when the file cannot be read or its text is that of no network.
 pub fn network_read(
     path: &Path,
-    read: io::Result<String>,
+    filesystem: &(impl FileTextReader + ?Sized),
 ) -> Result<NetworkConfig, NetworkFileError> {
-    network_in_text(path, &read.map_err(read_error(path))?)
+    let text = filesystem
+        .read_text(path)
+        .map_err(|source| why_unread(path, source, filesystem))?;
+    network_in_text(path, &text)
 }
 
 /// The network of the text of its file, which is judged here alone.
@@ -600,7 +621,7 @@ mod tests {
 
     /// The network of the file.
     fn load(path: &Path) -> Result<NetworkConfig, NetworkFileError> {
-        network_read(path, fs::read_to_string(path))
+        network_read(path, &files())
     }
 
     const NOW_SECONDS: u64 = 1_800_000_000;
@@ -652,6 +673,10 @@ mod tests {
 
         fn path_exists(&self, path: &Path) -> io::Result<bool> {
             files().path_exists(path)
+        }
+
+        fn is_a_link(&self, path: &Path) -> bool {
+            files().is_a_link(path)
         }
     }
 

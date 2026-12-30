@@ -12,6 +12,12 @@ use crate::programs::KeeperBesideAScript;
 
 /// The file of the members met on the network of the invitation, from the home.
 const MET_ON_OFFICE_FROM_HOME: &str = ".local/share/estafette/met/office.jsonl";
+/// The files of the networks and of anna, from the home.
+const LOCALS_FILE_FROM_HOME: &str = ".config/estafette/networks/local.toml";
+const LOCALS_OWNER_KEY_FROM_HOME: &str = ".config/estafette/networks/local.owner.key";
+const OFFICES_FILE_FROM_HOME: &str = ".config/estafette/networks/office.toml";
+const ANNAS_CARD_FROM_HOME: &str = ".local/share/estafette/cards/local/anna.yaml";
+const ANNAS_KEY_FROM_HOME: &str = ".local/share/estafette/cards/local/anna.key";
 /// The directory above the cards in the state that gives them through a missing one.
 const ABOVE_THE_CARDS_GIVEN: &str = "above";
 /// The verbs that make the first network, and the one that tells whether it can be made.
@@ -24,6 +30,20 @@ const NEEDING_A_FIRST_NETWORK: [&[&str]; 4] = [
 /// The verbs that make a further member, and the one that tells whether one can be made.
 const NEEDING_A_NEW_MEMBER: [&[&str]; 3] = [&["create", "ben"], &["new-key", "ben"], &["doctor"]];
 const MAKING_ANNA: [&[&str]; 2] = [&["create", "anna"], &["new-key", "anna"]];
+/// The verbs that read or make the card and the key of anna, and the one that tells of both.
+const ASKING_FOR_ANNA: [&[&str]; 4] = [
+    &["create", "anna"],
+    &["new-key", "anna"],
+    &["key", "anna"],
+    &["doctor"],
+];
+
+/// What is told of the path from the home, whose name is that of a link without its file.
+fn a_link_to_nothing_at(from_home: &str) -> String {
+    format!(
+        "<home>/{from_home} is a link to a file that is not there: put that file back, or move the link to another place"
+    )
+}
 
 /// A state in which each of the words is refused, and what every refusal tells.
 struct State<'texts> {
@@ -35,12 +55,12 @@ struct State<'texts> {
     /// The file whose lock another program holds meanwhile.
     held: Option<&'static str>,
     refused: Vec<&'texts [&'texts str]>,
-    told: &'static str,
+    told: String,
 }
 
 impl State<'_> {
     /// An empty disk with no variable set, on which nothing is asked yet.
-    const fn of_an_empty_disk(of: &'static str, told: &'static str) -> Self {
+    fn of_an_empty_disk<Told: Into<String>>(of: &'static str, told: Told) -> Self {
         Self {
             of,
             variables: Vec::new(),
@@ -48,7 +68,7 @@ impl State<'_> {
             closed: None,
             held: None,
             refused: Vec::new(),
-            told,
+            told: told.into(),
         }
     }
 
@@ -90,7 +110,7 @@ impl State<'_> {
             let printed = String::from_utf8(ended.stdout.clone()).unwrap();
             let told = home.without_its_path(&(printed + &told_by(&ended)));
             assert!(
-                told.contains(self.told),
+                told.contains(&self.told),
                 "{case}: {}",
                 shown_in_a_refusal(&told)
             );
@@ -120,6 +140,16 @@ fn no_member_without_a_network(home: Home) -> Home {
     home
 }
 
+/// A link to nothing in the place of the file at the path from the home.
+fn with_a_link_to_nothing(home: Home, from_home: &str) -> Home {
+    let path = home.root.join(from_home);
+    if path.exists() {
+        fs::remove_file(&path).unwrap();
+    }
+    symlink("nowhere", path).unwrap();
+    home
+}
+
 /// The networks' directory with nothing in it.
 fn no_network(home: Home) -> Home {
     home.with_directory(NETWORKS_FROM_HOME, PRIVATE_DIRECTORY_MODE)
@@ -137,22 +167,31 @@ fn what_the_table_and_its_sentences_refuse_changes_nothing_on_the_disk() {
         .collect();
     let invited = (INVITATION_VARIABLE, invitation);
     let named = (NETWORK_VARIABLE, OFFICE.to_owned());
-    let empty = State::of_an_empty_disk;
+    let empty = State::of_an_empty_disk::<&str>;
     for state in [
         State {
             variables: vec![invited.clone()],
             refused: needing_the_file.clone(),
-            ..empty("an invitation alone names the network", OFFICE)
+            ..empty(
+                "an invitation alone names the network",
+                "network office has no file here, only the invitation to it",
+            )
         },
         State {
             variables: vec![invited.clone(), named.clone()],
             refused: needing_the_file,
-            ..empty("an invitation and the variable name the network", OFFICE)
+            ..empty(
+                "an invitation and the variable name the network",
+                "network office has no file here, only the invitation to it",
+            )
         },
         State {
             variables: vec![named],
             refused: every_verb.clone(),
-            ..empty("the variable alone names the network", OFFICE)
+            ..empty(
+                "the variable alone names the network",
+                "there is no network office here: ",
+            )
         },
         State {
             variables: vec![(INVITATION_VARIABLE, "no invitation".to_owned())],
@@ -204,8 +243,23 @@ fn what_no_verb_can_serve_is_refused_and_changes_nothing_on_the_disk() {
         &["network", "add-host", "local", &host],
         &["network", "prepare-host", "local", DOMAIN],
     ];
-    let empty = State::of_an_empty_disk;
+    let reading_or_making_it = [
+        &reading_the_networks_file[..],
+        &[&["network", "create", "local"][..]],
+    ]
+    .concat();
+    let empty = State::of_an_empty_disk::<&str>;
     for state in [
+        State {
+            furnish: |home| {
+                with_a_link_to_nothing(home.with_networks(&["local"]), LOCALS_FILE_FROM_HOME)
+            },
+            refused: reading_or_making_it,
+            ..State::of_an_empty_disk(
+                "the network's file is a link to nothing",
+                a_link_to_nothing_at(LOCALS_FILE_FROM_HOME),
+            )
+        },
         State {
             furnish: |home| {
                 let home = home.with_networks(&["local"]);
@@ -258,6 +312,16 @@ fn what_no_verb_can_serve_is_refused_and_changes_nothing_on_the_disk() {
             refused: vec![&["create", "anna", "ben"]],
             ..empty("two names are given", "has one name")
         },
+    ] {
+        state.assert_refuses_and_changes_nothing(&programs, &handed);
+    }
+}
+
+#[test]
+fn what_is_kept_of_members_and_closed_is_refused_and_changes_nothing_on_the_disk() {
+    let programs = KeeperBesideAScript::that_finds_no_fault();
+    let empty = State::of_an_empty_disk::<&str>;
+    for state in [
         State {
             furnish: |home| home.with_members(&["anna"]),
             closed: Some((CARDS_OF_LOCAL_FROM_HOME, UNREADABLE_FILE_MODE)),
@@ -285,7 +349,7 @@ fn what_no_verb_can_serve_is_refused_and_changes_nothing_on_the_disk() {
             ..empty("the file of the members met is closed", "Permission denied")
         },
     ] {
-        state.assert_refuses_and_changes_nothing(&programs, &handed);
+        state.assert_refuses_and_changes_nothing(&programs, "");
     }
 }
 
@@ -300,8 +364,9 @@ fn a_first_network_that_cannot_be_made_is_refused_and_changes_nothing_on_the_dis
         &[&["keep-network"], creating, joining],
     ]
     .concat();
+    let making_office: [&[&str]; 2] = [&["network", "create", OFFICE], joining];
     let every_verb = TABLE.iter().map(|row| row.words);
-    let empty = State::of_an_empty_disk;
+    let empty = State::of_an_empty_disk::<&str>;
     for state in [
         State {
             furnish: no_network,
@@ -330,7 +395,7 @@ fn a_first_network_that_cannot_be_made_is_refused_and_changes_nothing_on_the_dis
         State {
             furnish: no_network,
             closed: Some((NETWORKS_FROM_HOME, UNLISTABLE_DIRECTORY_MODE)),
-            refused: every_verb.chain([creating, joining]).collect(),
+            refused: every_verb.clone().chain([creating, joining]).collect(),
             ..empty(
                 "the networks' directory cannot be listed",
                 "Permission denied",
@@ -349,32 +414,30 @@ fn a_first_network_that_cannot_be_made_is_refused_and_changes_nothing_on_the_dis
             )
         },
         State {
-            furnish: |home| {
-                let home = no_network(home);
-                symlink("nowhere", home.owner_key_file("local")).unwrap();
-                home
-            },
+            furnish: |home| with_a_link_to_nothing(no_network(home), LOCALS_OWNER_KEY_FROM_HOME),
             refused: [&NEEDING_A_FIRST_NETWORK[..], &[creating]].concat(),
-            ..empty(
+            ..State::of_an_empty_disk(
                 "the owner key is a link to nothing",
-                "local.owner.key is a link to a file that is not there: put that file back, or move the link to another place",
+                a_link_to_nothing_at(LOCALS_OWNER_KEY_FROM_HOME),
             )
         },
         State {
-            furnish: |home| {
-                let home = no_network(home);
-                symlink("nowhere", home.network_file("local")).unwrap();
-                symlink("nowhere", home.network_file(OFFICE)).unwrap();
-                home
-            },
-            refused: vec![
-                &["network"],
-                &["keep-network"],
-                &["doctor"],
-                creating,
-                joining,
-            ],
-            ..empty("the network's file is a link to nothing", "network ")
+            variables: vec![(NETWORK_VARIABLE, OFFICE.to_owned())],
+            furnish: |home| with_a_link_to_nothing(no_network(home), OFFICES_FILE_FROM_HOME),
+            refused: every_verb.chain(making_office).collect(),
+            ..State::of_an_empty_disk(
+                "the file of the network that the variable names is a link to nothing",
+                a_link_to_nothing_at(OFFICES_FILE_FROM_HOME),
+            )
+        },
+        State {
+            variables: vec![(INVITATION_VARIABLE, invitation.clone())],
+            furnish: |home| with_a_link_to_nothing(no_network(home), OFFICES_FILE_FROM_HOME),
+            refused: vec![&["network"], &["keep-network"], &["doctor"], joining],
+            ..State::of_an_empty_disk(
+                "the file of the invited network is a link to nothing",
+                a_link_to_nothing_at(OFFICES_FILE_FROM_HOME),
+            )
         },
     ] {
         state.assert_refuses_and_changes_nothing(&programs, &handed);
@@ -385,7 +448,7 @@ fn a_first_network_that_cannot_be_made_is_refused_and_changes_nothing_on_the_dis
 fn a_member_that_cannot_be_made_is_refused_without_a_network_and_changes_nothing_on_the_disk() {
     let programs = KeeperBesideAScript::that_finds_no_fault();
     let (handed, invitation) = office_elsewhere();
-    let empty = State::of_an_empty_disk;
+    let empty = State::of_an_empty_disk::<&str>;
     for state in [
         State {
             furnish: anna_without_a_network,
@@ -413,30 +476,39 @@ fn a_member_that_cannot_be_made_is_refused_without_a_network_and_changes_nothing
             },
             held: Some(".local/share/estafette/cards/local/anna.key"),
             refused: MAKING_ANNA.to_vec(),
-            ..empty("a broken key without its card is held", "anna")
-        },
-        State {
-            furnish: |home| {
-                let home = no_member_without_a_network(home);
-                symlink("nowhere", home.among_the_cards("anna.yaml")).unwrap();
-                home
-            },
-            refused: MAKING_ANNA.to_vec(),
             ..empty(
-                "the card is a link to nothing",
-                "A member named anna is kept already.",
+                "a broken key without its card is held",
+                "No member named anna was made, since another running session holds its key.",
             )
         },
         State {
             furnish: |home| {
-                let home = no_member_without_a_network(home);
-                symlink("nowhere", home.among_the_cards("anna.key")).unwrap();
-                home
+                with_a_link_to_nothing(no_member_without_a_network(home), ANNAS_CARD_FROM_HOME)
             },
-            refused: MAKING_ANNA.to_vec(),
-            ..empty(
-                "the key is a link to nothing",
-                "A member named anna is kept already.",
+            refused: ASKING_FOR_ANNA.to_vec(),
+            ..State::of_an_empty_disk(
+                "the card is a link to nothing",
+                a_link_to_nothing_at(ANNAS_CARD_FROM_HOME),
+            )
+        },
+        State {
+            furnish: |home| {
+                with_a_link_to_nothing(no_member_without_a_network(home), ANNAS_KEY_FROM_HOME)
+            },
+            refused: ASKING_FOR_ANNA.to_vec(),
+            ..State::of_an_empty_disk(
+                "the key without its card is a link to nothing",
+                a_link_to_nothing_at(ANNAS_KEY_FROM_HOME),
+            )
+        },
+        State {
+            furnish: |home| {
+                with_a_link_to_nothing(anna_without_a_network(home), ANNAS_KEY_FROM_HOME)
+            },
+            refused: vec![&["key", "anna"], &["doctor"]],
+            ..State::of_an_empty_disk(
+                "the key beside its card is a link to nothing",
+                a_link_to_nothing_at(ANNAS_KEY_FROM_HOME),
             )
         },
         State {

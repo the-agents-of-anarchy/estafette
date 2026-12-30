@@ -15,7 +15,7 @@ use crate::cards::{
     CardFailure, CardRegistryReader, Listing, SeedSource, card_files_of, card_name_of,
     create_card_in_registry, listing, make_cards_directory, require_name_is_free,
 };
-use crate::in_the_way::{FileTextReader, tells_of_a_closed_directory};
+use crate::in_the_way::{FileTextReader, LinkToNothing, tells_of_a_closed_directory};
 use crate::kept_directories::KeptDirectories;
 use crate::member_refused::{
     CardsKeptAway, DoctorOfTheFiles, MemberRefused, kept_from_a_member_message,
@@ -117,7 +117,12 @@ impl CardFiles {
 
     /// The refusal of a member that was not made: for one that is kept already, for a key that its holder lets go by itself, and for what a person has to end.
     fn why_no_member_is_made(&self, name: &Handle, refusal: &CardFailure) -> MemberRefused {
-        if refusal.is_of_a_held_key() {
+        if let CardFailure::LinkedToNothing(link) = refusal {
+            MemberRefused::LinkedToNothing {
+                name: name.clone(),
+                link: link.clone(),
+            }
+        } else if refusal.is_of_a_held_key() {
             MemberRefused::HeldWithoutAMember { name: name.clone() }
         } else if refusal.is_of_an_existing_card() {
             MemberRefused::NotMade {
@@ -183,12 +188,16 @@ impl CardFiles {
         let key_file = self.directories.card_sidecar_file(&self.network, name);
         sidecar::claim(&key_file, public_key.as_bytes(), clock)
             .await
-            .map_err(|refusal| self.claim_refusal(&refusal))
+            .map_err(|refusal| self.claim_refusal(name, refusal))
     }
 
     /// The refusal of a key file that could not be claimed, one whose lock is still taken told from the rest.
-    fn claim_refusal(&self, refusal: &SidecarError) -> MemberRefused {
+    fn claim_refusal(&self, name: &Handle, refusal: SidecarError) -> MemberRefused {
         match refusal {
+            SidecarError::LinkedToNothing(link) => MemberRefused::LinkedToNothing {
+                name: name.clone(),
+                link,
+            },
             SidecarError::CardHeld => MemberRefused::Held,
             SidecarError::Invalid(_) | SidecarError::Io(_) => self.unusable(),
         }
@@ -215,14 +224,29 @@ impl CardFiles {
         }
     }
 
-    /// What a session is told of a name without a card: which directory keeps cards from being read or made, or, where none does, that no card here has that name and which have one near it.
+    /// What a session is told of a name without a card: which link to nothing has its file or its key's, else which directory keeps cards from being read or made, or, where none does, that no card here has that name and which have one near it.
     fn why_no_card_is_found(&self, name: &Handle) -> MemberRefused {
-        self.why_the_cards_are_out_of_reach(name)
+        self.link_to_nothing_under(name)
+            .or_else(|| self.why_the_cards_are_out_of_reach(name))
             .or_else(|| self.why_the_disk_takes_no_card(name))
             .unwrap_or_else(|| MemberRefused::NameUnknown {
                 name: name.clone(),
                 near: self.names_near(name),
             })
+    }
+
+    /// The refusal of the name whose card or key is a link to nothing, none where neither is.
+    fn link_to_nothing_under(&self, name: &Handle) -> Option<MemberRefused> {
+        [
+            self.directories.card_file(&self.network, name),
+            self.directories.card_sidecar_file(&self.network, name),
+        ]
+        .iter()
+        .find_map(|file| LinkToNothing::at(file, &self.filesystem))
+        .map(|link| MemberRefused::LinkedToNothing {
+            name: name.clone(),
+            link,
+        })
     }
 
     /// The names of the cards here that are one slip away from the name, in their order.

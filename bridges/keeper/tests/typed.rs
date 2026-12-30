@@ -140,15 +140,15 @@ mod typed_to_the_keeper {
     }
 
     /// What makes the card of anna one that nobody can use.
-    const WAYS_TO_SPOIL_A_CARD: [(Spoiling, &str, &str); 6] = [
+    const WAYS_TO_SPOIL_A_CARD: [(Spoiling, &str, Option<&str>); 6] = [
         (
             |home| {
                 let target = home.root.join("a card that is gone.yaml");
                 fs::remove_file(home.card_or_key("anna.yaml")).unwrap();
                 symlink(target, home.card_or_key("anna.yaml")).unwrap();
             },
-            "cannot read <card>: No such file or directory (os error 2)",
-            "put back the file that this link leads to, or",
+            "<card> is a link to a file that is not there: put that file back, or move the link to another place",
+            None,
         ),
         (
             |home| {
@@ -156,27 +156,27 @@ mod typed_to_the_keeper {
                 fs::set_permissions(home.card_or_key("anna.yaml"), closed).unwrap();
             },
             "cannot read <card>: Permission denied (os error 13)",
-            "open it to your user, or",
+            Some("open it to your user, or"),
         ),
         (
             |home| fs::write(home.card_or_key("anna.yaml"), "no card").unwrap(),
             "<card> is not a valid card: card must be exactly one YAML document holding a mapping",
-            "mend it, or",
+            Some("mend it, or"),
         ),
         (
             |home| fs::write(home.card_or_key("anna.yaml"), "name: [\nkey: }\n").unwrap(),
             "<card> is not a valid card: card is not valid YAML: ",
-            "mend it, or",
+            Some("mend it, or"),
         ),
         (
             |home| home.append_to_the_card_of_anna("network: office\n"),
             "<card> is not usable here: ",
-            "mend it, or",
+            Some("mend it, or"),
         ),
         (
             |home| home.append_to_the_card_of_anna("public: none\n"),
             "<card> is not a valid card: card `public` must be a mapping",
-            "mend it, or",
+            Some("mend it, or"),
         ),
     ];
 
@@ -195,24 +195,22 @@ mod typed_to_the_keeper {
             assert_eq!(String::from_utf8(listed.stdout.clone()).unwrap(), others);
             let told = told(&listed);
             assert_eq!(told.lines().count(), 1, "{told}");
-            assert!(
-                told.starts_with(&format!("not listed: {}", fault.replace("<card>", &card))),
-                "{told}"
+            let fault = fault.replace("<card>", &card);
+            assert!(told.starts_with(&format!("not listed: {fault}")), "{told}");
+            let end = act.map_or_else(
+                || format!("not listed: {fault}\n"),
+                |act| {
+                    format!(
+                        ": {act} move it to another place and run `estafette-keeper create anna`, which gives the key kept beside it a new card\n"
+                    )
+                },
             );
-            assert!(
-                told.ends_with(&format!(
-                    ": {act} move it to another place and run `estafette-keeper create anna`, which gives the key kept beside it a new card\n"
-                )),
-                "{told}"
-            );
+            assert!(told.ends_with(&end), "{told}");
 
             let (status, lines) = home.keepers_doctor();
             assert_eq!(status, Some(A_CHECK_FAILED), "{lines}");
             assert_eq!(lines.matches("\tfail\t").count(), 1, "{lines}");
-            assert!(
-                lines.contains(&format!("cards\tfail\t{}", fault.replace("<card>", &card))),
-                "{lines}"
-            );
+            assert!(lines.contains(&format!("cards\tfail\t{fault}")), "{lines}");
 
             fs::rename(card, home.root.join("the card moved away")).unwrap();
             printed(&home.keeper(&["create", "anna"]));

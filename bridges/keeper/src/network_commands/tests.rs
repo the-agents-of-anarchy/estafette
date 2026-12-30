@@ -130,6 +130,10 @@ impl FileTextReader for ReplacesOnce {
     fn path_exists(&self, path: &Path) -> io::Result<bool> {
         self.filesystem.path_exists(path)
     }
+
+    fn is_a_link(&self, path: &Path) -> bool {
+        self.filesystem.is_a_link(path)
+    }
 }
 
 impl StandingNetworkFiles for ReplacesOnce {
@@ -163,10 +167,6 @@ impl NetworkFilesystem for ReplacesOnce {
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.filesystem.remove_file(path)
-    }
-
-    fn is_a_link(&self, path: &Path) -> bool {
-        self.filesystem.is_a_link(path)
     }
 }
 
@@ -238,6 +238,10 @@ impl FileTextReader for OwnerKeyNameTakenAndTemporaryUnremovable {
     fn path_exists(&self, path: &Path) -> io::Result<bool> {
         self.filesystem.path_exists(path)
     }
+
+    fn is_a_link(&self, path: &Path) -> bool {
+        self.filesystem.is_a_link(path)
+    }
 }
 
 impl StandingNetworkFiles for OwnerKeyNameTakenAndTemporaryUnremovable {
@@ -271,10 +275,6 @@ impl NetworkFilesystem for OwnerKeyNameTakenAndTemporaryUnremovable {
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.filesystem.remove_file(path)
-    }
-
-    fn is_a_link(&self, path: &Path) -> bool {
-        self.filesystem.is_a_link(path)
     }
 }
 
@@ -359,6 +359,10 @@ impl FileTextReader for ConfigWriteBlockedAfterOwnerKey {
     fn path_exists(&self, path: &Path) -> io::Result<bool> {
         self.filesystem.path_exists(path)
     }
+
+    fn is_a_link(&self, path: &Path) -> bool {
+        self.filesystem.is_a_link(path)
+    }
 }
 
 impl StandingNetworkFiles for ConfigWriteBlockedAfterOwnerKey {
@@ -390,10 +394,6 @@ impl NetworkFilesystem for ConfigWriteBlockedAfterOwnerKey {
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.filesystem.remove_file(path)
-    }
-
-    fn is_a_link(&self, path: &Path) -> bool {
-        self.filesystem.is_a_link(path)
     }
 }
 
@@ -486,6 +486,10 @@ impl FileTextReader for ExistenceTestMissesTheFile {
     fn path_exists(&self, _path: &Path) -> io::Result<bool> {
         Ok(false)
     }
+
+    fn is_a_link(&self, path: &Path) -> bool {
+        self.filesystem.is_a_link(path)
+    }
 }
 
 impl StandingNetworkFiles for ExistenceTestMissesTheFile {
@@ -516,10 +520,6 @@ impl NetworkFilesystem for ExistenceTestMissesTheFile {
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.filesystem.remove_file(path)
-    }
-
-    fn is_a_link(&self, path: &Path) -> bool {
-        self.filesystem.is_a_link(path)
     }
 }
 
@@ -736,6 +736,10 @@ impl FileTextReader for SessionStartsOnceTheOwnerKeyIsWritten<'_> {
     fn path_exists(&self, path: &Path) -> io::Result<bool> {
         self.filesystem.path_exists(path)
     }
+
+    fn is_a_link(&self, path: &Path) -> bool {
+        self.filesystem.is_a_link(path)
+    }
 }
 
 impl StandingNetworkFiles for SessionStartsOnceTheOwnerKeyIsWritten<'_> {
@@ -771,10 +775,6 @@ impl NetworkFilesystem for SessionStartsOnceTheOwnerKeyIsWritten<'_> {
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.filesystem.remove_file(path)
-    }
-
-    fn is_a_link(&self, path: &Path) -> bool {
-        self.filesystem.is_a_link(path)
     }
 }
 
@@ -906,6 +906,10 @@ impl FileTextReader for TurnTaking<'_> {
         self.wait_for_the_turn();
         Ok(self.files.text(path).is_some())
     }
+
+    fn is_a_link(&self, _path: &Path) -> bool {
+        false
+    }
 }
 
 impl CardRegistryReader for TurnTaking<'_> {
@@ -965,10 +969,6 @@ impl NetworkFilesystem for TurnTaking<'_> {
             .remove(path)
             .map(drop)
             .ok_or_else(|| io::ErrorKind::NotFound.into())
-    }
-
-    fn is_a_link(&self, _path: &Path) -> bool {
-        false
     }
 }
 
@@ -1318,6 +1318,10 @@ impl FileTextReader for WatchedDisk<'_> {
     fn path_exists(&self, path: &Path) -> io::Result<bool> {
         self.filesystem.path_exists(path)
     }
+
+    fn is_a_link(&self, path: &Path) -> bool {
+        self.filesystem.is_a_link(path)
+    }
 }
 
 impl CardRegistryReader for WatchedDisk<'_> {
@@ -1360,10 +1364,6 @@ impl NetworkFilesystem for WatchedDisk<'_> {
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.filesystem.remove_file(path)
-    }
-
-    fn is_a_link(&self, path: &Path) -> bool {
-        self.filesystem.is_a_link(path)
     }
 }
 
@@ -1704,7 +1704,7 @@ fn a_relay_goes_into_an_invitation_up_to_the_limit_and_one_byte_over_names_the_e
 /// The network that the file holds.
 #[track_caller]
 fn network_in(file: &Path) -> NetworkConfig {
-    network_read(file, fs::read_to_string(file)).unwrap()
+    network_read(file, &OperatingSystemFilesystem::of_this_process().unwrap()).unwrap()
 }
 
 /// Does what a person types after `estafette-keeper network` on the machine, requiring success, and returns the line it printed.

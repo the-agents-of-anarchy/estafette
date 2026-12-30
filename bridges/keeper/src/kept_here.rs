@@ -17,7 +17,7 @@ use crate::kept_directories::KeptDirectories;
 use crate::network_commands::{
     Failure, NetworkFilesystem, NetworkToServeError, network_of_this_machine,
 };
-use crate::network_file::{NetworkFileError, StoredKey};
+use crate::network_file::{NetworkFileError, StoredKey, why_unread};
 
 /// Who names the network, judged whole before any file is looked at.
 pub struct NetworkNamed(Namer);
@@ -195,7 +195,7 @@ fn invited_network_found(
     }
 }
 
-/// The network of the variable, missing where its file is not seen, which is told of the directory that is closed where one is.
+/// The network of the variable, missing where its file is not seen, which is told of the directory that is closed or the link that leads to nothing where one is.
 fn named_network_found(
     network: &Handle,
     directories: &KeptDirectories,
@@ -214,7 +214,7 @@ fn named_network_found(
             closed,
             source,
         },
-        None => NetworkFileError::Read { path: file, source },
+        None => why_unread(&file, source, filesystem),
     };
     NetworkFound::NamedAndMissing { network, refusal }
 }

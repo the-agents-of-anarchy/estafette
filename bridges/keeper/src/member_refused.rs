@@ -9,7 +9,7 @@ use estafette::handle::Handle;
 use estafette::program::KEEPER;
 use estafette::session_keys::KeySource;
 
-use crate::in_the_way::{FileTextReader, InTheWay};
+use crate::in_the_way::{FileTextReader, InTheWay, LinkToNothing};
 use crate::kept_directories::KeptDirectories;
 
 /// Why no key is handed out under a name, or no member made of it.
@@ -26,6 +26,8 @@ pub enum MemberRefused {
         name: Handle,
         kept_away: CardsKeptAway,
     },
+    /// The name of the card or of the key is that of a link whose file is not there.
+    LinkedToNothing { name: Handle, link: LinkToNothing },
     /// The card of the name or the key beside it is none, as the command tells more of.
     Unusable { doctor: DoctorOfTheFiles },
     /// The member was not made, for the reason.
@@ -39,6 +41,7 @@ impl MemberRefused {
             Self::Held | Self::HeldWithoutAMember { .. } => true,
             Self::NameUnknown { .. }
             | Self::CardsOutOfReach { .. }
+            | Self::LinkedToNothing { .. }
             | Self::Unusable { .. }
             | Self::NotMade { .. } => false,
         }
@@ -59,6 +62,9 @@ impl fmt::Display for MemberRefused {
             }
             Self::CardsOutOfReach { name, kept_away } => {
                 formatter.write_str(&kept_from_a_member_message(name, kept_away))
+            }
+            Self::LinkedToNothing { name, link } => {
+                formatter.write_str(&kept_from_a_member_message(name, link))
             }
             Self::NotMade { reason } => formatter.write_str(reason),
             Self::Unusable { doctor } => write!(
@@ -197,6 +203,10 @@ mod tests {
 
         fn path_exists(&self, path: &Path) -> io::Result<bool> {
             Ok(self.0.starts_with(path))
+        }
+
+        fn is_a_link(&self, _path: &Path) -> bool {
+            false
         }
     }
 

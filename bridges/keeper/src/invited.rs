@@ -15,8 +15,8 @@ use estafette_trace::{INVITATION_VARIABLE, Variable};
 
 use crate::in_the_way::is_out_of_reach;
 use crate::kept_directories::KeptDirectories;
-use crate::network_commands::{NetworkFilesystem, giving_a_network_up, read_network_config};
-use crate::network_file::NetworkFileError;
+use crate::network_commands::{NetworkFilesystem, giving_a_network_up};
+use crate::network_file::{NetworkFileError, network_read};
 
 /// Where a person gives the name of the network beside the invitation.
 #[derive(Debug, Clone, Copy)]
@@ -41,7 +41,7 @@ pub fn standing_configuration(
     config_file: &Path,
     filesystem: &impl NetworkFilesystem,
 ) -> Result<Option<NetworkConfig>, NetworkFileError> {
-    match read_network_config(filesystem, config_file) {
+    match network_read(config_file, filesystem) {
         Ok(standing) => Ok(Some(standing)),
         Err(NetworkFileError::Read { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
             Ok(None)
