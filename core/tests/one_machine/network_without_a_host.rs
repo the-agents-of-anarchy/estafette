@@ -5,7 +5,7 @@ use std::sync::mpsc::Receiver;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use estafette::net::loopback::loopback_address_of;
+use estafette::net::loopback::{LoopbackPort, loopback_ports_of};
 
 use crate::datagram_sender::came_from_one_of;
 use crate::local_network::{AMY, BOB, CAROL, LocalNetwork};
@@ -74,7 +74,9 @@ fn require_met(first: (&mut Member, &str), second: (&mut Member, &str)) {
 
 /// Each socket a session of the card may listen at, by its port and not in the order the session tries them.
 fn sockets_of(card: &Card) -> Vec<SocketAddr> {
-    loopback_address_of(card.id).ip_addrs().copied().collect()
+    let mut sockets = loopback_ports_of(&card.id).map(LoopbackPort::socket);
+    sockets.sort_unstable();
+    sockets.to_vec()
 }
 
 /// How many cards a test makes before it gives up finding one whose ports no other test's session holds.

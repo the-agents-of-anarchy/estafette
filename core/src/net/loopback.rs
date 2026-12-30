@@ -3,7 +3,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroU16;
 
-use iroh::{EndpointAddr, PublicKey, TransportAddr};
+use iroh::PublicKey;
 
 /// The context the ports are derived under, which no other derivation of the program uses.
 const PORT_DERIVATION_CONTEXT: &str = "estafette loopback port v1";
@@ -22,7 +22,7 @@ pub(super) const ANY_LOOPBACK_SOCKET: SocketAddr =
 
 /// A UDP port of 127.0.0.1 that a card derives, never one a user chose or the operating system picked.
 #[derive(Clone, Copy)]
-pub(super) struct LoopbackPort(u16);
+pub struct LoopbackPort(u16);
 
 impl LoopbackPort {
     /// The port the card derives with the counter.
@@ -36,22 +36,24 @@ impl LoopbackPort {
     }
 
     /// The socket of this machine at the port.
-    pub(super) fn socket(self) -> SocketAddr {
+    #[must_use]
+    pub fn socket(self) -> SocketAddr {
         SocketAddr::from((Ipv4Addr::LOCALHOST, self.0))
     }
 }
 
 /// The ports a member holding the card may listen at, in the order its session tries them.
-pub(super) fn loopback_ports_of(card: &PublicKey) -> [LoopbackPort; PORTS_OF_A_CARD] {
+#[must_use]
+pub fn loopback_ports_of(card: &PublicKey) -> [LoopbackPort; PORTS_OF_A_CARD] {
     PORT_COUNTERS.map(|counter| LoopbackPort::derived_from(card, counter))
 }
 
 /// The address on this machine a member holding the card is dialed at in a network without a host: 127.0.0.1 at each UDP port its session may have bound.
-#[must_use]
-pub fn loopback_address_of(card: PublicKey) -> EndpointAddr {
-    EndpointAddr::from_parts(
+#[cfg(test)]
+pub(crate) fn loopback_address_of(card: PublicKey) -> iroh::EndpointAddr {
+    iroh::EndpointAddr::from_parts(
         card,
-        loopback_ports_of(&card).map(|port| TransportAddr::Ip(port.socket())),
+        loopback_ports_of(&card).map(|port| iroh::TransportAddr::Ip(port.socket())),
     )
 }
 

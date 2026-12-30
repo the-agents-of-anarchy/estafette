@@ -2,7 +2,7 @@
 
 use estafette::crypto::{Mac, NetworkKeys};
 use estafette::net::direct::{ClientTimeouts, DirectClient};
-use estafette::net::loopback::loopback_address_of;
+use estafette::net::loopback::loopback_ports_of;
 use estafette::net::placement::EndpointPlacement;
 use estafette::wire::Message;
 
@@ -236,7 +236,10 @@ impl Home {
             connections.clone(),
             EndpointPlacement::OnLoopbackAlone,
         );
-        endpoint.replace_address(loopback_address_of(receiver));
+        endpoint.replace_address(iroh::EndpointAddr::from_parts(
+            receiver,
+            loopback_ports_of(&receiver).map(|port| iroh::TransportAddr::Ip(port.socket())),
+        ));
         let message = Message {
             v: Version::CURRENT,
             id: [1; 16],

@@ -7,7 +7,7 @@ use estafette::config::{Host as KeptHost, HostOrigin};
 use estafette::crypto::{Mac, NetworkKeys, sign_host_certificate};
 use estafette::keys::{parse_network_secret, parse_secret_key};
 use estafette::net::endpoint::StartedRouter;
-use estafette::net::loopback::loopback_address_of;
+use estafette::net::loopback::{LoopbackPort, loopback_ports_of};
 use estafette::net::placement::EndpointPlacement;
 use estafette::payload::seal_payload;
 use estafette::stream_items::StreamExt;
@@ -182,12 +182,12 @@ fn address_that_the_process_holds(process_id: u32, card: PublicKey) -> EndpointA
         .output_within(COMMAND_ENDS_WITHIN)
         .unwrap();
     let held = String::from_utf8(listing.stdout).unwrap();
-    let address = loopback_address_of(card);
-    let listened_at = address
-        .ip_addrs()
+    let listened_at = loopback_ports_of(&card)
+        .map(LoopbackPort::socket)
+        .into_iter()
         .find(|port| held.lines().any(|line| line == format!("n{port}")))
         .expect("the process listens at a port of its card");
-    EndpointAddr::from_parts(card, [TransportAddr::Ip(*listened_at)])
+    EndpointAddr::from_parts(card, [TransportAddr::Ip(listened_at)])
 }
 
 impl Home {
