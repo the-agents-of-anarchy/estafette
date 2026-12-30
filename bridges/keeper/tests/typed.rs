@@ -37,7 +37,7 @@ mod typed_to_the_keeper {
     use super::files_of_a_home::{CARDS_OF_LOCAL_FROM_HOME, NETWORKS_FROM_HOME};
     use super::home::{
         A_CHECK_FAILED, CARDS_VARIABLE, DOMAIN, HELD_BY_A_LIVING_SESSION, Home,
-        INVITATION_VARIABLE, KEEPER, LENGTH_OF_A_CARELESS_COPY, LINE_WITH_A_SECRET, LINES_OF_FILES,
+        INVITATION_VARIABLE, KEEPER, LENGTH_OF_A_CARELESS_COPY, LINE_WITH_A_SECRET,
         NETWORK_VARIABLE, PERMISSION_BITS, Unshown, assert_names_commands_of_the_keeper_alone,
         commands_taken, host_line, of_another_version,
     };
@@ -61,16 +61,11 @@ mod typed_to_the_keeper {
     const OPEN_TO_ITS_READING_OWNER_ALONE: u32 = 0o600;
     /// The mode of a file that everybody reads and its owner alone writes.
     const OPEN_TO_EVERY_READER: u32 = 0o644;
+    /// How many lines of the doctor tell of the network's file, the cards and the keys beside them.
+    const LINES_OF_FILES: usize = 3;
     /// How many lines of the doctor follow of the keys alone, the owner key, the members met and the other networks.
     const LINES_OF_THE_KEEPER_ALONE: usize = 4;
     const NO_KEY_ALONE: &str = "lone-keys\tpass\tkey files without a card: 0";
-
-    impl Home {
-        /// The text without the path of this home.
-        fn without_its_path(&self, text: &str) -> String {
-            text.replace(self.root.to_str().unwrap(), "<home>")
-        }
-    }
 
     /// What a run that succeeded printed, its standard error being empty.
     fn printed(ended: &Output) -> String {

@@ -38,16 +38,15 @@ mod remove_scratch;
 #[path = "../../../core/tests/common/this_process_directory.rs"]
 mod this_process_directory;
 
-/// The verbs of the keeper, points 4 to 7 of spec/the-program-keeps-no-identity-file.md and section 3 of spec/what-estafette-is-handed.md, through the shipped program and beside the real estafette.
+/// The verbs of the keeper, points 4 to 7 of spec/the-program-keeps-no-identity-file.md and section 3 of spec/what-estafette-is-handed.md, through the shipped program, and served to the real estafette.
 #[cfg(test)]
 mod the_keeper {
     mod commands_run_by_it;
 
-    use std::ffi::OsString;
     use std::fs::{self, DirBuilder, File, Permissions};
     use std::io::{self, BufRead, BufReader, Read, Write};
     use std::ops::RangeInclusive;
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
     use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
@@ -59,9 +58,10 @@ mod the_keeper {
     use super::files_of_a_home::{CARDS_OF_LOCAL_FROM_HOME, NETWORKS_FROM_HOME};
     use super::home::{
         CARDS_VARIABLE, HELD_BY_A_LIVING_SESSION, Home, KEEPER, LINE_WITH_A_SECRET,
-        NETWORK_VARIABLE, PERMISSION_BITS, Unshown, estafette_program,
+        NETWORK_VARIABLE, Unshown, estafette_program,
     };
     use super::mcp_session::Session;
+    use super::name_in_use::NAME_IN_USE;
     use estafette::argument_shown::{may_hold_a_secret, shown_in_a_refusal};
     use estafette::config::{Host, HostOrigin, NetworkConfig, UnixMillis};
     use estafette::crypto::KEY_LEN;
@@ -204,7 +204,7 @@ mod the_keeper {
             let broken = self
                 .network_text("local")
                 .0
-                .replace("secret = \"", "secret = ");
+                .replace("secret = \"", "secret = ?");
             fs::write(self.network_file("local"), broken).unwrap();
         }
 
@@ -231,53 +231,17 @@ mod the_keeper {
             }
         }
 
-        /// A session of the real estafette that has shaken hands and joined under no name.
-        fn session(&self) -> Session {
-            self.session_told(&[])
-        }
-
-        /// A session of the network of this home that asks the keeper for its member.
+        /// A session of the network of this home that asks the keeper for its member and has shaken hands, without one yet.
         fn session_beside_the_keeper(&self) -> Session {
-            self.session_told(&[KEEPER_FLAG, KEEPER])
-        }
-
-        /// A session of the arguments that has shaken hands, without a member.
-        fn session_told(&self, arguments: &[&str]) -> Session {
             let mut session = Session::start(
                 &mut self.command(
                     &estafette_program(),
-                    &[&["mcp", "--no-debug"], arguments].concat(),
+                    &["mcp", "--no-debug", KEEPER_FLAG, KEEPER],
                 ),
                 self.root.join("session.stderr"),
             );
             session.shake_hands();
             session
-        }
-
-        /// Each file of the cards of the network `local`, by its name, with its mode and its text, every digit of a key replaced by one letter.
-        fn card_files_in_form(&self) -> Vec<(OsString, u32, String)> {
-            let mut files: Vec<_> = fs::read_dir(self.root.join(CARDS_OF_LOCAL_FROM_HOME))
-                .unwrap()
-                .map(|entry| {
-                    let entry = entry.unwrap();
-                    let text = fs::read_to_string(entry.path()).unwrap();
-                    let form = text
-                        .lines()
-                        .map(|line| match line.rsplit_once(' ').unwrap_or(("", line)) {
-                            (field, key) if may_hold_a_secret(key) => {
-                                format!("{field} {}", "h".repeat(key.len()))
-                            }
-                            _ => line.to_owned(),
-                        })
-                        .chain(text.ends_with('\n').then(String::new))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    let mode = entry.metadata().unwrap().permissions().mode() & PERMISSION_BITS;
-                    (entry.file_name(), mode, form)
-                })
-                .collect();
-            files.sort();
-            files
         }
 
         /// The files under this home that hold the text.
@@ -365,10 +329,10 @@ mod the_keeper {
             self.call("join", arguments)
         }
 
-        /// The sentence by which `join` refuses the arguments, as a line.
+        /// The sentence by which `join` refuses the arguments.
         fn refusal_of_join(&mut self, arguments: &Value) -> String {
             let answer = self.join(arguments);
-            format!("{}\n", answer["message"].as_str().unwrap())
+            answer["message"].as_str().unwrap().to_owned()
         }
     }
 
@@ -522,19 +486,39 @@ mod the_keeper {
     }
 
     #[test]
-    fn prints_the_network_it_made_on_an_empty_disk_as_estafette_makes_it_and_the_same_one_after() {
+    fn prints_the_network_it_made_on_an_empty_disk_for_its_owner_alone_and_the_same_one_after() {
         let home = Home::empty("network-made");
-        let made_by_estafette = Home::empty("network-of-mcp");
-        made_by_estafette.estafette(&["mcp", "--no-debug"]);
+        let another = Home::empty("network-made-elsewhere");
+        another.keeper(&["network"]);
 
         let first = printed_by(&home.keeper(&["network"]));
         let second = printed_by(&home.keeper(&["network"]));
 
         assert_eq!(first, home.told_network("local"));
         assert_eq!(second, first);
+        assert!(
+            home.local_network().secret != another.local_network().secret,
+            "two machines made networks of one secret"
+        );
+        let runtime = format!("estafette-{}", fs::metadata(&home.root).unwrap().uid());
+        let owner_key = format!("{NETWORKS_FROM_HOME}/local.owner.key");
+        let file = format!("{NETWORKS_FROM_HOME}/local.toml");
+        let mut closed_to_others = home.paths_with_modes();
+        closed_to_others.retain(|(path, _mode)| {
+            ![CONFIGURATION_FROM_HOME, DATA_FROM_HOME, ".local/share"]
+                .contains(&path.to_str().unwrap())
+        });
         assert_eq!(
-            home.paths_with_modes(),
-            made_by_estafette.paths_with_modes()
+            closed_to_others,
+            [
+                (".config/estafette", PRIVATE_DIRECTORY_MODE),
+                (NETWORKS_FROM_HOME, PRIVATE_DIRECTORY_MODE),
+                (&owner_key, PRIVATE_FILE_MODE),
+                (&file, PRIVATE_FILE_MODE),
+                (".local/share/estafette", PRIVATE_DIRECTORY_MODE),
+                (&runtime, PRIVATE_DIRECTORY_MODE),
+            ]
+            .map(|(path, mode)| (PathBuf::from(path), mode))
         );
     }
 
@@ -661,25 +645,31 @@ mod the_keeper {
     }
 
     #[test]
-    fn refuses_every_verb_for_a_named_network_that_is_not_here_as_estafette_does_and_names_its_own_commands()
-     {
+    fn refuses_every_verb_for_a_named_network_that_is_not_here_and_names_the_commands_that_make_it()
+    {
         let other = Home::empty("network-elsewhere").with_networks(&["office"]);
         let handed = other.network_text("office");
         for standing in [&["office"][..], &[]] {
-            for named in ["attic", "local"] {
+            for (named, told) in [
+                (
+                    "attic",
+                    "there is no network attic here: `estafette-keeper network create attic` makes it, `estafette-keeper network join '<invitation>'` joins one",
+                ),
+                (
+                    "local",
+                    "there is no network local here: `estafette-keeper network create local` makes it, `estafette-keeper network join '<invitation>'` joins one",
+                ),
+            ] {
                 let home = Home::empty("network-absent")
                     .with_networks(standing)
                     .with_variable(NETWORK_VARIABLE, named);
-                let told = told_by(&Home::empty("network-of-estafette-absent").estafette(&[
-                    "show-peers",
-                    "--no-debug",
-                    named,
-                ]))
-                .replace("estafette network", "estafette-keeper network");
 
-                assert!(told.contains(named), "{told}");
-                assert_every_verb_of_no_member_refuses(&home, handed.0.as_bytes(), &told);
-                assert_a_session_is_told_of_what_a_person_mends(&home, told.trim_end());
+                assert_every_verb_of_no_member_refuses(
+                    &home,
+                    handed.0.as_bytes(),
+                    &format!("{told}\n"),
+                );
+                assert_a_session_is_told_of_what_a_person_mends(&home, told);
             }
         }
     }
@@ -845,17 +835,21 @@ mod the_keeper {
     }
 
     #[test]
-    fn refuses_a_file_that_is_no_network_without_a_word_of_its_text() {
+    fn refuses_a_file_that_is_no_network_without_a_word_of_its_text_and_leaves_it() {
         let home = Home::empty("network-broken").with_networks(&["local"]);
         home.break_the_local_network();
+        let broken = home.files();
 
         let refusal = refusal_of(&home.keeper(&["network"]));
 
         assert_eq!(
             refusal,
-            told_by(&home.estafette(&["show-peers", "--no-debug"]))
+            format!(
+                "{}: not a valid network configuration at line 1, column 10: the text is not valid TOML\n",
+                home.network_file("local").display()
+            )
         );
-        assert_no_long_digits_in(&refusal);
+        assert_eq!(home.files(), broken);
     }
 
     #[test]
@@ -925,7 +919,7 @@ mod the_keeper {
     #[test]
     fn prints_a_members_key_and_holds_it_from_every_other_until_its_input_closes() {
         let home = Home::empty("key-held").with_members(&["anna"]);
-        let mut session = home.session();
+        let mut session = home.session_beside_the_keeper();
 
         let holding = home.holding_keeper(&["key", "anna"]);
         let held = home.keeper(&["key", "anna"]);
@@ -934,8 +928,9 @@ mod the_keeper {
         assert_eq!(holding.printed, home.printed_key("anna"));
         assert_eq!(
             line_told_at(HELD_BY_A_LIVING_SESSION, &held),
-            refused_by_join
+            format!("{NAME_IN_USE}\n")
         );
+        assert_eq!(refused_by_join, NAME_IN_USE);
         holding.let_go();
         assert_eq!(
             session.join(&json!({"name": "anna"}))["joined"],
@@ -946,7 +941,7 @@ mod the_keeper {
     #[test]
     fn refuses_the_key_that_a_session_of_estafette_holds_until_that_session_ends() {
         let home = Home::empty("key-of-session").with_members(&["anna"]);
-        let mut session = home.session();
+        let mut session = home.session_beside_the_keeper();
         assert_eq!(
             session.join(&json!({"name": "anna"}))["joined"],
             json!("anna")
@@ -956,7 +951,7 @@ mod the_keeper {
 
         assert_eq!(
             line_told_at(HELD_BY_A_LIVING_SESSION, &held),
-            home.session().refusal_of_join(&json!({"name": "anna"}))
+            format!("{NAME_IN_USE}\n")
         );
         drop(session);
         assert_eq!(
@@ -978,80 +973,93 @@ mod the_keeper {
         );
     }
 
+    /// How a name that no member can have is refused, by what is shown of it.
+    fn no_name_of_a_member(shown: &str) -> String {
+        format!(
+            "invalid value '{shown}' for 'name': a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters"
+        )
+    }
+
+    const NOT_SHOWN: &str = "<an argument which may hold a secret, not shown>";
+
     #[test]
-    fn refuses_a_key_it_cannot_hand_out_in_the_words_of_join_and_names_its_own_doctor() {
+    fn refuses_a_key_it_cannot_hand_out_in_words_that_join_passes_on_and_names_its_own_doctor() {
         let home = Home::empty("key-refused").with_members(&["anna", "ben", "dora", "hanna"]);
         let cards = home.root.join(CARDS_OF_LOCAL_FROM_HOME);
         fs::write(cards.join("ben.yaml"), "no card").unwrap();
         fs::write(cards.join("dora.key"), "no key").unwrap();
-        let mut session = home.session();
+        let mut session = home.session_beside_the_keeper();
+        let cannot_be_used = "What is kept under that name cannot be used. Tell your user: `estafette-keeper doctor` names the fault.";
 
-        for name in [
-            "anne",
-            "clara",
-            "ben",
-            "dora",
-            "An Anna",
-            LINE_WITH_A_SECRET,
+        for (name, told) in [
+            (
+                "anne",
+                "No member named `anne` is kept. Near it is: anna. If anne was a member before, tell your user, and do not join as anne. If the name is new, call `join` again with `new: true`.",
+            ),
+            (
+                "clara",
+                "No member named `clara` is kept. If clara was a member before, tell your user, and do not join as clara. If the name is new, call `join` again with `new: true`.",
+            ),
+            ("ben", cannot_be_used),
+            ("dora", cannot_be_used),
+            ("An Anna", &no_name_of_a_member("An Anna")),
+            (LINE_WITH_A_SECRET, &no_name_of_a_member(NOT_SHOWN)),
         ] {
             assert_eq!(
                 refusal_of(&home.keeper(&["key", name])),
-                session
-                    .refusal_of_join(&json!({"name": name}))
-                    .replace("estafette doctor local", "estafette-keeper doctor"),
-                "{name}"
+                format!("{told}\n")
             );
+            assert_eq!(session.refusal_of_join(&json!({"name": name})), told);
         }
     }
 
     #[test]
-    fn makes_a_new_member_in_the_files_that_join_makes_and_holds_its_key() {
+    fn makes_a_new_member_whose_key_stands_in_its_own_file_alone_and_holds_it() {
         let home = Home::empty("new-key");
-        let made_by_join = Home::empty("new-key-of-join");
-        let joined = made_by_join
-            .session()
-            .join(&json!({"name": "anna", "new": true}));
-        assert_eq!(joined["joined"], json!("anna"));
 
         let holding = home.holding_keeper(&["new-key", "anna"]);
         let held = home.keeper(&["key", "anna"]);
 
         assert_eq!(holding.printed, home.printed_key("anna"));
         line_told_at(HELD_BY_A_LIVING_SESSION, &held);
-        assert_eq!(home.card_files_in_form(), made_by_join.card_files_in_form());
-        let [kept, kept_by_join] = [&home, &made_by_join].map(|home| {
-            let mut kept = home.paths_with_modes();
-            kept.retain(|(path, _mode)| {
-                path.starts_with(DATA_FROM_HOME) || path.starts_with(CONFIGURATION_FROM_HOME)
-            });
-            kept
-        });
-        assert_eq!(kept, kept_by_join);
         assert_eq!(
             home.files_that_hold(home.key_text("anna").0.trim_end()),
             [Path::new(CARDS_OF_LOCAL_FROM_HOME).join("anna.key")]
         );
         holding.let_go();
         assert_eq!(
-            home.session().join(&json!({"name": "anna"}))["joined"],
+            home.session_beside_the_keeper()
+                .join(&json!({"name": "anna"}))["joined"],
             json!("anna")
         );
     }
 
     #[test]
-    fn refuses_a_new_member_in_the_words_of_join_and_leaves_the_one_kept() {
+    fn refuses_a_new_member_in_words_that_join_passes_on_and_leaves_the_one_kept() {
         let home = Home::empty("new-key-refused").with_members(&["anna"]);
-        let kept = home.key_text("anna");
-        let mut session = home.session();
+        let kept = home.files();
+        let mut session = home.session_beside_the_keeper();
 
-        for name in ["anna", "An Anna", LINE_WITH_A_SECRET] {
+        for (name, told) in [
+            (
+                "anna",
+                "A member named anna is kept already. If that is you, call `join` without `new`; if not, choose another name.",
+            ),
+            ("An Anna", &no_name_of_a_member("An Anna")),
+            (LINE_WITH_A_SECRET, &no_name_of_a_member(NOT_SHOWN)),
+        ] {
             assert_eq!(
                 refusal_of(&home.keeper(&["new-key", name])),
+                format!("{told}\n")
+            );
+            assert_eq!(
                 session.refusal_of_join(&json!({"name": name, "new": true})),
-                "{name}"
+                told
             );
         }
-        assert_eq!(home.key_text("anna"), kept);
+        for (file, text) in kept {
+            assert_eq!(home.files().get(&file), Some(&text), "{}", file.display());
+        }
     }
 
     #[test]
@@ -1707,16 +1715,15 @@ mod the_keeper {
 
     #[test]
     fn prints_the_version_it_shares_with_estafette() {
+        const VERSION: &str = env!("CARGO_PKG_VERSION");
         let home = Home::empty("version");
 
-        let version = printed_by(&home.keeper(&["--version"])).0;
-
-        assert_eq!(
-            version.strip_prefix("estafette-keeper "),
-            printed_by(&home.estafette(&["--version"]))
-                .0
-                .strip_prefix("estafette ")
-        );
+        for (asked, name) in [
+            (home.keeper(&["--version"]), "estafette-keeper"),
+            (home.estafette(&["--version"]), "estafette"),
+        ] {
+            assert_eq!(printed_by(&asked).0, format!("{name} {VERSION}\n"));
+        }
     }
 
     #[test]

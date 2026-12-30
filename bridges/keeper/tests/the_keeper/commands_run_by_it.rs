@@ -5,8 +5,7 @@ use nix::unistd::Pid;
 
 use super::*;
 use crate::home::{
-    A_CHECK_FAILED, ESTAFETTE_BESIDE_THE_KEEPER, INVITATION_VARIABLE, LINES_OF_FILES,
-    NETWORK_VARIABLE,
+    A_CHECK_FAILED, ESTAFETTE_BESIDE_THE_KEEPER, INVITATION_VARIABLE, NETWORK_VARIABLE,
 };
 use crate::printed_core_limit::PRINTS_ITS_CORE_LIMIT;
 use crate::process_limits::{
@@ -53,33 +52,15 @@ impl Told {
         }
     }
 
-    /// What was told, with the id of a delivered message left out.
-    fn without_its_message(mut self) -> Self {
-        if let Some((told, _id)) = self.output.split_once("delivered\t") {
-            self.output = format!("{told}delivered");
-        }
-        self
-    }
-
-    /// What was told, with the way in which it names its network to another command replaced.
-    fn naming_its_network(mut self, named: &str, anew: &str) -> Self {
-        self.diagnostics = self.diagnostics.replace(named, anew);
-        self
-    }
-
-    /// What was told but for the first lines.
-    fn after_line(mut self, first: usize) -> Self {
-        self.output = self.output.split_inclusive('\n').skip(first).collect();
-        self
+    /// The output alone of a command that ended well and told nothing beside it.
+    #[track_caller]
+    fn output_alone(self) -> String {
+        assert_eq!((self.status, self.diagnostics.as_str()), (Some(0), ""));
+        self.output
     }
 }
 
 impl Home {
-    /// What estafette tells that runs the command on the files of this home itself.
-    fn told_on_the_files(&self, command: &str, words: &[&str]) -> Told {
-        Told::by(&self.estafette(&[&[command, NO_DEBUG, "local"], words].concat()))
-    }
-
     /// What the keeper tells that runs the command.
     fn told_through_the_keeper(&self, command: &str, words: &[&str]) -> Told {
         let words = [&["run", command, NO_DEBUG], words].concat();
@@ -100,45 +81,70 @@ impl Home {
 }
 
 #[test]
-fn answer_through_it_what_they_answer_on_the_files_themselves() {
-    const LINE_OF_THE_NETWORK: usize = 1;
-    let home = Home::empty("same").with_members(&["operator"]);
-    let mut anna = home.session();
-    anna.join(&json!({"name": "anna", "new": true}));
-    let named_anew = format!("{KEEPER_FLAG} '{KEEPER}'");
+fn see_and_reach_the_members_that_it_keeps_wherever_their_cards_are_and_name_it_in_their_advice() {
+    let default_place = Home::empty("run-default");
+    let apart = Home::empty("run-apart");
+    let cards = apart.root.join("cards of anna").display().to_string();
+    let apart = apart.with_variable(CARDS_VARIABLE, &cards);
+    let cards_of_every_network = default_place.root.join(".local/share/estafette/cards");
+    for (home, cards) in [
+        (default_place, cards_of_every_network),
+        (apart, PathBuf::from(cards)),
+    ] {
+        let mut anna = home.session_beside_the_keeper();
+        anna.join(&json!({"name": "anna", "new": true}));
 
-    let shown = home.told_on_the_files("show-peers", &[]);
-    assert!(shown.output.starts_with("anna\tonline\t"), "{shown:?}");
-    assert_eq!(home.told_through_the_keeper("show-peers", &[]), shown);
+        assert_eq!(
+            home.told_through_the_keeper("show-peers", &[])
+                .output_alone(),
+            "anna\tonline\tfalse\t{}\n"
+        );
+        let delivered = home
+            .told_through_the_keeper("test-send", &["anna", "hello"])
+            .output_alone();
+        assert!(delivered.starts_with("delivered\t"), "{delivered}");
+        assert!(delivered.ends_with("\tfalse\n"), "{delivered}");
+        assert_eq!(delivered.lines().count(), 1, "{delivered}");
+        assert!(cards.join("local/operator.key").is_file());
+        assert_eq!(
+            home.told_through_the_keeper("test-send", &["ben", "hello"]),
+            Told {
+                status: Some(FAILURE),
+                output: String::new(),
+                diagnostics: format!(
+                    "the message was not delivered: No present member has that name, so nothing was sent. `estafette show-peers --keeper '{KEEPER}'` lists who is in the network now.\n"
+                ),
+            }
+        );
+        let checked = home.told_through_the_keeper("doctor", &[]).output_alone();
+        let [network, relays, peers] = checked.lines().collect::<Vec<_>>()[..] else {
+            panic!("{checked}");
+        };
+        assert_eq!(
+            network,
+            "network\tpass\thanded over by the keeper; hosts named: 0"
+        );
+        assert!(
+            relays.starts_with(
+                "relays\tpass\tthe network names no host, so its sessions meet only here. "
+            ),
+            "{relays}"
+        );
+        assert_eq!(peers, "peers\tpass\tpeers seen by the observer: 1");
+    }
+}
 
-    let delivered = home
-        .told_on_the_files("test-send", &["anna", "hello"])
-        .without_its_message();
-    assert_eq!(delivered.output, "delivered", "{delivered:?}");
+#[test]
+fn list_nobody_and_leave_no_file_but_the_networks_where_nobody_is() {
+    let home = Home::empty("run-nobody");
+
+    let shown = home.told_through_the_keeper("show-peers", &[]);
+
+    assert_eq!(shown.output_alone(), "");
     assert_eq!(
-        home.told_through_the_keeper("test-send", &["anna", "hello"])
-            .without_its_message(),
-        delivered
-    );
-
-    let undelivered = home.told_on_the_files("test-send", &["ben", "hello"]);
-    assert_eq!(undelivered.status, Some(FAILURE), "{undelivered:?}");
-    assert_eq!(
-        home.told_through_the_keeper("test-send", &["ben", "hello"]),
-        undelivered.naming_its_network("show-peers local", &format!("show-peers {named_anew}"))
-    );
-
-    let checked = home.told_on_the_files("doctor", &[]);
-    assert!(
-        checked
-            .output
-            .ends_with("peers\tpass\tpeers seen by the observer: 1\n"),
-        "{checked:?}"
-    );
-    assert_eq!(
-        home.told_through_the_keeper("doctor", &[])
-            .after_line(LINE_OF_THE_NETWORK),
-        checked.after_line(LINES_OF_FILES)
+        home.files().into_keys().collect::<Vec<_>>(),
+        [home.owner_key_file("local"), home.network_file("local")]
+            .map(|file| file.strip_prefix(&home.root).unwrap().to_owned())
     );
 }
 

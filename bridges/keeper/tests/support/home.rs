@@ -44,8 +44,6 @@ pub const PERMISSION_BITS: u32 = 0o7777;
 pub const HELD_BY_A_LIVING_SESSION: i32 = 4;
 /// How a doctor ends that failed a check.
 pub const A_CHECK_FAILED: i32 = 3;
-/// How many lines the doctor of estafette prints of the files, before those of relays and members.
-pub const LINES_OF_FILES: usize = 3;
 
 /// The commands of a host, which the build of estafette with a relay alone takes.
 const COMMANDS_OF_A_HOST: [&str; 2] = [RUN_INFRASTRUCTURE_COMMAND, RUN_PREPARED_HOST_COMMAND];
@@ -120,6 +118,11 @@ impl Home {
     pub fn with_variable(mut self, name: &'static str, value: &str) -> Self {
         self.variables = vec![(name, value.to_owned())];
         self
+    }
+
+    /// The text without the path of this home.
+    pub fn without_its_path(&self, text: &str) -> String {
+        text.replace(self.root.to_str().unwrap(), "<home>")
     }
 
     /// Another home with the same files, the same variables and the same keeper.
