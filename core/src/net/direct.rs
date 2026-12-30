@@ -28,7 +28,7 @@ use crate::payload::{
     OpenError, ZERO_MAC, open_request, open_response, seal_request, seal_response,
 };
 use crate::peers::{admissible_introduction_handle, announced_sender_handle};
-use crate::stream_items::StreamExt;
+use crate::stream_items::{StreamExt, join_all};
 use crate::transfer::{Envelope, Transfer, TransferKind};
 use crate::wire::{
     self, EncodeError, IntroduceAck, MESSAGE_BODY_LIMIT_BYTES, Message, MessageAck, Nonce, Probe,
@@ -170,6 +170,31 @@ impl HeldConnections {
                 .iter()
                 .any(|connection| connection.last_heard >= since)
         })
+    }
+
+    /// Ends once iroh has left the path a dial of the card goes to now, the selected one, told by the end of the path events of every connection on it, after which iroh sends no dial there; never ends where the card has no selected path.
+    pub(super) fn path_left_of(
+        &self,
+        card: wire::WirePublicKey,
+    ) -> impl Future<Output = ()> + Send + use<> {
+        let on_the_selected_path: Vec<PathEventStream> = self
+            .held()
+            .get(&card)
+            .into_iter()
+            .flat_map(|of_card| &of_card.connections)
+            .filter_map(|held_connection| held_connection.connection.upgrade())
+            .filter(|connection| connection.paths().iter().any(|path| path.is_selected()))
+            .map(|connection| connection.path_events())
+            .collect();
+        async move {
+            if on_the_selected_path.is_empty() {
+                std::future::pending::<()>().await;
+            }
+            let closes = on_the_selected_path
+                .into_iter()
+                .map(|path_events| path_events.for_each(drop));
+            join_all(closes).await;
+        }
     }
 
     /// Closes every connection to or from the card, of any protocol, whose process no longer runs, and keeps each one that is heard (spec 3.8, address lookup).
@@ -2099,6 +2124,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::clock::{MonotonicTime, RuntimeClock, WorldInstant};
     use crate::crypto::{KEY_LEN, NetworkSecret};
+    use crate::datagram_sender::came_from_one_of;
     use crate::drawn_units::{CATCH_ALL_CASES, text_beside};
     use crate::each_arm::assert_each_arm;
     use crate::net::contested_ports::HeldPorts;
@@ -2109,7 +2135,6 @@ pub(crate) mod tests {
     use crate::port_for_one_test::port_for_one_test;
     use crate::public_mapping::tests::{SPEC_PUBLIC_CAP_BYTES, public_mapping_of_bytes};
     use crate::seeded_draws::Draws;
-    use crate::stream_items::join_all;
     use crate::test_clocks::{LeapingClock, ShiftedClock, StandingClock, WAKE_ASKED_WAIT};
     use crate::test_waits::{
         DIAL_ARRIVES_WITHIN, LOOPBACK_ANY_PORT, OrFailTheTest, PROBE_NONCE, answered_at_once,
@@ -2355,6 +2380,22 @@ pub(crate) mod tests {
             sent_at: SENT_AT,
             body: body.to_owned(),
             mac: ZERO_MAC,
+        }
+    }
+
+    /// A file under the id and the envelope of the Message to the card, one byte longer than its body.
+    fn file_to(card: wire::WirePublicKey) -> SentFile {
+        let message = message_to(card, BODY);
+        SentFile {
+            v: message.v,
+            id: message.id,
+            to: message.to,
+            handle: message.handle,
+            attached: message.attached,
+            sent_at: message.sent_at,
+            name: "a name".to_owned(),
+            contents: vec![0; BODY.len().saturating_add(1)],
+            mac: message.mac,
         }
     }
 
@@ -7934,19 +7975,8 @@ pub(crate) mod tests {
     fn a_file_goes_to_a_member_point_13_each_request_is_read_as_its_kind_and_what_it_carries_with_its_id_and_bytes()
      {
         let message = message_to(card_of(SERVER_SEED), BODY);
-        let contents = vec![0; BODY.len().saturating_add(1)];
-        let bytes = contents.len();
-        let file = SentFile {
-            v: message.v,
-            id: message.id,
-            to: message.to,
-            handle: message.handle.clone(),
-            attached: message.attached,
-            sent_at: message.sent_at,
-            name: "a name".to_owned(),
-            contents,
-            mac: message.mac,
-        };
+        let file = file_to(card_of(SERVER_SEED));
+        let bytes = file.contents.len();
         let cases = [
             (
                 Request::Message(message),
@@ -8711,5 +8741,247 @@ pub(crate) mod tests {
 
         assert_eq!(answered, Err(DirectError::AnswerLost));
         assert_eq!(under_way.server.connections(), 1);
+    }
+
+    /// The bit of a datagram's first byte that tells a flight of a handshake from a datagram of a connection that stands (RFC 9000, section 17.2).
+    const QUIC_LONG_HEADER: u8 = 0x80;
+
+    /// Waits until a flight of a dial from the sockets reaches the test's socket, passing over the datagrams of a connection that stands.
+    async fn flight_of_a_dial_reached(
+        at: &tokio::net::UdpSocket,
+        dialers: &[std::net::SocketAddr],
+    ) {
+        answered_within(DIAL_ARRIVES_WITHIN, "flight of a dial", async {
+            loop {
+                let mut first_byte = [0];
+                let (_length, from) = at.recv_from(&mut first_byte).await.unwrap();
+                if came_from_one_of(dialers, from) && first_byte[0] & QUIC_LONG_HEADER != 0 {
+                    return;
+                }
+            }
+        })
+        .await
+        .or_fail_the_test();
+    }
+
+    /// A socket of the test at the address of the selected path of a connection whose process has vanished.
+    async fn socket_in_place_of_the_vanished(connection: &Connection) -> tokio::net::UdpSocket {
+        let vanished = connection
+            .paths()
+            .iter()
+            .find(iroh::endpoint::Path::is_selected)
+            .map(|path| path.remote_addr().clone());
+        let Some(TransportAddr::Ip(socket)) = vanished else {
+            panic!("the vanished process was reached at {vanished:?}");
+        };
+        tokio::net::UdpSocket::bind(socket).await.unwrap()
+    }
+
+    /// A member on a clock the test moves with a request under way to a card, whose dial has gone to the path of a vanished process of that card, since the connection of that process still stood.
+    struct DialedToAVanishedProcess<Answer> {
+        clock: StandingClock,
+        register: HeldConnections,
+        called_at: tokio::time::Instant,
+        asking: tokio::task::JoinHandle<Result<Answer, DirectError>>,
+        _in_place_of_the_vanished: tokio::net::UdpSocket,
+        node: NodeEndpoint,
+        _serving: StartedRouter,
+    }
+
+    impl<Answer: Send + 'static> DialedToAVanishedProcess<Answer> {
+        /// The member's request to the client's card, whose next process is said to be reached at the address, once the first flight of its dial has reached the port of the vanished one.
+        async fn by<Answering>(
+            next_process: iroh::EndpointAddr,
+            request: impl FnOnce(Arc<DirectClient>, EndpointId) -> Answering,
+        ) -> Self
+        where
+            Answering: Future<Output = Result<Answer, DirectError>> + Send + 'static,
+        {
+            let clock = StandingClock::standing_now();
+            let register = HeldConnections::new(clock.monotonic(), dropping_transport());
+            let node = bind_node_holding(SERVER_SEED, register.clone()).await;
+            let serving = serving_the_direct_protocol(&node, SERVER_SEED);
+            connection_from_a_process_that_vanished(node.endpoint().addr()).await;
+            wait_until_every_datagram_of_is_noted(&register, card_of(CLIENT_SEED), &clock).await;
+            let in_place_of_the_vanished = socket_in_place_of_the_vanished(&connection_held_of(
+                &register,
+                card_of(CLIENT_SEED),
+            ))
+            .await;
+            let card = next_process.id;
+            node.replace_address(next_process);
+            let client = Arc::new(DirectClient::new(
+                node.endpoint().clone(),
+                keys(),
+                ClientTimeouts::SPEC,
+                register.clone(),
+            ));
+            let called_at = clock.now();
+            let asking = tokio::spawn(request(client, card));
+            flight_of_a_dial_reached(
+                &in_place_of_the_vanished,
+                &node.endpoint().sockets_dialed_from(),
+            )
+            .await;
+            Self {
+                clock,
+                register,
+                called_at,
+                asking,
+                _in_place_of_the_vanished: in_place_of_the_vanished,
+                node,
+                _serving: serving,
+            }
+        }
+
+        /// Closes the vanished process's connection, as the news of the card's next process does.
+        fn told_of_the_next_process(&self) {
+            move_past_the_silence_of_a_gone_process(&self.clock);
+            self.register.close_silent_of(card_of(CLIENT_SEED));
+        }
+
+        /// What the request ends with.
+        async fn answered(self) -> Result<Answer, DirectError> {
+            answered_within(
+                DIRECT_ANSWER_WAIT,
+                "end of a request whose dial went to a vanished process",
+                self.asking,
+            )
+            .await
+            .or_fail_the_test()
+            .unwrap()
+        }
+    }
+
+    /// The next process of the client's card, serving the script, and where it is reached.
+    async fn next_process_of_the_card(
+        script: Vec<StreamScript>,
+    ) -> (ScriptedServer, iroh::EndpointAddr, StartedRouter) {
+        let server = ScriptedServer::following(script);
+        let node = bind_node(CLIENT_SEED).await;
+        let serving = node
+            .endpoint()
+            .start_router(|protocols| protocols.accept(DIRECT_ALPN, server.clone()));
+        (server, node.endpoint().addr(), serving)
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_or_a_file_whose_dial_went_to_a_killed_process_reaches_the_next_one_once_the_killed_ones_connection_closes()
+     {
+        for transfer in [
+            Transfer::from(message_to(card_of(CLIENT_SEED), BODY)),
+            Transfer::File(file_to(card_of(CLIENT_SEED))),
+        ] {
+            let case = format!("{:?}", transfer.envelope().kind);
+            let (server, next_process, _serving) =
+                next_process_of_the_card(vec![StreamScript::Reply(sealed_accepting_message_ack(
+                    MESSAGE_ID,
+                ))])
+                .await;
+            let sent = DialedToAVanishedProcess::by(next_process, |client, card| async move {
+                client.send_transfer(card, transfer).await
+            })
+            .await;
+
+            sent.told_of_the_next_process();
+            let answered = sent.answered().await;
+
+            assert_eq!(answered, Ok(accepting_ack(MESSAGE_ID)), "{case}");
+            assert_eq!(server.streams_taken(), 1, "{case}");
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_or_a_file_dialed_anew_waits_for_a_connection_no_longer_than_its_first_dial_had()
+     {
+        for transfer in [
+            Transfer::from(message_to(card_of(CLIENT_SEED), BODY)),
+            Transfer::File(file_to(card_of(CLIENT_SEED))),
+        ] {
+            let case = format!("{:?}", transfer.envelope().kind);
+            let silent = tokio::net::UdpSocket::bind(LOOPBACK_ANY_PORT)
+                .await
+                .unwrap();
+            let next_process =
+                iroh::EndpointAddr::new(SecretKey::from_bytes(&[CLIENT_SEED; KEY_LEN]).public())
+                    .with_ip_addr(silent.local_addr().unwrap());
+            let sent = DialedToAVanishedProcess::by(next_process, |client, card| async move {
+                client.send_transfer(card, transfer).await
+            })
+            .await;
+
+            sent.told_of_the_next_process();
+            flight_of_a_dial_reached(&silent, &sent.node.endpoint().sockets_dialed_from()).await;
+            sent.clock
+                .move_late_past(later_by(sent.called_at, SPEC_CONNECT_TIMEOUT));
+            let answered = sent.answered().await;
+
+            assert_eq!(answered, Err(DirectError::Unreachable), "{case}");
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_question_whose_dial_went_to_a_killed_process_is_answered_by_the_next_one_once_the_killed_ones_connection_closes()
+     {
+        for asked in Asked::EVERY {
+            let (server, next_process, _serving) =
+                next_process_of_the_card(vec![asked.answer()]).await;
+            let put = DialedToAVanishedProcess::by(next_process, move |client, card| async move {
+                asked.put_to(card, &client, false).await
+            })
+            .await;
+
+            put.told_of_the_next_process();
+            let answered = put.answered().await;
+
+            assert_eq!(answered, Ok(()), "{asked:?}");
+            assert_eq!(server.streams_taken(), 1, "{asked:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_whose_dial_begun_anew_went_to_a_killed_process_too_is_dialed_no_third_time()
+     {
+        let (server, next_process, _serving) = next_process_of_the_card(vec![StreamScript::Reply(
+            sealed_accepting_message_ack(MESSAGE_ID),
+        )])
+        .await;
+        let mut sent = DialedToAVanishedProcess::by(next_process, |client, card| async move {
+            client
+                .send_transfer(card, message_to(card_of(CLIENT_SEED), BODY))
+                .await
+        })
+        .await;
+        let first_vanished = connection_held_of(&sent.register, card_of(CLIENT_SEED));
+        connection_from_a_process_that_vanished(sent.node.endpoint().addr()).await;
+        sent.register.close_superseded(vec![first_vanished]);
+        let second_vanished = found_within(
+            REGISTER_FOLLOWS_WITHIN,
+            "the second vanished process's connection alone, on the selected path",
+            async || {
+                let mut held = connections_open_with(&sent.register, card_of(CLIENT_SEED));
+                held.retain(|connection| connection.close_reason().is_none());
+                let alone = held.pop().filter(|_second| held.is_empty())?;
+                held_on_a_selected_path(&sent.register, card_of(CLIENT_SEED), &alone)
+                    .then_some(alone)
+            },
+        )
+        .await
+        .or_fail_the_test();
+        let in_its_place = socket_in_place_of_the_vanished(&second_vanished).await;
+        let dialed_from = sent.node.endpoint().sockets_dialed_from();
+        flight_of_a_dial_reached(&in_its_place, &dialed_from).await;
+
+        sent.register.close_superseded(vec![second_vanished]);
+        tokio::select! {
+            answered = &mut sent.asking => panic!("the Message was dialed a third time: {answered:?}"),
+            () = flight_of_a_dial_reached(&in_its_place, &dialed_from) => {}
+        }
+        sent.clock
+            .move_late_past(later_by(sent.called_at, SPEC_CONNECT_TIMEOUT));
+        let answered = sent.answered().await;
+
+        assert_eq!(answered, Err(DirectError::Unreachable));
+        assert_eq!(server.connections(), 0);
     }
 }

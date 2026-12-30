@@ -240,19 +240,22 @@ pub struct BoundEndpoint {
     iroh: Endpoint,
     announced: AnnouncedAddresses,
     session_finder: Option<SessionFinder>,
+    connections: HeldConnections,
 }
 
 impl BoundEndpoint {
-    /// The endpoint as callers outside the relay guard see it, with the addresses its user has it announce and, on loopback alone, what finds the sessions of this machine.
+    /// The endpoint as callers outside the relay guard see it, with the addresses its user has it announce, on loopback alone what finds the sessions of this machine, and the register of every connection its gate lets through.
     const fn of(
         iroh: Endpoint,
         announced: AnnouncedAddresses,
         session_finder: Option<SessionFinder>,
+        connections: HeldConnections,
     ) -> Self {
         Self {
             iroh,
             announced,
             session_finder,
+            connections,
         }
     }
 
@@ -283,16 +286,22 @@ impl BoundEndpoint {
         )
     }
 
-    /// Dials the address under the ALPN, as the endpoint's own connect does.
+    /// Dials the address under the ALPN, anew and once alone when every connection on the path that the dial went to has closed before an answer came, since iroh repeats a dial's flights ever more rarely and dials by another path at once.
     ///
     /// # Errors
-    /// The iroh connect error when the dial fails.
+    /// The iroh connect error when the dial, or the one begun anew, fails.
     pub async fn connect(
         &self,
         target: impl Into<EndpointAddr>,
         alpn: &[u8],
     ) -> Result<Connection, ConnectError> {
-        self.iroh.connect(target, alpn).await
+        let target = target.into();
+        let path_left = self.connections.path_left_of(target.id.into());
+        tokio::select! {
+            biased;
+            connected = self.iroh.connect(target.clone(), alpn) => connected,
+            () = path_left => self.iroh.connect(target, alpn).await,
+        }
     }
 
     /// Dials the card under the ALPN at every address known for it; on an endpoint with no other way to look for the card's session it dials again after each answer that is not that session for as long as it is awaited, so the caller bounds it; none once a dial fails and is not made again.
@@ -619,7 +628,12 @@ impl Binding {
         })
         .await?;
         Ok(NodeEndpoint {
-            endpoint: BoundEndpoint::of(bound, self.placement.announced(), session_finder),
+            endpoint: BoundEndpoint::of(
+                bound,
+                self.placement.announced(),
+                session_finder,
+                self.connections.clone(),
+            ),
             binding: self.clone(),
         })
     }
@@ -1187,7 +1201,12 @@ pub(crate) mod tests {
             );
             let endpoint = bind_on_loopback_socket(builder, socket).await.unwrap();
             Self {
-                endpoint: BoundEndpoint::of(endpoint, AnnouncedAddresses::default(), None),
+                endpoint: BoundEndpoint::of(
+                    endpoint,
+                    AnnouncedAddresses::default(),
+                    None,
+                    binding.connections.clone(),
+                ),
                 binding,
             }
         }
@@ -2738,7 +2757,12 @@ pub(crate) mod tests {
             .await
             .unwrap();
         NodeEndpoint {
-            endpoint: BoundEndpoint::of(held_up, AnnouncedAddresses::default(), None),
+            endpoint: BoundEndpoint::of(
+                held_up,
+                AnnouncedAddresses::default(),
+                None,
+                binding.connections.clone(),
+            ),
             binding,
         }
     }
