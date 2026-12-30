@@ -1919,9 +1919,9 @@ fn run_prepared_host_command(
         setup,
         |directories, _untaken, process| {
             ensure_clock_after_unix_epoch()?;
-            host_setup::write_host_files(&prepared, &directories, &filesystem)
-                .map_err(CommandLineFailure::Network)?;
-            let host = prepared.into_host_to_serve(*bind_address, *behind_proxy);
+            let host = host_setup::write_host_files(prepared, &directories, &filesystem)
+                .map_err(CommandLineFailure::Network)?
+                .into_host_to_serve(*bind_address, *behind_proxy);
             serve_infrastructure(process, |effects| {
                 infra::serve_until_stopped(host, &directories, &filesystem, effects, result)
             })

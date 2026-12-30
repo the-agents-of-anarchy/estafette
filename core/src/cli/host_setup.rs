@@ -369,27 +369,6 @@ impl PreparedHost {
             }))
         }
     }
-
-    /// The host to serve once its files stand, on the network that its line gives.
-    #[must_use]
-    pub fn into_host_to_serve(
-        self,
-        bind_address: IpAddr,
-        behind_proxy: Option<NonZeroU16>,
-    ) -> HostToServe {
-        HostToServe {
-            network: HostNetwork {
-                name: self.network,
-                kept: SessionNetwork {
-                    config: self.network_with_the_other_hosts,
-                    keeping: NetworkKeeping::InThisProcessAlone,
-                },
-            },
-            domain: self.domain,
-            bind_address,
-            behind_proxy,
-        }
-    }
 }
 
 /// A field of a setup line whose value this program cannot use.
@@ -517,17 +496,44 @@ pub fn prepared_host_in(handed: Option<&str>) -> Result<PreparedHost, SetupLineR
     })
 }
 
-/// Writes the host key and the certificate at their places where none stand.
+/// A prepared host whose key and certificate stand at their places, as [`write_host_files`] leaves it.
+pub struct HostWithItsFiles(PreparedHost);
+
+impl HostWithItsFiles {
+    /// The host to serve, on the network that its line gives.
+    #[must_use]
+    pub fn into_host_to_serve(
+        self,
+        bind_address: IpAddr,
+        behind_proxy: Option<NonZeroU16>,
+    ) -> HostToServe {
+        HostToServe {
+            network: HostNetwork {
+                name: self.0.network,
+                kept: SessionNetwork {
+                    config: self.0.network_with_the_other_hosts,
+                    keeping: NetworkKeeping::InThisProcessAlone,
+                },
+            },
+            domain: self.0.domain,
+            bind_address,
+            behind_proxy,
+        }
+    }
+}
+
+/// Writes the host key and the certificate at their places where none stand, and returns the host that has them.
 ///
 /// # Errors
 ///
 /// Returns [`NetworkCommandError`] naming a standing file that holds another value than the line, in which case nothing is written, or a file that could not be read or written.
 pub fn write_host_files(
-    prepared: &PreparedHost,
+    prepared: PreparedHost,
     directories: &Directories,
     filesystem: &impl NetworkFilesystem,
-) -> Result<(), NetworkCommandError> {
-    place_host_files(prepared, directories, filesystem).map_err(NetworkCommandError)
+) -> Result<HostWithItsFiles, NetworkCommandError> {
+    place_host_files(&prepared, directories, filesystem).map_err(NetworkCommandError)?;
+    Ok(HostWithItsFiles(prepared))
 }
 
 /// Judges both standing files by the line, and then writes what is missing, the key first since it decides which host this machine is.
@@ -772,8 +778,9 @@ mod tests {
     fn refusal_on(disk: &ContestedDisk<'_>) -> String {
         let line = render_with_prefix(SETUP_LINE_PREFIX, &certified_setup()).unwrap();
         let prepared = prepared_host_in(Some(&line)).ok().unwrap();
-        write_host_files(&prepared, &directories(), disk)
-            .unwrap_err()
+        write_host_files(prepared, &directories(), disk)
+            .err()
+            .unwrap()
             .told_by(Program::Estafette)
             .to_string()
     }
