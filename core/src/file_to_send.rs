@@ -171,4 +171,34 @@ mod tests {
             cases.len(),
         );
     }
+
+    /// Why the file at the path is not sent, none where it is.
+    #[cfg(target_os = "linux")]
+    fn fault_of(path: &str) -> Option<FileFault> {
+        FileToSend::at(path.into())
+            .err()
+            .map(|refused| refused.fault)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_goes_to_a_member_point_5_a_file_that_holds_more_than_its_told_size_is_refused_by_what_it_holds()
+     {
+        assert_eq!(std::fs::metadata("/proc/kallsyms").unwrap().len(), 0);
+        assert_eq!(
+            fault_of("/proc/kallsyms"),
+            Some(FileFault::TooLarge { bytes: 1_048_577 })
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_goes_to_a_member_point_4_a_file_whose_reading_fails_is_refused_and_not_sent_as_far_as_it_was_read()
+     {
+        assert!(std::fs::metadata("/proc/self/mem").unwrap().is_file());
+        assert!(matches!(
+            fault_of("/proc/self/mem"),
+            Some(FileFault::Unreadable { .. })
+        ));
+    }
 }
