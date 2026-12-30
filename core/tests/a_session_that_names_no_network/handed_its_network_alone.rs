@@ -16,6 +16,9 @@ const NOTE_OF_ITS_JOIN: &str = "no host of this network answers this session, an
 const NOTE_OF_A_LIST: &str =
     "Nothing takes up your messages here: read `inbox` whenever you pause.";
 
+/// How many numbers a message counts up to so that its line takes several reads of standard input, of 8192 bytes at the most.
+const NUMBERS_OF_A_LONG_MESSAGE: u32 = 5_000;
+
 /// The directory under a home in which a person's networks are kept, which their keeper alone makes and judges.
 const NETWORKS_KEPT_FROM_HOME: &str = ".config/estafette";
 /// The permission bits of a directory that every user may write in.
@@ -222,4 +225,23 @@ fn spec_3_10_whose_client_interrupts_its_join_has_joined_for_every_later_call() 
     let listed = session.call("peers", &json!({}));
 
     assert_eq!(listed["you"], json!("anna"), "{listed}");
+}
+
+#[test]
+fn spec_3_10_sends_a_message_whole_whose_line_is_longer_than_one_read_of_standard_input() {
+    let home = Home::empty("alone-long");
+    let mut anna = home.start_session_beside_the_keeper("anna", &[]);
+    let mut ben = home.start_session_beside_the_keeper("ben", &[]);
+    anna.take_part_as("anna");
+    ben.take_part_as("ben");
+    anna.wait_until_here("ben");
+    let numbers: Vec<String> = (0..NUMBERS_OF_A_LONG_MESSAGE)
+        .map(|number| number.to_string())
+        .collect();
+    let counted = numbers.join(" ");
+
+    let sent = anna.call("send", &json!({"to": "ben", "message": counted}));
+
+    assert_eq!(sent["delivered"], json!(true), "{sent}");
+    ben.wait_until_received(&counted);
 }
