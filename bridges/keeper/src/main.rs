@@ -10,12 +10,12 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use clap::error::ErrorKind;
-use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use estafette::argument_shown::refusal_without_secrets;
 use estafette::cli::keeper::CommandOfAKeeper;
 use estafette::cli::network::{
     MachineAtHand, NetworkCommand, NetworkCommandError, NetworkNamed, directories_of_typed,
-    helped_by, run_typed,
+    run_typed,
 };
 use estafette::clock::RuntimeClock;
 use estafette::crypto::KEY_LEN;
@@ -26,7 +26,7 @@ use estafette::event::ExitStatus;
 use estafette::handle::LOCAL_NETWORK;
 use estafette::keeper::{HELD_STATUS, REFUSED_STATUS};
 use estafette::mcp::handle_given_as;
-use estafette::program::{Program, ToldByAProgram};
+use estafette::program::{ESTAFETTE, KEEPER};
 use estafette_private_entry::{
     forbid_core_dumps, refuse_unsafe_standing_directory, write_atomically,
 };
@@ -57,6 +57,12 @@ mod refusal;
 mod remove_scratch;
 mod run;
 #[cfg(test)]
+#[path = "../../../core/src/secret_leak_forms.rs"]
+mod secret_leak_forms;
+#[cfg(test)]
+#[path = "../../../core/src/seeded_draws.rs"]
+mod seeded_draws;
+#[cfg(test)]
 #[path = "../../../core/tests/common/this_process_directory.rs"]
 mod this_process_directory;
 mod verbs;
@@ -71,7 +77,7 @@ const WITHOUT_A_COMMAND: &str = "Without a command it prints a line `name = \"<n
 
 /// Keeps the networks, the members' keys and the cards of the members met on this machine for estafette, and hands them out by verbs
 #[derive(Parser)]
-#[command(name = Program::Keeper.name(), version, after_help = shared_by_every_verb())]
+#[command(name = KEEPER, version, after_help = shared_by_every_verb())]
 struct KeeperArguments {
     #[command(subcommand)]
     asked: Asked,
@@ -97,23 +103,13 @@ enum Asked {
     },
 }
 
-impl KeeperArguments {
-    /// What the command line asks for, each command and each help told as the keeper tells it.
-    fn of_command_line(arguments: &[OsString]) -> Result<Self, clap::Error> {
-        let mut command = Self::command()
-            .mut_subcommand(NETWORK_WORD, |network| helped_by(Program::Keeper, network));
-        let matches = command.try_get_matches_from_mut(arguments)?;
-        Self::from_arg_matches(&matches).map_err(|refusal| refusal.format(&mut command))
-    }
-}
-
 /// What the help of `run` says of the commands that it takes and of how it ends.
 fn taking_a_keeper() -> String {
     format!(
         "The commands: {}.\n\n`{name}` is looked for beside this program, then in the directories of {}. Streams, signals and exit status are those of the command; ends with {not_run} where it could not be started, and with {NO_VERB_ASKED} where the first word is none of the commands.",
         commands_of_a_keeper(),
         Variable::SearchPath,
-        name = Program::Estafette,
+        name = ESTAFETTE,
         not_run = u8::from(ExitStatus::Failure)
     )
 }
@@ -134,7 +130,7 @@ fn shared_by_every_verb() -> String {
 fn main() -> ExitCode {
     forbid_core_dumps();
     let arguments: Vec<OsString> = std::env::args_os().collect();
-    match KeeperArguments::of_command_line(&arguments) {
+    match KeeperArguments::try_parse_from(&arguments) {
         Ok(KeeperArguments { asked }) => match asked {
             Asked::Network {
                 typed: Some(command),
@@ -285,18 +281,12 @@ fn run_typed_network_command(
     )]
     let filesystem = OperatingSystemFilesystem::of_this_process()
         .map_err(|unknown| (unknown.to_string(), ExitStatus::Failure))?;
-    let refused = |refusal: NetworkCommandError| {
-        (
-            refusal.told_by(Program::Keeper).to_string(),
-            refusal.exit_status(),
-        )
-    };
+    let refused = |refusal: NetworkCommandError| (refusal.to_string(), refusal.exit_status());
     let directories = directories_of_typed(environment, &filesystem).map_err(refused)?;
     let _alone = networks_alone_for(command, &directories, filesystem, locking_of_this_system())
         .map_err(|refusal| (refusal.to_string(), ExitStatus::Failure))?;
     run_typed(
         command,
-        Program::Keeper,
         environment,
         MachineAtHand {
             directories: &directories,
@@ -427,4 +417,58 @@ fn this_machine(
             .build()
             .map_err(Refusal::RuntimeNotStarted)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use estafette::crypto::NetworkSecret;
+    use estafette::invite::render_invitation;
+    use estafette::wire::{HostAddr, Invitation, Version, WirePublicKey, WireRelayUrl};
+
+    use super::*;
+    use crate::secret_leak_forms::{SECRET_DEBUG_CASES, text_forms_of};
+    use crate::seeded_draws::Draws;
+
+    /// The invitation to a network with one host whose secret is these bytes.
+    fn invitation_with(secret: [u8; KEY_LEN]) -> String {
+        let public_key =
+            |byte| WirePublicKey::from(SecretKey::from_bytes(&[byte; KEY_LEN]).public());
+        render_invitation(&Invitation {
+            v: Version::CURRENT,
+            network: "lab".to_owned(),
+            secret: NetworkSecret::from_bytes(secret),
+            owner: public_key(1),
+            hosts: vec![HostAddr {
+                v: Version::CURRENT,
+                id: public_key(2),
+                relay: WireRelayUrl::try_from("https://relay-one.example/".to_owned()).unwrap(),
+            }],
+        })
+        .unwrap()
+    }
+
+    /// Spec 3.3: the `Debug` text of a parsed `network join` command line never carries the invitation's secret in any of its text forms.
+    #[test]
+    fn the_debug_text_of_a_parsed_network_join_command_line_never_carries_the_secret_spec_3_3() {
+        for case in 0..SECRET_DEBUG_CASES {
+            let mut draws = Draws::seeded(case);
+            let secret_bytes: [u8; KEY_LEN] = std::array::from_fn(|_| draws.byte());
+            let invitation_text = invitation_with(secret_bytes);
+
+            let parsed =
+                KeeperArguments::try_parse_from([KEEPER, NETWORK_WORD, "join", &invitation_text])
+                    .unwrap();
+            let Asked::Network {
+                typed: Some(joining),
+            } = parsed.asked
+            else {
+                panic!("network join parses as a command that a person types");
+            };
+            let debug_text = format!("{joining:?}");
+
+            for form in text_forms_of(&secret_bytes) {
+                assert!(!debug_text.contains(&form), "case {case}: {debug_text}");
+            }
+        }
+    }
 }

@@ -19,7 +19,6 @@ use estafette::handle::{Handle, LOCAL_NETWORK};
 use estafette::keys::{HEX_CHARS_PER_KEY, render_public_key};
 use estafette::mcp::{NAME_ARGUMENT, handle_given_as};
 use estafette::network_told::{NetworkTold, text_that_names};
-use estafette::program::Program;
 use estafette::session_keys::HandedKey;
 use estafette::shown_card::{LONGEST_KEPT_LINE_BYTES, MOST_MEMBERS_REMEMBERED};
 use iroh::PublicKey;
@@ -298,13 +297,7 @@ fn checked(
 
 /// The members kept in the network, and what is wrong with each card that cannot be used.
 fn members_listed(network: &Handle, machine: &Machine) -> Result<Listing, Refusal> {
-    listing(
-        Program::Keeper,
-        &machine.filesystem,
-        &machine.directories,
-        network,
-    )
-    .map_err(Refusal::MembersUnlisted)
+    listing(&machine.filesystem, &machine.directories, network).map_err(Refusal::MembersUnlisted)
 }
 
 /// The name of a member as it stands on the command line.

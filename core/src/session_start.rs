@@ -16,7 +16,6 @@ use crate::inbox::whose::SessionMark;
 use crate::keeper::{Keeper, KeeperFailure, KeeperRefusal};
 use crate::net::endpoint::EndpointBinding;
 use crate::node::ReadRegistryKeys;
-use crate::program::{Program, ToldByAProgram};
 use crate::session_keys::{HandedKeyInvalid, SessionKeys};
 
 /// What is told where neither the environment nor a keeper hands a network over.
@@ -223,7 +222,7 @@ pub enum HostsNotKept {
 impl fmt::Display for HostsNotKept {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotWritten(refusal) => refusal.tell(Program::Keeper, formatter),
+            Self::NotWritten(refusal) => write!(formatter, "{refusal}"),
             Self::AtTheKeeper(refusal) => refusal.fmt(formatter),
         }
     }

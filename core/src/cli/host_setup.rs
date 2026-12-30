@@ -14,8 +14,8 @@ use super::handed::{
 };
 use super::infra::{
     BEHIND_PROXY_SUMMARY, CERTIFYING_PLACE, DOMAIN_PLACEHOLDER, HostNetwork, HostToServe,
-    NETWORK_PLACEHOLDER, RUN_INFRASTRUCTURE_COMMAND, RelayDomain, RelayDomainRefused,
-    behind_proxy_long_help, parse_relay_domain, proxy_port_parser, start_from_the_hosts_files,
+    NETWORK_PLACEHOLDER, RelayDomain, RelayDomainRefused, behind_proxy_long_help,
+    parse_relay_domain, proxy_port_parser, start_from_the_hosts_files,
 };
 use super::lines::add_host_command;
 use super::network::{
@@ -38,7 +38,7 @@ use crate::keys::{
     generate_secret_key, parse_secret_key, render_network_secret, render_public_key,
     render_secret_key,
 };
-use crate::program::Program;
+use crate::program::network_command;
 use crate::session_start::{NetworkKeeping, SessionNetwork};
 use crate::wire::{HostSetup, SignatureBytes, WirePublicKey};
 pub use estafette_trace::HOST_SETUP_VARIABLE;
@@ -63,42 +63,34 @@ pub enum PreparedHostCommand {
     },
 }
 
-/// Where the setup line of a prepared host goes, by the command that takes it where the program has a command for a host beside this one.
-fn place_of_a_setup_line(program: Program) -> String {
-    match program {
-        Program::Estafette => {
-            format!("wherever `{program} {RUN_PREPARED_HOST_COMMAND} <bind IP>` is to run")
-        }
-        Program::Keeper => format!("where the host is to start, {}", as_the_guide_shows()),
-    }
+/// Where the setup line of a prepared host goes.
+fn place_of_a_setup_line() -> String {
+    format!("where the host is to start, {}", as_the_guide_shows())
 }
 
 /// What the help says of keeping a setup line and of what a lost one costs.
-fn keeping_a_setup_line(program: Program) -> String {
-    let started_by = match program {
-        Program::Estafette => format!(", with {RUN_INFRASTRUCTURE_COMMAND}"),
-        Program::Keeper => String::new(),
-    };
-    let needing_the_network = needing_the_network_too(program);
+fn keeping_a_setup_line() -> String {
     format!(
-        "keep a copy where you keep passwords. Once the host has run, it also starts from its own files{started_by}. {needing_the_network}. Where the network's file names the host, a lost line cannot be made again, and without those files the host needs another domain; where prepare-host ran without that file, {LOSS_OF_AN_UNRECORDED_LINE}"
+        "keep a copy where you keep passwords. Once the host has run, it also starts from its own files. {}. Where the network's file names the host, a lost line cannot be made again, and without those files the host needs another domain; where prepare-host ran without that file, {LOSS_OF_AN_UNRECORDED_LINE}",
+        needing_the_network_too()
     )
 }
 
 /// The long help of the run-prepared-host command.
 fn run_prepared_host_long_about() -> String {
     format!(
-        "Run the host that `network prepare-host` made, from its setup line, until interrupted.\n\nReads: the setup line in the environment variable {HOST_SETUP_VARIABLE}, which gives the network and its other hosts at every start; the host key, the host certificate and the last record counter, where they stand.\nProduces: the key and the certificate where none stand, readable by you alone, and then what run-infrastructure produces for the line's network and domain, except that the hosts it learns are saved nowhere: it holds them as long as it runs. A network configuration file here is neither read nor written.\nWhoever reads the line is the host and holds the network's secret. It was shown once, by prepare-host, and goes in {HOST_SETUP_VARIABLE} where the host runs; {}.\nRefuses: a variable that is not set, or whose line does not decode, is of another version or holds a certificate that does not verify; a standing file that holds another key or certificate than the line, writing nothing.",
-        keeping_a_setup_line(Program::Estafette)
+        "Run the host that {} made, from its setup line, until interrupted.\n\nReads: the setup line in the environment variable {HOST_SETUP_VARIABLE}, which gives the network and its other hosts at every start; the host key, the host certificate and the last record counter, where they stand.\nProduces: the key and the certificate where none stand, readable by you alone, and then what run-infrastructure produces for the line's network and domain, except that the hosts it learns are saved nowhere: it holds them as long as it runs. A network configuration file here is neither read nor written.\nWhoever reads the line is the host and holds the network's secret. It was shown once, by prepare-host, and goes in {HOST_SETUP_VARIABLE} where the host runs; {}.\nRefuses: a variable that is not set, or whose line does not decode, is of another version or holds a certificate that does not verify; a standing file that holds another key or certificate than the line, writing nothing.",
+        network_command("prepare-host"),
+        keeping_a_setup_line()
     )
 }
 
 /// The long help of the prepare-host command.
-pub(super) fn prepare_host_long_about(program: Program) -> String {
+pub(super) fn prepare_host_long_about() -> String {
     format!(
         "Make a new host and add it to a network.\n\nReads: the network configuration file and the owner key file, and where one is missing the variable that stands for it: {INVITATION_VARIABLE} holds the invitation and {OWNER_KEY_VARIABLE} the line `network show-owner-key` prints. A file that stands wins.\nProduces: the configuration file, where one stands, rewritten with the host, whose relay is https://<domain>/, and one line on stdout, the setup line; the run record on stderr. When the line cannot be written, the host is taken out of the file again. The host's key is written nowhere on this machine.\nWhoever reads the line is the host and holds the network's secret. It is shown once. Put it in {HOST_SETUP_VARIABLE} {}, and {}.\nRefuses: a network with neither a configuration file here nor an invitation; a network with neither an owner key file here nor an owner key line; a variable that cannot be read or differs from its file; an owner key that is not the network's; a domain whose relay the network's file already names; a domain that ends in a dot. A domain {RelayDomainRefused}.",
-        place_of_a_setup_line(program),
-        keeping_a_setup_line(program)
+        place_of_a_setup_line(),
+        keeping_a_setup_line()
     )
 }
 
@@ -186,14 +178,13 @@ pub(super) fn write_setup_line(
 
 /// What is left to do for the host of the setup line, which the network's file here names where it was added.
 pub(super) fn left_to_do_for(
-    program: Program,
     network: &Handle,
     setup: &HostSetup,
     added: Option<&AddedHost>,
 ) -> LeftToDo {
     if added.is_none() {
         LeftToDo::AddItWhereTheNetworkWasMade {
-            adding_command: add_host_command(program, network),
+            adding_command: add_host_command(network),
         }
     } else if setup.hosts.is_empty() {
         LeftToDo::StepsToASecondMachine {
@@ -206,7 +197,6 @@ pub(super) fn left_to_do_for(
 
 /// Writes to the run record who the setup line makes a host, where the line goes and what is left to do.
 pub(super) fn record_prepared_host(
-    program: Program,
     network: &Handle,
     domain: &RelayDomain,
     left_to_do: LeftToDo,
@@ -218,7 +208,7 @@ pub(super) fn record_prepared_host(
             network: network.clone(),
             relay: domain.url().clone(),
             variable: HOST_SETUP_VARIABLE,
-            place: place_of_a_setup_line(program),
+            place: place_of_a_setup_line(),
             left_to_do,
         }
         .into(),
@@ -437,13 +427,12 @@ impl fmt::Display for SetupLineRefused {
         if let Some(act) = self.act() {
             write!(formatter, ". {act}")?;
         }
-        let program = Program::Estafette;
         write!(
             formatter,
             ". If it is lost, a host that has run starts from its own files, where it ran: {}. {}. With neither line nor files, make a line for a domain that has had no host: {}, {CERTIFYING_PLACE}",
             start_from_the_hosts_files(NETWORK_PLACEHOLDER, DOMAIN_PLACEHOLDER),
-            needing_the_network_too(program),
-            program.network_command(&format!(
+            needing_the_network_too(),
+            network_command(&format!(
                 "prepare-host {NETWORK_PLACEHOLDER} {DOMAIN_PLACEHOLDER}"
             ))
         )
@@ -670,7 +659,6 @@ mod tests {
     use crate::crypto::NetworkSecret;
     use crate::dirs::scratch::scratch_environment;
     use crate::dirs::{CardsDirectoryOverride, DirectoryFilesystem, FileTextReader};
-    use crate::program::ToldByAProgram;
     use crate::secret_leak_forms::{SECRET_DEBUG_CASES, text_forms_of};
     use crate::seeded_draws::Draws;
     use crate::wire::{HostAddr, Version, WireRelayUrl};
@@ -781,7 +769,6 @@ mod tests {
         write_host_files(prepared, &directories(), disk)
             .err()
             .unwrap()
-            .told_by(Program::Estafette)
             .to_string()
     }
 

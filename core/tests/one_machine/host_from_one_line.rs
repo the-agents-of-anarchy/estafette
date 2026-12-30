@@ -63,7 +63,7 @@ const FILE_EXISTS: &str = "File exists";
 /// What a refusal of a setup line that is not whole here says to do.
 const PUT_THE_WHOLE_LINE_IN: &str = ". Put the whole setup line in it, from where you keep it";
 /// What every refusal of a setup line ends with.
-const WHAT_A_LOST_LINE_LEAVES: &str = ". If it is lost, a host that has run starts from its own files, where it ran: `ESTAFETTE_NETWORK=<network> estafette-keeper run run-infrastructure <bind IP> <domain>`, with `--behind-proxy <port>` if it had that. Those are its key and its certificate, so where the network has no file there, first join it with `estafette network join '<invitation>'`. With neither line nor files, make a line for a domain that has had no host: `estafette network prepare-host <network> <domain>`, where the network's owner key is kept\n";
+const WHAT_A_LOST_LINE_LEAVES: &str = ". If it is lost, a host that has run starts from its own files, where it ran: `ESTAFETTE_NETWORK=<network> estafette-keeper run run-infrastructure <bind IP> <domain>`, with `--behind-proxy <port>` if it had that. Those are its key and its certificate, so where the network has no file there, first join it with `estafette-keeper network join '<invitation>'`. With neither line nor files, make a line for a domain that has had no host: `estafette-keeper network prepare-host <network> <domain>`, where the network's owner key is kept\n";
 
 /// A network on its owner's machine with one host prepared for it, and the fresh machine that host is to run on.
 struct PreparedHost {
@@ -817,9 +817,10 @@ fn host_from_one_line_decision_3_the_help_of_run_prepared_host_says_what_the_lin
     let help = prepared.machine.run(&[RUN_PREPARED_HOST_COMMAND, "--help"]);
 
     for statement in [
+        "Run the host that `estafette-keeper network prepare-host` made, from its setup line",
         "Whoever reads the line is the host and holds the network's secret",
         "It was shown once",
-        "keep a copy where you keep passwords. Once the host has run, it also starts from its own files, with run-infrastructure. Those are its key and its certificate, so where the network has no file there, first join it with `estafette network join '<invitation>'`. Where the network's file names the host, a lost line cannot be made again, and without those files the host needs another domain; where prepare-host ran without that file, the same command prints another line, and a second line for one domain makes a second host that takes the first one's members",
+        "keep a copy where you keep passwords. Once the host has run, it also starts from its own files. Those are its key and its certificate, so where the network has no file there, first join it with `estafette-keeper network join '<invitation>'`. Where the network's file names the host, a lost line cannot be made again, and without those files the host needs another domain; where prepare-host ran without that file, the same command prints another line, and a second line for one domain makes a second host that takes the first one's members",
         "Such a host cannot tell members their public addresses, so two members behind different routers mostly talk through it for good, where a host without a proxy could have let them meet directly. That costs time, not messages. Two members in one home network still reach each other directly.",
         HOST_SETUP_VARIABLE,
         BEHIND_PROXY_OPTION,

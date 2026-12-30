@@ -140,7 +140,7 @@ fn whose_text_is_torn_serves_its_session_which_is_told_the_cause_at_its_join() {
         json!({
             "code": "no_network",
             "message": concat!(
-                "This session did not join: ESTAFETTE_INVITATION holds no invitation: the text is cut short or damaged; put the whole line there that `estafette network show-invitation <network>` prints where the network was made",
+                "This session did not join: ESTAFETTE_INVITATION holds no invitation: the text is cut short or damaged; put the whole line there that `estafette-keeper network show-invitation <network>` prints where the network was made",
                 invitation_from_a_file!(),
                 "."
             )

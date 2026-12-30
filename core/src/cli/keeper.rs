@@ -15,7 +15,7 @@ use crate::config::{Host, InvitedHostsNotMoved, NetworkConfig, StandingHosts};
 use crate::event::{Event, ExitStatus, ProcessEvent, RunRecord};
 use crate::handle::Handle;
 use crate::keeper::{KEEPER_FLAG, Keeper, KeeperRefusal, KeeperVerb};
-use crate::program::{Program, ToldByAProgram};
+use crate::program::KEEPER;
 use crate::session_start::{NO_NETWORK_HANDED_OVER, NetworkKeeping, SessionNetwork};
 
 /// Whose network a command works on, as its help says it.
@@ -158,11 +158,10 @@ impl fmt::Display for NoNetworkHandedOver {
         match self {
             Self::ByNobody(command) => write!(
                 formatter,
-                "{NO_NETWORK_HANDED_OVER} In a shell, `{} run {}` asks the keeper of this machine for it.",
-                Program::Keeper,
+                "{NO_NETWORK_HANDED_OVER} In a shell, `{KEEPER} run {}` asks the keeper of this machine for it.",
                 command.name()
             ),
-            Self::Invitation(refusal) => refusal.tell(Program::Estafette, formatter),
+            Self::Invitation(refusal) => write!(formatter, "{refusal}"),
             Self::Keeper(refusal) => refusal.fmt(formatter),
         }
     }
@@ -305,7 +304,7 @@ fn handed_over_by_both(
         network: name.clone(),
         standing: StandingHosts::AtTheKeeper,
         hosts: at_two_relays,
-        moving_command: add_host_command(Program::Keeper, &name),
+        moving_command: add_host_command(&name),
     });
     NetworkHandedOver {
         config: grown.unwrap_or(kept),

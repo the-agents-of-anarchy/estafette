@@ -3,7 +3,7 @@ use crate::file_to_send::{FileFault, FileNotSent};
 use crate::handle::{Handle, HandleError};
 use crate::join_at_start::{ASKS_FOR_A_NAME_FOR, NotHandedOver};
 use crate::keeper::Keeper;
-use crate::program::Program;
+use crate::program::{ESTAFETTE, KEEPER};
 use crate::refused_join::{Lack, RefusedJoin};
 use crate::session_keys::KeySource;
 use crate::session_start::KEEPER_FAILED;
@@ -200,9 +200,8 @@ impl DoctorCommand {
     pub fn of_the_keeper(network: &Handle, directories: &Directories) -> Self {
         Self {
             typed: format!(
-                "`{}{} doctor`",
-                directories.settings_for_the_keeper(network),
-                Program::Keeper
+                "`{}{KEEPER} doctor`",
+                directories.settings_for_the_keeper(network)
             ),
         }
     }
@@ -210,7 +209,7 @@ impl DoctorCommand {
     /// The command for a network handed over, which asks the keeper where one is named.
     #[must_use]
     pub fn asking(keeper: Option<&Keeper>) -> Self {
-        let command = format!("{} doctor", Program::Estafette);
+        let command = format!("{ESTAFETTE} doctor");
         Self {
             typed: keeper.map_or_else(
                 || format!("`{command}`"),

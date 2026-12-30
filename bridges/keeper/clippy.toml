@@ -86,7 +86,6 @@ disallowed-methods = [
     { path = "estafette_private_entry::write_new_file_atomically", reason = "a file or a directory is reached by what main.rs hands in alone" },
     { path = "estafette::card_files::CardFiles::make_card", reason = "a member is made in place.rs alone, under the lock on the cards' directory" },
     { path = "estafette::sidecar::create_card", reason = "a member is made in place.rs alone, under the lock on the cards' directory" },
-    { path = "estafette::cli::cards::run", reason = "a member is made in place.rs alone, under the lock on the cards' directory" },
     { path = "estafette::cli::observer::run", reason = "a member is made in place.rs alone, under the lock on the cards' directory" },
     { path = "estafette::mcp::serve", reason = "a member is made in place.rs alone, under the lock on the cards' directory" },
     { path = "estafette::cli::infra::InfrastructureFilesystem::replace_owner_only_file", reason = "a member is made in place.rs alone, under the lock on the cards' directory" },

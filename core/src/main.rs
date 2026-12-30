@@ -13,9 +13,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Parser, Subcommand};
 use estafette::argument_shown::refusal_without_secrets;
-use estafette::cli::cards::{self, CardCommand, CardCommandError};
 use estafette::cli::debug::{DebugArgs, Tracing};
 use estafette::cli::doctor::{self, DoctorError, KeysOfASession};
+use estafette::cli::gone::TakenByTheKeeper;
 #[cfg(feature = "relay")]
 use estafette::cli::handed::handed_text;
 #[cfg(feature = "relay")]
@@ -28,9 +28,8 @@ use estafette::cli::keeper::{
     CommandOfAKeeper, InvitedBesideAKeeper, KeeperArg, NetworkHandedOver, NoNetworkHandedOver,
     WHICH_NETWORK, network_asked_of, network_handed_over,
 };
-use estafette::cli::network::{
-    self, HandedInvitation, MachineAtHand, NetworkCommand, NetworkCommandError,
-};
+use estafette::cli::make_key::{self, print_new_key};
+use estafette::cli::network::{HandedInvitation, NetworkCommandError, print_new_network};
 use estafette::cli::observer::{
     self, Interruption, ObserverCommand, ObserverCommandError, ObserverEffects, OperatorEffects,
 };
@@ -56,7 +55,6 @@ use estafette::net::placement::{EndpointNotBound, EndpointPlacement};
 use estafette::net::relay_check::{RelayCheck, relay_check_as_a_member};
 use estafette::net::way_to_relays::{UnreadableWebProxy, WayOut, WayToRelays};
 use estafette::node::{DoctorCommand, Exit, NodeEffects, ShutdownSignal};
-use estafette::program::{Program, ToldByAProgram};
 use estafette::received_files::ReceivedFiles;
 use estafette::session_keys::{
     HandedKey, HandedKeyInvalid, KeyLockNotMade, KeyLocks, KeySource, MembersKept, SessionKeys,
@@ -141,19 +139,14 @@ struct MemberArgs {
 /// The commands the program runs.
 #[derive(Debug, Subcommand)]
 enum Command {
-    #[command(flatten)]
-    Cards(CardCommand),
     #[cfg(feature = "relay")]
     #[command(flatten)]
     Infrastructure(InfrastructureCommand),
     #[cfg(feature = "relay")]
     #[command(flatten)]
     PreparedHost(PreparedHostCommand),
-    /// Create or join a network, add a host to it, print its invitation, or certify a host
-    Network {
-        #[command(subcommand)]
-        command: NetworkCommand,
-    },
+    #[command(about = make_key::ABOUT, long_about = make_key::long_about())]
+    MakeKey,
     /// Print the text of a new network that names no host, for a program that keeps networks itself, and write it nowhere: it holds the network's secret, and whoever has it is in the network. The key of its owner is not kept, so nobody can ever certify a host for it
     MakeNetwork,
     #[command(flatten)]
@@ -199,7 +192,7 @@ impl Command {
             Self::Observer(command) => command.keeper(),
             #[cfg(feature = "relay")]
             Self::Infrastructure(command) => command.keeper(),
-            Self::Cards(_) | Self::Network { .. } | Self::MakeNetwork => None,
+            Self::MakeKey | Self::MakeNetwork => None,
             #[cfg(feature = "relay")]
             Self::PreparedHost(_) => None,
         }
@@ -210,9 +203,7 @@ impl Command {
         match self {
             Self::Mcp(_) => JudgeOfVariables::TheCommandItself,
             Self::Doctor { .. } => JudgeOfVariables::ThisProgramButForTheKey,
-            Self::Cards(_) | Self::Network { .. } | Self::MakeNetwork | Self::Observer(_) => {
-                JudgeOfVariables::ThisProgram
-            }
+            Self::MakeKey | Self::MakeNetwork | Self::Observer(_) => JudgeOfVariables::ThisProgram,
             #[cfg(feature = "relay")]
             Self::Infrastructure(_) | Self::PreparedHost(_) => JudgeOfVariables::ThisProgram,
         }
@@ -237,7 +228,8 @@ enum CommandLineFailure {
     MisplacedSecretLine(MisplacedSecretLine),
     WebProxy(UnreadableWebProxy),
     ClockBeforeUnixEpoch,
-    Cards(CardCommandError),
+    TakenByTheKeeper(TakenByTheKeeper),
+    KeyNotPrinted(io::Error),
     Network(NetworkCommandError),
     NoNetworkHandedOver(NoNetworkHandedOver),
     FlagsWithoutAHost(FlagsWithoutAHost),
@@ -267,8 +259,9 @@ impl fmt::Display for CommandLineFailure {
             Self::MisplacedSecretLine(source) => write!(formatter, "{source}"),
             Self::WebProxy(source) => write!(formatter, "{source}"),
             Self::ClockBeforeUnixEpoch => formatter.write_str(CLOCK_BEFORE_UNIX_EPOCH),
-            Self::Cards(source) => source.tell(Program::Estafette, formatter),
-            Self::Network(source) => source.tell(Program::Estafette, formatter),
+            Self::TakenByTheKeeper(source) => write!(formatter, "{source}"),
+            Self::KeyNotPrinted(source) => write!(formatter, "cannot write the result: {source}"),
+            Self::Network(source) => write!(formatter, "{source}"),
             Self::NoNetworkHandedOver(source) => write!(formatter, "{source}"),
             Self::FlagsWithoutAHost(source) => write!(formatter, "{source}"),
             Self::HandedKey(source) => write!(formatter, "{source}"),
@@ -303,8 +296,8 @@ impl CommandLineFailure {
             Self::NoNetworkHandedOver(source) => source.exit_status(),
             Self::Network(source) => source.exit_status(),
             Self::Observer(source) => source.exit_status(),
-            Self::Cards(source) => source.exit_status(),
-            Self::MisplacedSecretLine(_)
+            Self::TakenByTheKeeper(_)
+            | Self::MisplacedSecretLine(_)
             | Self::WebProxy(_)
             | Self::FlagsWithoutAHost(_)
             | Self::HandedKey(_)
@@ -314,6 +307,7 @@ impl CommandLineFailure {
             Self::Directories(_)
             | Self::ProcessUser(_)
             | Self::ClockBeforeUnixEpoch
+            | Self::KeyNotPrinted(_)
             | Self::Runtime(_)
             | Self::InboxSocket(_)
             | Self::KeyLockNotMade(_)
@@ -343,7 +337,8 @@ impl CommandLineFailure {
             | Self::MisplacedSecretLine(_)
             | Self::WebProxy(_)
             | Self::ClockBeforeUnixEpoch
-            | Self::Cards(_)
+            | Self::TakenByTheKeeper(_)
+            | Self::KeyNotPrinted(_)
             | Self::FlagsWithoutAHost(_)
             | Self::SessionMark(_)
             | Self::Runtime(_)
@@ -425,6 +420,12 @@ fn command_asked(
     arguments: &[OsString],
     environment: impl Fn(Variable) -> Option<OsString>,
 ) -> Result<Command, ExitStatus> {
+    if let Some(taken) = TakenByTheKeeper::typed_in(arguments.get(1..).unwrap_or_default()) {
+        return Err(exit_status_after(
+            Err(CommandLineFailure::TakenByTheKeeper(taken)),
+            standard_error_record().as_ref(),
+        ));
+    }
     let parsed = EstafetteArguments::try_parse_from(arguments)
         .map_err(|refusal| end_of_a_refused_command_line(&refusal, arguments))?;
     match parsed.command.judge_of_its_variables() {
@@ -473,16 +474,10 @@ fn run_command(
 ) -> ProcessEnd {
     let filesystem = setup.filesystem;
     match command {
-        Command::Cards(command) => ProcessEnd::Exit(exit_status_after(
-            cards::run(
-                command,
-                &environment,
-                &filesystem,
-                fill_with_secure_random_bytes,
-                &mut io::stdout(),
-            )
-            .map(|()| ExitStatus::Success)
-            .map_err(CommandLineFailure::Cards),
+        Command::MakeKey => ProcessEnd::Exit(exit_status_after(
+            print_new_key(fill_with_secure_random_bytes, &mut io::stdout())
+                .map(|()| ExitStatus::Success)
+                .map_err(CommandLineFailure::KeyNotPrinted),
             standard_error_record().as_ref(),
         )),
         #[cfg(feature = "relay")]
@@ -501,14 +496,8 @@ fn run_command(
             io::stderr(),
             setup,
         ),
-        Command::Network { command } => ProcessEnd::Exit(exit_status_after(
-            run_network_command(&command, &environment, filesystem)
-                .map(|()| ExitStatus::Success)
-                .map_err(CommandLineFailure::Network),
-            standard_error_record().as_ref(),
-        )),
         Command::MakeNetwork => ProcessEnd::Exit(exit_status_after(
-            network::print_new_network(fill_with_secure_random_bytes, &mut io::stdout())
+            print_new_network(fill_with_secure_random_bytes, &mut io::stdout())
                 .map(|()| ExitStatus::Success)
                 .map_err(CommandLineFailure::Network),
             standard_error_record().as_ref(),
@@ -1044,27 +1033,6 @@ fn exit_status_after(
         record(ProcessEvent::CommandFailed(Box::new(failure)).into());
         status
     })
-}
-
-/// Runs the network command that a person typed, on this process's streams, its random source and its clock.
-fn run_network_command(
-    command: &NetworkCommand,
-    environment: impl Fn(Variable) -> Option<OsString>,
-    filesystem: OperatingSystemFilesystem,
-) -> Result<(), NetworkCommandError> {
-    network::run_typed(
-        command,
-        Program::Estafette,
-        &environment,
-        MachineAtHand {
-            directories: &network::directories_of_typed(&environment, &filesystem)?,
-            filesystem: &filesystem,
-            fill_from_secure_source: fill_with_secure_random_bytes,
-            now: SystemTime::now(),
-        },
-        &mut io::stdout(),
-        &mut io::stderr(),
-    )
 }
 
 /// What a session is told of itself by its command line and its environment, each judged once.
@@ -1865,10 +1833,6 @@ mod scratch_environment;
 mod scratch_removal;
 
 #[cfg(test)]
-#[path = "secret_leak_forms.rs"]
-mod secret_leak_forms;
-
-#[cfg(test)]
 #[path = "seeded_draws.rs"]
 mod seeded_draws;
 
@@ -1883,7 +1847,7 @@ mod tests {
     use std::sync::atomic::AtomicBool;
 
     use clap::CommandFactory;
-    use clap::error::ErrorKind;
+    #[cfg(feature = "relay")]
     use estafette::crypto::KEY_LEN;
     use estafette::dirs::{TraceFileKind, trace_file_of};
     use estafette::trace::{CreateTraceFile, SpawnThread, TraceFile};
@@ -1891,7 +1855,6 @@ mod tests {
     use estafette_trace::INVITATION_VARIABLE;
 
     use super::*;
-    use crate::secret_leak_forms::{SECRET_DEBUG_CASES, text_forms_of};
     use crate::seeded_draws::Draws;
 
     const MILLISECONDS_AFTER_EPOCH: u64 = 1_700_000_000_123;
@@ -1944,13 +1907,7 @@ mod tests {
         #[cfg(feature = "relay")]
         "run-prepared-host",
     ];
-    const COMMANDS_WITHOUT_AN_ENDPOINT: [&str; 5] = [
-        "create-card",
-        "make-key",
-        "list-cards",
-        "network",
-        "make-network",
-    ];
+    const COMMANDS_WITHOUT_AN_ENDPOINT: [&str; 2] = ["make-key", "make-network"];
     const DEBUG_FLAG: &str = "debug";
     const NO_DEBUG_FLAG: &str = "no-debug";
     const BYTES_PER_MEBIBYTE: u64 = 1_048_576;
@@ -2148,9 +2105,7 @@ mod tests {
     /// The words in angle brackets that a help text gives the parts of a trace file's name.
     const PARTS_OF_A_TRACE_FILES_NAME: [&str; 2] = ["start", "run"];
     /// The words in angle brackets that a command's help gives the arguments of another command.
-    const NAMED_FOR_ANOTHER_COMMAND: [(&str, &str); 6] = [
-        ("prepare-host", "bind IP"),
-        ("prepare-host", "invitation"),
+    const NAMED_FOR_ANOTHER_COMMAND: [(&str, &str); 4] = [
         ("run-infrastructure", "host address line"),
         ("run-infrastructure", "network"),
         ("run-prepared-host", "domain"),
@@ -2399,23 +2354,6 @@ mod tests {
             }
         ));
         assert!(refusal.to_string().starts_with("cannot listen for SIGINT"));
-    }
-
-    #[test]
-    fn spec_3_13_a_command_line_naming_a_malformed_invitation_or_host_line_is_refused_before_any_command_runs_with_status_2()
-     {
-        const MALFORMED: &str = "not-an-invitation";
-        const USAGE_ERROR_EXIT_CODE: i32 = 2;
-        for arguments in [
-            &["estafette", "network", "join", MALFORMED][..],
-            &["estafette", "network", "add-host", "lab", MALFORMED][..],
-        ] {
-            let refusal =
-                EstafetteArguments::try_parse_from(arguments.iter().copied()).unwrap_err();
-
-            assert_eq!(refusal.kind(), ErrorKind::ValueValidation, "{arguments:?}");
-            assert_eq!(refusal.exit_code(), USAGE_ERROR_EXIT_CODE, "{arguments:?}");
-        }
     }
 
     #[test]
@@ -3654,12 +3592,17 @@ mod tests {
         assert_eq!(run.end, ProcessEnd::Exit(ExitStatus::Failure));
     }
 
+    #[cfg(feature = "relay")]
     const INVITED_NETWORK_NAME: &str = "lab";
+    #[cfg(feature = "relay")]
     const INVITED_OWNER_KEY_BYTE: u8 = 1;
+    #[cfg(feature = "relay")]
     const INVITED_HOST_KEY_BYTE: u8 = 2;
+    #[cfg(feature = "relay")]
     const INVITED_HOST_RELAY: &str = "https://relay-one.example/";
 
     /// The invitation to a network with one host whose secret is these bytes.
+    #[cfg(feature = "relay")]
     fn invitation_with(secret: [u8; KEY_LEN]) -> String {
         let public_key = |byte| {
             estafette::wire::WirePublicKey::from(SecretKey::from_bytes(&[byte; KEY_LEN]).public())
@@ -3688,29 +3631,6 @@ mod tests {
         move |variable| match variable {
             INVITATION_VARIABLE => Some(invitation_with([SECRET_BYTE; KEY_LEN]).into()),
             _ => variables(variable),
-        }
-    }
-
-    /// Spec 3.3: the `Debug` text of a parsed `network join` command line never carries the invitation's secret in any of its text forms.
-    #[test]
-    fn the_debug_text_of_a_parsed_network_join_command_line_never_carries_the_secret_spec_3_3() {
-        for case in 0..SECRET_DEBUG_CASES {
-            let mut draws = Draws::seeded(case);
-            let secret_bytes: [u8; KEY_LEN] = std::array::from_fn(|_| draws.byte());
-            let invitation_text = invitation_with(secret_bytes);
-
-            let parsed = EstafetteArguments::try_parse_from([
-                "estafette",
-                "network",
-                "join",
-                invitation_text.as_str(),
-            ])
-            .unwrap();
-            let debug_text = format!("{parsed:?}");
-
-            for form in text_forms_of(&secret_bytes) {
-                assert!(!debug_text.contains(&form), "case {case}: {debug_text}");
-            }
         }
     }
 }

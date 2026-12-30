@@ -17,7 +17,7 @@ use crate::crypto::KEY_LEN;
 use crate::dirs::{FileTextReader, OperatingSystemFilesystem, told_with_its_act};
 use crate::handle::Handle;
 use crate::keys::{HEX_CHARS_PER_KEY, render_key_bytes};
-use crate::program::{Program, ToldByAProgram};
+use crate::program::{create_network_command, join_network_command};
 use crate::wire::{self, MAX_RELAY_URL_BYTES};
 
 const HIDDEN_SECRET_DEBUG_TEXT: &str = "..";
@@ -320,15 +320,14 @@ impl MalformedProblem {
 
 /// Writes that no network of the name is here, and every way that the program has to get one.
 pub(crate) fn write_no_network_here(
-    program: Program,
     formatter: &mut fmt::Formatter<'_>,
     network: &str,
 ) -> fmt::Result {
     write!(
         formatter,
         "there is no network {network} here: {} makes it, {} joins one",
-        program.create_network_command(network),
-        program.join_network_command()
+        create_network_command(network),
+        join_network_command()
     )
 }
 
@@ -523,8 +522,8 @@ impl ConfigError {
     }
 }
 
-impl ToldByAProgram for ConfigError {
-    fn tell(&self, program: Program, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl fmt::Display for ConfigError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidField {
                 path,
@@ -543,7 +542,6 @@ impl ToldByAProgram for ConfigError {
             ),
             Self::Read { path, source } if source.kind() == io::ErrorKind::NotFound => {
                 write_no_network_here(
-                    program,
                     formatter,
                     &path.file_stem().unwrap_or_default().to_string_lossy(),
                 )
@@ -601,14 +599,13 @@ impl ToldByAProgram for ConfigError {
 impl ConfigError {
     /// The refusal as the program tells it, with what a person does to end it where a directory is in the way of the file.
     #[must_use]
-    pub fn with_its_act(&self, program: Program, filesystem: &impl FileTextReader) -> String {
-        let told = self.told_by(program);
+    pub fn with_its_act(&self, filesystem: &impl FileTextReader) -> String {
         match self {
             Self::Read { path, source }
             | Self::Write { path, source }
             | Self::OutOfReach { path, source, .. } => {
                 let directory = path.parent().unwrap_or(path);
-                told_with_its_act(&told, directory, source, filesystem)
+                told_with_its_act(self, directory, source, filesystem)
             }
             Self::FileGone { .. }
             | Self::FileOfAnotherNetwork { .. }
@@ -616,7 +613,7 @@ impl ConfigError {
             | Self::InvalidField { .. }
             | Self::InvalidHost { .. }
             | Self::Malformed { .. }
-            | Self::Unserializable(_) => told.to_string(),
+            | Self::Unserializable(_) => self.to_string(),
         }
     }
 }
@@ -1461,7 +1458,7 @@ pub(crate) mod tests {
 
     /// The refusal as estafette tells it.
     fn told(refusal: &ConfigError) -> String {
-        refusal.told_by(Program::Estafette).to_string()
+        refusal.to_string()
     }
 
     fn told_and_debugged(refusal: &ConfigError) -> String {

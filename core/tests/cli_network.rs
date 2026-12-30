@@ -58,7 +58,6 @@ mod network_commands {
     };
     use estafette::invite::{parse_invitation, render_host_line, render_invitation};
     use estafette::keys::{parse_secret_key, render_public_key};
-    use estafette::program::{Program, ToldByAProgram};
     use estafette::wire::{self, HostAddr, Invitation, Version, WireRelayUrl};
     use estafette_private_entry::write_new_file_atomically;
     use estafette_trace::Variable;
@@ -345,7 +344,7 @@ mod network_commands {
 
         let config_file = machine.config_file(NETWORK);
         assert_eq!(
-            refusal.told_by(Program::Estafette).to_string(),
+            refusal.to_string(),
             format!(
                 "cannot write the setup line: {RESULT_REFUSAL}; the host with the relay {PREPARED_RELAY} still stands in {}, its key lost, because the file could not be rewritten: {}: {REPLACE_REFUSAL}; remove its entry from the file",
                 config_file.display(),
@@ -461,7 +460,7 @@ mod network_commands {
         .unwrap_err();
 
         assert_eq!(
-            refusal.told_by(Program::Estafette).to_string(),
+            refusal.to_string(),
             format!(
                 "{}; {} was left behind: {TEMPORARY_REMOVAL_REFUSAL}",
                 lone_owner_key_refusal(&machine, NETWORK),
@@ -553,7 +552,6 @@ mod network_commands {
     ) -> Result<(), NetworkCommandError> {
         run_typed(
             command,
-            Program::Estafette,
             environment_of(machine),
             MachineAtHand {
                 directories: &directories_of_typed(environment_of(machine), filesystem)?,
@@ -940,7 +938,7 @@ mod network_commands {
         .unwrap_err();
 
         assert_eq!(
-            refusal.told_by(Program::Estafette).to_string(),
+            refusal.to_string(),
             existing_network_refusal(&machine, LOCAL)
         );
         let config = NetworkConfig::load(&machine.config_file(LOCAL)).unwrap();
@@ -1203,7 +1201,7 @@ mod network_commands {
         filesystem: &(impl NetworkFilesystem + CardRegistryReader),
     ) -> Result<(), String> {
         let standing = network_of_this_machine(directories, filesystem)
-            .map_err(|refusal| refusal.told_by(Program::Estafette).to_string())?;
+            .map_err(|refusal| refusal.to_string())?;
         if standing.is_some() {
             return Ok(());
         }
@@ -1213,7 +1211,7 @@ mod network_commands {
             filesystem,
             |bytes| bytes.fill(SESSION_FILL),
         )
-        .map_err(|refusal| refusal.told_by(Program::Estafette).to_string())
+        .map_err(|refusal| refusal.to_string())
     }
 
     /// Has a session that names no network start, whatever comes of it.
@@ -1271,7 +1269,6 @@ mod network_commands {
             &NetworkCommand::Create {
                 network: NETWORK.parse().unwrap(),
             },
-            Program::Estafette,
             environment,
             MachineAtHand {
                 directories: &directories_of_typed(environment, filesystem).unwrap(),
@@ -1284,12 +1281,7 @@ mod network_commands {
         )
         .unwrap_err();
 
-        assert!(
-            refusal
-                .told_by(Program::Estafette)
-                .to_string()
-                .starts_with("the system clock reads")
-        );
+        assert!(refusal.to_string().starts_with("the system clock reads"));
         assert_eq!(u8::from(refusal.exit_status()), 1);
         assert!(!machine.root.join(".config/estafette/networks").exists());
     }
@@ -1535,7 +1527,7 @@ mod network_commands {
             .map_err(|refusal| refusal.to_string())?
             .command;
         run_in(machine, &command, disk, 5, ADDED_AT_SECONDS, result)
-            .map_err(|refusal| refusal.told_by(Program::Estafette).to_string())
+            .map_err(|refusal| refusal.to_string())
     }
 
     /// The line a command printed on the machine through the disk.

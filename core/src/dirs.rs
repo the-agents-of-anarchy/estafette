@@ -366,12 +366,6 @@ pub struct UnwritableBases {
     pub runtime: UnwritableBase,
 }
 
-/// The option that gives a command the cards directory, as it is typed after that command.
-#[must_use]
-pub(crate) fn option_naming_the_cards_directory(cards_directory: &Path) -> String {
-    format!(" {CARDS_DIRECTORY_FLAG} {}", shell_word(cards_directory))
-}
-
 /// The three base directories and the cards directory of one run, and every path derived from them.
 #[derive(Debug, Clone)]
 pub struct Directories {
@@ -527,13 +521,6 @@ impl Directories {
     /// The cards directory where it is another than the default one.
     fn cards_directory_named(&self) -> Option<&Path> {
         (self.cards != self.data.join(CARDS_SUBDIRECTORY)).then_some(&*self.cards)
-    }
-
-    /// The option that gives another command the cards directory of this one, as it is typed after that command, empty for the default directory.
-    #[must_use]
-    pub(crate) fn cards_directory_option(&self) -> String {
-        self.cards_directory_named()
-            .map_or_else(String::new, option_naming_the_cards_directory)
     }
 
     /// The settings by which a command of the keeper works on the network with the cards directory of this run, as they are typed before that command, empty for the network `local` and the default directory.
@@ -1193,51 +1180,46 @@ mod tests {
 
     #[test]
     fn a_command_is_told_the_cards_directory_only_when_it_is_not_the_default_one() {
-        let option_with = |flag: Option<&str>, variable: &str| {
+        let settings_with = |variable: &str| {
             Directories::establish(
                 environment_of(&[(CARDS_DIRECTORY_VARIABLE, variable), (HOME_VARIABLE, "/h")]),
                 &RecordingFilesystem::new(),
-                CardsDirectoryOverride::Offered(flag.map(PathBuf::from)),
+                CardsDirectoryOverride::Offered(None),
             )
             .unwrap()
-            .cards_directory_option()
+            .settings_for_the_keeper(&Handle::local_network())
         };
 
-        assert_eq!(option_with(None, ""), "");
-        assert_eq!(option_with(None, "/from env"), " --cards-dir '/from env'");
+        assert_eq!(settings_with(""), "");
         assert_eq!(
-            option_with(Some("/ana's"), "/from env"),
-            r" --cards-dir '/ana'\''s'"
+            settings_with("/from env"),
+            "ESTAFETTE_CARDS_DIR='/from env' "
         );
+        assert_eq!(settings_with("/ana's"), r"ESTAFETTE_CARDS_DIR='/ana'\''s' ");
     }
 
-    /// The directories of a process that runs there and is given a relative cards directory by the flag, or else by the variable.
-    fn given_relative_cards(
-        filesystem: &RunningIn,
-        flag: Option<&str>,
-    ) -> Result<Directories, DirectoriesError> {
+    /// The directories of a process that runs there and is given a relative cards directory by the variable.
+    fn given_relative_cards(filesystem: &RunningIn) -> Result<Directories, DirectoriesError> {
         Directories::establish(
             environment_of(&[(CARDS_DIRECTORY_VARIABLE, "cards"), (HOME_VARIABLE, "/h")]),
             filesystem,
-            CardsDirectoryOverride::Offered(flag.map(PathBuf::from)),
+            CardsDirectoryOverride::Offered(None),
         )
     }
 
     #[test]
     fn a_relative_cards_directory_is_told_from_the_root_to_whoever_runs_elsewhere() {
-        for (flag, option) in [
-            (None, " --cards-dir '/w/cards'"),
-            (Some("own/cards"), " --cards-dir '/w/own/cards'"),
-        ] {
-            let directories = given_relative_cards(&RunningIn(Some("/w")), flag).unwrap();
+        let directories = given_relative_cards(&RunningIn(Some("/w"))).unwrap();
 
-            assert_eq!(directories.cards_directory_option(), option);
-        }
+        assert_eq!(
+            directories.settings_for_the_keeper(&Handle::local_network()),
+            "ESTAFETTE_CARDS_DIR='/w/cards' "
+        );
     }
 
     #[test]
     fn a_relative_cards_directory_of_a_process_that_runs_nowhere_is_refused_with_what_to_give() {
-        let refused = given_relative_cards(&RunningIn(None), None).unwrap_err();
+        let refused = given_relative_cards(&RunningIn(None)).unwrap_err();
 
         assert_eq!(
             refused.to_string(),

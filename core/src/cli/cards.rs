@@ -1,131 +1,35 @@
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::fmt;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 
-use clap::builder::{PathBufValueParser, TypedValueParser};
-use clap::{Args, Subcommand};
 use estafette_private_entry::{
-    ITSELF_FROM_INSIDE, OWNER_ONLY_FILE_MODE, is_directory_open_beyond_its_owner,
-    is_unsafe_directory,
+    ITSELF_FROM_INSIDE, is_directory_open_beyond_its_owner, is_unsafe_directory,
 };
-use estafette_trace::{Variable, require_path_without_a_secret_line};
 use iroh::PublicKey;
 
 use crate::card::{Card, CardInvalid, CardUnusable};
 use crate::cli::lines::tab_separated_line;
 use crate::dirs::{
-    CARD_EXTENSION, CARDS_DIRECTORY_FLAG, CARDS_DIRECTORY_VARIABLE, CARDS_SUBDIRECTORY,
-    CardsDirectoryOverride, Directories, DirectoriesError, DirectoryFilesystem, FileTextReader,
-    KEY_EXTENSION, OperatingSystemFilesystem, option_naming_the_cards_directory,
+    CARD_EXTENSION, Directories, DirectoryFilesystem, FileTextReader, KEY_EXTENSION,
+    OperatingSystemFilesystem,
 };
 use crate::errors::CardsKeptAway;
-use crate::event::ExitStatus;
 use crate::handle::{Handle, HandleError};
-use crate::keys::{generate_secret_key, render_public_key};
-use crate::program::{Program, ToldByAProgram};
-use crate::session_keys::HandedKey;
-use crate::sidecar::{
-    CARD_FILE_MODE, CreationError, InvalidSidecar, SEED_BYTES, SIDECAR_READ_LIMIT_BYTES,
-    SidecarError, create_card,
-};
+use crate::keys::generate_secret_key;
+use crate::program::KEEPER;
+use crate::sidecar::{CreationError, InvalidSidecar, SEED_BYTES, SidecarError, create_card};
 
-const CREATE_CARD_ABOUT: &str =
-    "Create the card and key file of a name, which a session passes to join";
-const LIST_CARDS_ABOUT: &str = "List the cards of a network";
-const MAKE_KEY_ABOUT: &str = "Print a new key for ESTAFETTE_KEY; whoever has it is that member";
 /// What the help says of the name of a network that is here.
 pub(super) const NETWORK_HELP: &str =
     "The network's name, `local` unless you made or joined another";
 
-/// Names where the cards directory of a network comes from, for the help texts.
-fn cards_directory_description() -> String {
-    format!(
-        "{CARDS_DIRECTORY_FLAG} or {CARDS_DIRECTORY_VARIABLE} followed by the network name, else the data directory's {CARDS_SUBDIRECTORY}/<network>"
-    )
-}
-
-/// The long help of the create-card command.
-fn create_card_long_about() -> String {
-    let cards_directory = cards_directory_description();
-    format!(
-        "Create the card of a name, which is a member's only one: a session passes it to `join`. Its key is fresh unless its key file already stands.\n\nReads: the cards directory of the network, which is {cards_directory}, and the key file of that name in it; nothing of the network configuration.\nProduces: the configuration, data and runtime directories of this program, readable by you alone, when missing; the card file <name>.{CARD_EXTENSION} with mode {CARD_FILE_MODE:04o} and the key file <name>.{KEY_EXTENSION}, readable by you alone, in that directory, created when missing; a key file of that name whose card is missing is kept and given its card, and one that holds no key is replaced; the card's public key, as lowercase hexadecimal, on stdout.\nRefuses: a network or a name that breaks this rule: {}; a second name; a card of that name that already exists, never overwriting it; a key file whose card is missing and that is no regular file, cannot be read, has another mode than {OWNER_ONLY_FILE_MODE:04o}, holds 64 or more hexadecimal characters that are not a key alone, or is {SIDECAR_READ_LIMIT_BYTES} bytes long or longer, leaving it as it is.",
-        HandleError::NotAHandle
-    )
-}
-
-/// The long help of the make-key command.
-fn make_key_long_about() -> String {
-    format!(
-        "{MAKE_KEY_ABOUT}.\nThe key is one line on standard output, {}; no file is read or written.",
-        HandedKey::text_in_words()
-    )
-}
-
-/// The long help of the list-cards command.
-fn list_cards_long_about() -> String {
-    let cards_directory = cards_directory_description();
-    format!(
-        "List the cards of a network, one line each.\n\nReads: every .{CARD_EXTENSION} file in the cards directory of the network, which is {cards_directory}; nothing of the network configuration.\nProduces: the configuration, data and runtime directories of this program, readable by you alone, when missing; one line per card on stdout, in card name order: the name and the public key, separated by a tab; nothing more when the cards directory does not exist.\nRefuses: a network or a card file name that breaks this rule: {}; a card file whose content is not a valid card; a directory that cannot be read.",
-        HandleError::NotAHandle
-    )
-}
-
-/// Reads the cards directory of the command line, refusing a line with a secret in it.
-fn cards_directory_parser() -> impl TypedValueParser<Value = PathBuf> {
-    PathBufValueParser::new().try_map(|path| {
-        require_path_without_a_secret_line(CARDS_DIRECTORY_FLAG, &path.to_string_lossy())
-            .map(|()| path)
-    })
-}
-
-/// The flag that names the cards directory in place of the default one.
-#[derive(Debug, Clone, Default, Args)]
-pub struct CardsDirectoryArg {
-    /// The cards directory, replacing the default one
-    #[arg(long, value_parser = cards_directory_parser())]
-    pub cards_dir: Option<PathBuf>,
-}
-
-/// The network a command works on and the optional cards directory that replaces the default one.
-#[derive(Debug, Clone, Args)]
-pub struct RegistryArgs {
-    #[arg(help = NETWORK_HELP)]
-    pub network: Handle,
-    #[command(flatten)]
-    pub cards_directory: CardsDirectoryArg,
-}
-
-/// The commands that make and list cards and keys.
-#[derive(Debug, Subcommand)]
-pub enum CardCommand {
-    #[command(about = CREATE_CARD_ABOUT, long_about = create_card_long_about())]
-    CreateCard {
-        #[command(flatten)]
-        registry: RegistryArgs,
-        /// The member's one name, which a session joins under
-        name: Handle,
-        /// A second name, which is refused, since a member has one
-        #[arg(hide = true)]
-        second_name: Option<String>,
-    },
-    #[command(about = MAKE_KEY_ABOUT, long_about = make_key_long_about())]
-    MakeKey,
-    #[command(about = LIST_CARDS_ABOUT, long_about = list_cards_long_about())]
-    ListCards {
-        #[command(flatten)]
-        registry: RegistryArgs,
-    },
-}
-
 /// Why a card command failed, printed as its message alone.
 #[derive(Debug)]
 pub(crate) enum CardFailure {
-    Directories(DirectoriesError),
     Sidecar(CreationError),
     CardsDirectoryUncreatable {
         path: PathBuf,
@@ -151,10 +55,6 @@ pub(crate) enum CardFailure {
         path: PathBuf,
         reason: CardUnusable,
     },
-    OutputUnwritable(io::Error),
-    SecondName {
-        call: String,
-    },
 }
 
 impl CardFailure {
@@ -166,27 +66,23 @@ impl CardFailure {
             }
             Self::CardUnwritable { directory, source } => Some((directory, source)),
             Self::CardsDirectoryUncreatable { .. }
-            | Self::Directories(_)
             | Self::Sidecar(_)
             | Self::Unreadable { .. }
             | Self::CardNameRefused { .. }
             | Self::CardInvalid { .. }
-            | Self::CardUnusable { .. }
-            | Self::OutputUnwritable(_)
-            | Self::SecondName { .. } => None,
+            | Self::CardUnusable { .. } => None,
         }
     }
 
     /// The cards kept away by this failure to make one, none where no directory's disk or modes are at fault.
     pub(crate) fn kept_away(
         &self,
-        program: Program,
         directories: &Directories,
         filesystem: &(impl FileTextReader + ?Sized),
     ) -> Option<CardsKeptAway> {
         let (directory, source) = self.directory_that_takes_no_card()?;
         Some(CardsKeptAway::of(
-            self.told_by(program).to_string(),
+            self.to_string(),
             directory,
             source,
             directories,
@@ -197,15 +93,11 @@ impl CardFailure {
     /// The refusal to make a card, with the act that ends it where a directory's disk or modes are at fault.
     pub(crate) fn with_its_act(
         &self,
-        program: Program,
         directories: &Directories,
         filesystem: &(impl FileTextReader + ?Sized),
     ) -> String {
-        self.kept_away(program, directories, filesystem)
-            .map_or_else(
-                || self.told_by(program).to_string(),
-                |kept_away| kept_away.to_string(),
-            )
+        self.kept_away(directories, filesystem)
+            .map_or_else(|| self.to_string(), |kept_away| kept_away.to_string())
     }
 
     /// Whether the failure names the `chmod` that ends it.
@@ -214,11 +106,10 @@ impl CardFailure {
     }
 }
 
-impl ToldByAProgram for CardFailure {
-    fn tell(&self, program: Program, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl fmt::Display for CardFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Directories(error) => write!(formatter, "{error}"),
-            Self::Sidecar(error) => error.tell(program, formatter),
+            Self::Sidecar(error) => write!(formatter, "{error}"),
             Self::CardsDirectoryUncreatable { path, source } => {
                 write!(formatter, "cannot create {}: {source}", path.display())
             }
@@ -249,15 +140,6 @@ impl ToldByAProgram for CardFailure {
             Self::CardUnusable { path, reason } => {
                 write!(formatter, "{} is not usable here: {reason}", path.display())
             }
-            Self::OutputUnwritable(source) => {
-                write!(formatter, "cannot write the result: {source}")
-            }
-            Self::SecondName { call } => {
-                write!(
-                    formatter,
-                    "a member has one name, so give it once: `{call}`"
-                )
-            }
         }
     }
 }
@@ -284,28 +166,9 @@ impl CardFailure {
 #[derive(Debug)]
 pub struct CardCommandError(CardFailure);
 
-impl CardCommandError {
-    /// How a process ends that this stops: as a usage error when the command line is at fault.
-    #[must_use]
-    pub const fn exit_status(&self) -> ExitStatus {
-        match self.0 {
-            CardFailure::SecondName { .. } => ExitStatus::UsageError,
-            CardFailure::Directories(_)
-            | CardFailure::Sidecar(_)
-            | CardFailure::CardsDirectoryUncreatable { .. }
-            | CardFailure::CardUnwritable { .. }
-            | CardFailure::Unreadable { .. }
-            | CardFailure::CardNameRefused { .. }
-            | CardFailure::CardInvalid { .. }
-            | CardFailure::CardUnusable { .. }
-            | CardFailure::OutputUnwritable(_) => ExitStatus::Failure,
-        }
-    }
-}
-
-impl ToldByAProgram for CardCommandError {
-    fn tell(&self, program: Program, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.tell(program, formatter)
+impl fmt::Display for CardCommandError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}", self.0)
     }
 }
 
@@ -328,120 +191,17 @@ impl CardRegistryReader for OperatingSystemFilesystem {
     }
 }
 
-/// Runs a card command, writing the result to `stdout`.
-///
-/// # Errors
-///
-/// Returns [`CardCommandError`] naming what the operator must change.
-pub fn run(
-    command: CardCommand,
-    environment: impl Fn(Variable) -> Option<OsString>,
-    filesystem: &(impl DirectoryFilesystem + CardRegistryReader),
-    fill_seed: impl FnOnce(&mut [u8; SEED_BYTES]),
-    stdout: &mut impl Write,
-) -> Result<(), CardCommandError> {
-    execute(command, environment, filesystem, fill_seed, stdout).map_err(CardCommandError)
-}
-
-/// Runs a card command, failing with the crate-private failure that `run` wraps.
-fn execute(
-    command: CardCommand,
-    environment: impl Fn(Variable) -> Option<OsString>,
-    filesystem: &(impl DirectoryFilesystem + CardRegistryReader),
-    fill_seed: impl FnOnce(&mut [u8; SEED_BYTES]),
-    stdout: &mut impl Write,
-) -> Result<(), CardFailure> {
-    let result = match command {
-        CardCommand::CreateCard {
-            registry,
-            name,
-            second_name,
-        } => {
-            refuse_a_second_name(second_name.as_deref(), &registry, &name)?;
-            let directories =
-                establish_directories(environment, filesystem, registry.cards_directory.cards_dir)?;
-            let public_key = create_card_in_registry(
-                &directories,
-                filesystem,
-                &registry.network,
-                &name,
-                fill_seed,
-            )?;
-            tab_separated_line(&[&render_public_key(&public_key)])
-        }
-        CardCommand::MakeKey => {
-            tab_separated_line(&[&HandedKey::of(generate_secret_key(fill_seed)).text()])
-        }
-        CardCommand::ListCards { registry } => {
-            let directories =
-                establish_directories(environment, filesystem, registry.cards_directory.cards_dir)?;
-            list_registry_cards(filesystem, &directories, &registry.network)?
-        }
-    };
-    stdout
-        .write_all(result.as_bytes())
-        .map_err(CardFailure::OutputUnwritable)
-}
-
-/// Refuses a second name, showing the call that makes the card under the first.
-fn refuse_a_second_name(
-    second_name: Option<&str>,
-    registry: &RegistryArgs,
-    name: &Handle,
-) -> Result<(), CardFailure> {
-    second_name.map_or(Ok(()), |_| {
-        let cards_directory = registry.cards_directory.cards_dir.as_deref();
-        Err(CardFailure::SecondName {
-            call: create_card_call(
-                &registry.network,
-                name,
-                &cards_directory.map_or_else(String::new, option_naming_the_cards_directory),
-            ),
-        })
-    })
-}
-
-/// The command that makes the name's card in the network, followed by the option that names its cards directory.
-fn create_card_call(network: &Handle, name: &Handle, cards_directory_option: &str) -> String {
-    format!(
-        "{} create-card {} {}{cards_directory_option}",
-        Program::Estafette,
-        network.as_str(),
-        name.as_str()
-    )
-}
-
-/// The command of the program that makes the name's card in the network, or completes it, in the cards directory of this run.
+/// The keeper's command that makes the name's card in the network, or completes it, in the cards directory of this run.
 pub(super) fn card_making_command(
-    program: Program,
     directories: &Directories,
     network: &Handle,
     name: &Handle,
 ) -> String {
-    match program {
-        Program::Estafette => {
-            create_card_call(network, name, &directories.cards_directory_option())
-        }
-        Program::Keeper => format!(
-            "{}{program} create {}",
-            directories.settings_for_the_keeper(network),
-            name.as_str()
-        ),
-    }
-}
-
-/// Establishes the directories of this program, offering the cards directory override.
-fn establish_directories(
-    environment: impl Fn(Variable) -> Option<OsString>,
-    filesystem: &impl DirectoryFilesystem,
-    cards_dir: Option<PathBuf>,
-) -> Result<Directories, CardFailure> {
-    Directories::establish(
-        environment,
-        filesystem,
-        CardsDirectoryOverride::Offered(cards_dir),
+    format!(
+        "{}{KEEPER} create {}",
+        directories.settings_for_the_keeper(network),
+        name.as_str()
     )
-    .map_err(CardFailure::Directories)
 }
 
 /// Fills the seed of a new key from a secure random source.
@@ -449,7 +209,6 @@ pub type SeedSource = Arc<dyn Fn(&mut [u8; SEED_BYTES]) + Send + Sync>;
 
 /// What is wrong with the card's key file, which the caller names before it, with the act that ends it where this program knows one.
 pub(super) fn key_file_refusal(
-    program: Program,
     problem: &SidecarError,
     directories: &Directories,
     network: &Handle,
@@ -464,7 +223,7 @@ pub(super) fn key_file_refusal(
             | InvalidSidecar::TooLongForAKey,
         )
         | SidecarError::CardHeld
-        | SidecarError::Io(_) => return problem.with_its_act(program, &key_file),
+        | SidecarError::Io(_) => return problem.with_its_act(&key_file),
         SidecarError::Invalid(InvalidSidecar::Missing) => format!("`{}`", card_file.display()),
         SidecarError::Invalid(
             InvalidSidecar::SeedNotThirtyTwoHexBytes | InvalidSidecar::PublicKeyDiffersFromCard,
@@ -472,8 +231,8 @@ pub(super) fn key_file_refusal(
     };
     format!(
         "{}: restore it from your backup, or move {files_in_the_way} to another place and make the card anew with `{}`, which the others then see as a new member",
-        problem.told_by(program),
-        card_making_command(program, directories, network, card)
+        problem,
+        card_making_command(directories, network, card)
     )
 }
 
@@ -634,7 +393,6 @@ pub struct Listing {
 ///
 /// Returns [`CardCommandError`] naming the directory that cannot be read.
 pub fn listing(
-    program: Program,
     filesystem: &impl CardRegistryReader,
     directories: &Directories,
     network: &Handle,
@@ -651,8 +409,8 @@ pub fn listing(
             }
             Err(fault) => passed_over.push_str(&tab_separated_line(&[&format!(
                 "not listed: {}: {}",
-                fault.told_by(program),
-                act_on_an_unusable_card(program, &fault, &file, filesystem, directories, network)
+                fault,
+                act_on_an_unusable_card(&fault, &file, filesystem, directories, network)
             )])),
         }
     }
@@ -664,7 +422,6 @@ pub fn listing(
 
 /// What a person does about the card file that cannot be used, by its fault.
 fn act_on_an_unusable_card(
-    program: Program,
     fault: &CardFailure,
     card_file: &Path,
     filesystem: &impl CardRegistryReader,
@@ -689,26 +446,13 @@ fn act_on_an_unusable_card(
         .is_ok_and(|stands| stands);
     format!(
         "{mend}, or move it to another place and run `{}`, which {}",
-        card_making_command(program, directories, network, &name),
+        card_making_command(directories, network, &name),
         if key_stands {
             "gives the key kept beside it a new card"
         } else {
             "makes a new member"
         }
     )
-}
-
-/// Returns one line per card of the network, in card name order.
-fn list_registry_cards(
-    filesystem: &impl CardRegistryReader,
-    directories: &Directories,
-    network: &Handle,
-) -> Result<String, CardFailure> {
-    let lines_by_card_name = described_cards(filesystem, directories, network)?
-        .into_iter()
-        .map(|card| card.description)
-        .collect::<Result<BTreeMap<_, _>, _>>()?;
-    Ok(lines_by_card_name.into_values().collect())
 }
 
 /// A card file with the name and the line of its card, or with what is wrong with it.
@@ -871,4 +615,429 @@ pub(crate) fn card_name_of(card_file: &Path) -> Result<Handle, HandleError> {
         .and_then(|stem| stem.to_str())
         .ok_or(HandleError::NotAHandle)
         .and_then(Handle::from_str)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    use estafette_trace::Variable;
+
+    use super::*;
+    use crate::dirs::CardsDirectoryOverride;
+    use crate::dirs::scratch::scratch_directory;
+    use crate::keys::render_public_key;
+
+    const NETWORK: &str = "acme";
+    /// More bytes than `create-card` reads of a key file in search of a key.
+    const MORE_THAN_A_KEY_FILE_IS_READ: usize = 5000;
+    const KEY_AMONG_OTHER_BYTES: &str = "the card's key file holds 64 or more hexadecimal characters, but not a key's 64 alone: leave in it the 64 characters of its key and nothing else, with at most one newline after them";
+    const KEY_FILE_TOO_LONG: &str = "the card's key file is 4096 bytes long or longer, too long to be a key: leave in it the 64 characters of its key and nothing else, with at most one newline after them";
+
+    /// What a creation said: the public key as `create` prints it, or why it was refused.
+    struct Outcome {
+        stdout: String,
+        stderr: String,
+    }
+
+    fn environment_under(
+        root: &Path,
+        cards_dir: Option<&Path>,
+    ) -> impl Fn(Variable) -> Option<OsString> {
+        let root = root.to_owned();
+        let cards_dir = cards_dir.map(|path| path.as_os_str().to_owned());
+        move |variable: Variable| match variable.name() {
+            "XDG_CONFIG_HOME" => Some(root.join("config").into_os_string()),
+            "XDG_DATA_HOME" => Some(root.join("data").into_os_string()),
+            "XDG_RUNTIME_DIR" => Some(root.join("runtime").into_os_string()),
+            "ESTAFETTE_CARDS_DIR" => cards_dir.clone(),
+            _ => None,
+        }
+    }
+
+    fn directories_under(
+        environment: impl Fn(Variable) -> Option<OsString>,
+        filesystem: &impl DirectoryFilesystem,
+    ) -> Directories {
+        Directories::establish(
+            environment,
+            filesystem,
+            CardsDirectoryOverride::Offered(None),
+        )
+        .unwrap()
+    }
+
+    fn create_in(directories: &Directories, name: &str, seed_byte: u8) -> Outcome {
+        let created = create_card_in_registry(
+            directories,
+            &OperatingSystemFilesystem::of_this_process().unwrap(),
+            &NETWORK.parse().unwrap(),
+            &name.parse().unwrap(),
+            |seed| seed.fill(seed_byte),
+        );
+        match created {
+            Ok(public_key) => Outcome {
+                stdout: format!("{}\n", render_public_key(&public_key)),
+                stderr: String::new(),
+            },
+            Err(refusal) => Outcome {
+                stdout: String::new(),
+                stderr: format!("{refusal}\n"),
+            },
+        }
+    }
+
+    fn create(root: &Path, name: &str, seed_byte: u8) -> Outcome {
+        let filesystem = OperatingSystemFilesystem::of_this_process().unwrap();
+        create_in(
+            &directories_under(environment_under(root, None), &filesystem),
+            name,
+            seed_byte,
+        )
+    }
+
+    fn list(root: &Path) -> Listing {
+        let filesystem = OperatingSystemFilesystem::of_this_process().unwrap();
+        let directories = directories_under(environment_under(root, None), &filesystem);
+        listing(&filesystem, &directories, &NETWORK.parse().unwrap()).unwrap()
+    }
+
+    fn public_key_of(seed_byte: u8) -> String {
+        render_public_key(&iroh::SecretKey::from_bytes(&[seed_byte; SEED_BYTES]).public())
+    }
+
+    struct CannedRegistry {
+        card_file: PathBuf,
+        card_text: String,
+    }
+
+    impl DirectoryFilesystem for CannedRegistry {
+        fn create_private_directory(&self, _path: &Path) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn user_id(&self) -> u32 {
+            0
+        }
+
+        fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
+            Ok(path.to_path_buf())
+        }
+    }
+
+    impl FileTextReader for CannedRegistry {
+        fn read_text(&self, path: &Path) -> io::Result<String> {
+            if path == self.card_file {
+                Ok(self.card_text.clone())
+            } else {
+                Err(io::ErrorKind::NotFound.into())
+            }
+        }
+
+        fn path_exists(&self, path: &Path) -> io::Result<bool> {
+            Ok(path == self.card_file)
+        }
+    }
+
+    impl CardRegistryReader for CannedRegistry {
+        fn read_directory(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+            if Some(path) == self.card_file.parent() {
+                Ok(vec![self.card_file.clone()])
+            } else {
+                Err(io::ErrorKind::NotFound.into())
+            }
+        }
+    }
+
+    #[test]
+    fn create_card_then_list_cards_shows_the_name_and_public_key_of_five_tools_decision_19() {
+        let root = scratch_directory("cards", "create_then_list");
+        let created = create(&root, "ana-card", 7);
+        assert_eq!(created.stdout, format!("{}\n", public_key_of(7)));
+        assert_eq!(created.stderr, "");
+
+        let listed = list(&root);
+        assert_eq!(listed.lines, format!("ana-card\t{}\n", public_key_of(7)));
+        assert_eq!(listed.passed_over, "");
+    }
+
+    #[test]
+    fn create_card_twice_refuses_and_keeps_the_first_card_of_spec_3_5() {
+        let root = scratch_directory("cards", "create_twice");
+        create(&root, "ana-card", 7);
+
+        let second = create(&root, "ana-card", 9);
+        assert_eq!(second.stdout, "");
+        assert_eq!(
+            second.stderr,
+            format!(
+                "{} already exists and was left as it is\n",
+                cards_file(&root, "ana-card.yaml").display()
+            )
+        );
+
+        let listed = list(&root);
+        assert_eq!(listed.lines, format!("ana-card\t{}\n", public_key_of(7)));
+    }
+
+    /// A file of the network's cards directory beneath a scratch root.
+    fn cards_file(root: &Path, file_name: &str) -> PathBuf {
+        root.join("data/estafette/cards")
+            .join(NETWORK)
+            .join(file_name)
+    }
+
+    /// The key file of `ana-card` with no card beside it, as a creation killed between the two leaves them.
+    fn key_left_without_its_card(root: &Path, seed_byte: u8) -> io::Result<PathBuf> {
+        create(root, "ana-card", seed_byte);
+        fs::rename(
+            cards_file(root, "ana-card.yaml"),
+            root.join("card-never-written"),
+        )?;
+        Ok(cards_file(root, "ana-card.key"))
+    }
+
+    #[test]
+    fn create_card_writes_the_card_of_a_key_that_stands_alone_and_leaves_the_key_of_session_handed_decision_19()
+     {
+        let root = scratch_directory("cards", "key_alone");
+        let key = key_left_without_its_card(&root, 7).unwrap();
+        let left = (fs::read(&key).unwrap(), fs::metadata(&key).unwrap().ino());
+
+        let completed = create(&root, "ana-card", 9);
+
+        assert_eq!(completed.stderr, "");
+        assert_eq!(completed.stdout, format!("{}\n", public_key_of(7)));
+        assert_eq!(
+            list(&root).lines,
+            format!("ana-card\t{}\n", public_key_of(7))
+        );
+        assert!(
+            (fs::read(&key).unwrap(), fs::metadata(&key).unwrap().ino()) == left,
+            "the key that stood was replaced"
+        );
+    }
+
+    #[test]
+    fn create_card_replaces_a_key_file_that_holds_no_key_of_session_handed_decision_19() {
+        let half_a_key = "7".repeat(31);
+        let no_key = "g".repeat(64);
+        for (case, left) in ["", &half_a_key, &no_key].into_iter().enumerate() {
+            let root = scratch_directory("cards", &format!("no_key_{case}"));
+            let key = key_left_without_its_card(&root, 7).unwrap();
+            fs::write(&key, left).unwrap();
+
+            let made = create(&root, "ana-card", 9);
+
+            assert_eq!(made.stderr, "", "{left:?}");
+            assert_eq!(made.stdout, format!("{}\n", public_key_of(9)), "{left:?}");
+            assert_eq!(
+                fs::read_to_string(&key).unwrap(),
+                format!("{}\n", "09".repeat(SEED_BYTES)),
+                "{left:?}"
+            );
+            assert_eq!(
+                list(&root).lines,
+                format!("ana-card\t{}\n", public_key_of(9)),
+                "{left:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn create_card_refuses_a_key_others_may_read_naming_it_and_leaves_its_mode_of_session_handed_decision_19()
+     {
+        for mode in [0o644, 0o640, 0o400] {
+            let root = scratch_directory("cards", &format!("loose_key_{mode:o}"));
+            let key = key_left_without_its_card(&root, 7).unwrap();
+            let left = fs::read(&key).unwrap();
+            fs::set_permissions(&key, fs::Permissions::from_mode(mode)).unwrap();
+
+            let refused = create(&root, "ana-card", 9);
+
+            assert_eq!(refused.stdout, "");
+            assert_eq!(
+                refused.stderr,
+                format!(
+                    "cannot use the key file {}, which stands without its card: the card's key file has permissions {mode:04o}; only 0600 is accepted: run `chmod 600 '{}'`\n",
+                    key.display(),
+                    key.display()
+                )
+            );
+            assert!(fs::read(&key).unwrap() == left, "the key was replaced");
+            assert_eq!(
+                fs::metadata(&key).unwrap().permissions().mode() & 0o777,
+                mode
+            );
+            assert!(!cards_file(&root, "ana-card.yaml").exists());
+        }
+    }
+
+    #[test]
+    fn create_card_names_once_a_directory_that_stands_at_the_key_files_name() {
+        let root = scratch_directory("cards", "directory_at_the_key");
+        let key = key_left_without_its_card(&root, 7).unwrap();
+        fs::rename(&key, key.with_extension("set-aside")).unwrap();
+        fs::create_dir(&key).unwrap();
+
+        let refused = create(&root, "ana-card", 9);
+
+        assert_eq!(
+            refused.stderr,
+            format!(
+                "cannot use the key file {}, which stands without its card: the card's key file is not a regular file\n",
+                key.display()
+            )
+        );
+    }
+
+    #[test]
+    fn create_card_keeps_a_file_whose_whole_key_other_bytes_surround_and_names_it_of_session_handed_decision_19()
+     {
+        let whole_key = "07".repeat(SEED_BYTES);
+        let (first_line, second_line) = whole_key.split_at(SEED_BYTES);
+        let marked_utf_16: Vec<u8> = format!("\u{feff}{whole_key}\r\n")
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let cases = [
+            (
+                format!("{whole_key}\r\n").into_bytes(),
+                KEY_AMONG_OTHER_BYTES,
+            ),
+            (
+                format!("{whole_key}\n\n").into_bytes(),
+                KEY_AMONG_OTHER_BYTES,
+            ),
+            (
+                format!("\n{whole_key}\n").into_bytes(),
+                KEY_AMONG_OTHER_BYTES,
+            ),
+            (
+                format!("{whole_key} the key of ana, moved here by hand\n").into_bytes(),
+                KEY_AMONG_OTHER_BYTES,
+            ),
+            (
+                format!("\n\n\n{whole_key}\n").into_bytes(),
+                KEY_AMONG_OTHER_BYTES,
+            ),
+            (
+                format!("\u{feff}{whole_key}\n").into_bytes(),
+                KEY_AMONG_OTHER_BYTES,
+            ),
+            (
+                format!("seed: {whole_key}\n").into_bytes(),
+                KEY_AMONG_OTHER_BYTES,
+            ),
+            (
+                format!("\"{whole_key}\"\n").into_bytes(),
+                KEY_AMONG_OTHER_BYTES,
+            ),
+            (format!("{whole_key}00").into_bytes(), KEY_AMONG_OTHER_BYTES),
+            (marked_utf_16, KEY_AMONG_OTHER_BYTES),
+            (
+                format!("{first_line}\n{second_line}\n").into_bytes(),
+                KEY_AMONG_OTHER_BYTES,
+            ),
+            (
+                format!("{}{whole_key}\n", " ".repeat(MORE_THAN_A_KEY_FILE_IS_READ)).into_bytes(),
+                KEY_FILE_TOO_LONG,
+            ),
+        ];
+        let mut told_otherwise = Vec::new();
+        for (case, (left, cause)) in cases.into_iter().enumerate() {
+            let root = scratch_directory("cards", &format!("noisy_key_{case}"));
+            let key = key_left_without_its_card(&root, 7).unwrap();
+            fs::write(&key, &left).unwrap();
+
+            let refused = create(&root, "ana-card", 9);
+
+            let expected = format!(
+                "cannot use the key file {}, which stands without its card: {cause}\n",
+                key.display()
+            );
+            let is_kept = fs::read(&key).unwrap() == left;
+            if refused.stderr != expected || !is_kept {
+                told_otherwise.push((case, is_kept, refused.stderr));
+            }
+        }
+        assert!(
+            told_otherwise.is_empty(),
+            "(case, the file is kept, what was told): {told_otherwise:#?}"
+        );
+    }
+
+    #[test]
+    fn list_cards_honors_the_cards_dir_variable_of_spec_3_3() {
+        let root = scratch_directory("cards", "variable_override");
+        let from_variable = root.join("from-variable");
+        let environment = environment_under(&root, Some(&from_variable));
+        let filesystem = OperatingSystemFilesystem::of_this_process().unwrap();
+        let directories = directories_under(environment, &filesystem);
+        let created = create_in(&directories, "ana-card", 7);
+        assert_eq!(created.stderr, "");
+        assert!(from_variable.join(NETWORK).join("ana-card.yaml").is_file());
+
+        let listed = listing(&filesystem, &directories, &NETWORK.parse().unwrap()).unwrap();
+        assert_eq!(listed.lines, format!("ana-card\t{}\n", public_key_of(7)));
+    }
+
+    #[test]
+    fn create_card_allows_the_reserved_operator_name_of_spec_3_13() {
+        let root = scratch_directory("cards", "operator_card");
+        let created = create(&root, "operator", 3);
+        assert_eq!(created.stderr, "");
+        assert_eq!(
+            list(&root).lines,
+            format!("operator\t{}\n", public_key_of(3))
+        );
+    }
+
+    #[test]
+    fn list_cards_prints_one_line_per_card_in_card_name_order() {
+        let root = scratch_directory("cards", "list_order");
+        for (index, name) in ["zed", "ana", "mid"].into_iter().enumerate() {
+            let seed_byte = u8::try_from(index + 10).unwrap();
+            assert_eq!(create(&root, name, seed_byte).stderr, "");
+        }
+        assert_eq!(
+            list(&root).lines,
+            format!(
+                "ana\t{}\nmid\t{}\nzed\t{}\n",
+                public_key_of(11),
+                public_key_of(12),
+                public_key_of(10)
+            )
+        );
+    }
+
+    /// What the listing says of a directory whose one card file is `ana.yaml` with the text.
+    fn list_canned_card(card_text: String) -> Listing {
+        let root = PathBuf::from("/nowhere-on-disk");
+        let registry = CannedRegistry {
+            card_file: root
+                .join("data/estafette/cards")
+                .join(NETWORK)
+                .join("ana.yaml"),
+            card_text,
+        };
+        let directories = directories_under(environment_under(&root, None), &registry);
+        listing(&registry, &directories, &NETWORK.parse().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn five_tools_decision_19_list_cards_refuses_no_card_for_the_handle_its_file_holds_or_lacks() {
+        for handle_line in ["handle: Not A Name\n", "handle: other\n", ""] {
+            let listed =
+                list_canned_card(format!("{handle_line}public_key: {}\n", public_key_of(21)));
+
+            assert_eq!(listed.passed_over, "", "{handle_line}");
+            assert_eq!(
+                listed.lines,
+                format!("ana\t{}\n", public_key_of(21)),
+                "{handle_line}"
+            );
+        }
+    }
 }

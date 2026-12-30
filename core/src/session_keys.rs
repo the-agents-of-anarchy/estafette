@@ -24,7 +24,7 @@ use crate::invite::digits_in_line;
 use crate::keeper::{Keeper, KeptMember, KeyHeldByAKeeper};
 use crate::keys::{HEX_CHARS_PER_KEY, parse_secret_key, render_key_bytes};
 use crate::note::Note;
-use crate::program::Program;
+use crate::program::{ESTAFETTE, KEEPER};
 use crate::refused_join::{KeyNotHad, NameInUse, RefusedJoin};
 use crate::session_start::MemberKeySource;
 use crate::sidecar::lock_within_the_retry_window;
@@ -253,9 +253,7 @@ impl fmt::Display for HandedKeyInvalid {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "`{KEY_VARIABLE}` holds no key: {text} are wanted, as `{} make-key` prints them. A public key, as `{} list` prints it, is no key to join with.",
-            Program::Estafette,
-            Program::Keeper,
+            "`{KEY_VARIABLE}` holds no key: {text} are wanted, as `{ESTAFETTE} make-key` prints them. A public key, as `{KEEPER} list` prints it, is no key to join with.",
             text = HandedKey::text_in_words()
         )
     }

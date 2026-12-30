@@ -21,22 +21,21 @@ use crate::invite::{
     INVITATION_PREFIX, InviteError, USE_THE_VERSION_THAT_PRINTED_IT, parse_invitation,
 };
 use crate::network_told::NetworkTold;
-use crate::program::{Program, ToldByAProgram};
 use estafette_trace::{Variable, network_named_by_the_variable};
 
 /// What to do about a text that is no whole invitation.
-fn put_the_whole_line(program: Program) -> String {
+fn put_the_whole_line() -> String {
     format!(
         "put the whole line there that {} prints where the network was made",
-        show_invitation_command(program, NETWORK_PLACEHOLDER)
+        show_invitation_command(NETWORK_PLACEHOLDER)
     )
 }
 
 /// What to hand over where the invitation gives a network nobody can join.
-fn hand_over_another(program: Program) -> String {
+fn hand_over_another() -> String {
     format!(
         "hand over an invitation that {} prints where the network was made",
-        show_invitation_command(program, NETWORK_PLACEHOLDER)
+        show_invitation_command(NETWORK_PLACEHOLDER)
     )
 }
 
@@ -182,27 +181,24 @@ impl From<InviteError> for InvitationRefused {
     }
 }
 
-impl ToldByAProgram for InvitationRefused {
-    fn tell(&self, program: Program, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl fmt::Display for InvitationRefused {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unreadable(refusal) => write!(
-                formatter,
-                "{}{}",
-                refusal.told_by(program),
-                invitation_from_a_file()
-            ),
+            Self::Unreadable(refusal) => {
+                write!(formatter, "{}{}", refusal, invitation_from_a_file())
+            }
             Self::Unusable(refusal) => write!(
                 formatter,
                 "{INVITATION_VARIABLE}: {}; {}{}",
-                refusal.told_by(program),
-                hand_over_another(program),
+                refusal,
+                hand_over_another(),
                 invitation_from_a_file()
             ),
             Self::UnusableConfiguration(refusal) => write!(
                 formatter,
                 "{}; {}{}",
-                refusal.told_by(program),
-                hand_over_another(program),
+                refusal,
+                hand_over_another(),
                 invitation_from_a_file()
             ),
             Self::OfAnotherName {
@@ -213,7 +209,7 @@ impl ToldByAProgram for InvitationRefused {
                 formatter,
                 "the invitation in {INVITATION_VARIABLE} is of another network than {named}: {}, or put into {INVITATION_VARIABLE} the one that {} prints, or unset {INVITATION_VARIABLE}{from_a_file}",
                 name_given.giving(invited),
-                show_invitation_command(program, named.as_str()),
+                show_invitation_command(named.as_str()),
                 named = named.as_str(),
                 from_a_file = invitation_from_a_file()
             ),
@@ -256,18 +252,18 @@ impl From<InviteError> for InvitationUnreadable {
     }
 }
 
-impl ToldByAProgram for InvitationUnreadable {
-    fn tell(&self, program: Program, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl fmt::Display for InvitationUnreadable {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::WrongPrefix => write!(
                 formatter,
                 "{INVITATION_VARIABLE} holds no invitation: the text must start with `{INVITATION_PREFIX}`; {}",
-                put_the_whole_line(program)
+                put_the_whole_line()
             ),
             Self::CutOrDamaged => write!(
                 formatter,
                 "{INVITATION_VARIABLE} holds no invitation: the text is cut short or damaged; {}",
-                put_the_whole_line(program)
+                put_the_whole_line()
             ),
             Self::OfAnotherVersion => write!(
                 formatter,
@@ -276,7 +272,7 @@ impl ToldByAProgram for InvitationUnreadable {
             Self::NoHost => write!(
                 formatter,
                 "the invitation in {INVITATION_VARIABLE} names no host, and sessions that share no machine meet through a host alone: where the network was made, make one with {}, and hand over the invitation it has then",
-                prepare_host_command(program, NETWORK_PLACEHOLDER)
+                prepare_host_command(NETWORK_PLACEHOLDER)
             ),
         }
     }
@@ -357,7 +353,7 @@ mod tests {
             ]
             .map(|text| {
                 let refusal = refused(&text);
-                format!("{} {refusal:?}", refusal.told_by(Program::Estafette))
+                format!("{refusal} {refusal:?}")
             })
         };
         let of_the_first_secret = refusals_of(0);

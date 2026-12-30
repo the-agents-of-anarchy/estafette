@@ -48,7 +48,7 @@ use crate::node::{
 };
 use crate::payload::{DescribedPayload, OpenedPayload, ZERO_MAC};
 use crate::peers::{Effect, Peer, WordsTaken};
-use crate::program::Program;
+use crate::program::ESTAFETTE;
 use crate::received_files::ReceivedFiles;
 use crate::refused_join::NameInUse;
 use crate::session_keys::{
@@ -582,11 +582,7 @@ impl NetworkSetup {
         let SessionNetwork { config, keeping } = network.into();
         let hosts = known_host_addresses(&config).map_err(Failure::Node)?;
         let placement = placement_of(&config, ChosenPlacement::default());
-        let listing_command = format!(
-            "{} {}",
-            Program::Estafette,
-            CommandOfAKeeper::ShowPeers.name()
-        );
+        let listing_command = format!("{ESTAFETTE} {}", CommandOfAKeeper::ShowPeers.name());
         Ok(Self {
             network: Network::new(config, keeping).map_err(Failure::Node)?,
             hosts,

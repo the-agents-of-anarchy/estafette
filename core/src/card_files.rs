@@ -19,7 +19,6 @@ use crate::dirs::{
 };
 use crate::errors::{CardsKeptAway, DoctorCommand, kept_from_a_member_message};
 use crate::handle::Handle;
-use crate::program::Program;
 use crate::refused_join::{NameInUse, NoMember, RefusedJoin};
 use crate::session_keys::KeySource;
 use crate::sidecar::{self, HeldSidecar, SidecarError};
@@ -27,7 +26,6 @@ use crate::sidecar::{self, HeldSidecar, SidecarError};
 /// Where a session gets the key of a name, new or kept, and what the others are shown with it.
 #[derive(Clone)]
 pub struct CardFiles {
-    told_by: Program,
     directories: Directories,
     network: Handle,
     filesystem: OperatingSystemFilesystem,
@@ -38,14 +36,12 @@ impl CardFiles {
     /// The card files of the network in the directories, their refusals told by the program, a new key made of a seed from the source.
     #[must_use]
     pub const fn new(
-        told_by: Program,
         directories: Directories,
         network: Handle,
         filesystem: OperatingSystemFilesystem,
         fill_seed: SeedSource,
     ) -> Self {
         Self {
-            told_by,
             directories,
             network,
             filesystem,
@@ -112,7 +108,7 @@ impl CardFiles {
         NoMember::NotMade {
             reason: kept_from_a_member_message(
                 name,
-                &refusal.with_its_act(self.told_by, &self.directories, &self.filesystem),
+                &refusal.with_its_act(&self.directories, &self.filesystem),
             ),
         }
     }
@@ -221,7 +217,7 @@ impl CardFiles {
             (self.fill_seed)(seed);
         })?
         .err()
-        .and_then(|failure| failure.kept_away(self.told_by, &self.directories, &self.filesystem))
+        .and_then(|failure| failure.kept_away(&self.directories, &self.filesystem))
         .map(|kept_away| NoMember::CardsOutOfReach {
             name: name.clone(),
             kept_away,

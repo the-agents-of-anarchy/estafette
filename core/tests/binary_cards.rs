@@ -216,7 +216,7 @@ fn binary_make_key_with_standard_output_closed_or_full_fails_and_writes_the_key_
 }
 
 #[test]
-fn binary_help_of_make_key_says_who_holds_the_key_and_where_it_goes_and_lists_it_after_create_card_of_a_key_is_handed_in_decision_4()
+fn binary_help_of_make_key_says_who_holds_the_key_and_where_it_goes_of_a_key_is_handed_in_decision_4()
  {
     let root = common::scratch_root(SCRATCH_PREFIX, "make_key_help").unwrap();
     let help_told = |arguments: &[&str]| {
@@ -228,13 +228,6 @@ fn binary_help_of_make_key_says_who_holds_the_key_and_where_it_goes_and_lists_it
     let long = help_told(&[MAKE_KEY, "--help"]);
 
     let about = "Print a new key for ESTAFETTE_KEY; whoever has it is that member";
-    let listed: Vec<&str> = commands_listed_in(&program).collect();
-    assert!(
-        listed
-            .windows(2)
-            .any(|pair| pair == ["create-card", MAKE_KEY]),
-        "{listed:?}"
-    );
     assert!(program.contains(about), "{program}");
     assert!(short.starts_with(&format!("{about}\n\nUsage: ")), "{short}");
     assert!(
@@ -263,6 +256,73 @@ fn binary_usage_error_exits_two_of_spec_3_13() {
         "{}",
         stderr_text(&unknown_command)
     );
+}
+
+/// Each command that a person once typed to estafette, beside the one of the keeper that took its place.
+const TAKEN_BY_THE_KEEPER: [(&[&str], &str); 10] = [
+    (&["create-card"], "create <name>"),
+    (&["list-cards"], "list"),
+    (&["network"], "network --help"),
+    (&["network", "create"], "network create <network>"),
+    (&["network", "join"], "network join '<invitation>'"),
+    (
+        &["network", "add-host"],
+        "network add-host <network> '<host address line>'",
+    ),
+    (
+        &["network", "show-invitation"],
+        "network show-invitation <network>",
+    ),
+    (
+        &["network", "show-owner-key"],
+        "network show-owner-key <network>",
+    ),
+    (
+        &["network", "prepare-host"],
+        "network prepare-host <network> '<domain>'",
+    ),
+    (
+        &["network", "certify"],
+        "network certify <network> '<host address line>'",
+    ),
+];
+
+#[test]
+fn binary_refuses_each_command_that_the_keeper_has_taken_by_the_name_it_has_there_of_the_program_keeps_no_identity_file_point_8()
+ {
+    let root = common::scratch_root(SCRATCH_PREFIX, "taken_by_the_keeper").unwrap();
+    for (typed, of_the_keeper) in TAKEN_BY_THE_KEEPER {
+        for further in [
+            &[][..],
+            &["--help"],
+            &["acme", "anna"],
+            &["what-was-handed"],
+        ] {
+            let refused = run_binary(&root, &[typed, further].concat()).unwrap();
+
+            assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{typed:?}");
+            assert_eq!(refused.stdout, Vec::<u8>::new(), "{typed:?} {further:?}");
+            assert_eq!(
+                stderr_text(&refused),
+                format!(
+                    "`estafette {}` is a command of the keeper now: `estafette-keeper {of_the_keeper}`\n",
+                    typed.join(" ")
+                ),
+                "{further:?}"
+            );
+        }
+    }
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    let help = run_binary(&root, &["--help"]).unwrap();
+    let listed = String::from_utf8(help.stdout).unwrap();
+    let taken: Vec<&str> = commands_listed_in(&listed)
+        .filter(|command| {
+            TAKEN_BY_THE_KEEPER
+                .iter()
+                .any(|(typed, _)| typed[0] == *command)
+        })
+        .collect();
+    assert_eq!(taken, Vec::<&str>::new());
 }
 
 const LEFTOVER_PREFIX: &str = "estafette-scratch-root-leftover";
@@ -597,13 +657,7 @@ fn binary_no_help_of_any_command_calls_a_member_a_handle_of_five_tools_decision_
         }
         read.push(command.join(" "));
     }
-    for command in [
-        "show-peers",
-        "tail",
-        "test-send",
-        "doctor",
-        "network create",
-    ] {
+    for command in ["show-peers", "tail", "test-send", "doctor", "make-network"] {
         assert!(read.iter().any(|found| found == command), "{read:?}");
     }
 }

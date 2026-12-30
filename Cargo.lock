@@ -852,6 +852,7 @@ name = "estafette-keeper"
 version = "0.6.0"
 dependencies = [
  "clap",
+ "data-encoding",
  "estafette",
  "estafette-private-entry",
  "estafette-trace",

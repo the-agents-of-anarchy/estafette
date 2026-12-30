@@ -15,7 +15,7 @@ use crate::cli::handed::INVITATION_VARIABLE;
 use crate::config::ConfigError;
 use crate::dirs::{Directories, closed_directory_above};
 use crate::handle::Handle;
-use crate::program::Program;
+use crate::program::network_command;
 use estafette_trace::Variable;
 
 /// Who names the network, judged whole before any file is looked at.
@@ -97,7 +97,7 @@ impl fmt::Display for InvitedAndNotHere {
             None => write!(
                 formatter,
                 "network {network} has no file here, only the invitation to it in {INVITATION_VARIABLE}: {} keeps it here",
-                Program::Keeper.network_command(&format!("join \"${INVITATION_VARIABLE}\""))
+                network_command(&format!("join \"${INVITATION_VARIABLE}\""))
             ),
             Some(closed) => write!(
                 formatter,

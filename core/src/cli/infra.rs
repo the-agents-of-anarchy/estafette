@@ -54,7 +54,7 @@ use crate::node::{
     snapshot_due_after, taken_without_a_row_record,
 };
 use crate::payload::{DescribedPayload, OpenedPayload, ZERO_MAC, ZERO_SIGNATURE};
-use crate::program::Program;
+use crate::program::{ESTAFETTE, KEEPER, network_command};
 use crate::session_start::SessionNetwork;
 use crate::wire::{
     self, Addr, HostAddr, Infrastructure, IntroduceAck, MAX_RELAY_URL_BYTES, Message, Payload,
@@ -86,7 +86,7 @@ pub(super) fn start_from_the_hosts_files(network: &str, domain: &str) -> String 
     format!(
         "`{}={network} {} run {RUN_INFRASTRUCTURE_COMMAND} <bind IP> {domain}`, with `--behind-proxy <port>` if it had that",
         Variable::Network,
-        Program::Keeper
+        KEEPER
     )
 }
 
@@ -99,7 +99,7 @@ pub(super) fn behind_proxy_long_help() -> String {
 
 /// The command that certifies the host of that address line for the network, as it is typed.
 fn certify_command(network: &str, host_line: &str) -> String {
-    Program::Keeper.network_command(&format!("certify {network} '{host_line}'"))
+    network_command(&format!("certify {network} '{host_line}'"))
 }
 
 /// Reads the port a proxy is told to send to, which is never 0.
@@ -381,7 +381,7 @@ impl fmt::Display for Failure {
                         formatter,
                         "{path}: the certificate is not the network owner's signature of this host's node id. If the host ran with another key before, put {} back from your backup, or move both files away and start the host from its setup line with `{program} {RUN_PREPARED_HOST_COMMAND} <bind IP>`: with the key it has now it is a new host to the members. To go on with this key, {remedy}",
                         key_file.display(),
-                        program = Program::Estafette
+                        program = ESTAFETTE
                     ),
                 }
             }

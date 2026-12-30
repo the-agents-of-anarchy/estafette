@@ -17,7 +17,7 @@ use crate::event::ExitStatus;
 use crate::handle::Handle;
 use crate::invite::digits_in_line;
 use crate::keys::{parse_secret_key, render_key_bytes};
-use crate::program::{Program, ToldByAProgram};
+use crate::program::{create_network_command, join_network_command, network_command};
 
 /// The guide's section that brings the owner key to a machine that lacks it.
 const GUIDE_SECTION_ON_ANOTHER_MACHINES_HOST: &str = "#prepare-a-host-on-another-machine";
@@ -67,9 +67,8 @@ impl HandedValues {
     }
 }
 
-/// What a network command works with beside its own words: the program it is typed to, the files of this machine and what the environment hands it.
+/// What a network command works with beside its own words: the files of this machine and what the environment hands it.
 pub(super) struct NetworkSources<'machine> {
-    pub(super) typed_to: Program,
     pub(super) directories: &'machine Directories,
     pub(super) handed: HandedValues,
 }
@@ -84,32 +83,32 @@ pub(super) enum HandedRefused {
     OwnerKeyDiffers { path: PathBuf },
 }
 
-impl ToldByAProgram for HandedRefused {
-    fn tell(&self, program: Program, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl fmt::Display for HandedRefused {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoOwnerKey { network } => write!(
                 formatter,
                 "network {name} has no owner key file here: put in {OWNER_KEY_VARIABLE} the line that {show_it} prints where the network was made, or wherever else that file is kept{from_a_file}",
                 name = network.as_str(),
-                show_it = show_owner_key_command(program, network),
+                show_it = show_owner_key_command(network),
                 from_a_file = owner_key_from_a_file()
             ),
             Self::NoNetwork { network } => write!(
                 formatter,
                 "network {name} has no configuration file here: put in {INVITATION_VARIABLE} the invitation that {show_it} prints where the network is, or join it here with {join_it}, or make a new one with {make_it}{from_a_file}",
                 name = network.as_str(),
-                show_it = show_invitation_command(program, network.as_str()),
-                join_it = program.join_network_command(),
-                make_it = program.create_network_command(network.as_str()),
+                show_it = show_invitation_command(network.as_str()),
+                join_it = join_network_command(),
+                make_it = create_network_command(network.as_str()),
                 from_a_file = invitation_from_a_file()
             ),
             Self::NotAnOwnerLine { network } => write!(
                 formatter,
                 "{OWNER_KEY_VARIABLE} holds no owner key: copy the whole line again that {} prints, `{OWNER_LINE_PREFIX}` and 64 lowercase hexadecimal characters{}",
-                show_owner_key_command(program, network),
+                show_owner_key_command(network),
                 owner_key_from_a_file()
             ),
-            Self::Invitation(refusal) => refusal.tell(program, formatter),
+            Self::Invitation(refusal) => write!(formatter, "{refusal}"),
             Self::OwnerKeyDiffers { path } => write!(
                 formatter,
                 "{OWNER_KEY_VARIABLE} holds another key than {}: unset {OWNER_KEY_VARIABLE}, since the file wins; nothing was written",
@@ -145,13 +144,13 @@ impl From<InvitationRefused> for Failure {
 }
 
 /// The command that prints the owner key of the network, as it is typed.
-fn show_owner_key_command(program: Program, network: &Handle) -> String {
-    program.network_command(&format!("show-owner-key {}", network.as_str()))
+fn show_owner_key_command(network: &Handle) -> String {
+    network_command(&format!("show-owner-key {}", network.as_str()))
 }
 
 /// The command that prints the invitation of the network, as it is typed.
-pub(super) fn show_invitation_command(program: Program, network: &str) -> String {
-    program.network_command(&format!("show-invitation {network}"))
+pub(super) fn show_invitation_command(network: &str) -> String {
+    network_command(&format!("show-invitation {network}"))
 }
 
 /// The owner key as the one line it is handed in.

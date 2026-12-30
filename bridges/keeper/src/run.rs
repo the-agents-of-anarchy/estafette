@@ -9,7 +9,7 @@ use std::process::Command;
 
 use estafette::cli::keeper::CommandOfAKeeper;
 use estafette::keeper::KEEPER_FLAG;
-use estafette::program::Program;
+use estafette::program::ESTAFETTE;
 use estafette_trace::Variable;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
@@ -91,12 +91,11 @@ pub enum NotRun {
 
 impl fmt::Display for NotRun {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let name = Program::Estafette;
         match self {
             Self::NoEstafette { beside, searched } => {
                 write!(
                     formatter,
-                    "found no program `{name}`: neither beside this one, in {}, nor in a directory of {}",
+                    "found no program `{ESTAFETTE}`: neither beside this one, in {}, nor in a directory of {}",
                     beside.display(),
                     Variable::SearchPath
                 )?;
@@ -123,7 +122,7 @@ impl ProgramsHere {
         let beside = self.own.parent().unwrap_or(&self.own);
         std::iter::once(beside)
             .chain(self.searched.iter().map(PathBuf::as_path))
-            .map(|directory| directory.join(Program::Estafette.name()))
+            .map(|directory| directory.join(ESTAFETTE))
             .find(|program| (self.is_program)(program))
             .ok_or_else(|| NotRun::NoEstafette {
                 beside: beside.to_owned(),
@@ -190,7 +189,7 @@ impl NotRun {
     /// The failure to start estafette before it was looked for.
     pub fn not_looked_for(source: io::Error) -> Self {
         Self::NotStarted {
-            program: Program::Estafette.name().into(),
+            program: ESTAFETTE.into(),
             source,
         }
     }

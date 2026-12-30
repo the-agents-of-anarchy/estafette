@@ -9,7 +9,6 @@ use estafette::crypto::NetworkKeys;
 use estafette::dirs::Directories;
 use estafette::invite::{parse_invitation, render_host_line};
 use estafette::keys::{render_network_secret, render_public_key};
-use estafette::program::{Program, ToldByAProgram};
 use estafette::wire::{self, HostAddr, Invitation, SignatureBytes, Version, WireRelayUrl};
 use iroh::{EndpointAddr, EndpointId, TransportAddr};
 use iroh_gossip::TopicId;
@@ -112,7 +111,7 @@ impl LiveNetwork {
         let configuration = self
             .configuration_through(&self.invitation.hosts)
             .validated_text(Path::new(KEPT_CONFIGURATION_NAME))
-            .map_err(|refusal| io::Error::other(refusal.told_by(Program::Estafette).to_string()))?;
+            .map_err(|refusal| io::Error::other(refusal.to_string()))?;
         let invitation = self.kept_files_policy.invitation()?;
         KeptSecrets::of_server_member(&configuration, invitation)
     }

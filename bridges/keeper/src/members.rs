@@ -10,7 +10,6 @@ use estafette::clock::RuntimeClock;
 use estafette::dirs::{Directories, OperatingSystemFilesystem};
 use estafette::event::RefusedJoin;
 use estafette::handle::Handle;
-use estafette::program::Program;
 use estafette::sidecar::HeldSidecar;
 use iroh::PublicKey;
 use tokio::runtime::Runtime;
@@ -45,7 +44,6 @@ impl Members {
         fill_seed: &SeedSource,
     ) -> Self {
         Self(CardFiles::new(
-            Program::Keeper,
             directories,
             network,
             filesystem,

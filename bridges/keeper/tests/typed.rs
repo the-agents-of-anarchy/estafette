@@ -934,26 +934,6 @@ mod typed_to_the_keeper {
     const SOURCES_OF_THE_KEEPER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
     /// How a string spells a command of whatever name with the name of one program.
     const ANY_COMMAND_OF_ONE_PROGRAM: [&str; 2] = ["estafette {", "estafette-keeper "];
-    /// How a source says that estafette is the one who tells, but for the arm of a match on who tells.
-    const ESTAFETTE_TELLS: &str = "Program::Estafette";
-    const ARM_OF_WHO_TELLS: &str = "Program::Estafette =>";
-    /// Where estafette alone tells a sentence, and how often: a new place is one that the keeper never prints, or takes the program from its caller.
-    const TOLD_BY_ESTAFETTE_ALONE: [(&str, usize); 13] = [
-        ("bridges/keeper/src/main.rs", 1),
-        ("bridges/keeper/src/run.rs", 3),
-        ("core/src/cli/cards.rs", 1),
-        ("core/src/cli/host_setup.rs", 2),
-        ("core/src/cli/infra.rs", 1),
-        ("core/src/cli/keeper.rs", 1),
-        ("core/src/cli/network.rs", 2),
-        ("core/src/cli/observer.rs", 1),
-        ("core/src/errors.rs", 1),
-        ("core/src/main.rs", 3),
-        ("core/src/session_keys.rs", 1),
-        ("core/src/trace/mod.rs", 1),
-        ("core/trace/src/run.rs", 1),
-    ];
-
     /// The lines of the source that are shipped: neither its comments nor its own tests, which stand at its end.
     fn shipped_lines_of(source: &str) -> impl Iterator<Item = &str> {
         source
@@ -1004,31 +984,6 @@ mod typed_to_the_keeper {
                 }
             }
         }
-    }
-
-    #[test]
-    fn estafette_alone_is_named_as_the_teller_only_where_the_keeper_tells_nothing() {
-        let repository = fs::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).unwrap();
-        let mut places: Vec<(String, usize)> = SOURCES_OF_THE_SENTENCES
-            .iter()
-            .flat_map(|directory| sources_beneath(directory))
-            .map(|(path, source)| {
-                let told = shipped_lines_of(&source)
-                    .filter(|line| !line.contains(ARM_OF_WHO_TELLS))
-                    .map(|line| line.matches(ESTAFETTE_TELLS).count())
-                    .sum();
-                let path = fs::canonicalize(path).unwrap();
-                let from_the_root = path.strip_prefix(&repository).unwrap();
-                (from_the_root.display().to_string(), told)
-            })
-            .filter(|(_path, told)| *told > 0)
-            .collect();
-        places.sort();
-
-        assert_eq!(
-            places,
-            TOLD_BY_ESTAFETTE_ALONE.map(|(path, told)| (path.to_owned(), told))
-        );
     }
 
     const HELP_OF_LIST: &str = "List the members kept here, one a line: the name and the public key, separated by a tab; a card that cannot be used is passed over, and standard error tells what is wrong with it and what to do

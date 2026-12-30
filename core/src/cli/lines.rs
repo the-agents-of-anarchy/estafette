@@ -1,15 +1,15 @@
 use crate::handle::Handle;
-use crate::program::Program;
+use crate::program::KEEPER;
 
 const FIELD_SEPARATOR: char = '\t';
 const LINE_END: &str = "\n";
 /// Stands in a printed command for the host address line the reader has to supply.
 pub(super) const HOST_LINE_PLACEHOLDER: &str = "<host address line>";
 
-/// The command that adds a host to the network's file by the line the host prints.
-pub(super) fn add_host_command(program: Program, network: &Handle) -> String {
+/// The keeper's command that adds a host to the network's file by the line the host prints.
+pub(super) fn add_host_command(network: &Handle) -> String {
     format!(
-        "{program} network add-host {} '{HOST_LINE_PLACEHOLDER}'",
+        "{KEEPER} network add-host {} '{HOST_LINE_PLACEHOLDER}'",
         network.as_str()
     )
 }

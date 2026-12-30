@@ -14,7 +14,6 @@ use estafette::dirs::{DirectoriesError, FileTextReader, ProcessUserUnknown};
 use estafette::event::{CLOCK_BEFORE_UNIX_EPOCH, ErrorCode, kept_from_a_member_message};
 use estafette::handle::Handle;
 use estafette::keeper::{HELD_STATUS, REFUSED_STATUS};
-use estafette::program::{Program, ToldByAProgram};
 use estafette_trace::MisplacedSecretLine;
 
 use crate::members::MemberRefused;
@@ -84,10 +83,10 @@ impl fmt::Display for Refusal {
             Self::Directories(source) => source.fmt(formatter),
             Self::Member(source) => source.fmt(formatter),
             Self::MemberMisnamed(source) | Self::NetworkMisnamed(source) => source.fmt(formatter),
-            Self::NetworkNotSettled(source) => source.tell(Program::Keeper, formatter),
-            Self::NetworkFile(source) => source.tell(Program::Keeper, formatter),
+            Self::NetworkNotSettled(source) => write!(formatter, "{source}"),
+            Self::NetworkFile(source) => write!(formatter, "{source}"),
             Self::MembersUnreadable(source) => source.fmt(formatter),
-            Self::MembersUnlisted(source) => source.tell(Program::Keeper, formatter),
+            Self::MembersUnlisted(source) => write!(formatter, "{source}"),
             Self::OfAnotherNetwork(network) => write!(
                 formatter,
                 "The text on the standard input is of another network than `{}` here, so it was not kept.",
@@ -154,7 +153,7 @@ impl Refusal {
     fn with_its_act(&self, disk: &impl FileTextReader) -> String {
         match self {
             Self::NetworkNotSettled(source) => source.with_its_act(disk),
-            Self::NetworkFile(source) => source.with_its_act(Program::Keeper, disk),
+            Self::NetworkFile(source) => source.with_its_act(disk),
             Self::MisplacedSecretLine(_)
             | Self::NetworkMisnamed(_)
             | Self::ProcessUser(_)
