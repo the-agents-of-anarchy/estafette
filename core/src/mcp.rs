@@ -2279,7 +2279,7 @@ pub mod tests {
     use crate::keys::render_public_key;
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, INTRODUCE_KIND, MOMENT, REQUEST_SENT, SPEC_STATE_SNAPSHOT_INTERVAL,
-        counters_snapshot_one_interval_on, was_taken_at,
+        UNANSWERED_RESET_CODE_ON_THE_WIRE, counters_snapshot_one_interval_on, was_taken_at,
     };
     use crate::net::endpoint::tests::QUIC_IDLE_TIMEOUT;
     use crate::net::endpoint::{DIRECT_ALPN, StartedRouter};
@@ -2316,8 +2316,6 @@ pub mod tests {
     const FIRST_PROCESS_ID: u32 = 41;
     const SECOND_PROCESS_ID: u32 = 42;
     const NOT_A_KEY: &str = "not a key";
-    /// The code of the wire by which a member resets the stream of a request that it does not answer.
-    const UNANSWERED_RESET_CODE: u32 = 3;
     const MILLISECONDS_A_SECOND: u64 = 1000;
     /// The zone every server of these tests is told is its machine's.
     const TEST_ZONE_OFFSET: &str = "+05:30";
@@ -8245,9 +8243,16 @@ cat \"$key\" && echo && exec cat > /dev/null",
 
         /// Takes one request whole over amy's connection and refuses it unread, as a member refuses one that its version does not know or that comes as it stops.
         async fn refuses_a_request(&self, connection: &iroh::endpoint::Connection) {
-            let (mut send, mut recv) = connection.accept_bi().await.unwrap();
-            let _unread = recv.read_to_end(WIRE_LIMIT_BYTES).await.unwrap();
-            send.reset(UNANSWERED_RESET_CODE.into()).unwrap();
+            let request = async {
+                let (send, mut recv) = connection.accept_bi().await.unwrap();
+                let _unread = recv.read_to_end(WIRE_LIMIT_BYTES).await.unwrap();
+                send
+            };
+            let mut send = answered_within(RESPONSE_WAIT, "a whole request of amy", request)
+                .await
+                .or_fail_the_test();
+            send.reset(UNANSWERED_RESET_CODE_ON_THE_WIRE.into())
+                .unwrap();
         }
 
         /// Acknowledges the Message on the stream, and returns once amy's side has taken the whole acknowledgement.

@@ -2617,7 +2617,8 @@ pub(crate) mod tests {
     const UNSUPPORTED_VERSION: u8 = 2;
     const SPEC_RESET_CODE_OVER_WIRE_LIMIT: u32 = 1;
     const READ_TIMEOUT_RESET_CODE_ON_THE_WIRE: u32 = 2;
-    const UNANSWERED_RESET_CODE_ON_THE_WIRE: u32 = 3;
+    /// The code, as the wire has it, by which a member resets the stream of a request that it does not answer.
+    pub const UNANSWERED_RESET_CODE_ON_THE_WIRE: u32 = 3;
     const SPEC_SERVER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
     async fn raw_connection(rig: &Rig) -> Connection {
