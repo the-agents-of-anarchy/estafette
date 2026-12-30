@@ -1,3 +1,8 @@
+#![expect(
+    clippy::disallowed_methods,
+    reason = "here a host's own key and certificate are placed"
+)]
+
 use std::fmt;
 use std::io;
 use std::net::IpAddr;

@@ -1,5 +1,7 @@
 //! The key of a session's member in the three forms it comes in, kept by a keeper, handed to the process itself or made for this run alone, and the lock by which any of them has one session on this machine.
 
+#![expect(clippy::disallowed_methods, reason = "here the lock of a key stands")]
+
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{File, FileTimes, OpenOptions, TryLockError};

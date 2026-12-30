@@ -1,3 +1,5 @@
+#![expect(clippy::disallowed_methods, reason = "here the traces are written")]
+
 use std::fs::{self, File};
 use std::io;
 use std::path::Path;

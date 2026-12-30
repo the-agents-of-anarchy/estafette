@@ -5,6 +5,7 @@ import 'temporary-directory-of-the-tests.just'
 
 heavy_evidence_script := source_directory() + '/heavy-evidence.py'
 no_test_sleeps_script := source_directory() + '/no-test-sleeps.py'
+no_identity_files_script := source_directory() + '/no-identity-files.py'
 audit_lock_script := source_directory() + '/audit-lock.py'
 test_parts_script := source_directory() + '/test-parts.py'
 every_test := "--workspace --features estafette/relay"
@@ -25,7 +26,7 @@ claude_session_variables := "ESTAFETTE_ACCEPTANCE_CLAUDE_SOCKET ESTAFETTE_ACCEPT
 [group('verify')]
 check: check-light check-installer check-heavy (check-peers-here built_keeper) (check-pi-here built_binary)
 
-[doc("The light gate, run by the commit hook on every source commit: format check, then the refusal of a sleep in test code, then clippy over every target with and without relay, warnings denied, then clippy over the programs alone, refusing a read of the environment past the one list; stops at the first failure; where ESTAFETTE_CHECKS_RUN_AT is github, runs so at GitHub and not here, by `just at-github check-light`, which says what it reads, pushes and refuses")]
+[doc("The light gate, run by the commit hook on every source commit: format check, then the refusal of a sleep in test code, then the refusal of a file in core/ that says who somebody is, then clippy over every target with and without relay, warnings denied, then clippy over the programs alone, refusing a read of the environment past the one list and a way to a file outside the modules that have one; stops at the first failure; where ESTAFETTE_CHECKS_RUN_AT is github, runs so at GitHub and not here, by `just at-github check-light`, which says what it reads, pushes and refuses")]
 [group('verify')]
 [no-exit-message]
 check-light: (where-checks-run "check-light" "check-light-here")
@@ -38,7 +39,7 @@ where-checks-run recipe_at_github recipe_here *arguments_here:
     @if [[ "${ESTAFETTE_CHECKS_RUN_AT:-}" == github ]]; then {{ just_executable() }} at-github "$1"; else {{ just_executable() }} "gate::$2" "${@:3}"; fi
 
 [private]
-check-light-here: fmt-check no-test-sleeps clippy clippy-relay clippy-environment
+check-light-here: fmt-check no-test-sleeps no-identity-files clippy clippy-relay clippy-environment
 
 [doc("Run install.sh against a stand-in release in a scratch home, with no network, and fail unless it names the right shell file for the PATH line")]
 [group('verify')]
@@ -100,6 +101,11 @@ fmt-check:
 no-test-sleeps:
     @python3 -I {{ quote(no_test_sleeps_script) }}
 
+[doc("Fail, printing each line, when a source of a package of core/, its tests beside it included and core/tests/ not, names a network's file, an owner's key, a card file or the key beside a card, or takes leave to open a file outside the modules that write what estafette writes: traces with their salt, the sockets of the inbox, the lock of a key, the files that arrived, and a host's own key, certificate and counter; the script holds the list, and `clippy-environment` refuses the opening itself wherever no leave stands")]
+[group('verify')]
+no-identity-files:
+    @python3 -I {{ quote(no_identity_files_script) }}
+
 [doc("Clippy over every target, warnings denied")]
 [group('verify')]
 clippy:
@@ -115,20 +121,20 @@ clippy-relay:
 clippy-lab:
     cargo clippy --all-targets --features lab -- -D warnings
 
-[doc("Clippy over every library and binary without its tests, without the relay feature and then with it, as the programs ship, refusing each method that clippy.toml disallows: a read of an environment variable past estafette_trace::process_variable, by the standard library or by a method of a library that reads one; and in bridges/keeper/ each that its own clippy.toml disallows beside those: a way to a file, a directory or a clock outside its main.rs")]
+[doc("Clippy over every library and binary without its tests, without the relay feature and then with it, as the programs ship, refusing each method that clippy.toml disallows: a read of an environment variable past estafette_trace::process_variable, by the standard library or by a method of a library that reads one; and in bridges/keeper/ each that its own clippy.toml disallows beside those: a way to a file, a directory or a clock outside its main.rs; and in core/ each that its own disallows: a way to a file or a directory where no leave stands")]
 [group('verify')]
-clippy-environment: keeper-clippy-holds-the-workspaces
+clippy-environment: (clippy-holds-the-workspaces "bridges/keeper/clippy.toml") (clippy-holds-the-workspaces "core/clippy.toml")
     cargo clippy --lib --bins -- -D warnings -D clippy::disallowed_methods
     cargo clippy --lib --bins --features relay -- -D warnings -D clippy::disallowed_methods
 
-[doc("Fail, printing each, when a line of clippy.toml is missing from bridges/keeper/clippy.toml, which clippy reads for that package in place of the workspace's")]
+[doc("Fail, printing each, when a line of clippy.toml is missing from the clippy.toml of a package, which clippy reads for it in place of the workspace's")]
 [private]
-keeper-clippy-holds-the-workspaces:
+clippy-holds-the-workspaces of_a_package:
     #!/usr/bin/env bash
     set -uo pipefail
-    grep -Fxv -f bridges/keeper/clippy.toml clippy.toml >&2
+    grep -Fxv -f {{ quote(of_a_package) }} clippy.toml >&2
     case $? in
-        0) echo "bridges/keeper/clippy.toml lacks these lines of clippy.toml" >&2; exit 1 ;;
+        0) printf '%s lacks these lines of clippy.toml\n' {{ quote(of_a_package) }} >&2; exit 1 ;;
         1) ;;
         *) exit 2 ;;
     esac

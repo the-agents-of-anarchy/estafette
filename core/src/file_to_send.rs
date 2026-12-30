@@ -1,5 +1,10 @@
 //! A file as its sender reads it: opened once, judged by what was opened, and refused with what to do.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "here the file that a member sends is read, by the path it was handed"
+)]
+
 use std::ffi::OsStr;
 use std::fmt;
 use std::io::{self, Read};

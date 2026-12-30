@@ -1,5 +1,10 @@
 //! Where a file that arrived is kept, and that it stands there whole or not at all.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "here the files that arrived are kept"
+)]
+
 use std::io;
 use std::path::{Path, PathBuf};
 

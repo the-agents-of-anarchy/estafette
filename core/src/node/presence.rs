@@ -2283,7 +2283,6 @@ pub(super) mod tests {
     fn directories_in(root: &Path) -> Directories {
         let base = root.to_owned();
         let environment = move |variable: Variable| match variable.name() {
-            "XDG_CONFIG_HOME" => Some(base.join("c").into_os_string()),
             "XDG_DATA_HOME" => Some(base.join("d").into_os_string()),
             "XDG_RUNTIME_DIR" => Some(base.join("r").into_os_string()),
             _ => None::<OsString>,
@@ -2342,7 +2341,7 @@ pub(super) mod tests {
 
         /// Where the scratch's keeper keeps the network.
         pub(in crate::node) fn kept_network_file(&self) -> PathBuf {
-            self.root.join("kept.toml")
+            self.root.join("kept-network")
         }
 
         fn inbox(&self, seed: u8) -> Arc<InboxSocket> {

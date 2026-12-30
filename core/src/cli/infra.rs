@@ -1,3 +1,8 @@
+#![expect(
+    clippy::disallowed_methods,
+    reason = "here a host's own key, certificate and counter are read and written"
+)]
+
 use std::fmt;
 use std::future::Future;
 use std::io::{self, Write};
@@ -1496,7 +1501,7 @@ mod tests {
             let keeper = keeper_that_does(
                 &self.root,
                 &format!(
-                    "[ -e \"${{0%/*}}/refuses-the-network\" ] && {{ echo 'The safe is closed.' >&2; exit {REFUSED_STATUS}; }}\ncat > \"$0.new\" && mv \"$0.new\" \"${{0%/*}}/kept.toml\""
+                    "[ -e \"${{0%/*}}/refuses-the-network\" ] && {{ echo 'The safe is closed.' >&2; exit {REFUSED_STATUS}; }}\ncat > \"$0.new\" && mv \"$0.new\" \"${{0%/*}}/kept-network\""
                 ),
             );
             NetworkHandedOver {
@@ -1509,7 +1514,7 @@ mod tests {
         }
 
         fn kept_host(&self, host_seed: u8) -> Option<Host> {
-            let kept = self.root.join("kept.toml");
+            let kept = self.root.join("kept-network");
             let id = crate::wire::WirePublicKey::from(secret_key(host_seed).public());
             NetworkTold::of_text(&kept, &fs::read_to_string(&kept).ok()?)
                 .ok()?

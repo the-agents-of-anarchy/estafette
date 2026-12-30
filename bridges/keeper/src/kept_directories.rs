@@ -263,9 +263,8 @@ mod tests {
 
     use super::*;
     use crate::scratch_directory::{ScratchDirectory, scratch_directory};
-    use crate::scratch_environment::{
-        CONFIG_BASE_UNDER_ROOT, DATA_BASE_UNDER_ROOT, scratch_environment,
-    };
+    use crate::scratch_environment::DATA_BASE_UNDER_ROOT;
+    use crate::scratch_home::{CONFIG_BASE_UNDER_ROOT, scratch_environment};
 
     /// The filesystem as the user of this test process uses it.
     fn filesystem_of_this_process() -> OperatingSystemFilesystem {

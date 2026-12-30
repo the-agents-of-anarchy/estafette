@@ -881,7 +881,7 @@ mod tests {
         )
         .await
         .or_fail_the_test();
-        let standing = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let standing = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs");
         let file = FileToSend::at(standing).unwrap();
 
         reading.fetch_add(AN_HOUR_AWAY_MS, std::sync::atomic::Ordering::SeqCst);

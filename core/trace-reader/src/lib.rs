@@ -1,3 +1,5 @@
+#![expect(clippy::disallowed_methods, reason = "here the traces are read")]
+
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};

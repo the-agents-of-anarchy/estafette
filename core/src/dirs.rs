@@ -1,3 +1,8 @@
+#![expect(
+    clippy::disallowed_methods,
+    reason = "here the means to a directory is made of the operating system"
+)]
+
 use std::ffi::OsString;
 use std::fmt;
 use std::io;

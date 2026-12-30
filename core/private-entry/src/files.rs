@@ -1,3 +1,5 @@
+#![expect(clippy::disallowed_methods, reason = "here a private file is written")]
+
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -297,14 +299,14 @@ mod tests {
     #[test]
     fn spec_3_3_a_write_asks_whether_it_may_replace_once_its_text_is_written_whole() {
         let directory = scratch_directory("may-not-replace");
-        let path = directory.join("net.toml");
+        let path = directory.join("kept");
         fs::write(&path, "secret = \"standing\"\n").unwrap();
         let replacement = "secret = \"x\"\n";
 
         let replaced = write_atomically_where(&path, replacement, || {
             let temporary = names_in(&directory)
                 .into_iter()
-                .find(|name| name != "net.toml")
+                .find(|name| name != "kept")
                 .unwrap();
             assert_eq!(
                 fs::read_to_string(directory.join(temporary)).unwrap(),
@@ -319,7 +321,7 @@ mod tests {
             fs::read_to_string(&path).unwrap(),
             "secret = \"standing\"\n"
         );
-        assert_eq!(names_in(&directory), ["net.toml"]);
+        assert_eq!(names_in(&directory), ["kept"]);
         crate::remove_scratch::remove_scratch(&directory).unwrap();
     }
 
@@ -327,7 +329,7 @@ mod tests {
     #[test]
     fn spec_3_3_a_declined_write_names_the_temporary_file_that_it_could_not_remove() {
         let directory = scratch_directory("declined-and-left");
-        let path = directory.join("net.toml");
+        let path = directory.join("kept");
         fs::write(&path, "standing").unwrap();
 
         let failure = write_atomically_where(&path, "replacement", || {
@@ -346,7 +348,7 @@ mod tests {
 
         let left = names_in(&directory)
             .into_iter()
-            .find(|name| name != "net.toml")
+            .find(|name| name != "kept")
             .unwrap();
         assert!(
             failure.to_string().contains(left.to_str().unwrap()),
@@ -359,20 +361,20 @@ mod tests {
     #[test]
     fn failed_write_removes_its_temporary_file() {
         let directory = scratch_directory("debris");
-        let blocked_final_path = directory.join("net.toml");
+        let blocked_final_path = directory.join("kept");
         fs::create_dir(&blocked_final_path).unwrap();
 
         let outcome = write_atomically(&blocked_final_path, "secret = \"x\"\n");
 
         assert!(outcome.is_err());
-        assert_eq!(names_in(&directory), ["net.toml"]);
+        assert_eq!(names_in(&directory), ["kept"]);
         crate::remove_scratch::remove_scratch(&directory).unwrap();
     }
 
     /// Spec 3.3: a failed cleanup names the temporary file it left and keeps the kind of the failure that caused it.
     #[test]
     fn a_failed_cleanup_names_the_file_left_behind_and_keeps_the_failure_kind() {
-        let left_behind = Path::new("/state/net.toml.0.tmp");
+        let left_behind = Path::new("/state/kept.0.tmp");
         let failure = io::Error::from(io::ErrorKind::PermissionDenied);
         let cleanup_failure = io::Error::from(io::ErrorKind::ReadOnlyFilesystem);
         let cleanup_failure_text = cleanup_failure.to_string();
@@ -382,7 +384,7 @@ mod tests {
         assert_eq!(outcome.kind(), io::ErrorKind::PermissionDenied);
         assert!(
             outcome.to_string().ends_with(&format!(
-                "/state/net.toml.0.tmp was left behind: {cleanup_failure_text}"
+                "/state/kept.0.tmp was left behind: {cleanup_failure_text}"
             )),
             "{outcome}"
         );
@@ -404,7 +406,7 @@ mod tests {
     #[test]
     fn a_new_file_is_linked_into_place_whole_with_its_mode_and_no_debris() {
         let directory = scratch_directory("link-new");
-        let path = directory.join("card.yaml");
+        let path = directory.join("new");
 
         write_new_file_atomically(
             &path,
@@ -419,7 +421,7 @@ mod tests {
             fs::metadata(&path).unwrap().permissions().mode() & PERMISSION_BITS_MASK,
             GROUP_READABLE_FILE_MODE
         );
-        assert_eq!(names_in(&directory), ["card.yaml"]);
+        assert_eq!(names_in(&directory), ["new"]);
         crate::remove_scratch::remove_scratch(&directory).unwrap();
     }
 
@@ -427,7 +429,7 @@ mod tests {
     #[test]
     fn a_temporary_file_left_after_the_link_is_named_in_the_failure() {
         let directory = scratch_directory("link-leftover");
-        let path = directory.join("card.yaml");
+        let path = directory.join("new");
         let failing_removal =
             |_leftover: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied));
 
@@ -442,7 +444,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "handle: a\n");
         let names = names_in(&directory);
         assert_eq!(names.len(), 2);
-        let leftover = directory.join(names.iter().find(|name| *name != "card.yaml").unwrap());
+        let leftover = directory.join(names.iter().find(|name| *name != "new").unwrap());
         assert!(
             failure
                 .to_string()
@@ -456,7 +458,7 @@ mod tests {
     #[test]
     fn an_existing_file_is_never_replaced_by_a_new_file_write() {
         let directory = scratch_directory("link-existing");
-        let path = directory.join("card.yaml");
+        let path = directory.join("new");
         fs::write(&path, "old\n").unwrap();
 
         let failure = write_new_file_atomically(
@@ -469,7 +471,7 @@ mod tests {
 
         assert_eq!(failure.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read_to_string(&path).unwrap(), "old\n");
-        assert_eq!(names_in(&directory), ["card.yaml"]);
+        assert_eq!(names_in(&directory), ["new"]);
         crate::remove_scratch::remove_scratch(&directory).unwrap();
     }
 

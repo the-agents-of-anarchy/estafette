@@ -1,3 +1,8 @@
+#![expect(
+    clippy::disallowed_methods,
+    reason = "here an entry of a directory is judged"
+)]
+
 use std::fmt;
 use std::fs::{self, File};
 use std::io;

@@ -1,5 +1,10 @@
 //! The card a member shows: the one text file it links, judged and cut in two as the others get it, and what a member met says of itself.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "here the text that a member shows is read, by the path it was handed"
+)]
+
 use std::fmt;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read};

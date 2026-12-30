@@ -119,6 +119,8 @@ mod scratch_directory;
 #[path = "../../../core/src/scratch_environment.rs"]
 mod scratch_environment;
 #[cfg(test)]
+mod scratch_home;
+#[cfg(test)]
 #[path = "../../../core/src/scratch_removal.rs"]
 mod scratch_removal;
 #[cfg(test)]

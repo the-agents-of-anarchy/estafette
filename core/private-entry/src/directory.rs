@@ -1,3 +1,8 @@
+#![expect(
+    clippy::disallowed_methods,
+    reason = "here a private directory is made and judged"
+)]
+
 use std::fmt;
 use std::fs::{self, File, Permissions};
 use std::io;

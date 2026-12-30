@@ -143,7 +143,7 @@ pub enum ProcessEvent {
     SignalReceived { signal: ShutdownSignal },
     /// The stopping session, which refuses every Message from here on, handed its stop to the presence loop, which sends the Departure unless a later session of the key was heard.
     DepartureHandedOver,
-    /// The stopping session released the lock on its member's key, by its card's sidecar or by the run of the keeper that holds it.
+    /// The stopping session released the locks on its member's key, that of this machine and, by the end of its run, that of a keeper.
     LockReleased,
     /// The run of the keeper that holds the key of this session's member ended, and the session goes on as that member.
     KeeperEnded { verb: KeeperVerb, end: KeeperEnd },

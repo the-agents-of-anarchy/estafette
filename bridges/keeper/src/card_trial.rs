@@ -170,7 +170,7 @@ mod tests {
     use super::*;
     use crate::kept_directories::{EVERY_BASE_NEEDED, KeeperFilesystem};
     use crate::scratch_directory::{ScratchDirectory, scratch_directory};
-    use crate::scratch_environment::scratch_environment;
+    use crate::scratch_home::scratch_environment;
     use estafette::dirs::{DirectoryFilesystem, OperatingSystemFilesystem};
 
     const NETWORK: &str = "local";

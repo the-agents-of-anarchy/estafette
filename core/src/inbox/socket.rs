@@ -1,3 +1,8 @@
+#![expect(
+    clippy::disallowed_methods,
+    reason = "here the sockets of the inbox stand"
+)]
+
 use std::collections::VecDeque;
 use std::fmt;
 use std::fs;
