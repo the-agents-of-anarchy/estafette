@@ -3012,6 +3012,15 @@ pub(crate) mod tests {
 
     /// Dials the server under the card from a process of its own, answers one Message there, and ends that process without closing its connection, returning once every datagram it sent has reached the server.
     async fn connection_from_a_vanished_process_of(card: SecretKey, server: iroh::EndpointAddr) {
+        connections_from_a_vanished_process_of(card, server, 1).await;
+    }
+
+    /// Dials the server under the card so many times from a process of its own, answers one Message on each connection, and ends that process without closing them, returning once every datagram it sent has reached the server.
+    async fn connections_from_a_vanished_process_of(
+        card: SecretKey,
+        server: iroh::EndpointAddr,
+        connections: usize,
+    ) {
         let dialed = server.clone();
         tokio::task::spawn_blocking(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -3026,15 +3035,19 @@ pub(crate) mod tests {
                 let node = bind_placed(card, Arc::new(RuntimeClock), on_a_port_of_this_test).await;
                 let server_id = dialed.id;
                 node.replace_address(dialed);
-                let connection = node
-                    .endpoint()
-                    .connect(server_id, DIRECT_ALPN)
-                    .await
-                    .unwrap();
-                raw_exchange(&connection, &sealed_message_to_server(&keys()))
-                    .await
-                    .unwrap();
-                (node, connection)
+                let mut left_open = Vec::new();
+                for _ in 0..connections {
+                    let connection = node
+                        .endpoint()
+                        .connect(server_id, DIRECT_ALPN)
+                        .await
+                        .unwrap();
+                    raw_exchange(&connection, &sealed_message_to_server(&keys()))
+                        .await
+                        .unwrap();
+                    left_open.push(connection);
+                }
+                (node, left_open)
             });
             drop(runtime);
             drop(vanished);
@@ -8777,19 +8790,60 @@ pub(crate) mod tests {
         tokio::net::UdpSocket::bind(socket).await.unwrap()
     }
 
-    /// A member on a clock the test moves with a request under way to a card, whose dial has gone to the path of a vanished process of that card, since the connection of that process still stood.
+    /// A member on a clock the test moves that holds the connections of a vanished process of the client's card.
+    struct HoldingTheVanished {
+        clock: StandingClock,
+        register: HeldConnections,
+        node: NodeEndpoint,
+        serving: StartedRouter,
+    }
+
+    impl HoldingTheVanished {
+        /// The member with so many connections of the vanished process, set up afresh until iroh has them all on the selected path, failing by the setup's name after `RESTART_ATTEMPTS` attempts.
+        async fn connections(connections: usize) -> Self {
+            for _ in 0..RESTART_ATTEMPTS {
+                let clock = StandingClock::standing_now();
+                let register = HeldConnections::new(clock.monotonic(), dropping_transport());
+                let node = bind_node_holding(SERVER_SEED, register.clone()).await;
+                let serving = serving_the_direct_protocol(&node, SERVER_SEED);
+                connections_from_a_vanished_process_of(
+                    SecretKey::from_bytes(&[CLIENT_SEED; KEY_LEN]),
+                    node.endpoint().addr(),
+                    connections,
+                )
+                .await;
+                wait_until_every_datagram_of_is_noted(&register, card_of(CLIENT_SEED), &clock)
+                    .await;
+                let on_the_selected_path =
+                    selected_path_reported_by_each_held_of(&register, card_of(CLIENT_SEED));
+                if on_the_selected_path == vec![true; connections] {
+                    return Self {
+                        clock,
+                        register,
+                        node,
+                        serving,
+                    };
+                }
+            }
+            panic!(
+                "setup: iroh had not every connection of the vanished process on the selected path in any of {RESTART_ATTEMPTS} attempts"
+            )
+        }
+    }
+
+    /// A member on a clock the test moves with a request under way to a card, whose dial has gone to the path of a vanished process of that card, since a connection of that process still stood.
     struct DialedToAVanishedProcess<Answer> {
         clock: StandingClock,
         register: HeldConnections,
         called_at: tokio::time::Instant,
         asking: tokio::task::JoinHandle<Result<Answer, DirectError>>,
-        _in_place_of_the_vanished: tokio::net::UdpSocket,
+        in_place_of_the_vanished: tokio::net::UdpSocket,
         node: NodeEndpoint,
         _serving: StartedRouter,
     }
 
     impl<Answer: Send + 'static> DialedToAVanishedProcess<Answer> {
-        /// The member's request to the client's card, whose next process is said to be reached at the address, once the first flight of its dial has reached the port of the vanished one.
+        /// The member's request to the client's card, one connection of whose vanished process still stands and whose next process is said to be reached at the address, once the first flight of its dial has reached the port of the vanished one.
         async fn by<Answering>(
             next_process: iroh::EndpointAddr,
             request: impl FnOnce(Arc<DirectClient>, EndpointId) -> Answering,
@@ -8797,17 +8851,32 @@ pub(crate) mod tests {
         where
             Answering: Future<Output = Result<Answer, DirectError>> + Send + 'static,
         {
-            let clock = StandingClock::standing_now();
-            let register = HeldConnections::new(clock.monotonic(), dropping_transport());
-            let node = bind_node_holding(SERVER_SEED, register.clone()).await;
-            let serving = serving_the_direct_protocol(&node, SERVER_SEED);
-            connection_from_a_process_that_vanished(node.endpoint().addr()).await;
-            wait_until_every_datagram_of_is_noted(&register, card_of(CLIENT_SEED), &clock).await;
-            let in_place_of_the_vanished = socket_in_place_of_the_vanished(&connection_held_of(
-                &register,
-                card_of(CLIENT_SEED),
-            ))
-            .await;
+            Self::beside(
+                HoldingTheVanished::connections(1).await,
+                next_process,
+                request,
+            )
+            .await
+        }
+
+        /// The request of the member that holds connections of the vanished process, once the first flight of its dial has reached that one's port.
+        async fn beside<Answering>(
+            HoldingTheVanished {
+                clock,
+                register,
+                node,
+                serving,
+            }: HoldingTheVanished,
+            next_process: iroh::EndpointAddr,
+            request: impl FnOnce(Arc<DirectClient>, EndpointId) -> Answering,
+        ) -> Self
+        where
+            Answering: Future<Output = Result<Answer, DirectError>> + Send + 'static,
+        {
+            let of_the_vanished = connections_open_with(&register, card_of(CLIENT_SEED));
+            let in_place_of_the_vanished =
+                socket_in_place_of_the_vanished(&of_the_vanished[0]).await;
+            drop(of_the_vanished);
             let card = next_process.id;
             node.replace_address(next_process);
             let client = Arc::new(DirectClient::new(
@@ -8828,7 +8897,7 @@ pub(crate) mod tests {
                 register,
                 called_at,
                 asking,
-                _in_place_of_the_vanished: in_place_of_the_vanished,
+                in_place_of_the_vanished,
                 node,
                 _serving: serving,
             }
@@ -8983,5 +9052,38 @@ pub(crate) mod tests {
 
         assert_eq!(answered, Err(DirectError::Unreachable));
         assert_eq!(server.connections(), 0);
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_whose_dial_went_to_a_killed_process_is_dialed_anew_once_the_last_of_its_connections_closes()
+     {
+        let (server, next_process, _serving) = next_process_of_the_card(vec![StreamScript::Reply(
+            sealed_accepting_message_ack(MESSAGE_ID),
+        )])
+        .await;
+        let sent = DialedToAVanishedProcess::beside(
+            HoldingTheVanished::connections(2).await,
+            next_process,
+            |client, card| async move {
+                client
+                    .send_transfer(card, message_to(card_of(CLIENT_SEED), BODY))
+                    .await
+            },
+        )
+        .await;
+        let mut of_the_vanished = connections_open_with(&sent.register, card_of(CLIENT_SEED));
+
+        let last = of_the_vanished.pop().unwrap();
+        sent.register.close_superseded(of_the_vanished);
+        flight_of_a_dial_reached(
+            &sent.in_place_of_the_vanished,
+            &sent.node.endpoint().sockets_dialed_from(),
+        )
+        .await;
+        sent.register.close_superseded(vec![last]);
+        let answered = sent.answered().await;
+
+        assert_eq!(answered, Ok(accepting_ack(MESSAGE_ID)));
+        assert_eq!(server.streams_taken(), 1);
     }
 }
