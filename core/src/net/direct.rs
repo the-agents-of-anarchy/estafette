@@ -172,31 +172,38 @@ impl HeldConnections {
         })
     }
 
-    /// Ends once iroh has left the path a dial of the card goes to now, the selected one, told by the end of the path events of every connection open on it now, after which iroh sends no dial there; never ends where none is open.
-    pub(super) fn path_left_of(
+    /// Ends once iroh has left the path a dial of the card goes to now, the selected one, after the register found the process there gone: told by the end of the path events of every connection on it, one of them closed for that, after which iroh sends no dial there; never ends where each closed for another reason, since a dial that went there reaches a process that runs.
+    pub(super) fn path_left_by_a_gone_process_of(
         &self,
         card: wire::WirePublicKey,
     ) -> impl Future<Output = ()> + Send + use<> {
-        let on_the_selected_path: Vec<PathEventStream> = self
+        let on_the_selected_path: Vec<(PathEventStream, ProcessEnd)> = self
             .held()
             .get(&card)
             .into_iter()
             .flat_map(|of_card| &of_card.connections)
-            .filter_map(|held_connection| held_connection.connection.upgrade())
-            .filter(|connection| {
-                connection.close_reason().is_none()
-                    && connection.paths().iter().any(|path| path.is_selected())
+            .filter_map(|held_connection| {
+                let connection = held_connection.connection.upgrade()?;
+                let is_on_it = connection.paths().iter().any(|path| path.is_selected());
+                is_on_it.then(|| {
+                    (
+                        connection.path_events(),
+                        held_connection.process_end.clone(),
+                    )
+                })
             })
-            .map(|connection| connection.path_events())
             .collect();
         async move {
-            if on_the_selected_path.is_empty() {
+            let closes =
+                on_the_selected_path
+                    .into_iter()
+                    .map(|(path_events, process_end)| async move {
+                        path_events.for_each(drop).await;
+                        process_end.is_told()
+                    });
+            if !join_all(closes).await.contains(&true) {
                 std::future::pending::<()>().await;
             }
-            let closes = on_the_selected_path
-                .into_iter()
-                .map(|path_events| path_events.for_each(drop));
-            join_all(closes).await;
         }
     }
 
@@ -3089,6 +3096,20 @@ pub(crate) mod tests {
             .flat_map(|of_card| &of_card.connections)
             .filter_map(|accepted| accepted.connection.upgrade())
             .collect()
+    }
+
+    /// Closes the connection as the register does once it finds the process at its other end gone.
+    pub fn close_for_a_gone_process(register: &HeldConnections, connection: &Connection) {
+        let found_gone = register
+            .held()
+            .get_mut(&wire::WirePublicKey::from(connection.remote_id()))
+            .map(|of_card| {
+                take_superseded(of_card, |held_connection| {
+                    held_connection.id == ConnectionId::of(connection)
+                })
+            })
+            .unwrap();
+        register.close_superseded(found_gone);
     }
 
     /// Whether the register holds a connection to or from the card and would close each one it holds as a gone process's at its clock's reading.
@@ -9064,7 +9085,9 @@ pub(crate) mod tests {
                 .partition(|connection| {
                     held_on_a_selected_path(&sent.register, card_of(CLIENT_SEED), connection)
                 });
-        sent.register.close_superseded(dialed_first);
+        for connection in &dialed_first {
+            close_for_a_gone_process(&sent.register, connection);
+        }
         found_within(
             REGISTER_FOLLOWS_WITHIN,
             "the other vanished process's connection on the selected path",
@@ -9079,7 +9102,9 @@ pub(crate) mod tests {
         let dialed_from = sent.node.endpoint().sockets_dialed_from();
         flight_of_a_dial_reached(&in_its_place, &dialed_from).await;
 
-        sent.register.close_superseded(dialed_next);
+        for connection in &dialed_next {
+            close_for_a_gone_process(&sent.register, connection);
+        }
         let mut last_flight = Instant::now();
         let mut pause = Duration::ZERO;
         while pause < PAUSE_OF_AN_UNANSWERED_DIAL {
@@ -9119,13 +9144,15 @@ pub(crate) mod tests {
         let mut of_the_vanished = connections_open_with(&sent.register, card_of(CLIENT_SEED));
 
         let last = of_the_vanished.pop().unwrap();
-        sent.register.close_superseded(of_the_vanished);
+        for connection in &of_the_vanished {
+            close_for_a_gone_process(&sent.register, connection);
+        }
         flight_of_a_dial_reached(
             &sent.in_place_of_the_vanished,
             &sent.node.endpoint().sockets_dialed_from(),
         )
         .await;
-        sent.register.close_superseded(vec![last]);
+        close_for_a_gone_process(&sent.register, &last);
         let answered = sent.answered().await;
 
         assert_eq!(answered, Ok(accepting_ack(MESSAGE_ID)));
@@ -9212,7 +9239,7 @@ pub(crate) mod tests {
     }
 
     impl DialedTwice {
-        /// The request to the card of a client that holds a later session of it or does not, with its two dials in the order begun, the second begun as the last connection on the first one's path closed and gone to the address beside the session's too.
+        /// The request to the card of a client that holds a later session of it or does not, with its two dials in the order begun, the second begun as the last connection on the first one's path closed for a gone process and gone to the address beside the session's too.
         async fn by(
             request: OneRequest,
             a_later_session_is_held: bool,
@@ -9254,7 +9281,7 @@ pub(crate) mod tests {
                 async move { request.put_to(card, &client, a_later_session_is_held).await }
             });
             let begun_first = dial_reaching(&session, &member).await;
-            register.close_superseded(vec![earlier]);
+            close_for_a_gone_process(&register, &earlier);
             let begun_second = dial_reaching(&session, &member).await;
             let dialed = Self {
                 clock,

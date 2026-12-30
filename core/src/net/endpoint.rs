@@ -121,7 +121,7 @@ impl Dials<'_> {
         }
     }
 
-    /// Dials the address beside the dials that run, and once more when every connection on the path that dial went to has closed before any was answered, since iroh repeats a dial's flights ever more rarely and sends a new one by another path at once; the first that connects is returned.
+    /// Dials the address beside the dials that run, and once more when iroh has left the path that dial went to for a gone process before any was answered, since iroh repeats a dial's flights ever more rarely and sends a new one by another path at once; the first that connects is returned.
     ///
     /// # Errors
     /// The iroh connect error the closure waits for no other dial after, or else that of the dial that ended last.
@@ -132,7 +132,7 @@ impl Dials<'_> {
         let path_left = self
             .endpoint
             .connections
-            .path_left_of(self.target.id.into());
+            .path_left_by_a_gone_process_of(self.target.id.into());
         self.begin();
         tokio::select! {
             biased;
@@ -379,7 +379,7 @@ impl BoundEndpoint {
         )
     }
 
-    /// Dials the address under the ALPN, and once more beside that dial when every connection on the path it went to has closed before it was answered; the first of the two that connects is returned, and the end of one never ends the other.
+    /// Dials the address under the ALPN, and once more beside that dial when iroh has left the path it went to for a gone process before it was answered; the first of the two that connects is returned, and the end of one never ends the other.
     ///
     /// # Errors
     /// The iroh connect error of the dial that ended last.
@@ -1227,7 +1227,9 @@ pub(crate) mod tests {
     use crate::event::test_fixtures::{
         RELAY_MAP_EDITED, bind_failure_on_a_taken_socket, cancelled_task_failure,
     };
-    use crate::net::direct::tests::dropping_transport;
+    use crate::net::direct::tests::{
+        close_for_a_gone_process, connections_open_with, dropping_transport,
+    };
     use crate::net::placement::tests::card_with_ports_of_its_own;
     use crate::net::placement::{AnnouncedAddress, HeldPort, bind_on_loopback_socket};
     use crate::port_for_one_test::port_for_one_test;
@@ -2028,13 +2030,75 @@ pub(crate) mod tests {
             dialer.endpoint.connect(peer.endpoint.addr(), DIRECT_ALPN),
             async {
                 let first = peer.endpoint.next_dial_from(&dialed_from).await.unwrap();
-                earlier.close(VarInt::from_u32(0), b"");
+                close_for_a_gone_process(&dialer.held_connections(), &earlier);
                 let begun_anew = peer.endpoint.next_dial_from(&dialed_from).await.unwrap();
                 (first.await, begun_anew)
             }
         );
 
         assert!(connected.is_ok(), "{:?}", connected.err());
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_dial_is_not_begun_anew_where_the_connection_on_its_path_closed_while_the_process_there_runs()
+     {
+        for closed_by_the_dialer in [true, false] {
+            let dialer = bind_node(MEMBER_SEED, MEMBER_SECRET).await;
+            let peer = bind_node(SECOND_MEMBER_SEED, MEMBER_SECRET).await;
+            let (earlier, earlier_at_the_peer) =
+                dial_bound(&dialer.endpoint, &peer.endpoint, DIRECT_ALPN).await;
+            let (earlier, earlier_at_the_peer) = (earlier.unwrap(), earlier_at_the_peer.unwrap());
+            let dialed_from = dialer.endpoint.sockets_dialed_from();
+            let (connected, at_the_peer) = tokio::join!(
+                dialer.endpoint.connect(peer.endpoint.addr(), DIRECT_ALPN),
+                async {
+                    let only = peer.endpoint.next_dial_from(&dialed_from).await.unwrap();
+                    let closing = if closed_by_the_dialer {
+                        &earlier
+                    } else {
+                        &earlier_at_the_peer
+                    };
+                    closing.close(VarInt::from_u32(0), b"");
+                    found_within(
+                        DIAL_ARRIVES_WITHIN,
+                        "register without the closed one",
+                        async || {
+                            connections_open_with(
+                                &dialer.held_connections(),
+                                peer.endpoint.id().into(),
+                            )
+                            .is_empty()
+                            .then_some(())
+                        },
+                    )
+                    .await
+                    .or_fail_the_test();
+                    only.await
+                }
+            );
+            let (_connected, _at_the_peer) = (connected.unwrap(), at_the_peer.unwrap());
+
+            let next = answered_within(
+                DIAL_ARRIVES_WITHIN,
+                "the next dial, and no other before",
+                async {
+                    tokio::join!(
+                        dialer.endpoint.connect(peer.endpoint.addr(), DIRECT_ALPN),
+                        async {
+                            let reached = peer.endpoint.next_dial_from(&dialed_from).await;
+                            reached.unwrap().await
+                        }
+                    )
+                },
+            )
+            .await
+            .or_fail_the_test();
+
+            assert!(
+                matches!(next, (Ok(_), Ok(_))),
+                "closed by the dialer: {closed_by_the_dialer}, {next:?}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -2055,7 +2119,7 @@ pub(crate) mod tests {
             dialer.endpoint.connect(peer_or_stranger, DIRECT_ALPN),
             async {
                 let first = peer.endpoint.next_dial_from(&dialed_from).await.unwrap();
-                earlier.close(VarInt::from_u32(0), b"");
+                close_for_a_gone_process(&dialer.held_connections(), &earlier);
                 let begun_anew = peer.endpoint.next_dial_from(&dialed_from).await.unwrap();
                 let at_the_stranger = stranger.endpoint.next_dial_from(&dialed_from).await;
                 at_the_stranger.unwrap().await.unwrap_err();
