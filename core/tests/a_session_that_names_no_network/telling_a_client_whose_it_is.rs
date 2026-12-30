@@ -1,6 +1,6 @@
 //! A session that tells the clients of its inbox socket as whom it has joined, for which session it runs and whether anybody takes up its messages, points 1, 2, 4, 4a and 8 of spec/the-server-says-as-whom-and-for-whom.md, through the shipped binary.
 
-use std::iter;
+use std::time::{Duration, Instant};
 
 use super::handed_its_network_alone::home_that_keeps_no_network;
 use super::*;
@@ -18,6 +18,8 @@ const SESSION_VARIABLE: &str = "ESTAFETTE_SESSION";
 const MARK: &str = "window-7f3a";
 /// The most characters a mark may have.
 const LONGEST_MARK: usize = 128;
+/// The longest a session takes to tell what a test awaits: chosen, not measured, past the 30 s for which a start asks for a name in use.
+const TOLD_WITHIN: Duration = Duration::from_secs(60);
 const JOIN_FIRST: &str = "Join first, with the name you were given.";
 const SESSION_ENDING: &str = "This session is ending, so nothing was done. Once the server is started again, a new session joins by `join` with the same name.";
 const NOBODY_TAKES_UP_MESSAGES: &str =
@@ -53,12 +55,34 @@ impl Home {
     }
 }
 
+/// Asks until what is told meets the condition, failing with what was awaited and the last thing told when the bound runs out.
+#[track_caller]
+fn told_in_time(
+    awaited: &str,
+    mut ask: impl FnMut() -> Value,
+    condition: impl Fn(&Value) -> bool,
+) -> Value {
+    let asked_first = Instant::now();
+    loop {
+        let told = ask();
+        if condition(&told) {
+            return told;
+        }
+        assert!(
+            asked_first.elapsed() < TOLD_WITHIN,
+            "no {awaited} within {TOLD_WITHIN:?}: {told}"
+        );
+    }
+}
+
 /// The first line that tells of no join under way.
 #[track_caller]
 fn told_once_joined_or_refused(client: &mut AskingClient) -> Value {
-    iter::from_fn(|| client.next_line())
-        .find(|told| told.get("joining").is_none())
-        .unwrap()
+    told_in_time(
+        "line past the join under way",
+        || client.next_line().unwrap(),
+        |told| told.get("joining").is_none(),
+    )
 }
 
 #[test]
@@ -112,9 +136,11 @@ fn that_never_joined_says_nothing_at_its_end_which_the_closed_connection_tells()
         );
         session.shake_hands();
         let mut client = home.follower_of(&session);
-        let before = iter::from_fn(|| client.next_line())
-            .find(|told| told.get(told_by).is_some())
-            .unwrap();
+        let before = told_in_time(
+            &format!("line with `{told_by}`"),
+            || client.next_line().unwrap(),
+            |told| told.get(told_by).is_some(),
+        );
         session.requests = None;
         let past_the_end = client.next_line();
 
@@ -135,9 +161,11 @@ fn that_departs_answers_a_look_in_the_words_of_its_tools_and_tells_a_client_that
     anna.wait_until_here("ben");
     anna.requests = None;
 
-    let of_the_end = iter::repeat_with(|| home.look_at(&anna))
-        .find(|told| told.get("name").is_none())
-        .unwrap();
+    let of_the_end = told_in_time(
+        "look told of the end",
+        || home.look_at(&anna),
+        |told| told.get("name").is_none(),
+    );
     let mut late = home.follower_of(&anna);
     let told_late = late.next_line();
 
@@ -523,19 +551,17 @@ fn gives_a_client_that_does_not_ask_byte_for_byte_what_it_ever_got() {
     anna.delivers_to(&mut ben, "ben");
     let mut client = AskingClient::asking(&inbox_socket_of(&home.root, &ben), &json!({"since": 0}));
 
-    let mut lines = vec![client.next_text().unwrap()];
+    let first = client.next_text().unwrap();
     let sent = anna.call("send", &json!({"to": "ben", "message": "a second one"}));
-    lines.push(client.next_text().unwrap());
+    let second = client.next_text().unwrap();
     ben.join_as("ben");
     ben.requests = None;
-    lines.extend(iter::from_fn(|| client.next_text()));
+    let past_the_end = client.next_text();
 
     assert_eq!(sent["delivered"], json!(true), "{sent}");
-    let [first, second] = lines.as_slice() else {
-        panic!("two messages and the end: {lines:?}");
-    };
-    assert_eq!(*first, frame_as_ever(1, "a first message to ben", first));
-    assert_eq!(*second, frame_as_ever(2, "a second one", second));
+    assert_eq!(first, frame_as_ever(1, "a first message to ben", &first));
+    assert_eq!(second, frame_as_ever(2, "a second one", &second));
+    assert_eq!(past_the_end, None);
 }
 
 #[test]
