@@ -2154,6 +2154,7 @@ pub mod tests {
     use std::fs;
     use std::future::ready;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
@@ -3113,47 +3114,30 @@ pub mod tests {
         client.initialize().await;
 
         client.answer("join", json!({ "name": "amy" })).await;
-        client.answer("peers", json!({})).await;
+        for (tool, arguments) in calls_that_need_a_name() {
+            client.answer(tool, arguments).await;
+        }
         client.answer("inbox", json!({ "last": 0 })).await;
         client.answer("rename_card", json!({})).await;
 
-        assert_eq!(
-            recorded_so_far(&mut recorded),
-            vec![
-                (
-                    "tool.answered",
-                    vec![
-                        ("tool", json!("join")),
-                        ("outcome", json!("error")),
-                        ("code", json!("name_unknown"))
-                    ]
-                ),
-                (
-                    "tool.answered",
-                    vec![
-                        ("tool", json!("peers")),
-                        ("outcome", json!("error")),
-                        ("code", json!("name_unknown"))
-                    ]
-                ),
-                (
-                    "tool.answered",
-                    vec![
-                        ("tool", json!("inbox")),
-                        ("outcome", json!("error")),
-                        ("code", json!("bad_request"))
-                    ]
-                ),
-                (
-                    "tool.answered",
-                    vec![
-                        ("tool", Value::Null),
-                        ("outcome", json!("error")),
-                        ("code", json!("bad_request"))
-                    ]
-                ),
-            ]
-        );
+        let of_each_tool = ToolName::ALL.map(|tool| (json!(tool.name()), "name_unknown"));
+        let of_wrong_calls = [
+            (json!("inbox"), "bad_request"),
+            (Value::Null, "bad_request"),
+        ];
+        let expected: Vec<RecordedEvent> = of_each_tool
+            .into_iter()
+            .chain(of_wrong_calls)
+            .map(|(tool, code)| {
+                let fields = vec![
+                    ("tool", tool),
+                    ("outcome", json!("error")),
+                    ("code", json!(code)),
+                ];
+                ("tool.answered", fields)
+            })
+            .collect();
+        assert_eq!(recorded_so_far(&mut recorded), expected);
     }
 
     #[tokio::test]
@@ -3394,33 +3378,34 @@ pub mod tests {
         let machine = Machine::new("before-join");
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
-        let cases = [
-            ("peers", json!({}), json!({ "verbose": true })),
-            (
-                "send",
-                json!({ "to": "bob", "message": "hi" }),
-                json!({ "to": "bob" }),
-            ),
-            (
-                "broadcast",
-                json!({ "to": ["bob", "cal"], "message": "hi" }),
-                json!({ "to": "bob", "message": "hi" }),
-            ),
-            (
-                "send_file",
-                json!({ "to": "bob", "path": "/notes" }),
-                json!({ "to": "bob", "message": "hi" }),
-            ),
-            ("inbox", json!({ "last": 3 }), json!({ "last": "3" })),
-            ("inbox", json!({}), json!({ "last": 1.5 })),
-        ];
+        for tool in ToolName::ALL {
+            let cases = match tool {
+                ToolName::Join => Vec::new(),
+                ToolName::Peers => vec![(json!({}), json!({ "verbose": true }))],
+                ToolName::Send => vec![(
+                    json!({ "to": "bob", "message": "hi" }),
+                    json!({ "to": "bob" }),
+                )],
+                ToolName::Broadcast => vec![(
+                    json!({ "to": ["bob", "cal"], "message": "hi" }),
+                    json!({ "to": "bob", "message": "hi" }),
+                )],
+                ToolName::SendFile => vec![(
+                    json!({ "to": "bob", "path": "/notes" }),
+                    json!({ "to": "bob", "message": "hi" }),
+                )],
+                ToolName::Inbox => vec![
+                    (json!({ "last": 3 }), json!({ "last": "3" })),
+                    (json!({}), json!({ "last": 1.5 })),
+                ],
+            };
+            for (valid, invalid) in cases {
+                let refused = client.answer(tool.name(), invalid).await;
+                let unclaimed_answer = client.answer(tool.name(), valid).await;
 
-        for (tool, valid, invalid) in cases {
-            let refused = client.answer(tool, invalid).await;
-            let unclaimed_answer = client.answer(tool, valid).await;
-
-            assert_eq!(refused["code"], "bad_request", "{tool}");
-            assert_eq!(unclaimed_answer["code"], "not_joined", "{tool}");
+                assert_eq!(refused["code"], "bad_request", "{tool:?}");
+                assert_eq!(unclaimed_answer["code"], "not_joined", "{tool:?}");
+            }
         }
     }
 
@@ -6206,8 +6191,7 @@ pub mod tests {
         amy.answer("join", json!({ "name": "amy", "card": card }))
             .await;
 
-        let file = machine.root.join("notes");
-        fs::write(&file, MESSAGE_BODY).unwrap();
+        let file = file_to_send(&machine);
         for tool in ToolName::ALL {
             let shown = format!("amy, seen by {}", tool.name());
             let arguments = match tool {
@@ -7315,6 +7299,44 @@ pub mod tests {
         assert_eq!(told, listed);
     }
 
+    /// A file with a text in it, which a member can send.
+    fn file_to_send(machine: &Machine) -> PathBuf {
+        let file = machine.root.join("notes");
+        fs::write(&file, MESSAGE_BODY).unwrap();
+        file
+    }
+
+    /// The arguments by which each tool that sends sends to the name alone, and the failure as that tool tells it.
+    fn sends_to(name: &str, file: &Path, failure: &Value) -> Vec<(ToolName, Value, Value)> {
+        let to_the_name = |tool| match tool {
+            ToolName::Join | ToolName::Peers | ToolName::Inbox => None,
+            ToolName::Send => Some((
+                tool,
+                json!({ "to": name, "message": MESSAGE_BODY }),
+                failure.clone(),
+            )),
+            ToolName::Broadcast => Some((
+                tool,
+                json!({ "to": [name], "message": MESSAGE_BODY }),
+                json!({ "not_delivered": [told_for(&[name], failure.clone())] }),
+            )),
+            ToolName::SendFile => {
+                Some((tool, json!({ "to": name, "path": file }), failure.clone()))
+            }
+        };
+        ToolName::ALL.into_iter().filter_map(to_the_name).collect()
+    }
+
+    /// Requires that each tool that sends fails to send to the name and tells the failure.
+    async fn assert_each_send_fails(sender: &mut Client, name: &str, file: &Path, failure: &Value) {
+        for (tool, arguments, told) in sends_to(name, file, failure) {
+            let answer = sender.call(tool.name(), arguments).await;
+
+            assert_eq!(answer["isError"], json!(true), "{tool:?}");
+            assert_eq!(json_of(&answer), told, "{tool:?}");
+        }
+    }
+
     #[tokio::test]
     async fn five_tools_decision_10_a_member_that_left_over_an_hour_ago_is_told_by_every_tool_as_one_that_left()
      {
@@ -7325,9 +7347,8 @@ pub mod tests {
             amy_told_that_bob_left(&machine, record_dropping_every_event(), &ahead_ms).await;
         ahead_ms.store(PAST_THE_HOUR_A_MEMBER_STAYS_LISTED_MS, Ordering::SeqCst);
 
-        let sent = amy
-            .call("send", json!({ "to": "bob", "message": MESSAGE_BODY }))
-            .await;
+        let file = file_to_send(&machine);
+        assert_each_send_fails(&mut amy, "bob", &file, &told_of_one_that_left()).await;
         let broadcast = amy
             .call(
                 "broadcast",
@@ -7340,8 +7361,6 @@ pub mod tests {
             .call("send", json!({ "to": "carol", "message": MESSAGE_BODY }))
             .await;
 
-        assert_eq!(sent["isError"], json!(true));
-        assert_eq!(json_of(&sent), told_of_one_that_left());
         assert_eq!(broadcast["isError"], json!(true));
         assert_eq!(
             json_of(&broadcast),
@@ -7374,22 +7393,10 @@ pub mod tests {
         let (mut amy, listed) = told_that_bob_left(pair).await;
         ahead_ms.store(PAST_THE_HOUR_A_MEMBER_STAYS_LISTED_MS, Ordering::SeqCst);
 
-        let sent = amy
-            .answer("send", json!({ "to": "bob", "message": MESSAGE_BODY }))
-            .await;
-        let broadcast = amy
-            .answer(
-                "broadcast",
-                json!({ "to": ["bob"], "message": MESSAGE_BODY }),
-            )
-            .await;
+        let file = file_to_send(&machine);
+        assert_each_send_fails(&mut amy, "bob", &file, &told_of_one_that_left()).await;
         let one = amy.answer("peers", json!({ "name": "bob" })).await;
 
-        assert_eq!(sent, told_of_one_that_left());
-        assert_eq!(
-            broadcast,
-            json!({ "not_delivered": [told_for(&["bob"], told_of_one_that_left())] })
-        );
         assert_eq!(one, listed);
     }
 
@@ -7446,21 +7453,8 @@ pub mod tests {
         amy.path_listed_as(json!("direct")).await;
         zed.endpoint.close().await;
 
-        let sent = amy
-            .answer("send", json!({ "to": "zed", "message": MESSAGE_BODY }))
-            .await;
-        let broadcast = amy
-            .answer(
-                "broadcast",
-                json!({ "to": ["zed"], "message": MESSAGE_BODY }),
-            )
-            .await;
-
-        assert_eq!(sent, told_of_one_out_of_reach());
-        assert_eq!(
-            broadcast,
-            json!({ "not_delivered": [told_for(&["zed"], told_of_one_out_of_reach())] })
-        );
+        let file = file_to_send(&machine);
+        assert_each_send_fails(&mut amy, "zed", &file, &told_of_one_out_of_reach()).await;
     }
 
     fn told_of_one_out_of_reach() -> Value {
@@ -7476,8 +7470,7 @@ pub mod tests {
         let _slot = node_slot().await;
         let machine = Machine::new("file-away");
         machine.create_card("amy", AMY_SEED);
-        let file = machine.root.join("notes");
-        fs::write(&file, MESSAGE_BODY).unwrap();
+        let file = file_to_send(&machine);
         let ahead_ms = Arc::new(AtomicU64::new(0));
         let mut met_at = None;
         let (mut amy, bob) = claimed_pair_with_amys_plan(&machine, |meeting| {
@@ -7514,15 +7507,10 @@ pub mod tests {
     async fn five_tools_decision_10_a_member_that_left_is_told_as_one_that_left_where_its_hour_runs_out_while_it_is_dialed()
      {
         let _slot = node_slot().await;
-        for (tool, to, told) in [
-            ("send", json!("bob"), told_of_one_that_left()),
-            (
-                "broadcast",
-                json!(["bob"]),
-                json!({ "not_delivered": [told_for(&["bob"], told_of_one_that_left())] }),
-            ),
-        ] {
-            let machine = Machine::new(tool);
+        let sender = Machine::new("hour-runs-out");
+        let file = file_to_send(&sender);
+        for (tool, arguments, told) in sends_to("bob", &file, &told_of_one_that_left()) {
+            let machine = Machine::new(tool.name());
             let ahead_ms = Arc::new(AtomicU64::new(0));
             let hour_runs_out_at_the_next_request = Arc::new(AtomicBool::new(false));
             let record: RunRecord = {
@@ -7537,15 +7525,13 @@ pub mod tests {
             let (mut amy, _listed) = amy_told_that_bob_left(&machine, record, &ahead_ms).await;
             hour_runs_out_at_the_next_request.store(true, Ordering::SeqCst);
 
-            let answer = amy
-                .answer(tool, json!({ "to": to, "message": MESSAGE_BODY }))
-                .await;
+            let answer = amy.answer(tool.name(), arguments).await;
 
-            assert_eq!(answer, told, "{tool}");
+            assert_eq!(answer, told, "{tool:?}");
             assert_eq!(
                 ahead_ms.load(Ordering::SeqCst),
                 PAST_THE_HOUR_A_MEMBER_STAYS_LISTED_MS,
-                "the test's own setup failed: {tool} dialed nobody"
+                "the test's own setup failed: {tool:?} dialed nobody"
             );
         }
     }
@@ -8138,32 +8124,31 @@ pub mod tests {
             "message": "Nothing was sent, since your own name is in `to`. Name other members alone; `peers` tells who is here."
         });
 
-        for (tool, arguments, told) in [
-            (
-                "send",
-                json!({ "to": "amy", "message": MESSAGE_BODY }),
-                own_name.clone(),
-            ),
-            (
-                "broadcast",
-                json!({ "to": ["bob", "amy"], "message": MESSAGE_BODY }),
-                own_name.clone(),
-            ),
-            (
-                "send_file",
-                json!({ "to": "amy", "path": "/nowhere/notes" }),
-                own_name,
-            ),
-            (
-                "broadcast",
-                json!({ "to": [], "message": MESSAGE_BODY }),
-                json!({
-                    "code": "bad_request",
-                    "message": "Nobody is named in `to`, so nothing was sent. Name at least one member; `peers` tells who is here."
-                }),
-            ),
-        ] {
-            assert_eq!(amy.answer(tool, arguments).await, told, "{tool}");
+        let nobody_named = json!({
+            "code": "bad_request",
+            "message": "Nobody is named in `to`, so nothing was sent. Name at least one member; `peers` tells who is here."
+        });
+
+        for tool in ToolName::ALL {
+            let cases = match tool {
+                ToolName::Join | ToolName::Peers | ToolName::Inbox => Vec::new(),
+                ToolName::Send => {
+                    vec![(json!({ "to": "amy", "message": MESSAGE_BODY }), &own_name)]
+                }
+                ToolName::Broadcast => vec![
+                    (
+                        json!({ "to": ["bob", "amy"], "message": MESSAGE_BODY }),
+                        &own_name,
+                    ),
+                    (json!({ "to": [], "message": MESSAGE_BODY }), &nobody_named),
+                ],
+                ToolName::SendFile => {
+                    vec![(json!({ "to": "amy", "path": "/nowhere/notes" }), &own_name)]
+                }
+            };
+            for (arguments, told) in cases {
+                assert_eq!(amy.answer(tool.name(), arguments).await, *told, "{tool:?}");
+            }
         }
 
         assert_eq!(bob.answer("inbox", json!({})).await["messages"], json!([]));
@@ -8856,38 +8841,50 @@ pub mod tests {
         let mut doubled = BesideALaterSession::joined("superseded").await;
         doubled.later.takes_over().await;
 
-        for (tool, arguments) in [
-            ("join", json!({ "name": "amy" })),
-            ("join", json!({ "name": "dan", "new": true })),
-            ("join", json!({ "name": "No Name" })),
-            ("join", json!({ "name": "amy", "card": "/nowhere/card.md" })),
-            ("join", json!({})),
-            ("peers", json!({})),
-            ("peers", json!({ "name": "bob" })),
-            ("peers", json!({ "name": "amy" })),
-            ("peers", json!({ "away": true })),
-            ("peers", json!({ "name": "bob", "away": true })),
-            ("send", json!({ "to": "bob", "message": MESSAGE_BODY })),
-            ("send", json!({ "to": "amy", "message": MESSAGE_BODY })),
-            ("send", json!({ "to": "bob", "body": MESSAGE_BODY })),
-            (
-                "broadcast",
-                json!({ "to": ["bob", "carol"], "message": MESSAGE_BODY }),
-            ),
-            ("broadcast", json!({ "to": [], "message": MESSAGE_BODY })),
-            (
-                "send_file",
-                json!({ "to": "bob", "path": "/nowhere/notes" }),
-            ),
-        ] {
-            let refused = doubled.amy.call(tool, arguments.clone()).await;
+        for tool in ToolName::ALL {
+            let asked = match tool {
+                ToolName::Join => vec![
+                    json!({ "name": "amy" }),
+                    json!({ "name": "dan", "new": true }),
+                    json!({ "name": "No Name" }),
+                    json!({ "name": "amy", "card": "/nowhere/card.md" }),
+                    json!({}),
+                ],
+                ToolName::Peers => vec![
+                    json!({}),
+                    json!({ "name": "bob" }),
+                    json!({ "name": "amy" }),
+                    json!({ "away": true }),
+                    json!({ "name": "bob", "away": true }),
+                ],
+                ToolName::Send => vec![
+                    json!({ "to": "bob", "message": MESSAGE_BODY }),
+                    json!({ "to": "amy", "message": MESSAGE_BODY }),
+                    json!({ "to": "bob", "body": MESSAGE_BODY }),
+                ],
+                ToolName::Broadcast => vec![
+                    json!({ "to": ["bob", "carol"], "message": MESSAGE_BODY }),
+                    json!({ "to": [], "message": MESSAGE_BODY }),
+                ],
+                ToolName::SendFile => vec![
+                    json!({ "to": "bob", "path": "/etc/hostname" }),
+                    json!({ "to": "amy", "path": "/etc/hostname" }),
+                    json!({ "to": "bob", "path": "/nowhere/notes" }),
+                    json!({ "to": "bob", "path": "notes" }),
+                    json!({ "to": "bob", "message": MESSAGE_BODY }),
+                ],
+                ToolName::Inbox => Vec::new(),
+            };
+            for arguments in asked {
+                let refused = doubled.amy.call(tool.name(), arguments.clone()).await;
 
-            assert_eq!(refused["isError"], json!(true), "{tool} {arguments}");
-            assert_eq!(
-                json_of(&refused),
-                told_of_a_superseded_session(),
-                "{tool} {arguments}"
-            );
+                assert_eq!(refused["isError"], json!(true), "{tool:?} {arguments}");
+                assert_eq!(
+                    json_of(&refused),
+                    told_of_a_superseded_session(),
+                    "{tool:?} {arguments}"
+                );
+            }
         }
     }
 
@@ -9084,16 +9081,32 @@ pub mod tests {
     async fn doubled_key_decision_8_calls_that_await_the_join_at_the_start_of_a_session_superseded_meanwhile_say_so()
      {
         let _slot = node_slot().await;
-        let calls = [
-            ("peers", json!({})),
-            ("send", json!({ "to": "amy-2", "message": MESSAGE_BODY })),
-            ("send", json!({ "to": "amy", "message": MESSAGE_BODY })),
-            ("broadcast", json!({ "to": [], "message": MESSAGE_BODY })),
-        ];
+        let arguments_of = |tool| match tool {
+            ToolName::Join | ToolName::Inbox => Vec::new(),
+            ToolName::Peers => vec![json!({})],
+            ToolName::Send => vec![
+                json!({ "to": "amy-2", "message": MESSAGE_BODY }),
+                json!({ "to": "amy", "message": MESSAGE_BODY }),
+            ],
+            ToolName::Broadcast => vec![json!({ "to": [], "message": MESSAGE_BODY })],
+            ToolName::SendFile => vec![
+                json!({ "to": "amy-2", "path": "/etc/hostname" }),
+                json!({ "to": "amy", "path": "/etc/hostname" }),
+                json!({ "to": "bob", "path": "notes" }),
+            ],
+        };
+        let calls: Vec<(&str, Value)> = ToolName::ALL
+            .into_iter()
+            .flat_map(|tool| {
+                arguments_of(tool)
+                    .into_iter()
+                    .map(move |arguments| (tool.name(), arguments))
+            })
+            .collect();
 
         let answers = answers_of_a_session_superseded_as_it_joins("superseded-start", &calls).await;
 
-        assert_eq!(answers, calls.map(|_call| told_of_a_superseded_session()));
+        assert_eq!(answers, vec![told_of_a_superseded_session(); calls.len()]);
     }
 
     #[tokio::test]
@@ -9211,13 +9224,13 @@ pub mod tests {
         doubled.later.takes_over().await;
 
         let inbox = doubled.amy.answer("inbox", json!({})).await;
-        for (tool, arguments) in [
-            ("peers", json!({})),
+        let calls = calls_that_need_a_name().into_iter().chain([
             ("peers", json!({ "away": true })),
             ("join", json!({ "name": "amy", "card": shown })),
             ("join", json!({ "name": "amy", "card": good })),
             ("join", json!({ "name": "amy", "card": "card.md" })),
-        ] {
+        ]);
+        for (tool, arguments) in calls.filter(|(tool, _arguments)| *tool != "inbox") {
             assert_eq!(
                 doubled.amy.answer(tool, arguments.clone()).await,
                 told_of_a_superseded_session(),
@@ -9353,7 +9366,7 @@ pub mod tests {
 
         for tool in ToolName::ALL
             .into_iter()
-            .filter(|tool| tool.needs_the_network())
+            .filter(|tool| *tool != ToolName::Inbox)
         {
             let refused = told_by(&server, tool.name(), json!({})).await;
 

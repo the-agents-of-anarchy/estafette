@@ -1,6 +1,7 @@
 //! Two sessions that hold one key, point 8 of the specification "A key is handed in", through the shipped binary.
 
 use std::fs;
+use std::iter;
 use std::time::Duration;
 
 use estafette::session_keys::HandedKey;
@@ -11,6 +12,7 @@ use crate::local_network::{AMY, BOB};
 use crate::mcp_server::{JOIN_TOOL, PRESENCE_WAIT, call_succeeded, here, join_arguments};
 use crate::member::Member;
 use crate::scratch_machine::Card;
+use crate::tools_that_need_a_name::calls_that_need_a_name;
 use crate::usual_line::told_beside_the_usual_line;
 use crate::way_out_through_a_web_proxy::NetworkBehindAWebProxy;
 
@@ -66,12 +68,10 @@ fn doubled_key_decision_8_the_earlier_session_says_at_every_tool_that_it_left_an
     assert!(call_succeeded(&to_the_earlier), "{to_the_earlier}");
     assert_eq!(listed_before["you"], json!(AMY));
     assert_eq!(listed_before["here"], json!([{ "name": BOB }]));
-    for (tool, arguments) in [
-        (JOIN_TOOL, join_arguments(AMY)),
-        ("peers", json!({})),
-        ("send", json!({ "to": BOB, "message": "too late" })),
-        ("broadcast", json!({ "to": [BOB], "message": "too late" })),
-    ] {
+    for (tool, arguments) in iter::once((JOIN_TOOL, join_arguments(AMY)))
+        .chain(calls_that_need_a_name())
+        .filter(|(tool, _arguments)| *tool != "inbox")
+    {
         assert_eq!(
             earlier.server_mut().call(tool, &arguments),
             json!({ "code": "superseded", "message": SUPERSEDED }),

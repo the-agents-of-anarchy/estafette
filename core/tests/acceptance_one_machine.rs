@@ -127,6 +127,9 @@ mod time_passing;
 #[path = "support/timed_step.rs"]
 mod timed_step;
 #[cfg(test)]
+#[path = "common/tools_that_need_a_name.rs"]
+mod tools_that_need_a_name;
+#[cfg(test)]
 #[path = "one_machine/trace_events.rs"]
 mod trace_events;
 #[cfg(test)]

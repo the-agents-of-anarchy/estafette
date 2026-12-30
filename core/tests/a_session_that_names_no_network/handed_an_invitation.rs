@@ -15,6 +15,7 @@ use crate::no_key_handed::NO_KEY_HANDED_IN;
 use crate::secret_told::{
     SECRET_DEBUG_CASES, assert_no_text_holds_the_secret, holds_a_part_of_the_secret, text_forms_of,
 };
+use crate::tools_that_need_a_name::calls_that_need_a_name;
 use crate::variables_with_another_rule::VARIABLES_WITH_ANOTHER_RULE;
 use estafette::config::COMMAND_LOCK_WAIT;
 use estafette::crypto::NetworkSecret;
@@ -1876,6 +1877,22 @@ fn assert_refused_and_not_repeated(
     );
 }
 
+/// A call of each tool that takes a member's name, but `join`, with the text in the place of that name.
+fn calls_with_the_text_as_a_name(text: &str, file: &Path) -> Vec<(&'static str, Value)> {
+    let arguments_of = |tool| match tool {
+        "peers" => Some(json!({"name": text})),
+        "send" => Some(json!({"to": text, "message": "hello"})),
+        "broadcast" => Some(json!({"to": [text], "message": "hello"})),
+        "send_file" => Some(json!({"to": text, "path": file})),
+        "inbox" => None,
+        unknown => panic!("whether `{unknown}` takes a name does not stand here"),
+    };
+    calls_that_need_a_name()
+        .into_iter()
+        .filter_map(|(tool, _arguments)| Some((tool, arguments_of(tool)?)))
+        .collect()
+}
+
 #[test]
 fn given_to_a_tool_as_a_name_is_refused_and_not_repeated_decision_6() {
     let secret = bytes_of(SECRET_SEED);
@@ -1885,6 +1902,8 @@ fn given_to_a_tool_as_a_name_is_refused_and_not_repeated_decision_6() {
     unclaimed.shake_hands();
     let mut claimed = home.start_session_beside_the_keeper("claimed", &[]);
     claimed.take_part_as("ana");
+    let file = home.root.join("notes");
+    fs::write(&file, "hello").unwrap();
 
     for text in lines_put_where_a_path_belongs()
         .into_iter()
@@ -1898,16 +1917,10 @@ fn given_to_a_tool_as_a_name_is_refused_and_not_repeated_decision_6() {
             assert_refused_and_not_repeated(&mut unclaimed, &secret, call);
         }
         let longest_recipient = text.get(..text.len().min(LONGEST_RECIPIENT)).unwrap();
-        for call in [
-            ("send", json!({"to": longest_recipient, "message": "hello"})),
-            (
-                "broadcast",
-                json!({"to": [longest_recipient], "message": "hello"}),
-            ),
-            ("send", json!({"to": text, "message": "hello"})),
-            ("broadcast", json!({"to": [text], "message": "hello"})),
-        ] {
-            assert_refused_and_not_repeated(&mut claimed, &secret, call);
+        for name in [longest_recipient, &text] {
+            for call in calls_with_the_text_as_a_name(name, &file) {
+                assert_refused_and_not_repeated(&mut claimed, &secret, call);
+            }
         }
     }
     let listed = home.type_to_the_keeper(&["list"]);

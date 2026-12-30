@@ -435,23 +435,32 @@ fn is_told_what_is_wrong_with_its_words_alike_before_and_after_a_join_that_no_ke
     let home = Home::empty("key-none-words").with_the_key_variable_at("anna");
     let mut session = home.start_session_beside_the_keeper("session", &[]);
     session.shake_hands();
-    let wrong_words = [
+    let wrong_arguments_of = |tool| match tool {
+        "peers" => json!({"nam": "ben"}),
+        "send" | "broadcast" => json!({}),
+        "send_file" => json!({"to": "ben"}),
+        "inbox" => json!({"lasts": 1}),
+        unknown => panic!("no wrong arguments of `{unknown}` stand here"),
+    };
+    let wrong_words: Vec<(&str, Value)> = [
         ("join", json!({"name": "No Name"})),
         ("join", json!({"nam": "anna"})),
-        ("peers", json!({"nam": "ben"})),
-        ("send", json!({})),
-        ("broadcast", json!({})),
-        ("send_file", json!({"to": "ben"})),
-        ("inbox", json!({"lasts": 1})),
-    ];
+    ]
+    .into_iter()
+    .chain(calls_that_need_a_name().map(|(tool, _arguments)| (tool, wrong_arguments_of(tool))))
+    .collect();
+    let told_of_each = |session: &mut Session| -> Vec<Value> {
+        wrong_words
+            .iter()
+            .map(|(tool, arguments)| session.call(tool, arguments))
+            .collect()
+    };
 
-    let told_first = wrong_words
-        .clone()
-        .map(|(tool, arguments)| session.call(tool, &arguments));
+    let told_first = told_of_each(&mut session);
     let told_before_a_join =
         calls_that_need_a_name().map(|(tool, arguments)| session.call(tool, &arguments));
     let kept_out = session.call("join", &json!({"name": "anna"}));
-    let told_again = wrong_words.map(|(tool, arguments)| session.call(tool, &arguments));
+    let told_again = told_of_each(&mut session);
 
     for told in &told_first {
         assert_eq!(told["code"], json!("bad_request"), "{told}");
@@ -537,11 +546,10 @@ fn tells_its_key_in_no_answer_no_error_no_trace_and_no_process_list() {
         ("join", json!({"name": "anna", "new": true})),
         ("join", json!({"name": "anna"})),
         ("join", json!({"name": "ben"})),
-        ("peers", json!({})),
-        ("inbox", json!({})),
     ]
-    .iter()
-    .map(|(tool, arguments)| session.call(tool, arguments).to_string())
+    .into_iter()
+    .chain(calls_that_need_a_name())
+    .map(|(tool, arguments)| session.call(tool, &arguments).to_string())
     .collect();
     let listed = Command::new("ps")
         .args(["-ww", "-o", "args=", "-p", &session.child.id().to_string()])

@@ -1,6 +1,7 @@
 //! What a session asks its keeper for, when, and what it reads itself: nothing. The keys of its members, asked for again and again, stand in `meeting_by_the_kept_keys`.
 
 use super::*;
+use crate::tools_that_need_a_name::calls_that_need_a_name;
 
 const USAGE_ERROR_CODE: i32 = 2;
 const DESCRIPTION: &str = "what the card file says of anna";
@@ -31,7 +32,8 @@ fn opens_none_of_the_files_of_its_own_home_where_none_of_them_may_be_read() {
 fn asks_for_nothing_before_a_join_and_then_for_the_network_and_the_key_each_once() {
     let home = Home::empty("once");
     let mut first = home.session("first", &[NO_DEBUG]);
-    let before_a_join = ["peers", "inbox"].map(|tool| first.call(tool, &json!({})));
+    let before_a_join =
+        calls_that_need_a_name().map(|(tool, arguments)| first.call(tool, &arguments));
     let asked_before_a_join = home.asked();
 
     first.take_a_new_card_as("anna");

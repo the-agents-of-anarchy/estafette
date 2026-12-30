@@ -309,16 +309,17 @@ fn udp_ports_of(process_id: u32, wanted_type: &str) -> Vec<u16> {
 
 #[cfg(test)]
 mod stopping_a_claimed_member {
+    use std::iter;
     use std::time::Duration;
 
-    use serde_json::json;
+    use serde_json::{Value, json};
 
-    use super::{INBOX_TOOL, Member};
+    use super::Member;
     use crate::end_of_a_server::{events_of_an_end_that_left_nothing, standing_inbox_socket};
-    use crate::local_network::{AMY, BOB, LocalNetwork};
-    use crate::mcp_server::{JOIN_TOOL, PEERS_TOOL, SEND_TOOL, join_arguments, send_arguments};
-    use crate::message_body::BODY;
+    use crate::local_network::{AMY, LocalNetwork};
+    use crate::mcp_server::{JOIN_TOOL, join_arguments};
     use crate::scratch_machine::KeptFilesPolicy;
+    use crate::tools_that_need_a_name::calls_that_need_a_name;
 
     /// How long a member may take to record a step of its stopping once it is signalled.
     const STEP_WAIT: Duration = Duration::from_secs(20);
@@ -343,8 +344,6 @@ mod stopping_a_claimed_member {
         CONFIGURATION_REWRITE_DECIDED_EVENT,
         HELD_CONNECTIONS_DROPPED_EVENT,
     ];
-    /// The tool a member sends one message to several members with (spec 3.10).
-    const BROADCAST_TOOL: &str = "broadcast";
     /// The code each tool that needs the joined session is answered with once the member is stopping (spec 3.8).
     const REFUSED_CODE: &str = "refused";
     /// The message each of them is answered with then (spec/what-a-person-is-told-after-an-update-and-at-a-refusal.md decision 4).
@@ -419,14 +418,10 @@ mod stopping_a_claimed_member {
 
         member.terminate();
         member.wait_for_event(DEPARTURE_HANDED_OVER_EVENT, STEP_WAIT);
-        let answers = [
-            (INBOX_TOOL, json!({})),
-            (PEERS_TOOL, json!({})),
-            (JOIN_TOOL, join_arguments(AMY)),
-            (SEND_TOOL, send_arguments(BOB, BODY)),
-            (BROADCAST_TOOL, json!({ "to": [BOB], "message": BODY })),
-        ]
-        .map(|(tool, arguments)| (tool, member.server_mut().call(tool, &arguments)));
+        let answers: Vec<(&str, Value)> = iter::once((JOIN_TOOL, join_arguments(AMY)))
+            .chain(calls_that_need_a_name())
+            .map(|(tool, arguments)| (tool, member.server_mut().call(tool, &arguments)))
+            .collect();
 
         for (tool, answer) in answers {
             assert_eq!(

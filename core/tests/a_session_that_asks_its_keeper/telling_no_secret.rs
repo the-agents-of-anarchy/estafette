@@ -8,6 +8,7 @@ use crate::secret_told::{
 use crate::seen_environments::{
     leave_a_dead_socket_in, search_path_of_a_process_table_that_adds_its_environment_to,
 };
+use crate::tools_that_need_a_name::calls_that_need_a_name;
 
 /// Each way in which the program could print the secret's bytes, by its name.
 fn printed_forms_of(secret: &SecretKey) -> [(&'static str, String); 9] {
@@ -85,11 +86,10 @@ fn tells_its_key_and_its_networks_secret_in_no_answer_no_line_no_trace_and_no_pr
     let mut told: Vec<String> = [
         ("join", json!({"name": "anna", "new": true})),
         ("join", json!({"name": "anna"})),
-        ("peers", json!({})),
-        ("inbox", json!({})),
     ]
-    .iter()
-    .map(|(tool, arguments)| anna.call(tool, arguments).to_string())
+    .into_iter()
+    .chain(calls_that_need_a_name())
+    .map(|(tool, arguments)| anna.call(tool, &arguments).to_string())
     .collect();
     told.push(listed_processes());
     told.push(home.environments_of_the_keeper());
