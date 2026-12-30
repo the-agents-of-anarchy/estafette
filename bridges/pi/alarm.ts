@@ -8,11 +8,12 @@ export interface Fault {
 
 /** Decides when a fault is told unasked: once it has outlasted a server's start, and once until it is over or another kind of fault is in its place. */
 export class Alarm {
-  readonly #tell: (words: string) => void;
+  readonly #tell: (words: string) => boolean;
   #heard: { readonly kind: string; readonly since: number } | undefined;
   #told = false;
 
-  constructor(tell: (words: string) => void) {
+  /** Takes what tells the person, and says whether it was told. */
+  constructor(tell: (words: string) => boolean) {
     this.#tell = tell;
   }
 
@@ -23,7 +24,6 @@ export class Alarm {
       this.#told = false;
     }
     if (fault === undefined || this.#heard === undefined || this.#told || now - this.#heard.since < LONGEST_START_MS) return;
-    this.#told = true;
-    this.#tell(fault.words);
+    this.#told = this.#tell(fault.words);
   }
 }

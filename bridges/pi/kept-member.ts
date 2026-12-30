@@ -51,6 +51,8 @@ export class KeptMember {
   /** The card that the server was started with or a call of `join` has named, and that is not known to be linked or refused. */
   #cardAsked: string | undefined;
   #joinedAs: Identity | undefined;
+  /** The member that pi could not write into its file of the session yet. */
+  #notWritten: Member | undefined;
 
   constructor(pi: Pick<ExtensionAPI, "appendEntry">, { leftBySessions, environment }: Pick<Machine, "leftBySessions" | "environment">) {
     this.#pi = pi;
@@ -61,10 +63,9 @@ export class KeptMember {
   /** Gives what a session starts with: the messages left to it, and as its member its own, or else the one left to it, which is its own from then on, and none where the person's environment has another key or another network than that one joined by. */
   take(session: SessionRecord): Start {
     const left = this.#leftTo(session);
+    if (memberOf(session) === undefined && left?.member !== undefined) this.#write(left.member, session);
     this.#left.delete(session.getSessionFile());
-    const own = memberOf(session);
-    if (own === undefined && left?.member !== undefined) this.#append(left.member, session);
-    const kept = own ?? left?.member;
+    const kept = this.#memberOf(session);
     const member = kept !== undefined && goesOnUnder(this.#handed, kept) ? kept : undefined;
     this.#cardAsked = member?.card;
     return { member, hadAName: kept !== undefined, messages: left?.messages ?? [] };
@@ -72,7 +73,7 @@ export class KeptMember {
 
   /** Gives the session's member where it joined by another key than the one at hand. */
   memberKeptForAnotherKey(session: SessionRecord): Member | undefined {
-    const member = memberOf(session);
+    const member = this.#memberOf(session);
     return member?.keyMark === this.#handed.keyMark ? undefined : member;
   }
 
@@ -91,10 +92,10 @@ export class KeptMember {
     const own = session.getSessionFile();
     const goesOn = reason === "reload" || (reason === "resume" && targetSessionFile === own);
     if (reason !== "new" && reason !== "fork" && !goesOn) return;
-    const left = this.#leftTo(session) ?? { member: memberOf(session), messages: notHandedOn(this.#toTheMemberOf(session, messages), session) };
+    const left = this.#leftTo(session) ?? { member: this.#memberOf(session), messages: notHandedOn(this.#toTheMemberOf(session, messages), session) };
     this.#left.delete(own);
-    if (!goesOn) this.#noteHandedOn(left.messages);
     this.#left.set(goesOn ? own : targetSessionFile, left);
+    if (!goesOn) this.#noteHandedOn(left.messages);
   }
 
   /** Notes the card that a call of `join` names, before the server has the call. */
@@ -117,6 +118,11 @@ export class KeptMember {
     else this.#keep(this.#joinedAs, undefined, session);
   }
 
+  /** Writes the member once more that pi could not write into its file of the session. */
+  writeAgain(session: SessionRecord): void {
+    if (this.#notWritten !== undefined) this.#write(this.#notWritten, session);
+  }
+
   /** Keeps a member with the card that was asked for last, which is asked for no more. */
   #keepWithTheCardAsked(identity: Identity, session: SessionRecord): void {
     const card = this.#cardAsked;
@@ -126,10 +132,15 @@ export class KeptMember {
 
   /** Keeps a member with a card, in whose absence the one kept with that member stays. */
   #keep(identity: Identity, card: string | undefined, session: SessionRecord): void {
-    const kept = memberOf(session);
+    const kept = this.#memberOf(session);
     const cardKept = kept !== undefined && isSameMember(kept, identity) ? kept.card : undefined;
     const member = { ...identity, card: card ?? cardKept };
-    if (kept === undefined || !isKeptAlike(kept, member)) this.#append(member, session);
+    if (kept === undefined || !isKeptAlike(kept, member)) this.#write(member, session);
+  }
+
+  /** Gives the last member the session itself has joined as, which pi may not have written yet. */
+  #memberOf(session: SessionRecord): Member | undefined {
+    return this.#notWritten ?? memberOf(session);
   }
 
   /** Gives what was left to a session and not taken yet. */
@@ -140,7 +151,7 @@ export class KeptMember {
 
   /** Gives those of the messages that go where the session's member goes, which is nowhere while the person's environment keeps the session from being that member. */
   #toTheMemberOf(session: SessionRecord, messages: readonly PeerMessage[]): PeerMessage[] {
-    const member = memberOf(session);
+    const member = this.#memberOf(session);
     const isItsOwn = (to: Identity) => member !== undefined && goesOnUnder(this.#handed, member) && isSameMember(to, member);
     return messages.filter(({ details: { to } }) => to === undefined || isItsOwn(to));
   }
@@ -151,13 +162,20 @@ export class KeptMember {
     this.#pi.appendEntry(HANDED_ON, { ids: messages.map(({ details }) => details.id) } satisfies HandedOnEntry["data"]);
   }
 
-  /** Writes the member into pi's file of the session. */
-  #append({ name, card, keyMark, network, invitationMark }: Member, session: SessionRecord): void {
-    this.#pi.appendEntry(ENTRY_TYPE, { name, card, keyMark, session: session.getSessionId(), network, invitationMark } satisfies MemberEntry["data"]);
+  /** Writes a member into pi's file of the session, or holds it until the next try where pi cannot, as on a full disk. */
+  #write(member: Member, session: SessionRecord): void {
+    const { name, card, keyMark, network, invitationMark } = member;
+    this.#notWritten = member;
+    try {
+      this.#pi.appendEntry(ENTRY_TYPE, { name, card, keyMark, session: session.getSessionId(), network, invitationMark } satisfies MemberEntry["data"]);
+      this.#notWritten = undefined;
+    } catch {
+      return;
+    }
   }
 }
 
-/** Reads the last member the session itself has joined as, not one of a session it was forked from. */
+/** Reads the last member that pi's file of a session holds for it, not one of a session it was forked from. */
 function memberOf(session: SessionRecord): Member | undefined {
   const id = session.getSessionId();
   return session.getEntries().filter(isMember).findLast(({ data }) => data.session === id)?.data;

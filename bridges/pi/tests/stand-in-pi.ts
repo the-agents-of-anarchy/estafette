@@ -44,8 +44,9 @@ interface Loading {
 }
 type PlacedEntry = Entry & { readonly id: string; readonly parentId: string | null };
 
-/** A prompt that pi takes from nobody at this time, through no fault of an extension. */
+/** What pi takes from nobody at this time, through no fault of an extension. */
 class Refusal extends Error {}
+const NO_SPACE_IS_LEFT = "ENOSPC: no space left on device, write";
 
 /** Stands in for one pi session in every state a message can meet: its branch, what each request holds, and what a person is told. */
 export class StandInPi {
@@ -54,7 +55,7 @@ export class StandInPi {
   readonly file: string | undefined;
   readonly requests: string[][] = [];
   readonly notices: Notice[] = [];
-  /** What pi prints of the prompts it refuses. */
+  /** What pi prints of the prompts it refuses, and of the messages it could not keep. */
   readonly refusals: string[] = [];
   /** What pi prints of an extension that failed or asked for what it cannot do. */
   readonly failures: string[] = [];
@@ -89,6 +90,12 @@ export class StandInPi {
   #sendToolExposure = "direct";
   /** Ends the server that the extension registered, as pi does once it is taken back. */
   endServer: () => void = () => {};
+  /** Makes pi fail once to keep a message that an extension hands it, as on a full disk, which it prints and tells the extension nothing of. */
+  refusesTheNextMessage = false;
+  /** Makes pi fail once to keep an entry of an extension's own, as on a full disk, which fails the extension that asks for it. */
+  refusesTheNextEntry = false;
+  /** Makes pi fail once to show a person a notice, which fails the extension that asks for it. */
+  refusesTheNextNotice = false;
   /** Makes the next run fail before its first request. */
   failsTheNextRun = false;
   /** What happens inside a run between a turn's end and what follows it, as a compaction there or the wait before a retry. */
@@ -121,7 +128,13 @@ export class StandInPi {
     registerCommand: (name: string, command: Omit<RegisteredCommand, "name" | "sourceInfo">) =>
       this.#commands.set(name, command),
     registerMessageRenderer: (type: string, renderer: MessageRenderer<unknown>) => this.#renderers.set(type, renderer),
-    appendEntry: (customType: string, data: unknown) => this.#place({ type: "custom", customType, data: structuredClone(data) }),
+    appendEntry: (customType: string, data: unknown) => {
+      if (this.refusesTheNextEntry) {
+        this.refusesTheNextEntry = false;
+        throw new Refusal(NO_SPACE_IS_LEFT);
+      }
+      this.#place({ type: "custom", customType, data: structuredClone(data) });
+    },
     sendMessage: (message: SentMessage, options?: SendOptions) => this.#take(message, options),
     getActiveTools: () => this.activeTools.filter((name) => name !== "mcp__estafette__send" || this.#sendToolExposure !== "hidden"),
     getAllTools: () =>
@@ -151,6 +164,10 @@ export class StandInPi {
     },
     ui: {
       notify: (text: string, level?: string) => {
+        if (this.refusesTheNextNotice) {
+          this.refusesTheNextNotice = false;
+          throw new Refusal("the screen takes nothing");
+        }
         this.notices.push({ text, level });
         this.#changes.emit("change");
       },
@@ -419,7 +436,14 @@ export class StandInPi {
       if (this.#isSettling) this.#putOff.push(() => this.#take(message, options));
       else void this.#startRun({ type: "custom_message", ...message });
     } else if (this.#isRunning) this.#shownDuringRun.push(message);
-    else this.#place({ type: "custom_message", ...message });
+    else this.#keepMessage(message);
+  }
+
+  /** Puts a message without a turn into the session, or prints that it could not be kept. */
+  #keepMessage(message: SentMessage): void {
+    if (!this.refusesTheNextMessage) return this.#place({ type: "custom_message", ...message });
+    this.refusesTheNextMessage = false;
+    this.#print(new Refusal(NO_SPACE_IS_LEFT));
   }
 
   async #startRun(start: Entry): Promise<void> {
@@ -473,7 +497,7 @@ export class StandInPi {
 
   /** Puts what was sent without a turn during a run into the session. */
   #keepShownDuringRun(): void {
-    for (const message of this.#shownDuringRun.splice(0)) this.#place({ type: "custom_message", ...message });
+    for (const message of this.#shownDuringRun.splice(0)) this.#keepMessage(message);
   }
 
   #request(): void {

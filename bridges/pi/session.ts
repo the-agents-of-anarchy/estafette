@@ -32,6 +32,7 @@ export class Session {
   readonly #machine: Machine;
   readonly #limits = new Limits();
   readonly #leftOut = { byLimits: 0, unreadable: 0 };
+  readonly #isLeavingOutTold = { byLimits: false, unreadable: false };
   readonly #ending = new AbortController();
   readonly #closing = new AbortController();
   readonly #watch: ServerWatch;
@@ -43,7 +44,7 @@ export class Session {
     pi: Pick<ExtensionAPI, "sendMessage" | "appendEntry" | "getActiveTools" | "getAllTools">,
     context: ExtensionContext,
     machine: Machine,
-    keptMember: Pick<KeptMember, "hearJoined" | "identityOf">,
+    keptMember: Pick<KeptMember, "hearJoined" | "identityOf" | "writeAgain">,
     watched: WatchedSession,
     registersAServer: boolean,
   ) {
@@ -63,8 +64,11 @@ export class Session {
       },
       this.#closing.signal,
     );
-    const alarm = new Alarm((words) => this.#context.ui.notify(words, "warning"));
-    const stopDelivering = machine.every(LOOK_EVERY_MS, async () => this.delivery.deliver());
+    const alarm = new Alarm((words) => this.#warn(words));
+    const stopDelivering = machine.every(LOOK_EVERY_MS, async () => {
+      keptMember.writeAgain(context.sessionManager);
+      this.delivery.deliver();
+    });
     const stopLooking = machine.every(LOOK_EVERY_MS, async () => {
       await this.#watch.look();
       if (this.#ending.signal.aborted) return;
@@ -133,9 +137,19 @@ export class Session {
     return this.#pi.getActiveTools().includes(SEND_TOOL) && !this.#pi.getAllTools().some(({ name }) => isSendToolOfAnotherServer(name));
   }
 
-  /** Counts a message that is not shown, telling the first of its kind. */
+  /** Warns the person, and says whether pi has taken the warning. */
+  #warn(words: string): boolean {
+    try {
+      this.#context.ui.notify(words, "warning");
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Counts a message that is not shown, telling the first of its kind of which pi takes the word. */
   #leaveOut(kind: "byLimits" | "unreadable", notice: string): void {
     this.#leftOut[kind] += 1;
-    if (this.#leftOut[kind] === 1) this.#context.ui.notify(notice, "warning");
+    if (!this.#isLeavingOutTold[kind]) this.#isLeavingOutTold[kind] = this.#warn(notice);
   }
 }

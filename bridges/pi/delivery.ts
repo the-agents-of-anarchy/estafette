@@ -12,12 +12,15 @@ const BEFORE_THE_START = "before this session was started or loaded again, and w
 /** The entry behind the last answer of a run that the person stopped once it was answered, which pi tells as the run ends and keeps nowhere. */
 const STOPPED_ONCE_ANSWERED = "estafette-run-stopped";
 
-/** Holds the messages pi was not handed yet, and asks pi for all else: whether it is idle, and whether the model answered. */
+/** Holds the messages that pi does not keep yet, and asks pi for all else: whether it is idle, and whether the model answered. */
 export class Delivery {
   readonly #pi: Pick<ExtensionAPI, "sendMessage" | "appendEntry">;
   readonly #session: Pick<ExtensionContext, "isIdle" | "mode">;
   readonly #sessionManager: Pick<ExtensionContext["sessionManager"], "getBranch" | "getEntries">;
-  readonly #waiting: PeerMessage[] = [];
+  /** The messages that stand in no entry of pi's yet. */
+  #waiting: PeerMessage[] = [];
+  /** Those of them that pi was handed, each with the number of entries the session held by then: pi keeps one at a turn's end or could not keep it. */
+  readonly #handed = new Map<PeerMessage, number>();
   /** The number of entries the session held as it took messages over, whose answers were given to none of these. */
   #entriesBeforeTheStart = 0;
   /** The messages taken over and shown that no run has brought to the model yet. */
@@ -61,15 +64,35 @@ export class Delivery {
   /** Shows what waits in an idle session and wakes it; in any other, pi may be changing the branch. */
   deliver(): void {
     if (this.#isEnding || this.#isPrinting || this.#waiting.length + this.#owedAWake.length === 0 || !this.#session.isIdle()) return;
-    const cameWhen = this.#owedAWake.length > 0 ? BEFORE_THE_START : WHILE_IDLE;
-    this.#owedAWake = [];
+    this.#letGoOfTheKept();
+    const waited = this.#waiting.length;
+    if (waited + this.#owedAWake.length === 0) return;
     this.show();
-    this.wake(cameWhen);
+    if (waited > 0 && this.#waiting.length === waited) return;
+    this.wake(this.#owedAWake.length > 0 ? BEFORE_THE_START : WHILE_IDLE);
+    this.#owedAWake = [];
   }
 
-  /** Puts what waits into the session without a turn. */
+  /** Hands pi what waits, without a turn, and lets go of what it keeps by then. */
   show(): void {
-    for (const message of this.#waiting.splice(0)) this.#pi.sendMessage(message, { triggerTurn: false });
+    this.#letGoOfTheKept();
+    for (const message of this.#waiting) {
+      if (this.#handed.has(message)) continue;
+      this.#handed.set(message, this.#sessionManager.getEntries().length);
+      this.#pi.sendMessage(message, { triggerTurn: false });
+    }
+    this.#letGoOfTheKept();
+  }
+
+  /** Lets go of the messages that pi keeps since it was handed them, and in an idle session takes back those that it could not keep. */
+  #letGoOfTheKept(): void {
+    if (this.#handed.size === 0) return;
+    const entries = this.#sessionManager.getEntries();
+    const isKept = (message: PeerMessage) =>
+      entries.slice(this.#handed.get(message) ?? entries.length).some((entry) => isPeerMessage(entry) && entry.details.id === message.details.id);
+    this.#waiting = this.#waiting.filter((message) => !isKept(message));
+    const isIdle = this.#session.isIdle();
+    for (const message of this.#handed.keys()) if (isIdle || !this.#waiting.includes(message)) this.#handed.delete(message);
   }
 
   /** Starts a turn if a message waits for the model and, where pi puts the wake off while it handles a run's end and asks again, only if one still does then and that run was not cut short. */
@@ -100,12 +123,13 @@ export class Delivery {
     this.#isLeft = isLeft;
   }
 
-  /** Shows what waits as the session ends, and gives the messages that its model is still to be woken for: in a session that is left each that it has not answered, in one that goes on those owed a wake and those that nobody was shown before, unless a run goes on, which takes them up. */
+  /** Shows what waits as the session ends, and gives the messages that its model is still to be woken for: in a session that is left each that it has not answered or that pi could not keep, in one that goes on those owed a wake and those that nobody was shown before, unless a run goes on, which takes them up. */
   end(): PeerMessage[] {
-    const toWakeFor = [...this.#owedAWake, ...this.#waiting];
+    this.#letGoOfTheKept();
+    const toWakeFor = [...new Set([...this.#owedAWake, ...this.#waiting])];
     const isIdle = this.#session.isIdle();
     this.show();
-    if (this.#isLeft) return this.#unanswered();
+    if (this.#isLeft) return [...this.#unanswered(), ...this.#waiting];
     return isIdle ? toWakeFor : [];
   }
 
@@ -133,7 +157,8 @@ export class Delivery {
   /** Shows what waits as a run is about to end, and tells whether the run is to go on for an answer. */
   joinRunsEnd(): boolean {
     if (this.#isPrinting) return false;
-    const isShowing = this.#waiting.length > 0;
+    this.#letGoOfTheKept();
+    const isShowing = this.#waiting.some((message) => !this.#handed.has(message));
     this.show();
     return isShowing || this.#isMessageWaiting();
   }

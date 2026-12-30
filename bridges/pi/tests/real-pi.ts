@@ -48,6 +48,7 @@ function firstLineOfBody(content: unknown): string | undefined {
 export class RealPi {
   readonly #pi: JsonLines;
   readonly #flagOfTheHarness: string;
+  readonly #broughtAbout: string[] = [];
   #asked = 0;
 
   /** Starts pi in a home, by parameters of its command line. */
@@ -66,9 +67,18 @@ export class RealPi {
     return run(EVENT_WITHIN_MS, "pi has printed its answer", [PI, ...parameters], { env: environment, cwd: directory });
   }
 
-  /** What pi told of extensions that failed. */
+  /** What pi told of extensions that failed, less what a test brought about. */
   get failures(): string[] {
-    return this.#pi.records.filter(({ type }) => type === "extension_error").map(({ error }) => String(error));
+    return this.#pi.records
+      .filter(({ type }) => type === "extension_error")
+      .map(({ error }) => String(error))
+      .filter((error) => !this.#broughtAbout.some((words) => error.includes(words)));
+  }
+
+  /** Waits until pi tells of a failure with these words that the test brings about. */
+  async tellsOfFailure(words: string): Promise<void> {
+    this.#broughtAbout.push(words);
+    await this.#pi.next(`pi tells of the failure ${words}`, 0, ({ type, error }) => type === "extension_error" && String(error).includes(words));
   }
 
   /** Everything pi has told over its RPC mode, as one text. */
