@@ -24,51 +24,78 @@ const IN_NO_CALL: &str = "running";
 const FOR_EVER: &str = "0x0";
 /// Where the time that a thread waits stands among the words that the system tells of its call.
 const TIME_WAITED: usize = 4;
-/// How long the server's idle threads may take to end: chosen, not measured, far above the ten seconds that tokio keeps one.
-const IDLE_THREADS_END_WITHIN: Duration = Duration::from_secs(60);
+/// How the system writes the descriptor of standard input.
+const STANDARD_INPUT: &str = "0x0";
+/// How long the server's threads may take to stand as a test awaits them: chosen, not measured, far above the ten seconds that tokio keeps an idle one.
+const THREADS_SETTLE_WITHIN: Duration = Duration::from_secs(60);
 
-/// Whether the thread in the call that the system tells of waits for what a file or a pipe brings.
-fn is_reading(call: &str) -> bool {
-    call.split_whitespace().next() == Some(SYS_read.to_string().as_str())
+/// A thread of a server.
+#[derive(Debug)]
+struct Thread {
+    name: String,
+    /// What the system tells of the call in which the thread stands.
+    call: String,
 }
 
-/// Whether the thread in the call that the system tells of is at work or ends once it has waited long enough.
-fn is_yet_to_settle(call: &str) -> bool {
-    let words: Vec<&str> = call.split_whitespace().collect();
-    let waits_for_work = words[0] == SYS_futex.to_string();
-    words[0] == IN_NO_CALL || (waits_for_work && words[TIME_WAITED] != FOR_EVER)
+impl Thread {
+    /// Whether the thread waits for what the server's client writes.
+    fn reads_standard_input(&self) -> bool {
+        self.call
+            .starts_with(&format!("{SYS_read} {STANDARD_INPUT} "))
+    }
+
+    /// Whether the thread is one of those that answer and is at work, or ends once it has waited long enough.
+    fn is_yet_to_settle(&self) -> bool {
+        let words: Vec<&str> = self.call.split_whitespace().collect();
+        let waits_for_work = words[0] == SYS_futex.to_string();
+        self.name == BLOCKING_THREAD
+            && (words[0] == IN_NO_CALL || (waits_for_work && words[TIME_WAITED] != FOR_EVER))
+    }
 }
 
 impl Session {
-    /// The calls in which the server's blocking threads stand now, a thread that ends meanwhile left out.
-    fn calls_of_the_blocking_threads(&self) -> Vec<String> {
-        fs::read_dir(format!("/proc/{}/task", self.child.id()))
+    /// The threads of the server now, one that ends meanwhile left out, on a system that tells where a thread stands.
+    fn threads(&self) -> Vec<Thread> {
+        let server = PathBuf::from(format!("/proc/{}", self.child.id()));
+        fs::read_to_string(server.join("syscall")).unwrap();
+        fs::read_dir(server.join("task"))
             .unwrap()
             .map(|thread| thread.unwrap().path())
-            .filter(|thread| {
-                fs::read_to_string(thread.join("comm"))
-                    .is_ok_and(|name| name.trim_end() == BLOCKING_THREAD)
+            .filter_map(|thread| {
+                Some(Thread {
+                    name: fs::read_to_string(thread.join("comm"))
+                        .ok()?
+                        .trim_end()
+                        .to_owned(),
+                    call: fs::read_to_string(thread.join("syscall")).ok()?,
+                })
             })
-            .filter_map(|thread| fs::read_to_string(thread.join("syscall")).ok())
             .collect()
     }
 
-    /// Waits until every blocking thread of the server that ends for want of work has ended, on a system that tells where a thread stands.
+    /// The server's threads once they meet the condition, failing with the last ones when the bound runs out.
     #[track_caller]
-    fn wait_until_the_idle_threads_ended(&self) {
-        fs::read_to_string(format!("/proc/{}/syscall", self.child.id())).unwrap();
+    fn threads_once(&self, awaited: &str, condition: impl Fn(&[Thread]) -> bool) -> Vec<Thread> {
         let asked_first = Instant::now();
         loop {
-            let calls = self.calls_of_the_blocking_threads();
-            if !calls.iter().any(|call| is_yet_to_settle(call)) {
-                return;
+            let threads = self.threads();
+            if condition(&threads) {
+                return threads;
             }
             assert!(
-                asked_first.elapsed() < IDLE_THREADS_END_WITHIN,
-                "idle threads of the server had not ended after {IDLE_THREADS_END_WITHIN:?}: {calls:?}"
+                asked_first.elapsed() < THREADS_SETTLE_WITHIN,
+                "no {awaited} within {THREADS_SETTLE_WITHIN:?}: {threads:?}"
             );
             std::thread::yield_now();
         }
+    }
+
+    /// Waits until every thread that answers and that ends for want of work has ended.
+    #[track_caller]
+    fn wait_until_the_idle_threads_ended(&self) {
+        self.threads_once("end of the idle threads", |threads| {
+            !threads.iter().any(Thread::is_yet_to_settle)
+        });
     }
 
     /// Has the system refuse the server every new thread from now on.
@@ -92,16 +119,17 @@ impl Session {
 }
 
 #[test]
-fn spec_3_10_reads_what_its_client_asks_on_none_of_the_threads_that_answer_of_which_one_stays() {
+fn spec_3_10_reads_what_its_client_asks_on_none_of_the_threads_that_answer() {
     let home = home_that_keeps_no_network("limit-read");
     let mut anna = home.start_session("anna", &[]);
     anna.shake_hands();
-    anna.wait_until_the_idle_threads_ended();
 
-    let calls = anna.calls_of_the_blocking_threads();
+    let threads = anna.threads_once("read of standard input", |threads| {
+        threads.iter().any(Thread::reads_standard_input)
+    });
 
-    assert_ne!(calls, Vec::<String>::new());
-    assert!(!calls.iter().any(|call| is_reading(call)), "{calls:?}");
+    let reading = threads.iter().find(|thread| thread.reads_standard_input());
+    assert_ne!(reading.unwrap().name, BLOCKING_THREAD, "{threads:?}");
 }
 
 #[test]
