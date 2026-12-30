@@ -6,6 +6,8 @@ use std::path::Path;
 
 use estafette_trace::holds_a_secret_line;
 
+use crate::invite::parse_host_line;
+
 /// What a refusal shows in place of an argument which may hold a secret.
 pub const ARGUMENT_NOT_SHOWN: &str = "<an argument which may hold a secret, not shown>";
 /// How many hexadecimal digits in a row make an argument one that may hold a part of a secret, as a line cut or wrapped on its way leaves one.
@@ -16,6 +18,11 @@ const SECRET_PART_HEXADECIMAL_DIGITS: usize = 12;
 pub fn may_hold_a_secret(text: &str) -> bool {
     text.split(|character: char| !character.is_ascii_hexdigit())
         .any(|digits| digits.len() >= SECRET_PART_HEXADECIMAL_DIGITS)
+}
+
+/// Whether an answer may repeat a word that was typed: a whole host line, and any other that neither holds the start of a line with a secret nor may hold a part of one.
+pub(crate) fn may_be_repeated(word: &str) -> bool {
+    parse_host_line(word).is_ok() || !(holds_a_secret_line(word) || may_hold_a_secret(word))
 }
 
 /// What a refusal shows of the argument: its text, or that it is not shown where it may hold a secret.

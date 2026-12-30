@@ -9,12 +9,11 @@ use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::parser::ValueSource;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use estafette_private_entry::{breaks_or_turns_a_line, shell_word};
-use estafette_trace::{Variable, holds_a_secret_line};
+use estafette_trace::Variable;
 
-use crate::argument_shown::may_hold_a_secret;
+use crate::argument_shown::may_be_repeated;
 use crate::cli::keeper::CommandOfAKeeper;
 use crate::handle::Handle;
-use crate::invite::parse_host_line;
 use crate::program::{ESTAFETTE, KEEPER};
 
 /// The word before a command, and the flag after one, that asks for its help.
@@ -383,12 +382,9 @@ fn placeholder_of(argument: &Arg) -> String {
     }
 }
 
-/// The value as one word of a shell command, or what stands for it where it may hold a secret or would not stay in its line.
+/// The value as one word of a shell command, or what stands for it where it is not to be repeated or would not stay in its line.
 fn typed_again(argument: &Arg, value: &OsStr) -> String {
     let text = value.to_string_lossy();
-    let is_a_path_of_cards = argument.get_id() == CARDS_DIRECTORY;
-    let may_hold_a_secret = holds_a_secret_line(&text)
-        || (!is_a_path_of_cards && may_hold_a_secret(&text) && parse_host_line(&text).is_err());
     let is_plain = !text.is_empty()
         && text.chars().all(|character| {
             character.is_ascii_alphanumeric() || PLAIN_IN_A_SHELL.contains(character)
@@ -396,7 +392,7 @@ fn typed_again(argument: &Arg, value: &OsStr) -> String {
     let leaves_its_line = text
         .chars()
         .any(|character| character.is_control() || breaks_or_turns_a_line(character));
-    if may_hold_a_secret || leaves_its_line {
+    if leaves_its_line || !may_be_repeated(&text) {
         placeholder_of(argument)
     } else if is_plain {
         text.into_owned()

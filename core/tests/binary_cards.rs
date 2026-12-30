@@ -258,157 +258,193 @@ fn binary_usage_error_exits_two_of_spec_3_13() {
     );
 }
 
-/// A line that a person typed to estafette 0.6.0, after the program's name, and what estafette says of it now: the command of the keeper that does the same.
-type TypedBefore = (&'static [&'static str], &'static str);
+/// One argument as a person types it, a flag beside its value or joined to it.
+type Words = &'static [&'static str];
 
-const HOST_LINE: &str = "estafette-host-1:0011";
+/// A line that a person typed to estafette 0.6.0, after the program's name, and the command of the keeper that it is answered with now.
+type TypedBefore = (Words, &'static str);
 
-/// Each command that the keeper has taken, with each argument that it took in 0.6.0, whole, cut short and with what it never took.
-const COMMANDS_TAKEN_BY_THE_KEEPER: [TypedBefore; 38] = [
-    (
-        &["create-card"],
-        "ESTAFETTE_NETWORK=<network> estafette-keeper create <name>",
-    ),
-    (
-        &["create-card", "acme"],
-        "ESTAFETTE_NETWORK=acme estafette-keeper create <name>",
-    ),
-    (
-        &["create-card", "acme", "anna"],
-        "ESTAFETTE_NETWORK=acme estafette-keeper create anna",
-    ),
-    (
-        &["create-card", "acme", "anna", "anna"],
-        "ESTAFETTE_NETWORK=<network> estafette-keeper create <name>",
-    ),
-    (&["create-card", "--help"], "estafette-keeper create --help"),
-    (&["create-card", "-h"], "estafette-keeper create --help"),
-    (
-        &["create-card", "acme", "--help"],
-        "ESTAFETTE_NETWORK=acme estafette-keeper create --help",
-    ),
-    (
-        &["create-card", "--cards-dir", "/srv/cards", "acme", "anna"],
-        "ESTAFETTE_NETWORK=acme ESTAFETTE_CARDS_DIR=/srv/cards estafette-keeper create anna",
-    ),
-    (
-        &["create-card", "acme", "--cards-dir=/srv/cards", "anna"],
-        "ESTAFETTE_NETWORK=acme ESTAFETTE_CARDS_DIR=/srv/cards estafette-keeper create anna",
-    ),
-    (
-        &[
-            "create-card",
-            "acme",
-            "anna",
-            "--cards-dir",
-            "/srv/my cards",
+/// A whole line of a host, as `run-infrastructure` prints it.
+const HOST_LINE: &str = "estafette-host-1:01abababababababababababababababababababababababababababababababab1768747470733a2f2f72656c61792e6578616d706c652e2f";
+
+const CARDS_FLAG_FORMS: &[Words] = &[&["--cards-dir", "/srv/cards"], &["--cards-dir=/srv/cards"]];
+
+const HELP_FLAGS: &[Words] = &[&["--help"], &["-h"]];
+
+/// An argument at its place after a command: as it is typed, as it is told again, and what stands for it where it was not typed.
+struct Place {
+    typed: Words,
+    told: &'static str,
+    missing: &'static str,
+}
+
+const A_NETWORK: Place = Place {
+    typed: &[NETWORK],
+    told: NETWORK,
+    missing: "<network>",
+};
+
+const A_HOST_LINE: Place = Place {
+    typed: &[HOST_LINE],
+    told: HOST_LINE,
+    missing: "'<host address line>'",
+};
+
+/// A command that the keeper has taken, with every argument that it took in 0.6.0.
+struct TakenByTheKeeper {
+    command: &'static str,
+    of_the_keeper: &'static str,
+    places: &'static [Place],
+    /// Whether it took the flag for the cards, and its first argument is told to the keeper by a variable as they are.
+    works_with_cards: bool,
+}
+
+const TAKEN_BY_THE_KEEPER: [TakenByTheKeeper; 10] = [
+    TakenByTheKeeper {
+        command: "create-card",
+        of_the_keeper: "create",
+        places: &[
+            A_NETWORK,
+            Place {
+                typed: &["anna"],
+                told: "anna",
+                missing: "<name>",
+            },
         ],
-        "ESTAFETTE_NETWORK=acme ESTAFETTE_CARDS_DIR='/srv/my cards' estafette-keeper create anna",
-    ),
-    (
-        &["list-cards"],
-        "ESTAFETTE_NETWORK=<network> estafette-keeper list",
-    ),
-    (
-        &["list-cards", "acme"],
-        "ESTAFETTE_NETWORK=acme estafette-keeper list",
-    ),
-    (
-        &["list-cards", "acme", "--cards-dir", "/srv/cards"],
-        "ESTAFETTE_NETWORK=acme ESTAFETTE_CARDS_DIR=/srv/cards estafette-keeper list",
-    ),
-    (
-        &["list-cards", "--cards-dir=/srv/cards", "acme"],
-        "ESTAFETTE_NETWORK=acme ESTAFETTE_CARDS_DIR=/srv/cards estafette-keeper list",
-    ),
-    (&["list-cards", "--help"], "estafette-keeper list --help"),
-    (&["network"], "estafette-keeper network --help"),
-    (&["network", "--help"], "estafette-keeper network --help"),
-    (
-        &["network", "no-such-command"],
-        "estafette-keeper network --help",
-    ),
-    (
-        &["network", "create"],
-        "estafette-keeper network create <network>",
-    ),
-    (
-        &["network", "create", "acme"],
-        "estafette-keeper network create acme",
-    ),
-    (
-        &["network", "create", "--help"],
-        "estafette-keeper network create --help",
-    ),
-    (
-        &["network", "join"],
-        "estafette-keeper network join '<invitation>'",
-    ),
-    (
-        &["network", "join", "estafette-invite-1:00112233445566778899"],
-        "estafette-keeper network join '<invitation>'",
-    ),
-    (
-        &["network", "join", "--help"],
-        "estafette-keeper network join --help",
-    ),
-    (
-        &["network", "add-host"],
-        "estafette-keeper network add-host <network> '<host address line>'",
-    ),
-    (
-        &["network", "add-host", "acme", HOST_LINE],
-        "estafette-keeper network add-host acme estafette-host-1:0011",
-    ),
-    (
-        &["network", "add-host", "--help"],
-        "estafette-keeper network add-host --help",
-    ),
-    (
-        &["network", "show-invitation"],
-        "estafette-keeper network show-invitation <network>",
-    ),
-    (
-        &["network", "show-invitation", "acme"],
-        "estafette-keeper network show-invitation acme",
-    ),
-    (
-        &["network", "show-invitation", "--help"],
-        "estafette-keeper network show-invitation --help",
-    ),
-    (
-        &["network", "show-owner-key"],
-        "estafette-keeper network show-owner-key <network>",
-    ),
-    (
-        &["network", "show-owner-key", "acme"],
-        "estafette-keeper network show-owner-key acme",
-    ),
-    (
-        &["network", "show-owner-key", "--help"],
-        "estafette-keeper network show-owner-key --help",
-    ),
-    (
-        &["network", "prepare-host", "acme"],
-        "estafette-keeper network prepare-host acme '<domain>'",
-    ),
-    (
-        &["network", "prepare-host", "acme", "relay.example"],
-        "estafette-keeper network prepare-host acme relay.example",
-    ),
-    (
-        &["network", "prepare-host", "--help"],
-        "estafette-keeper network prepare-host --help",
-    ),
-    (
-        &["network", "certify", "acme", HOST_LINE],
-        "estafette-keeper network certify acme estafette-host-1:0011",
-    ),
-    (
-        &["network", "certify", "--help"],
-        "estafette-keeper network certify --help",
-    ),
+        works_with_cards: true,
+    },
+    TakenByTheKeeper {
+        command: "list-cards",
+        of_the_keeper: "list",
+        places: &[A_NETWORK],
+        works_with_cards: true,
+    },
+    TakenByTheKeeper {
+        command: "network",
+        of_the_keeper: "network --help",
+        places: &[],
+        works_with_cards: false,
+    },
+    TakenByTheKeeper {
+        command: "network create",
+        of_the_keeper: "network create",
+        places: &[A_NETWORK],
+        works_with_cards: false,
+    },
+    TakenByTheKeeper {
+        command: "network join",
+        of_the_keeper: "network join",
+        places: &[Place {
+            typed: &["estafette-invite-1:00112233445566778899"],
+            told: "'<invitation>'",
+            missing: "'<invitation>'",
+        }],
+        works_with_cards: false,
+    },
+    TakenByTheKeeper {
+        command: "network add-host",
+        of_the_keeper: "network add-host",
+        places: &[A_NETWORK, A_HOST_LINE],
+        works_with_cards: false,
+    },
+    TakenByTheKeeper {
+        command: "network show-invitation",
+        of_the_keeper: "network show-invitation",
+        places: &[A_NETWORK],
+        works_with_cards: false,
+    },
+    TakenByTheKeeper {
+        command: "network show-owner-key",
+        of_the_keeper: "network show-owner-key",
+        places: &[A_NETWORK],
+        works_with_cards: false,
+    },
+    TakenByTheKeeper {
+        command: "network prepare-host",
+        of_the_keeper: "network prepare-host",
+        places: &[
+            A_NETWORK,
+            Place {
+                typed: &["relay.example"],
+                told: "relay.example",
+                missing: "'<domain>'",
+            },
+        ],
+        works_with_cards: false,
+    },
+    TakenByTheKeeper {
+        command: "network certify",
+        of_the_keeper: "network certify",
+        places: &[A_NETWORK, A_HOST_LINE],
+        works_with_cards: false,
+    },
 ];
+
+/// The line with the option before each of its arguments and after the last.
+fn with_the_option_at_each_place(
+    line: &[Words],
+    option: Words,
+) -> impl Iterator<Item = Vec<Words>> {
+    (0..=line.len()).map(move |place| {
+        let (before, after) = line.split_at(place);
+        [before, &[option], after].concat()
+    })
+}
+
+/// The line without any of the options, then with each of them at each of its places, and whether it has one.
+fn with_and_without(line: &[Words], options: &[Words]) -> Vec<(Vec<Words>, bool)> {
+    std::iter::once((line.to_vec(), false))
+        .chain(options.iter().flat_map(|option| {
+            with_the_option_at_each_place(line, option).map(|line| (line, true))
+        }))
+        .collect()
+}
+
+impl TakenByTheKeeper {
+    /// The keeper's command for a line with so many of the arguments typed, with the flag for the cards or without it, and asking for help or not.
+    fn answer(&self, typed: usize, names_cards: bool, asks_for_help: bool) -> String {
+        let mut told = self.places.iter().enumerate().filter_map(|(at, place)| {
+            if at < typed {
+                Some(place.told)
+            } else {
+                (!asks_for_help).then_some(place.missing)
+            }
+        });
+        let network = self.works_with_cards.then(|| told.next()).flatten();
+        network
+            .map(|network| format!("ESTAFETTE_NETWORK={network}"))
+            .into_iter()
+            .chain(names_cards.then(|| "ESTAFETTE_CARDS_DIR=/srv/cards".to_owned()))
+            .chain([format!("estafette-keeper {}", self.of_the_keeper)])
+            .chain(told.map(str::to_owned))
+            .chain((asks_for_help && !self.places.is_empty()).then(|| "--help".to_owned()))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Each line of the command: every argument present and absent, the flag for the cards and the one for help in each of their forms at each place.
+    fn lines(&self) -> Vec<(Vec<&'static str>, String)> {
+        let cards: &[Words] = if self.works_with_cards {
+            CARDS_FLAG_FORMS
+        } else {
+            &[]
+        };
+        let mut lines = Vec::new();
+        for typed in 0..=self.places.len() {
+            let words: Vec<Words> = self.places.iter().take(typed).map(|at| at.typed).collect();
+            for (line, names_cards) in with_and_without(&words, cards) {
+                for (line, asks_for_help) in with_and_without(&line, HELP_FLAGS) {
+                    let answer = self.answer(typed, names_cards, asks_for_help);
+                    lines.push((
+                        self.command.split(' ').chain(line.concat()).collect(),
+                        answer,
+                    ));
+                }
+            }
+        }
+        lines
+    }
+}
 
 /// What standard error says of a run that ended by a usage error, with nothing on standard output.
 #[track_caller]
@@ -418,212 +454,187 @@ fn sentence_of_the_refusal(refused: &Output) -> String {
     stderr_text(refused)
 }
 
-/// The words of the command itself in a line, those before its first argument.
-fn words_of_the_command<'typed>(typed: &'typed [&'typed str]) -> &'typed [&'typed str] {
-    let words = match typed {
-        ["network", "no-such-command" | "--help", ..] => 1,
-        ["network", _, ..] => 2,
-        _ => 1,
-    };
-    typed.get(..words).unwrap_or(typed)
-}
-
 #[test]
 fn binary_answers_each_command_that_the_keeper_has_taken_with_every_word_typed_of_the_program_keeps_no_identity_file_point_8()
  {
     let root = common::scratch_root(SCRATCH_PREFIX, "taken_by_the_keeper").unwrap();
-    for (typed, of_the_keeper) in COMMANDS_TAKEN_BY_THE_KEEPER {
-        let refused = run_binary(&root, typed).unwrap();
+    for taken in TAKEN_BY_THE_KEEPER {
+        for (typed, of_the_keeper) in taken.lines() {
+            let refused = run_binary(&root, &typed).unwrap();
 
-        assert_eq!(
-            sentence_of_the_refusal(&refused),
-            format!(
-                "`estafette {}` is a command of the keeper now: `{of_the_keeper}`\n",
-                words_of_the_command(typed).join(" ")
-            ),
-            "{typed:?}"
-        );
-        if typed == words_of_the_command(typed) {
-            let help_asked = run_binary(&root, &[&["help"], typed].concat()).unwrap();
-            assert_eq!(help_asked.stderr, refused.stderr, "{typed:?}");
-            assert_eq!(help_asked.status, refused.status, "{typed:?}");
+            assert_eq!(
+                sentence_of_the_refusal(&refused),
+                format!(
+                    "`estafette {}` is a command of the keeper now: `{of_the_keeper}`\n",
+                    taken.command
+                ),
+                "{typed:?}"
+            );
         }
+        let words: Vec<&str> = taken.command.split(' ').collect();
+        let bare = run_binary(&root, &words).unwrap();
+        let help_asked = run_binary(&root, &[&["help"], &*words].concat()).unwrap();
+        assert_eq!(help_asked, bare, "{}", taken.command);
     }
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
     let help = run_binary(&root, &["--help"]).unwrap();
     let listed = String::from_utf8(help.stdout).unwrap();
-    let taken: Vec<&str> = commands_listed_in(&listed)
+    let still_listed: Vec<&str> = commands_listed_in(&listed)
         .filter(|command| {
-            COMMANDS_TAKEN_BY_THE_KEEPER
+            TAKEN_BY_THE_KEEPER
                 .iter()
-                .any(|(typed, _)| typed[0] == *command)
+                .any(|taken| taken.command == *command)
         })
         .collect();
-    assert_eq!(taken, Vec::<&str>::new());
+    assert_eq!(still_listed, Vec::<&str>::new());
 }
 
-/// A command that took a network's name in 0.6.0 and stands without it, with its other arguments and each of its options as it is typed.
-struct TookANetwork {
-    command: &'static str,
-    own: &'static [&'static str],
-    options: &'static [&'static [&'static str]],
-    /// The forms of the flag for the cards, none where it took no such flag.
-    cards: &'static [&'static [&'static str]],
-}
+/// An option of `estafette mcp` in each form that is typed, with the words by which that form is told again.
+type OptionForms = &'static [(Words, &'static str)];
 
-const CARDS_FLAG_FORMS: &[&[&str]] = &[&["--cards-dir", "/srv/cards"], &["--cards-dir=/srv/cards"]];
-
-const TRACE_OPTIONS: &[&[&str]] = &[&[], &["--debug"], &["--no-debug"]];
-
-const TOOK_A_NETWORK: &[TookANetwork] = &[
-    TookANetwork {
-        command: "mcp",
-        own: &[],
-        options: &[
-            &[],
-            &["--udp-port", "4242"],
-            &["--udp-port=4242"],
+/// Every option that `estafette mcp` had in 0.6.0 beside the flag for the cards, in the order in which its help lists them.
+const OPTIONS_OF_MCP: [OptionForms; 7] = [
+    &[
+        (&["--udp-port", "4242"], "--udp-port 4242"),
+        (&["--udp-port=4242"], "--udp-port 4242"),
+    ],
+    &[
+        (
             &["--announce", "203.0.113.7:4242"],
+            "--announce 203.0.113.7:4242",
+        ),
+        (
             &["--announce=203.0.113.7:4242"],
+            "--announce 203.0.113.7:4242",
+        ),
+        (
             &[
                 "--announce",
                 "203.0.113.7:4242",
                 "--announce",
                 "203.0.113.8:4242",
             ],
-            &["--name", "anna"],
-            &["--name=anna"],
-            &["--name", "anna", "--card", "/srv/anna.card.md"],
-            &["--debug"],
-            &["--no-debug"],
-        ],
-        cards: CARDS_FLAG_FORMS,
-    },
-    TookANetwork {
-        command: "doctor",
-        own: &[],
-        options: TRACE_OPTIONS,
-        cards: CARDS_FLAG_FORMS,
-    },
-    TookANetwork {
-        command: "show-peers",
-        own: &[],
-        options: TRACE_OPTIONS,
-        cards: CARDS_FLAG_FORMS,
-    },
-    TookANetwork {
-        command: "tail",
-        own: &[],
-        options: TRACE_OPTIONS,
-        cards: CARDS_FLAG_FORMS,
-    },
-    TookANetwork {
-        command: "test-send",
-        own: &["ben", "hello"],
-        options: TRACE_OPTIONS,
-        cards: CARDS_FLAG_FORMS,
-    },
-    #[cfg(feature = "relay")]
-    TookANetwork {
-        command: "run-infrastructure",
-        own: &["0.0.0.0", "relay.example"],
-        options: &[
-            &[],
-            &["--behind-proxy", "8080"],
-            &["--behind-proxy=8080"],
-            &["--debug"],
-            &["--no-debug"],
-        ],
-        cards: &[],
-    },
+            "--announce 203.0.113.7:4242 --announce 203.0.113.8:4242",
+        ),
+    ],
+    &[
+        (&["--name", "anna"], "--name anna"),
+        (&["--name=anna"], "--name anna"),
+    ],
+    &[
+        (&["--card", "/srv/anna.card.md"], "--card /srv/anna.card.md"),
+        (&["--card=/srv/anna.card.md"], "--card /srv/anna.card.md"),
+    ],
+    &[(&["--debug"], "--debug")],
+    &[(&["--no-debug"], "--no-debug")],
+    &[(&["--help"], "--help"), (&["-h"], "--help")],
 ];
 
-/// The line with the words put in before each of its places and after the last.
-fn with_words_at_each_place<'typed>(
-    line: &[&'typed str],
-    words: &[&'typed str],
-) -> impl Iterator<Item = Vec<&'typed str>> {
-    (0..=line.len()).map(move |place| {
-        let (before, after) = line.split_at(place);
-        [before, words, after].concat()
-    })
+/// What went of `estafette mcp`, in one line that a person typed: a network's name, the flag for the cards, or both.
+struct WentOfMcp {
+    typed: Vec<Words>,
+    went: &'static str,
+    settings: &'static str,
 }
 
-impl TookANetwork {
-    /// The sentence on what went, with the keeper's command of the settings, the option and the command's own arguments.
-    fn answer(&self, went: &str, settings: &str, option: &[&str]) -> String {
-        let option = option.join(" ").replace('=', " ");
-        let command = [settings, "estafette-keeper run", self.command, &option]
-            .into_iter()
-            .chain(self.own.iter().copied())
-            .filter(|word| !word.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
-        format!(
-            "no command of `estafette` takes {went} any more, the keeper is told by a variable: `{command}`\n"
-        )
+impl WentOfMcp {
+    /// Each such line without another option, the flag for the cards in both its forms, before the name and after it.
+    fn each() -> Vec<Self> {
+        let network: Words = &[NETWORK];
+        let of_the_cards = CARDS_FLAG_FORMS.iter().flat_map(|&cards| {
+            let both = [vec![network, cards], vec![cards, network]];
+            both.into_iter()
+                .map(|typed| Self {
+                    typed,
+                    went: "a network's name or `--cards-dir`",
+                    settings: "ESTAFETTE_NETWORK=acme ESTAFETTE_CARDS_DIR=/srv/cards",
+                })
+                .chain([Self {
+                    typed: vec![cards],
+                    went: "`--cards-dir`",
+                    settings: "ESTAFETTE_CARDS_DIR=/srv/cards",
+                }])
+        });
+        of_the_cards
+            .chain([Self {
+                typed: vec![network],
+                went: "a network's name",
+                settings: "ESTAFETTE_NETWORK=acme",
+            }])
+            .collect()
     }
 
-    /// Each line that 0.6.0 took of the command with a network's name, the flag for the cards or both, an option at each of its places, and what is said of it now.
-    fn lines_of_before(&self) -> Vec<(Vec<&'static str>, String)> {
-        let on_a_network = [&[NETWORK], self.own].concat();
-        let mut lines = Vec::new();
-        for option in self.options {
-            let answer = self.answer("a network's name", "ESTAFETTE_NETWORK=acme", option);
-            lines.extend(
-                with_words_at_each_place(&on_a_network, option).map(|line| (line, answer.clone())),
-            );
-        }
-        for cards in self.cards {
-            let answer = self.answer(
-                "a network's name or `--cards-dir`",
-                "ESTAFETTE_NETWORK=acme ESTAFETTE_CARDS_DIR=/srv/cards",
-                &[],
-            );
-            lines.extend(
-                with_words_at_each_place(&on_a_network, cards).map(|line| (line, answer.clone())),
-            );
-            for option in self.options {
-                let answer = self.answer("`--cards-dir`", "ESTAFETTE_CARDS_DIR=/srv/cards", option);
-                lines.extend(
-                    with_words_at_each_place(self.own, option)
-                        .map(|line| ([*cards, &*line].concat(), answer.clone())),
-                );
-            }
-        }
-        lines
+    /// The sentence on what went, with the keeper's command and the options as they are told again.
+    fn sentence(&self, options: &[&str]) -> String {
+        let command = [&[self.settings, "estafette-keeper run mcp"], options]
+            .concat()
+            .join(" ");
+        format!(
+            "no command of `estafette` takes {} any more, the keeper is told by a variable: `{command}`\n",
+            self.went
+        )
     }
+}
+
+/// Every choice among the options of `estafette mcp`, each in its first form, but those that both ask for a trace and refuse one.
+fn choices_among_the_options() -> impl Iterator<Item = Vec<(Words, &'static str)>> {
+    (0..1_u32 << OPTIONS_OF_MCP.len())
+        .map(|chosen| {
+            OPTIONS_OF_MCP
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| chosen >> at & 1 == 1)
+                .filter_map(|(_, forms)| forms.first().copied())
+                .collect::<Vec<_>>()
+        })
+        .filter(|options| {
+            let has = |flag| options.iter().any(|(_, told)| *told == flag);
+            !(has("--debug") && has("--no-debug"))
+        })
 }
 
 #[test]
-fn binary_answers_a_networks_name_and_the_flag_for_the_cards_with_every_word_typed_wherever_an_option_stands_of_the_program_keeps_no_identity_file_point_8()
+fn binary_answers_a_networks_name_and_the_flag_for_the_cards_after_mcp_with_every_word_typed_wherever_an_option_stands_of_the_program_keeps_no_identity_file_point_8()
  {
-    let root = common::scratch_root(SCRATCH_PREFIX, "network_after_a_command").unwrap();
-    for took in TOOK_A_NETWORK {
-        for (line, answer) in took.lines_of_before() {
-            let refused = run_binary(&root, &[&[took.command], &*line].concat()).unwrap();
-
+    let root = common::scratch_root(SCRATCH_PREFIX, "network_after_mcp").unwrap();
+    let run = |typed: &[Words]| run_binary(&root, &[&["mcp"], &*typed.concat()].concat()).unwrap();
+    for went in WentOfMcp::each() {
+        for options in choices_among_the_options() {
+            let (typed, told): (Vec<Words>, Vec<&str>) = options.into_iter().unzip();
+            let line = [&*went.typed, &typed].concat();
             assert_eq!(
-                sentence_of_the_refusal(&refused),
-                answer,
-                "{} {line:?}",
-                took.command
+                sentence_of_the_refusal(&run(&line)),
+                went.sentence(&told),
+                "{line:?}"
             );
+        }
+        for &(option, told) in OPTIONS_OF_MCP.into_iter().flatten() {
+            for line in with_the_option_at_each_place(&went.typed, option) {
+                let told_now = run(&line);
+                if HELP_FLAGS.contains(&line[0]) {
+                    assert_eq!(told_now, run(&line[..1]), "{line:?}");
+                    assert!(told_now.status.success(), "{line:?}");
+                } else {
+                    assert_eq!(
+                        sentence_of_the_refusal(&told_now),
+                        went.sentence(&[told]),
+                        "{line:?}"
+                    );
+                }
+            }
         }
     }
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
 }
 
-/// Lines whose answer the walk does not make by rule, after the command.
-const FURTHER_LINES: &[TypedBefore] = &[
-    (
-        &["mcp", "acme", "--help"],
-        "ESTAFETTE_NETWORK=acme estafette-keeper run mcp --help",
-    ),
-    (
-        &["mcp", "acme", "-h"],
-        "ESTAFETTE_NETWORK=acme estafette-keeper run mcp --help",
-    ),
+/// The keeper's command in the sentence that an old line is answered with, none in another sentence.
+fn keepers_command_in(sentence: &str) -> Option<&str> {
+    let (_, command) = sentence.rsplit_once(": `")?;
+    command.strip_suffix("`\n")
+}
+
+/// Lines with a word that is told as a shell takes it, and one of each command beside `mcp` that took a network's name.
+const WORDS_FOR_A_SHELL: &[TypedBefore] = &[
     (
         &["mcp", "acme", "--keeper", "/usr/bin/estafette-keeper"],
         "ESTAFETTE_NETWORK=acme estafette-keeper run mcp",
@@ -637,8 +648,20 @@ const FURTHER_LINES: &[TypedBefore] = &[
         "ESTAFETTE_NETWORK=acme estafette-keeper run doctor --debug",
     ),
     (
+        &["show-peers", "acme"],
+        "ESTAFETTE_NETWORK=acme estafette-keeper run show-peers",
+    ),
+    (
+        &["tail", "acme"],
+        "ESTAFETTE_NETWORK=acme estafette-keeper run tail",
+    ),
+    (
         &["test-send", "acme", "ben", "it's here"],
         r"ESTAFETTE_NETWORK=acme estafette-keeper run test-send ben 'it'\''s here'",
+    ),
+    (
+        &["test-send", "acme", "ben", ""],
+        "ESTAFETTE_NETWORK=acme estafette-keeper run test-send ben ''",
     ),
     (
         &["test-send", "acme", "ben", "--", "-hello"],
@@ -649,12 +672,21 @@ const FURTHER_LINES: &[TypedBefore] = &[
         "ESTAFETTE_NETWORK=acme estafette-keeper run test-send -- ben -hello",
     ),
     (
-        &["test-send", "acme", "ben", "0123456789abcdef"],
+        &["test-send", "acme", "ben", "two\nlines"],
         "ESTAFETTE_NETWORK=acme estafette-keeper run test-send ben '<body>'",
     ),
     (
-        &["test-send", "acme", "ben", "two\nlines"],
+        &["test-send", "acme", "ben", "turned \u{202e}around"],
         "ESTAFETTE_NETWORK=acme estafette-keeper run test-send ben '<body>'",
+    ),
+    (
+        &["test-send", "ben", "--cards-dir"],
+        "ESTAFETTE_CARDS_DIR=<directory> estafette-keeper run test-send '<name>' '<body>'",
+    ),
+    #[cfg(feature = "relay")]
+    (
+        &["run-infrastructure", "acme", "0.0.0.0", "relay.example"],
+        "ESTAFETTE_NETWORK=acme estafette-keeper run run-infrastructure 0.0.0.0 relay.example",
     ),
     #[cfg(feature = "relay")]
     (
@@ -671,25 +703,88 @@ const FURTHER_LINES: &[TypedBefore] = &[
 ];
 
 #[test]
-fn binary_gives_every_word_of_an_old_line_again_as_a_shell_takes_it_and_no_secret_of_the_program_keeps_no_identity_file_point_8()
+fn binary_gives_a_word_of_an_old_line_again_as_a_shell_takes_it_of_the_program_keeps_no_identity_file_point_8()
  {
     let root = common::scratch_root(SCRATCH_PREFIX, "words_for_a_shell").unwrap();
-    for (typed, of_the_keeper) in FURTHER_LINES {
-        let refused = run_binary(&root, typed).unwrap();
+    for (typed, of_the_keeper) in WORDS_FOR_A_SHELL {
+        let sentence = sentence_of_the_refusal(&run_binary(&root, typed).unwrap());
 
         assert_eq!(
-            sentence_of_the_refusal(&refused),
-            format!(
-                "no command of `estafette` takes a network's name any more, the keeper is told by a variable: `{of_the_keeper}`\n"
-            ),
+            keepers_command_in(&sentence),
+            Some(*of_the_keeper),
             "{typed:?}"
         );
     }
-    let without_a_directory = run_binary(&root, &["test-send", "ben", "--cards-dir"]).unwrap();
-    assert_eq!(
-        sentence_of_the_refusal(&without_a_directory),
-        "no command of `estafette` takes `--cards-dir` any more, the keeper is told by a variable: `ESTAFETTE_CARDS_DIR=<directory> estafette-keeper run test-send '<name>' '<body>'`\n"
-    );
+}
+
+/// Lines with a word that may be a key or a part of one, which is hidden, or that comes near to one, which is not.
+const WORDS_NEAR_A_SECRET: &[TypedBefore] = &[
+    (
+        &["create-card", "acme", "estafette-key-1:0011"],
+        "ESTAFETTE_NETWORK=acme estafette-keeper create <name>",
+    ),
+    (
+        &["mcp", "acme", "--cards-dir", "estafette-key-1:0011"],
+        "ESTAFETTE_NETWORK=acme ESTAFETTE_CARDS_DIR=<directory> estafette-keeper run mcp",
+    ),
+    (
+        &["create-card", "acme", "0123456789ab"],
+        "ESTAFETTE_NETWORK=acme estafette-keeper create <name>",
+    ),
+    (
+        &["create-card", "acme", "0123456789a"],
+        "ESTAFETTE_NETWORK=acme estafette-keeper create 0123456789a",
+    ),
+    (
+        &["test-send", "acme", "ben", "keep 0123456789ab for me"],
+        "ESTAFETTE_NETWORK=acme estafette-keeper run test-send ben '<body>'",
+    ),
+    (
+        &["mcp", "acme", "--cards-dir", "/srv/0123456789ab/cards"],
+        "ESTAFETTE_NETWORK=acme ESTAFETTE_CARDS_DIR=<directory> estafette-keeper run mcp",
+    ),
+    (
+        &["mcp", "acme", "--cards-dir", "/srv/0123456789a/cards"],
+        "ESTAFETTE_NETWORK=acme ESTAFETTE_CARDS_DIR=/srv/0123456789a/cards estafette-keeper run mcp",
+    ),
+];
+
+#[test]
+fn binary_hides_a_word_of_an_old_line_that_may_be_a_key_wherever_it_was_typed_of_the_program_keeps_no_identity_file_point_8()
+ {
+    let root = common::scratch_root(SCRATCH_PREFIX, "words_near_a_secret").unwrap();
+    for (typed, of_the_keeper) in WORDS_NEAR_A_SECRET {
+        let sentence = sentence_of_the_refusal(&run_binary(&root, typed).unwrap());
+
+        assert_eq!(
+            keepers_command_in(&sentence),
+            Some(*of_the_keeper),
+            "{typed:?}"
+        );
+    }
+}
+
+#[test]
+fn binary_gives_a_host_line_again_whole_and_hides_one_cut_short_of_the_program_keeps_no_identity_file_point_8()
+ {
+    let root = common::scratch_root(SCRATCH_PREFIX, "a_host_line").unwrap();
+    let whole = format!("estafette-keeper network certify acme {HOST_LINE}");
+    let cut_short = HOST_LINE.strip_suffix('f').unwrap();
+    for (line, of_the_keeper) in [
+        (HOST_LINE, &*whole),
+        (
+            cut_short,
+            "estafette-keeper network certify acme '<host address line>'",
+        ),
+    ] {
+        let refused = run_binary(&root, &["network", "certify", NETWORK, line]).unwrap();
+
+        assert_eq!(
+            keepers_command_in(&sentence_of_the_refusal(&refused)),
+            Some(of_the_keeper),
+            "{line}"
+        );
+    }
 }
 
 #[test]
