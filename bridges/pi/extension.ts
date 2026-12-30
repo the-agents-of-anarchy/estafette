@@ -111,7 +111,7 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string, found: Keepe
           ? undefined
           : askKeepersDoctor(
               found.keeper,
-              { ...machine.environment, ...keptMember.variablesInto(keptMember.lineOfTheServer) },
+              { ...machine.environment, ...keptMember.variablesIntoTheServersNetwork() },
               machine.giveUpAfter(KEEPERS_DOCTOR_WITHIN_MS),
             );
       const version = await askedVersion.then((printed) => printed.trim(), () => undefined);
