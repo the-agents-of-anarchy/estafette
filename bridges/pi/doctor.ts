@@ -51,7 +51,7 @@ export function behindOwnLines(own: Report, keepers: Report): Report {
 }
 
 /** Words what the extension itself finds, a line each, first what keeps it from starting a server, and tells whether all is well. */
-export function report({ noStart, program, version, reaches: { own, others }, isUnanswered, leftOut }: Findings): Report {
+export function report({ noStart, program, version, reaches: { own, others, unknown }, isUnanswered, leftOut }: Findings): Report {
   const isTheKeyWithThePersonsServer = noStart?.isHandedAKey === true && isServerRunning(own);
   const unreadable = leftOut.unreadable === 0 ? "" : `${leftOut.unreadable} that this version cannot read; `;
   const lines = [
@@ -61,8 +61,9 @@ export function report({ noStart, program, version, reaches: { own, others }, is
     `server: ${serverInWords(own)}`,
     `messages: ${messagesInWords(own)}${own.kind === "shown" && isUnanswered ? NO_ANSWER_BEGAN : ""}`,
     ...others.map((other) => `another server, which you registered: ${otherServerInWords(other)}`),
+    ...unknown.map((server) => `a server that did not say whose it is: ${otherServerInWords(server)}`),
     `left out: ${unreadable}${leftOut.byLimits} by the limits (${LIMITS_IN_WORDS})`,
   ];
-  const areServersWell = own.kind === "shown" && others.every(({ kind }) => kind !== "not connected");
+  const areServersWell = own.kind === "shown" && [...others, ...unknown].every(({ kind }) => kind !== "not connected");
   return { text: lines.join("\n"), allIsWell: version !== undefined && areServersWell && noStart === undefined };
 }

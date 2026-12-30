@@ -14,10 +14,14 @@ export type Reach =
   | { readonly kind: "unseen"; readonly cause: string }
   | { readonly kind: "not connected"; readonly pid: number; readonly cause: string };
 
-/** How the session's own server is reached, and each other one, which the person registered. */
+/** How one server that runs is reached. */
+export type ReachOfAServer = Extract<Reach, { readonly pid: number }>;
+
+/** How the session's own server is reached, each one that the person registered, and each that did not say whose it is. */
 export interface Reaches {
   readonly own: Reach;
-  readonly others: readonly Reach[];
+  readonly others: readonly ReachOfAServer[];
+  readonly unknown: readonly ReachOfAServer[];
 }
 
 /** Tells whether a server is known to run, though its messages may not be shown. */
@@ -81,7 +85,7 @@ export function serverInWords(reach: Reach): string {
 }
 
 /** Says how a server of the person's is and how its messages fare, as what follows its name. */
-export function otherServerInWords(reach: Reach): string {
+export function otherServerInWords(reach: ReachOfAServer): string {
   const server = serverInWords(reach);
   switch (reach.kind) {
     case "shown":
@@ -90,8 +94,6 @@ export function otherServerInWords(reach: Reach): string {
       return `${server} and is still joining as \`${reach.name}\``;
     case "not joined":
       return `${server} and is in no network: ${reach.refusal}`;
-    case "unseen":
-    case "no server":
     case "not connected":
       return server;
   }

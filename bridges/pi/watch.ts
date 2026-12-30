@@ -1,6 +1,6 @@
 import { askWhose, type Frame, followInbox } from "./inbox.ts";
 import type { NameInANetwork } from "./member.ts";
-import type { Reach, Reaches } from "./reach.ts";
+import type { Reach, ReachOfAServer, Reaches } from "./reach.ts";
 import { lookForServers, type MachineOfServers, type SeenBefore, type Server } from "./servers.ts";
 import type { Whose } from "./whose.ts";
 
@@ -90,13 +90,13 @@ export class ServerWatch {
     return this.#followed.size === 1;
   }
 
-  /** Tells how the last look left the session's own server and those of the person's, but no earlier one of the session's; until the own one was seen, each may be it that has not said whose it is, and any where pi has a server under the extension's name, which may be one of the person's in its place. */
+  /** Tells how the last look left the session's own server, those of the person's and those that did not say whose they are, but no earlier one of the session's; until the own one was seen, each may be it that has not said whose it is, and any where pi has a server under the extension's name, which may be one of the person's in its place. */
   reaches(): Reaches {
     const followed = [...this.#followed];
     const reachesOf = (is: (server: Followed) => boolean) => followed.filter(([, server]) => is(server)).map(([pid, server]) => this.#reachOf(pid, server));
-    if (this.#own !== undefined) return { own: this.#reachOfTheOwn(reachesOf((server) => server === this.#own)), others: reachesOf(({ isOwn }) => isOwn !== true) };
-    if (this.#session.isServed()) return { own: this.#reachOfTheOwn(reachesOf(() => true)), others: [] };
-    return { own: this.#reachOfTheOwn(reachesOf(({ isOwn }) => isOwn === undefined)), others: reachesOf(({ isOwn }) => isOwn === false) };
+    if (this.#own !== undefined) return { own: this.#reachOfTheOwn(reachesOf((server) => server === this.#own)), others: reachesOf(({ isOwn }) => isOwn === false), unknown: reachesOf(({ isOwn }) => isOwn === undefined) };
+    if (this.#session.isServed()) return { own: this.#reachOfTheOwn(reachesOf(() => true)), others: [], unknown: [] };
+    return { own: this.#reachOfTheOwn(reachesOf(({ isOwn }) => isOwn === undefined)), others: reachesOf(({ isOwn }) => isOwn === false), unknown: [] };
   }
 
   /** Tells how the servers are reached of which each may be the session's own: what the last look could not see where not all are connected, else one that is not connected, one that is out of the network it was in or was to join, one that is in a network, or any other, the first there is. */
@@ -108,7 +108,7 @@ export class ServerWatch {
   }
 
   /** Tells how one server is reached. */
-  #reachOf(pid: number, { link, isOwn, hasJoined }: Followed): Reach {
+  #reachOf(pid: number, { link, isOwn, hasJoined }: Followed): ReachOfAServer {
     if ("brokenBy" in link) return { kind: "not connected", pid, cause: link.brokenBy };
     const { membership } = link.whose;
     switch (membership.kind) {

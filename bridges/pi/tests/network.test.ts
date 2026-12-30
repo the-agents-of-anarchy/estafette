@@ -263,6 +263,7 @@ for (const [how, act, words, level] of [
   test(`a server that the person registered and that ${how} is told of by /estafette alone, beside the session's own that is well`, async (t) => {
     const scene = await benOfTeam(t);
     const persons = await scene.startServerThePersonRegisteredThatJoinsNobody();
+    await scene.look();
     await act(persons);
     await scene.look();
     await scene.lookFor(LONGER_THAN_A_START_MS);
@@ -414,6 +415,35 @@ test("a new server of the session is its own though the one before still runs an
   await earlier.end();
   await scene.reload();
   assert.deepEqual(startedWith(scene).member, ["--name", "carol"]);
+});
+
+test("a server that gives no connection from its start on is told as the session's own where none was seen before", async (t) => {
+  const scene = await Scene.of(t);
+  scene.pi.serverInstructions = undefined;
+  await scene.startSession();
+  const server = await scene.startServer();
+  await server.stopListening();
+  await scene.look();
+
+  await scene.pi.type("estafette");
+
+  assert.equal(scene.pi.lastReport.text.split("\n")[1], `server: runs as process ${server.pid}, but its inbox gives no connection (connect ECONNREFUSED ${scene.socketDirectory}/${server.pid}.sock)`);
+  assert.doesNotMatch(scene.pi.lastReport.text, /did not say whose it is/);
+});
+
+test("a server that gives no connection from its start on is told as one that did not say whose it is", async (t) => {
+  const scene = await benOfTeam(t);
+  await scene.joinedBy.end();
+  const server = await scene.startServer();
+  await server.stopListening();
+  await scene.look();
+
+  await scene.pi.type("estafette");
+
+  const lines = scene.pi.lastReport.text.split("\n");
+  assert.equal(lines[1], "server: does not run");
+  assert.equal(lines[3], `a server that did not say whose it is: runs as process ${server.pid}, but its inbox gives no connection (connect ECONNREFUSED ${scene.socketDirectory}/${server.pid}.sock)`);
+  assert.equal(scene.pi.lastReport.level, "warning");
 });
 
 /** Anna's session, beside whose server one that the person registered has joined as ben. */
