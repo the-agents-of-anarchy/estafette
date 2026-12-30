@@ -8,6 +8,7 @@ use crate::session_keys::KeySource;
 use crate::session_start::KEEPER_FAILED;
 use crate::shown_card::CardRefused;
 use crate::wire::MESSAGE_BODY_LIMIT_BYTES;
+use estafette_trace::Variable;
 use serde::Serialize;
 use serde::ser::Serializer;
 use std::borrow::Cow;
@@ -145,7 +146,8 @@ struct ErrorView {
 /// The command that checks the network of a session or a command from where it has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctorCommand {
-    typed: String,
+    command: String,
+    network: Option<Handle>,
 }
 
 impl DoctorCommand {
@@ -154,17 +156,37 @@ impl DoctorCommand {
     pub fn asking(keeper: Option<&Keeper>) -> Self {
         let command = format!("{ESTAFETTE} doctor");
         Self {
-            typed: keeper.map_or_else(
-                || format!("`{command}`"),
-                |keeper| format!("`{command} {}`", keeper.option()),
-            ),
+            command: match keeper {
+                Some(keeper) => format!("{command} {}", keeper.option()),
+                None => command,
+            },
+            network: None,
+        }
+    }
+
+    /// The same command, which names the network to the keeper where the keeper has one of that name.
+    pub(crate) fn for_the_network(self, name_at_the_keeper: Option<&Handle>) -> Self {
+        Self {
+            network: name_at_the_keeper.cloned(),
+            ..self
         }
     }
 }
 
 impl fmt::Display for DoctorCommand {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.typed)
+        let Self { command, network } = self;
+        match network {
+            Some(network) => {
+                write!(
+                    formatter,
+                    "`{}={} {command}`",
+                    Variable::Network,
+                    network.as_str()
+                )
+            }
+            None => write!(formatter, "`{command}`"),
+        }
     }
 }
 

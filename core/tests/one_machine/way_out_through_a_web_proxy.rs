@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use estafette::keeper::KEEPER_FLAG;
 use estafette::wire::WirePublicKey;
-use estafette_trace::MEMBER_KEY_PREFIX;
+use estafette_trace::{MEMBER_KEY_PREFIX, Variable};
 use estafette_trace_reader::TraceLine;
 use iroh::{EndpointAddr, EndpointId, RelayUrl, SecretKey, TransportAddr};
 use iroh_relay::server::{Access, AccessControl, ClientRequest, RelayConfig, Server, ServerConfig};
@@ -20,7 +20,7 @@ use crate::chosen_port_of_a_member::{REBOUND_MOMENT, shares_a_port};
 use crate::driven_runtime::DrivenRuntime;
 use crate::events_lines::KIND_FIELD;
 use crate::host_behind_a_proxy::NEIGHBOR_UP_EVENT;
-use crate::local_network::{AMY, BOB, LocalNetwork};
+use crate::local_network::{AMY, BOB, LocalNetwork, NETWORK};
 use crate::mcp_server::{JOIN_TOOL, PRESENCE_WAIT, call_succeeded, here, join_arguments};
 use crate::member::Member;
 use crate::message_body::BODY;
@@ -1079,7 +1079,8 @@ fn told_at_a_refusal_decision_9_the_doctor_keeps_its_words_beside_a_session_whos
 /// What a session that has met no member says of the network while no host answers.
 fn told_that_no_host_answers() -> String {
     format!(
-        "no host of this network answers this session, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; `estafette doctor {KEEPER_FLAG} '{}'` in a shell tells more",
+        "no host of this network answers this session, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; `{}={NETWORK} estafette doctor {KEEPER_FLAG} '{}'` in a shell tells more",
+        Variable::Network,
         real_keeper().display()
     )
 }

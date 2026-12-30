@@ -504,3 +504,39 @@ fn writes_the_name_of_its_network_in_no_trace_and_on_no_stream() {
         assert!(!told.contains(TELLING_NETWORK), "{told}");
     }
 }
+
+/// How long a session alone may take to connect anew: the 20 seconds in which it hears nobody and the looks at the relays, with slack.
+const CONNECTS_ANEW_WITHIN: Duration = Duration::from_secs(60);
+
+/// Point 4b of spec/the-server-says-as-whom-and-for-whom.md: the shell in which the command is typed knows nothing of the session's network.
+#[test]
+fn names_its_network_in_each_command_that_checks_it_be_it_the_one_its_keeper_would_choose_or_not() {
+    for network in [FIRST_NETWORK, LOCAL_NETWORK] {
+        let home = Home::empty("doctor").with_the_network(network);
+        home.type_to_the_keeper(&[
+            "network",
+            "prepare-host",
+            network,
+            "relay.estafette.invalid",
+        ]);
+        let mut anna = home.session("anna", &[NO_DEBUG]);
+
+        let joined = anna.call("join", &json!({"name": "anna", "new": true}));
+
+        let command =
+            format!("`{NETWORK_VARIABLE}={network} estafette doctor {KEEPER_OPTION} '{STAND_IN}'`");
+        let note = joined["note"].as_str().unwrap();
+        assert!(note.contains(&command), "{note}");
+        let line = found_within(
+            CONNECTS_ANEW_WITHIN,
+            "line of a session that connects anew",
+            || {
+                anna.standard_error()
+                    .lines()
+                    .find(|line| line.starts_with("connecting anew"))
+                    .map(str::to_owned)
+            },
+        );
+        assert!(line.contains(&command), "{line}");
+    }
+}

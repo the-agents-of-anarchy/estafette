@@ -985,9 +985,13 @@ impl Server {
         }
     }
 
-    /// The command that checks the served network.
+    /// The command that checks the served network, by its name where the keeper has one of it.
     fn doctor_command(&self) -> DoctorCommand {
-        self.effects.node.doctor.clone()
+        self.effects
+            .node
+            .doctor
+            .clone()
+            .for_the_network(self.network.borrow().as_ref())
     }
 
     /// Builds the endpoint under the card key in the network, starts the node of the member of the name on it, and returns once its effective handle is assigned, or, where the node does not start or the join is given up first, once the endpoint is let go for the next join.
@@ -1035,7 +1039,10 @@ impl Server {
                     read_registry_keys,
                     keeper: self.start.keys.keeper(),
                 },
-                self.effects.node.clone(),
+                NodeEffects {
+                    doctor: self.doctor_command(),
+                    ..self.effects.node.clone()
+                },
                 linked,
             ) => {
                 started.map(Ok).map_err(|not_started| {
