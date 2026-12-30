@@ -118,10 +118,7 @@ test("a session that never joined is told of by /estafette beside a server of th
   const lastSystemPrompt = () => systemPromptOf(home.model.requests.at(-1)!);
   assert.doesNotMatch(lastSystemPrompt(), /In this session/);
 
-  const { message } = await until(EVENT_WITHIN_MS, "both servers are connected", async () => {
-    const answer = await pi.askDoctor();
-    return answer.message.includes("another server") && answer.server !== undefined ? answer : undefined;
-  });
+  const { message } = await pi.tells("both servers are connected", ({ message, server }) => message.includes("another server") && server !== undefined);
   assert.match(message, /^messages: none can come: this session is in no network\. .*\nanother server, which you registered: runs as process \d+; its messages are shown as they arrive$/m);
 
   await pi.call(JOIN, { name: "ben", new: true });
@@ -138,7 +135,7 @@ test("a join with a card that Escape cuts once pi has started the server anew ke
   await pi.call(JOIN, { name: "ben", new: true });
   const joined = await pi.serverEndedBy(async () => process.kill(await pi.server()));
   assert.match(await pi.call("mcp__estafette__peers", {}), /not_joined/);
-  await until(EVENT_WITHIN_MS, "the extension follows the new server", async () => ((await pi.askDoctor()).message.includes("in no network") ? true : undefined));
+  await pi.tells("the extension follows the new server", ({ message }) => message.includes("in no network"));
 
   const running = await pi.begin(`call ${JOIN} ${JSON.stringify({ name: "ben", card })}`);
   await running("tool_execution_start");

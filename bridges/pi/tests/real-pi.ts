@@ -184,6 +184,14 @@ export class RealPi {
     return until(EVENT_WITHIN_MS, "/estafette names the server", async () => (await this.#askExtension()).server);
   }
 
+  /** Waits until what the extension itself knows, by `/estafette`, is what a test waits for, and gives that answer. */
+  tells(awaited: string, holds: (answer: DoctorsAnswer) => boolean): Promise<DoctorsAnswer> {
+    return until(EVENT_WITHIN_MS, awaited, async () => {
+      const answer = await this.#askExtension();
+      return holds(answer) ? answer : undefined;
+    });
+  }
+
   /** Has an act end the session's server, and gives a time by which that has ended. */
   async serverEndedBy(act: () => Promise<unknown>): Promise<number> {
     const server = await this.server();
