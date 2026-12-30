@@ -44,7 +44,7 @@ export class Session {
     pi: Pick<ExtensionAPI, "sendMessage" | "appendEntry" | "getActiveTools" | "getAllTools">,
     context: ExtensionContext,
     machine: Machine,
-    keptMember: Pick<KeptMember, "hearOwnServer" | "identityOf" | "keepRecipient" | "writeAgain">,
+    keptMember: Pick<KeptMember, "hearOwnServer" | "identityOf" | "writeAgain">,
     watched: WatchedSession,
     registersAServer: boolean,
   ) {
@@ -57,9 +57,8 @@ export class Session {
       machine,
       watched,
       {
-        ownIs: (membership) => keptMember.hearOwnServer(membership, context.sessionManager),
-        frame: (frame, joined) => this.#take(frame, joined && keptMember.identityOf(joined)),
-        sentTo: (joined, ids) => keptMember.keepRecipient(ids, keptMember.identityOf(joined)),
+        ownIs: (whose) => keptMember.hearOwnServer(whose, context.sessionManager),
+        frame: (frame, to) => this.#take(frame, to && keptMember.identityOf(to)),
         unreadable: () => this.#leaveOut("unreadable", leftOutUnreadable),
       },
       this.#closing.signal,

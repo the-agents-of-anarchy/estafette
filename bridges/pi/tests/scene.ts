@@ -81,9 +81,9 @@ export class StandInServer {
     this.#order("become", membership);
   }
 
-  /** Hands the server one message for its inbox. */
-  deliver(from: string, body: string): void {
-    this.#hand("deliver", from, body);
+  /** Hands the server one message for its inbox, sent to whom its line names, or, where that names nobody, to a member it is given. */
+  deliver(from: string, body: string, to?: string): void {
+    this.#hand("deliver", from, body, to);
   }
 
   /** Hands the server one message that comes to its inbox only as it ends. */
@@ -91,11 +91,12 @@ export class StandInServer {
     this.#hand("deliverAsItEnds", from, body);
   }
 
-  #hand(order: string, from: string, body: string): void {
+  #hand(order: string, from: string, body: string, to?: string): void {
     this.#delivered += 1;
     this.#order(order, {
       id: `${this.pid}-${this.#delivered}`,
       from,
+      to,
       body,
       sent_at: SENT_AT,
       received_at: SENT_AT + 1,

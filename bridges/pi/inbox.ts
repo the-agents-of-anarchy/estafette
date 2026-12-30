@@ -6,11 +6,12 @@ const LINE_END = "\n";
 const CLOSED_BY_SERVER = "the server closed the connection";
 const NO_ANSWER_IN_TIME = "the server did not say in time whose it is";
 
-/** One message as an inbox socket gives it, by spec 3.11. */
+/** One message as an inbox socket gives it, by spec 3.11, with the name under which the server took it, which older servers do not say. */
 export interface Frame {
   readonly seq: number;
   readonly id: string;
   readonly from: string;
+  readonly to?: string | undefined;
   readonly body: string;
   readonly sent_at: number;
 }
@@ -80,7 +81,8 @@ function parsed(line: string): unknown {
 
 /** Tells whether a line is a frame. */
 function isFrame(line: unknown): line is Frame {
-  const { seq, id, from, body, sent_at: sentAt } = (line ?? {}) as Readonly<Record<string, unknown>>;
+  const { seq, id, from, to, body, sent_at: sentAt } = (line ?? {}) as Readonly<Record<string, unknown>>;
   const isDate = typeof sentAt === "number" && Number.isInteger(sentAt) && !Number.isNaN(new Date(sentAt).getTime());
-  return [id, from, body].every((field) => typeof field === "string") && Number.isSafeInteger(seq) && isDate;
+  const isAddress = to === undefined || typeof to === "string";
+  return [id, from, body].every((field) => typeof field === "string") && isAddress && Number.isSafeInteger(seq) && isDate;
 }

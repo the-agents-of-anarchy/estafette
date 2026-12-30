@@ -18,6 +18,9 @@ export interface Identity extends KnownNetwork {
   readonly keyMark: string | undefined;
 }
 
+/** A name in the network that this machine knows by a name, if it knows it by one. */
+export type NameInANetwork = Pick<Identity, "name" | "network">;
+
 /** What a session comes back as: the member it has joined as, with the path of the card that it named, if it named one. */
 export interface Member extends Identity {
   readonly card?: string | undefined;

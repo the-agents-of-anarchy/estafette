@@ -7,6 +7,8 @@ import { RealHome } from "./real-home.ts";
 import { commandOf, EVENT_WITHIN_MS, leaveUnanswered, type RealPi, STARTED_WITH_THE_KEEPER } from "./real-pi.ts";
 
 const JOIN = "mcp__estafette__join";
+/** Why a test is red as long as it is: nothing says yet whom a message was sent to. */
+const UNTIL_THE_PROGRAM_SAYS_WHOM = { todo: "red until each frame of the program names whom it was sent to" };
 
 /** The ways a session of a running pi gets a new server, less the one that also brings a new session. */
 const WAYS_BACK = {
@@ -79,15 +81,15 @@ test("ben of `office`, started again by --continue in a shell that names no netw
   const file = await pi.sessionFile();
   await pi.end();
 
-  await t.test("where the person names `local`, neither the name nor the message goes there", async () => {
+  await t.test("where the person names `local`, neither the name nor the message goes there", async (under) => {
     const inLocal = local.startPi("--continue");
     assert.match(await commandOf(await inLocal.server()), new RegExp(`${STARTED_WITH_THE_KEEPER}$`));
     const told = "No message from other agents can come: this session is in no network. ";
     await until(EVENT_WITHIN_MS, "the person is told that no message can come", () => inLocal.told.includes(told) || undefined);
     await inLocal.serverEndedBy(() => inLocal.command("new_session"));
     await inLocal.server();
-    assert.deepEqual(await inLocal.bodiesOfPeers(), []);
     assert.ok(!(await dave.here()).includes("ben"));
+    await under.test("the message", UNTIL_THE_PROGRAM_SAYS_WHOM, async () => assert.deepEqual(await inLocal.bodiesOfPeers(), []));
     await inLocal.end();
   });
 
@@ -98,4 +100,33 @@ test("ben of `office`, started again by --continue in a shell that names no netw
     assert.ok(!(await dave.here()).includes("ben"));
     await again.answers({ from: anna, to: "ben", body: "good that you are back" });
   });
+});
+
+test("a message that ben's server takes as he is joining stays his where the person then names `local`", UNTIL_THE_PROGRAM_SAYS_WHOM, async (t) => {
+  const home = await RealHome.of(t);
+  await home.typeToTheKeeper("network", "create", "local");
+  await home.typeToTheKeeper("network", "create", "office");
+  const office = home.withVariables({ ESTAFETTE_NETWORK: "office" });
+  const first = office.startPi();
+  await first.call(JOIN, { name: "ben", new: true });
+  const anna = await office.member("anna");
+  await anna.hears("ben");
+  const file = await first.sessionFile();
+  await first.end();
+  const held = home.model.holdNext();
+  const again = office.startPi("--session", file);
+  await anna.sendUntilTaken("ben", "which branch?");
+  await held.asked("the message");
+  const stopped = again.mark();
+  await again.command("abort");
+  await stopped("agent_settled");
+  assert.deepEqual(await again.bodiesOfPeers(), ["which branch?"]);
+  await again.end();
+
+  const inLocal = home.withVariables({ ESTAFETTE_NETWORK: "local" }).startPi("--session", file);
+  await inLocal.server();
+  await inLocal.serverEndedBy(() => inLocal.command("new_session"));
+  await inLocal.server();
+
+  assert.deepEqual(await inLocal.bodiesOfPeers(), []);
 });

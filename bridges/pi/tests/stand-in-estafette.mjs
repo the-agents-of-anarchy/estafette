@@ -90,7 +90,7 @@ const orders = {
   },
   become,
   deliver(message) {
-    const frame = { seq: frames.length + 1, ...message };
+    const frame = { seq: frames.length + 1, to: membership.name ?? membership.joining, ...message };
     frames.push(frame);
     for (const client of clients) client.write(lineOf(frame));
   },

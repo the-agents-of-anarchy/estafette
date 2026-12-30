@@ -9,8 +9,8 @@ export const MESSAGE_TYPE = "estafette";
 /** The words that every message of another agent begins with for the model. */
 export const OPENING = "Message from peer";
 
-/** A frame as pi is handed it, with the member it was sent to, where the session's own server took it. */
-export type PeerMessage = Parameters<ExtensionAPI["sendMessage"]>[0] & { readonly details: Frame & { readonly to?: Identity | undefined } };
+/** A frame as pi is handed it, with the member it was sent to, where the session's own server took it and says so. */
+export type PeerMessage = Parameters<ExtensionAPI["sendMessage"]>[0] & { readonly details: Omit<Frame, "to"> & { readonly to?: Identity | undefined } };
 
 /** Words a frame for the model by the template of spec 3.12, with the answering tool by its whole name where that is known, since the model sees the text alone and in the role of the user. */
 export function peerMessage(frame: Frame, to: Identity | undefined, sendTool: string | undefined): PeerMessage {

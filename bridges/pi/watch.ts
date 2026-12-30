@@ -1,14 +1,12 @@
 import { askWhose, type Frame, followInbox } from "./inbox.ts";
+import type { NameInANetwork } from "./member.ts";
 import type { Reach, Reaches } from "./reach.ts";
 import { lookForServers, type MachineOfServers, type SeenBefore, type Server } from "./servers.ts";
-import type { Membership, Whose } from "./whose.ts";
+import type { Whose } from "./whose.ts";
 
 /** How many looks go by for each one that asks about the sockets of strangers too, so that a server that one look took for a stranger's is found within a minute. */
 const LOOKS_FOR_EACH_WHOLE_ONE = 30;
 const SAYS_WHOSE_IT_IS_WITHIN_MS = 5_000;
-
-/** As whom a server has joined, which it does once in its life. */
-export type Joined = Extract<Membership, { readonly kind: "joined" }>;
 
 /** The session that servers are watched for: the mark its own server is handed, whether it had a name as it started, and whether pi has a server under the extension's name wherever the extension registered one. */
 export interface WatchedSession {
@@ -17,20 +15,18 @@ export interface WatchedSession {
   readonly isServed: () => boolean;
 }
 
-/** What following the servers gives: each word of the session's own on its place in a network, or nothing once that is connected no more, each message, with whom it was sent to where the session's own took it and has said so, and whom those were sent to that it took before it said so. */
+/** What following the servers gives: each word of the session's own on its place in a network, or nothing once that is connected no more, and each message, with whom it was sent to where the session's own took it and says so. */
 export interface ServerEvents {
-  readonly ownIs: (membership: Membership | undefined) => void;
-  readonly frame: (frame: Frame, to: Joined | undefined) => void;
-  readonly sentTo: (to: Joined, ids: readonly string[]) => void;
+  readonly ownIs: (whose: Whose | undefined) => void;
+  readonly frame: (frame: Frame, to: NameInANetwork | undefined) => void;
   readonly unreadable: () => void;
 }
 
-/** One server of this session, or one that did not say whose it is: the number of the last message taken from it, the messages it took before it said as whom, by their ids, what it said last or why it is not connected, as whom it has joined, and whether it is the session's own by its mark, where it has said so. */
+/** One server of this session, or one that did not say whose it is: the number of the last message taken from it, what it said last or why it is not connected, whether it has ever joined, and whether it is the session's own by its mark, where it has said so. */
 interface Followed {
   lastSeq: number;
-  takenForNobodyYet: readonly string[];
   link: { readonly whose: Whose } | { readonly brokenBy: string };
-  joined: Joined | undefined;
+  hasJoined: boolean;
   readonly isOwn: boolean | undefined;
   readonly ended: AbortController;
 }
@@ -118,7 +114,7 @@ export class ServerWatch {
   }
 
   /** Tells how one server is reached. */
-  #reachOf(pid: number, { link, isOwn, joined }: Followed): Reach {
+  #reachOf(pid: number, { link, isOwn, hasJoined }: Followed): Reach {
     if ("brokenBy" in link) return { kind: "not connected", pid, cause: link.brokenBy };
     const { membership } = link.whose;
     switch (membership.kind) {
@@ -127,7 +123,7 @@ export class ServerWatch {
       case "joining":
         return { kind: "joining", pid, name: membership.name };
       case "not joined":
-        return { kind: "not joined", pid, refusal: membership.refusal, hadAName: joined !== undefined || (isOwn === true && this.#hadAName) };
+        return { kind: "not joined", pid, refusal: membership.refusal, hadAName: hasJoined || (isOwn === true && this.#hadAName) };
     }
   }
 
@@ -142,8 +138,7 @@ export class ServerWatch {
     this.#letGo(pid);
     if ("whose" in link && !this.#isOfThisSession(link.whose)) return file === undefined ? [] : [[pid, file]];
     const isOwn = "whose" in link ? link.whose.sessionMark === this.#session.mark : before?.isOwn;
-    const { lastSeq = 0, takenForNobodyYet = [], joined } = before ?? {};
-    const followed: Followed = { lastSeq, takenForNobodyYet, link, joined, isOwn, ended: new AbortController() };
+    const followed: Followed = { lastSeq: before?.lastSeq ?? 0, link, hasJoined: before?.hasJoined ?? false, isOwn, ended: new AbortController() };
     this.#followed.set(pid, followed);
     if (isOwn) this.#own = followed;
     if ("whose" in link) await this.#follow(socket, followed, patience);
@@ -161,8 +156,7 @@ export class ServerWatch {
       whose: (whose: Whose) => this.#hear(followed, whose),
       frame: (frame: Frame) => {
         followed.lastSeq = frame.seq;
-        if (followed.isOwn && followed.joined === undefined) followed.takenForNobodyYet = [...followed.takenForNobodyYet, frame.id];
-        this.#events.frame(frame, followed.isOwn ? followed.joined : undefined);
+        this.#events.frame(frame, sentTo(frame, followed));
       },
       unreadable: this.#events.unreadable,
       closed: (cause: string) => {
@@ -178,13 +172,10 @@ export class ServerWatch {
   /** Takes what a server says of whose it is, and tells what the session's own says of its place in a network. */
   #hear(followed: Followed, whose: Whose): void {
     followed.link = { whose };
-    if (whose.membership.kind === "joined") followed.joined = whose.membership;
+    followed.hasJoined ||= whose.membership.kind === "joined";
     if (followed !== this.#own) return;
-    this.#hadAName ||= followed.joined !== undefined;
-    this.#events.ownIs(whose.membership);
-    if (followed.joined === undefined || followed.takenForNobodyYet.length === 0) return;
-    this.#events.sentTo(followed.joined, followed.takenForNobodyYet);
-    followed.takenForNobodyYet = [];
+    this.#hadAName ||= followed.hasJoined;
+    this.#events.ownIs(whose);
   }
 
   /** Ends the connection to a server, if there is one, and forgets the server. */
@@ -192,4 +183,9 @@ export class ServerWatch {
     this.#followed.get(pid)?.ended.abort();
     this.#followed.delete(pid);
   }
+}
+
+/** Gives whom a frame was sent to by its own word, in the network that the line names, where the session's own server took it. */
+function sentTo({ to }: Frame, { isOwn, link }: Followed): NameInANetwork | undefined {
+  return isOwn && to !== undefined && "whose" in link ? { name: to, network: link.whose.network } : undefined;
 }

@@ -274,6 +274,11 @@ export class Member {
     });
   }
 
+  /** Sends a message to a member again and again until its server takes it, which it does before it has joined. */
+  async sendUntilTaken(to: string, body: string): Promise<void> {
+    await until(EVENT_WITHIN_MS, `${to} is sent "${body}"`, async () => (await this.#answerOf("send", { to, message: body })).answer["delivered"] === true || undefined);
+  }
+
   /** Sends a message once to a member, for whose session the extension takes messages by then. */
   async sendToTheExtension(to: string, body: string): Promise<void> {
     await until(EVENT_WITHIN_MS, `the extension takes the messages of ${to}`, async () => {
@@ -299,9 +304,15 @@ export class Member {
   }
 
   async #call(name: string, parameters: JsonRecord): Promise<JsonRecord> {
+    const { answer, isError } = await this.#answerOf(name, parameters);
+    if (isError) throw new Error(`${name} was refused: ${JSON.stringify(answer)}`);
+    return answer;
+  }
+
+  /** Calls a tool of the member's server, and gives what it answered, though that is a refusal. */
+  async #answerOf(name: string, parameters: JsonRecord): Promise<{ readonly answer: JsonRecord; readonly isError: boolean }> {
     const { result } = (await this.#ask("tools/call", { name, arguments: parameters })) as { result: { isError?: boolean; content: [{ text: string }] } };
-    if (result.isError) throw new Error(`${name} was refused: ${JSON.stringify(result)}`);
-    return JSON.parse(result.content[0].text) as JsonRecord;
+    return { answer: JSON.parse(result.content[0].text) as JsonRecord, isError: result.isError === true };
   }
 
   async #ask(method: string, params: JsonRecord): Promise<JsonRecord> {
