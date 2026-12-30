@@ -9,7 +9,7 @@ use estafette::handle::Handle;
 use iroh::PublicKey;
 use tokio::runtime::Runtime;
 
-use crate::card_files::{CardFiles, RegistryFailure};
+use crate::card_files::{CardFiles, MembersUnread};
 use crate::cards::SeedSource;
 use crate::kept_directories::KeptDirectories;
 use crate::member_refused::MemberRefused;
@@ -66,7 +66,7 @@ impl Members {
     }
 
     /// The public key of each member.
-    pub fn public_keys(&self) -> Result<Vec<PublicKey>, RegistryFailure> {
+    pub fn public_keys(&self) -> Result<Vec<PublicKey>, MembersUnread> {
         self.0.keys_of_every_member()
     }
 }

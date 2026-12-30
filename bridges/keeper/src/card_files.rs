@@ -15,7 +15,7 @@ use crate::cards::{
     CardFailure, CardRegistryReader, SeedSource, card_files_of, card_name_of,
     create_card_in_registry, make_cards_directory,
 };
-use crate::in_the_way::{FileTextReader, is_out_of_reach, tells_of_a_closed_directory};
+use crate::in_the_way::{FileTextReader, tells_of_a_closed_directory};
 use crate::kept_directories::KeptDirectories;
 use crate::member_refused::{
     CardsKeptAway, DoctorOfTheFiles, MemberRefused, kept_from_a_member_message,
@@ -57,9 +57,15 @@ impl CardFiles {
     /// The key of every member kept here, as `registry_keys` reads them.
     ///
     /// # Errors
-    /// `RegistryFailure` when the cards directory exists and cannot be read.
-    pub fn keys_of_every_member(&self) -> Result<Vec<PublicKey>, RegistryFailure> {
-        registry_keys(&self.directories, &self.network, &self.filesystem)
+    /// `MembersUnread` when the cards directory exists and cannot be read, or nobody can tell whether it does.
+    pub fn keys_of_every_member(&self) -> Result<Vec<PublicKey>, MembersUnread> {
+        registry_keys(&self.directories, &self.network, &self.filesystem).map_err(|unread| {
+            if unread.is_of_a_closed_directory() {
+                MembersUnread::KeptAway(self.kept_away_by(&unread))
+            } else {
+                MembersUnread::Unreadable(unread)
+            }
+        })
     }
 
     /// Makes the name's card, with a fresh key unless its key file already stands, and returns its public key.
@@ -194,13 +200,18 @@ impl CardFiles {
             .filter(RegistryFailure::is_of_a_closed_directory)
             .map(|closed| MemberRefused::CardsOutOfReach {
                 name: name.clone(),
-                kept_away: CardsKeptAway::of(
-                    closed.to_string(),
-                    &closed.path,
-                    &closed.source,
-                    &self.filesystem,
-                ),
+                kept_away: self.kept_away_by(&closed),
             })
+    }
+
+    /// The cards kept away by the closed directory at which their reading failed.
+    fn kept_away_by(&self, closed: &RegistryFailure) -> CardsKeptAway {
+        CardsKeptAway::of(
+            closed.to_string(),
+            &closed.path,
+            &closed.source,
+            &self.filesystem,
+        )
     }
 
     /// The directory that keeps a card of the name from being made, none where one can be made or none is tried, or where the directory is refused as one not private to the user.
@@ -214,6 +225,23 @@ impl CardFiles {
             name: name.clone(),
             kept_away,
         })
+    }
+}
+
+/// Why nobody can tell which members are kept in a network.
+#[derive(Debug)]
+pub enum MembersUnread {
+    /// A directory is closed to the user, which the refusal names with what a person does about it.
+    KeptAway(CardsKeptAway),
+    Unreadable(RegistryFailure),
+}
+
+impl fmt::Display for MembersUnread {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::KeptAway(kept_away) => kept_away.fmt(formatter),
+            Self::Unreadable(failure) => failure.fmt(formatter),
+        }
     }
 }
 
@@ -260,20 +288,16 @@ fn card_files_in(
         .map_err(|source| RegistryFailure::of(directories, network, source))
 }
 
-/// The key of every card of the network's registry whose name and text are valid, none where the user may not enter a directory on the way to them.
+/// The key of every card of the network's registry whose name and text are valid.
 ///
 /// # Errors
-/// `RegistryFailure` when the registry's directory exists and cannot be read.
-pub fn registry_keys(
+/// `RegistryFailure` when the registry's directory exists and cannot be read, or a directory on the way to it cannot be entered.
+fn registry_keys(
     directories: &KeptDirectories,
     network: &Handle,
     registry: &(dyn CardRegistryReader + Send + Sync),
 ) -> Result<Vec<PublicKey>, RegistryFailure> {
-    let card_files = match card_files_in(directories, network, registry) {
-        Err(_) if is_out_of_reach(&directories.cards_directory(network), registry) => Vec::new(),
-        read => read?,
-    };
-    Ok(card_files
+    Ok(card_files_in(directories, network, registry)?
         .iter()
         .filter_map(|path| registry_key_at(registry, path, network.as_str()))
         .collect())

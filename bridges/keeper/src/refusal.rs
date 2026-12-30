@@ -15,7 +15,7 @@ use estafette::keeper::{HELD_STATUS, REFUSED_STATUS};
 use estafette::program::KEEPER;
 use estafette_trace::MisplacedSecretLine;
 
-use crate::card_files::RegistryFailure;
+use crate::card_files::MembersUnread;
 use crate::cards::CardCommandError;
 use crate::in_the_way::FileTextReader;
 use crate::invited::InvitationNotTaken;
@@ -53,7 +53,7 @@ pub enum Refusal {
     SeveralNamesOfAMember(Handle),
     NetworkNotSettled(NetworkToServeError),
     NetworkFile(NetworkFileError),
-    MembersUnreadable(RegistryFailure),
+    MembersUnreadable(MembersUnread),
     /// A card's file is none, or the members cannot be read.
     MembersUnlisted(CardCommandError),
     /// The text handed to be kept is of another network than the one here.

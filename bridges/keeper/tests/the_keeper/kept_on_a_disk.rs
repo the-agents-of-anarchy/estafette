@@ -166,21 +166,14 @@ fn a_directory_closed_on_the_way_to_the_cards_is_named_with_its_act_and_the_memb
                 format!("cannot read {unread}: Permission denied (os error 13)\n"),
                 "{case}"
             );
-            if closed == CARDS_OF_LOCAL_FROM_HOME {
-                assert_eq!(
-                    home.refused(&["members"]),
-                    format!(
-                        "the card registry at {unread} could not be read: Permission denied (os error 13)\n"
-                    ),
-                    "{case}"
-                );
-            } else {
-                assert_eq!(
-                    printed_by(&home.keeper(&["members"])),
-                    Unshown(String::new()),
-                    "{case}"
-                );
-            }
+            assert_eq!(
+                home.refused(&["members"]),
+                format!(
+                    "the card registry at {unread} could not be read: Permission denied (os error 13); {}\n",
+                    open(alone_where(CARDS_OF_LOCAL_FROM_HOME))
+                ),
+                "{case}"
+            );
             let checked = home.checked();
             assert_eq!(checked.status, Some(A_CHECK_FAILED), "{case}");
             assert_eq!(
