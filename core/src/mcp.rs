@@ -8581,7 +8581,7 @@ pub mod tests {
                         "message": "No member here has that name. `peers` tells who is here."
                     }] })
                 ),
-                ("send_file", json!("bad_request")),
+                ("send_file", json!("name_unknown")),
                 ("inbox", json!({ "messages": [] })),
                 ("unknown_tool", json!("bad_request")),
                 (
@@ -8867,8 +8867,8 @@ pub mod tests {
                     json!({ "to": [], "message": MESSAGE_BODY }),
                 ],
                 ToolName::SendFile => vec![
-                    json!({ "to": "bob", "path": "/etc/hostname" }),
-                    json!({ "to": "amy", "path": "/etc/hostname" }),
+                    json!({ "to": "bob", "path": "/etc/hosts" }),
+                    json!({ "to": "amy", "path": "/etc/hosts" }),
                     json!({ "to": "bob", "path": "/nowhere/notes" }),
                     json!({ "to": "bob", "path": "notes" }),
                     json!({ "to": "bob", "message": MESSAGE_BODY }),
@@ -9090,8 +9090,8 @@ pub mod tests {
             ],
             ToolName::Broadcast => vec![json!({ "to": [], "message": MESSAGE_BODY })],
             ToolName::SendFile => vec![
-                json!({ "to": "amy-2", "path": "/etc/hostname" }),
-                json!({ "to": "amy", "path": "/etc/hostname" }),
+                json!({ "to": "amy-2", "path": "/etc/hosts" }),
+                json!({ "to": "amy", "path": "/etc/hosts" }),
                 json!({ "to": "bob", "path": "notes" }),
             ],
         };
