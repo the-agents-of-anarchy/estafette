@@ -6,6 +6,10 @@ mod a_file_goes_to_a_member;
 mod announced_addresses_of_a_member;
 #[cfg(test)]
 #[cfg(feature = "relay")]
+#[path = "common/asking_client.rs"]
+mod asking_client;
+#[cfg(test)]
+#[cfg(feature = "relay")]
 #[path = "common/bounded_lines.rs"]
 mod bounded_lines;
 #[cfg(test)]
@@ -148,6 +152,10 @@ mod way_out_through_a_web_proxy;
 #[cfg(feature = "relay")]
 #[path = "one_machine/web_proxy.rs"]
 mod web_proxy;
+#[cfg(test)]
+#[cfg(feature = "relay")]
+#[path = "one_machine/whose_the_server_is.rs"]
+mod whose_the_server_is;
 #[cfg(test)]
 use scratch_machine::{remove_scratch, this_process_directory};
 

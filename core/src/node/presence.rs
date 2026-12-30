@@ -390,6 +390,11 @@ impl Node {
         self.state.is_superseded()
     }
 
+    /// Waits until this node is a member no more, whether it stops or has left the network to a session that joined after it.
+    pub(crate) async fn membership_ended(&self) {
+        self.state.membership_ended().await;
+    }
+
     /// The peer table of this node and the direct exchanges its tests read.
     #[cfg(test)]
     pub(crate) fn rows(&self) -> &PeerRows {

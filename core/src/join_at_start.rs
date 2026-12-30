@@ -7,8 +7,10 @@ use tokio::sync::watch;
 use crate::clock::{MonotonicTime, before_deadline, later_by};
 use crate::errors::ErrorCode;
 use crate::handle::Handle;
+use crate::inbox::whose::Membership;
 use crate::keeper::KeeperFailure;
 use crate::net::direct::ACK_TIMEOUT;
+use crate::next_change::next_change_of;
 use crate::refused_join::{Got, KeyNotHad, Lack, NameInUse, RefusedJoin};
 use crate::session_keys::KeySource;
 use crate::session_start::KeptOut;
@@ -210,6 +212,40 @@ impl Standing {
         }
     }
 
+    /// What a call that needs a name is told now where it waits for no join any longer, none where nothing of a join is left to tell it.
+    fn told(&self) -> Option<ErrorCode> {
+        match self {
+            Self::UnderWay { name, last_look } => Some(last_look.as_ref().map_or_else(
+                || ErrorCode::StillJoining { name: name.clone() },
+                |met| met.told_while_joining_as(name.clone()),
+            )),
+            Self::JoiningAgain { name } => Some(ErrorCode::JoiningAgain { name: name.clone() }),
+            Self::Refused(last) => Some(last.told()),
+            Self::NameInUseAtStart {
+                name,
+                in_use,
+                is_told: false,
+            } => Some(told_of_a_start(name, &in_use.clone().into())),
+            Self::NameInUseAtStart { is_told: true, .. }
+            | Self::Joined
+            | Self::Overruled
+            | Self::Settled => None,
+        }
+    }
+
+    /// Notes that the agent has been told what there is to tell, and returns whether it is told something else from now on, as it is of a name in use at the start alone.
+    const fn note_that_it_is_told(&mut self) -> bool {
+        match self {
+            Self::NameInUseAtStart { is_told, .. } => !std::mem::replace(is_told, true),
+            Self::UnderWay { .. }
+            | Self::Refused(_)
+            | Self::JoiningAgain { .. }
+            | Self::Joined
+            | Self::Overruled
+            | Self::Settled => false,
+        }
+    }
+
     /// Whether a join that every call waits for goes on.
     const fn is_of_a_join_waited_for(&self) -> bool {
         match self {
@@ -381,38 +417,32 @@ impl StandingBeforeAJoin {
     pub async fn awaited(&self, clock: &dyn MonotonicTime) -> Result<(), ErrorCode> {
         let waits_until = later_by(clock.now(), CALL_WAITS_FOR);
         before_deadline(clock, Some(waits_until), self.ended()).await;
-        let mut told = Ok(());
-        self.standing.send_if_modified(|standing| match standing {
-            Standing::UnderWay { name, last_look } => {
-                told = Err(last_look.as_ref().map_or_else(
-                    || ErrorCode::StillJoining { name: name.clone() },
-                    |met| met.told_while_joining_as(name.clone()),
-                ));
-                false
-            }
-            Standing::JoiningAgain { name } => {
-                told = Err(ErrorCode::JoiningAgain { name: name.clone() });
-                false
-            }
-            Standing::Refused(last) => {
-                told = Err(last.told());
-                false
-            }
-            Standing::NameInUseAtStart {
-                name,
-                in_use,
-                is_told,
-            } if !*is_told => {
-                told = Err(told_of_a_start(name, &in_use.clone().into()));
-                *is_told = true;
-                true
-            }
-            Standing::NameInUseAtStart { .. }
+        let mut told = None;
+        self.standing.send_if_modified(|standing| {
+            told = standing.told();
+            standing.note_that_it_is_told()
+        });
+        told.map_or(Ok(()), Err)
+    }
+
+    /// The membership of the session as a client of its inbox socket is told of it, which counts as no word to the agent.
+    pub fn membership(&self) -> Membership {
+        match &*self.standing.borrow() {
+            Standing::UnderWay { name, .. } => Membership::joining(name),
+            standing @ (Standing::NameInUseAtStart { .. }
+            | Standing::Refused(_)
+            | Standing::JoiningAgain { .. }
             | Standing::Joined
             | Standing::Overruled
-            | Standing::Settled => false,
-        });
-        told
+            | Standing::Settled) => {
+                Membership::refused_with(&standing.told().unwrap_or(ErrorCode::NotJoined))
+            }
+        }
+    }
+
+    /// Ends at the next change of the standing after this call.
+    pub fn next_change(&self) -> impl Future<Output = ()> + Send {
+        next_change_of(&self.standing)
     }
 
     /// Waits for the end of the join as a call of `join` under its name does, however long that takes, or for the next look that the keeper refuses, after which the join goes on.
@@ -478,5 +508,120 @@ impl StandingBeforeAJoin {
     /// Waits until the standing meets the condition.
     async fn stands_so(&self, condition: impl FnMut(&Standing) -> bool) {
         drop(self.standing.subscribe().wait_for(condition).await);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU16;
+
+    use super::*;
+    use crate::clock::RuntimeClock;
+    use crate::errors::tests::doctor_of_the_default_cards;
+    use crate::errors::{NetworkServed, PortNotLetGo};
+    use crate::refused_join::{NoMember, PortNotHad};
+    use crate::session_keys::HandedKeyInvalid;
+
+    const NETWORK: &str = "acme";
+    const TOLD: &str = "The key of anna lies in the other safe.";
+
+    fn anna() -> Handle {
+        "anna".parse().unwrap()
+    }
+
+    /// A refusal of a join for each cause there is but a lock that could not be made and a port that another process holds, which are told as those beside them.
+    fn refusals() -> Vec<RefusedJoin> {
+        let told = || TOLD.to_owned();
+        let doctor = || doctor_of_the_default_cards(NETWORK);
+        vec![
+            NameInUse::Here(KeySource::NotHanded).into(),
+            NameInUse::Here(KeySource::Handed).into(),
+            NameInUse::WithoutAMember { name: anna() }.into(),
+            NameInUse::AtTheKeeper { told: told() }.into(),
+            KeptOut::KeyInvalid(HandedKeyInvalid).into(),
+            KeptOut::NoNetwork { cause: told() }.into(),
+            KeptOut::NetworkRefused { told: told() }.into(),
+            KeptOut::NetworkHeld { told: told() }.into(),
+            KeptOut::KeeperFailed(KeeperFailure::of_a_late_network()).into(),
+            KeptOut::CannotJoin { cause: told() }.into(),
+            KeyNotHad::KeeperFailed(KeeperFailure::of_a_late_network()).into(),
+            NoMember::NameUnknown {
+                name: anna(),
+                near: Vec::new(),
+            }
+            .into(),
+            NoMember::RefusedByTheKeeper { told: told() }.into(),
+            NoMember::CardInvalid { doctor: doctor() }.into(),
+            NoMember::NotMade { reason: told() }.into(),
+            NoMember::SidecarInvalid { doctor: doctor() }.into(),
+            Lack::Port(PortNotHad::NotLetGo {
+                network: NetworkServed::OfAKeeper,
+                port: PortNotLetGo(NonZeroU16::MAX),
+            })
+            .into(),
+            Lack::OpenNetwork { doctor: doctor() }.into(),
+        ]
+    }
+
+    /// The membership told by what a call of a tool that needs a name is answered.
+    async fn told_to_a_call(standing: &StandingBeforeAJoin) -> Membership {
+        let told = standing.awaited(&RuntimeClock).await;
+        Membership::refused_with(&told.err().unwrap_or(ErrorCode::NotJoined))
+    }
+
+    #[tokio::test]
+    async fn the_server_says_point_2_a_client_is_told_of_every_refused_join_as_the_next_call_is_and_uses_that_word_up_for_none()
+     {
+        for refusal in refusals() {
+            let at_the_start = StandingBeforeAJoin::under(Some(anna()));
+            at_the_start.refused(Some(refusal.clone()));
+            let by_a_call = StandingBeforeAJoin::under(None);
+            by_a_call.a_call_was_refused(match refusal.clone() {
+                RefusedJoin::ForLackOf(lack) => Some(lack),
+                RefusedJoin::NameInUse(_) => None,
+            });
+
+            for standing in [at_the_start, by_a_call] {
+                for _call in 0..2 {
+                    let told_to_two_clients = [(); 2].map(|()| standing.membership());
+                    let told = told_to_a_call(&standing).await;
+
+                    assert_eq!(told_to_two_clients, [told.clone(), told], "{refusal}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_server_says_point_2_a_join_called_for_again_is_told_in_the_words_of_a_call_and_not_as_one_at_the_start()
+     {
+        let standing = StandingBeforeAJoin::under(None);
+        standing.a_call_was_refused(Some(Lack::Network(KeptOut::NetworkRefused {
+            told: TOLD.to_owned(),
+        })));
+
+        standing.a_call_has(Got::Network, &anna());
+
+        assert_eq!(
+            standing.membership(),
+            Membership::refused_with(&ErrorCode::JoiningAgain { name: anna() })
+        );
+    }
+
+    #[test]
+    fn the_server_says_point_2_a_join_at_the_start_is_told_as_joining_whatever_its_last_look_met() {
+        let standing = StandingBeforeAJoin::under(Some(anna()));
+        let before_any_look = standing.membership();
+
+        for met in refusals().iter().filter_map(MayPass::of) {
+            standing.look_met(met.clone());
+
+            assert_eq!(
+                standing.membership(),
+                Membership::joining(&anna()),
+                "{met:?}"
+            );
+        }
+        assert_eq!(before_any_look, Membership::joining(&anna()));
     }
 }

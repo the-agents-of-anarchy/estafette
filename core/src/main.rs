@@ -50,6 +50,7 @@ use estafette::event::{
 };
 use estafette::handle::Handle;
 use estafette::inbox::socket::{InboxSocket, InboxSocketError, OperatingSystemProcessTable};
+use estafette::inbox::whose::{SessionMark, SessionMarkInvalid};
 use estafette::keeper::Keeper;
 use estafette::mcp::{self, ServerEffects, SessionKeptOut};
 use estafette::net::direct::HeldConnections;
@@ -65,7 +66,7 @@ use estafette::session_keys::{
     WayToAName,
 };
 use estafette::session_start::{
-    KeptOut, MemberKeySource, NetworkToJoin, SessionNetwork, SessionStart,
+    AskForTheNetwork, KeptOut, MemberKeySource, NetworkToJoin, SessionNetwork, SessionStart,
 };
 use estafette::trace::iroh_lines::{self, IrohLinesRefused};
 use estafette::trace::{
@@ -254,6 +255,7 @@ enum CommandLineFailure {
     NetworkRefused(NodeError),
     FlagsWithoutAHost(FlagsWithoutAHost),
     HandedKey(HandedKeyInvalid),
+    SessionMark(SessionMarkInvalid),
     Runtime(io::Error),
     InboxSocket(InboxSocketError),
     KeyLockNotMade(KeyLockNotMade),
@@ -285,6 +287,7 @@ impl fmt::Display for CommandLineFailure {
             Self::NetworkRefused(source) => write!(formatter, "{source}"),
             Self::FlagsWithoutAHost(source) => write!(formatter, "{source}"),
             Self::HandedKey(source) => write!(formatter, "{source}"),
+            Self::SessionMark(source) => write!(formatter, "{source}"),
             Self::Runtime(source) => write!(formatter, "cannot start the async runtime: {source}"),
             Self::InboxSocket(source) => write!(formatter, "{source}"),
             Self::KeyLockNotMade(source) => write!(formatter, "{source}"),
@@ -319,7 +322,8 @@ impl CommandLineFailure {
             Self::MisplacedSecretLine(_)
             | Self::WebProxy(_)
             | Self::FlagsWithoutAHost(_)
-            | Self::HandedKey(_) => ExitStatus::UsageError,
+            | Self::HandedKey(_)
+            | Self::SessionMark(_) => ExitStatus::UsageError,
             #[cfg(feature = "relay")]
             Self::Infrastructure(source) => source.exit_status(),
             Self::Directories(_)
@@ -355,6 +359,7 @@ impl CommandLineFailure {
             | Self::ClockBeforeUnixEpoch
             | Self::Cards(_)
             | Self::FlagsWithoutAHost(_)
+            | Self::SessionMark(_)
             | Self::Runtime(_)
             | Self::InboxSocket(_)
             | Self::KeyLockNotMade(_)
@@ -595,6 +600,7 @@ fn run_mcp_command(
         serve_mcp(
             SessionAsked {
                 handed_key: HandedKey::in_environment(&environment),
+                mark: SessionMark::in_environment(&environment),
                 network: arguments.network,
                 handed,
                 placement: arguments.placement,
@@ -1124,6 +1130,7 @@ fn network_made_where_new(
 /// What a session is told of itself by its command line and its environment, each judged once.
 struct SessionAsked {
     handed_key: Result<Option<HandedKey>, HandedKeyInvalid>,
+    mark: Result<Option<SessionMark>, SessionMarkInvalid>,
     network: NetworkFrom<Option<Handle>>,
     handed: Option<HandedInvitation>,
     placement: PlacementArgs,
@@ -1144,9 +1151,11 @@ impl SessionAsked {
     }
 }
 
-/// What a session is served from: what makes it somebody, and the command that checks its network.
+/// What a session is served from: where its key and its network come from, the name under which the files of this machine keep that network, where they do, and the command that checks it.
 struct SessionToServe {
-    start: SessionStart,
+    keys: SessionKeys,
+    ask_for_the_network: AskForTheNetwork,
+    network: Option<Handle>,
     doctor: DoctorCommand,
 }
 
@@ -1163,6 +1172,7 @@ fn serve_mcp(
         .map_err(CommandLineFailure::Runtime)?;
     let name = asked.member.name.clone();
     let way_to_a_name = asked.way_to_a_name();
+    let mark = asked.mark.clone().unwrap_or_default();
     let exit = runtime.block_on(async {
         let (signals, are_heard) = match forward_signals(&ENDING_SIGNALS) {
             Ok(signals) => (signals, Ok(())),
@@ -1187,6 +1197,7 @@ fn serve_mcp(
                     refused.keeping_out(),
                     name,
                     way_to_a_name,
+                    mark,
                     Arc::clone(&process.record),
                 );
                 let clock = Arc::new(RuntimeClock);
@@ -1233,21 +1244,23 @@ fn session_to_serve(
     ensure_clock_after_unix_epoch()?;
     let SessionAsked {
         handed_key,
+        mark,
         network,
         handed,
         placement,
         member,
     } = asked;
     let handed_key = handed_key.map_err(CommandLineFailure::HandedKey)?;
-    let SessionToServe { start, doctor } = match network {
-        NetworkFrom::AKeeper(keeper) => session_of_a_keeper(
-            keeper,
-            handed.as_ref(),
-            handed_key,
-            member,
-            placement,
-            process,
-        )?,
+    let mark = mark.map_err(CommandLineFailure::SessionMark)?;
+    let SessionToServe {
+        keys,
+        ask_for_the_network,
+        network,
+        doctor,
+    } = match network {
+        NetworkFrom::AKeeper(keeper) => {
+            session_of_a_keeper(keeper, handed.as_ref(), handed_key, placement, process)?
+        }
         NetworkFrom::FilesHere(named) => session_of_files(
             NetworkAsked {
                 command: ServingCommand::Mcp,
@@ -1255,12 +1268,19 @@ fn session_to_serve(
                 handed,
             },
             placement,
-            member,
             handed_key,
             &directories,
             process,
             filesystem,
         )?,
+    };
+    let start = SessionStart {
+        keys,
+        ask_for_the_network,
+        network,
+        mark,
+        name: member.name,
+        card: member.card,
     };
     let arrivals = Arrivals {
         inbox,
@@ -1278,7 +1298,6 @@ fn session_of_a_keeper(
     keeper: Keeper,
     invitation: Option<&HandedInvitation>,
     handed_key: Option<HandedKey>,
-    member: MemberArgs,
     placement: PlacementArgs,
     process: &ProcessRecord,
 ) -> Result<SessionToServe, CommandLineFailure> {
@@ -1302,15 +1321,12 @@ fn session_of_a_keeper(
         process: process.clone(),
     });
     Ok(SessionToServe {
-        start: SessionStart {
-            keys,
-            ask_for_the_network: Arc::new(move || {
-                let network = Arc::clone(&network);
-                Box::pin(async move { network.asked_for_now().await })
-            }),
-            name: member.name,
-            card: member.card,
-        },
+        keys,
+        ask_for_the_network: Arc::new(move || {
+            let network = Arc::clone(&network);
+            Box::pin(async move { network.asked_for_now().await })
+        }),
+        network: None,
         doctor,
     })
 }
@@ -1375,7 +1391,6 @@ fn network_to_join(
 fn session_of_files(
     asked: NetworkAsked,
     placement: PlacementArgs,
-    member: MemberArgs,
     handed_key: Option<HandedKey>,
     directories: &Directories,
     process: &ProcessRecord,
@@ -1407,12 +1422,9 @@ fn session_of_files(
         process.clone(),
     );
     Ok(SessionToServe {
-        start: SessionStart {
-            keys,
-            ask_for_the_network: Arc::new(move || Box::pin(ready(Ok(to_join.clone())))),
-            name: member.name,
-            card: member.card,
-        },
+        keys,
+        ask_for_the_network: Arc::new(move || Box::pin(ready(Ok(to_join.clone())))),
+        network: served.has_a_file_here().then(|| served.network().clone()),
         doctor: DoctorCommand::of(Program::Estafette, served.network(), directories),
     })
 }

@@ -52,6 +52,7 @@ listed_variables! {
     Network = "ESTAFETTE_NETWORK" holds NetworkName,
     Invitation = "ESTAFETTE_INVITATION" holds SecretLine,
     MemberKey = "ESTAFETTE_KEY" holds MemberKey,
+    SessionMark = "ESTAFETTE_SESSION" holds SessionMark,
     OwnerKey = "ESTAFETTE_OWNER_KEY" holds SecretLine,
     HostSetup = "ESTAFETTE_HOST_SETUP" holds SecretLine,
     HttpsProxy = "HTTPS_PROXY" holds WebProxy,
@@ -78,6 +79,8 @@ pub const CARDS_DIRECTORY_VARIABLE: Variable = Variable::CardsDirectory;
 pub const INVITATION_VARIABLE: Variable = Variable::Invitation;
 /// The variable that hands a session the key of its member.
 pub const KEY_VARIABLE: Variable = Variable::MemberKey;
+/// The variable that hands a session the mark by which whoever started its server knows it again.
+pub const SESSION_MARK_VARIABLE: Variable = Variable::SessionMark;
 /// The variable that stands for the owner key's file where none stands.
 pub const OWNER_KEY_VARIABLE: Variable = Variable::OwnerKey;
 /// The variable a new host takes its setup line from.
@@ -182,6 +185,8 @@ enum VariableContent {
     SessionToken,
     /// The key of a session's member, and no other line with a secret in it.
     MemberKey,
+    /// The mark of a session, which the server that takes it judges and tells the clients of its own inbox socket alone.
+    SessionMark,
     /// A line with a secret in it, handed over on purpose.
     SecretLine,
     /// The name of the network that the keeper works on, which the keeper alone judges, and which estafette sets for the keeper of a session that is in a network, but where it stands beside an invitation.
@@ -281,6 +286,7 @@ pub fn require_no_misplaced_secret_line(
             VariableContent::Path => A_PATH,
             VariableContent::SessionToken => "the session's token",
             VariableContent::MemberKey => "a member's key",
+            VariableContent::SessionMark => "the mark of a session",
             VariableContent::SecretLine
             | VariableContent::NetworkName
             | VariableContent::WebProxy => return Ok(()),
@@ -330,6 +336,7 @@ mod tests {
                 ("ESTAFETTE_NETWORK", VariableContent::NetworkName),
                 ("ESTAFETTE_INVITATION", VariableContent::SecretLine),
                 ("ESTAFETTE_KEY", VariableContent::MemberKey),
+                ("ESTAFETTE_SESSION", VariableContent::SessionMark),
                 ("ESTAFETTE_OWNER_KEY", VariableContent::SecretLine),
                 ("ESTAFETTE_HOST_SETUP", VariableContent::SecretLine),
                 ("HTTPS_PROXY", VariableContent::WebProxy),

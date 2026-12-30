@@ -1625,12 +1625,15 @@ fn lines_put_where_a_path_belongs() -> Vec<MisplacedLine> {
 const KEY_VARIABLE: &str = Variable::MemberKey.name();
 /// The variable that holds the token of the harness's session.
 const TOKEN_VARIABLE: &str = "CLAUDE_CODE_MESSAGING_TOKEN";
+/// The variable that holds the mark of a session.
+const SESSION_MARK_VARIABLE: &str = Variable::SessionMark.name();
 /// What the refusal of the line says belongs in the variable, none where the line is not refused there.
 fn belongs_in(variable: &str, line: &MisplacedLine) -> Option<&'static str> {
     match variable {
         own if own == line.variable => None,
         TOKEN_VARIABLE => Some("the session's token"),
         KEY_VARIABLE => Some("a member's key"),
+        SESSION_MARK_VARIABLE => Some("the mark of a session"),
         other => (!VARIABLES_WITH_ANOTHER_RULE.contains(&other)).then_some("a path"),
     }
 }

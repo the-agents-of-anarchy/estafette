@@ -27,7 +27,7 @@ pub const SUPERSEDED: &str = "This key is in use by a session that joined after 
 
 /// A later session that alone is handed the card's key, apart from the earlier one as on another machine, once the earlier one has left the network to it.
 #[track_caller]
-fn later_session_of(hosted: &NetworkBehindAWebProxy, card: &Card, earlier: &Member) -> Member {
+pub fn later_session_of(hosted: &NetworkBehindAWebProxy, card: &Card, earlier: &Member) -> Member {
     let key = HandedKey::of(hosted.network.card_key(card));
     let later = hosted.network.giving_only_during(|| {
         hosted.network.set_variable(KEY_VARIABLE, key.text().into());

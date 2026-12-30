@@ -13,6 +13,7 @@ use crate::clock::{MonotonicClock, MonotonicTime};
 use crate::config::{ConfigError, NetworkConfig};
 use crate::crypto::GateKey;
 use crate::handle::Handle;
+use crate::inbox::whose::SessionMark;
 use crate::keeper::{Keeper, KeeperFailure, KeeperRefusal};
 use crate::net::endpoint::EndpointBinding;
 use crate::node::ReadRegistryKeys;
@@ -32,6 +33,10 @@ pub struct SessionStart {
     pub keys: SessionKeys,
     /// Asks for the network the session joins, once for each join.
     pub ask_for_the_network: AskForTheNetwork,
+    /// The name under which the files of this machine keep that network, none where none of them does.
+    pub network: Option<Handle>,
+    /// The mark by which whoever started the server knows the session again.
+    pub mark: Option<SessionMark>,
     /// The name the session joins under at its start, none where its agent chooses one.
     pub name: Option<Handle>,
     /// The path of the text of the session's card, none where it is handed none.
@@ -231,6 +236,16 @@ pub enum NetworkKeeping {
     AtAKeeper(Keeper),
     /// In this process alone, which was handed an invitation and has no keeper that keeps that network, and no file, or one that it could not write or found another program holding.
     InThisProcessAlone,
+}
+
+impl NetworkKeeping {
+    /// The name by which the keeper tells the network, none where it tells none or keeps none.
+    pub(crate) fn name_at_the_keeper(&self) -> Option<&Handle> {
+        match self {
+            Self::AtAKeeper(keeper) => keeper.network_asked_about(),
+            Self::InFile(_) | Self::InThisProcessAlone => None,
+        }
+    }
 }
 
 impl From<PathBuf> for NetworkKeeping {

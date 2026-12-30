@@ -6,26 +6,27 @@ use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::UnixStream as StandardUnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::watch;
+use tokio::sync::{SetOnce, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::clock::{MonotonicClock, paused_for};
 use crate::dirs::{Directories, RUNTIME_DIRECTORY_VARIABLE};
 use crate::event::InboxEvent;
 use crate::inbox::buffer::{InboxBuffer, InboxFrame, ReceivedMessage};
+use crate::inbox::whose::{NotAttached, TellsWhose, Whose};
 use estafette_private_entry::{OWNER_ONLY_FILE_MODE, remove_file_if_present, with_cleanup_outcome};
-use estafette_trace::KEY_VARIABLE;
+use estafette_trace::{KEY_VARIABLE, SESSION_MARK_VARIABLE};
 
 const MAX_REQUEST_LINE_BYTES: u64 = 64;
 const DISCARDED_INPUT_CHUNK_BYTES: usize = 64;
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
-const FRAME_TERMINATOR: u8 = b'\n';
+const LINE_END: u8 = b'\n';
 const PROCESS_STATUS_PROGRAM: &str = "ps";
 const PROCESS_FOUND_EXIT_CODE: i32 = 0;
 const PROCESS_STATUS_PROCESS_ID_FLAG: &str = "-p";
@@ -87,13 +88,14 @@ impl fmt::Display for InboxSocketError {
 
 impl std::error::Error for InboxSocketError {}
 
-/// The operating system's process table, read through `ps -p`, which is not handed the key of this session's member.
+/// The operating system's process table, read through `ps -p`, which is handed neither the key of this session's member nor the session's mark.
 pub struct OperatingSystemProcessTable;
 
 impl ProcessTable for OperatingSystemProcessTable {
     fn is_known_to_run(&self, process_id: u32) -> bool {
         Command::new(PROCESS_STATUS_PROGRAM)
             .env_remove(KEY_VARIABLE.name())
+            .env_remove(SESSION_MARK_VARIABLE.name())
             .args([PROCESS_STATUS_PROCESS_ID_FLAG, &process_id.to_string()])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -102,11 +104,41 @@ impl ProcessTable for OperatingSystemProcessTable {
     }
 }
 
-/// The line a client sends to ask for the frames after a seq.
+/// The first line of a client as it is written.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SinceRequest {
-    since: u64,
+struct RequestLine {
+    since: Option<u64>,
+    #[serde(default)]
+    whose: bool,
+}
+
+/// What a client asks for.
+enum ClientRequest {
+    /// The frames after a seq, and whose the server is before them and at each change where the client asks that too.
+    Frames { since: u64, asks_whose: bool },
+    /// Whose the server is now, and nothing more.
+    Look,
+}
+
+impl RequestLine {
+    /// What the line asks for, none where it asks for nothing.
+    const fn asked(&self) -> Option<ClientRequest> {
+        match (self.since, self.whose) {
+            (Some(since), asks_whose) => Some(ClientRequest::Frames { since, asks_whose }),
+            (None, true) => Some(ClientRequest::Look),
+            (None, false) => None,
+        }
+    }
+}
+
+/// The line that tells a client whose the server is and, where so, that no client takes up its messages.
+#[derive(Serialize)]
+struct WhoseLine<'told> {
+    #[serde(flatten)]
+    whose: &'told Whose,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attached: Option<NotAttached>,
 }
 
 /// Accepts the next client of the socket.
@@ -129,7 +161,30 @@ struct Shared {
     buffer: Mutex<InboxBuffer>,
     newest_seq: watch::Sender<u64>,
     clients: watch::Sender<usize>,
+    /// The server of this socket, held weakly, since the server holds the socket.
+    server: SetOnce<Weak<dyn TellsWhose>>,
     record: InboxRecord,
+}
+
+impl Shared {
+    /// Whose the server is once that is not what was told, none once the server has ended.
+    async fn whose_other_than(&self, told: Option<&Whose>) -> Option<Whose> {
+        let server = self.server.wait().await.upgrade()?;
+        Some(server.whose_other_than(told).await)
+    }
+
+    /// That no client is attached, where none is.
+    fn not_attached(&self) -> Option<NotAttached> {
+        (!is_any_client(*self.clients.borrow())).then_some(NotAttached)
+    }
+
+    /// The line that tells a client whose the server is.
+    fn line_of<'told>(&self, whose: &'told Whose) -> WhoseLine<'told> {
+        WhoseLine {
+            whose,
+            attached: self.not_attached(),
+        }
+    }
 }
 
 /// The guard of the mutex, taken even when another holder panicked.
@@ -251,6 +306,7 @@ impl InboxSocket {
             buffer: Mutex::new(InboxBuffer::new()),
             newest_seq: watch::Sender::new(0),
             clients: watch::Sender::new(0),
+            server: SetOnce::new(),
             record,
         });
         let accept_task = tokio::spawn(accept_clients(acceptor, Arc::clone(&shared), clock));
@@ -279,6 +335,12 @@ impl InboxSocket {
     #[must_use]
     pub fn attached(&self) -> Attached {
         Attached::watching(self.shared.clients.subscribe())
+    }
+
+    /// Has the clients that ask whose this socket's server is told by the server, the first one given staying.
+    pub(crate) fn tell_whose_by(&self, server: &Arc<impl TellsWhose + 'static>) {
+        let server = Arc::downgrade(server);
+        drop(self.shared.server.set(server));
     }
 
     /// The oldest buffered frames with seq greater than `since`, that many at most, oldest first, and the seq of the newest frame published, 0 before the first, removing nothing.
@@ -430,47 +492,86 @@ async fn accept_clients(acceptor: impl ClientAcceptor, shared: Arc<Shared>, cloc
     }
 }
 
-/// Counts a client as attached once its `since` line is read, and sends it the buffered frames after its seq and every frame published later, until it disconnects.
+/// Gives a client what its first line asks for, nothing where that line cannot be read.
 async fn serve_client(stream: UnixStream, shared: Arc<Shared>) {
-    let mut newest_seq = shared.newest_seq.subscribe();
-    let (read_half, mut write_half) = stream.into_split();
+    let newest_seq = shared.newest_seq.subscribe();
+    let (read_half, mut writer) = stream.into_split();
     let mut reader = BufReader::new(read_half);
-    let Some(mut last_sent) = read_since(&mut reader).await else {
-        return;
+    let served = match read_request(&mut reader).await {
+        Some(ClientRequest::Frames { since, asks_whose }) => {
+            stream_frames((reader, writer), shared, newest_seq, since, asks_whose).await
+        }
+        Some(ClientRequest::Look) => write_whose_now(&mut writer, &shared).await,
+        None => Ok(()),
     };
+    drop(served);
+}
+
+/// Tells a client that only looks whose the server is now.
+async fn write_whose_now(
+    writer: &mut (impl AsyncWrite + Unpin),
+    shared: &Shared,
+) -> io::Result<()> {
+    match shared.whose_other_than(None).await {
+        Some(whose) => write_line(writer, &shared.line_of(&whose)).await,
+        None => Ok(()),
+    }
+}
+
+/// Counts a client as attached and sends it the buffered frames after its seq and every frame published later, until it disconnects, and where it asks whose the server is that before them and anew at each change.
+async fn stream_frames(
+    (mut reader, mut writer): (BufReader<impl AsyncRead + Unpin>, impl AsyncWrite + Unpin),
+    shared: Arc<Shared>,
+    mut newest_seq: watch::Receiver<u64>,
+    since: u64,
+    asks_whose: bool,
+) -> io::Result<()> {
     let _attachment = Attachment::begin(Arc::clone(&shared));
+    let mut last_sent = since;
+    let mut told = if asks_whose {
+        shared.whose_other_than(None).await
+    } else {
+        None
+    };
+    if let Some(whose) = &told {
+        write_line(&mut writer, &shared.line_of(whose)).await?;
+    }
     loop {
         let frames = locked(&shared.buffer).frames_since(last_sent);
         for frame in &frames {
-            if write_frame(&mut write_half, frame).await.is_err() {
-                return;
-            }
+            write_line(&mut writer, frame).await?;
             last_sent = frame.seq();
         }
         tokio::select! {
-            changed = newest_seq.changed() => if changed.is_err() { return; },
-            () = wait_for_disconnect(&mut reader) => return,
+            changed = newest_seq.changed() => if changed.is_err() { return Ok(()); },
+            anew = shared.whose_other_than(told.as_ref()), if asks_whose => {
+                let Some(whose) = anew else { return Ok(()); };
+                write_line(&mut writer, &shared.line_of(&whose)).await?;
+                told = Some(whose);
+            },
+            () = wait_for_disconnect(&mut reader) => return Ok(()),
         }
     }
 }
 
-/// The seq a client asks to read after, or none when its request line cannot be read.
-async fn read_since(reader: &mut BufReader<impl AsyncRead + Unpin>) -> Option<u64> {
+/// What a client asks for in its first line, or none when the line cannot be read or asks for nothing.
+async fn read_request(reader: &mut BufReader<impl AsyncRead + Unpin>) -> Option<ClientRequest> {
     let mut line = String::new();
     reader
         .take(MAX_REQUEST_LINE_BYTES)
         .read_line(&mut line)
         .await
         .ok()?;
-    serde_json::from_str::<SinceRequest>(&line)
-        .ok()
-        .map(|request| request.since)
+    serde_json::from_str::<RequestLine>(&line).ok()?.asked()
 }
 
-/// Writes the frame as one terminated line.
-async fn write_frame(writer: &mut (impl AsyncWrite + Unpin), frame: &InboxFrame) -> io::Result<()> {
-    let mut line = serde_json::to_vec(frame)?;
-    line.push(FRAME_TERMINATOR);
+/// Writes what a client is told as one terminated line.
+async fn write_line(
+    writer: &mut (impl AsyncWrite + Unpin),
+    told: &(impl Serialize + Sync),
+) -> io::Result<()> {
+    let mut line = serde_json::to_vec(told)?;
+    line.push(LINE_END);
     writer.write_all(&line).await
 }
 

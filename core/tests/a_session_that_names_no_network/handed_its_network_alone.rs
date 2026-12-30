@@ -10,7 +10,7 @@ use crate::runtime_directory_without_locks::runtime_directory_without_locks_in;
 const NOTE_OF_ITS_JOIN: &str = "no host of this network answers this session, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; `estafette doctor handed` in a shell tells more. You will be another member after a restart.";
 
 /// A home whose user may not write where the network's file belongs, with the invitation in the environment.
-fn home_that_keeps_no_network(tag: &str) -> Home {
+pub fn home_that_keeps_no_network(tag: &str) -> Home {
     let home = Home::empty(tag);
     let config = home.root.join(".config");
     home.with_unwritable(config).handed(&line_of(&invitation()))

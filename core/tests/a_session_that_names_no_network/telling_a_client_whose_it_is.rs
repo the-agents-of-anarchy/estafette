@@ -1,0 +1,420 @@
+//! A session that tells the clients of its inbox socket as whom it has joined, for which session it runs and in which network, points 1, 2, 4 and 4a of spec/the-server-says-as-whom-and-for-whom.md, through the shipped binary.
+
+use std::iter;
+
+use super::handed_its_network_alone::home_that_keeps_no_network;
+use super::*;
+use crate::asking_client::AskingClient;
+use crate::inbox_socket::inbox_socket_of;
+use crate::name_in_use::NAME_IN_USE;
+use crate::seen_environments::{
+    leave_a_dead_socket_in, search_path_of_a_process_table_that_adds_its_environment_to,
+};
+use estafette::session_keys::HandedKey;
+
+/// The variable that hands a session its mark.
+const SESSION_VARIABLE: &str = "ESTAFETTE_SESSION";
+const MARK: &str = "window-7f3a";
+/// The most characters a mark may have.
+const LONGEST_MARK: usize = 128;
+const JOIN_FIRST: &str = "Join first, with the name you were given.";
+const SESSION_ENDING: &str = "This session is ending, so nothing was done. Once the server is started again, a new session joins by `join` with the same name.";
+/// What a session is told of a variable that holds no mark.
+const NO_MARK: &str = "ESTAFETTE_SESSION holds no mark of a session, which is 1 to 128 characters from `!` to `~`, so it is not shown; start this server with another one, or without the variable";
+
+impl Home {
+    /// This home with the mark in its variable for every session from here on.
+    fn marked(mut self, mark: &str) -> Self {
+        self.variables.push((SESSION_VARIABLE, mark.to_owned()));
+        self
+    }
+
+    /// A client that takes up the session's messages and asks whose it is.
+    fn follower_of(&self, session: &Session) -> AskingClient {
+        AskingClient::asking(
+            &inbox_socket_of(&self.root, session),
+            &json!({"since": 0, "whose": true}),
+        )
+    }
+
+    /// The one line of a client that only looks whose the session is, after which the socket must be closed.
+    #[track_caller]
+    fn look_at(&self, session: &Session) -> Value {
+        let mut looking = AskingClient::asking(
+            &inbox_socket_of(&self.root, session),
+            &json!({"whose": true}),
+        );
+        let told = looking.next_line().unwrap();
+        assert_eq!(looking.next_line(), None);
+        told
+    }
+}
+
+/// The first line that tells of no join under way.
+#[track_caller]
+fn told_once_joined_or_refused(client: &mut AskingClient) -> Value {
+    iter::from_fn(|| client.next_line())
+        .find(|told| told.get("joining").is_none())
+        .unwrap()
+}
+
+#[test]
+fn says_before_and_after_its_join_as_whom_and_for_which_session_it_runs_and_that_it_is_ending() {
+    let home = Home::empty("whose").marked(MARK);
+    let mut session = home.start_session("session", &[]);
+    session.shake_hands();
+    let mut client = home.follower_of(&session);
+    let socket = inbox_socket_of(&home.root, &session);
+
+    let before = client.next_line();
+    session.take_a_new_card_as("anna");
+    let joined = client.next_line();
+    session.join_as("anna");
+    session.requests = None;
+    let ending = client.next_line();
+    let after = client.next_line();
+    session.ends_well_once_its_requests_end();
+
+    assert_eq!(
+        before,
+        Some(json!({"mark": MARK, "not_joined": JOIN_FIRST, "network": LOCAL}))
+    );
+    assert_eq!(
+        joined,
+        Some(json!({"mark": MARK, "name": "anna", "network": LOCAL}))
+    );
+    assert_eq!(
+        ending,
+        Some(json!({"mark": MARK, "not_joined": SESSION_ENDING, "network": LOCAL}))
+    );
+    assert_eq!(after, None);
+    assert!(!socket.exists(), "{} stayed", socket.display());
+}
+
+#[test]
+fn tells_whose_it_is_before_the_first_message_and_messages_as_ever_after() {
+    let home = Home::empty("whose-first");
+    let mut anna = home.start_session("anna", &[]);
+    let mut ben = home.start_session("ben", &[]);
+    anna.take_part_as("anna");
+    ben.take_part_as("ben");
+    anna.wait_until_here("ben");
+    anna.delivers_to(&mut ben, "ben");
+
+    let mut client = home.follower_of(&ben);
+
+    assert_eq!(
+        client.next_line(),
+        Some(json!({"name": "ben", "network": LOCAL}))
+    );
+    let first = client.next_line().unwrap();
+    assert_eq!(first["seq"], json!(1), "{first}");
+    assert_eq!(first["body"], json!("a first message to ben"), "{first}");
+}
+
+#[test]
+fn answers_a_client_that_only_looks_with_one_line_which_says_whether_another_takes_up_messages() {
+    let home = Home::empty("whose-look").marked(MARK);
+    let mut session = home.start_session("session", &[]);
+    session.take_part_as("anna");
+
+    let alone = home.look_at(&session);
+    let mut client = home.follower_of(&session);
+    let followed = client.next_line();
+    let beside_the_client = home.look_at(&session);
+
+    let joined = json!({"mark": MARK, "name": "anna", "network": LOCAL});
+    assert_eq!(
+        alone,
+        json!({"mark": MARK, "name": "anna", "network": LOCAL, "attached": false})
+    );
+    assert_eq!(followed, Some(joined.clone()));
+    assert_eq!(beside_the_client, joined);
+}
+
+#[test]
+fn says_that_it_is_joining_while_the_join_at_its_start_asks_for_a_name_in_use() {
+    let home = Home::empty("whose-joining");
+    let mut first = home.start_session("first", &[]);
+    first.take_part_as("anna");
+    let mut second = home.start_session("second", &[NAME_OPTION, "anna"]);
+    second.shake_hands();
+    let mut client = home.follower_of(&second);
+
+    let while_in_use = client.next_line();
+    first.ends_well_once_its_requests_end();
+    let once_free = client.next_line();
+
+    assert_eq!(
+        while_in_use,
+        Some(json!({"joining": "anna", "network": LOCAL}))
+    );
+    assert_eq!(once_free, Some(json!({"name": "anna", "network": LOCAL})));
+}
+
+#[test]
+fn whose_start_was_refused_its_name_says_so_in_the_sentence_of_its_tools() {
+    let home = Home::empty("whose-refused").marked(MARK);
+    let mut session = home.start_session("session", &[NAME_OPTION, "anna"]);
+    session.shake_hands();
+    let mut client = home.follower_of(&session);
+
+    let refused = told_once_joined_or_refused(&mut client);
+    let told = session.call("peers", &json!({}));
+
+    assert_eq!(told["code"], json!("not_joined"), "{told}");
+    assert_eq!(
+        refused,
+        json!({"mark": MARK, "not_joined": told["message"], "network": LOCAL})
+    );
+}
+
+#[test]
+fn whose_name_stayed_in_use_says_so_until_its_agent_was_told_and_then_as_its_tools_do_to_join() {
+    let home = Home::empty("whose-in-use");
+    let mut first = home.start_session("first", &[]);
+    first.take_part_as("anna");
+    let mut second = home.start_session("second", &[NAME_OPTION, "anna"]);
+    second.shake_hands();
+    let mut client = home.follower_of(&second);
+
+    let refused = told_once_joined_or_refused(&mut client);
+    let told = second.call("peers", &json!({}));
+    let once_told = client.next_line();
+    let told_again = second.call("peers", &json!({}));
+
+    let of_the_start = format!(
+        "This session was started to join as anna and did not: {NAME_IN_USE} `join` is open to you."
+    );
+    assert_eq!(told["message"], json!(of_the_start));
+    assert_eq!(told_again["message"], json!(JOIN_FIRST));
+    assert_eq!(
+        refused,
+        json!({"not_joined": of_the_start, "network": LOCAL})
+    );
+    assert_eq!(
+        once_told,
+        Some(json!({"not_joined": JOIN_FIRST, "network": LOCAL}))
+    );
+}
+
+#[test]
+fn that_no_network_is_handed_to_says_to_join_and_after_a_join_what_keeps_it_out() {
+    let home = Home::empty("whose-kept-out").marked(MARK);
+    for network in ["garden", "work"] {
+        home.create_network_told_by_its_card(network);
+    }
+    let mut session = home.start_session("session", &[]);
+    session.shake_hands();
+    let mut client = home.follower_of(&session);
+
+    let before = client.next_line();
+    let refused = session.call("join", &json!({"name": "garden"}));
+    let after = client.next_line();
+    let mut named = home.start_session("named", &[NAME_OPTION, "garden"]);
+    named.shake_hands();
+    let of_a_named_one = home.look_at(&named);
+
+    assert_eq!(
+        before,
+        Some(json!({"mark": MARK, "not_joined": JOIN_FIRST}))
+    );
+    assert_eq!(refused["code"], json!("no_network"), "{refused}");
+    assert_eq!(
+        after,
+        Some(json!({"mark": MARK, "not_joined": refused["message"]}))
+    );
+    assert_eq!(
+        of_a_named_one,
+        json!({"mark": MARK, "not_joined": refused["message"], "attached": false})
+    );
+}
+
+#[test]
+fn names_no_network_that_it_holds_from_an_invitation_alone() {
+    let home = home_that_keeps_no_network("whose-invited");
+    let mut session = home.start_session("session", &[]);
+    session.shake_hands();
+
+    session.join_as("anna");
+
+    assert_eq!(
+        home.look_at(&session),
+        json!({"name": "anna", "attached": false})
+    );
+}
+
+#[test]
+fn names_the_network_of_its_keeper_once_the_keeper_has_handed_it_over() {
+    let home = Home::empty("whose-kept");
+    let mut session = home.start_session_beside_the_keeper("session", &[]);
+    session.shake_hands();
+
+    let before = home.look_at(&session);
+    session.take_a_new_card_as("anna");
+    let joined = home.look_at(&session);
+
+    assert_eq!(before, json!({"not_joined": JOIN_FIRST, "attached": false}));
+    assert_eq!(
+        joined,
+        json!({"name": "anna", "network": LOCAL, "attached": false})
+    );
+}
+
+#[test]
+fn takes_a_mark_of_the_most_characters_and_an_empty_variable_for_none() {
+    let longest = "~".repeat(LONGEST_MARK);
+    for (mark, told) in [
+        (
+            longest.as_str(),
+            json!({"mark": longest, "not_joined": JOIN_FIRST, "network": LOCAL, "attached": false}),
+        ),
+        (
+            "",
+            json!({"not_joined": JOIN_FIRST, "network": LOCAL, "attached": false}),
+        ),
+    ] {
+        let home = Home::empty("whose-mark").marked(mark);
+        let mut session = home.start_session("session", &[]);
+        session.shake_hands();
+
+        assert_eq!(home.look_at(&session), told);
+    }
+}
+
+#[test]
+fn joins_under_no_mark_that_is_none_and_shows_it_nowhere() {
+    let too_long = "a".repeat(LONGEST_MARK.saturating_add(1));
+    for mark in [too_long.as_str(), "two words", "two\nlines", "é"] {
+        let home = Home::empty("whose-no-mark").marked(mark);
+        let mut session = home.start_session("session", &[]);
+        session.shake_hands();
+
+        let refused = session.call("join", &json!({"name": "anna", "new": true}));
+
+        assert_eq!(
+            refused,
+            json!({"code": "unreachable", "message": format!("This session did not join: {NO_MARK}.")}),
+            "{mark:?}"
+        );
+        assert_eq!(
+            home.look_at(&session),
+            json!({"not_joined": refused["message"], "attached": false}),
+            "{mark:?}"
+        );
+        assert_eq!(session.standard_error(), "", "{mark:?}");
+    }
+}
+
+#[test]
+fn does_not_join_where_a_key_stands_in_place_of_its_mark_and_does_not_show_it() {
+    let key = HandedKey::of(SecretKey::generate()).text();
+    let home = Home::empty("whose-key").marked(&key);
+
+    let cause = home.cause_told_at_a_join("unreachable", &[]);
+
+    assert_eq!(
+        cause,
+        "ESTAFETTE_SESSION holds a member's key where the mark of a session belongs, so it is not shown and nothing was done; take it out, and hand it over through ESTAFETTE_KEY"
+    );
+}
+
+#[test]
+fn tells_its_mark_to_no_member_no_answer_no_trace_no_line_and_no_program_it_starts() {
+    let mut home = Home::empty("whose-untold").marked(MARK);
+    home.make_base_directories();
+    leave_a_dead_socket_in(&home.root);
+    let environment_seen = home.root.join("environment-seen");
+    let search_path = search_path_of_a_process_table_that_adds_its_environment_to(
+        &environment_seen,
+        &home.root.join("programs"),
+    );
+    home.variables.push(("PATH", search_path));
+    let [mut anna, mut ben] = ["anna", "ben"].map(|name| {
+        let mut session = home.start_session(name, &[DEBUG]);
+        session.take_part_as(name);
+        session
+    });
+    let known_of_anna = ben.told_of("anna");
+    ben.delivers_to(&mut anna, "anna");
+    let look = home.look_at(&anna);
+
+    let mut told = vec![
+        known_of_anna.to_string(),
+        anna.call("peers", &json!({})).to_string(),
+        anna.call("join", &json!({"name": "anna"})).to_string(),
+        anna.call("inbox", &json!({"last": 1})).to_string(),
+    ];
+    for session in [&mut anna, &mut ben] {
+        session.ends_well_once_its_requests_end();
+        told.push(session.standard_error());
+    }
+    let traces = home.trace_texts();
+    let seen = fs::read_to_string(environment_seen).unwrap();
+
+    assert_eq!(look["mark"], json!(MARK), "{look}");
+    assert!(
+        traces.iter().any(|trace| trace.contains("process.claimed")),
+        "no trace of the join"
+    );
+    assert!(seen.contains("XDG_RUNTIME_DIR="), "the variables: {seen}");
+    told.extend(traces);
+    told.push(seen);
+    for told in told {
+        assert!(!told.contains(MARK), "{told}");
+    }
+}
+
+/// The line as a server of 0.6.0 writes the message, with the id and the times that the line itself tells.
+fn frame_as_ever(seq: u64, body: &str, line: &str) -> String {
+    let told: Value = serde_json::from_str(line).unwrap();
+    format!(
+        "{{\"seq\":{seq},\"id\":{},\"from\":\"anna\",\"body\":\"{body}\",\"sent_at\":{},\"received_at\":{}}}\n",
+        told["id"], told["sent_at"], told["received_at"]
+    )
+}
+
+#[test]
+fn gives_a_client_that_does_not_ask_byte_for_byte_what_it_ever_got() {
+    let home = Home::empty("whose-unasked");
+    let mut anna = home.start_session("anna", &[]);
+    let mut ben = home.start_session("ben", &[]);
+    anna.take_part_as("anna");
+    ben.take_part_as("ben");
+    anna.wait_until_here("ben");
+    anna.delivers_to(&mut ben, "ben");
+    let mut client = AskingClient::asking(&inbox_socket_of(&home.root, &ben), &json!({"since": 0}));
+
+    let mut lines = vec![client.next_text().unwrap()];
+    let sent = anna.call("send", &json!({"to": "ben", "message": "a second one"}));
+    lines.push(client.next_text().unwrap());
+    ben.join_as("ben");
+    ben.requests = None;
+    lines.extend(iter::from_fn(|| client.next_text()));
+
+    assert_eq!(sent["delivered"], json!(true), "{sent}");
+    let [first, second] = lines.as_slice() else {
+        panic!("two messages and the end: {lines:?}");
+    };
+    assert_eq!(*first, frame_as_ever(1, "a first message to ben", first));
+    assert_eq!(*second, frame_as_ever(2, "a second one", second));
+}
+
+#[test]
+fn closes_the_socket_without_a_line_on_a_client_whose_first_line_asks_for_nothing() {
+    let home = Home::empty("whose-nothing");
+    let mut session = home.start_session("session", &[]);
+    session.shake_hands();
+
+    for nothing in [
+        json!({}),
+        json!({"since": null}),
+        json!({"since": "0"}),
+        json!({"since": 0, "until": 1}),
+        json!(0),
+    ] {
+        let mut client = AskingClient::asking(&inbox_socket_of(&home.root, &session), &nothing);
+
+        assert_eq!(client.next_text(), None, "{nothing}");
+    }
+}

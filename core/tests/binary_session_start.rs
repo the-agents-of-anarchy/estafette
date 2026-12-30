@@ -1,4 +1,7 @@
 #[cfg(test)]
+#[path = "common/asking_client.rs"]
+mod asking_client;
+#[cfg(test)]
 #[path = "common/bounded_command.rs"]
 mod bounded_command;
 #[cfg(test)]
@@ -130,6 +133,7 @@ mod a_session_that_names_no_network {
     mod handed_its_key_and_its_card;
     mod handed_its_network_alone;
     mod on_a_disk_that_cannot_be_written;
+    mod telling_a_client_whose_it_is;
 
     /// What a session is told of a name that no member kept has and none is near to.
     fn no_member_is_kept_as(name: &str) -> String {
