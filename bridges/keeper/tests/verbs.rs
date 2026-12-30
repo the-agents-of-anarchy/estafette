@@ -57,8 +57,8 @@ mod the_keeper {
     use super::directory_modes::UNWRITABLE_DIRECTORY_MODE;
     use super::files_of_a_home::{CARDS_OF_LOCAL_FROM_HOME, NETWORKS_FROM_HOME};
     use super::home::{
-        CARDS_VARIABLE, HELD_BY_A_LIVING_SESSION, Home, KEEPER, LINE_WITH_A_SECRET,
-        NETWORK_VARIABLE, Unshown, estafette_program,
+        CARDS_VARIABLE, HELD_BY_A_LIVING_SESSION, Home, INVITATION_VARIABLE, KEEPER,
+        LINE_WITH_A_SECRET, NETWORK_VARIABLE, Unshown, estafette_program,
     };
     use super::mcp_session::Session;
     use super::name_in_use::NAME_IN_USE;
@@ -838,19 +838,19 @@ mod the_keeper {
     #[test]
     fn refuses_a_file_that_is_no_network_without_a_word_of_its_text_and_leaves_it() {
         let home = Home::empty("network-broken").with_networks(&["local"]);
+        let invitation = home.invitation_to("local");
         home.break_the_local_network();
         let broken = home.files();
-
-        let refusal = refusal_of(&home.keeper(&["network"]));
-
-        assert_eq!(
-            refusal,
-            format!(
-                "{}: not a valid network configuration at line 1, column 10: the text is not valid TOML\n",
-                home.network_file("local").display()
-            )
+        let told = format!(
+            "{}: not a valid network configuration at line 1, column 10: the text is not valid TOML\n",
+            home.network_file("local").display()
         );
-        assert_eq!(home.files(), broken);
+
+        assert_eq!(refusal_of(&home.keeper(&["network"])), told);
+        let invited = home.with_variable(INVITATION_VARIABLE, &invitation);
+        assert_eq!(refusal_of(&invited.keeper(&["network"])), told);
+
+        assert_eq!(invited.files(), broken);
     }
 
     #[test]
