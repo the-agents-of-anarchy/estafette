@@ -1250,33 +1250,9 @@ pub(crate) mod tests {
             socket: SocketAddr,
             path_given_up_after: Duration,
         ) -> Self {
-            Box::pin(self.bound_again_with(
-                socket,
-                quic_transport_config().default_path_max_idle_timeout(path_given_up_after),
-            ))
-            .await
-        }
-
-        /// The node bound again on that loopback port alone, ending a connection on which nothing was heard for the milliseconds.
-        pub(crate) async fn bound_again_ending_a_silence_of(
-            self,
-            silence_ms: VarInt,
-            port: u16,
-        ) -> Self {
-            Box::pin(self.bound_again_with(
-                (std::net::Ipv4Addr::LOCALHOST, port).into(),
-                quic_transport_config().max_idle_timeout(Some(silence_ms.into())),
-            ))
-            .await
-        }
-
-        /// The node bound again on that one socket alone, under the transport config.
-        async fn bound_again_with(
-            self,
-            socket: SocketAddr,
-            transport: QuicTransportConfigBuilder,
-        ) -> Self {
             let binding = self.released().await;
+            let transport =
+                quic_transport_config().default_path_max_idle_timeout(path_given_up_after);
             let builder = binding
                 .unplaced_builder(&BTreeSet::new())
                 .transport_config(transport.build());
@@ -1384,7 +1360,29 @@ pub(crate) mod tests {
             target: EndpointId,
             alpn: &[u8],
         ) -> Connection {
-            let options = ConnectOptions::new().with_transport_config(ended_by_no_silence());
+            self.connect_under(ended_by_no_silence(), target, alpn)
+                .await
+        }
+
+        /// Dials the peer on a connection that ends once either end has heard nothing on it for the milliseconds.
+        pub(crate) async fn connect_ended_by_a_silence_of(
+            &self,
+            silence_ms: VarInt,
+            target: EndpointId,
+            alpn: &[u8],
+        ) -> Connection {
+            let transport = quic_transport_config().max_idle_timeout(Some(silence_ms.into()));
+            self.connect_under(transport.build(), target, alpn).await
+        }
+
+        /// Dials the peer under the transport config in place of the endpoint's own.
+        async fn connect_under(
+            &self,
+            transport: QuicTransportConfig,
+            target: EndpointId,
+            alpn: &[u8],
+        ) -> Connection {
+            let options = ConnectOptions::new().with_transport_config(transport);
             self.iroh
                 .connect_with_opts(target, alpn, options)
                 .await

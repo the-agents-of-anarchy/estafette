@@ -3080,24 +3080,23 @@ pub(crate) mod tests {
                 .build()
                 .unwrap();
             let vanished = runtime.block_on(async {
-                let port = port_for_one_test();
                 let on_a_port_of_this_test = EndpointPlacement::OnEveryAddress(ChosenPlacement {
-                    udp_port: Some(port),
+                    udp_port: Some(port_for_one_test()),
                     ..ChosenPlacement::default()
                 });
                 let node = bind_placed(card, Arc::new(RuntimeClock), on_a_port_of_this_test).await;
-                let node = match silence_ms {
-                    Some(silence_ms) => {
-                        node.bound_again_ending_a_silence_of(silence_ms, port.get())
-                            .await
-                    }
-                    None => node,
-                };
                 let server_id = dialed.id;
                 node.replace_address(dialed);
                 let mut left_open = Vec::new();
                 for _ in 0..connections {
-                    let connection = node.endpoint().connect(server_id, alpn).await.unwrap();
+                    let connection = match silence_ms {
+                        Some(silence_ms) => {
+                            node.endpoint()
+                                .connect_ended_by_a_silence_of(silence_ms, server_id, alpn)
+                                .await
+                        }
+                        None => node.endpoint().connect(server_id, alpn).await.unwrap(),
+                    };
                     raw_exchange(&connection, &sealed_message_to_server(&keys()))
                         .await
                         .unwrap();
