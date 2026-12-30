@@ -81,6 +81,8 @@ pub const INVITATION_VARIABLE: Variable = Variable::Invitation;
 pub const KEY_VARIABLE: Variable = Variable::MemberKey;
 /// The variable that hands a session the mark by which whoever started its server knows it again.
 pub const SESSION_MARK_VARIABLE: Variable = Variable::SessionMark;
+/// The variables that hand something to this process for itself, which no program that it starts may see.
+pub const WITHHELD_FROM_STARTED_PROGRAMS: [Variable; 2] = [KEY_VARIABLE, SESSION_MARK_VARIABLE];
 /// The variable that stands for the owner key's file where none stands.
 pub const OWNER_KEY_VARIABLE: Variable = Variable::OwnerKey;
 /// The variable a new host takes its setup line from.

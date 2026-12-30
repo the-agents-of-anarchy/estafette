@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use estafette_private_entry::shell_word;
-use estafette_trace::{KEY_VARIABLE, SESSION_MARK_VARIABLE, Variable};
+use estafette_trace::{Variable, WITHHELD_FROM_STARTED_PROGRAMS};
 use iroh::{PublicKey, SecretKey};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
@@ -439,18 +439,20 @@ impl Keeper {
             .ok_or(no_key)
     }
 
-    /// The program run with the verb in a process group of its own, so that its children can be ended with it, for the network that this session is in and without the key and the mark that this process may have been handed.
+    /// The program run with the verb in a process group of its own, so that its children can be ended with it, for the network that this session is in and without what this process may have been handed for itself.
     fn started(
         &self,
         verb: KeeperVerb,
         name: Option<&Handle>,
         answer_max_bytes: usize,
     ) -> Result<(Run, ChildStdin), KeeperRefusal> {
-        let mut child = Command::new(&self.program)
+        let mut command = Command::new(&self.program);
+        for variable in WITHHELD_FROM_STARTED_PROGRAMS {
+            command.env_remove(variable.name());
+        }
+        let mut child = command
             .arg(verb.word())
             .args(name.map(Handle::as_str))
-            .env_remove(KEY_VARIABLE.name())
-            .env_remove(SESSION_MARK_VARIABLE.name())
             .envs(
                 self.network
                     .get()

@@ -21,7 +21,7 @@ use crate::event::InboxEvent;
 use crate::inbox::buffer::{InboxBuffer, InboxFrame, ReceivedMessage};
 use crate::inbox::whose::{NotAttached, TellsWhose, Whose};
 use estafette_private_entry::{OWNER_ONLY_FILE_MODE, remove_file_if_present, with_cleanup_outcome};
-use estafette_trace::{KEY_VARIABLE, SESSION_MARK_VARIABLE};
+use estafette_trace::WITHHELD_FROM_STARTED_PROGRAMS;
 
 const MAX_REQUEST_LINE_BYTES: u64 = 64;
 const DISCARDED_INPUT_CHUNK_BYTES: usize = 64;
@@ -88,14 +88,16 @@ impl fmt::Display for InboxSocketError {
 
 impl std::error::Error for InboxSocketError {}
 
-/// The operating system's process table, read through `ps -p`, which is handed neither the key of this session's member nor the session's mark.
+/// The operating system's process table, read through `ps -p`, which sees nothing of what this process was handed for itself.
 pub struct OperatingSystemProcessTable;
 
 impl ProcessTable for OperatingSystemProcessTable {
     fn is_known_to_run(&self, process_id: u32) -> bool {
-        Command::new(PROCESS_STATUS_PROGRAM)
-            .env_remove(KEY_VARIABLE.name())
-            .env_remove(SESSION_MARK_VARIABLE.name())
+        let mut command = Command::new(PROCESS_STATUS_PROGRAM);
+        for variable in WITHHELD_FROM_STARTED_PROGRAMS {
+            command.env_remove(variable.name());
+        }
+        command
             .args([PROCESS_STATUS_PROCESS_ID_FLAG, &process_id.to_string()])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
