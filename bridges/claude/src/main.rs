@@ -519,23 +519,19 @@ impl<S: UnixStreamConnector, F: Files> BridgeSession<S, F> {
         };
         lock(&self.handled_seqs).retain(|socket_path, _| still_runs(socket_path));
         lock(&self.foreign_sockets_told_of).retain(still_runs);
-        lock(&self.held_names).forget_except(running_sockets);
     }
 
-    /// Hears whose a server is, and tells the session once where it had a name by it and is in no network any more.
-    fn hear_whose(&self, socket: &BinarySocket, whose: &Whose) {
-        let mut held_names = lock(&self.held_names);
-        let sentence = held_names.sentence_of_a_loss(socket, &whose.membership);
-        drop(held_names);
-        let Some(sentence) = sentence else {
-            return;
-        };
-        let binary_pid = socket.pid();
-        let id = id_of_an_own_word(binary_pid, (self.elapsed)());
-        let told = lock(&self.notifier).tell(&id, sentence);
-        (self.record)(match told {
-            Ok(()) => BridgeEvent::LossOfNameTold { binary_pid },
-            Err(error) => BridgeEvent::LossOfNameNotTold { binary_pid, error },
+    /// Tells the session that it is in no network any more where it had a name by a server and no server that runs holds one, at each look until Claude Code has taken the word.
+    fn tell_of_a_lost_name(&self, running_sockets: &[BinarySocket]) {
+        lock(&self.held_names).tell_a_loss(running_sockets, |binary_pid, sentence| {
+            let id = id_of_an_own_word(binary_pid, (self.elapsed)());
+            let told = lock(&self.notifier).tell(&id, sentence);
+            let is_taken = told.is_ok();
+            (self.record)(match told {
+                Ok(()) => BridgeEvent::LossOfNameTold { binary_pid },
+                Err(error) => BridgeEvent::LossOfNameNotTold { binary_pid, error },
+            });
+            is_taken
         });
     }
 
@@ -813,7 +809,10 @@ where
                     .unwrap_or_default()
             },
             &mut |pause| pause_between_polls(pause),
-            &mut |sockets| bridge.follow_new_sockets(sockets),
+            &mut |sockets| {
+                bridge.follow_new_sockets(sockets);
+                bridge.session.tell_of_a_lost_name(sockets);
+            },
         );
         Ok(BridgeOutcome::SessionEnded)
     }
@@ -910,7 +909,7 @@ where
                         InboxConnection::Closed => BridgeEvent::InboxClosed { binary_pid },
                     });
                 },
-                &mut |whose| session.hear_whose(&socket, whose),
+                &mut |whose| lock(&session.held_names).hear(&socket, &whose.membership),
                 &mut |frame| {
                     session.deliver_from_socket(&socket, frame);
                 },
@@ -5214,11 +5213,7 @@ mod tests {
             (
                 "asked for its name in vain while the bridge listened",
                 named(),
-                vec![vec![
-                    json!({"joining": "ben"}),
-                    refused.clone(),
-                    waits.clone(),
-                ]],
+                vec![vec![json!({"joining": "ben"}), refused.clone()]],
                 vec![REFUSED_BENS_NAME],
             ),
             (
@@ -5236,7 +5231,7 @@ mod tests {
             (
                 "came back after a refusal and lost its name again",
                 named(),
-                vec![vec![refused, joined.clone(), superseded]],
+                vec![vec![refused], vec![joined.clone(), superseded]],
                 vec![REFUSED_BENS_NAME, LEFT_FOR_A_LATER_SESSION],
             ),
             (
@@ -5259,7 +5254,7 @@ mod tests {
         ] {
             let connections = connections
                 .iter()
-                .map(|lines| connection_saying(FOUND_BINARY_PID, lines, false))
+                .map(|lines| connection_saying(FOUND_BINARY_PID, lines, true))
                 .collect();
             let beside_the_harness = vec![harness_entry(), server];
 
@@ -5283,50 +5278,118 @@ mod tests {
         }
     }
 
-    /// Point 12: a session whose other server is in a network is not told of the one that is in none.
+    /// Point 12: a session is told of a lost name where none of its servers that run holds one, whichever is heard first and once each has had its say.
     #[test]
-    fn the_server_says_as_whom_12_a_session_in_a_network_by_another_server_is_told_nothing() {
+    fn the_server_says_as_whom_12_a_session_is_told_of_a_lost_name_only_once_no_server_of_it_holds_one()
+     {
         use serde_json::json;
-        let both = vec![
-            harness_entry(),
-            mcp_binary(FOUND_BINARY_PID),
-            mcp_binary_started_as_ben(SECOND_FOUND_BINARY_PID),
-        ];
+        let refused_server = || mcp_binary_started_as_ben(FOUND_BINARY_PID);
+        let other_server = || mcp_binary(SECOND_FOUND_BINARY_PID);
+        let refuses = || {
+            connection_saying(
+                FOUND_BINARY_PID,
+                &[json!({"not_joined": REFUSED_BENS_NAME})],
+                true,
+            )
+        };
+        let has_joined =
+            || connection_saying(SECOND_FOUND_BINARY_PID, &[json!({"name": "ben"})], true);
+        let is_anothers = || connection_to_a_socket_held_by(Some(FOREIGN_PID));
+        let first_alone = vec![harness_entry(), refused_server()];
+        let second_alone = vec![harness_entry(), other_server()];
+        let both = vec![harness_entry(), refused_server(), other_server()];
+        for (case, connections, looks, told) in [
+            (
+                "the refused one is heard first",
+                vec![refuses(), has_joined()],
+                vec![both.clone()],
+                Vec::new(),
+            ),
+            (
+                "the joined one is heard a look later",
+                vec![refuses(), is_anothers(), refuses(), has_joined()],
+                vec![both.clone(), both.clone()],
+                Vec::new(),
+            ),
+            (
+                "the other one never speaks",
+                vec![refuses(), is_anothers(), refuses(), is_anothers()],
+                vec![both.clone(), both.clone()],
+                vec![REFUSED_BENS_NAME],
+            ),
+            (
+                "the joined one ends",
+                vec![refuses(), has_joined(), refuses(), refuses()],
+                vec![both.clone(), first_alone.clone(), first_alone.clone()],
+                vec![REFUSED_BENS_NAME],
+            ),
+            (
+                "the joined one had ended before the refused one was started",
+                vec![has_joined(), refuses(), refuses()],
+                vec![second_alone, first_alone.clone(), first_alone],
+                vec![REFUSED_BENS_NAME],
+            ),
+        ] {
+            let polls = std::iter::once(both.clone())
+                .chain(looks)
+                .chain([Vec::new()])
+                .collect();
 
-        let run = run_over_connections(
-            vec![
-                connection_saying(FOUND_BINARY_PID, &[json!({"name": "ben"})], true),
-                connection_saying(
-                    SECOND_FOUND_BINARY_PID,
-                    &[json!({"not_joined": REFUSED_BENS_NAME})],
-                    true,
-                ),
-            ],
-            vec![both.clone(), both, Vec::new()],
-        );
+            let run = run_over_connections(connections, polls);
 
-        assert_eq!(run.asked, [FIRST_LINE_OF_THE_BRIDGE; 2]);
-        assert_eq!(read_by_the_model(&run.shown), Vec::<String>::new());
+            assert_eq!(
+                read_by_the_model(&run.shown),
+                told.into_iter()
+                    .map(as_a_word_of_estafette)
+                    .collect::<Vec<String>>(),
+                "{case}"
+            );
+        }
     }
 
-    const FIRST_LINE_OF_THE_BRIDGE: &str = "{\"since\":0,\"whose\":true}\n";
+    /// Takes no connection as often as told, and then each.
+    struct SessionSocketThatRefusesAtFirst {
+        refusals_left: usize,
+        taken: RecordedSessionSocket,
+    }
 
-    /// Point 12: a word that Claude Code's socket does not take is told of on standard error.
+    impl UnixStreamConnector for SessionSocketThatRefusesAtFirst {
+        type Stream = RecordedSessionConnection;
+
+        fn connect(&mut self) -> io::Result<RecordedSessionConnection> {
+            if self.refusals_left == 0 {
+                return self.taken.connect();
+            }
+            self.refusals_left = self.refusals_left.saturating_sub(1);
+            Err(io::ErrorKind::ConnectionRefused.into())
+        }
+    }
+
+    /// Point 12: a word that Claude Code's socket did not take is told of on standard error and tried again at the next look, until it was taken once.
     #[test]
-    fn the_server_says_as_whom_12_a_word_that_cannot_be_written_is_told_of() {
-        let server = || vec![harness_entry(), mcp_binary_started_as_ben(FOUND_BINARY_PID)];
+    fn the_server_says_as_whom_12_a_word_that_was_not_taken_is_told_again_until_it_is() {
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let look = || vec![harness_entry(), mcp_binary_started_as_ben(FOUND_BINARY_PID)];
 
-        let run = run_bridge_over_scripted_sockets(
+        let run = run_scripted_bridge(ScriptedBridge::over(
+            SessionSocketThatRefusesAtFirst {
+                refusals_left: 2,
+                taken: RecordedSessionSocket(Arc::clone(&shown)),
+            },
+            StandInFiles::default(),
             vec![connection_saying(
                 FOUND_BINARY_PID,
                 &[serde_json::json!({"not_joined": REFUSED_BENS_NAME})],
                 true,
             )],
-            vec![server(), server(), Vec::new()],
-        );
+            vec![look(), look(), look(), look(), look(), Vec::new()],
+        ));
 
-        assert_eq!(run.injection_attempts, Some(1));
-        assert_eq!(messaging_socket_connect_errors(&run).len(), 1);
+        assert_eq!(messaging_socket_connect_errors(&run).len(), 2);
+        assert_eq!(
+            read_by_the_model(&String::from_utf8(lock(&shown).clone()).expect("utf8 notices")),
+            [as_a_word_of_estafette(REFUSED_BENS_NAME)]
+        );
     }
 
     #[test]
