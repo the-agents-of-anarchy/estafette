@@ -286,12 +286,16 @@ export class Scene {
 
   /** Starts a server as pi starts one that the person registered by hand, on a program of their own naming, and waits until it has joined as ben. */
   async startServerThePersonRegistered(): Promise<StandInServer> {
-    const directory = `${this.home}/of-the-person`;
-    await mkdir(directory, { recursive: true });
-    await symlink(STAND_IN_ESTAFETTE, `${directory}/estafette`);
-    const server = await this.#started([`${directory}/estafette`, "mcp"]);
+    const server = await this.startServerThePersonRegisteredThatJoinsNobody();
     await server.join({ name: "ben" });
     return server;
+  }
+
+  /** Starts a server as pi starts one that the person registered by hand, whose tool `join` nobody calls. */
+  async startServerThePersonRegisteredThatJoinsNobody(): Promise<StandInServer> {
+    const directory = await mkdtemp(`${this.home}/of-the-person-`);
+    await symlink(STAND_IN_ESTAFETTE, `${directory}/estafette`);
+    return this.#started([`${directory}/estafette`, "mcp"]);
   }
 
   /** Has another process's listener take the socket of a server, as a container that shares the directory can, which says that it is no session's, and gives the first client that follows it. */

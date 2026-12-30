@@ -197,6 +197,19 @@ test("the session's own server that is gone is told of though a server of the pe
   assert.match((await scene.pi.sectionsOfARun())["estafette"]!, /no message appears by itself/);
 });
 
+test("of two servers that the person registered, the one that never joined is no fault beside the one that did", async (t) => {
+  const scene = await benOfTeam(t);
+  await scene.startServerThePersonRegistered();
+  await scene.startServerThePersonRegisteredThatJoinsNobody();
+  await scene.look();
+
+  await scene.lookFor(LONGER_THAN_A_START_MS);
+  await scene.pi.type("estafette");
+
+  assert.deepEqual(scene.warnings(), []);
+  assert.match(scene.pi.lastReport.text, /^messages: shown as they arrive$/m);
+});
+
 test("the session's own server that takes no connection leaves the model told so though a server of the person's is connected", async (t) => {
   const scene = await benOfTeam(t);
   await scene.startServerThePersonRegistered();
