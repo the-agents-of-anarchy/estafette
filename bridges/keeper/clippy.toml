@@ -108,6 +108,7 @@ disallowed-methods = [
     { path = "tokio::net::UnixDatagram::bind", reason = "a file or a directory is reached by what main.rs hands in, and in the modules that main.rs gives leave to keep files, alone" },
     { path = "tokio::net::UnixDatagram::connect", reason = "a file or a directory is reached by what main.rs hands in, and in the modules that main.rs gives leave to keep files, alone" },
     { path = "tokio::net::UnixDatagram::send_to", reason = "a file or a directory is reached by what main.rs hands in, and in the modules that main.rs gives leave to keep files, alone" },
+    { path = "tokio::net::UnixDatagram::try_send_to", reason = "a file or a directory is reached by what main.rs hands in, and in the modules that main.rs gives leave to keep files, alone" },
     { path = "tokio::net::unix::pipe::OpenOptions::open_receiver", reason = "a file or a directory is reached by what main.rs hands in, and in the modules that main.rs gives leave to keep files, alone" },
     { path = "tokio::net::unix::pipe::OpenOptions::open_sender", reason = "a file or a directory is reached by what main.rs hands in, and in the modules that main.rs gives leave to keep files, alone" },
     { path = "rustls::pki_types::pem::PemObject::from_pem_file", reason = "a file or a directory is reached by what main.rs hands in, and in the modules that main.rs gives leave to keep files, alone" },

@@ -1,8 +1,8 @@
 """Refuse a source of core that names a file which says who somebody is, or that takes leave to open a file outside the modules of what estafette writes and is handed by a path, printing each as file, line and line text, then their count, on standard error.
 
-The list is closed, and holds three things. First, each name by which this repository knows a network's file or its owner's key, a card file, or the key beside a card: their constants, functions, types, variables, flag, directories, file endings and format. A few files may say a few of them, each by its own words below. Second, each way in the language and in the crates that core names by which a source could open a file, tokio::fs among them: core/clippy.toml holds these, and `just gate::clippy-environment` refuses each where no leave stands. Third, each leave of clippy to go such a way, by the lint's own name or a group that holds it, wherever it stands among other lints.
+NAMES_BY_KIND is the list. It holds, for a network's file and its owner's key, for a card file and for the key beside a card, the places where these stand, their endings and their form, and the names of what reads and writes them today. WORDS_FREE_IN frees a few words of it in the files that say them of another thing. A leave is an expect or allow of the lint clippy::disallowed_methods or of a group that holds it, wherever it stands among other lints; the ways to a file at a path that a source gives, which that lint refuses where no leave stands, are those of core/clippy.toml.
 
-What the list does not hold: a path put together from pieces none of which is such a name; a path that a module is handed as it runs; a file that a program which estafette starts opens for itself.
+Not held: a path put together from pieces, and a name made later.
 """
 import re
 import subprocess
@@ -18,22 +18,40 @@ NAMES_BY_KIND = {
         r'|owner_key_file|OWNER_KEY_EXTENSION|OWNER_KEY_VARIABLE|CONFIG_HOME_VARIABLE|CONFIG_HOME_UNDER_HOME'
         r'|Variable::(?:OwnerKey|ConfigHome)\b'
         r'|XDG_CONFIG_HOME|ESTAFETTE_OWNER_KEY|"[^"\n]*(?:\.toml|owner\.key|\.config)\b|"toml"'
-        r'|"(?:[^"\n]*/)?networks(?:/[^"\n]*)?"'),
+        r'|"(?:[^"\n]*/)?networks(?:/[^"\n]*)?"'
+        r'|\b(?:KeptDirector(?:ies|iesError)|kept_directories|network_file|StandingNetworkFiles|try_lock_network_file'
+        r'|NetworkFileError|OwnNetworkText|NetworkFilesystem|read_network_config|network_configured_by'
+        r'|write_new_network_config|write_new_network_file|SessionOwnerKey|OwnerKeyWrite|owner_key|owner_key_verdict'
+        r'|owner_key_from_a_file|owner_key_in_line|handed_owner_key|new_or_left_owner_key|write_owner_key'
+        r'|remove_owner_key|remove_owner_key_after|show_owner_key|show_owner_key_command|show_owner_key_long_about'
+        r'|SHOW_OWNER_KEY_ABOUT)\b'),
     'a card file': re.compile(
         r'\bcard_files?\b|CardFiles|cards_directory|CARDS_SUBDIRECTORY|CARDS_DIRECTORY|CARD_EXTENSION|CardRegistryReader'
-        r'|CardsDirectory|--cards-dir|ESTAFETTE_CARDS_DIR|(?i:yaml)|"yml"|\.yml\b'
-        r'|"(?:[^"\n]*/)?cards(?:/(?![^"\n]*card\.md")[^"\n]*)?"'),
+        r'|CardsDirectory|cards-dir|ESTAFETTE_CARDS_DIR|(?i:yaml)|"yml"|\.yml\b'
+        r'|"(?:[^"\n]*/)?cards(?:/(?![^"\n]*card\.md")[^"\n]*)?"'
+        r'|\b(?:make_card|read_card|write_card|write_new_card|create_card|create_card_in_registry'
+        r'|create_card_removing_files_with|card_path|card_files_in|card_files_of|files_of_cards|read_card_file'
+        r'|describe_card_file|validate_card_file|CARD_FILE_MODE|RegistryCard|RegistryFailure|RegistryUnreadable'
+        r'|REGISTRY_UNREAD|read_registry)\b'),
     'the key beside a card': re.compile(
-        r'(?i:sidecar)|key_beside_a_card|KEY_BESIDE_A_CARD|KEY_EXTENSION|"[^"\n]*\.key"|extension\(\s*"key"'),
+        r'(?i:sidecar)|key_beside_a_card|KEY_BESIDE_A_CARD|KEY_EXTENSION|"(?:[^"\n]*\.)?key"'
+        r'|\b(?:kept_key|registry_keys|registry_key_at|key_file_refusal|key_files_without_a_card_of|lone_keys_verdict'
+        r'|lone_key_failure)\b'),
 }
 THE_VARIABLES = re.compile(
     r'\b(?:CONFIG_HOME|CARDS_DIRECTORY|OWNER_KEY)_VARIABLE\b|\b(?:Variable::)?(?:ConfigHome|CardsDirectory|OwnerKey)\b'
     r'|"(?:XDG_CONFIG_HOME|ESTAFETTE_CARDS_DIR|ESTAFETTE_OWNER_KEY)"')
+THE_EVENT_OF_AN_UNREAD_REGISTRY = re.compile(
+    r'\b(?:Self|GossipEvent|GossipEventName)::RegistryUnreadable\b|^ *RegistryUnreadable(?: \{$| => "gossip\.)')
 WORDS_FREE_IN = {
     'core/trace/src/environment.rs': THE_VARIABLES,
     'core/trace/src/lib.rs': THE_VARIABLES,
     'core/src/cli/gone.rs': re.compile(r'"cards-dir"|`--cards-dir`|\(Variable::CardsDirectory, CARDS_DIRECTORY\)|\bCARDS_DIRECTORY\b'),
-    'core/src/keeper.rs': re.compile(r'Self::Cards => "cards"'),
+    'core/src/keeper.rs': re.compile(r'Self::Cards => "cards"|Self::Key => "key"'),
+    'core/src/cli/doctor.rs': re.compile(r'Self::HandedKey => "key"'),
+    'core/src/last_heard.rs': re.compile(r'json!\(\{"key": '),
+    'core/src/event/gossip.rs': THE_EVENT_OF_AN_UNREAD_REGISTRY,
+    'core/src/node/registry_meeting.rs': THE_EVENT_OF_AN_UNREAD_REGISTRY,
     'core/src/node/kept_members.rs': re.compile(r'\("cards"(?:\.to_owned\(\), vec!\[\]|, FAILS)\)|^ *"cards",$'),
     'core/src/main.rs': re.compile(r'let networks = scratch\.0\.join\("c/estafette/networks"\);'),
     'core/src/dirs.rs': re.compile(

@@ -2570,7 +2570,7 @@ pub mod tests {
         }
 
         /// Has the machine's keeper keep the member of the name with the key of the seed.
-        fn create_card(&self, name: &str, seed: u8) {
+        fn keep_member(&self, name: &str, seed: u8) {
             fs::create_dir_all(self.root.join(KEPT_KEYS)).unwrap();
             fs::write(self.kept_key_path(name), handed_key(seed).text()).unwrap();
         }
@@ -2667,7 +2667,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
         seed: u8,
         description: &str,
     ) -> PathBuf {
-        machine.create_card(name, seed);
+        machine.keep_member(name, seed);
         write_linkable_card(machine, name, description)
     }
 
@@ -2949,7 +2949,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
         amy_record: RunRecord,
         amy_clock: Clock,
     ) -> (Client, Client) {
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         claimed_pair_with_amys_plan(machine, |meeting| ServerPlan {
             report: Arc::clone(&amy_record),
             bind_endpoint: bind_meeting(meeting, amy_record, Arc::new(RuntimeClock)),
@@ -3524,7 +3524,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         let _slot = node_slot().await;
         let machine = Machine::new("result-form");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
 
@@ -3869,7 +3869,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         let _slot = node_slot().await;
         let machine = Machine::new("join");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
         let started = Instant::now();
@@ -3890,7 +3890,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         let _slot = node_slot().await;
         let machine = Machine::new("join-with-a-card");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let first = write_linkable_card(&machine, "amy", "# amy, tests\n\nAsk me about: tests\n");
         let second = write_linkable_card(&machine, "amy-again", "amy, retired\n");
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
@@ -3917,7 +3917,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         let _slot = node_slot().await;
         let machine = Machine::new("join-with-host");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let mut client = start_server(
             &machine,
             ServerPlan {
@@ -3941,7 +3941,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
     #[tokio::test]
     async fn five_tools_decision_8_join_of_a_name_that_no_member_has_is_told_so_and_makes_none() {
         let machine = Machine::new("name-unknown");
-        machine.create_card("ben", BOB_SEED);
+        machine.keep_member("ben", BOB_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
 
@@ -3955,7 +3955,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
     async fn five_tools_decision_8_join_refuses_what_is_no_name_by_the_rule_of_names_and_makes_no_card()
      {
         let machine = Machine::new("no-name");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
 
@@ -4006,7 +4006,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
     async fn five_tools_decision_8_join_with_new_of_a_name_that_has_a_member_is_told_what_the_keeper_says()
      {
         let machine = Machine::new("join-new-standing");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
 
@@ -4026,7 +4026,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
     #[tokio::test]
     async fn five_tools_decision_8_join_refuses_a_name_that_another_running_session_here_holds() {
         let machine = Machine::new("name-in-use");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let _held = machine.hold_card(AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
@@ -4045,7 +4045,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
     #[tokio::test]
     async fn a_member_shows_a_card_decision_11_join_takes_no_description_and_names_what_it_takes() {
         let machine = Machine::new("no-description");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
 
@@ -4067,8 +4067,8 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         let _slot = node_slot().await;
         let machine = Machine::new("second-join");
-        machine.create_card("amy", AMY_SEED);
-        machine.create_card("ben", BOB_SEED);
+        machine.keep_member("amy", AMY_SEED);
+        machine.keep_member("ben", BOB_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
         let first = client.answer("join", json!({ "name": "amy" })).await;
@@ -4099,7 +4099,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         let _slot = node_slot().await;
         let machine = Machine::new("card-gone");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let card = write_linkable_card(&machine, "amy", "amy, retired\n");
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
@@ -4146,7 +4146,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
         let _slot = node_slot().await;
         let machine = Machine::new("named-at-start");
         let card = create_described_card(&machine, "amy", AMY_SEED, BOB_DESCRIPTION);
-        machine.create_card("bob", BOB_SEED);
+        machine.keep_member("bob", BOB_SEED);
         let meeting = Meeting::of(2);
         let mut amy = start_server(
             &machine,
@@ -4182,7 +4182,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
         clock: &StandingClockTellingAsks,
         plan: ServerPlan,
     ) -> (Client, fs::File) {
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let held = machine.hold_card(AMY_SEED);
         let mut client = start_server(
             machine,
@@ -4231,7 +4231,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
         run_with_one_blocking_thread(async {
             let _slot = node_slot().await;
             let machine = Machine::new("file-held");
-            machine.create_card("amy", AMY_SEED);
+            machine.keep_member("amy", AMY_SEED);
             let clock = StandingClockTellingAsks::standing_now();
             let mut client = start_server(
                 &machine,
@@ -4658,7 +4658,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         for (tool, _arguments) in calls_that_need_a_name() {
             let machine = Machine::new(&format!("network-got-{tool}"));
-            machine.create_card("amy", AMY_SEED);
+            machine.keep_member("amy", AMY_SEED);
             let clock = StandingClockTellingAsks::standing_now();
             let gate = Arc::new(BindGate::default());
             let (mut start, effects) = start_of(
@@ -4690,7 +4690,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
     async fn the_program_keeps_no_identity_file_point_3_a_start_that_has_its_network_and_key_tells_no_failure_from_before()
      {
         let machine = Machine::new("start-got");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let clock = StandingClockTellingAsks::standing_now();
         let gate = Arc::new(BindGate::default());
         let (mut start, effects) = start_of(
@@ -4726,7 +4726,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         for refused_before in [None, Some("ami")] {
             let machine = Machine::new("in-use-once");
-            machine.create_card("amy", AMY_SEED);
+            machine.keep_member("amy", AMY_SEED);
             let _held = machine.hold_card(AMY_SEED);
             let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
             client.initialize().await;
@@ -4813,8 +4813,8 @@ cat \"$key\" && echo && exec cat > /dev/null",
         .enumerate()
         {
             let machine = Machine::new(&format!("other-got-network-{case}"));
-            machine.create_card("amy", AMY_SEED);
-            machine.create_card("bob", BOB_SEED);
+            machine.keep_member("amy", AMY_SEED);
+            machine.keep_member("bob", BOB_SEED);
             let _bob_held = machine.hold_card(BOB_SEED);
             let clock = StandingClockTellingAsks::standing_now();
             let (mut start, effects) = start_of(
@@ -4912,7 +4912,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
         let machine = Machine::new("member-got");
 
         let refused = refused_and_told_until_a_later_join_has_the_key(&machine, || {
-            machine.create_card("amy", AMY_SEED);
+            machine.keep_member("amy", AMY_SEED);
         })
         .await;
 
@@ -4923,7 +4923,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
     async fn the_program_keeps_no_identity_file_point_3_a_key_whose_lock_cannot_be_made_is_told_beside_a_later_join_until_that_has_it()
      {
         let machine = Machine::new("key-got");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let lock_file = machine
             .directories()
             .key_lock_file(&secret_key(AMY_SEED).public());
@@ -4950,7 +4950,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
         let _slot = node_slot().await;
         let port = port_for_one_test();
         let machine = Machine::new("port-got");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let clock = StandingClockTellingAsks::standing_now();
         let gate = Arc::new(BindGate::default());
         let mut client = start_server(
@@ -5003,7 +5003,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         let _slot = node_slot().await;
         let machine = Machine::new("opened-again");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let clock = StandingClockTellingAsks::standing_now();
         let mut client = start_server(
             &machine,
@@ -5033,7 +5033,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
     async fn one_plugin_a_harness_decision_18_a_port_held_at_the_start_is_told_with_the_name_of_the_start()
      {
         let machine = Machine::new("port-at-start");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let mut client = start_server(
             &machine,
             ServerPlan {
@@ -5062,7 +5062,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
     async fn one_plugin_a_harness_decision_18_a_join_that_waits_with_the_start_is_told_what_that_was_refused_for_and_binds_nothing_itself()
      {
         let machine = Machine::new("shared-refusal");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let gate = Arc::new(BindGate::default());
         let binds = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&binds);
@@ -5153,7 +5153,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         let _slot = node_slot().await;
         let machine = Machine::new("given-up-beside");
-        machine.create_card("bob", BOB_SEED);
+        machine.keep_member("bob", BOB_SEED);
         let _bob_held = machine.hold_card(BOB_SEED);
         let clock = StandingClockTellingAsks::standing_now();
         let (mut client, _held) = server_that_gave_amy_up(&machine, &clock).await;
@@ -5171,7 +5171,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
     async fn the_program_keeps_no_identity_file_point_3_a_call_beside_the_first_join_of_a_session_is_told_to_join_first()
      {
         let machine = Machine::new("beside-the-first");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let gate = Arc::new(BindGate::default());
         let mut client = start_server(
             &machine,
@@ -5200,7 +5200,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
     async fn the_program_keeps_no_identity_file_point_3_a_call_beside_a_join_that_has_what_the_start_under_another_name_lacked_is_told_the_name_of_that_join()
      {
         let machine = Machine::new("joining-as-bob");
-        machine.create_card("bob", BOB_SEED);
+        machine.keep_member("bob", BOB_SEED);
         let clock = StandingClockTellingAsks::standing_now();
         let gate = Arc::new(BindGate::default());
         let mut client = start_server(
@@ -5294,9 +5294,9 @@ cat \"$key\" && echo && exec cat > /dev/null",
         let _slot = node_slot().await;
         for (is_bob_kept, code) in [(false, "name_unknown"), (true, "bad_request")] {
             let machine = Machine::new(&format!("joins-beside-{code}"));
-            machine.create_card("amy", AMY_SEED);
+            machine.keep_member("amy", AMY_SEED);
             if is_bob_kept {
-                machine.create_card("bob", BOB_SEED);
+                machine.keep_member("bob", BOB_SEED);
             }
             let clock = StandingClockTellingAsks::standing_now();
             let (record, mut recorded) = recorded_events();
@@ -5403,7 +5403,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         let _slot = node_slot().await;
         let machine = Machine::new("name-call-waits");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let mut client = start_server(
             &machine,
             ServerPlan {
@@ -5430,8 +5430,8 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         let _slot = node_slot().await;
         let [first_machine, second_machine] = ["name-taken", "name-renamed"].map(Machine::new);
-        first_machine.create_card("amy", AMY_SEED);
-        second_machine.create_card("amy", ZED_SEED);
+        first_machine.keep_member("amy", AMY_SEED);
+        second_machine.keep_member("amy", ZED_SEED);
         let meeting = Meeting::of(2);
         let clock = StandingClockTellingAsks::standing_now();
         let (record, mut recorded) = recorded_events();
@@ -5492,7 +5492,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         let _slot = node_slot().await;
         let machine = Machine::new("key-handed");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let meeting = Meeting::of(2);
         let mut amy = start_server(
             &machine,
@@ -5641,7 +5641,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
         plan: ServerPlan,
         failure: EndpointNotBound,
     ) -> (SessionStart, ServerEffects) {
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let bind_endpoint = bind_after_one_failure(failure, bind_alone());
         start_of(
             machine,
@@ -5725,7 +5725,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
             is_asked_again: false,
             is_told_once: false,
             start: |machine, plan| {
-                machine.create_card("amy", AMY_SEED);
+                machine.keep_member("amy", AMY_SEED);
                 let locks = machine.directories();
                 fs::create_dir(locks.key_lock_file(&secret_key(AMY_SEED).public())).unwrap();
                 start_of(machine, plan)
@@ -5823,7 +5823,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
             ),
         ] {
             let machine = Machine::new(tag);
-            machine.create_card("amy", AMY_SEED);
+            machine.keep_member("amy", AMY_SEED);
             let _held = machine.hold_card(AMY_SEED);
             let clock = StandingClockTellingAsks::standing_now();
             let mut client = start_server(
@@ -5958,7 +5958,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
     async fn the_server_says_point_2_a_first_join_refused_for_a_name_in_use_leaves_a_look_to_be_told_to_join_first()
      {
         let machine = Machine::new("row-first-in-use");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let _held = machine.hold_card(AMY_SEED);
         let clock = StandingClockTellingAsks::standing_now();
         let mut client = start_server(
@@ -5985,7 +5985,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
     /// What a server with the keys, started under the name amy, tells by `peers`, then by `join`, and then a client that looks whose it is, where another member has that name.
     async fn told_beside_another_amy(tag: &str, keys: PlannedKeys) -> [Value; 3] {
         let machine = Machine::new(tag);
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let meeting = Meeting::of(2);
         let clock = StandingClockTellingAsks::standing_now();
         let (record, mut recorded) = recorded_events();
@@ -6182,7 +6182,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
     async fn one_plugin_a_harness_decision_18_a_call_that_outlasts_its_wait_while_a_free_name_is_joined_under_is_told_so()
      {
         let machine = Machine::new("name-call-early");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let clock = StandingClockTellingAsks::standing_now();
         let gate = Arc::new(BindGate::default());
         let mut client = start_server(
@@ -6216,7 +6216,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         let _slot = node_slot().await;
         let machine = Machine::new("name-same-joins");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let binds = Arc::new(AtomicUsize::new(0));
         let mut client = start_server(
             &machine,
@@ -6318,7 +6318,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         let _slot = node_slot().await;
         let machine = Machine::new("card-while-asking");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let held = machine.hold_card(AMY_SEED);
         let blank = write_linkable_card(&machine, "amy", " \n");
         let mut client = start_server(
@@ -6373,7 +6373,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         let _slot = node_slot().await;
         let machine = Machine::new("name-other-in-use");
-        machine.create_card("bob", BOB_SEED);
+        machine.keep_member("bob", BOB_SEED);
         let _bob_held = machine.hold_card(BOB_SEED);
         let clock = StandingClockTellingAsks::standing_now();
         let (mut client, amy_held) =
@@ -6398,8 +6398,8 @@ cat \"$key\" && echo && exec cat > /dev/null",
         const BEFORE_THE_JOIN_TIMEOUT: Duration = Duration::from_millis(100);
         let _slot = node_slot().await;
         let machine = Machine::new("name-other-late");
-        machine.create_card("amy", AMY_SEED);
-        machine.create_card("bob", BOB_SEED);
+        machine.keep_member("amy", AMY_SEED);
+        machine.keep_member("bob", BOB_SEED);
         let bob_held = machine.hold_card(BOB_SEED);
         let clock = StandingClockTellingAsks::standing_now();
         let binds = Arc::new(AtomicUsize::new(0));
@@ -6457,7 +6457,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
 
     /// A server started as ben with a file that is no card, once it has shaken hands, on a machine that keeps anna's identity.
     async fn started_as_ben_with_no_good_card(machine: &Machine) -> Client {
-        machine.create_card("anna", AMY_SEED);
+        machine.keep_member("anna", AMY_SEED);
         let mut client = start_server(
             machine,
             ServerPlan {
@@ -6497,7 +6497,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         let _slot = node_slot().await;
         let machine = Machine::new("start-card-overtaken");
-        machine.create_card("ben", BOB_SEED);
+        machine.keep_member("ben", BOB_SEED);
         let _held = machine.hold_card(BOB_SEED);
         let mut client = started_as_ben_with_no_good_card(&machine).await;
 
@@ -6513,7 +6513,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         let _slot = node_slot().await;
         let machine = Machine::new("card-read");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let (mut amy, mut bob) = claimed_pair_with_bob_showing(
             &machine,
             "# bob, tests\n\nAsk me about: tests\n",
@@ -6564,8 +6564,8 @@ cat \"$key\" && echo && exec cat > /dev/null",
     {
         let _slot = node_slot().await;
         let machine = Machine::new("card-at-first-join");
-        machine.create_card("amy", AMY_SEED);
-        machine.create_card("bob", BOB_SEED);
+        machine.keep_member("amy", AMY_SEED);
+        machine.keep_member("bob", BOB_SEED);
         let card = write_linkable_card(&machine, "bob", "bob, tests\n\nAsk me about: tests\n");
         let meeting = Meeting::of(2);
         let mut amy = start_server(
@@ -6625,8 +6625,8 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         let _slot = node_slot().await;
         let machine = Machine::new("card-looked-at");
-        machine.create_card("amy", AMY_SEED);
-        machine.create_card("bob", BOB_SEED);
+        machine.keep_member("amy", AMY_SEED);
+        machine.keep_member("bob", BOB_SEED);
         let card = write_linkable_card(&machine, "amy", "amy, joined\n");
         let clock = StandingClockTellingAsks::standing_now();
         let meeting = Meeting::of(1);
@@ -6717,7 +6717,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
     async fn a_member_shows_a_card_decision_1_a_card_that_is_refused_lets_nothing_be_joined_and_makes_no_identity()
      {
         let machine = Machine::new("card-refused");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let blank = write_linkable_card(&machine, "amy", " \n");
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
@@ -6747,7 +6747,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         let _slot = node_slot().await;
         let machine = Machine::new("card-noted");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let blank = write_linkable_card(&machine, "blank", " \n");
         let good = write_linkable_card(&machine, "good", "amy, tests\n");
         let sentence = refusal_of_a_blank_card(blank.clone()).to_string();
@@ -6798,7 +6798,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         let _slot = node_slot().await;
         let machine = Machine::new("name-other");
-        machine.create_card("bob", BOB_SEED);
+        machine.keep_member("bob", BOB_SEED);
         let clock = StandingClockTellingAsks::standing_now();
         let (mut client, held) =
             server_asking_for_amy(&machine, &clock, ServerPlan::alone(FIRST_PROCESS_ID)).await;
@@ -6820,8 +6820,8 @@ cat \"$key\" && echo && exec cat > /dev/null",
         const OWN_HANDLE_ASSIGNED: &str = "peers.own_handle_assigned";
         let _slot = node_slot().await;
         let machine = Machine::new("name-overruled");
-        machine.create_card("amy", AMY_SEED);
-        machine.create_card("bob", BOB_SEED);
+        machine.keep_member("amy", AMY_SEED);
+        machine.keep_member("bob", BOB_SEED);
         let (record, mut recorded) = recording_events_named(OWN_HANDLE_ASSIGNED);
         let lines = LinesTold::default();
         let (holders, mut bound) = mpsc::unbounded_channel();
@@ -6871,8 +6871,8 @@ cat \"$key\" && echo && exec cat > /dev/null",
         const APART_FROM_THE_FIRST_JOINS_DEADLINES: Duration = Duration::from_secs(1);
         let _slot = node_slot().await;
         let machine = Machine::new("name-port-unended");
-        machine.create_card("amy", AMY_SEED);
-        machine.create_card("bob", BOB_SEED);
+        machine.keep_member("amy", AMY_SEED);
+        machine.keep_member("bob", BOB_SEED);
         let clock = StandingClockTellingAsks::standing_now();
         let lines = LinesTold::default();
         let port = port_for_one_test();
@@ -6967,8 +6967,8 @@ cat \"$key\" && echo && exec cat > /dev/null",
         const JOIN_TIMEOUTS_OF_THE_TWO_JOINS: usize = 2;
         let _slot = node_slot().await;
         let machine = Machine::new("name-other-soon");
-        machine.create_card("amy", AMY_SEED);
-        machine.create_card("bob", BOB_SEED);
+        machine.keep_member("amy", AMY_SEED);
+        machine.keep_member("bob", BOB_SEED);
         let clock = StandingClockTellingAsks::standing_now();
         let mut client = start_server(
             &machine,
@@ -7011,7 +7011,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
             crate::test_waits::kept_apart_from_child_spawns_across_awaits().await;
         let unreadable = Machine::new("name-unknown-at-start");
         let unopened = Machine::new("name-network-shut");
-        unopened.create_card("amy", AMY_SEED);
+        unopened.keep_member("amy", AMY_SEED);
 
         for (machine, secret, line_begins) in [
             (
@@ -7072,7 +7072,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         let _slot = node_slot().await;
         let machine = Machine::new("host-relays");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let bound_with = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut client = start_server(
             &machine,
@@ -7102,8 +7102,8 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         let _slot = node_slot().await;
         let machine = Machine::new("two-joins");
-        machine.create_card("amy", AMY_SEED);
-        machine.create_card("bob", BOB_SEED);
+        machine.keep_member("amy", AMY_SEED);
+        machine.keep_member("bob", BOB_SEED);
         let binds = Arc::new(AtomicUsize::new(0));
         let mut client = start_server(
             &machine,
@@ -7144,7 +7144,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
         let machine = Machine::new("not-started");
         let _apart_from_child_spawns =
             crate::test_waits::kept_apart_from_child_spawns_across_awaits().await;
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let records = Arc::new(std::sync::Mutex::new(Vec::new()));
         let recorded = Arc::clone(&records);
         let mut client = start_server(
@@ -7186,7 +7186,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
     async fn spec_3_15_test_6_two_servers_join_with_one_card_at_once_and_exactly_one_claims_it() {
         let _slot = node_slot().await;
         let machine = Machine::new("test-6");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let clock = StandingClockTellingAsks::standing_now();
         let mut first = start_server(
             &machine,
@@ -7605,7 +7605,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         let _slot = node_slot().await;
         let machine = Machine::new("peers-away");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
         client.answer("join", json!({ "name": "amy" })).await;
@@ -7945,7 +7945,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         let _slot = node_slot().await;
         let machine = Machine::new("file-away");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let file = file_to_send(&machine);
         let ahead_ms = Arc::new(AtomicU64::new(0));
         let mut met_at = None;
@@ -8023,7 +8023,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         let _slot = node_slot().await;
         let machine = Machine::new("no-peer");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
         client.answer("join", json!({ "name": "amy" })).await;
@@ -8093,7 +8093,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
         relays: Vec<RelayUrl>,
         report: RunRecord,
     ) -> (Client, ReachableSession) {
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let (bound, mut reachable) = mpsc::unbounded_channel();
         let bind: BindEndpoint = Arc::new(move |card_key, gate_key, _relays, monotonic| {
             let bound = bound.clone();
@@ -8723,7 +8723,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         const CLAIM_EVENTS: &str = "process.claim";
         let machine = Machine::new("claim-failed-once");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let (recorded, mut received) = mpsc::unbounded_channel();
         let record: RunRecord = Arc::new(move |event: Event| {
             if event.name().starts_with(CLAIM_EVENTS) {
@@ -8762,7 +8762,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
     async fn member_wishes_decision_2_a_join_that_fails_says_how_to_see_why() {
         const CLAIM_EVENTS: &str = "process.claim";
         let machine = Machine::new("join-failed");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let (recorded, mut received) = mpsc::unbounded_channel();
         let record: RunRecord = Arc::new(move |event: Event| {
             if event.name().starts_with(CLAIM_EVENTS) {
@@ -8802,7 +8802,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         const JOINS_THAT_FAIL: usize = 600;
         let machine = Machine::new("join-refailed");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let mut client = start_server(
             &machine,
             ServerPlan {
@@ -8828,7 +8828,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
     async fn member_wishes_decision_7_a_join_whose_node_did_not_start_answers_once_its_endpoint_is_closed()
      {
         let machine = Machine::new("join-failed-closed");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let (holders, mut bound) = mpsc::unbounded_channel();
         let mut client = start_server(
             &machine,
@@ -8855,7 +8855,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
         const EXIT_SLACK: Duration = Duration::from_millis(1000);
         let _slot = node_slot().await;
         let machine = Machine::new("port-stop");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let (record, mut recorded) = recorded_events();
         let (holders, mut held) = mpsc::unbounded_channel();
         let mut client = start_server(
@@ -8996,7 +8996,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
     async fn spec_3_15_test_12_the_tool_list_is_identical_before_and_after_a_join() {
         let _slot = node_slot().await;
         let machine = Machine::new("test-12");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
         let before = client.request("tools/list", json!({})).await["result"].clone();
@@ -9032,7 +9032,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
     async fn a_session_that_has_joined_and_met_nobody_is_answered_by_every_tool() {
         let _slot = node_slot().await;
         let machine = Machine::new("every-tool");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
         for (tool, arguments) in every_tool_call() {
@@ -9931,7 +9931,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
      {
         let _slot = node_slot().await;
         let machine = Machine::new("inbox-start-note");
-        machine.create_card("amy", AMY_SEED);
+        machine.keep_member("amy", AMY_SEED);
         let server = server_held_alone(
             &machine,
             ServerPlan {

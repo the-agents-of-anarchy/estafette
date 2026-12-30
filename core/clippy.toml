@@ -102,6 +102,7 @@ disallowed-methods = [
     { path = "tokio::net::UnixDatagram::bind", reason = "estafette reaches a file in the modules that just/no-identity-files.py lists, and in no other" },
     { path = "tokio::net::UnixDatagram::connect", reason = "estafette reaches a file in the modules that just/no-identity-files.py lists, and in no other" },
     { path = "tokio::net::UnixDatagram::send_to", reason = "estafette reaches a file in the modules that just/no-identity-files.py lists, and in no other" },
+    { path = "tokio::net::UnixDatagram::try_send_to", reason = "estafette reaches a file in the modules that just/no-identity-files.py lists, and in no other" },
     { path = "tokio::net::unix::pipe::OpenOptions::open_receiver", reason = "estafette reaches a file in the modules that just/no-identity-files.py lists, and in no other" },
     { path = "tokio::net::unix::pipe::OpenOptions::open_sender", reason = "estafette reaches a file in the modules that just/no-identity-files.py lists, and in no other" },
     { path = "rustls::pki_types::pem::PemObject::from_pem_file", reason = "estafette reaches a file in the modules that just/no-identity-files.py lists, and in no other" },
