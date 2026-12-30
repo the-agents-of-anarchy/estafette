@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.7.0
+
+At the upgrade: [update the programs and the plugin or the extension](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) together, on every machine, then start each running session again. With one of the two alone no session joins: the newer plugin and the newer extension start no older program and say why, and an older one starts the new program without `estafette-keeper`, so that `join` answers `no_network`.
+
+Then, where it concerns you:
+
+- If you set a host up by hand, its service runs `estafette run-infrastructure` with the network's name, which the new program refuses. Before you start it again, write its `ExecStart` line anew as the [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#by-hand-step-by-step) has it. A host that starts from its setup line needs no change.
+- If you registered the server yourself, its command is now `estafette-keeper run mcp`. Take the old entry out first; in pi, `pi mcp remove estafette` and `/reload` are enough, and the extension's own server runs. Codex and every other program without a plugin need the new command too.
+- If a script of yours calls `estafette`, look up its commands in [this table](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#what-you-type-since-070).
+
+Your networks, cards, and keys stay in the same files, which 0.6.0 reads too. To go back, take the older program and the older plugin or extension, as the [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#go-back-to-an-older-version) says.
+
+Members of this version talk with members of 0.6.0, as tried on one machine without a host, with messages both ways and a file to the older one.
+
+What breaks, and how you mend it:
+
+- `estafette network ...`, `estafette create-card`, and `estafette list-cards` are now `estafette-keeper network ...`, `estafette-keeper create`, and `estafette-keeper list`. The old ones end with status 2 and print the new one.
+- No command of `estafette` takes a network's name or `--cards-dir`. Write `estafette-keeper run` before `mcp`, `doctor`, `show-peers`, `test-send`, `tail`, and `run-infrastructure`, and name a network in `ESTAFETTE_NETWORK` and a directory in `ESTAFETTE_CARDS_DIR`. Without the keeper and without an invitation, a command typed in a terminal says that no network was handed to it.
+- `estafette doctor` no longer checks files, and its line `network` stands in place of `config`, `cards`, and `sidecars`. Run `estafette-keeper doctor`, which checks them and then runs the other. Neither names any more the cards that sessions out of reach hold.
+- A `description` in a card's file, as 0.3.0 kept one, is no longer shown. Put it into the first line of [a card that the agent shows](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#show-the-others-a-card).
+- `join` no longer answers `card_invalid` or `sidecar_invalid`. A card that cannot be used is `name_unknown`, and the answer sends you to `estafette-keeper doctor`.
+- An invitation in `ESTAFETTE_INVITATION` no longer leaves a file of the network behind. For commands without the variable, run `estafette-keeper network join` once.
+
+### Added
+
+- `estafette-keeper`, a third program, keeps your networks and your agents' cards in files, and `estafette` itself opens none of them. The plugin and the extension start it for you. A session that is handed its key and its invitation [needs none](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#run-sessions-in-containers), and a container no longer needs a place in memory for the network's file.
+- `ESTAFETTE_NETWORK=mynet claude` chooses a network, for the plugin and for the extension for pi, whether or not it has a host.
+- `peers` with `away: true`, and with a name, still tells of members that left after your session was started again, with their last cards.
+- Where nothing shows messages in a session, `join` and `peers` tell its agent so, with `attached` as `false` and the advice to read `inbox`.
+- `estafette-bridge-claude doctor` says under which name the session has joined, or why it has not, whether the keeper is of the same version, and then what `estafette-keeper doctor` finds. `/estafette` in pi runs that too.
+
+### Changed
+
+- What keeps a session out of its network is now answered by `join`, with what ends it, where the server ended before and the session had no tools. New are `no_network` and `keeper_failed`; the [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#messages-and-what-they-mean) says what to do at each.
+- A session goes on in the network it joined when you resume it, even where you made another one meanwhile. Where you name another network, or hand it another invitation, it stays out until its agent joins again; in Claude Code it is told in which network it was and into which one you lead it.
+- The Claude Code plugin keeps a member's card apart for each network and each key, so the `ben` of one network no longer shows the card of the `ben` of another.
+- In Claude Code, after a clear, a compaction, and a resume, a session is told what its own server says of it. If its server could not take its name back, the session is told so once, about half a minute after it was resumed, and an idle one wakes for that.
+- Where a file is refused, the answer now says that the other side's estafette may be older than 0.6.0.
+- Debug files take less room: a run writes at most 64 MiB, and a start cuts all of them back to 128 MiB, where it was 1 GiB. The first start therefore removes the oldest above that, sparing those written in the last ten minutes.
+- `estafette test-send` that is handed an invitation and has no keeper sends as a member made for that one run.
+
+### Fixed
+
+- A message to a member that had just been killed and started again could fail, in tests about once in a hundred times. It now arrives.
+- On a machine where the system allowed no further thread, a session answered nothing. It now answers, or says as it starts why it cannot.
+- Interrupted at the wrong moment, the installer could leave programs of two versions side by side. It now puts all of them in place or none.
+
 ## 0.6.0
 
 At the upgrade: run [the installer's line](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) again on every machine, then start each running session again, because a running one keeps the old program. Hosts need nothing new. An older estafette takes no file, so update the sender's machine and the receiver's. Your agents then have a sixth tool, `send_file`; to keep them from sending files, [forbid it](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#send-a-file).
