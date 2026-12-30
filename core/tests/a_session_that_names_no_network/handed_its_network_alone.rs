@@ -1,8 +1,12 @@
 //! A session handed its network, and neither a key nor a keeper, point 3 of the specification "estafette keeps no file of who anybody is", through the shipped binary.
 
+use std::io::Write;
+use std::process::Stdio;
+
 use super::handed_an_invitation::{invitation, line_of};
 use super::handed_its_key::line_on;
 use super::*;
+use crate::bounded_command::wait_with_output_within;
 use crate::no_key_handed::NO_KEY_HANDED;
 use crate::runtime_directory_without_locks::runtime_directory_without_locks_in;
 
@@ -177,4 +181,45 @@ fn neither_makes_nor_judges_the_directory_of_a_persons_networks_the_program_keep
             "{tag}"
         );
     }
+}
+
+#[test]
+fn spec_3_9_whose_standard_input_cannot_be_read_ends_well_and_says_why() {
+    let home = home_that_keeps_no_network("alone-unreadable");
+    let served = home
+        .command(&["mcp", NO_DEBUG])
+        .stdin(File::open(&home.root).unwrap())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let ended = wait_with_output_within(served, COMMAND_ENDS_WITHIN).unwrap();
+
+    let told = String::from_utf8(ended.stderr).unwrap();
+    assert!(
+        told.starts_with("reading standard input failed and is treated as its end: Is a directory"),
+        "{told}"
+    );
+    assert!(ended.status.success(), "{}", ended.status);
+}
+
+#[test]
+fn spec_3_10_whose_client_interrupts_its_join_has_joined_for_every_later_call() {
+    const INTERRUPTED: &str = "interrupted";
+    let home = home_that_keeps_no_network("alone-interrupted");
+    let mut session = home.start_session("session", &[]);
+    session.shake_hands();
+    let requests = session.requests.as_mut().unwrap();
+    for message in [
+        json!({"jsonrpc": "2.0", "id": INTERRUPTED, "method": "tools/call", "params": {"name": "join", "arguments": {"name": "anna"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": INTERRUPTED}}),
+    ] {
+        writeln!(requests, "{message}").unwrap();
+    }
+
+    session.join_as("anna");
+    let listed = session.call("peers", &json!({}));
+
+    assert_eq!(listed["you"], json!("anna"), "{listed}");
 }
