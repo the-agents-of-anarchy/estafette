@@ -9287,6 +9287,14 @@ fn told_of_a_person_who_leads_to_work(variable: &str) -> String {
     )
 }
 
+/// What a session is told that was anna in the network `team`, where its shell holds an invitation to a network of which no server has said the name.
+fn told_of_another_invitation_than_that_of_team() -> String {
+    told_to_join_elsewhere_only_if_the_user_wants(
+        "the network `team`, and the shell of this Claude Code now holds another `ESTAFETTE_INVITATION`, in whose network `anna` may be another member",
+        WITHOUT_THAT_VARIABLE,
+    )
+}
+
 /// What a session is told that was anna in the network `team` and has the server of the anna of the network `work`, to which the variable leads.
 fn told_that_it_is_anna_of_work(variable: &str) -> String {
     format!(
@@ -9301,10 +9309,22 @@ fn the_server_says_as_whom_4a_a_session_that_its_person_leads_to_another_network
  {
     let waits_in_work = format!("{SAID_BY_A_WAITING_SERVER}network work\n");
     let anna_of_work = said_by_a_member_of("work", OWN_NAME);
-    for (variable, value, said) in [
-        (Variable::Network.name(), "work", ""),
-        (Variable::Network.name(), "work", &waits_in_work),
-        (INVITATION_VARIABLE, AN_INVITATION, &waits_in_work),
+    let by_name = told_of_a_person_who_leads_to_work(Variable::Network.name());
+    for (variable, value, said, told_until_it_joins) in [
+        (Variable::Network.name(), "work", "", by_name.clone()),
+        (Variable::Network.name(), "work", &waits_in_work, by_name),
+        (
+            INVITATION_VARIABLE,
+            AN_INVITATION,
+            "",
+            told_of_another_invitation_than_that_of_team(),
+        ),
+        (
+            INVITATION_VARIABLE,
+            AN_INVITATION,
+            &waits_in_work,
+            told_of_a_person_who_leads_to_work(INVITATION_VARIABLE),
+        ),
     ] {
         let mut machine = PluginMachine::new().unwrap();
         machine
@@ -9333,7 +9353,7 @@ fn the_server_says_as_whom_4a_a_session_that_its_person_leads_to_another_network
 
         assert_eq!(
             told,
-            [(); 4].map(|()| told_of_a_person_who_leads_to_work(variable)),
+            [(); 4].map(|()| told_until_it_joins.clone()),
             "{variable} {said:?}"
         );
         assert_eq!(at_the_join, beside_an_answered_join(&SHOWN_AND_ANSWERED));
@@ -9626,10 +9646,7 @@ fn the_server_says_as_whom_4a_a_session_whose_shell_leads_elsewhere_is_told_so_b
             kept_in_team,
             an_invitation,
             String::new(),
-            told_to_join_elsewhere_only_if_the_user_wants(
-                "the network `team`, and the shell of this Claude Code now holds another `ESTAFETTE_INVITATION`, in whose network `anna` may be another member",
-                WITHOUT_THAT_VARIABLE,
-            ),
+            told_of_another_invitation_than_that_of_team(),
         ),
         (
             kept_in_team,
