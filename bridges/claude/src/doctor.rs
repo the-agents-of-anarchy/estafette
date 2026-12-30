@@ -12,9 +12,10 @@ use crate::discover::{
     binary_sockets_under, runtime_directory,
 };
 use crate::dropped_frames::DroppedFrames;
-use crate::inbox_client::InboxNotReached;
+use crate::inbox_client::LookFailed;
 use crate::keeper::{KEEPER_EXECUTABLE_NAME, KeeperFound};
 use crate::owned_entry::check_runtime_directory;
+use crate::whose::{Membership, Whose};
 use estafette_private_entry::EntryFacts;
 use estafette_trace::{KEY_VARIABLE, MESSAGING_SOCKET_VARIABLE, Tracing};
 
@@ -79,6 +80,8 @@ enum Check {
 enum Verdict {
     Passed,
     PassedBy(String),
+    /// The session's server has joined under the name.
+    JoinedAs(String),
     Failed(String),
     Unverified(String),
 }
@@ -136,8 +139,12 @@ impl DoctorReport {
     /// Tells whether every check passed.
     #[must_use]
     pub fn all_passed(&self) -> bool {
-        self.verdicts_in_report_order()
-            .all(|(_, verdict)| matches!(verdict, Verdict::Passed | Verdict::PassedBy(_)))
+        self.verdicts_in_report_order().all(|(_, verdict)| {
+            matches!(
+                verdict,
+                Verdict::Passed | Verdict::PassedBy(_) | Verdict::JoinedAs(_)
+            )
+        })
     }
 }
 
@@ -161,6 +168,7 @@ impl fmt::Display for DoctorReport {
             match verdict {
                 Verdict::Passed => writeln!(formatter, "ok    {check}")?,
                 Verdict::PassedBy(source) => writeln!(formatter, "ok    {check}: by {source}")?,
+                Verdict::JoinedAs(name) => writeln!(formatter, "ok    {check}: joined as {name}")?,
                 Verdict::Failed(reason) => writeln!(formatter, "FAIL  {check}: {reason}")?,
                 Verdict::Unverified(reason) => {
                     writeln!(formatter, "UNVERIFIED {check}: {reason}")?;
@@ -217,7 +225,7 @@ pub fn run_doctor(
     read_text_file: &impl Fn(&Path) -> io::Result<String>,
     read_state_file: &impl Fn(&Path) -> Option<String>,
     inspect_entry: &impl Fn(&Path) -> io::Result<EntryFacts>,
-    reach_inbox: &impl Fn(&BinarySocket) -> Result<(), InboxNotReached>,
+    look_whose: &impl Fn(&BinarySocket) -> Result<Whose, LookFailed>,
 ) -> DoctorReport {
     let listing = processes.list().map_err(|fault| fault.to_string());
     let harness_pid = listing
@@ -267,7 +275,7 @@ pub fn run_doctor(
                 entries,
                 &inputs.runtime_inputs,
                 inspect_entry,
-                reach_inbox,
+                look_whose,
             ),
             Err(cause) => Verdict::Failed(cause.clone()),
         },
@@ -469,13 +477,13 @@ fn settings_flag_words(arguments: &[String]) -> Vec<FlagWords<'_>> {
         .collect()
 }
 
-/// Judges whether the binary runs in MCP mode under the harness process, in a runtime directory that is private and the user's.
+/// Judges whether the binary runs in MCP mode under the harness process, in a runtime directory that is private and the user's, has joined and has its messages taken up.
 fn judge_binary_process_found(
     harness_pid: Option<Pid>,
     entries: &[ProcessEntry],
     runtime_inputs: &RuntimeDirectoryInputs,
     inspect_entry: &impl Fn(&Path) -> io::Result<EntryFacts>,
-    reach_inbox: &impl Fn(&BinarySocket) -> Result<(), InboxNotReached>,
+    look_whose: &impl Fn(&BinarySocket) -> Result<Whose, LookFailed>,
 ) -> Verdict {
     let Some(harness_pid) = harness_pid else {
         return Verdict::Failed(
@@ -485,7 +493,7 @@ fn judge_binary_process_found(
     let sockets = binary_sockets_under(harness_pid, runtime_inputs, entries);
     if sockets.is_empty() {
         return Verdict::Failed(format!(
-            "estafette does not run in this session: open a new session, or look at `/mcp` for why it stopped; if the new session has no estafette tools, {RECONNECT_ADVICE}"
+            "estafette does not run in this session: open a new session; if that has no estafette tools, {RECONNECT_ADVICE}"
         ));
     }
     check_runtime_directory(
@@ -495,7 +503,7 @@ fn judge_binary_process_found(
     )
     .map_or_else(
         |problem| Verdict::Failed(problem.to_string()),
-        |()| judge_inbox_listeners(&sockets, reach_inbox),
+        |()| judge_servers(&sockets, look_whose),
     )
 }
 
@@ -526,25 +534,37 @@ fn judge_keeper_found(keeper: &KeeperFound) -> Option<Verdict> {
     )))
 }
 
-/// Judges the inbox sockets of the found processes, failing where some answer and each that does is another process's.
-fn judge_inbox_listeners(
+/// Judges by what each found server says of itself, passing with the first that has joined and has its messages taken up.
+fn judge_servers(
     sockets: &[BinarySocket],
-    reach_inbox: &impl Fn(&BinarySocket) -> Result<(), InboxNotReached>,
+    look_whose: &impl Fn(&BinarySocket) -> Result<Whose, LookFailed>,
 ) -> Verdict {
-    let mut foreign = Vec::new();
+    let mut faults = Vec::new();
     for socket in sockets {
-        match reach_inbox(socket) {
-            Ok(()) => return Verdict::Passed,
-            Err(InboxNotReached::ForeignListener(listener)) => {
-                foreign.push(format!("{}: {listener}", socket.path().display()));
-            }
-            Err(InboxNotReached::ConnectFailed(_)) => {}
+        let said = look_whose(socket)
+            .map_err(|failure| format!("{}: {failure}", socket.path().display()))
+            .and_then(name_of_a_reached_member);
+        match said {
+            Ok(name) => return Verdict::JoinedAs(name),
+            Err(fault) => faults.push(fault),
         }
     }
-    if foreign.is_empty() {
-        Verdict::Passed
-    } else {
-        Verdict::Failed(foreign.join("; "))
+    Verdict::Failed(faults.join("; "))
+}
+
+/// Gives the name by which a server is in its network where its messages are taken up, or else what is amiss with it.
+fn name_of_a_reached_member(whose: Whose) -> Result<String, String> {
+    match whose.membership {
+        Membership::Joined { name } if whose.attached => Ok(name),
+        Membership::Joined { name } => Err(format!(
+            "estafette has joined as {name}, and nothing takes up its messages, so none appears in this session by itself; if every check above passes, open a new session"
+        )),
+        Membership::Joining { joining } => Err(format!(
+            "estafette has not joined yet: it asks for the name {joining}, for 30 seconds from its start; run this again after them"
+        )),
+        Membership::NotJoined { not_joined } => {
+            Err(format!("estafette has not joined: {not_joined}"))
+        }
     }
 }
 
@@ -1050,6 +1070,7 @@ fn hooks_file_starting_the_bridge(
 mod tests {
     use super::*;
     use crate::discover::{ProcessEntry, ProcessTableError};
+    use crate::inbox_client::InboxClientError;
     use crate::peer_process::ForeignListener;
     use crate::seeded::next_below;
     use estafette_private_entry::EntryKind;
@@ -1070,6 +1091,17 @@ mod tests {
         Err(io::ErrorKind::NotFound.into())
     }
 
+    /// What the server of a joined session whose messages are shown says.
+    fn whose_of_anna() -> Whose {
+        Whose {
+            membership: Membership::Joined {
+                name: "anna".to_owned(),
+            },
+            network: None,
+            attached: true,
+        }
+    }
+
     fn doctor_report(inputs: &DoctorInputs, processes: &FixedProcessTable) -> DoctorReport {
         run_doctor(
             inputs,
@@ -1077,7 +1109,7 @@ mod tests {
             &no_such_text,
             &read_only_the_state_file_of_harness_100,
             &no_such_entry,
-            &|_| Ok(()),
+            &|_| Ok(whose_of_anna()),
         )
     }
 
@@ -1420,7 +1452,7 @@ mod tests {
             &no_such_text,
             &read_only_the_state_file_of_harness_100,
             &no_such_entry,
-            &|_| Ok(()),
+            &|_| Ok(whose_of_anna()),
         );
 
         let cause = "ps printed a line it cannot read".to_owned();
@@ -1482,7 +1514,7 @@ mod tests {
             &no_such_text,
             &read_only_the_state_file_of_harness_100,
             &facts_of_the_runtime_directory,
-            &|_| Ok(()),
+            &|_| Ok(whose_of_anna()),
         );
         (
             report.verdict(Check::BinaryProcessFound).clone(),
@@ -1541,7 +1573,7 @@ mod tests {
      {
         let (verdict, _) =
             binary_process_verdict_when_the_runtime_directory_is(EntryKind::Directory, 0o700);
-        assert_eq!(verdict, Verdict::Passed);
+        assert_eq!(verdict, Verdict::JoinedAs("anna".to_owned()));
     }
 
     #[test]
@@ -1557,7 +1589,7 @@ mod tests {
             &no_such_text,
             &read_only_the_state_file_of_harness_100,
             &|_: &Path| Err(io::ErrorKind::PermissionDenied.into()),
-            &|_| Ok(()),
+            &|_| Ok(whose_of_anna()),
         );
 
         assert_eq!(
@@ -1570,7 +1602,7 @@ mod tests {
     }
 
     fn binary_process_verdict_when_inboxes_answer(
-        reach_inbox: &impl Fn(&BinarySocket) -> Result<(), InboxNotReached>,
+        look_whose: &impl Fn(&BinarySocket) -> Result<Whose, LookFailed>,
     ) -> Verdict {
         let (inputs, mut processes) = healthy_session();
         processes.0.push(ProcessEntry::from_plain_values(
@@ -1585,22 +1617,22 @@ mod tests {
             &no_such_text,
             &read_only_the_state_file_of_harness_100,
             &no_such_entry,
-            reach_inbox,
+            look_whose,
         )
         .verdict(Check::BinaryProcessFound)
         .clone()
     }
 
-    fn another_process_listens(_: &BinarySocket) -> Result<(), InboxNotReached> {
-        Err(InboxNotReached::ForeignListener(
+    fn another_process_listens(_: &BinarySocket) -> Result<Whose, LookFailed> {
+        Err(LookFailed::Client(InboxClientError::ForeignListener(
             ForeignListener::OutOfSight,
-        ))
+        )))
     }
 
-    fn nobody_listens(_: &BinarySocket) -> Result<(), InboxNotReached> {
-        Err(InboxNotReached::ConnectFailed(
+    fn nobody_listens(_: &BinarySocket) -> Result<Whose, LookFailed> {
+        Err(LookFailed::Client(InboxClientError::ConnectFailed(
             io::ErrorKind::ConnectionRefused.into(),
-        ))
+        )))
     }
 
     #[test]
@@ -1621,30 +1653,78 @@ mod tests {
                     nobody_listens(socket)
                 }
             }),
-            Verdict::Failed(format!("/run/user/1000/estafette-1000/801.sock: {TOLD}"))
+            Verdict::Failed(format!(
+                "/run/user/1000/estafette-1000/800.sock: cannot connect to the inbox socket: connection refused; /run/user/1000/estafette-1000/801.sock: {TOLD}"
+            ))
         );
     }
 
     #[test]
-    fn spec_3_12_doctor_passes_the_binary_process_check_with_a_server_of_the_session_beside_a_foreign_socket_and_with_a_server_not_listening_yet()
+    fn spec_3_12_doctor_passes_the_binary_process_check_with_a_joined_server_beside_a_foreign_socket_or_a_mute_one()
      {
         for own in [Pid(800), Pid(801)] {
+            for beside in [another_process_listens, nobody_listens] {
+                assert_eq!(
+                    binary_process_verdict_when_inboxes_answer(&|socket| {
+                        if socket.pid() == own {
+                            Ok(whose_of_anna())
+                        } else {
+                            beside(socket)
+                        }
+                    }),
+                    Verdict::JoinedAs("anna".to_owned()),
+                    "{own}"
+                );
+            }
+        }
+    }
+
+    /// Point 15 of the page on what the server says: the check fails where the server has not joined or where nobody takes up its messages, each with what to do.
+    #[test]
+    fn the_server_says_as_whom_15_the_doctor_fails_a_server_that_has_not_joined_or_whose_messages_nobody_takes_up()
+     {
+        for (membership, attached, told) in [
+            (
+                Membership::NotJoined {
+                    not_joined: "Join first, with the name you were given.".to_owned(),
+                },
+                true,
+                "estafette has not joined: Join first, with the name you were given.",
+            ),
+            (
+                Membership::Joining {
+                    joining: "ben".to_owned(),
+                },
+                true,
+                "estafette has not joined yet: it asks for the name ben, for 30 seconds from its start; run this again after them",
+            ),
+            (
+                Membership::Joined {
+                    name: "ben".to_owned(),
+                },
+                false,
+                "estafette has joined as ben, and nothing takes up its messages, so none appears in this session by itself; if every check above passes, open a new session",
+            ),
+        ] {
+            let said = Whose {
+                membership,
+                network: None,
+                attached,
+            };
+
             assert_eq!(
                 binary_process_verdict_when_inboxes_answer(&|socket| {
-                    if socket.pid() == own {
-                        Ok(())
+                    if socket.pid() == Pid(800) {
+                        Ok(said.clone())
                     } else {
-                        another_process_listens(socket)
+                        Err(LookFailed::ClosedWithoutAWord)
                     }
                 }),
-                Verdict::Passed,
-                "{own}"
+                Verdict::Failed(format!(
+                    "{told}; /run/user/1000/estafette-1000/801.sock: the inbox socket closed without saying whose the server is"
+                ))
             );
         }
-        assert_eq!(
-            binary_process_verdict_when_inboxes_answer(&nobody_listens),
-            Verdict::Passed
-        );
     }
 
     #[test]
@@ -1800,7 +1880,7 @@ mod tests {
         assert_eq!(
             report.verdict(Check::BinaryProcessFound),
             &Verdict::Failed(
-                "estafette does not run in this session: open a new session, or look at `/mcp` for why it stopped; if the new session has no estafette tools, type `/mcp reconnect plugin:estafette:estafette`, since Claude Code leaves a server alone for 15 minutes after it failed"
+                "estafette does not run in this session: open a new session; if that has no estafette tools, type `/mcp reconnect plugin:estafette:estafette`, since Claude Code leaves a server alone for 15 minutes after it failed"
                     .to_owned()
             )
         );
@@ -1819,7 +1899,7 @@ mod tests {
              ok    bridge is a child of Claude Code\n\
              FAIL  socket path exists: CLAUDE_CODE_MESSAGING_SOCKET is not set: this session has no messaging socket\n\
              ok    settings let messages in\n\
-             ok    binary process found\n\
+             ok    binary process found: joined as anna\n\
              dropped frames: 6 (rate limit 3, sender name refused 1, notice not written 2)"
         );
     }
@@ -1835,7 +1915,7 @@ mod tests {
                 &no_such_text,
                 &|_: &Path| text.map(str::to_owned),
                 &no_such_entry,
-                &|_| Ok(()),
+                &|_| Ok(whose_of_anna()),
             )
             .dropped_frames
         };
@@ -1872,7 +1952,7 @@ mod tests {
             &|path: &Path| read_text_file(path).ok_or_else(|| io::ErrorKind::NotFound.into()),
             &|_: &Path| None,
             &no_such_entry,
-            &|_| Ok(()),
+            &|_| Ok(whose_of_anna()),
         )
         .verdict(Check::NoRefuseApplies)
         .clone()
@@ -1918,7 +1998,7 @@ mod tests {
             &read_the_plugin_records_of_ana,
             &|_: &Path| None,
             &no_such_entry,
-            &|_| Ok(()),
+            &|_| Ok(whose_of_anna()),
         )
         .verdict(Check::HookInstalled)
         .clone()

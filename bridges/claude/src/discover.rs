@@ -768,6 +768,12 @@ pub fn runtime_directory(inputs: &RuntimeDirectoryInputs) -> PathBuf {
     base.join(format!("{RUNTIME_DIRECTORY_PREFIX}{}", inputs.user_id))
 }
 
+/// Names the inbox socket of a process by its pid.
+#[must_use]
+pub fn inbox_socket_path(inputs: &RuntimeDirectoryInputs, pid: Pid) -> PathBuf {
+    socket_path(&runtime_directory(inputs), pid)
+}
+
 /// Names the inbox socket of a process by its pid inside the runtime directory.
 fn socket_path(runtime_dir: &Path, pid: Pid) -> PathBuf {
     runtime_dir.join(format!("{pid}{SOCKET_FILE_SUFFIX}"))

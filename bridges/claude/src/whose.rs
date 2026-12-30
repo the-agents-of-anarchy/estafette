@@ -1,3 +1,5 @@
+use std::fmt;
+
 use serde::Deserialize;
 
 /// What the tools of a server answer that nothing keeps from the network and that waits for its agent to call `join`.
@@ -41,6 +43,33 @@ impl Membership {
 /// What a line that says nothing of it tells of the clients that take up messages: that one does.
 const fn attached_where_untold() -> bool {
     true
+}
+
+impl fmt::Display for Whose {
+    /// Writes a line for each thing told, a word and what it tells, for a reader that has no JSON parser.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (word, told) = match &self.membership {
+            Membership::Joined { name } => ("joined", name),
+            Membership::Joining { joining } => ("joining", joining),
+            Membership::NotJoined { not_joined }
+                if self.membership.what_keeps_it_out().is_some() =>
+            {
+                ("kept-out", not_joined)
+            }
+            Membership::NotJoined { not_joined } => ("waiting", not_joined),
+        };
+        writeln!(formatter, "{word} {}", on_one_line(told))?;
+        if let Some(network) = &self.network {
+            writeln!(formatter, "network {}", on_one_line(network))?;
+        }
+        let attached = if self.attached { "yes" } else { "no" };
+        write!(formatter, "attached {attached}")
+    }
+}
+
+/// The text with a blank in the place of each line end and other run of blanks.
+fn on_one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<&str>>().join(" ")
 }
 
 #[cfg(test)]

@@ -125,6 +125,9 @@ fn spec_3_12_doctor_passes_every_check_for_a_bridge_beside_a_real_binary_serving
     let _bridge = fixture.spawn_bridge().unwrap();
 
     wait_until_the_bridge_has_started(&fixture).unwrap();
+    assert!(an_inbox_client_connected_by(
+        &fixture.traces_directory().unwrap()
+    ));
     let run_the_doctor = || {
         fixture
             .bridge()
@@ -340,6 +343,9 @@ fn spec_3_12_doctor_passes_every_check_on_linux_where_no_program_can_be_found() 
             fs::read_to_string(&bridge_errors).unwrap()
         )
     });
+    assert!(an_inbox_client_connected_by(
+        &fixture.traces_directory().unwrap()
+    ));
     let doctor = fixture
         .bridge()
         .env("PATH", &no_programs)
@@ -558,7 +564,7 @@ fn spec_3_12_the_binary_refuses_a_malformed_command_line_with_the_usage_naming_e
         assert_eq!(output.status.code(), Some(USAGE_EXIT_CODE), "{refused:?}");
         assert_eq!(
             String::from_utf8(output.stderr).unwrap(),
-            "usage: estafette-bridge-claude run <session-pid> [--debug | --no-debug] | run --help | doctor | --version\n",
+            "usage: estafette-bridge-claude run <session-pid> [--debug | --no-debug] | run --help | doctor | whose <server-pid> | --version\n",
             "{refused:?}"
         );
     }
@@ -6872,6 +6878,11 @@ fn spec_3_12_step_3_the_bridge_and_the_doctor_take_a_socket_another_process_list
 
 /// Whether a member that writes the traces recorded within the bridge's start that a client connected to its inbox.
 fn an_inbox_client_connected_by(traces: &Path) -> bool {
+    is_recorded_by_a_member(INBOX_CLIENT_CONNECTED_EVENT, traces)
+}
+
+/// Whether a member that writes the traces records the event within the bridge's start.
+fn is_recorded_by_a_member(event: &str, traces: &Path) -> bool {
     let Ok(mut watch) = GrowthWatch::of_path(traces) else {
         return false;
     };
@@ -6883,11 +6894,7 @@ fn an_inbox_client_connected_by(traces: &Path) -> bool {
         |watch| {
             watch_each_file_in(traces, watch)
                 .and_then(|()| events_lines_of(Program::Estafette, traces))
-                .is_ok_and(|lines| {
-                    lines
-                        .iter()
-                        .any(|line| line.event == INBOX_CLIENT_CONNECTED_EVENT)
-                })
+                .is_ok_and(|lines| lines.iter().any(|line| line.event == event))
                 .then_some(())
         },
     )
@@ -8302,4 +8309,111 @@ fn one_plugin_a_harness_21_beside_an_ignored_key_no_server_starts_and_the_sessio
             A_PROGRAM_THAT_IGNORES_THE_KEY_IS_TOLD_OF,
         ]
     );
+}
+
+/// The server's own inbox socket as this test process listens on it, answering each client with one line and closing.
+fn answering_as_a_server(fixture: &Fixture, line: &'static str) -> io::Result<()> {
+    let directory = runtime_directory_of(fixture)?;
+    if !directory.exists() {
+        fs::create_dir(&directory)?;
+        fs::set_permissions(
+            &directory,
+            fs::Permissions::from_mode(PRIVATE_DIRECTORY_MODE),
+        )?;
+    }
+    let socket = directory.join(format!("{}.{INBOX_SOCKET_EXTENSION}", std::process::id()));
+    let listener = UnixListener::bind(socket)?;
+    thread::spawn(move || {
+        for mut client in listener.incoming().map_while(Result::ok) {
+            let mut asked = String::new();
+            let read = io::BufReader::new(&client).read_line(&mut asked);
+            if read.is_err()
+                || asked != "{\"whose\":true}\n"
+                || client.write_all(line.as_bytes()).is_err()
+            {
+                return;
+            }
+        }
+    });
+    Ok(())
+}
+
+/// What the bridge prints and says as it is asked whose the server of the process id is, and how it ends.
+fn told_whose_is(process_id: u32, fixture: &Fixture) -> io::Result<(Option<i32>, String, String)> {
+    let ended = fixture
+        .bridge()
+        .args(["whose", &process_id.to_string()])
+        .output_within(COMMAND_ENDS_WITHIN)?;
+    Ok((
+        ended.status.code(),
+        String::from_utf8_lossy(&ended.stdout).into_owned(),
+        String::from_utf8_lossy(&ended.stderr).into_owned(),
+    ))
+}
+
+/// Point 10: what a server's socket says is printed a line for each thing, which a shell reads without a parser.
+#[test]
+fn the_server_says_as_whom_10_the_bridge_prints_whose_a_server_is_a_line_for_each_thing() {
+    for (said, printed) in [
+        (
+            "{\"mark\":\"m\",\"name\":\"anna\",\"known_as\":\"anna-2\",\"network\":\"local\"}\n",
+            "joined anna\nnetwork local\nattached yes\n",
+        ),
+        (
+            "{\"name\":\"anna\",\"attached\":false}\n",
+            "joined anna\nattached no\n",
+        ),
+        (
+            "{\"joining\":\"ben\",\"network\":\"local\"}\n",
+            "joining ben\nnetwork local\nattached yes\n",
+        ),
+        (
+            "{\"not_joined\":\"Join first, with the name you were given.\",\"network\":\"local\",\"attached\":false}\n",
+            "waiting Join first, with the name you were given.\nnetwork local\nattached no\n",
+        ),
+        (
+            "{\"not_joined\":\"ben is in use.\\nStart anew.\"}\n",
+            "kept-out ben is in use. Start anew.\nattached yes\n",
+        ),
+    ] {
+        let fixture = Fixture::new().unwrap();
+        answering_as_a_server(&fixture, said).unwrap();
+
+        assert_eq!(
+            told_whose_is(std::process::id(), &fixture).unwrap(),
+            (Some(0), printed.to_owned(), String::new()),
+            "{said}"
+        );
+    }
+}
+
+/// Point 10: a server that gives no answer is told of on standard error alone, so that a script reads nothing.
+#[test]
+fn the_server_says_as_whom_10_a_server_that_does_not_say_whose_it_is_is_no_answer() {
+    let mute = Fixture::new().unwrap();
+    answering_as_a_server(&mute, "").unwrap();
+    let absent = Fixture::new().unwrap();
+    answering_as_a_server(&absent, "").unwrap();
+    let nobodys_process_id = {
+        let harness = LiveHarness::start().unwrap();
+        harness.0.id()
+    };
+
+    for (fixture, process_id, why) in [
+        (
+            &mute,
+            std::process::id(),
+            "closed without saying whose the server is",
+        ),
+        (
+            &absent,
+            nobodys_process_id,
+            "cannot connect to the inbox socket",
+        ),
+    ] {
+        let (status, printed, said) = told_whose_is(process_id, fixture).unwrap();
+
+        assert_eq!((status, printed.as_str()), (Some(1), ""), "{said}");
+        assert!(said.contains(why), "{said}");
+    }
 }

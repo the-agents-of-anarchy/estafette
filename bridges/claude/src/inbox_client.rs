@@ -38,32 +38,28 @@ pub enum InboxConnection {
     Closed,
 }
 
-/// The first line of a client, which asks for the frames after `since`, and whose the server is.
+/// The first line of a client, which asks for the frames after `since`, or without it for one look, and whose the server is.
 #[derive(Serialize)]
 struct FirstLine {
-    since: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    since: Option<u64>,
     whose: bool,
 }
 
 impl FirstLine {
     /// Asks for the frames after the seq, and whose the server is before them and at each change.
     const fn following_from(since: u64) -> Self {
-        Self { since, whose: true }
+        Self {
+            since: Some(since),
+            whose: true,
+        }
     }
-}
 
-/// Why an inbox socket gave no connection to the process it was found by.
-#[derive(Debug)]
-pub enum InboxNotReached {
-    ConnectFailed(io::Error),
-    ForeignListener(ForeignListener),
-}
-
-impl From<InboxNotReached> for InboxClientError {
-    fn from(not_reached: InboxNotReached) -> Self {
-        match not_reached {
-            InboxNotReached::ConnectFailed(source) => Self::ConnectFailed(source),
-            InboxNotReached::ForeignListener(listener) => Self::ForeignListener(listener),
+    /// Asks whose the server is now and nothing more, which counts as taking up no message.
+    const fn looking() -> Self {
+        Self {
+            since: None,
+            whose: true,
         }
     }
 }
@@ -172,13 +168,26 @@ pub trait UnixStreamConnector {
 
 pub struct PathSocketConnector {
     socket_path: PathBuf,
+    answers_within: Option<Duration>,
 }
 
 impl PathSocketConnector {
     /// Names the socket every connection goes to.
     #[must_use]
     pub const fn new(socket_path: PathBuf) -> Self {
-        Self { socket_path }
+        Self {
+            socket_path,
+            answers_within: None,
+        }
+    }
+
+    /// Names the socket every connection goes to, where a read that waits longer than the time given fails.
+    #[must_use]
+    pub const fn answering_within(socket_path: PathBuf, time: Duration) -> Self {
+        Self {
+            socket_path,
+            answers_within: Some(time),
+        }
     }
 }
 
@@ -186,22 +195,72 @@ impl UnixStreamConnector for PathSocketConnector {
     type Stream = UnixStream;
 
     fn connect(&mut self) -> io::Result<UnixStream> {
-        UnixStream::connect(&self.socket_path)
+        let stream = UnixStream::connect(&self.socket_path)?;
+        stream.set_read_timeout(self.answers_within)?;
+        Ok(stream)
     }
 }
 
 /// Opens one connection to an inbox socket and keeps it only when the system names the process the socket was found by as the one that listens.
 /// # Errors
-/// Returns the `InboxNotReached` of a failed connection, or of a listener not known to be that process.
-pub fn connect_to_inbox_of<C: UnixStreamConnector<Stream: PeerProcess>>(
+/// Returns the `InboxClientError` of a failed connection, or of a listener not known to be that process.
+fn connect_to_inbox_of<C: UnixStreamConnector<Stream: PeerProcess>>(
     found_process: Pid,
     connector: &mut C,
-) -> Result<InboxStream<C::Stream>, InboxNotReached> {
+) -> Result<InboxStream<C::Stream>, InboxClientError> {
     let connection = connector
         .connect()
-        .map_err(InboxNotReached::ConnectFailed)?;
+        .map_err(InboxClientError::ConnectFailed)?;
     InboxStream::of_found_process(connection, found_process)
-        .map_err(InboxNotReached::ForeignListener)
+        .map_err(InboxClientError::ForeignListener)
+}
+
+/// Why a look at an inbox socket did not show whose the server is.
+#[derive(Debug)]
+pub enum LookFailed {
+    Client(InboxClientError),
+    ClosedWithoutAWord,
+}
+
+impl From<InboxClientError> for LookFailed {
+    fn from(error: InboxClientError) -> Self {
+        Self::Client(error)
+    }
+}
+
+impl fmt::Display for LookFailed {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Client(error) => error.fmt(formatter),
+            Self::ClosedWithoutAWord => {
+                formatter.write_str("the inbox socket closed without saying whose the server is")
+            }
+        }
+    }
+}
+
+impl std::error::Error for LookFailed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Client(error) => Some(error),
+            Self::ClosedWithoutAWord => None,
+        }
+    }
+}
+
+/// Asks the found process once whose server it is, without counting as a client that takes up its messages.
+/// # Errors
+/// Returns the `LookFailed` of a socket that cannot be asked, is another process's, or tells nothing.
+pub fn look_whose<C: UnixStreamConnector<Stream: PeerProcess>>(
+    found_process: Pid,
+    connector: &mut C,
+) -> Result<Whose, LookFailed> {
+    let mut stream = connect_to_inbox_of(found_process, connector)?;
+    write_first_line(&mut stream, &FirstLine::looking())
+        .map_err(InboxClientError::FirstLineFailed)?;
+    let told =
+        read_complete_line(&mut BufReader::new(stream))?.ok_or(LookFailed::ClosedWithoutAWord)?;
+    Ok(parse_unechoed(&told)?)
 }
 
 /// Delivers each inbox frame of the found process above `since` once, in order, and whose the server says it is, across reconnections, each of which it reports as opened and closed.

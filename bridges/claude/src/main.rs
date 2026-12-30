@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use estafette_bridge_claude::discover::{
     AskedProcesses, BinarySocket, POLL_INTERVAL, Pid, ProcessEntry, ProcessTable,
     ProcessTableError, RuntimeDirectoryInputs, SocketFile, SystemProcessTable,
-    follow_binary_sockets, runtime_directory, socket_files_in,
+    follow_binary_sockets, inbox_socket_path, runtime_directory, socket_files_in,
 };
 use estafette_bridge_claude::doctor::{
     BRIDGE_EXECUTABLE_NAME, DoctorInputs, MessagingSocket, NO_DEBUG_FLAG, RUN_SUBCOMMAND,
@@ -23,8 +23,8 @@ use estafette_bridge_claude::doctor::{
 use estafette_bridge_claude::dropped_frames::DroppedFrames;
 use estafette_bridge_claude::held_names::HeldNames;
 use estafette_bridge_claude::inbox_client::{
-    InboxClientError, InboxConnection, InboxFrame, InboxNotReached, PathSocketConnector,
-    UnixStreamConnector, connect_to_inbox_of, follow_inbox,
+    InboxClientError, InboxConnection, InboxFrame, LookFailed, PathSocketConnector,
+    UnixStreamConnector, follow_inbox, look_whose,
 };
 use estafette_bridge_claude::inject::SessionNotifier;
 use estafette_bridge_claude::keeper::{KeepersDoctorEnd, Programs, SystemPrograms, find_keeper};
@@ -72,6 +72,8 @@ mod seeded;
 mod this_process_directory;
 
 const DOCTOR_SUBCOMMAND: &str = "doctor";
+const WHOSE_SUBCOMMAND: &str = "whose";
+const WHOSE_FORM: &str = "whose <server-pid>";
 const RUN_FORM: &str = "run <session-pid> [--debug | --no-debug]";
 const DEBUG_FLAG: &str = "--debug";
 const HELP_FLAG: &str = "--help";
@@ -93,6 +95,8 @@ const MANAGED_SETTINGS_FILE: &str = "managed-settings.json";
 const MANAGED_DROP_IN_DIRECTORY: &str = "managed-settings.d";
 const SETTINGS_EXTENSION: &str = "json";
 const HIDDEN_FILE_PREFIX: char = '.';
+/// How long a server may take to say whose it is: chosen, not measured, below what Claude Code waits for a hook.
+const LOOK_ANSWERED_WITHIN: Duration = Duration::from_secs(2);
 /// The digits of a moment that the id of a word of estafette's own has room for.
 const LATEST_MOMENT_IN_AN_ID: u128 = 0xffff_ffff_ffff;
 /// The pause after a failed reading of the process table while a bridge decides whether it stays.
@@ -110,13 +114,14 @@ enum Command {
     Run { harness_pid: Pid, tracing: Tracing },
     RunHelp,
     Doctor,
+    Whose { server_pid: Pid },
     Version,
 }
 
 /// The one line naming every form the command line takes.
 fn usage() -> String {
     format!(
-        "usage: {BRIDGE_EXECUTABLE_NAME} {RUN_FORM} | {RUN_SUBCOMMAND} {HELP_FLAG} | {DOCTOR_SUBCOMMAND} | {VERSION_FLAG}"
+        "usage: {BRIDGE_EXECUTABLE_NAME} {RUN_FORM} | {RUN_SUBCOMMAND} {HELP_FLAG} | {DOCTOR_SUBCOMMAND} | {WHOSE_FORM} | {VERSION_FLAG}"
     )
 }
 
@@ -154,6 +159,9 @@ fn parse_command(arguments: &[String]) -> Option<Command> {
             })
         }
         [subcommand] if subcommand == DOCTOR_SUBCOMMAND => Some(Command::Doctor),
+        [subcommand, server_pid] if subcommand == WHOSE_SUBCOMMAND => Some(Command::Whose {
+            server_pid: server_pid.parse().ok()?,
+        }),
         [flag] if flag == VERSION_FLAG => Some(Command::Version),
         _ => None,
     }
@@ -244,6 +252,8 @@ enum CommandError {
     KeepersDoctorNotStarted(io::Error),
     HelpUnwritable(io::Error),
     VersionUnwritable(io::Error),
+    ServerMute(LookFailed),
+    AnswerUnwritable(io::Error),
     ProcessTable(ProcessTableError),
     DataDirectoryUnresolvable(BaseDirectoryUnresolvable),
     RunIdUnreadable(io::Error),
@@ -275,6 +285,10 @@ impl fmt::Display for CommandError {
             }
             Self::VersionUnwritable(source) => {
                 write!(formatter, "cannot write the version: {source}")
+            }
+            Self::ServerMute(source) => source.fmt(formatter),
+            Self::AnswerUnwritable(source) => {
+                write!(formatter, "cannot write the answer: {source}")
             }
             Self::ProcessTable(source) => source.fmt(formatter),
             Self::DataDirectoryUnresolvable(source) => write!(
@@ -1033,10 +1047,10 @@ fn judge_directories_of_a_bridge(
     })
 }
 
-/// What the doctor asks beyond files, handed in from the entry: the processes, whether an inbox answers, and the programs installed.
-struct DoctorEffects<'a, Processes, ReachInbox, Installed> {
+/// What the doctor asks beyond files, handed in from the entry: the processes, whose a server is, and the programs installed.
+struct DoctorEffects<'a, Processes, LookWhose, Installed> {
     processes: &'a Processes,
-    reach_inbox: &'a ReachInbox,
+    look_whose: &'a LookWhose,
     programs: &'a Installed,
 }
 
@@ -1049,7 +1063,7 @@ fn run_doctor_command(
     effects: &DoctorEffects<
         '_,
         impl ProcessTable,
-        impl Fn(&BinarySocket) -> Result<(), InboxNotReached>,
+        impl Fn(&BinarySocket) -> Result<Whose, LookFailed>,
         impl Programs,
     >,
     output: &mut impl Write,
@@ -1089,7 +1103,7 @@ fn run_doctor_command(
         &|path: &Path| files.read_text(path),
         &|path: &Path| files.read_state_text(path).ok(),
         &|path: &Path| files.entry_facts(path),
-        effects.reach_inbox,
+        effects.look_whose,
     );
     writeln!(output, "{report}").map_err(CommandError::ReportUnwritable)?;
     match inputs
@@ -1103,6 +1117,29 @@ fn run_doctor_command(
             Err(CommandError::KeepersDoctorNotStarted(source))
         }
     }
+}
+
+/// Writes whose the server is, a line for each thing it tells, once its socket is found in a runtime directory that is the user's alone.
+fn run_whose_command(
+    server_pid: Pid,
+    runtime_inputs: &RuntimeDirectoryInputs,
+    files: &impl Files,
+    look_whose: &impl Fn(Pid, PathBuf) -> Result<Whose, LookFailed>,
+    output: &mut impl Write,
+) -> Result<bool, CommandError> {
+    require_usable_runtime_directory(runtime_inputs, |directory| files.entry_facts(directory))?;
+    let whose = look_whose(server_pid, inbox_socket_path(runtime_inputs, server_pid))
+        .map_err(CommandError::ServerMute)?;
+    writeln!(output, "{whose}").map_err(CommandError::AnswerUnwritable)?;
+    Ok(true)
+}
+
+/// Asks the server that listens on the socket whose it is, giving up on one that does not say so in time.
+fn look_whose_at(server_pid: Pid, socket_path: PathBuf) -> Result<Whose, LookFailed> {
+    look_whose(
+        server_pid,
+        &mut PathSocketConnector::answering_within(socket_path, LOOK_ANSWERED_WITHIN),
+    )
 }
 
 /// Maps a command outcome to its exit status, recording a failure's message alone.
@@ -1266,12 +1303,23 @@ fn main() -> ExitCode {
                     &files,
                     &DoctorEffects {
                         processes: &SystemProcessTable,
-                        reach_inbox: &|socket: &BinarySocket| {
-                            let mut connector = PathSocketConnector::new(socket.path().to_owned());
-                            connect_to_inbox_of(socket.pid(), &mut connector).map(drop)
+                        look_whose: &|socket: &BinarySocket| {
+                            look_whose_at(socket.pid(), socket.path().to_owned())
                         },
                         programs: &SystemPrograms,
                     },
+                    &mut std::io::stdout(),
+                )
+            });
+            exit_code_of(outcome, &record)
+        }
+        Some(Command::Whose { server_pid }) => {
+            let outcome = files_of_a_checked_environment().and_then(|files| {
+                run_whose_command(
+                    server_pid,
+                    &environment.runtime_inputs(files.user_id()),
+                    &files,
+                    &look_whose_at,
                     &mut std::io::stdout(),
                 )
             });
@@ -1290,6 +1338,7 @@ mod tests {
     use crate::alive_event::BRIDGE_ALIVE_EVENT;
     use crate::seeded::next_below;
     use estafette_bridge_claude::discover::{ExecutablePath, FileIdentity, ProcessEntry};
+    use estafette_bridge_claude::whose::Membership;
     use estafette_private_entry::EntryKind;
     use estafette_trace_reader::{TraceLine, stopped_trace_lines_of};
     use std::cell::{Cell, RefCell};
@@ -1298,6 +1347,17 @@ mod tests {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::os::unix::net::UnixStream;
     use std::sync::Condvar;
+
+    /// What the server of a joined session whose messages are shown says.
+    fn whose_of_anna() -> Whose {
+        Whose {
+            membership: Membership::Joined {
+                name: "anna".to_owned(),
+            },
+            network: None,
+            attached: true,
+        }
+    }
 
     fn silent_record() -> RunRecord {
         Arc::new(|_event| {})
@@ -1427,6 +1487,9 @@ mod tests {
             &["doctor", "--no-debug"],
             &["doctor", "--project-dir", "/work"],
             &["doctor", "extra"],
+            &["whose"],
+            &["whose", "not-a-pid"],
+            &["whose", "4242", "extra"],
             &["serve"],
         ] {
             assert_eq!(parse_command(&arguments(refused)), None, "{refused:?}");
@@ -3153,7 +3216,7 @@ mod tests {
             files,
             &DoctorEffects {
                 processes: &FixedProcessTable(Vec::new()),
-                reach_inbox: &|_: &BinarySocket| Ok(()),
+                look_whose: &|_: &BinarySocket| Ok(whose_of_anna()),
                 programs: &NoProgram,
             },
             &mut output,
@@ -3204,7 +3267,7 @@ mod tests {
             &StandInFiles::default(),
             &DoctorEffects {
                 processes: &FixedProcessTable(Vec::new()),
-                reach_inbox: &|_: &BinarySocket| Ok(()),
+                look_whose: &|_: &BinarySocket| Ok(whose_of_anna()),
                 programs: &NoProgram,
             },
             &mut UnwritableOutput,
@@ -3332,7 +3395,7 @@ mod tests {
                 &self.files,
                 &DoctorEffects {
                     processes: &FixedProcessTable(Vec::new()),
-                    reach_inbox: &|_: &BinarySocket| Ok(()),
+                    look_whose: &|_: &BinarySocket| Ok(whose_of_anna()),
                     programs: &NoProgram,
                 },
                 &mut report,
@@ -5587,7 +5650,7 @@ mod tests {
                     },
                     bridge_process(700, &HARNESS_PID.to_string()),
                 ]),
-                reach_inbox: &|_: &BinarySocket| Ok(()),
+                look_whose: &|_: &BinarySocket| Ok(whose_of_anna()),
                 programs: &NoProgram,
             },
             &mut output,
