@@ -23,7 +23,7 @@ at-github recipe *arguments:
     name="$branch/${1//::/.}"
     index="$(mktemp)"
     trap 'rm -f "$index"' EXIT
-    cp "$(git rev-parse --git-path index)" "$index"
+    cp -p "$(git rev-parse --git-path index)" "$index"
     GIT_INDEX_FILE="$index" git add --update
     tree="$(GIT_INDEX_FILE="$index" git write-tree)"
     words="$(printf '%s\0' "$@" | base64 | tr -d '\n')"
