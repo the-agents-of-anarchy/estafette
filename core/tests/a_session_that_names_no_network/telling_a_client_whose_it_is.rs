@@ -172,7 +172,7 @@ fn whose_start_was_refused_its_name_says_so_in_the_sentence_of_its_tools() {
 }
 
 #[test]
-fn whose_name_stayed_in_use_says_so_until_its_agent_was_told_and_then_as_its_tools_do_to_join() {
+fn whose_name_stayed_in_use_says_so_past_its_tools_one_telling_until_it_is_asked_for_a_join() {
     let home = Home::empty("whose-in-use");
     let mut first = home.start_session("first", &[]);
     first.take_part_as("anna");
@@ -182,8 +182,10 @@ fn whose_name_stayed_in_use_says_so_until_its_agent_was_told_and_then_as_its_too
 
     let refused = told_once_joined_or_refused(&mut client);
     let told = second.call("peers", &json!({}));
-    let once_told = client.next_line();
     let told_again = second.call("peers", &json!({}));
+    let looks = [(); 2].map(|()| home.look_at(&second));
+    let refused_again = second.call("join", &json!({"name": "anna"}));
+    let past_that_join = client.next_line();
 
     let of_the_start = format!(
         "This session was started to join as anna and did not: {NAME_IN_USE} `join` is open to you."
@@ -194,8 +196,13 @@ fn whose_name_stayed_in_use_says_so_until_its_agent_was_told_and_then_as_its_too
         refused,
         json!({"not_joined": of_the_start, "network": LOCAL})
     );
+    assert_eq!(looks, [(); 2].map(|()| refused.clone()));
     assert_eq!(
-        once_told,
+        refused_again,
+        json!({"code": "name_in_use", "message": NAME_IN_USE})
+    );
+    assert_eq!(
+        past_that_join,
         Some(json!({"not_joined": JOIN_FIRST, "network": LOCAL}))
     );
 }

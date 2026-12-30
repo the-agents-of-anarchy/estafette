@@ -491,7 +491,7 @@ impl Server {
         }
     }
 
-    /// Whose this server is now, read from where the session and the join before it stand, as the tools read their refusals.
+    /// Whose this server is now, read from where the session and the join before it stand, from which the tools read their refusals too.
     fn whose(&self) -> Whose {
         let membership = match self.session.joined() {
             Ok((_claimed, node)) if node.is_superseded() => {

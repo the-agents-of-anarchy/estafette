@@ -72,7 +72,7 @@ pub enum Membership {
     },
     /// The join at its start still asks for the name.
     Joining { joining: String },
-    /// It is in no network, for what a tool that needs one answers now.
+    /// It is in no network, for what a tool that needs one answers now or, of a name in use at the start, has answered once.
     NotJoined { not_joined: String },
 }
 
@@ -84,7 +84,7 @@ impl Membership {
         }
     }
 
-    /// That of a server whose tools that need the network answer with the failure.
+    /// That of a server which the failure keeps from the network, in the words of its tools.
     pub(crate) fn refused_with(failure: &ErrorCode) -> Self {
         Self::NotJoined {
             not_joined: failure.to_string(),

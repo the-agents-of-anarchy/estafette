@@ -215,21 +215,30 @@ impl Standing {
     /// What a call that needs a name is told now where it waits for no join any longer, none where nothing of a join is left to tell it.
     fn told(&self) -> Option<ErrorCode> {
         match self {
+            Self::NameInUseAtStart { is_told: true, .. } => None,
+            Self::NameInUseAtStart { is_told: false, .. }
+            | Self::UnderWay { .. }
+            | Self::Refused(_)
+            | Self::JoiningAgain { .. }
+            | Self::Joined
+            | Self::Overruled
+            | Self::Settled => self.kept_from_joining_by(),
+        }
+    }
+
+    /// What keeps the session from having joined, whether the agent has been told of it or not, none where nothing of a join does.
+    fn kept_from_joining_by(&self) -> Option<ErrorCode> {
+        match self {
             Self::UnderWay { name, last_look } => Some(last_look.as_ref().map_or_else(
                 || ErrorCode::StillJoining { name: name.clone() },
                 |met| met.told_while_joining_as(name.clone()),
             )),
             Self::JoiningAgain { name } => Some(ErrorCode::JoiningAgain { name: name.clone() }),
             Self::Refused(last) => Some(last.told()),
-            Self::NameInUseAtStart {
-                name,
-                in_use,
-                is_told: false,
-            } => Some(told_of_a_start(name, &in_use.clone().into())),
-            Self::NameInUseAtStart { is_told: true, .. }
-            | Self::Joined
-            | Self::Overruled
-            | Self::Settled => None,
+            Self::NameInUseAtStart { name, in_use, .. } => {
+                Some(told_of_a_start(name, &in_use.clone().into()))
+            }
+            Self::Joined | Self::Overruled | Self::Settled => None,
         }
     }
 
@@ -258,12 +267,14 @@ impl Standing {
         }
     }
 
-    /// Leaves nothing to tell of a lack that a join has met, a name in use at the start being none.
+    /// Leaves nothing to tell of a lack that a join has met, nor of a name in use at the start that the agent has been told of.
     fn end_what_was_lacked(&mut self) {
         match self {
-            Self::Refused(_) | Self::JoiningAgain { .. } => *self = Self::Settled,
+            Self::Refused(_)
+            | Self::JoiningAgain { .. }
+            | Self::NameInUseAtStart { is_told: true, .. } => *self = Self::Settled,
             Self::UnderWay { .. }
-            | Self::NameInUseAtStart { .. }
+            | Self::NameInUseAtStart { is_told: false, .. }
             | Self::Joined
             | Self::Overruled
             | Self::Settled => {}
@@ -425,7 +436,7 @@ impl StandingBeforeAJoin {
         told.map_or(Ok(()), Err)
     }
 
-    /// The membership of the session as a client of its inbox socket is told of it, which counts as no word to the agent.
+    /// The membership of the session as a client of its inbox socket is told of it, which counts as no word to the agent and still tells a name in use at the start once the agent has had its one word of that.
     pub fn membership(&self) -> Membership {
         match &*self.standing.borrow() {
             Standing::UnderWay { name, .. } => Membership::joining(name),
@@ -434,9 +445,11 @@ impl StandingBeforeAJoin {
             | Standing::JoiningAgain { .. }
             | Standing::Joined
             | Standing::Overruled
-            | Standing::Settled) => {
-                Membership::refused_with(&standing.told().unwrap_or(ErrorCode::NotJoined))
-            }
+            | Standing::Settled) => Membership::refused_with(
+                &standing
+                    .kept_from_joining_by()
+                    .unwrap_or(ErrorCode::NotJoined),
+            ),
         }
     }
 
@@ -563,6 +576,14 @@ mod tests {
         ]
     }
 
+    /// What the refusal says a join lacked, none where it was refused for a name in use.
+    fn lack_of(refusal: &RefusedJoin) -> Option<Lack> {
+        match refusal {
+            RefusedJoin::ForLackOf(lack) => Some(lack.clone()),
+            RefusedJoin::NameInUse(_) => None,
+        }
+    }
+
     /// The membership told by what a call of a tool that needs a name is answered.
     async fn told_to_a_call(standing: &StandingBeforeAJoin) -> Membership {
         let told = standing.awaited(&RuntimeClock).await;
@@ -570,25 +591,65 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_server_says_point_2_a_client_is_told_of_every_refused_join_as_the_next_call_is_and_uses_that_word_up_for_none()
+    async fn the_server_says_point_2_a_client_is_told_of_every_join_that_a_call_was_refused_as_the_next_call_is()
      {
         for refusal in refusals() {
-            let at_the_start = StandingBeforeAJoin::under(Some(anna()));
-            at_the_start.refused(Some(refusal.clone()));
-            let by_a_call = StandingBeforeAJoin::under(None);
-            by_a_call.a_call_was_refused(match refusal.clone() {
-                RefusedJoin::ForLackOf(lack) => Some(lack),
-                RefusedJoin::NameInUse(_) => None,
-            });
+            let standing = StandingBeforeAJoin::under(None);
+            standing.a_call_was_refused(lack_of(&refusal));
 
-            for standing in [at_the_start, by_a_call] {
-                for _call in 0..2 {
-                    let told_to_two_clients = [(); 2].map(|()| standing.membership());
-                    let told = told_to_a_call(&standing).await;
+            for _call in 0..2 {
+                let told_to_a_client = standing.membership();
 
-                    assert_eq!(told_to_two_clients, [told.clone(), told], "{refusal}");
-                }
+                assert_eq!(
+                    told_to_a_client,
+                    told_to_a_call(&standing).await,
+                    "{refusal}"
+                );
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_server_says_point_11_a_client_is_told_of_every_join_at_the_start_that_was_refused_as_the_first_call_is_whatever_later_ones_are()
+     {
+        for refusal in refusals() {
+            let standing = StandingBeforeAJoin::under(Some(anna()));
+            standing.refused(Some(refusal.clone()));
+
+            let before_any_call = standing.membership();
+            let first_told = told_to_a_call(&standing).await;
+            let past_the_first = standing.membership();
+            let told_later = told_to_a_call(&standing).await;
+            let past_a_later_one = standing.membership();
+
+            assert_eq!(
+                [before_any_call, past_the_first, past_a_later_one],
+                [(); 3].map(|()| first_told.clone()),
+                "{refusal}"
+            );
+            let is_told_once = matches!(refusal, RefusedJoin::NameInUse(_));
+            assert_eq!(told_later != first_told, is_told_once, "{refusal}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_server_says_point_11_a_name_in_use_at_the_start_is_told_to_a_client_past_a_join_that_a_call_was_refused_only_while_the_agent_does_not_know_it()
+     {
+        for is_told in [false, true] {
+            let standing = StandingBeforeAJoin::under(Some(anna()));
+            standing.refused(Some(NameInUse::Here(KeySource::NotHanded).into()));
+            if is_told {
+                told_to_a_call(&standing).await;
+            }
+
+            standing.a_call_was_refused(None);
+
+            let told_to_a_client = standing.membership();
+            assert_eq!(
+                told_to_a_client,
+                told_to_a_call(&standing).await,
+                "{is_told}"
+            );
         }
     }
 
