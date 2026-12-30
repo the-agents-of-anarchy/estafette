@@ -401,10 +401,11 @@ the_name_is_of_a_cut_join_of_this_session() {
 }
 
 keep_the_member_the_server_says_it_is() {
-  name=$(said_of joined "$4") joined_session=$CLAUDE_CODE_SESSION_ID
+  name=$(said_of joined "$4") joined_session=$CLAUDE_CODE_SESSION_ID record=$(kept_record_of "$CLAUDE_CODE_SESSION_ID")
   [ -n "$name" ] || return 0
-  if ! the_server_runs_for "$3" "$CLAUDE_CODE_SESSION_ID" && ! the_name_is_of_a_cut_join_of_this_session "$2" "$3" "$(kept_record_of "$CLAUDE_CODE_SESSION_ID")" "$name"; then
+  if ! the_server_runs_for "$3" "$CLAUDE_CODE_SESSION_ID" && ! the_name_is_of_a_cut_join_of_this_session "$2" "$3" "$record" "$name"; then
     [ "$name" != "$(name_in "$3")" ] || return 0
+    case "$2" in compaction | leave | clear) [ "$name" != "$(name_in "$record")" ] || return 0 ;; esac
     joined_session=$(rest_of_the_later_line_that_begins_with "$beginning_of_the_session_a_server_runs_for" "$3")
   fi
   (

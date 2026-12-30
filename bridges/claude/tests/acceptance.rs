@@ -5728,6 +5728,50 @@ fn the_server_says_as_whom_13_a_name_that_landed_late_is_kept_though_a_session_o
     }
 }
 
+/// The name that a session is kept under is its own `join` where it lands while that session is in, so the session whose server it is does not become that member.
+#[test]
+fn the_server_says_as_whom_13_a_named_sessions_own_cut_join_is_kept_for_no_other_session() {
+    type Moment = fn(&PluginMachine) -> io::Result<String>;
+    let moments: [(&str, Moment); 3] = [
+        ("compaction", |machine| {
+            machine.told_at_the_start_of(SESSION, "compact")
+        }),
+        ("leaving", |machine| {
+            machine.told_at_the_end_of(SESSION, "resume")
+        }),
+        ("clear", |machine| {
+            machine.switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
+        }),
+    ];
+    for (moment, comes) in moments {
+        let machine = PluginMachine::new().unwrap();
+        machine
+            .keeps_as_the_name_of(SESSION, "anna\nnetwork-team\n")
+            .unwrap();
+        machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
+        machine.its_server_says(SAID_BY_A_WAITING_SERVER).unwrap();
+        machine
+            .told_as_the_person_switches(OTHER_SESSION, (SESSION, "resume"))
+            .unwrap();
+        machine
+            .its_server_says(&said_by_a_member_of(NETWORK_OF_THE_SESSION, ANNAS_NAME))
+            .unwrap();
+
+        comes(&machine).unwrap();
+
+        assert_eq!(
+            [SESSION, OTHER_SESSION].map(|session| machine.record_of_the_session(session)),
+            [Some("anna\nnetwork-team\n".to_owned()), None],
+            "{moment}"
+        );
+        assert_eq!(
+            machine.arguments_of_the_server_of(OTHER_SESSION).unwrap(),
+            "mcp\n",
+            "{moment}"
+        );
+    }
+}
+
 /// A name that landed in the network that the person leads to, once its session was left, is that session's as it comes back with no session noted as left, and it is not asked to join there.
 #[test]
 fn the_server_says_as_whom_13_a_name_that_landed_late_elsewhere_is_kept_with_that_network() {
