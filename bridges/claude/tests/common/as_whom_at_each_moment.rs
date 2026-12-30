@@ -623,23 +623,86 @@ impl Cell {
     /// The record of that session where the page has it written so.
     fn record_after(self, written: &str) -> Option<String> {
         match (written, self.moment) {
-            (JOINED, _) => {
-                let name = self.name_joined();
-                let unsaid = self
-                    .standing()
-                    .network_unsaid
-                    .filter(|_| name == OWN_NAME || self.person.network_named().is_some());
-                Some(record_of(
-                    name,
-                    self.kept.digest_of_the_key_at_hand(),
-                    self.network_said().or(unsaid),
-                    self.person.digest_of_the_invitation(),
-                ))
-            }
+            (JOINED, _) => Some(self.record_of_this_session_joined_as(self.name_joined())),
             (STAYS, Moment::ClearUnnoted | Moment::Fork | Moment::ForkUnnoted) => None,
             (STAYS, _) => self.kept.record(),
             _ => panic!("the page writes nothing by the name {written:?}"),
         }
+    }
+}
+
+impl Cell {
+    fn record_of_this_session_joined_as(self, name: &str) -> String {
+        let unsaid = self
+            .standing()
+            .network_unsaid
+            .filter(|_| name == OWN_NAME || self.person.network_named().is_some());
+        self.record_joined_as(name, unsaid)
+    }
+
+    /// The record of a session that joined under the name by the key and the invitation at hand, in the network that the server says or else in the other.
+    fn record_joined_as(self, name: &str, unsaid: Option<&str>) -> String {
+        record_of(
+            name,
+            self.kept.digest_of_the_key_at_hand(),
+            self.network_said().or(unsaid),
+            self.person.digest_of_the_invitation(),
+        )
+    }
+
+    const fn session_of_the_server(self) -> &'static str {
+        match self.server {
+            Server::ItsOwn => SESSION,
+            Server::Unnamed | Server::Annas | Server::Bens | Server::JoinedBeforeTheEntry => {
+                OTHER_SESSION
+            }
+        }
+    }
+
+    /// The record of the session whose server it is, where the page has that of the session after the moment written so.
+    fn record_of_the_servers_session_after(self, written: &str) -> Option<String> {
+        if self.session_of_the_server() == self.session_after() {
+            return self.record_after(written);
+        }
+        let name_said = match self.says {
+            Says::JoinedAsAnna => Some(OWN_NAME),
+            Says::JoinedAsBen => Some(ANOTHERS_NAME),
+            Says::Mute | Says::Waits | Says::Asks | Says::Refused => None,
+        };
+        let noted = self.name_noted_of_the_server();
+        let said_anew = name_said.filter(|_| name_said != noted);
+        match self.server {
+            Server::ItsOwn => match self.moment {
+                Moment::ClearUnnoted | Moment::ForkUnnoted => said_anew,
+                Moment::Start
+                | Moment::Switch
+                | Moment::Clear
+                | Moment::Compaction
+                | Moment::Leave
+                | Moment::Join
+                | Moment::Fork => name_said,
+            }
+            .map_or_else(
+                || self.kept.record(),
+                |name| Some(self.record_of_this_session_joined_as(name)),
+            ),
+            Server::Unnamed | Server::Annas | Server::Bens | Server::JoinedBeforeTheEntry => {
+                said_anew
+                    .filter(|_| self.an_entry_hears_it_for_the_servers_session())
+                    .or(noted)
+                    .map(|name| self.record_joined_as(name, self.person.network_named()))
+            }
+        }
+    }
+
+    /// Whether an entry was the first to hear what another session's server says anew, and not a moment of the session itself.
+    fn an_entry_hears_it_for_the_servers_session(self) -> bool {
+        self.server == Server::JoinedBeforeTheEntry
+            || match self.moment {
+                Moment::Start | Moment::Switch | Moment::ClearUnnoted | Moment::ForkUnnoted => true,
+                Moment::Fork => self.kept != Kept::Nothing,
+                Moment::Clear | Moment::Compaction | Moment::Leave | Moment::Join => false,
+            }
     }
 }
 
@@ -904,12 +967,7 @@ fn departures_in(
         return Ok(departures);
     };
     let machine = PluginMachine::of_the_table(first.kept, first.person)?;
-    machine.start_of_the_server_of(match first.server {
-        Server::ItsOwn => SESSION,
-        Server::Unnamed | Server::Annas | Server::Bens | Server::JoinedBeforeTheEntry => {
-            OTHER_SESSION
-        }
-    })?;
+    machine.start_of_the_server_of(first.session_of_the_server())?;
     let started = machine.files_kept()?;
     let mut before_by_entry = BTreeMap::new();
     for &cell in cells {
@@ -925,9 +983,14 @@ fn departures_in(
         let seen = (
             machine.told_at_the_moment(cell, before)?,
             machine.record_of_the_session(cell.session_after()),
+            machine.record_of_the_session(cell.session_of_the_server()),
         );
         never_walked.remove(&cell.crossing_at_its_moment());
-        let by_the_page = (cell.line(told), cell.record_after(written));
+        let by_the_page = (
+            cell.line(told),
+            cell.record_after(written),
+            cell.record_of_the_servers_session_after(written),
+        );
         if seen != by_the_page {
             departures.push(format!("{cell:?}: {seen:?} and not {by_the_page:?}"));
         }
