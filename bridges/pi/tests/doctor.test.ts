@@ -303,8 +303,10 @@ test("a look that hangs holds up no message that waits for the end of a compacti
 
   await scene.look();
   assert.deepEqual(scene.bodies(), ["one"]);
+  await scene.psDoes("exit 2");
   scene.runOutOfPatience();
   await looking;
+  await scene.pi.until("the model is asked, behind a look of its first request", () => scene.pi.requests.length === 1);
 });
 
 test("a server whose inbox refuses is told with the cause", async (t) => {
