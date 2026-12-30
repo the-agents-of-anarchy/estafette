@@ -16,7 +16,7 @@ use estafette::argument_shown::refusal_without_secrets;
 use estafette::cli::checks::DoctorError;
 use estafette::cli::debug::{DebugArgs, Tracing};
 use estafette::cli::doctor::{self, KeysOfASession};
-use estafette::cli::gone::TakenByTheKeeper;
+use estafette::cli::gone::Gone;
 use estafette::cli::handed_invitation::HandedInvitation;
 #[cfg(feature = "relay")]
 use estafette::cli::handed_invitation::handed_text;
@@ -230,7 +230,7 @@ enum CommandLineFailure {
     MisplacedSecretLine(MisplacedSecretLine),
     WebProxy(UnreadableWebProxy),
     ClockBeforeUnixEpoch,
-    TakenByTheKeeper(TakenByTheKeeper),
+    Gone(Gone),
     KeyNotPrinted(io::Error),
     NetworkNotPrinted(NetworkNotPrinted),
     #[cfg(feature = "relay")]
@@ -263,7 +263,7 @@ impl fmt::Display for CommandLineFailure {
             Self::MisplacedSecretLine(source) => write!(formatter, "{source}"),
             Self::WebProxy(source) => write!(formatter, "{source}"),
             Self::ClockBeforeUnixEpoch => formatter.write_str(CLOCK_BEFORE_UNIX_EPOCH),
-            Self::TakenByTheKeeper(source) => write!(formatter, "{source}"),
+            Self::Gone(source) => write!(formatter, "{source}"),
             Self::KeyNotPrinted(source) => write!(formatter, "cannot write the result: {source}"),
             Self::NetworkNotPrinted(source) => write!(formatter, "{source}"),
             #[cfg(feature = "relay")]
@@ -301,7 +301,7 @@ impl CommandLineFailure {
         match self {
             Self::NoNetworkHandedOver(source) => source.exit_status(),
             Self::Observer(source) => source.exit_status(),
-            Self::TakenByTheKeeper(_)
+            Self::Gone(_)
             | Self::MisplacedSecretLine(_)
             | Self::WebProxy(_)
             | Self::FlagsWithoutAHost(_)
@@ -343,7 +343,7 @@ impl CommandLineFailure {
             | Self::MisplacedSecretLine(_)
             | Self::WebProxy(_)
             | Self::ClockBeforeUnixEpoch
-            | Self::TakenByTheKeeper(_)
+            | Self::Gone(_)
             | Self::NetworkNotPrinted(_)
             | Self::KeyNotPrinted(_)
             | Self::FlagsWithoutAHost(_)
@@ -427,11 +427,8 @@ fn command_asked(
     arguments: &[OsString],
     environment: impl Fn(Variable) -> Option<OsString>,
 ) -> Result<Command, ExitStatus> {
-    if let Some(taken) = TakenByTheKeeper::typed_in(arguments.get(1..).unwrap_or_default()) {
-        return Err(exit_status_after(
-            Err(CommandLineFailure::TakenByTheKeeper(taken)),
-            standard_error_record().as_ref(),
-        ));
+    if let Some(gone) = Gone::command_in(after_the_programs_name(arguments)) {
+        return Err(end_of_what_went(gone));
     }
     let parsed = EstafetteArguments::try_parse_from(arguments)
         .map_err(|refusal| end_of_a_refused_command_line(&refusal, arguments))?;
@@ -460,11 +457,27 @@ fn require_no_misplaced_secret_line_but_for_the_key(
     })
 }
 
+/// The arguments of the command line after the program's own name.
+fn after_the_programs_name(arguments: &[OsString]) -> &[OsString] {
+    arguments.get(1..).unwrap_or_default()
+}
+
+/// Says on standard error what stands in the place of what was typed, and gives the status the process ends with.
+fn end_of_what_went(gone: Gone) -> ExitStatus {
+    exit_status_after(
+        Err(CommandLineFailure::Gone(gone)),
+        standard_error_record().as_ref(),
+    )
+}
+
 /// Says on standard error why the command line was refused, or prints the help it asked for, and gives the status the process ends with.
 fn end_of_a_refused_command_line(refusal: &clap::Error, arguments: &[OsString]) -> ExitStatus {
     if !refusal.use_stderr() {
         drop(refusal.print());
         return ExitStatus::Success;
+    }
+    if let Some(gone) = Gone::argument_in(after_the_programs_name(arguments), refusal) {
+        return end_of_what_went(gone);
     }
     match refusal_without_secrets(&refusal.render().to_string(), arguments) {
         Some(shown) => drop(write!(io::stderr(), "{shown}")),

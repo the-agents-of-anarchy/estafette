@@ -292,13 +292,14 @@ fn binary_refuses_each_command_that_the_keeper_has_taken_by_the_name_it_has_ther
  {
     let root = common::scratch_root(SCRATCH_PREFIX, "taken_by_the_keeper").unwrap();
     for (typed, of_the_keeper) in TAKEN_BY_THE_KEEPER {
-        for further in [
-            &[][..],
-            &["--help"],
-            &["acme", "anna"],
-            &["what-was-handed"],
+        for (before, further) in [
+            (&[][..], &[][..]),
+            (&[], &["--help"]),
+            (&[], &["acme", "anna"]),
+            (&[], &["what-was-handed"]),
+            (&["help"], &[]),
         ] {
-            let refused = run_binary(&root, &[typed, further].concat()).unwrap();
+            let refused = run_binary(&root, &[before, typed, further].concat()).unwrap();
 
             assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{typed:?}");
             assert_eq!(refused.stdout, Vec::<u8>::new(), "{typed:?} {further:?}");
@@ -323,6 +324,95 @@ fn binary_refuses_each_command_that_the_keeper_has_taken_by_the_name_it_has_ther
         })
         .collect();
     assert_eq!(taken, Vec::<&str>::new());
+}
+
+/// Each command that once took a network's name, with the arguments it takes now.
+const ONCE_TOOK_A_NETWORK: &[(&str, &[&str])] = &[
+    ("mcp", &[]),
+    ("doctor", &[]),
+    ("show-peers", &[]),
+    ("tail", &[]),
+    ("test-send", &["ben", "hello there"]),
+    #[cfg(feature = "relay")]
+    ("run-infrastructure", &["0.0.0.0", "relay.example"]),
+];
+
+/// What standard error says of a run that ended by a usage error, with nothing on standard output.
+#[track_caller]
+fn sentence_of_the_refusal(refused: &Output) -> String {
+    assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE));
+    assert_eq!(refused.stdout, Vec::<u8>::new());
+    stderr_text(refused)
+}
+
+#[test]
+fn binary_answers_a_networks_name_after_a_command_by_what_stands_in_its_place_of_the_program_keeps_no_identity_file_point_8()
+ {
+    let root = common::scratch_root(SCRATCH_PREFIX, "network_after_a_command").unwrap();
+    for (command, own) in ONCE_TOOK_A_NETWORK {
+        for named in [&[NETWORK][..], &["--no-debug", NETWORK]] {
+            let refused = run_binary(&root, &[&[*command], named, own].concat()).unwrap();
+
+            assert_eq!(
+                sentence_of_the_refusal(&refused),
+                format!(
+                    "no command of `estafette` takes a network's name any more: `estafette-keeper run {command}` is the command on a network that is kept here, and ESTAFETTE_NETWORK tells the keeper its name\n"
+                )
+            );
+        }
+    }
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+}
+
+#[test]
+fn binary_answers_the_flag_for_the_cards_by_what_stands_in_its_place_of_the_program_keeps_no_identity_file_point_8()
+ {
+    let root = common::scratch_root(SCRATCH_PREFIX, "cards_after_a_command").unwrap();
+    for (command, own) in ONCE_TOOK_A_NETWORK {
+        for named in [
+            &["--cards-dir", "/srv/cards"][..],
+            &["--cards-dir=/srv/cards"],
+        ] {
+            let refused = run_binary(&root, &[&[*command], named, own].concat()).unwrap();
+
+            assert_eq!(
+                sentence_of_the_refusal(&refused),
+                format!(
+                    "no command of `estafette` takes `--cards-dir` any more: `estafette-keeper run {command}` is the command with the cards that are kept here, and ESTAFETTE_CARDS_DIR tells the keeper their directory\n"
+                )
+            );
+        }
+    }
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+}
+
+#[test]
+fn binary_refuses_what_never_was_a_networks_name_or_the_flag_for_the_cards_in_the_parsers_words_of_the_program_keeps_no_identity_file_point_8()
+ {
+    let root = common::scratch_root(SCRATCH_PREFIX, "never_was_a_name").unwrap();
+    for (arguments, said) in [
+        (
+            &["make-key", NETWORK][..],
+            "unexpected argument 'acme' found",
+        ),
+        (
+            &["mcp", "Not A Name"],
+            "unexpected argument 'Not A Name' found",
+        ),
+        (
+            &["test-send", "--cards"],
+            "unexpected argument '--cards' found",
+        ),
+        #[cfg(feature = "relay")]
+        (
+            &["run-infrastructure", "localhost", "relay.example"],
+            "invalid value 'localhost' for '<BIND_ADDRESS>'",
+        ),
+    ] {
+        let told = sentence_of_the_refusal(&run_binary(&root, arguments).unwrap());
+
+        assert!(told.contains(said), "{told}");
+    }
 }
 
 const LEFTOVER_PREFIX: &str = "estafette-scratch-root-leftover";
