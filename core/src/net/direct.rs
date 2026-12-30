@@ -1659,7 +1659,7 @@ impl DirectClient {
                     |(outcome, _)| outcome.clone(),
                 );
                 if acknowledged.is_err() {
-                    self.forget_connection(to, &connection);
+                    self.fail_connection(to, &connection);
                 }
                 let sent = SentRequest::OverAConnection {
                     request,
@@ -1768,7 +1768,7 @@ impl DirectClient {
             response,
         };
         if carried.response.is_err() || carried.was_refused() {
-            self.forget_connection(to, &carried.connection);
+            self.fail_connection(to, &carried.connection);
         }
         carried
     }
@@ -2066,7 +2066,7 @@ impl DirectClient {
     }
 
     /// Says that a request over the connection failed, whether or not a slot still holds it, and empties the peer's slot at once when it does, leaving a newer connection in place, whose id is another as long as the failed one's weak handle lives.
-    fn forget_connection(&self, to: EndpointId, failed: &WeakConnectionHandle) {
+    fn fail_connection(&self, to: EndpointId, failed: &WeakConnectionHandle) {
         if let Some(failed) = failed.upgrade() {
             self.register
                 .say_the_end_of(&failed, EndedFor::FailedRequest);
