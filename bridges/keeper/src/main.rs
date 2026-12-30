@@ -36,9 +36,10 @@ use crate::kept_directories::{KeeperFilesystem, KeptDirectories};
 use crate::kept_here::NetworkNamed;
 use crate::network_commands::{
     JudgedCommand, MachineAtHand, NetworkCommand, NetworkCommandError, directories_of_typed,
-    run_typed, unix_seconds_at,
+    run_typed,
 };
-use crate::place::{WITHOUT_A_DATA_BASE, networks_alone_for};
+use crate::network_file::UnixSeconds;
+use crate::place::WITHOUT_A_DATA_BASE;
 use crate::refusal::{Reader, Refusal, STREAM_BROKEN};
 use crate::run::{CommandTyped, NotRun, ProgramsHere, commands_of_a_keeper};
 use crate::verbs::{Answered, Errand, Machine, Verb, Work, answer};
@@ -367,9 +368,17 @@ fn run_typed_network_command(
         clippy::disallowed_methods,
         reason = "the clock is read here and its reading handed in"
     )]
-    let now_unix_seconds = unix_seconds_at(SystemTime::now()).map_err(refused)?;
-    let judged = JudgedCommand::of(command, &directories, &filesystem).map_err(refused)?;
-    let _alone = networks_alone_for(&judged, &directories, filesystem, locking_of_this_system())
+    let now = UnixSeconds::at(SystemTime::now());
+    let judged = now
+        .and_then(|now| {
+            JudgedCommand::of(
+                command,
+                now,
+                &directories,
+                filesystem,
+                locking_of_this_system(),
+            )
+        })
         .map_err(|refusal| (refusal.to_string(), ExitStatus::Failure))?;
     run_typed(
         judged,
@@ -378,7 +387,6 @@ fn run_typed_network_command(
             directories: &directories,
             filesystem: &filesystem,
             fill_from_secure_source: fill_with_secure_random_bytes,
-            now_unix_seconds,
         },
         &mut io::stdout(),
         &mut io::stderr(),

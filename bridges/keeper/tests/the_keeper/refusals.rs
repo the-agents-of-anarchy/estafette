@@ -220,7 +220,7 @@ fn what_the_table_and_its_sentences_refuse_changes_nothing_on_the_disk() {
             refused: every_verb,
             ..empty(
                 "several networks stand and none is named",
-                "everal networks",
+                " and none is named `local`: ",
             )
         },
     ] {

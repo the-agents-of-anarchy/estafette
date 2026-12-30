@@ -5,7 +5,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use estafette::cli::handed_invitation::public_key_of;
 use estafette::clock::MILLIS_PER_SECOND;
@@ -19,7 +19,25 @@ use estafette::program::{join_network_command, network_command};
 use estafette_private_entry::write_atomically_where;
 use iroh::PublicKey;
 
+use crate::free_directory::LockedDirectory;
 use crate::in_the_way::{FileTextReader, LinkToNothing, told_with_its_act};
+use crate::refusal::Refusal;
+
+/// The time by which a network's file is dated, in seconds since the Unix epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnixSeconds(u64);
+
+impl UnixSeconds {
+    /// What the clock reads now.
+    ///
+    /// # Errors
+    /// Refuses a clock that reads a time before the epoch.
+    pub fn at(now: SystemTime) -> Result<Self, Refusal> {
+        now.duration_since(UNIX_EPOCH)
+            .map(|since| Self(since.as_secs()))
+            .map_err(|_before_epoch| Refusal::ClockBeforeUnixEpoch)
+    }
+}
 
 /// A clock for a wait that holds its thread, read for the instant now and paused on.
 pub trait BlockingClock {
@@ -69,9 +87,9 @@ const LEARNED_HOST_EXPIRY_MILLIS: u64 = LEARNED_HOST_EXPIRY_DAYS * MILLIS_PER_DA
 pub fn hosts_merged_into(
     standing: &NetworkConfig,
     config: &NetworkConfig,
-    now_unix_seconds: u64,
+    UnixSeconds(now): UnixSeconds,
 ) -> Vec<Host> {
-    let now_millis = now_unix_seconds.saturating_mul(MILLIS_PER_SECOND);
+    let now_millis = now.saturating_mul(MILLIS_PER_SECOND);
     let mut hosts = config.merged_with(Some(standing)).hosts;
     hosts.retain(|host| !is_expired_learned_host(host, now_millis));
     hosts
@@ -180,12 +198,13 @@ impl NetworkIdentity {
         }
     }
 
-    /// Replaces the standing file of this network by one with the hosts that `change` makes of it, none leaving it as it stands, in one step to every other writer of the file, standing by for them no longer than `wait` in all, and returns what the file then holds.
+    /// Replaces, while the lock on the networks' directory is held, the standing file of this network by one with the hosts that `change` makes of it, none leaving it as it stands, in one step to every other writer of the file, standing by for them no longer than `wait` in all, and returns what the file then holds.
     ///
     /// # Errors
     /// Returns a `NetworkFileError` when the file is malformed, gone, held by another or of another network, or cannot be locked, read or written.
     pub fn replace_standing_file(
         &self,
+        _alone: &LockedDirectory,
         files: &impl StandingNetworkFiles,
         path: &Path,
         wait: Duration,
@@ -319,7 +338,7 @@ fn stands_at(file: &File, path: &Path) -> io::Result<bool> {
 pub fn record_host(
     network: &mut NetworkConfig,
     mut added: Host,
-    now_unix_seconds: u64,
+    UnixSeconds(now): UnixSeconds,
 ) -> RelayChange {
     let named: Vec<&Host> = network
         .hosts
@@ -335,7 +354,7 @@ pub fn record_host(
             .iter()
             .filter_map(|held| held.ts)
             .map(|held| held.saturating_add(1))
-            .chain([now_unix_seconds])
+            .chain([now])
             .max();
         RelayChange::Replaced
     } else {
@@ -554,26 +573,39 @@ pub fn key_of_no_use(path: &Path, key: StoredKey) -> impl FnOnce(KeyError) -> Ne
     }
 }
 
-/// Merges the configuration into the standing file of its secret and owner, standing by no longer than `wait` for other writers, drops expired learned hosts, writes the result whole, and returns it.
+/// Merges, while the lock on the networks' directory is held, the configuration into the standing file of its secret and owner, standing by no longer than `wait` for other writers, drops expired learned hosts, writes the result whole, and returns it.
 ///
 /// # Errors
 /// Returns a `NetworkFileError` when the configuration or the file is malformed, the file is gone, held by another or of another network, or it cannot be locked, read or written.
 pub fn rewrite(
     config: &NetworkConfig,
+    alone: &LockedDirectory,
     files: &impl StandingNetworkFiles,
     path: &Path,
-    now_unix_seconds: u64,
+    now: UnixSeconds,
     wait: Duration,
 ) -> Result<NetworkConfig, NetworkFileError> {
     config.validate(path)?;
-    NetworkIdentity::of(config).replace_standing_file(files, path, wait, |standing| {
-        Some(hosts_merged_into(standing, config, now_unix_seconds))
+    NetworkIdentity::of(config).replace_standing_file(alone, files, path, wait, |standing| {
+        Some(hosts_merged_into(standing, config, now))
     })
 }
 
 #[cfg(test)]
 #[path = "../../../core/tests/common/clock_moved_by_pauses.rs"]
 pub mod clock_moved_by_pauses;
+
+/// A lock that every writer of a test holds beside the others, for what the lock on the file alone does.
+#[cfg(test)]
+pub fn shared_lock() -> LockedDirectory {
+    let shared = crate::free_directory::Locking {
+        open: |directory| File::open(directory),
+        lock: File::lock_shared,
+    };
+    LockedDirectory::if_it_stands(&std::env::temp_dir(), shared)
+        .unwrap_or_else(|refusal| panic!("{refusal}"))
+        .unwrap()
+}
 
 #[cfg(test)]
 mod tests {
@@ -622,6 +654,17 @@ mod tests {
     /// The network of the file.
     fn load(path: &Path) -> Result<NetworkConfig, NetworkFileError> {
         network_read(path, &files())
+    }
+
+    /// Rewrites the file as a writer does that holds the shared lock.
+    fn rewrite(
+        config: &NetworkConfig,
+        files: &impl StandingNetworkFiles,
+        path: &Path,
+        now: u64,
+        wait: Duration,
+    ) -> Result<NetworkConfig, NetworkFileError> {
+        super::rewrite(config, &shared_lock(), files, path, UnixSeconds(now), wait)
     }
 
     const NOW_SECONDS: u64 = 1_800_000_000;
@@ -1197,7 +1240,7 @@ mod tests {
     ) -> impl Fn(&NetworkConfig) -> Option<Vec<Host>> {
         move |standing| {
             replace();
-            Some(hosts_merged_into(standing, &adds, NOW_SECONDS))
+            Some(hosts_merged_into(standing, &adds, UnixSeconds(NOW_SECONDS)))
         }
     }
 
@@ -1311,6 +1354,7 @@ mod tests {
         let refusal = network(Vec::new())
             .identity()
             .replace_standing_file(
+                &shared_lock(),
                 &files(),
                 &path,
                 COMMAND_LOCK_WAIT,
@@ -1340,6 +1384,7 @@ mod tests {
         let written = network(Vec::new())
             .identity()
             .replace_standing_file(
+                &shared_lock(),
                 &files(),
                 &path,
                 COMMAND_LOCK_WAIT,
@@ -1370,6 +1415,7 @@ mod tests {
             let refusal = network(Vec::new())
                 .identity()
                 .replace_standing_file(
+                    &shared_lock(),
                     &files(),
                     &path,
                     wait,

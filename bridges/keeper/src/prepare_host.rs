@@ -19,12 +19,15 @@ use estafette::wire::{HostSetup, SignatureBytes, WirePublicKey};
 use estafette_trace::{INVITATION_VARIABLE, OWNER_KEY_VARIABLE, SETUP_LINE_PREFIX};
 use iroh::RelayUrl;
 
+use crate::free_directory::LockedDirectory;
 use crate::handed::{HandedNetwork, NetworkSources, handed_network, handed_owner_key};
 use crate::network_commands::{
-    Failure, NetworkFilesystem, invitation_naming_every_host, require_owner_of,
+    Failure, NetworkFilesystem, invitation_naming_every_host, not_configured, require_owner_of,
     told_of_the_first_host,
 };
-use crate::network_file::{COMMAND_LOCK_WAIT, NetworkFileError, NetworkIdentity, rewrite};
+use crate::network_file::{
+    COMMAND_LOCK_WAIT, NetworkFileError, NetworkIdentity, UnixSeconds, rewrite,
+};
 
 /// Where the setup line of a prepared host goes.
 fn place_of_a_setup_line() -> String {
@@ -44,6 +47,8 @@ pub fn prepare_host_long_about() -> String {
 pub struct AddedHost {
     config_file: PathBuf,
     network_of_file: NetworkIdentity,
+    /// The lock under which it was added, and under which it is taken out again.
+    alone: LockedDirectory,
     id: WirePublicKey,
     relay: RelayUrl,
 }
@@ -85,6 +90,7 @@ impl AddedHost {
     ) -> Result<(), NetworkFileError> {
         self.network_of_file
             .replace_standing_file(
+                &self.alone,
                 filesystem,
                 &self.config_file,
                 COMMAND_LOCK_WAIT,
@@ -215,10 +221,11 @@ pub fn parse_new_host_domain(text: &str) -> Result<RelayDomain, NewHostDomainRef
 pub fn add_prepared_host(
     network: &Handle,
     domain: &RelayDomain,
+    alone: Option<LockedDirectory>,
     sources: &NetworkSources<'_>,
     filesystem: &impl NetworkFilesystem,
     fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
-    now_unix_seconds: u64,
+    now: UnixSeconds,
 ) -> Result<(HostSetup, Option<AddedHost>), Failure> {
     let directories = sources.directories;
     let HandedNetwork {
@@ -242,13 +249,15 @@ pub fn add_prepared_host(
     require_owner_of(network, &config, &owner, origin)?;
     let key = generate_secret_key(fill_from_secure_source);
     let added = if stands {
+        let alone = alone.ok_or_else(|| not_configured(network))?;
         let id = WirePublicKey::from(key.public());
         config.hosts.push(Host::configured(id, domain.wire_url()));
         let saved = rewrite(
             &config,
+            &alone,
             filesystem,
             &config_file,
-            now_unix_seconds,
+            now,
             COMMAND_LOCK_WAIT,
         )?;
         others
@@ -257,6 +266,7 @@ pub fn add_prepared_host(
         Some(AddedHost {
             config_file,
             network_of_file: NetworkIdentity::of(&saved),
+            alone,
             id,
             relay: domain.url().clone(),
         })

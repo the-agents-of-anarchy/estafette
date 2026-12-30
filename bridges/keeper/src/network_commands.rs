@@ -5,7 +5,6 @@ use std::fmt;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::Subcommand;
 use estafette::cli::guide::{GUIDE_ADDRESS, as_the_guide_shows};
@@ -21,8 +20,8 @@ use estafette::config::{AcceptedValue, ConfigError, HOST_RELAY_FIELD, Host, Netw
 use estafette::crypto::{
     HOST_CERTIFICATE_HEX_CHARS, KEY_LEN, render_host_certificate, sign_host_certificate,
 };
-use estafette::dirs::{DirectoryFilesystem, OperatingSystemFilesystem};
-use estafette::event::{CLOCK_BEFORE_UNIX_EPOCH, ExitStatus};
+use estafette::dirs::OperatingSystemFilesystem;
+use estafette::event::ExitStatus;
 use estafette::handle::{Handle, HandleError, LOCAL_NETWORK};
 use estafette::invite::{
     HOST_LINE_PREFIX, INVITATION_PREFIX, InviteError, parse_host_line, parse_invitation,
@@ -39,6 +38,7 @@ use estafette_trace::{INVITATION_VARIABLE, OWNER_KEY_VARIABLE, OWNER_LINE_PREFIX
 use iroh::{RelayUrl, SecretKey};
 
 use crate::cards::{CardRegistryReader, NETWORK_HELP};
+use crate::free_directory::{FreeDirectory, LockedDirectory, Locking};
 use crate::handed::{HandedRefused, HandedValues, NetworkSources, owner_line_of};
 use crate::in_the_way::{FileTextReader, LinkToNothing, told_with_its_act};
 use crate::invited::InvitationNotTaken;
@@ -47,14 +47,16 @@ use crate::kept_directories::{
     network_config_file_name, owner_key_file_name,
 };
 use crate::network_file::{
-    COMMAND_LOCK_WAIT, NetworkFileError, RelayChange, StandingNetworkFiles, StoredKey,
+    COMMAND_LOCK_WAIT, NetworkFileError, RelayChange, StandingNetworkFiles, StoredKey, UnixSeconds,
     hosts_merged_into, key_of_no_use, network_read, public_key_of_host, record_host, rewrite,
     write_no_network_here,
 };
+use crate::place::NetworksDirectory;
 use crate::prepare_host::{
     KeptHost, add_prepared_host, left_to_do_for, parse_new_host_domain, prepare_host_long_about,
     record_prepared_host, write_setup_line,
 };
+use crate::refusal::Refusal;
 
 const CREATE_ABOUT: &str = "Create a network on this machine";
 const JOIN_ABOUT: &str = "Join a network from an invitation";
@@ -178,7 +180,7 @@ pub enum NetworkCommand {
 }
 
 /// The file operations of the network commands, supplied by the composition root.
-pub trait NetworkFilesystem: DirectoryFilesystem + StandingNetworkFiles {
+pub trait NetworkFilesystem: StandingNetworkFiles {
     /// Writes the contents whole to a new file readable by its owner alone, through a temporary file beside it linked into place, refusing a path that exists.
     ///
     /// # Errors
@@ -216,17 +218,19 @@ impl NetworkFilesystem for OperatingSystemFilesystem {
 pub fn write_first_file_of_network(
     network: &Handle,
     config: &NetworkConfig,
+    alone: &LockedDirectory,
     config_file: &Path,
-    now_unix_seconds: u64,
+    now: UnixSeconds,
     filesystem: &impl NetworkFilesystem,
 ) -> Result<(), NetworkToServeError> {
     let kept = NetworkConfig {
-        hosts: hosts_merged_into(config, config, now_unix_seconds),
+        hosts: hosts_merged_into(config, config, now),
         ..config.clone()
     };
     Ok(write_new_network_file(
         network,
         &kept,
+        alone,
         config_file,
         filesystem,
     )?)
@@ -243,7 +247,6 @@ pub enum StandingFile {
 #[derive(Debug)]
 pub enum Failure {
     Directories(KeptDirectoriesError),
-    ClockBeforeUnixEpoch,
     Config(NetworkFileError),
     Io {
         path: PathBuf,
@@ -374,7 +377,6 @@ impl fmt::Display for Failure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Directories(source) => write!(formatter, "{source}"),
-            Self::ClockBeforeUnixEpoch => formatter.write_str(CLOCK_BEFORE_UNIX_EPOCH),
             Self::Config(source) => write!(formatter, "{source}"),
             Self::Io { path, source } => write!(formatter, "{}: {source}", path.display()),
             Self::Output(source) => write!(formatter, "cannot write the result: {source}"),
@@ -545,27 +547,23 @@ pub struct MachineAtHand<'machine, Filesystem, FillFromSecureSource> {
     pub directories: &'machine KeptDirectories,
     pub filesystem: &'machine Filesystem,
     pub fill_from_secure_source: FillFromSecureSource,
-    pub now_unix_seconds: u64,
 }
 
-/// What the clock reads in seconds since the Unix epoch, which every command is dated by.
-///
-/// # Errors
-///
-/// Returns [`NetworkCommandError`] for a clock that reads a time before it.
-pub fn unix_seconds_at(now: SystemTime) -> Result<u64, NetworkCommandError> {
-    now.duration_since(UNIX_EPOCH)
-        .map(|since| since.as_secs())
-        .map_err(|_before_epoch| NetworkCommandError(Failure::ClockBeforeUnixEpoch))
-}
-
-/// A command whose new names a look found free, the only way to its running.
+/// A command with all that its refusals rest on, the only way to its running: for one that writes the lock on the networks' directory, and for one that makes a network the names that were found free under it.
 pub enum JudgedCommand<'typed> {
-    Create(NetworkToCreate<'typed>),
-    Join(NetworkToJoin),
+    Create {
+        to_create: NetworkToCreate<'typed>,
+        alone: LockedDirectory,
+    },
+    Join {
+        to_join: NetworkToJoin,
+        alone: LockedDirectory,
+    },
     AddHost {
         network: &'typed Handle,
         host_line: &'typed HostAddr,
+        alone: LockedDirectory,
+        now: UnixSeconds,
     },
     ShowInvitation {
         network: &'typed Handle,
@@ -576,6 +574,9 @@ pub enum JudgedCommand<'typed> {
     PrepareHost {
         network: &'typed Handle,
         domain: &'typed RelayDomain,
+        /// None where the networks' directory does not stand, and so no file that the host could be added to.
+        alone: Option<LockedDirectory>,
+        now: UnixSeconds,
     },
     Certify {
         network: &'typed Handle,
@@ -584,33 +585,69 @@ pub enum JudgedCommand<'typed> {
 }
 
 impl<'typed> JudgedCommand<'typed> {
-    /// Refuses a network to create or to join whose name is taken here, and makes nothing.
+    /// Waits, for a command that writes, until no other keeper writes a network's file, and makes their directory where it is missing for a network to create or to join, whose name is free here.
     ///
     /// # Errors
     ///
-    /// Returns [`NetworkCommandError`] naming what stands under the name.
+    /// Refuses, having made nothing, what stands under a new name, a directory that takes no file or gives no lock, and a host for a network where none can be.
     pub fn of(
         command: &'typed NetworkCommand,
+        now: UnixSeconds,
         directories: &KeptDirectories,
-        filesystem: &impl NetworkFilesystem,
-    ) -> Result<Self, NetworkCommandError> {
+        filesystem: OperatingSystemFilesystem,
+        locking: Locking,
+    ) -> Result<Self, Refusal> {
+        let networks = || NetworksDirectory::of(directories, EVERY_BASE_NEEDED);
+        let alone_where_they_stand =
+            || LockedDirectory::if_it_stands(&directories.networks_directory(), locking);
         Ok(match command {
-            NetworkCommand::Create { network } => Self::Create(
-                NetworkToCreate::looked_for(network, directories, filesystem)
-                    .map_err(NetworkCommandError)?,
-            ),
-            NetworkCommand::Join { invitation } => Self::Join(
-                NetworkToJoin::looked_for(invitation, directories, filesystem)
-                    .map_err(NetworkCommandError)?,
-            ),
-            NetworkCommand::AddHost { network, host_line } => Self::AddHost { network, host_line },
+            NetworkCommand::Create { network } => {
+                let (alone, to_create) =
+                    FreeDirectory::looked_for(networks(), filesystem, locking, || {
+                        Ok(NetworkToCreate::looked_for(
+                            network,
+                            directories,
+                            &filesystem,
+                        )?)
+                    })?
+                    .made()?;
+                Self::Create { to_create, alone }
+            }
+            NetworkCommand::Join { invitation } => {
+                let (alone, to_join) =
+                    FreeDirectory::looked_for(networks(), filesystem, locking, || {
+                        Ok(NetworkToJoin::looked_for(
+                            invitation,
+                            directories,
+                            &filesystem,
+                        )?)
+                    })?
+                    .made()?;
+                Self::Join { to_join, alone }
+            }
+            NetworkCommand::AddHost { network, host_line } => Self::AddHost {
+                network,
+                host_line,
+                alone: alone_where_they_stand()?.ok_or_else(|| not_configured(network))?,
+                now,
+            },
             NetworkCommand::ShowInvitation { network } => Self::ShowInvitation { network },
             NetworkCommand::ShowOwnerKey { network } => Self::ShowOwnerKey { network },
-            NetworkCommand::PrepareHost { network, domain } => {
-                Self::PrepareHost { network, domain }
-            }
+            NetworkCommand::PrepareHost { network, domain } => Self::PrepareHost {
+                network,
+                domain,
+                alone: alone_where_they_stand()?,
+                now,
+            },
             NetworkCommand::Certify { network, host_line } => Self::Certify { network, host_line },
         })
+    }
+}
+
+/// The refusal of a network that has no file here.
+pub fn not_configured(network: &Handle) -> Failure {
+    Failure::NetworkNotConfigured {
+        network: network.clone(),
     }
 }
 
@@ -647,7 +684,6 @@ pub fn run_typed(
         },
         machine.filesystem,
         machine.fill_from_secure_source,
-        machine.now_unix_seconds,
         result,
         record,
     )
@@ -762,25 +798,33 @@ pub fn network_of_this_machine(
 /// Returns [`NetworkCommandError`] when the network could not be made.
 pub fn create_network_unless_another_session_does(
     network: &Handle,
+    alone: &LockedDirectory,
     directories: &KeptDirectories,
     filesystem: &impl NetworkFilesystem,
     fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
 ) -> Result<(), NetworkCommandError> {
-    network_created_or_left(network, directories, filesystem, fill_from_secure_source)
-        .map_err(NetworkCommandError)
+    network_created_or_left(
+        network,
+        alone,
+        directories,
+        filesystem,
+        fill_from_secure_source,
+    )
+    .map_err(NetworkCommandError)
 }
 
 /// Creates the network, as `create_network_unless_another_session_does` says, naming each failure by its own variant.
 fn network_created_or_left(
     network: &Handle,
+    alone: &LockedDirectory,
     directories: &KeptDirectories,
     filesystem: &impl NetworkFilesystem,
     mut fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
 ) -> Result<(), Failure> {
     let config_file = directories.network_config_file(network);
-    create_parent_directory(filesystem, &config_file)?;
     let owner = new_or_left_owner_key(
         network,
+        alone,
         directories,
         filesystem,
         &mut fill_from_secure_source,
@@ -788,11 +832,14 @@ fn network_created_or_left(
     match write_new_network_config(
         network,
         owner.secret(),
+        alone,
         &config_file,
         filesystem,
         fill_from_secure_source,
     ) {
-        Ok(()) => write_owner_key(network, owner.secret(), directories, filesystem).map(drop),
+        Ok(()) => {
+            write_owner_key(network, owner.secret(), alone, directories, filesystem).map(drop)
+        }
         Err(
             lost @ Failure::NetworkAlreadyExists {
                 left_behind: None, ..
@@ -829,12 +876,13 @@ impl SessionOwnerKey {
 /// A fresh owner key written to the network's owner key file, or the key that file already holds.
 fn new_or_left_owner_key(
     network: &Handle,
+    alone: &LockedDirectory,
     directories: &KeptDirectories,
     filesystem: &impl NetworkFilesystem,
     fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
 ) -> Result<SessionOwnerKey, Failure> {
     let owner = generate_secret_key(fill_from_secure_source);
-    match write_owner_key(network, &owner, directories, filesystem)? {
+    match write_owner_key(network, &owner, alone, directories, filesystem)? {
         OwnerKeyWrite::Written => Ok(SessionOwnerKey::Written(owner)),
         OwnerKeyWrite::AlreadyThere => {
             owner_key(network, directories, filesystem).map(SessionOwnerKey::Found)
@@ -873,22 +921,33 @@ fn run_command(
     sources: &NetworkSources<'_>,
     filesystem: &impl NetworkFilesystem,
     fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
-    now_unix_seconds: u64,
     result: &mut impl Write,
     record: &mut impl Write,
 ) -> Result<(), Failure> {
     let directories = sources.directories;
     match command {
-        JudgedCommand::Create(to_create) => {
-            create_network(&to_create, directories, filesystem, fill_from_secure_source)?;
+        JudgedCommand::Create { to_create, alone } => {
+            create_network(
+                &to_create,
+                &alone,
+                directories,
+                filesystem,
+                fill_from_secure_source,
+            )?;
             write_network_created_line(record, to_create.network)
         }
-        JudgedCommand::AddHost { network, host_line } => add_host(
+        JudgedCommand::AddHost {
             network,
             host_line,
+            alone,
+            now,
+        } => add_host(
+            network,
+            host_line,
+            &alone,
             directories,
             filesystem,
-            now_unix_seconds,
+            now,
             record,
         ),
         JudgedCommand::ShowInvitation { network } => {
@@ -900,15 +959,23 @@ fn run_command(
         JudgedCommand::Certify { network, host_line } => {
             certify_host(network, host_line, directories, filesystem, result)
         }
-        JudgedCommand::Join(to_join) => join_network(&to_join, sources, filesystem, record),
-        JudgedCommand::PrepareHost { network, domain } => {
+        JudgedCommand::Join { to_join, alone } => {
+            join_network(&to_join, &alone, sources, filesystem, record)
+        }
+        JudgedCommand::PrepareHost {
+            network,
+            domain,
+            alone,
+            now,
+        } => {
             let (setup, added) = add_prepared_host(
                 network,
                 domain,
+                alone,
                 sources,
                 filesystem,
                 fill_from_secure_source,
-                now_unix_seconds,
+                now,
             )?;
             let left_to_do = left_to_do_for(network, &setup, added.as_ref());
             write_setup_line(&setup, added, filesystem, result)?;
@@ -949,21 +1016,25 @@ impl<'typed> NetworkToCreate<'typed> {
 /// Creates the owner key and the configuration of a new network, removing the owner key when the configuration cannot be written, unless a session completed the network with it.
 fn create_network(
     NetworkToCreate { network }: &NetworkToCreate<'_>,
+    alone: &LockedDirectory,
     directories: &KeptDirectories,
     filesystem: &impl NetworkFilesystem,
     mut fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
 ) -> Result<(), Failure> {
     let config_file = directories.network_config_file(network);
     let owner_key_file = directories.owner_key_file(network);
-    create_parent_directory(filesystem, &config_file)?;
     let owner = generate_secret_key(&mut fill_from_secure_source);
-    match write_owner_key(network, &owner, directories, filesystem)? {
+    match write_owner_key(network, &owner, alone, directories, filesystem)? {
         OwnerKeyWrite::Written => {}
-        OwnerKeyWrite::AlreadyThere => return Err(owner_key_alone(network, owner_key_file)),
+        OwnerKeyWrite::AlreadyThere => {
+            refuse_existing_network(filesystem, network, &config_file)?;
+            return Err(owner_key_alone(network, owner_key_file));
+        }
     }
     write_new_network_config(
         network,
         &owner,
+        alone,
         &config_file,
         filesystem,
         fill_from_secure_source,
@@ -974,7 +1045,7 @@ fn create_network(
         }
         let failure = remove_owner_key_after(filesystem, &owner_key_file, failure);
         if names_owner(&config_file, &owner, filesystem) == Some(true) {
-            write_owner_key(network, &owner, directories, filesystem)
+            write_owner_key(network, &owner, alone, directories, filesystem)
                 .err()
                 .unwrap_or(failure)
         } else {
@@ -995,11 +1066,13 @@ enum OwnerKeyWrite {
 fn write_owner_key(
     network: &Handle,
     owner: &SecretKey,
+    alone: &LockedDirectory,
     directories: &KeptDirectories,
     filesystem: &impl NetworkFilesystem,
 ) -> Result<OwnerKeyWrite, Failure> {
     match write_new_owner_only_file(
         filesystem,
+        alone,
         network,
         &directories.owner_key_file(network),
         StandingFile::OwnerKeyAlone,
@@ -1068,6 +1141,7 @@ fn owner_key_of_the_network(
 fn write_new_network_config(
     network: &Handle,
     owner: &SecretKey,
+    alone: &LockedDirectory,
     config_file: &Path,
     filesystem: &impl NetworkFilesystem,
     fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
@@ -1075,6 +1149,7 @@ fn write_new_network_config(
     let text = new_network_text(&owner.public(), config_file, fill_from_secure_source)?;
     write_new_owner_only_file(
         filesystem,
+        alone,
         network,
         config_file,
         StandingFile::Configuration,
@@ -1143,21 +1218,10 @@ fn owner_key_alone(network: &Handle, owner_key_file: PathBuf) -> Failure {
     }
 }
 
-/// Creates the private directory that holds the file, none for a file with no parent.
-pub fn create_parent_directory(
-    filesystem: &impl NetworkFilesystem,
-    file: &Path,
-) -> Result<(), Failure> {
-    file.parent().map_or(Ok(()), |parent| {
-        filesystem
-            .create_private_directory(parent)
-            .map_err(io_failure(parent))
-    })
-}
-
-/// Writes a new owner-only file, an existing one being the standing file told, of a network that already exists.
+/// Writes a new owner-only file while the lock on the networks' directory is held, an existing one being the standing file told, of a network that already exists.
 fn write_new_owner_only_file(
     filesystem: &impl NetworkFilesystem,
+    _alone: &LockedDirectory,
     network: &Handle,
     path: &Path,
     standing: impl FnOnce(PathBuf) -> StandingFile,
@@ -1227,12 +1291,13 @@ fn join_network(
         config,
         stands_beside_local,
     }: &NetworkToJoin,
+    alone: &LockedDirectory,
     sources: &NetworkSources<'_>,
     filesystem: &impl NetworkFilesystem,
     record: &mut impl Write,
 ) -> Result<(), Failure> {
     let config_file = sources.directories.network_config_file(network);
-    write_new_network_file(network, config, &config_file, filesystem)?;
+    write_new_network_file(network, config, alone, &config_file, filesystem)?;
     if *stands_beside_local && sources.handed.invitation.is_none() {
         write_joined_beside_local_line(record, network)
     } else {
@@ -1255,17 +1320,18 @@ fn write_joined_beside_local_line(
     .map_err(Failure::Output)
 }
 
-/// Writes the configuration whole as the file of a network that has none here, making the file's directory.
+/// Writes the configuration whole as the file of a network that has none here.
 fn write_new_network_file(
     network: &Handle,
     config: &NetworkConfig,
+    alone: &LockedDirectory,
     config_file: &Path,
     filesystem: &impl NetworkFilesystem,
 ) -> Result<(), Failure> {
     let text = config.validated_text(config_file)?;
-    create_parent_directory(filesystem, config_file)?;
     write_new_owner_only_file(
         filesystem,
+        alone,
         network,
         config_file,
         StandingFile::Configuration,
@@ -1277,20 +1343,22 @@ fn write_new_network_file(
 fn add_host(
     network: &Handle,
     host_line: &HostAddr,
+    alone: &LockedDirectory,
     directories: &KeptDirectories,
     filesystem: &impl NetworkFilesystem,
-    now_unix_seconds: u64,
+    now: UnixSeconds,
     record: &mut impl Write,
 ) -> Result<(), Failure> {
     let (config_file, mut config) = load_configured_network(network, directories, filesystem)?;
     let added = configured_host(host_line)?;
     let is_first_host = config.hosts.is_empty();
-    let change = record_host(&mut config, added, now_unix_seconds);
+    let change = record_host(&mut config, added, now);
     rewrite(
         &config,
+        alone,
         filesystem,
         &config_file,
-        now_unix_seconds,
+        now,
         COMMAND_LOCK_WAIT,
     )?;
     match change {
@@ -1383,9 +1451,7 @@ pub fn load_configured_network(
     match network_read(&config_file, filesystem) {
         Ok(config) => Ok((config_file, config)),
         Err(NetworkFileError::Read { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
-            Err(Failure::NetworkNotConfigured {
-                network: network.clone(),
-            })
+            Err(not_configured(network))
         }
         Err(refusal) => Err(refusal.into()),
     }

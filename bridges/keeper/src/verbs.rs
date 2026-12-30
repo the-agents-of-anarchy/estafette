@@ -32,7 +32,7 @@ use crate::network_file::{
     LEARNED_HOST_EXPIRY_DAYS, NetworkFileError, network_in_text, require_keys_are_keys, why_unread,
 };
 use crate::place::{
-    FirstNetwork, PlaceForAMember, cards_seen_alone, keep_cards, keep_network, members_of,
+    PlaceForAMember, cards_seen_alone, first_network, keep_cards, keep_network, members_of,
 };
 use crate::refusal::{Reader, Refusal};
 
@@ -300,7 +300,7 @@ fn checked(
     let checking = run_on_what_the_keeper_keeps(
         &machine.named,
         cards_seen_alone(found, machine),
-        || FirstNetwork::looked_for(machine, machine.locking.waiting_for_nobody()).map(drop),
+        || first_network::require_can_be_made(machine),
         &machine.directories,
         &machine.filesystem,
         &machine.clock,
@@ -401,16 +401,20 @@ fn print(text: &str, output: &mut impl Write) -> Result<(), Refusal> {
 
 /// The text of the network's file after a line with its name, `local` being made where none is here, refused where it is no network's and where an invitation alone names the network.
 fn network_text(worked_on: WorkedOn, machine: &Machine) -> Result<String, Refusal> {
-    let network = match worked_on {
-        WorkedOn::Standing(network) => network,
-        WorkedOn::InvitedOnly(invited) => return Err(Refusal::InvitedAndNotHere(invited)),
-        WorkedOn::NoneYet => FirstNetwork::looked_for(machine, machine.locking)?.made()?,
-    };
-    let file = machine.directories.network_config_file(&network);
+    match worked_on {
+        WorkedOn::Standing(network) => text_of_network(&network, machine),
+        WorkedOn::InvitedOnly(invited) => Err(Refusal::InvitedAndNotHere(invited)),
+        WorkedOn::NoneYet => first_network::told(machine),
+    }
+}
+
+/// The text of the file of the network, which stands here, after a line with its name.
+pub fn text_of_network(network: &Handle, machine: &Machine) -> Result<String, Refusal> {
+    let file = machine.directories.network_config_file(network);
     let text = machine
         .filesystem
         .read_text(&file)
         .map_err(|source| why_unread(&file, source, &machine.filesystem))?;
     network_in_text(&file, &text)?;
-    Ok(text_that_names(&network, &text))
+    Ok(text_that_names(network, &text))
 }

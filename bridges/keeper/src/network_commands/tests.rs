@@ -13,7 +13,7 @@ use clap::Parser;
 use data_encoding::HEXLOWER;
 use estafette::config::{Host, HostOrigin, NetworkConfig, UnixMillis};
 use estafette::crypto::{KEY_LEN, NetworkSecret};
-use estafette::dirs::{DirectoryFilesystem, OperatingSystemFilesystem};
+use estafette::dirs::OperatingSystemFilesystem;
 use estafette::handle::Handle;
 use estafette::invite::{parse_invitation, render_host_line, render_invitation};
 use estafette::keys::{parse_secret_key, render_public_key};
@@ -25,10 +25,11 @@ use iroh::SecretKey;
 use super::*;
 use crate::cards::CardRegistryReader;
 use crate::in_the_way::FileTextReader;
-use crate::kept_directories::{EVERY_BASE_NEEDED, KeeperFilesystem, KeptDirectories};
+use crate::kept_directories::{EVERY_BASE_NEEDED, KeptDirectories};
 use crate::network_file::clock_moved_by_pauses::{ClockMovedByPauses, SPEC_COMMAND_WAIT};
 use crate::network_file::{
     BlockingClock, COMMAND_LOCK_WAIT, OwnNetworkText, StandingNetworkFiles, network_read, rewrite,
+    shared_lock,
 };
 
 const OWNER_ONLY_FILE_MODE: u32 = 0o600;
@@ -104,22 +105,6 @@ impl io::Write for Unwritable {
 struct ReplacesOnce {
     filesystem: OperatingSystemFilesystem,
     replaced: Cell<bool>,
-}
-
-impl DirectoryFilesystem for ReplacesOnce {
-    fn create_private_directory(&self, path: &Path) -> io::Result<()> {
-        self.filesystem.create_private_directory(path)
-    }
-
-    fn user_id(&self) -> u32 {
-        self.filesystem.user_id()
-    }
-}
-
-impl KeeperFilesystem for ReplacesOnce {
-    fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
-        self.filesystem.whole_path(path)
-    }
 }
 
 impl FileTextReader for ReplacesOnce {
@@ -199,7 +184,7 @@ fn host_from_one_line_decision_1_a_host_that_cannot_be_taken_out_again_is_named_
 
     let config_file = machine.config_file(NETWORK);
     assert_eq!(
-        refusal.to_string(),
+        refusal,
         format!(
             "cannot write the setup line: {RESULT_REFUSAL}; the host with the relay {PREPARED_RELAY} still stands in {}, its key lost, because the file could not be rewritten: {}: {REPLACE_REFUSAL}; remove its entry from the file",
             config_file.display(),
@@ -212,22 +197,6 @@ const TEMPORARY_REMOVAL_REFUSAL: &str = "the removal was refused by the test";
 
 struct OwnerKeyNameTakenAndTemporaryUnremovable {
     filesystem: OperatingSystemFilesystem,
-}
-
-impl DirectoryFilesystem for OwnerKeyNameTakenAndTemporaryUnremovable {
-    fn create_private_directory(&self, path: &Path) -> io::Result<()> {
-        self.filesystem.create_private_directory(path)
-    }
-
-    fn user_id(&self) -> u32 {
-        self.filesystem.user_id()
-    }
-}
-
-impl KeeperFilesystem for OwnerKeyNameTakenAndTemporaryUnremovable {
-    fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
-        self.filesystem.whole_path(path)
-    }
 }
 
 impl FileTextReader for OwnerKeyNameTakenAndTemporaryUnremovable {
@@ -321,7 +290,7 @@ fn spec_3_13_create_network_names_the_temporary_file_it_left_behind_when_the_own
     .unwrap_err();
 
     assert_eq!(
-        refusal.to_string(),
+        refusal,
         format!(
             "{}; {} was left behind: {TEMPORARY_REMOVAL_REFUSAL}",
             lone_owner_key_refusal(&machine, NETWORK),
@@ -333,22 +302,6 @@ fn spec_3_13_create_network_names_the_temporary_file_it_left_behind_when_the_own
 struct ConfigWriteBlockedAfterOwnerKey {
     config_file: PathBuf,
     filesystem: OperatingSystemFilesystem,
-}
-
-impl DirectoryFilesystem for ConfigWriteBlockedAfterOwnerKey {
-    fn create_private_directory(&self, path: &Path) -> io::Result<()> {
-        self.filesystem.create_private_directory(path)
-    }
-
-    fn user_id(&self) -> u32 {
-        self.filesystem.user_id()
-    }
-}
-
-impl KeeperFilesystem for ConfigWriteBlockedAfterOwnerKey {
-    fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
-        self.filesystem.whole_path(path)
-    }
 }
 
 impl FileTextReader for ConfigWriteBlockedAfterOwnerKey {
@@ -408,28 +361,71 @@ fn environment_of(machine: &Machine) -> impl Fn(Variable) -> Option<OsString> {
     }
 }
 
-/// Runs the command as it is typed to estafette on the machine, whose random source gives the one byte and whose clock reads so many seconds.
-fn run_in(
+/// The date of so many seconds since the Unix epoch.
+fn date(seconds: u64) -> UnixSeconds {
+    UnixSeconds::at(
+        UNIX_EPOCH
+            .checked_add(Duration::from_secs(seconds))
+            .unwrap(),
+    )
+    .unwrap_or_else(|refusal| panic!("{refusal}"))
+}
+
+/// The command judged on the files of the machine, whose clock reads so many seconds.
+fn judged_on<'typed>(
     machine: &Machine,
-    command: &NetworkCommand,
-    filesystem: &(impl NetworkFilesystem + KeeperFilesystem),
-    random_byte: u8,
+    command: &'typed NetworkCommand,
     clock_reads_seconds: u64,
+) -> Result<JudgedCommand<'typed>, String> {
+    let filesystem =
+        OperatingSystemFilesystem::of_this_process().map_err(|unknown| unknown.to_string())?;
+    let locking = Locking {
+        open: |directory| fs::File::open(directory),
+        lock: fs::File::lock,
+    };
+    JudgedCommand::of(
+        command,
+        date(clock_reads_seconds),
+        &directories_of(machine),
+        filesystem,
+        locking,
+    )
+    .map_err(|refusal| refusal.to_string())
+}
+
+/// Runs the command that was judged on the machine, whose random source gives the one byte.
+fn run_judged(
+    machine: &Machine,
+    judged: JudgedCommand<'_>,
+    filesystem: &impl NetworkFilesystem,
+    random_byte: u8,
     result: &mut impl Write,
-) -> Result<(), NetworkCommandError> {
-    let directories = directories_of_typed(environment_of(machine), filesystem)?;
+) -> Result<(), String> {
     run_typed(
-        JudgedCommand::of(command, &directories, filesystem)?,
+        judged,
         environment_of(machine),
         MachineAtHand {
-            directories: &directories,
+            directories: &directories_of(machine),
             filesystem,
             fill_from_secure_source: |bytes: &mut [u8; KEY_LEN]| bytes.fill(random_byte),
-            now_unix_seconds: clock_reads_seconds,
         },
         result,
         &mut Vec::new(),
     )
+    .map_err(|refusal| refusal.to_string())
+}
+
+/// Judges the command on the files of the machine and runs it through the filesystem.
+fn run_in(
+    machine: &Machine,
+    command: &NetworkCommand,
+    filesystem: &impl NetworkFilesystem,
+    random_byte: u8,
+    clock_reads_seconds: u64,
+    result: &mut impl Write,
+) -> Result<(), String> {
+    let judged = judged_on(machine, command, clock_reads_seconds)?;
+    run_judged(machine, judged, filesystem, random_byte, result)
 }
 
 fn directories_of(machine: &Machine) -> KeptDirectories {
@@ -441,10 +437,7 @@ fn directories_of(machine: &Machine) -> KeptDirectories {
     .unwrap()
 }
 
-fn create_network_through(
-    machine: &Machine,
-    filesystem: &(impl NetworkFilesystem + KeeperFilesystem),
-) -> bool {
+fn create_network_through(machine: &Machine, filesystem: &impl NetworkFilesystem) -> bool {
     run_in(
         machine,
         &NetworkCommand::Create {
@@ -458,98 +451,69 @@ fn create_network_through(
     .is_ok()
 }
 
-struct ExistenceTestMissesTheFile {
-    filesystem: OperatingSystemFilesystem,
-}
-
-impl DirectoryFilesystem for ExistenceTestMissesTheFile {
-    fn create_private_directory(&self, path: &Path) -> io::Result<()> {
-        self.filesystem.create_private_directory(path)
-    }
-
-    fn user_id(&self) -> u32 {
-        self.filesystem.user_id()
-    }
-}
-
-impl KeeperFilesystem for ExistenceTestMissesTheFile {
-    fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
-        self.filesystem.whole_path(path)
-    }
-}
-
-impl FileTextReader for ExistenceTestMissesTheFile {
-    fn read_text(&self, path: &Path) -> io::Result<String> {
-        self.filesystem.read_text(path)
-    }
-
-    fn path_exists(&self, _path: &Path) -> io::Result<bool> {
-        Ok(false)
-    }
-
-    fn is_a_link(&self, path: &Path) -> bool {
-        self.filesystem.is_a_link(path)
-    }
-}
-
-impl StandingNetworkFiles for ExistenceTestMissesTheFile {
-    type Lock = fs::File;
-
-    fn lock_clock(&self) -> &dyn BlockingClock {
-        self.filesystem.lock_clock()
-    }
-
-    fn try_lock_network_file(&self, config_file: &Path) -> io::Result<Option<fs::File>> {
-        self.filesystem.try_lock_network_file(config_file)
-    }
-
-    fn replace_file(
-        &self,
-        path: &Path,
-        replacement: &OwnNetworkText,
-        locked: &fs::File,
-    ) -> io::Result<bool> {
-        self.filesystem.replace_file(path, replacement, locked)
-    }
-}
-
-impl NetworkFilesystem for ExistenceTestMissesTheFile {
-    fn create_new_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()> {
-        self.filesystem.create_new_owner_only_file(path, contents)
-    }
-
-    fn remove_file(&self, path: &Path) -> io::Result<()> {
-        self.filesystem.remove_file(path)
-    }
-}
-
-/// Spec 3.13: join refuses a network already configured here, also when the configuration appears between its existence test and its write.
+/// Spec 3.13: join refuses a network already configured here, also when the configuration appears between the look at its name and its write.
 #[test]
-fn spec_3_13_a_join_whose_configuration_appeared_after_the_existence_test_keeps_that_configuration()
-{
+fn spec_3_13_a_join_whose_configuration_appeared_after_the_look_at_its_name_keeps_that_configuration()
+ {
     let invitation = invitation_to(NETWORK, "join-race-owner");
     let member_machine = Machine::fresh("join-race-member");
-    type_to_the_keeper(&member_machine, &["create", NETWORK]);
-    let config_before = fs::read_to_string(member_machine.config_file(NETWORK)).unwrap();
+    let joining = NetworkCommand::Join {
+        invitation: parse_invitation(&invitation).unwrap(),
+    };
 
-    let joined = run_in(
-        &member_machine,
-        &NetworkCommand::Join {
-            invitation: parse_invitation(&invitation).unwrap(),
-        },
-        &ExistenceTestMissesTheFile {
-            filesystem: OperatingSystemFilesystem::of_this_process().unwrap(),
-        },
+    let refusal = refused_beside_a_network_that_came_after_the_look(&member_machine, &joining);
+
+    assert_eq!(refusal, existing_network_refusal(&member_machine, NETWORK));
+}
+
+/// A create too tells of a whole network that another program put here after the look, and not of its owner key alone.
+#[test]
+fn spec_3_13_a_create_whose_network_appeared_after_the_look_at_its_name_tells_of_the_whole_network()
+{
+    let machine = Machine::fresh("create-race");
+    let creating = NetworkCommand::Create {
+        network: NETWORK.parse().unwrap(),
+    };
+
+    let refusal = refused_beside_a_network_that_came_after_the_look(&machine, &creating);
+
+    assert_eq!(refusal, existing_network_refusal(&machine, NETWORK));
+}
+
+/// The refusal of the command once another program has put a whole network of its name on the machine after the command was judged, which leaves both files as they came.
+#[track_caller]
+fn refused_beside_a_network_that_came_after_the_look(
+    machine: &Machine,
+    command: &NetworkCommand,
+) -> String {
+    let maker = Machine::fresh("race-maker");
+    type_to_the_keeper(&maker, &["create", NETWORK]);
+    let judged = judged_on(machine, command, CLOCK_READS_SECONDS).unwrap();
+    let files = [
+        (maker.config_file(NETWORK), machine.config_file(NETWORK)),
+        (
+            maker.owner_key_file(NETWORK),
+            machine.owner_key_file(NETWORK),
+        ),
+    ];
+    for (made, came) in &files {
+        fs::copy(made, came).unwrap();
+    }
+
+    let refusal = run_judged(
+        machine,
+        judged,
+        &OperatingSystemFilesystem::of_this_process().unwrap(),
         RANDOM_BYTE,
-        CLOCK_READS_SECONDS,
         &mut Vec::new(),
-    );
+    )
+    .unwrap_err();
 
-    assert!(joined.is_err());
-    assert_eq!(
-        fs::read_to_string(member_machine.config_file(NETWORK)).unwrap(),
-        config_before
-    );
+    for (made, came) in &files {
+        let is_as_it_came = fs::read(made).unwrap() == fs::read(came).unwrap();
+        assert!(is_as_it_came, "{}", came.display());
+    }
+    refusal
 }
 
 const OLD_RELAY: &str = "https://old-relay.example/";
@@ -587,9 +551,10 @@ fn machine_holding_the_host(
     });
     rewrite(
         &config,
+        &shared_lock(),
         &OperatingSystemFilesystem::of_this_process().unwrap(),
         &config_file,
-        HEARD_TS_SECONDS,
+        date(HEARD_TS_SECONDS),
         COMMAND_LOCK_WAIT,
     )
     .unwrap();
@@ -629,9 +594,10 @@ fn host_behind_a_proxy_decision_8_a_session_holding_the_ts_the_file_held_does_no
         .unwrap();
         rewrite(
             &held_by_a_session,
+            &shared_lock(),
             &OperatingSystemFilesystem::of_this_process().unwrap(),
             &config_file,
-            ADDED_AT_SECONDS,
+            date(ADDED_AT_SECONDS),
             COMMAND_LOCK_WAIT,
         )
         .unwrap();
@@ -712,22 +678,6 @@ struct SessionStartsOnceTheOwnerKeyIsWritten<'machine> {
     filesystem: OperatingSystemFilesystem,
 }
 
-impl DirectoryFilesystem for SessionStartsOnceTheOwnerKeyIsWritten<'_> {
-    fn create_private_directory(&self, path: &Path) -> io::Result<()> {
-        self.filesystem.create_private_directory(path)
-    }
-
-    fn user_id(&self) -> u32 {
-        self.filesystem.user_id()
-    }
-}
-
-impl KeeperFilesystem for SessionStartsOnceTheOwnerKeyIsWritten<'_> {
-    fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
-        self.filesystem.whole_path(path)
-    }
-}
-
 impl FileTextReader for SessionStartsOnceTheOwnerKeyIsWritten<'_> {
     fn read_text(&self, path: &Path) -> io::Result<String> {
         self.filesystem.read_text(path)
@@ -799,10 +749,7 @@ fn network_on_one_machine_decision_9_a_create_whose_network_a_session_made_meanw
     )
     .unwrap_err();
 
-    assert_eq!(
-        refusal.to_string(),
-        existing_network_refusal(&machine, LOCAL)
-    );
+    assert_eq!(refusal, existing_network_refusal(&machine, LOCAL));
     let config = network_in(&machine.config_file(LOCAL));
     assert!(
         config.secret == HEXLOWER.encode(&[SESSION_FILL; 32]),
@@ -875,22 +822,6 @@ impl TurnTaking<'_> {
             .unwrap_or_else(PoisonError::into_inner)
             .recv_timeout(NEXT_STEP_WITHIN)
             .expect("no turn was given");
-    }
-}
-
-impl DirectoryFilesystem for TurnTaking<'_> {
-    fn create_private_directory(&self, _path: &Path) -> io::Result<()> {
-        Ok(())
-    }
-
-    fn user_id(&self) -> u32 {
-        0
-    }
-}
-
-impl KeeperFilesystem for TurnTaking<'_> {
-    fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
-        Ok(path.to_path_buf())
     }
 }
 
@@ -1074,6 +1005,7 @@ fn network_made_by_a_session(
     }
     create_network_unless_another_session_does(
         &Handle::local_network(),
+        &shared_lock(),
         directories,
         filesystem,
         |bytes| bytes.fill(SESSION_FILL),
@@ -1124,14 +1056,10 @@ fn network_on_one_machine_decision_9_a_session_that_cannot_write_the_networks_fi
 
 #[test]
 fn spec_3_13_a_network_command_is_dated_by_no_clock_before_the_unix_epoch() {
-    let refusal = unix_seconds_at(UNIX_EPOCH - Duration::from_secs(1)).unwrap_err();
+    let refusal = UnixSeconds::at(UNIX_EPOCH - Duration::from_secs(1)).unwrap_err();
 
     assert!(refusal.to_string().starts_with("the system clock reads"));
-    assert_eq!(u8::from(refusal.exit_status()), 1);
-    assert_eq!(
-        unix_seconds_at(UNIX_EPOCH + Duration::from_secs(1)).unwrap(),
-        1
-    );
+    assert!(UnixSeconds::at(UNIX_EPOCH).is_ok());
 }
 
 /// Runs one network command as a person does.
@@ -1294,22 +1222,6 @@ impl<'a> WatchedDisk<'a> {
     }
 }
 
-impl DirectoryFilesystem for WatchedDisk<'_> {
-    fn create_private_directory(&self, path: &Path) -> io::Result<()> {
-        self.filesystem.create_private_directory(path)
-    }
-
-    fn user_id(&self) -> u32 {
-        self.filesystem.user_id()
-    }
-}
-
-impl KeeperFilesystem for WatchedDisk<'_> {
-    fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
-        self.filesystem.whole_path(path)
-    }
-}
-
 impl FileTextReader for WatchedDisk<'_> {
     fn read_text(&self, path: &Path) -> io::Result<String> {
         self.filesystem.read_text(path)
@@ -1370,7 +1282,7 @@ impl NetworkFilesystem for WatchedDisk<'_> {
 /// Runs one network command on the machine through the disk, returning what it printed, or why it failed.
 fn run_typed_through(
     machine: &Machine,
-    disk: &(impl NetworkFilesystem + KeeperFilesystem),
+    disk: &impl NetworkFilesystem,
     arguments: &[&str],
     result: &mut impl io::Write,
 ) -> Result<(), String> {
@@ -1378,16 +1290,11 @@ fn run_typed_through(
         .map_err(|refusal| refusal.to_string())?
         .command;
     run_in(machine, &command, disk, 5, ADDED_AT_SECONDS, result)
-        .map_err(|refusal| refusal.to_string())
 }
 
 /// The line a command printed on the machine through the disk.
 #[track_caller]
-fn line_of(
-    machine: &Machine,
-    disk: &(impl NetworkFilesystem + KeeperFilesystem),
-    arguments: &[&str],
-) -> String {
+fn line_of(machine: &Machine, disk: &impl NetworkFilesystem, arguments: &[&str]) -> String {
     let mut printed = Vec::new();
     run_typed_through(machine, disk, arguments, &mut printed).unwrap();
     String::from_utf8(printed).unwrap().trim_end().to_owned()

@@ -971,10 +971,15 @@ pub(super) fn with_an_owner_of_no_key(network: &NetworkConfig) -> String {
     )
 }
 
-/// The text of the network with a host whose id is 32 bytes that are no public key.
+/// The text of the network with a sound host and, after it, one whose id is 32 bytes that are no public key.
 pub(super) fn with_a_host_of_no_key(network: &NetworkConfig) -> String {
-    let id = render_public_key(&SecretKey::from_bytes(&[1; KEY_LEN]).public());
-    text_with_hosts(network, &[host(1, "cellar", 1)]).replace(&id, &digits_of_no_key())
+    let text = text_with_hosts(network, &[host(1, "cellar", 1), host(2, "attic", 1)]);
+    let last = [1, 2]
+        .map(|seed| render_public_key(&SecretKey::from_bytes(&[seed; KEY_LEN]).public()))
+        .into_iter()
+        .max_by_key(|id| text.find(id))
+        .unwrap();
+    text.replace(&last, &digits_of_no_key())
 }
 
 #[test]

@@ -17,16 +17,6 @@ pub struct Locking {
     pub lock: fn(&File) -> io::Result<()>,
 }
 
-impl Locking {
-    /// The same directories opened, their locks neither waited for nor taken, for a look that nobody follows by a making.
-    pub fn waiting_for_nobody(self) -> Self {
-        Self {
-            lock: |_opened| Ok(()),
-            ..self
-        }
-    }
-}
-
 /// A directory that no other keeper writes in while the value lives.
 pub struct LockedDirectory {
     _locked: File,
@@ -90,43 +80,61 @@ pub trait DirectoryWanted {
 }
 
 /// A directory that one look found to take the new file, the only way to its making.
-pub struct FreeDirectory<Wanted> {
+pub struct FreeDirectory<'look, Wanted, Names> {
     wanted: Wanted,
-    /// The lock, held since the look, where the directory stood then.
-    standing: Option<LockedDirectory>,
+    look_at_the_names: Box<dyn Fn() -> Result<Names, Refusal> + 'look>,
+    /// The lock and what was found under it, where the directory stood at the look.
+    standing: Option<(LockedDirectory, Names)>,
     filesystem: OperatingSystemFilesystem,
     locking: Locking,
 }
 
-impl<Wanted: DirectoryWanted> FreeDirectory<Wanted> {
-    /// Refuses the directories that the disk does not take, the names that are not free and the file, and makes nothing.
+impl<'look, Wanted: DirectoryWanted, Names> FreeDirectory<'look, Wanted, Names> {
+    /// Refuses the directories that the disk does not take, what the look at the names refuses and the file, and makes nothing.
     pub fn looked_for(
         wanted: Wanted,
         filesystem: OperatingSystemFilesystem,
         locking: Locking,
-        require_the_names_are_free: impl FnOnce() -> Result<(), Refusal>,
+        look_at_the_names: impl Fn() -> Result<Names, Refusal> + 'look,
     ) -> Result<Self, Refusal> {
         let look = LookingAlone(filesystem);
         wanted.make(&look)?;
-        let standing = LockedDirectory::if_it_stands(wanted.path(), locking)?;
-        require_the_names_are_free()?;
+        let locked = LockedDirectory::if_it_stands(wanted.path(), locking)?;
+        let names = look_at_the_names()?;
         look.require_an_entry_is_taken_in(wanted.path())
             .map_err(|source| wanted.takes_no_file(source))?;
         Ok(Self {
             wanted,
-            standing,
+            look_at_the_names: Box::new(look_at_the_names),
+            standing: locked.map(|locked| (locked, names)),
             filesystem,
             locking,
         })
     }
 
-    /// Makes the directories that are missing and holds the lock on the last.
-    pub fn made(self) -> Result<LockedDirectory, Refusal> {
+    /// Refuses what `looked_for` refuses, and neither waits for a lock nor leaves anything to make the directory by.
+    pub fn require_one_can_be_made(
+        wanted: Wanted,
+        filesystem: OperatingSystemFilesystem,
+        locking: Locking,
+        look_at_the_names: impl Fn() -> Result<Names, Refusal> + 'look,
+    ) -> Result<(), Refusal> {
+        let waiting_for_nobody = Locking {
+            lock: |_opened| Ok(()),
+            ..locking
+        };
+        Self::looked_for(wanted, filesystem, waiting_for_nobody, look_at_the_names).map(drop)
+    }
+
+    /// Makes the directories that are missing, and gives the lock on the last with what the look at the names finds under it.
+    pub fn made(self) -> Result<(LockedDirectory, Names), Refusal> {
         self.wanted.make(&self.filesystem)?;
-        match self.standing {
-            Some(locked) => Ok(locked),
-            None => LockedDirectory::of(self.wanted.path(), self.locking),
+        if let Some(standing) = self.standing {
+            return Ok(standing);
         }
+        let locked = LockedDirectory::of(self.wanted.path(), self.locking)?;
+        let names = (self.look_at_the_names)()?;
+        Ok((locked, names))
     }
 }
 
