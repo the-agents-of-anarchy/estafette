@@ -6035,18 +6035,23 @@ pub mod tests {
         }
     }
 
-    /// Without `serve`, which a server outlives only where its caller goes on past it.
-    #[tokio::test]
-    async fn the_server_says_point_2_a_client_that_follows_a_server_keeps_neither_it_nor_its_socket()
-     {
-        let machine = Machine::new("followed-and-dropped");
-        let (start, effects) = start_of(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
+    /// A server of the plan that tells the clients of its socket whose it is, held by the test alone, since `serve` takes the node out of a session before it lets the server go.
+    fn server_held_alone(machine: &Machine, plan: ServerPlan) -> Arc<Server> {
+        let (start, effects) = start_of(machine, plan);
         let session = Arc::new(Session::new(
             Arc::clone(&effects.node.report),
             Arc::clone(&effects.node.monotonic),
         ));
         let server = Arc::new(Server::new(session, start, effects));
         server.effects.node.inbox.tell_whose_by(&server);
+        server
+    }
+
+    /// The first line of a client that follows the first server of the machine, which is dropped then and must leave neither the client's connection nor its socket behind.
+    async fn told_before_the_drop_that_ends_all_of(
+        server: Arc<Server>,
+        machine: &Machine,
+    ) -> Value {
         let socket = machine.directories().inbox_socket_file(FIRST_PROCESS_ID);
         let mut following = BufReader::new(tokio::net::UnixStream::connect(&socket).await.unwrap());
         following
@@ -6054,7 +6059,7 @@ pub mod tests {
             .await
             .unwrap();
         let mut told = String::new();
-        let first = answered_within(
+        answered_within(
             RESPONSE_WAIT,
             "line of whose the server is",
             following.read_line(&mut told),
@@ -6064,18 +6069,65 @@ pub mod tests {
         .unwrap();
 
         drop(server);
-        let past_the_server = answered_within(
+        let mut past_the_server = String::new();
+        answered_within(
             RESPONSE_WAIT,
             "end of the connection",
-            following.read_line(&mut told),
+            following.read_line(&mut past_the_server),
         )
         .await
         .or_fail_the_test()
         .unwrap();
 
-        assert_ne!(first, 0);
-        assert_eq!(past_the_server, 0, "{told}");
+        assert_eq!(past_the_server, "");
         assert!(!socket.exists(), "{} stayed", socket.display());
+        serde_json::from_str(&told).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_server_says_point_2_a_client_that_follows_a_server_that_never_joined_keeps_neither_it_nor_its_socket()
+     {
+        let machine = Machine::new("dropped-unjoined");
+        let server = server_held_alone(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
+
+        let told = told_before_the_drop_that_ends_all_of(server, &machine).await;
+
+        assert_eq!(told["not_joined"], told_to_join_first()["message"]);
+    }
+
+    #[tokio::test]
+    async fn the_server_says_point_2_a_client_that_follows_a_server_that_joined_keeps_neither_it_nor_its_node_nor_its_socket()
+     {
+        let _slot = node_slot().await;
+        let ServerPolledByTheTest {
+            machine,
+            server,
+            _bob,
+            later: _later,
+            ..
+        } = ServerPolledByTheTest::joined("dropped-joined").await;
+
+        let told = told_before_the_drop_that_ends_all_of(server, &machine).await;
+
+        assert_eq!(told, json!({ "name": "amy", "network": NETWORK }));
+    }
+
+    #[tokio::test]
+    async fn the_server_says_point_2_a_client_that_follows_a_server_that_left_to_a_later_one_of_its_key_keeps_neither_it_nor_its_node_nor_its_socket()
+     {
+        let _slot = node_slot().await;
+        let ServerPolledByTheTest {
+            machine,
+            server,
+            _bob,
+            mut later,
+            ..
+        } = ServerPolledByTheTest::joined("dropped-superseded").await;
+        later.takes_over().await;
+
+        let told = told_before_the_drop_that_ends_all_of(server, &machine).await;
+
+        assert_eq!(told["not_joined"], json!(SPEC_SUPERSEDED));
     }
 
     #[tokio::test]
@@ -9891,6 +9943,7 @@ pub mod tests {
 
     /// Amy's server without the streams it serves, so that a test itself polls each call, with bob beside it and a later session of its key to come.
     struct ServerPolledByTheTest {
+        machine: Machine,
         server: Arc<Server>,
         reachable_amy: ReachableSession,
         _bob: Client,
@@ -9903,12 +9956,7 @@ pub mod tests {
             let meeting = Meeting::of(2);
             let clock = StandingClock::standing_an_hour_ahead();
             let (record, events) = recorded_events();
-            let (start, effects) = start_of(&machine, amys_plan(&meeting, &clock, record));
-            let session = Arc::new(Session::new(
-                Arc::clone(&effects.node.report),
-                Arc::clone(&effects.node.monotonic),
-            ));
-            let server = Arc::new(Server::new(session, start, effects));
+            let server = server_held_alone(&machine, amys_plan(&meeting, &clock, record));
             let mut bob = start_server(
                 &machine,
                 ServerPlan {
@@ -9929,6 +9977,7 @@ pub mod tests {
             assert_eq!(amy_joined, read_by_nobody(&json!({ "joined": "amy" })));
             assert_eq!(bob_joined, read_by_nobody(&json!({ "joined": "bob" })));
             Self {
+                machine,
                 server,
                 reachable_amy: meeting.session_of(AMY_SEED),
                 _bob: bob,
@@ -9954,6 +10003,7 @@ pub mod tests {
      {
         let _slot = node_slot().await;
         let ServerPolledByTheTest {
+            machine: _machine,
             server,
             reachable_amy,
             _bob,
@@ -9993,6 +10043,7 @@ pub mod tests {
     async fn doubled_key_decision_8_a_superseded_session_refuses_before_it_looks_at_its_own_card() {
         let _slot = node_slot().await;
         let ServerPolledByTheTest {
+            machine: _machine,
             server,
             reachable_amy: _,
             _bob,
@@ -10062,6 +10113,7 @@ pub mod tests {
         const WENT_UNREAD: usize = 5;
         let _slot = node_slot().await;
         let ServerPolledByTheTest {
+            machine: _machine,
             server,
             reachable_amy: _,
             _bob,
@@ -10092,18 +10144,13 @@ pub mod tests {
         let _slot = node_slot().await;
         let machine = Machine::new("inbox-start-note");
         machine.create_card("amy", AMY_SEED);
-        let (start, effects) = start_of(
+        let server = server_held_alone(
             &machine,
             ServerPlan {
                 name: Some("amy"),
                 ..ServerPlan::alone(FIRST_PROCESS_ID)
             },
         );
-        let session = Arc::new(Session::new(
-            Arc::clone(&effects.node.report),
-            Arc::clone(&effects.node.monotonic),
-        ));
-        let server = Arc::new(Server::new(session, start, effects));
         Arc::clone(&server)
             .join_at_start("amy".parse().unwrap())
             .await;
