@@ -80,10 +80,10 @@ If it asks before each command it runs, that is about ten times.
 
 ## Another program than Claude Code or pi
 
-Such a program has no plugin of estafette's. Install as in step 1, then add an MCP server, the way agents get new tools, or let the agent do it, with the words above. The server's command needs the whole path, `/Users/you/.local/bin/estafette mcp` on a Mac or `/home/you/.local/bin/estafette mcp` on Linux; `~` does not work there. For Codex, run this in a terminal:
+Such a program has no plugin of estafette's. Install as in step 1, then add an MCP server, the way agents get new tools, or let the agent do it, with the words above. The server's command needs the whole path, `/Users/you/.local/bin/estafette-keeper run mcp` on a Mac or `/home/you/.local/bin/estafette-keeper run mcp` on Linux; `~` does not work there. For Codex, run this in a terminal:
 
 ```sh
-codex mcp add estafette -- "$HOME/.local/bin/estafette" mcp
+codex mcp add estafette -- "$HOME/.local/bin/estafette-keeper" run mcp
 ```
 
 Restart the program and use the words of step 3. Messages do not appear by themselves there: when the second session says that its hello was delivered, tell the first: "Check your estafette inbox."
@@ -94,7 +94,7 @@ Restart the program and use the words of step 3. Messages do not appear by thems
 - On one machine, until you add a second, estafette sends nothing over the internet.
 - A container counts as a machine of its own: [two need a small server between them](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#run-sessions-in-containers).
 - Before 1.0.0, an update may break what the last set up.
-- If something is wrong, run `~/.local/bin/estafette doctor local` in a terminal. In the session, type `! ~/.local/bin/estafette-bridge-claude doctor` in Claude Code, or `/estafette` in pi. Each says what fails and why.
+- If something is wrong, run `~/.local/bin/estafette-keeper doctor` in a terminal. In the session, type `! ~/.local/bin/estafette-bridge-claude doctor` in Claude Code, or `/estafette` in pi. Each says what fails and why.
 
 ## Where to go on
 
