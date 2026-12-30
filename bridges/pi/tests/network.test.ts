@@ -307,6 +307,89 @@ test("a message that the own server gives as it ends goes on though a server of 
   assert.deepEqual(scene.bodies(), ["one more thing"]);
 });
 
+/** Has a message come while the session's server says this of its place in a network, in a run that Escape then breaks off, and has the server join as ben of `team` only then. */
+async function askedBeforeTheServerSaidWhom(t: TestContext, saidMeanwhile: Parameters<StandInServer["become"]>[0]): Promise<Scene> {
+  const scene = await Scene.of(t, { variables: { STAND_IN_ONLY_NETWORK: "team" } });
+  await scene.startSession();
+  const server = await scene.startServer();
+  server.become(saidMeanwhile);
+  await scene.look();
+  await scene.pi.prompt("build it");
+  server.deliver("anna", "for ben of team");
+  await scene.taken(server);
+  await scene.pi.escape();
+  assert.deepEqual(scene.bodies(), ["for ben of team"]);
+  await server.join({ name: "ben" });
+  await scene.taken(server);
+  return scene;
+}
+
+for (const [when, saidMeanwhile] of [
+  ["while the server joins at its start", { joining: "ben" }],
+  ["while the server joins at the agent's call", { not_joined: JOIN_FIRST }],
+] as const) {
+  test(`a message that comes ${when} is ben's of that network once the server says so, and stays there`, async (t) => {
+    const scene = await askedBeforeTheServerSaidWhom(t, saidMeanwhile);
+    await takeUpWith(scene, { ESTAFETTE_NETWORK: "local" });
+
+    await scene.replaceSession("new");
+    await scene.look();
+
+    assert.deepEqual(scene.bodies(), []);
+    assert.equal(scene.pi.requests.length, 0);
+  });
+
+  test(`a message that comes ${when} goes on with ben over /new, and is known as his there too`, async (t) => {
+    const scene = await askedBeforeTheServerSaidWhom(t, saidMeanwhile);
+    await scene.replaceSession("new");
+    assert.deepEqual(scene.bodies(), ["for ben of team"]);
+    await takeUpWith(scene, { ESTAFETTE_NETWORK: "local" });
+
+    await scene.replaceSession("new");
+
+    assert.deepEqual(scene.bodies(), []);
+  });
+}
+
+test("whose message it is that came before the server said so is kept at the next look where pi could not keep it at once", async (t) => {
+  const scene = await benOfTeam(t);
+  await scene.reload();
+  const server = await scene.startServer();
+  server.become({ joining: "ben" });
+  await scene.look();
+  await scene.pi.prompt("build it");
+  server.deliver("anna", "for ben of team");
+  await scene.taken(server);
+  await scene.pi.escape();
+  scene.pi.refusesTheNextEntry = true;
+  server.become({ name: "ben" });
+  await scene.taken(server);
+  assert.equal(scene.pi.refusesTheNextEntry, false);
+  await scene.look();
+  await takeUpWith(scene, { ESTAFETTE_NETWORK: "local" });
+
+  await scene.replaceSession("new");
+
+  assert.deepEqual(scene.bodies(), []);
+});
+
+test("a message whose server ended without ever saying whom it had joined as goes on with the window", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.startSession();
+  const server = await scene.startServer();
+  await scene.look();
+  await scene.pi.prompt("build it");
+  server.deliver("anna", "for somebody");
+  await scene.taken(server);
+  await scene.pi.escape();
+  await server.end();
+  await scene.look();
+
+  await scene.replaceSession("new");
+
+  assert.deepEqual(scene.bodies(), ["for somebody"]);
+});
+
 /** Anna's session, beside whose server one that the person registered has joined as ben. */
 async function annasBesideBenOfThePerson(t: TestContext): Promise<{ scene: Scene; persons: StandInServer }> {
   const scene = await Scene.of(t);

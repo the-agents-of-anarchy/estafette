@@ -20,6 +20,9 @@ const ENTRY_TYPE = "estafette-name";
 /** The entry in a session that is left which names the messages handed on to another, so that the session, opened again, hands none of them on once more. */
 const HANDED_ON = "estafette-messages-handed-on";
 
+/** The entry that names whom messages were sent to which the session's server took before it said so, since pi keeps a message as it was shown. */
+const SENT_TO = "estafette-messages-sent-to";
+
 /** A member with the id of the session that is it, since pi copies a session's entries into one that is forked from it. */
 interface MemberEntry extends CustomEntry {
   readonly data: Member & { readonly session: string };
@@ -28,6 +31,11 @@ interface MemberEntry extends CustomEntry {
 /** The messages that a session has handed on, by their ids. */
 interface HandedOnEntry extends CustomEntry {
   readonly data: { readonly ids: readonly string[] };
+}
+
+/** The messages that were sent to one member, by their ids. */
+interface SentToEntry extends CustomEntry {
+  readonly data: { readonly to: Identity; readonly ids: readonly string[] };
 }
 
 /** The card that the server was started with or a call of `join` has named, and that is not known to be linked or refused, with whether the server had joined by then, whose line says nothing new of such a call. */
@@ -63,6 +71,8 @@ export class KeptMember {
   #isInANetwork = false;
   /** The member that pi could not write into its file of the session yet. */
   #notWritten: Member | undefined;
+  /** Whom messages were sent to, as far as pi could not write that into its file of the session yet. */
+  #recipientsNotWritten: SentToEntry["data"][] = [];
 
   constructor(pi: Pick<ExtensionAPI, "appendEntry">, { leftBySessions, environment }: Pick<Machine, "leftBySessions" | "environment">) {
     this.#pi = pi;
@@ -140,9 +150,16 @@ export class KeptMember {
     else this.#keep(this.#joinedAs, undefined, session);
   }
 
-  /** Writes the member once more that pi could not write into its file of the session. */
+  /** Keeps whom messages were sent to that were shown without a word of it. */
+  keepRecipient(ids: readonly string[], to: Identity): void {
+    this.#recipientsNotWritten.push({ to, ids });
+    this.#writeRecipients();
+  }
+
+  /** Writes once more what pi could not write into its file of the session. */
   writeAgain(session: SessionRecord): void {
     if (this.#notWritten !== undefined) this.#write(this.#notWritten, session);
+    this.#writeRecipients();
   }
 
   /** Keeps a member with the card that was asked for last, which is asked for no more. */
@@ -175,7 +192,14 @@ export class KeptMember {
   #toTheMemberOf(session: SessionRecord, messages: readonly PeerMessage[]): PeerMessage[] {
     const member = this.#memberOf(session);
     const isItsOwn = (to: Identity) => member !== undefined && goesOnUnder(this.#handed, member) && isSameMember(to, member);
-    return messages.filter(({ details: { to } }) => to === undefined || isItsOwn(to));
+    return this.#withRecipients(session, messages).filter(({ details: { to } }) => to === undefined || isItsOwn(to));
+  }
+
+  /** Gives messages with whom they were sent to, where that was said only after they came too. */
+  #withRecipients(session: SessionRecord, messages: readonly PeerMessage[]): PeerMessage[] {
+    const written = session.getEntries().filter(isSentTo).map(({ data }) => data);
+    const recipients = new Map([...written, ...this.#recipientsNotWritten].flatMap(({ to, ids }) => ids.map((id) => [id, to] as const)));
+    return messages.map((message) => ({ ...message, details: { ...message.details, to: message.details.to ?? recipients.get(message.details.id) } }));
   }
 
   /** Notes in the session that is left which messages went on. */
@@ -184,14 +208,24 @@ export class KeptMember {
     this.#pi.appendEntry(HANDED_ON, { ids: messages.map(({ details }) => details.id) } satisfies HandedOnEntry["data"]);
   }
 
-  /** Writes a member into pi's file of the session, or holds it until the next try where pi cannot, as on a full disk. */
+  /** Writes a member into pi's file of the session, or holds it until the next try. */
   #write(member: Member, session: SessionRecord): void {
-    this.#notWritten = member;
+    const isWritten = this.#append(ENTRY_TYPE, { ...keptOf(member), session: session.getSessionId() } satisfies MemberEntry["data"]);
+    this.#notWritten = isWritten ? undefined : member;
+  }
+
+  /** Writes whom messages were sent to into pi's file of the session, and holds what pi does not write until the next try. */
+  #writeRecipients(): void {
+    this.#recipientsNotWritten = this.#recipientsNotWritten.filter((sent) => !this.#append(SENT_TO, sent));
+  }
+
+  /** Appends an entry to pi's file of the session, and tells whether pi could write it, which it cannot on a full disk. */
+  #append(type: string, data: object): boolean {
     try {
-      this.#pi.appendEntry(ENTRY_TYPE, { ...keptOf(member), session: session.getSessionId() } satisfies MemberEntry["data"]);
-      this.#notWritten = undefined;
+      this.#pi.appendEntry(type, data);
+      return true;
     } catch {
-      return;
+      return false;
     }
   }
 }
@@ -231,4 +265,9 @@ function isMember(entry: SessionEntry): entry is MemberEntry {
 /** Tells whether an entry of the session names messages that it handed on. */
 function isHandedOn(entry: SessionEntry): entry is HandedOnEntry {
   return entry.type === "custom" && entry.customType === HANDED_ON;
+}
+
+/** Tells whether an entry of the session names whom messages were sent to. */
+function isSentTo(entry: SessionEntry): entry is SentToEntry {
+  return entry.type === "custom" && entry.customType === SENT_TO;
 }

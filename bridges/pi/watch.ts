@@ -17,16 +17,18 @@ export interface WatchedSession {
   readonly isServed: () => boolean;
 }
 
-/** What following the servers gives: each word of the session's own on its place in a network, or nothing once that is connected no more, and each message, with whom it was sent to where the session's own took it. */
+/** What following the servers gives: each word of the session's own on its place in a network, or nothing once that is connected no more, each message, with whom it was sent to where the session's own took it and has said so, and whom those were sent to that it took before it said so. */
 export interface ServerEvents {
   readonly ownIs: (membership: Membership | undefined) => void;
   readonly frame: (frame: Frame, to: Joined | undefined) => void;
+  readonly sentTo: (to: Joined, ids: readonly string[]) => void;
   readonly unreadable: () => void;
 }
 
-/** One server of this session, or one that did not say whose it is: the number of the last message taken from it, what it said last or why it is not connected, as whom it has joined, and whether it is the session's own by its mark, where it has said so. */
+/** One server of this session, or one that did not say whose it is: the number of the last message taken from it, the messages it took before it said as whom, by their ids, what it said last or why it is not connected, as whom it has joined, and whether it is the session's own by its mark, where it has said so. */
 interface Followed {
   lastSeq: number;
+  takenForNobodyYet: readonly string[];
   link: { readonly whose: Whose } | { readonly brokenBy: string };
   joined: Joined | undefined;
   readonly isOwn: boolean | undefined;
@@ -140,7 +142,8 @@ export class ServerWatch {
     this.#letGo(pid);
     if ("whose" in link && !this.#isOfThisSession(link.whose)) return file === undefined ? [] : [[pid, file]];
     const isOwn = "whose" in link ? link.whose.sessionMark === this.#session.mark : before?.isOwn;
-    const followed: Followed = { lastSeq: before?.lastSeq ?? 0, link, joined: before?.joined, isOwn, ended: new AbortController() };
+    const { lastSeq = 0, takenForNobodyYet = [], joined } = before ?? {};
+    const followed: Followed = { lastSeq, takenForNobodyYet, link, joined, isOwn, ended: new AbortController() };
     this.#followed.set(pid, followed);
     if (isOwn) this.#own = followed;
     if ("whose" in link) await this.#follow(socket, followed, patience);
@@ -158,6 +161,7 @@ export class ServerWatch {
       whose: (whose: Whose) => this.#hear(followed, whose),
       frame: (frame: Frame) => {
         followed.lastSeq = frame.seq;
+        if (followed.isOwn && followed.joined === undefined) followed.takenForNobodyYet = [...followed.takenForNobodyYet, frame.id];
         this.#events.frame(frame, followed.isOwn ? followed.joined : undefined);
       },
       unreadable: this.#events.unreadable,
@@ -178,6 +182,9 @@ export class ServerWatch {
     if (followed !== this.#own) return;
     this.#hadAName ||= followed.joined !== undefined;
     this.#events.ownIs(whose.membership);
+    if (followed.joined === undefined || followed.takenForNobodyYet.length === 0) return;
+    this.#events.sentTo(followed.joined, followed.takenForNobodyYet);
+    followed.takenForNobodyYet = [];
   }
 
   /** Ends the connection to a server, if there is one, and forgets the server. */
