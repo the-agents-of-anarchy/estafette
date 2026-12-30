@@ -386,7 +386,7 @@ pub(super) enum Failure {
 }
 
 /// How the files of a network in the directory are moved away, which ends the network there.
-pub(super) fn giving_a_network_up(network: &Handle, directory: &Path) -> String {
+fn giving_a_network_up(network: &Handle, directory: &Path) -> String {
     format!(
         "end its sessions, and its host if one runs here, and move {}, and {} if it is there, out of `{}`. Keep the owner key: without it that network never gets another host",
         network_config_file_name(network),
