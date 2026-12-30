@@ -13,7 +13,6 @@ use clap::Subcommand;
 use iroh::{PublicKey, SecretKey, Signature};
 
 use super::debug::DebugArgs;
-use super::guide::as_the_guide_shows;
 use super::handed_invitation::configured_host;
 use super::infra::{
     BEHIND_PROXY_SUMMARY, CERTIFYING_PLACE, DOMAIN_PLACEHOLDER, HostNetwork, HostToServe,
@@ -54,12 +53,6 @@ pub enum PreparedHostCommand {
 
 /// What running prepare-host again does where no file names the host it prepared.
 pub const LOSS_OF_AN_UNRECORDED_LINE: &str = "the same command prints another line, and a second line for one domain makes a second host that takes the first one's members";
-
-/// Where the setup line of a prepared host goes.
-#[must_use]
-pub fn place_of_a_setup_line() -> String {
-    format!("where the host is to start, {}", as_the_guide_shows())
-}
 
 /// What the help says of keeping a setup line and of what a lost one costs.
 #[must_use]

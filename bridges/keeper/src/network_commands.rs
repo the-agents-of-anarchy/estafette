@@ -18,7 +18,8 @@ use estafette::cli::infra::RelayDomain;
 use estafette::cli::lines::add_host_command;
 use estafette::cli::make_network::new_network_text;
 use estafette::config::{
-    AcceptedValue, ConfigError, HOST_ID_FIELD, Host, NetworkConfig, OWNER_FIELD, SECRET_FIELD,
+    AcceptedValue, ConfigError, HOST_ID_FIELD, HOST_RELAY_FIELD, Host, NetworkConfig, OWNER_FIELD,
+    SECRET_FIELD,
 };
 use estafette::crypto::{
     HOST_CERTIFICATE_HEX_CHARS, KEY_LEN, render_host_certificate, sign_host_certificate,
@@ -49,8 +50,8 @@ use crate::kept_directories::{
     network_config_file_name, owner_key_file_name,
 };
 use crate::network_file::{
-    COMMAND_LOCK_WAIT, NetworkFileError, RelayChange, StandingNetworkFiles, network_read,
-    record_host, rewrite, write_no_network_here,
+    COMMAND_LOCK_WAIT, NetworkFileError, RelayChange, StandingNetworkFiles, hosts_merged_into,
+    network_read, record_host, rewrite, write_no_network_here,
 };
 use crate::prepare_host::{
     KeptHost, add_prepared_host, left_to_do_for, parse_new_host_domain, prepare_host_long_about,
@@ -234,7 +235,7 @@ pub fn write_first_file_of_network(
     filesystem: &impl NetworkFilesystem,
 ) -> Result<(), NetworkToServeError> {
     let kept = NetworkConfig {
-        hosts: config.hosts_merged_into(config, now_unix_seconds),
+        hosts: hosts_merged_into(config, config, now_unix_seconds),
         ..config.clone()
     };
     Ok(write_new_network_file(
@@ -1275,7 +1276,14 @@ fn host_address_of(
         field: HOST_ID_FIELD,
         source: KeyError::NotAnEd25519PublicKey,
     })?;
-    let relay = host.wire_relay(index_in_hosts, config_file)?;
+    let relay = wire::WireRelayUrl::try_from(host.relay.clone()).map_err(|_over_limit| {
+        ConfigError::InvalidHost {
+            path: config_file.to_owned(),
+            entry: index_in_hosts.saturating_add(1),
+            field: HOST_RELAY_FIELD,
+            accepted: AcceptedValue::RelayUrl,
+        }
+    })?;
     Ok(HostAddr {
         v: Version::CURRENT,
         id: wire::WirePublicKey::from(id),

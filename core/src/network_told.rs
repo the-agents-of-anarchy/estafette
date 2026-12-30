@@ -43,12 +43,6 @@ impl NetworkTold {
             config: NetworkConfig::of_text(path, &at_its_lines)?,
         })
     }
-
-    /// Whether the text names another network than this one.
-    #[must_use]
-    pub fn names_another_than(&self, network: &Handle) -> bool {
-        self.name.as_ref().is_some_and(|told| told != network)
-    }
 }
 
 /// The text of the network's file after the line that names the network.

@@ -7,7 +7,7 @@ use std::path::Path;
 use estafette_trace::{INVITATION_VARIABLE, Variable, network_named_by_the_variable};
 use iroh::PublicKey;
 
-use super::guide::GUIDE_ADDRESS;
+use super::guide::{GUIDE_ADDRESS, GUIDE_SECTION_ON_A_SECOND_MACHINE};
 use super::infra::NETWORK_PLACEHOLDER;
 use crate::config::{ConfigError, Host, NetworkConfig};
 use crate::handle::{Handle, HandleError};
@@ -268,9 +268,6 @@ pub fn host_public_key(address: &HostAddr) -> Result<PublicKey, InvitationUnusab
 pub fn public_key_of(key: &wire::WirePublicKey) -> Option<PublicKey> {
     PublicKey::from_bytes(key.as_bytes()).ok()
 }
-
-/// The guide's section that brings the invitation to a machine that lacks it.
-const GUIDE_SECTION_ON_A_SECOND_MACHINE: &str = "#add-a-second-machine";
 
 /// How a refusal that wants an invitation ends: with what hands it over unseen.
 #[must_use]

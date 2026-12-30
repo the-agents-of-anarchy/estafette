@@ -4,9 +4,9 @@ use std::fmt;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-use estafette::cli::guide::GUIDE_ADDRESS;
+use estafette::cli::guide::{GUIDE_ADDRESS, GUIDE_SECTION_ON_A_SECOND_MACHINE, as_the_guide_shows};
 use estafette::cli::host_setup::{
-    HOST_SETUP_VARIABLE, LOSS_OF_AN_UNRECORDED_LINE, keeping_a_setup_line, place_of_a_setup_line,
+    HOST_SETUP_VARIABLE, LOSS_OF_AN_UNRECORDED_LINE, keeping_a_setup_line,
 };
 use estafette::cli::infra::{RelayDomain, RelayDomainRefused, parse_relay_domain};
 use estafette::cli::lines::add_host_command;
@@ -24,6 +24,11 @@ use crate::network_commands::{
     Failure, NetworkFilesystem, invitation_naming_every_host, told_of_the_first_host,
 };
 use crate::network_file::{COMMAND_LOCK_WAIT, NetworkFileError, NetworkIdentity, rewrite};
+
+/// Where the setup line of a prepared host goes.
+fn place_of_a_setup_line() -> String {
+    format!("where the host is to start, {}", as_the_guide_shows())
+}
 
 /// The long help of the prepare-host command.
 pub fn prepare_host_long_about() -> String {
@@ -136,7 +141,7 @@ impl LeftToDo {
             Self::Nothing => String::new(),
             Self::StepsToASecondMachine => {
                 format!(
-                    ". {}. What is left to do once it serves: {GUIDE_ADDRESS}#add-a-second-machine",
+                    ". {}. What is left to do once it serves: {GUIDE_ADDRESS}{GUIDE_SECTION_ON_A_SECOND_MACHINE}",
                     told_of_the_first_host(&format!("For network {},", network.as_str()))
                 )
             }

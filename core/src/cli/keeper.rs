@@ -19,7 +19,13 @@ use crate::session_start::{NO_NETWORK_HANDED_OVER, NetworkKeeping, SessionNetwor
 use estafette_trace::INVITATION_VARIABLE;
 
 /// Whose network a command works on, as its help says it.
-pub const WHICH_NETWORK: &str = "the network is the one that the invitation in `ESTAFETTE_INVITATION` names, else, with `--keeper`, the keeper's, who makes `local` where it keeps none";
+#[must_use]
+pub fn which_network() -> String {
+    format!(
+        "the network is the one that the invitation in `{INVITATION_VARIABLE}` names, else, with `{KEEPER_FLAG}`, the keeper's, who makes `{}` where it keeps none",
+        Handle::local_network().as_str()
+    )
+}
 
 /// A command that works on a network handed over, and asks a keeper for what it needs where it is told of one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

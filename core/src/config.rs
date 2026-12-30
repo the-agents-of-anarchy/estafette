@@ -7,7 +7,6 @@ use estafette_trace::Variable;
 use iroh::RelayUrl;
 use serde::{Deserialize, Serialize};
 
-use crate::clock::MILLIS_PER_SECOND;
 use crate::crypto::KEY_LEN;
 use crate::handle::Handle;
 use crate::keys::{HEX_CHARS_PER_KEY, render_key_bytes};
@@ -16,12 +15,8 @@ use crate::wire::{self, MAX_RELAY_URL_BYTES};
 const HIDDEN_SECRET_DEBUG_TEXT: &str = "..";
 pub const SECRET_FIELD: &str = "secret";
 pub const OWNER_FIELD: &str = "owner";
-const MILLIS_PER_DAY: u64 = 24 * 60 * 60 * MILLIS_PER_SECOND;
-/// How many days a host that a session learned is kept after it was last heard.
-pub const LEARNED_HOST_EXPIRY_DAYS: u64 = 30;
-pub const LEARNED_HOST_EXPIRY_MILLIS: u64 = LEARNED_HOST_EXPIRY_DAYS * MILLIS_PER_DAY;
 const RELAY_URL_SCHEME: &str = "https";
-const HOST_RELAY_FIELD: &str = "host relay";
+pub const HOST_RELAY_FIELD: &str = "host relay";
 pub const HOST_ID_FIELD: &str = "host id";
 /// The field of a network's file that lists its hosts.
 const HOSTS_FIELD: &str = "hosts";
@@ -36,18 +31,6 @@ const NEWLINE: u8 = b'\n';
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct UnixMillis(pub u64);
-
-impl UnixMillis {
-    /// The timestamp at the start of a whole second since the Unix epoch.
-    const fn at_unix_second(unix_seconds: u64) -> Self {
-        Self(unix_seconds.saturating_mul(MILLIS_PER_SECOND))
-    }
-
-    /// Whether more than the span has passed from this timestamp to `now`.
-    const fn is_older_than(self, span_millis: u64, now: Self) -> bool {
-        now.0.saturating_sub(self.0) > span_millis
-    }
-}
 
 /// Where a host came from: the owner configured it and nothing removes it, or this member learned it and it expires.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -364,26 +347,6 @@ impl Host {
         }
     }
 
-    /// Reads the relay of the host at that index of `hosts` as the wire's relay URL, naming the file and the host's entry when it is refused.
-    ///
-    /// # Errors
-    ///
-    /// Returns `ConfigError::InvalidHost` when the relay is over the wire's limit.
-    pub fn wire_relay(
-        &self,
-        index_in_hosts: usize,
-        path: &Path,
-    ) -> Result<wire::WireRelayUrl, ConfigError> {
-        wire::WireRelayUrl::try_from(self.relay.clone()).map_err(|_over_limit| {
-            host_refusal(
-                path,
-                index_in_hosts,
-                HOST_RELAY_FIELD,
-                AcceptedValue::RelayUrl,
-            )
-        })
-    }
-
     /// Refuses the host at that index of `hosts` unless its relay is a host relay.
     fn validate_relay(&self, index_in_hosts: usize, path: &Path) -> Result<(), ConfigError> {
         if host_relay_url(&self.relay).is_none() {
@@ -420,14 +383,6 @@ impl Host {
             origin,
         }
     }
-
-    /// Says whether the host was learned from a peer and was last heard longer ago than the learned-host expiry.
-    const fn is_expired_learned_host(&self, now: UnixMillis) -> bool {
-        match self.origin {
-            HostOrigin::Configured => false,
-            HostOrigin::Learned { heard } => heard.is_older_than(LEARNED_HOST_EXPIRY_MILLIS, now),
-        }
-    }
 }
 
 impl NetworkConfig {
@@ -437,14 +392,6 @@ impl NetworkConfig {
     /// Returns a `ConfigError` when the text is not a valid network configuration.
     pub fn of_text(path: &Path, text: &str) -> Result<Self, ConfigError> {
         parse(path, text)
-    }
-
-    /// The hosts of the standing configuration and of this one, combined host by host, without the learned hosts that expired.
-    #[must_use]
-    pub fn hosts_merged_into(&self, standing: &Self, now_unix_seconds: u64) -> Vec<Host> {
-        self.merged_with(Some(standing.clone()))
-            .without_expired_hosts(UnixMillis::at_unix_second(now_unix_seconds))
-            .hosts
     }
 
     /// Whether the other configuration is of the same network, which its secret and its owner make it, whatever hosts each names.
@@ -506,15 +453,15 @@ impl NetworkConfig {
         (Some(grown.merged_with(None)), at_two_relays)
     }
 
-    /// Merges the hosts of the configuration on disk with these hosts, combining each host's two records as `Host::merged_with` does and keeping these hosts' secret and owner.
-    fn merged_with(&self, on_disk: Option<Self>) -> Self {
+    /// This configuration with one record of each host, sorted by id: the standing configuration's hosts, where one is given, combined with its own, the relay of the record with the larger `ts` counting.
+    #[must_use]
+    pub fn merged_with(&self, standing: Option<&Self>) -> Self {
         let mut hosts: BTreeMap<wire::WirePublicKey, Host> = BTreeMap::new();
-        let on_disk_hosts = on_disk.into_iter().flat_map(|config| config.hosts);
-        for host in on_disk_hosts.chain(self.hosts.iter().cloned()) {
-            let merged = match hosts.get(&host.id) {
-                Some(existing) => existing.merged_with(&host),
-                None => host,
-            };
+        let standing_hosts = standing.into_iter().flat_map(|config| config.hosts.iter());
+        for host in standing_hosts.chain(&self.hosts) {
+            let merged = hosts
+                .get(&host.id)
+                .map_or_else(|| host.clone(), |existing| existing.merged_with(host));
             hosts.insert(merged.id, merged);
         }
         Self {
@@ -522,12 +469,6 @@ impl NetworkConfig {
             owner: self.owner.clone(),
             hosts: hosts.into_values().collect(),
         }
-    }
-
-    /// Drops the learned hosts whose expiry has passed.
-    fn without_expired_hosts(mut self, now: UnixMillis) -> Self {
-        self.hosts.retain(|host| !host.is_expired_learned_host(now));
-        self
     }
 }
 
@@ -639,8 +580,6 @@ mod tests {
         NetworkConfig::of_text(Path::new(TOLD_BY), text)
     }
 
-    const SECOND_INDEX_IN_HOSTS: usize = 1;
-
     const VALID_RELAY: &str = "https://relay.example/";
 
     fn hex_key(digit: char) -> String {
@@ -653,45 +592,6 @@ mod tests {
 
     fn host_key(seed: u8) -> wire::WirePublicKey {
         wire::WirePublicKey::from(SecretKey::from_bytes(&[seed; KEY_LEN]).public())
-    }
-
-    /// Spec 3.4 and 3.6: a relay is a wire relay URL only up to the limit, and over it names the host's entry and its relay field.
-    #[test]
-    fn wire_relay_accepts_the_limit_and_refuses_one_byte_over_naming_the_entry() {
-        let path = Path::new(TOLD_BY);
-        let relay_of_bytes = |bytes: usize| {
-            let scheme_and_slash = "https:///".len();
-            format!("https://{}/", "r".repeat(bytes - scheme_and_slash))
-        };
-        for bytes in (MAX_RELAY_URL_BYTES - 2)..=(MAX_RELAY_URL_BYTES + 2) {
-            let host = Host {
-                id: host_key(b'a'),
-                relay: relay_of_bytes(bytes),
-                ts: None,
-                origin: HostOrigin::Configured,
-            };
-
-            let outcome = host.wire_relay(SECOND_INDEX_IN_HOSTS, path);
-
-            if bytes <= MAX_RELAY_URL_BYTES {
-                assert_eq!(outcome.unwrap().as_str(), host.relay, "{bytes} bytes");
-            } else {
-                match outcome.unwrap_err() {
-                    ConfigError::InvalidHost {
-                        path: refused_path,
-                        entry,
-                        field,
-                        accepted,
-                    } => {
-                        assert_eq!(refused_path, path);
-                        assert_eq!(entry, SECOND_INDEX_IN_HOSTS + 1);
-                        assert_eq!(field, "host relay");
-                        assert_eq!(accepted, AcceptedValue::RelayUrl);
-                    }
-                    other => panic!("{bytes} bytes: {}", told(&other)),
-                }
-            }
-        }
     }
 
     fn network(hosts: Vec<Host>) -> NetworkConfig {

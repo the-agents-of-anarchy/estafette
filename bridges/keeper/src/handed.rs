@@ -13,13 +13,14 @@ use estafette::event::ExitStatus;
 use estafette::handle::Handle;
 use estafette::invite::digits_in_line;
 use estafette::keys::{parse_secret_key, render_key_bytes};
-use estafette::program::{create_network_command, join_network_command, network_command};
+use estafette::program::{join_network_command, network_command};
 use estafette_trace::Variable;
 use iroh::SecretKey;
 
 use crate::invited::{InvitationNotTaken, InvitedHere, NameGiven};
 use crate::kept_directories::KeptDirectories;
 use crate::network_commands::{Failure, NetworkFilesystem, load_configured_network, owner_key};
+use crate::network_file::create_network_command;
 
 pub use estafette_trace::OWNER_KEY_VARIABLE;
 pub use estafette_trace::{INVITATION_VARIABLE, OWNER_LINE_PREFIX};

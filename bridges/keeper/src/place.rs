@@ -182,7 +182,7 @@ pub fn keep_network(
         None => network_of_this_machine(&machine.directories, &machine.filesystem)?,
     };
     let network = match standing {
-        Some(network) if handed.names_another_than(&network) => {
+        Some(network) if handed.name.as_ref().is_some_and(|told| *told != network) => {
             return Err(Refusal::OfAnotherNetwork(network));
         }
         Some(network) => network,

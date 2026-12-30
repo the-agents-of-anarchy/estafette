@@ -28,7 +28,7 @@ use estafette::cli::infra::{
 };
 use estafette::cli::keeper::{
     CommandOfAKeeper, InvitedBesideAKeeper, KeeperArg, NetworkHandedOver, NoNetworkHandedOver,
-    WHICH_NETWORK, network_asked_of, network_handed_over,
+    network_asked_of, network_handed_over, which_network,
 };
 use estafette::cli::make_key::{self, print_new_key};
 use estafette::cli::make_network::{NetworkNotPrinted, print_new_network};
@@ -167,7 +167,8 @@ enum Command {
 /// What the help says of `mcp`.
 fn mcp_about() -> String {
     format!(
-        "Serve one network to an agent over MCP, on standard input and output: {WHICH_NETWORK}. Without a keeper and without `{KEY_VARIABLE}` the session is a member for as long as it runs"
+        "Serve one network to an agent over MCP, on standard input and output: {}. Without a keeper and without `{KEY_VARIABLE}` the session is a member for as long as it runs",
+        which_network()
     )
 }
 
@@ -752,7 +753,7 @@ impl TracedCommand {
         }
     }
 
-    /// The base directories the command does without where they cannot be written: the config directory in all, the data directory in a session, a host and the doctor, and the runtime directory in a host, which makes no inbox socket.
+    /// The base directories the command does without where they cannot be written: the data directory in a session, a host and the doctor, and the runtime directory in a host, which makes no inbox socket.
     const fn unwritable_bases(self) -> UnwritableBases {
         let (data, runtime) = match self {
             Self::OnANetworkHandedOver(CommandOfAKeeper::Mcp | CommandOfAKeeper::Doctor) => (

@@ -16,9 +16,3 @@ pub fn network_command(words: &str) -> String {
 pub fn join_network_command() -> String {
     network_command("join '<invitation>'")
 }
-
-/// The keeper's command that makes the network, as it is typed.
-#[must_use]
-pub fn create_network_command(network: &str) -> String {
-    network_command(&format!("create {network}"))
-}

@@ -6,7 +6,7 @@ use std::num::NonZeroU16;
 use clap::error::ErrorKind;
 use clap::{ArgMatches, Args, Command, FromArgMatches};
 
-use super::guide::GUIDE_ADDRESS;
+use super::guide::as_the_guide_shows;
 use crate::config::NetworkConfig;
 use crate::net::placement::{
     AnnouncedAddress, AnnouncedAddresses, ChosenPlacement, EndpointPlacement,
@@ -96,7 +96,8 @@ impl fmt::Display for FlagsWithoutAHost {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "--udp-port and --announce serve members of other machines, and the network that the keeper keeps names no host, so nobody elsewhere can meet its sessions: leave them out, or give the network a host first, as {GUIDE_ADDRESS}#set-up-a-host shows"
+            "--udp-port and --announce serve members of other machines, and the network that the keeper keeps names no host, so nobody elsewhere can meet its sessions: leave them out, or give the network a host first, {}",
+            as_the_guide_shows()
         )
     }
 }

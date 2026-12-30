@@ -74,27 +74,6 @@ impl Handle {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-
-    /// Whether one character added, left out or changed, or two neighbors swapped, make the one name of the other.
-    #[must_use]
-    pub fn is_one_slip_from(&self, other: &Self) -> bool {
-        let (mut mine, mut theirs) = (self.0.as_bytes(), other.0.as_bytes());
-        while let ([first, my_rest @ ..], [same, their_rest @ ..]) = (mine, theirs)
-            && first == same
-        {
-            (mine, theirs) = (my_rest, their_rest);
-        }
-        while let ([my_rest @ .., last], [their_rest @ .., same]) = (mine, theirs)
-            && last == same
-        {
-            (mine, theirs) = (my_rest, their_rest);
-        }
-        match (mine, theirs) {
-            ([] | [_], [] | [_]) => true,
-            ([first, second], [third, fourth]) => first == fourth && second == third,
-            _ => false,
-        }
-    }
 }
 
 /// A handle as announced to the network: a handle, or one followed by an assigned suffix.
@@ -210,43 +189,6 @@ mod tests {
     use super::*;
     use crate::seeded_draws::Draws;
     use std::num::{NonZeroU64, NonZeroUsize};
-
-    #[test]
-    fn five_tools_decision_8_a_name_is_one_slip_from_every_one_that_one_edit_makes_of_it_both_ways()
-    {
-        let name = "parser";
-        let handle = |text: &str| text.parse::<Handle>().unwrap();
-        for at in 1..name.len() {
-            let (before, after) = name.split_at(at);
-            let mut chars: Vec<char> = name.chars().collect();
-            chars.swap(at - 1, at);
-            let swapped: String = chars.into_iter().collect();
-            for slip in [
-                format!("{before}x{after}"),
-                format!("{before}{}", after.get(1..).unwrap()),
-                format!("{before}x{}", after.get(1..).unwrap()),
-                swapped,
-            ] {
-                assert!(handle(&slip).is_one_slip_from(&handle(name)), "{slip}");
-                assert!(handle(name).is_one_slip_from(&handle(&slip)), "{slip}");
-            }
-        }
-    }
-
-    #[test]
-    fn five_tools_decision_8_a_name_is_not_one_slip_from_one_that_takes_two() {
-        for (one, other) in [
-            ("ben", "eva"),
-            ("ben", "benno"),
-            ("parser", "praesr"),
-            ("parser", "xarsex"),
-            ("abc", "cba"),
-        ] {
-            let (one, other): (Handle, Handle) = (one.parse().unwrap(), other.parse().unwrap());
-            assert!(!one.is_one_slip_from(&other), "{one:?} {other:?}");
-            assert!(!other.is_one_slip_from(&one), "{one:?} {other:?}");
-        }
-    }
 
     #[test]
     fn handle_grammar_accepts_lowercase_start_then_lowercase_digits_hyphens_up_to_32_spec_3_1() {

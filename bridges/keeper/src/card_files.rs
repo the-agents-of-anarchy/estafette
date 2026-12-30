@@ -181,7 +181,7 @@ impl CardFiles {
                 .unwrap_or_default()
                 .iter()
                 .filter_map(|path| card_name_of(path).ok())
-                .filter(|card| card.is_one_slip_from(name))
+                .filter(|card| is_one_slip_from(card, name))
                 .collect();
         near.sort_by(|first, second| first.as_str().cmp(second.as_str()));
         near
@@ -288,4 +288,66 @@ fn registry_key_at(
     card_name_of(path).ok()?;
     let card: Card = registry.read_text(path).ok()?.parse().ok()?;
     card.check_usable_on(network).ok()
+}
+
+/// Whether one character added, left out or changed, or two neighbors swapped, make the one name of the other.
+fn is_one_slip_from(one: &Handle, other: &Handle) -> bool {
+    let (mut one, mut other) = (one.as_str().as_bytes(), other.as_str().as_bytes());
+    while let ([first, one_rest @ ..], [same, other_rest @ ..]) = (one, other)
+        && first == same
+    {
+        (one, other) = (one_rest, other_rest);
+    }
+    while let ([one_rest @ .., last], [other_rest @ .., same]) = (one, other)
+        && last == same
+    {
+        (one, other) = (one_rest, other_rest);
+    }
+    match (one, other) {
+        ([] | [_], [] | [_]) => true,
+        ([first, second], [third, fourth]) => first == fourth && second == third,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn five_tools_decision_8_a_name_is_one_slip_from_every_one_that_one_edit_makes_of_it_both_ways()
+    {
+        let name = "parser";
+        let handle = |text: &str| text.parse::<Handle>().unwrap();
+        for at in 1..name.len() {
+            let (before, after) = name.split_at(at);
+            let mut chars: Vec<char> = name.chars().collect();
+            chars.swap(at - 1, at);
+            let swapped: String = chars.into_iter().collect();
+            for slip in [
+                format!("{before}x{after}"),
+                format!("{before}{}", after.get(1..).unwrap()),
+                format!("{before}x{}", after.get(1..).unwrap()),
+                swapped,
+            ] {
+                assert!(is_one_slip_from(&handle(&slip), &handle(name)), "{slip}");
+                assert!(is_one_slip_from(&handle(name), &handle(&slip)), "{slip}");
+            }
+        }
+    }
+
+    #[test]
+    fn five_tools_decision_8_a_name_is_not_one_slip_from_one_that_takes_two() {
+        for (one, other) in [
+            ("ben", "eva"),
+            ("ben", "benno"),
+            ("parser", "praesr"),
+            ("parser", "xarsex"),
+            ("abc", "cba"),
+        ] {
+            let (one, other): (Handle, Handle) = (one.parse().unwrap(), other.parse().unwrap());
+            assert!(!is_one_slip_from(&one, &other), "{one:?} {other:?}");
+            assert!(!is_one_slip_from(&other, &one), "{one:?} {other:?}");
+        }
+    }
 }

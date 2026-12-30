@@ -6,7 +6,7 @@ use iroh::{PublicKey, RelayUrl};
 
 use crate::cli::checks::{DoctorError, ITEM_SEPARATOR, NamedCheck, Report, Verdict};
 use crate::cli::keeper::{
-    HandedBy, InvitedBesideTheKept, NetworkHandedOver, NoNetworkHandedOver, WHICH_NETWORK,
+    HandedBy, InvitedBesideTheKept, NetworkHandedOver, NoNetworkHandedOver, which_network,
 };
 use crate::cli::observer::{self, Interruption, ObservationStart, ObserverEffects};
 use crate::clock::MonotonicTime;
@@ -34,8 +34,9 @@ pub const INTERRUPTION: Interruption = Interruption::EndsTheProcess;
 #[must_use]
 pub fn help_of_the_command() -> String {
     format!(
-        "Check what a session started here is handed, its network and, where `{KEY_VARIABLE}` is set, its key, then each known relay and the visibility of a peer, print one line per check, and exit {} when any check fails; {WHICH_NETWORK}. `{KEEPER} doctor` checks the files that the keeper keeps too",
-        u8::from(ExitStatus::DoctorFoundFailedCheck)
+        "Check what a session started here is handed, its network and, where `{KEY_VARIABLE}` is set, its key, then each known relay and the visibility of a peer, print one line per check, and exit {} when any check fails; {}. `{KEEPER} doctor` checks the files that the keeper keeps too",
+        u8::from(ExitStatus::DoctorFoundFailedCheck),
+        which_network()
     )
 }
 

@@ -7,9 +7,10 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use estafette::config::{ConfigError, Host, NetworkConfig, host_relay_url};
+use estafette::clock::MILLIS_PER_SECOND;
+use estafette::config::{ConfigError, Host, HostOrigin, NetworkConfig, host_relay_url};
 use estafette::dirs::OperatingSystemFilesystem;
-use estafette::program::{create_network_command, join_network_command};
+use estafette::program::{join_network_command, network_command};
 use estafette_private_entry::write_atomically_where;
 
 use crate::in_the_way::{FileTextReader, told_with_its_act};
@@ -51,6 +52,38 @@ const LOCK_RETRY_PAUSE: Duration = Duration::from_millis(10);
 pub enum RelayChange {
     Replaced,
     NotReplaced,
+}
+
+/// How many days a host that a session learned is kept after it was last heard.
+pub const LEARNED_HOST_EXPIRY_DAYS: u64 = 30;
+const MILLIS_PER_DAY: u64 = 24 * 60 * 60 * MILLIS_PER_SECOND;
+const LEARNED_HOST_EXPIRY_MILLIS: u64 = LEARNED_HOST_EXPIRY_DAYS * MILLIS_PER_DAY;
+
+/// The hosts of the standing configuration and of the other, combined host by host, without the learned hosts that expired.
+pub fn hosts_merged_into(
+    standing: &NetworkConfig,
+    config: &NetworkConfig,
+    now_unix_seconds: u64,
+) -> Vec<Host> {
+    let now_millis = now_unix_seconds.saturating_mul(MILLIS_PER_SECOND);
+    let mut hosts = config.merged_with(Some(standing)).hosts;
+    hosts.retain(|host| !is_expired_learned_host(host, now_millis));
+    hosts
+}
+
+/// Whether the host was learned from a peer and was last heard longer ago than the learned-host expiry.
+const fn is_expired_learned_host(host: &Host, now_millis: u64) -> bool {
+    match host.origin {
+        HostOrigin::Configured => false,
+        HostOrigin::Learned { heard } => {
+            now_millis.saturating_sub(heard.0) > LEARNED_HOST_EXPIRY_MILLIS
+        }
+    }
+}
+
+/// The command that makes the network, as it is typed.
+pub fn create_network_command(network: &str) -> String {
+    network_command(&format!("create {network}"))
 }
 
 /// Writes that no network of the name is here, and every way that the program has to get one.
@@ -426,7 +459,7 @@ pub fn rewrite(
 ) -> Result<NetworkConfig, NetworkFileError> {
     config.validate(path)?;
     NetworkIdentity::of(config).replace_standing_file(files, path, wait, |standing| {
-        Some(config.hosts_merged_into(standing, now_unix_seconds))
+        Some(hosts_merged_into(standing, config, now_unix_seconds))
     })
 }
 
@@ -443,8 +476,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::time::Instant;
 
-    use estafette::clock::MILLIS_PER_SECOND;
-    use estafette::config::{HostOrigin, LEARNED_HOST_EXPIRY_MILLIS, UnixMillis};
+    use estafette::config::UnixMillis;
     use estafette::crypto::KEY_LEN;
     use estafette::keys::HEX_CHARS_PER_KEY;
     use estafette::wire;
@@ -1053,7 +1085,7 @@ mod tests {
     ) -> impl Fn(&NetworkConfig) -> Option<Vec<Host>> {
         move |standing| {
             replace();
-            Some(adds.hosts_merged_into(standing, NOW_SECONDS))
+            Some(hosts_merged_into(standing, &adds, NOW_SECONDS))
         }
     }
 

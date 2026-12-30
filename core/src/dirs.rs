@@ -39,7 +39,7 @@ const KEY_LOCK_EXTENSION: &str = "lock";
 const RECEIVED_FILES_SUBDIRECTORY: &str = "files";
 /// The name, which no key has, of the file that shows whether a lock can be made beside the inbox sockets.
 const KEY_LOCK_TRIAL: &str = "trial";
-/// The operations on directories that `Directories::establish` performs, supplied by the composition root.
+/// The operations on directories that the making of the base directories performs, supplied by the composition root.
 pub trait DirectoryFilesystem {
     /// Creates the directory with mode 0700 and its missing parents, leaving an existing directory untouched.
     ///
@@ -160,25 +160,6 @@ pub(crate) fn host_certificate_file_name(network: &Handle) -> String {
 }
 
 impl Directories {
-    /// Resolves the base directories and creates them with mode 0700.
-    ///
-    /// # Errors
-    ///
-    /// Fails when a base cannot be resolved or created.
-    pub fn establish(
-        environment: impl Fn(Variable) -> Option<OsString>,
-        filesystem: &impl DirectoryFilesystem,
-    ) -> Result<Self, DirectoriesError> {
-        Self::establish_where_writable(
-            environment,
-            filesystem,
-            UnwritableBases {
-                data: UnwritableBase::EndsTheCommand,
-                runtime: UnwritableBase::EndsTheCommand,
-            },
-        )
-    }
-
     /// Establishes the directories, leaving out each one that the disk cannot take and the command does without.
     ///
     /// # Errors
@@ -362,6 +343,24 @@ fn create_base_directory(
             path: path.to_path_buf(),
             source,
         })
+}
+
+#[cfg(test)]
+impl Directories {
+    /// The directories as the environment names them, both bases made, for a test that needs both.
+    pub(crate) fn establish(
+        environment: impl Fn(Variable) -> Option<OsString>,
+        filesystem: &impl DirectoryFilesystem,
+    ) -> Result<Self, DirectoriesError> {
+        Self::establish_where_writable(
+            environment,
+            filesystem,
+            UnwritableBases {
+                data: UnwritableBase::EndsTheCommand,
+                runtime: UnwritableBase::EndsTheCommand,
+            },
+        )
+    }
 }
 
 #[cfg(test)]

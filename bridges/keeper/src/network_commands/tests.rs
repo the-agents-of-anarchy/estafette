@@ -17,7 +17,7 @@ use estafette::dirs::{DirectoryFilesystem, OperatingSystemFilesystem};
 use estafette::handle::Handle;
 use estafette::invite::{parse_invitation, render_host_line, render_invitation};
 use estafette::keys::{parse_secret_key, render_public_key};
-use estafette::wire::{self, HostAddr, Invitation, Version, WireRelayUrl};
+use estafette::wire::{self, HostAddr, Invitation, Version, WirePublicKey, WireRelayUrl};
 use estafette_private_entry::write_new_file_atomically;
 use estafette_trace::Variable;
 use iroh::SecretKey;
@@ -1659,6 +1659,36 @@ fn spec_3_13_a_setup_line_unwritten_beside_a_held_file_says_that_the_host_still_
             config_file.display()
         )
     );
+}
+
+/// Spec 3.4 and 3.6: a relay is a wire relay URL only up to the limit, and over it names the host's entry and its relay field.
+#[test]
+fn a_relay_goes_into_an_invitation_up_to_the_limit_and_one_byte_over_names_the_entry() {
+    const SECOND_INDEX_IN_HOSTS: usize = 1;
+    const SPEC_RELAY_URL_BYTES: usize = 128;
+    let file = Path::new("told by anna");
+    for bytes in (SPEC_RELAY_URL_BYTES - 2)..=(SPEC_RELAY_URL_BYTES + 2) {
+        let host = Host {
+            id: WirePublicKey::from(SecretKey::from_bytes(&[MOVED_HOST_SEED; KEY_LEN]).public()),
+            relay: format!("https://{}/", "r".repeat(bytes - "https:///".len())),
+            ts: None,
+            origin: HostOrigin::Configured,
+        };
+
+        let outcome = host_address_of(&host, SECOND_INDEX_IN_HOSTS, file);
+
+        if bytes <= SPEC_RELAY_URL_BYTES {
+            assert_eq!(outcome.unwrap().relay.as_str(), host.relay, "{bytes} bytes");
+        } else {
+            assert_eq!(
+                outcome.unwrap_err().to_string(),
+                format!(
+                    "told by anna: the host relay of entry 2 in hosts must be an https URL of at most {SPEC_RELAY_URL_BYTES} bytes"
+                ),
+                "{bytes} bytes"
+            );
+        }
+    }
 }
 
 /// The network that the file holds.

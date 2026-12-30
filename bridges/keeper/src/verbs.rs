@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use clap::Subcommand;
 use estafette::clock::RuntimeClock;
-use estafette::config::{LEARNED_HOST_EXPIRY_DAYS, NetworkConfig};
+use estafette::config::NetworkConfig;
 use estafette::dirs::OperatingSystemFilesystem;
 use estafette::event::ExitStatus;
 use estafette::handle::{Handle, LOCAL_NETWORK};
@@ -27,7 +27,7 @@ use crate::kept_here::{NetworkFound, NetworkNamed, WorkedOn, network_found};
 use crate::members::Members;
 use crate::met::LinesRead;
 use crate::network_commands::NetworkToServeError;
-use crate::network_file::NetworkFileError;
+use crate::network_file::{LEARNED_HOST_EXPIRY_DAYS, NetworkFileError};
 use crate::place::{
     Locking, PlaceForAMember, cards_seen_alone, keep_cards, keep_network, members_of, network_made,
 };

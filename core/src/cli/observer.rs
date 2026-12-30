@@ -16,8 +16,8 @@ use tokio::time::Instant;
 use crate::cli::debug::DebugArgs;
 use crate::cli::handed_invitation::HandedInvitation;
 use crate::cli::keeper::{
-    CommandOfAKeeper, KeeperArg, NetworkHandedOver, NoNetworkHandedOver, WHICH_NETWORK,
-    network_handed_over,
+    CommandOfAKeeper, KeeperArg, NetworkHandedOver, NoNetworkHandedOver, network_handed_over,
+    which_network,
 };
 use crate::cli::lines::tab_separated_line;
 use crate::cli::placement::{placement_of, registry_reader_at};
@@ -123,21 +123,24 @@ pub enum ObserverCommand {
 /// What the help says of `show-peers`.
 fn show_peers_about() -> String {
     format!(
-        "List who is in the network: a line each with name, status, whether messages appear by themselves, and what the member says of itself, its description among it, as JSON. Takes a few seconds, and prints nothing when nobody was seen; {WHICH_NETWORK}"
+        "List who is in the network: a line each with name, status, whether messages appear by themselves, and what the member says of itself, its description among it, as JSON. Takes a few seconds, and prints nothing when nobody was seen; {}",
+        which_network()
     )
 }
 
 /// What the help says of `tail`.
 fn tail_about() -> String {
     format!(
-        "Join the network without a card and print each gossip payload as it arrives until interrupted; {WHICH_NETWORK}"
+        "Join the network without a card and print each gossip payload as it arrives until interrupted; {}",
+        which_network()
     )
 }
 
 /// What the help says of `test-send`.
 fn test_send_about() -> String {
     format!(
-        "Send one test message to a member, as the member `{OPERATOR_NAME}`, which the keeper makes when missing and which without one lasts for this run alone, and print a line with the message's id once it is delivered. Refuses a member `{OPERATOR_NAME}` that another process holds; {WHICH_NETWORK}"
+        "Send one test message to a member, as the member `{OPERATOR_NAME}`, which the keeper makes when missing and which without one lasts for this run alone, and print a line with the message's id once it is delivered. Refuses a member `{OPERATOR_NAME}` that another process holds; {}",
+        which_network()
     )
 }
 

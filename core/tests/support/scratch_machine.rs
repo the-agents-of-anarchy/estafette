@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use estafette::config::NetworkConfig;
 use estafette::dirs::{
-    Directories, DirectoryFilesystem, OperatingSystemFilesystem, TraceDirectory, trace_file_of,
+    Directories, DirectoryFilesystem, OperatingSystemFilesystem, TraceDirectory, UnwritableBase,
+    UnwritableBases, trace_file_of,
 };
 use estafette::keeper::KEEPER_FLAG;
 use estafette::keys::parse_public_key;
@@ -421,12 +422,7 @@ impl ScratchMachine {
 
     /// The directories the binary derives from this machine's environment.
     pub fn directories(&self) -> Directories {
-        let environment = environment(&self.root);
-        Directories::establish(
-            |variable: Variable| variable_of(&environment, variable.name()),
-            &OperatingSystemFilesystem::of_this_process().unwrap(),
-        )
-        .unwrap()
+        directories_made_in(&environment(&self.root))
     }
 
     /// The files that the keeper keeps in this machine's environment.
@@ -533,11 +529,7 @@ impl ScratchMachine {
         let started = self.members_started();
         self.servers_started.set(started.checked_add(1).unwrap());
         let environment = self.member_environment(started);
-        Directories::establish(
-            |variable: Variable| variable_of(&environment, variable.name()),
-            &OperatingSystemFilesystem::of_this_process().unwrap(),
-        )
-        .unwrap();
+        directories_made_in(&environment);
         OperatingSystemFilesystem::of_this_process()
             .unwrap()
             .create_private_directory(&self.traces_directory_of_member(started))
@@ -1049,6 +1041,19 @@ fn files_beneath_for_keeping(directory: &Path) -> Vec<io::Result<PathBuf>> {
 /// The failure of the same kind with the path it concerns written before its text.
 fn naming(path: &Path, failure: &io::Error) -> io::Error {
     io::Error::new(failure.kind(), format!("{}: {failure}", path.display()))
+}
+
+/// The directories that the binary derives from the environment, both bases made.
+fn directories_made_in(environment: &[(&str, OsString)]) -> Directories {
+    Directories::establish_where_writable(
+        |variable: Variable| variable_of(environment, variable.name()),
+        &OperatingSystemFilesystem::of_this_process().unwrap(),
+        UnwritableBases {
+            data: UnwritableBase::EndsTheCommand,
+            runtime: UnwritableBase::EndsTheCommand,
+        },
+    )
+    .unwrap()
 }
 
 /// The value the environment gives the variable, none when it names none.

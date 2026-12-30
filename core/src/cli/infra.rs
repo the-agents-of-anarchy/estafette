@@ -28,8 +28,8 @@ use super::debug::DebugArgs;
 use super::handed_invitation::HandedInvitation;
 use super::host_setup::RUN_PREPARED_HOST_COMMAND;
 use super::keeper::{
-    CommandOfAKeeper, HandedBy, KeeperArg, NetworkHandedOver, NoNetworkHandedOver, WHICH_NETWORK,
-    network_handed_over,
+    CommandOfAKeeper, HandedBy, KeeperArg, NetworkHandedOver, NoNetworkHandedOver,
+    network_handed_over, which_network,
 };
 use super::own_relay::OwnRelay;
 use crate::cli::lines::HOST_LINE_PLACEHOLDER;
@@ -117,7 +117,8 @@ pub(super) fn proxy_port_parser() -> impl TypedValueParser<Value = NonZeroU16> {
 /// The long help of the run command.
 fn run_long_about() -> String {
     format!(
-        "Run this host's embedded relay and bootstrap node for a network until interrupted.\n\nReads: the network handed over: {WHICH_NETWORK}; the host key, created on the first run, the host certificate, written from the output of {}, and the last record counter, which are files of this machine under the network's name.\nProduces: the host address line on stdout at start; HTTPS on TCP {HTTPS_PORT}, which also answers the ACME challenge, and QUIC address discovery on UDP {QUIC_ADDRESS_DISCOVERY_PORT} of the bind address, and an ephemeral loopback HTTP port for the relay library's captive-portal check, with a Let's Encrypt certificate for the domain, or, with --behind-proxy, plain HTTP on that TCP port of the bind address alone, with no certificate ordered; this host's signed record on the network when it joins and every {} seconds after; the hosts it learns, handed to the keeper where that has the network, and else kept nowhere; the run record on stderr.\nRefuses: no network handed over, an invitation that cannot be read and, where none is set, a network that the keeper refuses or tells without its name; a missing certificate, or one the owner key did not sign for this host, after printing the host address line; a domain {RelayDomainRefused}.",
+        "Run this host's embedded relay and bootstrap node for a network until interrupted.\n\nReads: the network handed over: {}; the host key, created on the first run, the host certificate, written from the output of {}, and the last record counter, which are files of this machine under the network's name.\nProduces: the host address line on stdout at start; HTTPS on TCP {HTTPS_PORT}, which also answers the ACME challenge, and QUIC address discovery on UDP {QUIC_ADDRESS_DISCOVERY_PORT} of the bind address, and an ephemeral loopback HTTP port for the relay library's captive-portal check, with a Let's Encrypt certificate for the domain, or, with --behind-proxy, plain HTTP on that TCP port of the bind address alone, with no certificate ordered; this host's signed record on the network when it joins and every {} seconds after; the hosts it learns, handed to the keeper where that has the network, and else kept nowhere; the run record on stderr.\nRefuses: no network handed over, an invitation that cannot be read and, where none is set, a network that the keeper refuses or tells without its name; a missing certificate, or one the owner key did not sign for this host, after printing the host address line; a domain {RelayDomainRefused}.",
+        which_network(),
         certify_command(NETWORK_PLACEHOLDER, HOST_LINE_PLACEHOLDER),
         INFRASTRUCTURE_RECORD_INTERVAL.as_secs()
     )
