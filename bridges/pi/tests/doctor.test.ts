@@ -176,6 +176,22 @@ test("what a doctor of the keeper printed before it was given up stands above th
   ]);
 });
 
+const TAKE_OUT_THE_SERVER_OF_A_NETWORK = "A server that was registered by hand with a network's name no longer starts; `pi mcp remove estafette`, then `/reload`.";
+
+test("whoever's server never comes up is told, unasked and by /estafette, to take out one registered by hand with a network's name", async (t) => {
+  const scene = await Scene.of(t);
+  scene.pi.serverInstructions = undefined;
+  await scene.startSession();
+  await scene.lookFor(LONGER_THAN_A_START_MS);
+  await scene.lookFor(LONGER_THAN_A_START_MS);
+
+  await scene.pi.type("estafette");
+
+  assert.ok(scene.warnings()[0]?.endsWith(` ${TAKE_OUT_THE_SERVER_OF_A_NETWORK}`), scene.warnings()[0]);
+  const messages = scene.pi.lastReport.text.split("\n").find((line) => line.startsWith("messages: "));
+  assert.ok(messages?.endsWith(` ${TAKE_OUT_THE_SERVER_OF_A_NETWORK}`), messages);
+});
+
 test("a server that is gone is told once as a warning, again after it was back, and by /estafette with what to do", async (t) => {
   const scene = await Scene.of(t);
   const gone = /^No message from other agents can be shown: the estafette server does not run\. `\/reload` starts a new server/;
@@ -189,7 +205,7 @@ test("a server that is gone is told once as a warning, again after it was back, 
   assert.equal(scene.warnings().length, 1);
   assert.match(scene.warnings()[0]!, gone);
   await scene.pi.type("estafette");
-  assert.match(scene.pi.lastReport.text, /^server: does not run\nmessages: not shown\. `\/reload` starts a new server, which takes back the name this session had, unless you registered the server yourself without `--name`: then the agent has to join again\.$/m);
+  assert.match(scene.pi.lastReport.text, /^server: does not run\nmessages: not shown\. `\/reload` starts a new server, which takes back the name this session had, unless you registered the server yourself without `--name`: then the agent has to join again\. A server that was registered by hand/m);
   assert.equal(scene.pi.lastReport.level, "warning");
 
   const second = await scene.startServer();

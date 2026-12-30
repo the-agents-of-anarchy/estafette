@@ -1,7 +1,7 @@
 import type { Fault } from "./alarm.ts";
 
 const START_ANEW =
-  "`/reload` starts a new server, which takes back the name this session had, unless you registered the server yourself without `--name`: then the agent has to join again.";
+  "`/reload` starts a new server, which takes back the name this session had, unless you registered the server yourself without `--name`: then the agent has to join again. A server that was registered by hand with a network's name no longer starts; `pi mcp remove estafette`, then `/reload`.";
 const HOW_TO_BE_SEEN =
   "estafette finds its server by the system's list of processes and by its runtime directory: let pi read both, which a sandbox may refuse it, and messages are shown without a reload.";
 

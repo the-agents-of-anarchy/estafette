@@ -64,6 +64,23 @@ test("a session of `team`, the only network here, stays ben of `team` with his m
   });
 });
 
+const TAKE_OUT_THE_SERVER_OF_A_NETWORK = "A server that was registered by hand with a network's name no longer starts; `pi mcp remove estafette`, then `/reload`.";
+
+test("whoever registered the server with a network's name is told the way out by /estafette, and is well after it", async (t) => {
+  const home = await RealHome.of(t);
+  await home.runPi("mcp", "add", "--exposure", "direct", "estafette", "--", home.installedProgram, "mcp", "local");
+  const pi = home.startPi();
+
+  const { message } = await pi.tells("/estafette says that the server does not run", ({ message }) => /^server: does not run$/m.test(message));
+  assert.ok(message.includes(TAKE_OUT_THE_SERVER_OF_A_NETWORK), message);
+  await home.runPi("mcp", "remove", "estafette");
+  await pi.begin("/reload-now");
+  await pi.server();
+
+  assert.match(await pi.call(JOIN, { name: "ben", new: true }), /^{"joined":"ben"[,}]/);
+  await pi.tells("/estafette says that messages are shown", ({ message }) => /^messages: shown as they arrive$/m.test(message));
+});
+
 test("ben of `office`, started again by --continue in a shell that names no network, is ben of `office` and not of `local`", async (t) => {
   const home = await RealHome.of(t);
   await home.typeToTheKeeper("network", "create", "local");
