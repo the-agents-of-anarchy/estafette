@@ -1,32 +1,31 @@
 use std::fs::{self, File};
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use data_encoding::HEXLOWER;
 use estafette::cli::host_setup::RUN_PREPARED_HOST_COMMAND;
-use estafette::config::{COMMAND_LOCK_WAIT, Host, HostOrigin, NetworkConfig, UnixMillis};
+use estafette::config::NetworkConfig;
 use estafette::dirs::{DirectoryFilesystem, OperatingSystemFilesystem};
-use estafette::invite::render_host_line;
-use estafette::keys::render_public_key;
+use estafette::invite::{parse_host_line, render_host_line};
+use estafette::keys::parse_secret_key;
 use estafette::wire::{HostAddr, Version, WireRelayUrl};
-use estafette_private_entry::{OWNER_ONLY_FILE_MODE, PERMISSION_BITS_MASK};
-use iroh::{EndpointId, SecretKey};
+use iroh::EndpointId;
 use serde_json::Value;
 
 use crate::bounded_lines::first_lines_within;
-use crate::events_lines::{KIND_FIELD, PEER_FIELD, short_id_of_node};
+use crate::events_lines::{KIND_FIELD, PEER_FIELD, is_accepted_payload_of, short_id_of_node};
 use crate::host_behind_a_proxy::{
     ADDRESS_LINE_WITHIN, BEHIND_PROXY_OPTION, CertifiedHost, DOMAIN_LEADING_NOWHERE,
     FAILURE_EXIT_CODE, HEALTH_PATH, HOST_LABEL, HTTP_OK, NEIGHBOR_GAINED_WITHIN, NEIGHBOR_UP_EVENT,
-    RunningHost, USAGE_ERROR_EXIT_CODE, free_tcp_port, status_line_of,
+    RunningHost, USAGE_ERROR_EXIT_CODE, events_of_the_host_on, free_tcp_port, status_line_of,
     web_proxy_every_run_goes_through,
 };
 use crate::local_network::{AMY, LocalNetwork, NETWORK};
 use crate::mcp_server::{JOIN_TOOL, call_succeeded, join_arguments};
 use crate::member::{LOOPBACK, Member, loopback_address, terminate};
-use crate::payload_placeholders::wall_clock_ms;
+use crate::member_events::MemberEvents;
 use crate::real_keeper::real_keeper;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use crate::scratch_machine::owned_process::OwnedProcess;
@@ -38,12 +37,12 @@ const PAYLOAD_ACCEPTED_EVENT: &str = "gossip.payload_accepted";
 pub const INFRASTRUCTURE_KIND: &str = "infrastructure";
 /// How long a member may take to hear a host's record once a node they both know links them: chosen, not measured, far above the 5 s between two records.
 pub const RECORD_HEARD_WITHIN: Duration = Duration::from_secs(30);
+/// How long two hosts may take to hear each other once one of them was started again: chosen, not measured, far above the 10 s without a record after which a host looks for another.
+const HOSTS_HEAR_EACH_OTHER_WITHIN: Duration = Duration::from_secs(90);
+/// The option that has a run write no debug files.
+const NO_DEBUG_OPTION: &str = "--no-debug";
 /// How long a host may take from a SIGTERM to its exit.
 const SPEC_HOST_ENDS_AFTER_SIGTERM_WITHIN: Duration = Duration::from_secs(10);
-/// The relay of a host the running host is made to have learned.
-const LEARNED_RELAY: &str = "https://learned.estafette.invalid/";
-/// The milliseconds in one second.
-const MILLIS_IN_A_SECOND: u64 = 1000;
 /// A second domain no resolver answers, for a second host of one network.
 const SECOND_DOMAIN: &str = "second.estafette.invalid";
 /// A certificate file that certifies no host.
@@ -64,7 +63,7 @@ const FILE_EXISTS: &str = "File exists";
 /// What a refusal of a setup line that is not whole here says to do.
 const PUT_THE_WHOLE_LINE_IN: &str = ". Put the whole setup line in it, from where you keep it";
 /// What every refusal of a setup line ends with.
-const WHAT_A_LOST_LINE_LEAVES: &str = ". If it is lost, a host that has run starts from its own files, where it ran: `estafette run-infrastructure <network> <bind IP> <domain>`, with `--behind-proxy <port>` if it had that. With neither line nor files, make a line for a domain that has had no host: `estafette network prepare-host <network> <domain>`, where the network's owner key is kept\n";
+const WHAT_A_LOST_LINE_LEAVES: &str = ". If it is lost, a host that has run starts from its own files, where it ran: `estafette run-infrastructure <network> <bind IP> <domain>`, with `--behind-proxy <port>` if it had that. Those are its key and its certificate, so where no file of the network stands beside them, first join the network there with `estafette network join '<invitation>'`. With neither line nor files, make a line for a domain that has had no host: `estafette network prepare-host <network> <domain>`, where the network's owner key is kept\n";
 
 /// A network on its owner's machine with one host prepared for it, and the fresh machine that host is to run on.
 struct PreparedHost {
@@ -117,6 +116,36 @@ impl PreparedHost {
     /// The command that runs the prepared host from its setup line, its relay on the loopback port.
     fn command(&self, port: u16) -> Command {
         prepared_host_command(&self.machine, &self.setup_line, port)
+    }
+
+    /// Joins the network on the host's own machine by its invitation, as a person types it to the keeper.
+    fn join_the_network_on_the_hosts_machine(&self) {
+        let invitation =
+            self.owner
+                .machine()
+                .type_to_the_keeper(&["network", "show-invitation", NETWORK]);
+        self.machine
+            .type_to_the_keeper(&["network", "join", invitation.trim_end()]);
+    }
+
+    /// Has a new member of the owner's network join through the host's relay at the port, and requires it to hear the host's record.
+    #[track_caller]
+    fn require_a_member_hears_the_host_at(&self, port: u16) {
+        let _proxy = web_proxy_every_run_goes_through(self.owner.machine(), port);
+        let card = self.owner.create_card(AMY);
+        let mut amy = self.owner.start_member();
+        let claim = amy
+            .server_mut()
+            .call(JOIN_TOOL, &join_arguments(&card.name));
+        assert!(call_succeeded(&claim), "{claim}");
+        amy.wait_for_event(NEIGHBOR_UP_EVENT, NEIGHBOR_GAINED_WITHIN);
+        let host = short_id_of_node(self.host_id());
+        amy.wait_until("the host's record", RECORD_HEARD_WITHIN, |lines| {
+            lines
+                .iter()
+                .any(|line| is_accepted_payload_of(line, INFRASTRUCTURE_KIND, &host))
+                .then_some(())
+        });
     }
 }
 
@@ -173,53 +202,28 @@ impl StartedAtOnce {
     }
 }
 
-#[test]
-fn host_from_one_line_decision_6_a_network_file_that_names_its_host_is_left_as_its_owner_wrote_it()
-{
-    let prepared = PreparedHost::of_a_fresh_network("ok");
-    require_clean_end_on_sigterm(prepared.started(free_tcp_port()));
-    let config_file = prepared
-        .machine
-        .directories()
-        .network_config_file(&NETWORK.parse().unwrap());
-    let with_a_note = format!(
-        "# the relay of the office\n{}",
-        fs::read_to_string(&config_file).unwrap()
-    );
-    fs::write(&config_file, &with_a_note).unwrap();
-
-    require_clean_end_on_sigterm(prepared.started(free_tcp_port()));
-
-    assert!(
-        fs::read_to_string(&config_file).unwrap() == with_a_note,
-        "the file was rewritten"
-    );
-}
-
 /// Starts the host twice at once from its line and requires both to serve, neither told that a file exists.
 #[track_caller]
-fn require_two_starts_at_once_both_serve(machine: &ScratchMachine, setup_line: &str, state: &str) {
+fn require_two_starts_at_once_both_serve(machine: &ScratchMachine, setup_line: &str, round: &str) {
     for mut started in StartedAtOnce::pair(machine, [setup_line, setup_line]) {
         assert!(
             started.printed_its_address_line(),
-            "{state}: {}",
+            "{round}: {}",
             started.told()
         );
         assert_eq!(status_line_of(started.port, HEALTH_PATH, ""), HTTP_OK);
         require_process_ends_cleanly_on_sigterm(&mut started.process);
         assert!(
             !started.told().contains(FILE_EXISTS),
-            "{state}: {}",
+            "{round}: {}",
             started.told()
         );
     }
 }
 
 #[test]
-fn host_from_one_line_decision_6_two_starts_at_once_from_one_line_both_serve_on_an_empty_volume_and_on_one_that_names_no_host()
- {
+fn host_from_one_line_decision_6_two_starts_at_once_from_one_line_both_serve_on_an_empty_volume() {
     let prepared = PreparedHost::of_a_fresh_network("oj");
-    let hosts_on_the_owners_machine = hosts_named_on(prepared.owner.machine());
     for round in 0..ROUNDS_OF_TWO_STARTS_AT_ONCE {
         let machine = ScratchMachine::fresh(
             &format!("oj{round}"),
@@ -230,24 +234,8 @@ fn host_from_one_line_decision_6_two_starts_at_once_from_one_line_both_serve_on_
         require_two_starts_at_once_both_serve(
             &machine,
             &prepared.setup_line,
-            &format!("round {round}, empty volume"),
+            &format!("round {round}"),
         );
-
-        assert_eq!(hosts_named_on(&machine), hosts_on_the_owners_machine);
-        let config_file = machine
-            .directories()
-            .network_config_file(&NETWORK.parse().unwrap());
-        let mut config = NetworkConfig::load(&config_file).unwrap();
-        config.hosts.clear();
-        fs::write(&config_file, config.validated_text(&config_file).unwrap()).unwrap();
-
-        require_two_starts_at_once_both_serve(
-            &machine,
-            &prepared.setup_line,
-            &format!("round {round}, volume that names no host"),
-        );
-
-        assert_eq!(hosts_named_on(&machine), hosts_on_the_owners_machine);
     }
 }
 
@@ -297,6 +285,7 @@ fn network_on_one_machine_decision_13_an_agent_on_the_hosts_own_machine_reaches_
     let port = free_tcp_port();
     let _proxy = web_proxy_every_run_goes_through(&prepared.machine, port);
     let _running = prepared.started(port);
+    prepared.join_the_network_on_the_hosts_machine();
     let amy_card = prepared.machine.create_card(AMY);
     let (server, events) = prepared
         .machine
@@ -323,6 +312,7 @@ fn network_on_one_machine_decision_13_the_doctor_on_the_hosts_own_machine_judges
     let proxy = web_proxy_every_run_goes_through(&prepared.machine, port);
     let _running = prepared.started(port);
     assert_eq!(status_line_of(port, HEALTH_PATH, ""), HTTP_OK);
+    prepared.join_the_network_on_the_hosts_machine();
 
     let diagnosed = prepared
         .machine
@@ -349,16 +339,14 @@ fn network_on_one_machine_decision_13_the_doctor_on_the_hosts_own_machine_judges
 fn host_from_one_line_decision_6_of_two_hosts_started_at_once_on_an_empty_volume_one_serves_and_the_other_is_refused_by_the_key_that_stands()
  {
     let prepared = PreparedHost::of_a_fresh_network("ol");
-    let first_alone = hosts_named_on(prepared.owner.machine());
+    let first_id = prepared.host_id();
     let second_line = prepared.owner.machine().type_to_the_keeper(&[
         "network",
         "prepare-host",
         NETWORK,
         SECOND_DOMAIN,
     ]);
-    let both = hosts_named_on(prepared.owner.machine());
     let setup_lines = [prepared.setup_line.as_str(), second_line.trim_end()];
-    let hosts_each_line_names = [first_alone, both];
     for round in 0..ROUNDS_OF_TWO_STARTS_AT_ONCE {
         let machine = ScratchMachine::fresh(
             &format!("ol{round}"),
@@ -396,10 +384,11 @@ fn host_from_one_line_decision_6_of_two_hosts_started_at_once_on_an_empty_volume
             HTTP_OK
         );
         require_process_ends_cleanly_on_sigterm(&mut started[winner].process);
+        let standing = parse_secret_key(&fs::read_to_string(&key_file).unwrap()).unwrap();
         assert_eq!(
-            hosts_named_on(&machine),
-            hosts_each_line_names[winner],
-            "round {round}"
+            standing.public() == first_id,
+            winner == 0,
+            "round {round}: the key that stands is not that of the host that serves"
         );
     }
 }
@@ -455,7 +444,7 @@ fn host_from_one_line_decision_5_blanks_around_the_line_count_for_nothing() {
 }
 
 #[test]
-fn host_from_one_line_decision_6_a_start_again_with_the_same_line_serves_and_keeps_the_hosts_the_file_has_learned()
+fn host_from_one_line_decision_6_a_start_again_with_the_same_line_serves_and_keeps_the_key_and_the_certificate()
  {
     let prepared = PreparedHost::of_a_fresh_network("o2");
     let port = free_tcp_port();
@@ -464,25 +453,6 @@ fn host_from_one_line_decision_6_a_start_again_with_the_same_line_serves_and_kee
     require_clean_end_on_sigterm(first);
     let directories = prepared.machine.directories();
     let network = NETWORK.parse().unwrap();
-    let config_file = directories.network_config_file(&network);
-    let learned = Host {
-        id: SecretKey::generate().public().into(),
-        relay: LEARNED_RELAY.to_owned(),
-        ts: Some(1),
-        origin: HostOrigin::Learned {
-            heard: UnixMillis(wall_clock_ms()),
-        },
-    };
-    let mut config = NetworkConfig::load(&config_file).unwrap();
-    config.hosts.push(learned.clone());
-    config
-        .rewrite(
-            &OperatingSystemFilesystem::of_this_process().unwrap(),
-            &config_file,
-            wall_clock_ms() / MILLIS_IN_A_SECOND,
-            COMMAND_LOCK_WAIT,
-        )
-        .unwrap();
     let held = [
         directories.infrastructure_key_file(&network),
         directories.infrastructure_certificate_file(&network),
@@ -494,23 +464,8 @@ fn host_from_one_line_decision_6_a_start_again_with_the_same_line_serves_and_kee
 
     assert_eq!(status_line_of(second_port, HEALTH_PATH, ""), HTTP_OK);
     require_clean_end_on_sigterm(second);
-    assert!(
-        NetworkConfig::load(&config_file)
-            .unwrap()
-            .hosts
-            .contains(&learned)
-    );
     let after: Vec<Vec<u8>> = held.iter().map(|path| fs::read(path).unwrap()).collect();
     assert_eq!(after, before);
-}
-
-/// How the refusal names the network that stands where the line's network would.
-fn another_network_stands_in(config_file: &Path) -> String {
-    format!(
-        "network {NETWORK} already stands here with another secret or owner than the setup line in {HOST_SETUP_VARIABLE}, so nothing was written: {} holds it. Start this line on another server or with an empty volume. Or, to give that network up here, end its sessions, and its host if one runs here, and move {NETWORK}.toml, and {NETWORK}.owner.key if it is there, out of `{}`. Keep the owner key: without it that network never gets another host",
-        config_file.display(),
-        config_file.parent().unwrap().display()
-    )
 }
 
 /// How the refusal names the host that stands where the line's host would, by the file that differs.
@@ -522,7 +477,7 @@ fn another_host_stands_by_its(differing: &str, path: &Path) -> String {
     )
 }
 
-/// Proves what the program says of a lost line: a host that has served starts from its own files, under the id it had.
+/// Proves what the program says of a lost line: a host that has served starts from its own files under the id it had, once its machine has joined the network.
 #[test]
 fn host_from_one_line_decision_5_a_host_that_has_served_starts_again_from_its_own_files_without_its_line()
  {
@@ -530,6 +485,7 @@ fn host_from_one_line_decision_5_a_host_that_has_served_starts_again_from_its_ow
     let first = prepared.started(free_tcp_port());
     let address_line = first.printed.recv().unwrap().1;
     require_clean_end_on_sigterm(first);
+    prepared.join_the_network_on_the_hosts_machine();
     let port = free_tcp_port();
     let mut without_the_line = prepared.machine.keeper_command();
     without_the_line
@@ -567,42 +523,6 @@ fn require_refused_saying(mut command: Command, expected: &str) {
 }
 
 #[test]
-fn host_from_one_line_decision_6_a_start_beside_a_network_no_line_was_used_for_names_that_network()
-{
-    let prepared = PreparedHost::of_a_fresh_network("oa");
-    prepared
-        .machine
-        .type_to_the_keeper(&["network", "create", NETWORK]);
-    let config_file = prepared
-        .machine
-        .directories()
-        .network_config_file(&NETWORK.parse().unwrap());
-
-    require_refused_saying(
-        prepared.command(free_tcp_port()),
-        &another_network_stands_in(&config_file),
-    );
-}
-
-#[test]
-fn host_from_one_line_decision_6_a_start_that_finds_another_secret_or_owner_is_refused_naming_the_configuration()
- {
-    let prepared = PreparedHost::of_a_fresh_network("o3");
-    let other = PreparedHost::of_a_fresh_network("o4");
-    let port = free_tcp_port();
-    require_clean_end_on_sigterm(prepared.started(port));
-    let network = NETWORK.parse().unwrap();
-    let config_file = prepared.machine.directories().network_config_file(&network);
-    let before = fs::read(&config_file).unwrap();
-
-    let mut command = prepared.command(free_tcp_port());
-    command.env(HOST_SETUP_VARIABLE, &other.setup_line);
-
-    require_refused_saying(command, &another_network_stands_in(&config_file));
-    assert_eq!(fs::read(&config_file).unwrap(), before);
-}
-
-#[test]
 fn host_from_one_line_decision_6_a_start_that_finds_another_key_is_refused_naming_the_key_file() {
     let prepared = PreparedHost::of_a_fresh_network("o5");
     let second_line = prepared.owner.machine().type_to_the_keeper(&[
@@ -611,6 +531,7 @@ fn host_from_one_line_decision_6_a_start_that_finds_another_key_is_refused_namin
         NETWORK,
         SECOND_DOMAIN,
     ]);
+    let of_another_network = PreparedHost::of_a_fresh_network("o3");
     require_clean_end_on_sigterm(prepared.started(free_tcp_port()));
     let network = NETWORK.parse().unwrap();
     let key_file = prepared
@@ -619,16 +540,17 @@ fn host_from_one_line_decision_6_a_start_that_finds_another_key_is_refused_namin
         .infrastructure_key_file(&network);
     let before = fs::read(&key_file).unwrap();
 
-    let mut command = prepared.command(free_tcp_port());
-    command.env(HOST_SETUP_VARIABLE, second_line.trim_end());
+    for other_line in [second_line.trim_end(), &of_another_network.setup_line] {
+        let mut command = prepared.command(free_tcp_port());
+        command.env(HOST_SETUP_VARIABLE, other_line);
 
-    require_refused_saying(command, &another_host_stands_by_its("host key", &key_file));
-    assert_eq!(fs::read(&key_file).unwrap(), before);
+        require_refused_saying(command, &another_host_stands_by_its("host key", &key_file));
+        assert_eq!(fs::read(&key_file).unwrap(), before);
+    }
 }
 
 #[test]
-fn host_from_one_line_decision_6_a_start_that_finds_another_certificate_writes_none_of_the_other_files()
- {
+fn host_from_one_line_decision_6_a_start_that_finds_another_certificate_writes_no_key() {
     let prepared = PreparedHost::of_a_fresh_network("o6");
     let network = NETWORK.parse().unwrap();
     let directories = prepared.machine.directories();
@@ -648,7 +570,6 @@ fn host_from_one_line_decision_6_a_start_that_finds_another_certificate_writes_n
         fs::read_to_string(&certificate_file).unwrap(),
         OTHER_CERTIFICATE
     );
-    assert!(!directories.network_config_file(&network).exists());
     assert!(!directories.infrastructure_key_file(&network).exists());
 }
 
@@ -823,7 +744,8 @@ fn host_from_one_line_decision_3_no_secret_part_of_the_line_stands_in_an_output_
     let refused = refused.output_within(COMMAND_ENDS_WITHIN).unwrap();
 
     let directories = prepared.machine.directories();
-    let secret = NetworkConfig::load(&directories.network_config_file(&network))
+    let owners_directories = prepared.owner.machine().directories();
+    let secret = NetworkConfig::load(&owners_directories.network_config_file(&network))
         .unwrap()
         .secret;
     let key = fs::read_to_string(directories.infrastructure_key_file(&network)).unwrap();
@@ -897,11 +819,11 @@ fn host_from_one_line_decision_3_the_help_of_run_prepared_host_says_what_the_lin
     for statement in [
         "Whoever reads the line is the host and holds the network's secret",
         "It was shown once",
-        "keep a copy where you keep passwords. Once the host has run, it also starts from its own files, with run-infrastructure. Where the network's file names the host, a lost line cannot be made again, and without those files the host needs another domain; where prepare-host ran without that file, the same command prints another line, and a second line for one domain makes a second host that takes the first one's members",
+        "keep a copy where you keep passwords. Once the host has run, it also starts from its own files, with run-infrastructure. These are its key and its certificate, so the network is to be handed over beside them. Where the network's file names the host, a lost line cannot be made again, and without those files the host needs another domain; where prepare-host ran without that file, the same command prints another line, and a second line for one domain makes a second host that takes the first one's members",
         "Such a host cannot tell members their public addresses, so two members behind different routers mostly talk through it for good, where a host without a proxy could have let them meet directly. That costs time, not messages. Two members in one home network still reach each other directly.",
         HOST_SETUP_VARIABLE,
         BEHIND_PROXY_OPTION,
-        "a standing network configuration file names this host at the line's domain from then on",
+        "A network configuration file here is neither read nor written.",
         "writing nothing",
         "Refuses:",
     ] {
@@ -910,177 +832,160 @@ fn host_from_one_line_decision_3_the_help_of_run_prepared_host_says_what_the_lin
 }
 
 #[test]
-fn host_from_one_line_decision_5_a_second_hosts_machine_starts_with_every_host_of_the_network_itself_among_them()
+fn the_program_keeps_no_identity_file_point_11_a_first_start_leaves_a_key_a_certificate_and_a_counter_and_nothing_else()
  {
-    let prepared = PreparedHost::of_a_fresh_network("oc");
+    let prepared = PreparedHost::of_a_fresh_network("on");
+    let port = free_tcp_port();
+    let _proxy = web_proxy_every_run_goes_through(&prepared.machine, port);
+    let (process, printed) = prepared.machine.start_printing_lines(
+        prepared.command(port).arg(NO_DEBUG_OPTION),
+        HOST_LABEL,
+        ADDRESS_LINE_WITHIN,
+    );
+    prepared.require_a_member_hears_the_host_at(port);
+
+    require_clean_end_on_sigterm(RunningHost { process, printed });
+
+    let directories = prepared.machine.directories();
+    let network = NETWORK.parse().unwrap();
+    let mut expected = [
+        directories.infrastructure_key_file(&network),
+        directories.infrastructure_certificate_file(&network),
+        directories.infrastructure_last_record_timestamp_file(&network),
+    ];
+    expected.sort();
+    let mut left = prepared.machine.base_directory_files().unwrap();
+    left.sort();
+    assert_eq!(left, expected);
+}
+
+#[test]
+fn the_program_keeps_no_identity_file_point_11_a_start_from_a_changed_line_serves_the_changed_network()
+ {
+    let mut prepared = PreparedHost::of_a_fresh_network("op");
+    require_clean_end_on_sigterm(prepared.started(free_tcp_port()));
+    let config_file = prepared
+        .owner
+        .machine()
+        .directories()
+        .network_config_file(&NETWORK.parse().unwrap());
+    let mut config = NetworkConfig::load(&config_file).unwrap();
+    assert!(prepared.setup_line.contains(&config.secret));
+    prepared.setup_line = prepared
+        .setup_line
+        .replacen(&config.secret, ANOTHER_SECRET, 1);
+    ANOTHER_SECRET.clone_into(&mut config.secret);
+    fs::write(&config_file, config.validated_text(&config_file).unwrap()).unwrap();
+    let port = free_tcp_port();
+    let _proxy = web_proxy_every_run_goes_through(&prepared.machine, port);
+
+    let running = prepared.started(port);
+
+    prepared.require_a_member_hears_the_host_at(port);
+    require_clean_end_on_sigterm(running);
+}
+
+#[test]
+fn the_program_keeps_no_identity_file_point_11_a_networks_file_of_an_older_version_is_passed_over_and_stays_as_it_is()
+ {
+    let prepared = PreparedHost::of_a_fresh_network("oq");
+    prepared
+        .machine
+        .type_to_the_keeper(&["network", "create", NETWORK]);
+    let config_file = prepared
+        .machine
+        .directories()
+        .network_config_file(&NETWORK.parse().unwrap());
+    let of_another_network = fs::read_to_string(&config_file).unwrap();
+    let unreadable = format!("extra = 1\n{of_another_network}");
+    let port = free_tcp_port();
+    let _proxy = web_proxy_every_run_goes_through(&prepared.machine, port);
+
+    for standing in [&unreadable, &of_another_network] {
+        fs::write(&config_file, standing).unwrap();
+
+        let running = prepared.started(port);
+
+        assert_eq!(status_line_of(port, HEALTH_PATH, ""), HTTP_OK);
+        require_clean_end_on_sigterm(running);
+        assert!(
+            fs::read_to_string(&config_file).unwrap() == *standing,
+            "the network's file was rewritten"
+        );
+    }
+    let running = prepared.started(port);
+    prepared.require_a_member_hears_the_host_at(port);
+    require_clean_end_on_sigterm(running);
+    assert!(
+        fs::read_to_string(&config_file).unwrap() == of_another_network,
+        "the network's file was rewritten"
+    );
+}
+
+/// Starts a host from the line and returns it with the short id of the node in the address line it printed.
+#[track_caller]
+fn started_with_its_id(
+    machine: &ScratchMachine,
+    setup_line: &str,
+    port: u16,
+) -> (RunningHost, String) {
+    let (process, printed) = machine.start_printing_lines(
+        &mut prepared_host_command(machine, setup_line, port),
+        HOST_LABEL,
+        ADDRESS_LINE_WITHIN,
+    );
+    let address = parse_host_line(&printed.recv().unwrap().1).unwrap();
+    let id = EndpointId::from_bytes(address.id.as_bytes()).unwrap();
+    (RunningHost { process, printed }, short_id_of_node(id))
+}
+
+/// Waits until the events tell of as many records of the host as wanted, and returns how many they tell of.
+#[track_caller]
+fn records_heard_of(host: &str, events: &MemberEvents, wanted: usize) -> usize {
+    events.wait_until(
+        &format!("{wanted} records of the host {host}"),
+        HOSTS_HEAR_EACH_OTHER_WITHIN,
+        |lines| {
+            let heard = lines
+                .iter()
+                .filter(|line| is_accepted_payload_of(line, INFRASTRUCTURE_KIND, host))
+                .count();
+            (heard >= wanted).then_some(heard)
+        },
+    )
+}
+
+/// The second host's line names the first, and the first's names nobody, so the first knows the second by its records alone, after each start anew.
+#[test]
+fn the_program_keeps_no_identity_file_point_11_two_prepared_hosts_know_each_other_and_do_so_again_once_the_first_was_started_again()
+ {
+    let prepared = PreparedHost::of_a_fresh_network("or");
     let second_line = prepared.owner.machine().type_to_the_keeper(&[
         "network",
         "prepare-host",
         NETWORK,
         SECOND_DOMAIN,
     ]);
+    let second_machine =
+        ScratchMachine::fresh("orb", NETWORK, &KeptFilesPolicy::from_environment());
     let port = free_tcp_port();
-    let mut command = prepared.command(port);
-    command.env(HOST_SETUP_VARIABLE, second_line.trim_end());
+    let _proxies = [&prepared.machine, &second_machine]
+        .map(|machine| web_proxy_every_run_goes_through(machine, port));
+    let (first, first_id) = started_with_its_id(&prepared.machine, &prepared.setup_line, port);
+    let (_second, second_id) =
+        started_with_its_id(&second_machine, second_line.trim_end(), free_tcp_port());
+    let of_the_first = events_of_the_host_on(&prepared.machine);
+    let of_the_second = events_of_the_host_on(&second_machine);
+    records_heard_of(&second_id, &of_the_first, 1);
+    records_heard_of(&first_id, &of_the_second, 1);
 
-    let (process, printed) =
-        prepared
-            .machine
-            .start_printing_lines(&mut command, HOST_LABEL, ADDRESS_LINE_WITHIN);
-    require_clean_end_on_sigterm(RunningHost { process, printed });
+    require_clean_end_on_sigterm(first);
+    let heard_by_the_first = records_heard_of(&second_id, &of_the_first, 1);
+    let heard_by_the_second = records_heard_of(&first_id, &of_the_second, 1);
+    let (_first_again, id_again) =
+        started_with_its_id(&prepared.machine, &prepared.setup_line, port);
 
-    let hosts_on_the_owners_machine = hosts_named_on(prepared.owner.machine());
-    assert_eq!(hosts_on_the_owners_machine.len(), 2);
-    assert_eq!(
-        hosts_named_on(&prepared.machine),
-        hosts_on_the_owners_machine
-    );
-}
-
-/// The hosts the network's file on the machine names.
-#[track_caller]
-fn hosts_named_on(machine: &ScratchMachine) -> Vec<Host> {
-    let config_file = machine
-        .directories()
-        .network_config_file(&NETWORK.parse().unwrap());
-    NetworkConfig::load(&config_file).unwrap().hosts
-}
-
-#[test]
-fn host_from_one_line_decision_6_a_volume_that_names_its_host_nowhere_or_wrongly_names_it_after_the_next_start_and_loses_no_other_host()
- {
-    let prepared = PreparedHost::of_a_fresh_network("oh");
-    require_clean_end_on_sigterm(prepared.started(free_tcp_port()));
-    let config_file = prepared
-        .machine
-        .directories()
-        .network_config_file(&NETWORK.parse().unwrap());
-    let host_id = prepared.host_id();
-    let host_at = |relay: &str, ts, origin| Host {
-        id: host_id.into(),
-        relay: relay.to_owned(),
-        ts,
-        origin,
-    };
-    let own_relay = format!("https://{DOMAIN_LEADING_NOWHERE}/");
-    let learned_long_ago = HostOrigin::Learned {
-        heard: UnixMillis(1),
-    };
-    let other_hosts = [
-        Host {
-            id: SecretKey::generate().public().into(),
-            relay: LEARNED_RELAY.to_owned(),
-            ts: Some(1),
-            origin: learned_long_ago,
-        },
-        Host {
-            id: SecretKey::generate().public().into(),
-            relay: format!("https://{SECOND_DOMAIN}/"),
-            ts: None,
-            origin: HostOrigin::Configured,
-        },
-    ];
-
-    for itself_before in [
-        None,
-        Some(host_at(&own_relay, Some(1), learned_long_ago)),
-        Some(host_at(LEARNED_RELAY, Some(1), HostOrigin::Configured)),
-    ] {
-        let mut config = NetworkConfig::load(&config_file).unwrap();
-        config.hosts = other_hosts.iter().chain(&itself_before).cloned().collect();
-        fs::write(&config_file, config.validated_text(&config_file).unwrap()).unwrap();
-
-        require_clean_end_on_sigterm(prepared.started(free_tcp_port()));
-
-        let (itself, others): (Vec<Host>, Vec<Host>) = hosts_named_on(&prepared.machine)
-            .into_iter()
-            .partition(|host| host.id == host_id.into());
-        let itself: Vec<(&str, HostOrigin)> = itself
-            .iter()
-            .map(|host| (host.relay.as_str(), host.origin))
-            .collect();
-        assert_eq!(
-            itself,
-            [(own_relay.as_str(), HostOrigin::Configured)],
-            "{itself_before:?}"
-        );
-        assert_eq!(others.len(), other_hosts.len(), "{itself_before:?}");
-        for other in &other_hosts {
-            assert!(others.contains(other), "{itself_before:?}: {others:?}");
-        }
-        assert_eq!(
-            fs::metadata(&config_file).unwrap().permissions().mode() & PERMISSION_BITS_MASK,
-            OWNER_ONLY_FILE_MODE,
-            "{itself_before:?}"
-        );
-    }
-}
-
-/// Sets the host up, changes its standing configuration as told, and requires the next start to be refused naming that file and to leave it as it was.
-#[track_caller]
-fn require_a_changed_configuration_refused(
-    test_tag: &str,
-    change: impl FnOnce(&mut NetworkConfig),
-) {
-    let prepared = PreparedHost::of_a_fresh_network(test_tag);
-    require_clean_end_on_sigterm(prepared.started(free_tcp_port()));
-    let network = NETWORK.parse().unwrap();
-    let config_file = prepared.machine.directories().network_config_file(&network);
-    let mut config = NetworkConfig::load(&config_file).unwrap();
-    change(&mut config);
-    fs::write(&config_file, config.validated_text(&config_file).unwrap()).unwrap();
-    let before = fs::read(&config_file).unwrap();
-
-    require_refused_saying(
-        prepared.command(free_tcp_port()),
-        &another_network_stands_in(&config_file),
-    );
-
-    assert_eq!(fs::read(&config_file).unwrap(), before);
-}
-
-#[test]
-fn host_from_one_line_decision_6_a_standing_network_file_that_cannot_be_read_is_its_own_failure() {
-    let prepared = PreparedHost::of_a_fresh_network("of");
-    require_clean_end_on_sigterm(prepared.started(free_tcp_port()));
-    let network = NETWORK.parse().unwrap();
-    let config_file = prepared.machine.directories().network_config_file(&network);
-    let with_an_unknown_key = format!("extra = 1\n{}", fs::read_to_string(&config_file).unwrap());
-    fs::write(&config_file, &with_an_unknown_key).unwrap();
-
-    let refused = prepared
-        .command(free_tcp_port())
-        .output_within(COMMAND_ENDS_WITHIN)
-        .unwrap();
-
-    assert_eq!(
-        refused.status.code(),
-        Some(FAILURE_EXIT_CODE),
-        "{refused:?}"
-    );
-    assert_eq!(String::from_utf8(refused.stdout).unwrap(), "");
-    let standard_error = String::from_utf8(refused.stderr).unwrap();
-    let expected = format!(
-        "the network's file cannot be read, so nothing was written: {}: not a valid network configuration at line 1, column 1: a key it does not know; it accepts one of `secret`, `owner`, `hosts`",
-        config_file.display()
-    );
-    assert_eq!(standard_error.lines().last(), Some(expected.as_str()));
-    assert_eq!(
-        fs::read_to_string(&config_file).unwrap(),
-        with_an_unknown_key
-    );
-}
-
-#[test]
-fn host_from_one_line_decision_6_a_start_that_finds_another_secret_alone_is_refused() {
-    require_a_changed_configuration_refused("od", |config| {
-        ANOTHER_SECRET.clone_into(&mut config.secret);
-    });
-}
-
-#[test]
-fn host_from_one_line_decision_6_a_start_that_finds_another_owner_alone_is_refused() {
-    require_a_changed_configuration_refused("oe", |config| {
-        config.owner = render_public_key(&SecretKey::generate().public());
-    });
+    assert_eq!(id_again, first_id);
+    records_heard_of(&second_id, &of_the_first, heard_by_the_first + 1);
+    records_heard_of(&first_id, &of_the_second, heard_by_the_second + 1);
 }

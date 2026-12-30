@@ -13,7 +13,7 @@ use super::handed::{
     OWNER_LINE_PREFIX, owner_line_of,
 };
 use super::host_setup::{
-    KeptHost, StandsBesideSetupLine, add_prepared_host, left_to_do_for, parse_new_host_domain,
+    AnotherHostStands, KeptHost, add_prepared_host, left_to_do_for, parse_new_host_domain,
     prepare_host_long_about, record_prepared_host, write_setup_line,
 };
 use super::infra::{RelayDomain, start_from_the_hosts_files};
@@ -348,8 +348,7 @@ pub(super) enum Failure {
         network: Handle,
         domain: RelayDomain,
     },
-    StandingNetworkFileUnreadable(ConfigError),
-    BesideSetupLine(StandsBesideSetupLine),
+    AnotherHostStands(AnotherHostStands),
     SetupLineNotWritten {
         source: io::Error,
         kept: Option<KeptHost>,
@@ -460,12 +459,7 @@ impl ToldByAProgram for Failure {
             Self::RelayAlreadyNamed { network, domain } => {
                 write_relay_already_named(program, formatter, network, domain)
             }
-            Self::StandingNetworkFileUnreadable(source) => write!(
-                formatter,
-                "the network's file cannot be read, so nothing was written: {}",
-                source.told_by(program)
-            ),
-            Self::BesideSetupLine(standing) => write!(formatter, "{standing}"),
+            Self::AnotherHostStands(standing) => write!(formatter, "{standing}"),
             Self::SetupLineNotWritten { source, kept } => {
                 write_setup_line_not_written(program, formatter, source, kept.as_ref())
             }
@@ -550,6 +544,14 @@ fn write_no_host(
     )
 }
 
+/// What a host that starts from its own files needs beside them, as a sentence without its period.
+pub(super) fn needing_the_network_too(program: Program) -> String {
+    format!(
+        "Those are its key and its certificate, so where no file of the network stands beside them, first join the network there with {}",
+        program.join_network_command()
+    )
+}
+
 /// Writes that a host of the domain stands in the network's file, and from what that host starts.
 fn write_relay_already_named(
     program: Program,
@@ -566,9 +568,10 @@ fn write_relay_already_named(
     };
     write!(
         formatter,
-        "network {network} already names a host with the relay {relay}, and two hosts of one domain would take each other's members. That host starts from its setup line or, where it has run, from its own files{started_by}. With neither line nor files, prepare a host of another domain",
+        "network {network} already names a host with the relay {relay}, and two hosts of one domain would take each other's members. That host starts from its setup line or, where it has run, from its own files{started_by}. {needing_the_network}. With neither line nor files, prepare a host of another domain",
         network = network.as_str(),
-        relay = domain.url()
+        relay = domain.url(),
+        needing_the_network = needing_the_network_too(program)
     )
 }
 

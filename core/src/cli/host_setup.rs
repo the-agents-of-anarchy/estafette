@@ -13,16 +13,15 @@ use super::handed::{
     handed_owner_key,
 };
 use super::infra::{
-    BEHIND_PROXY_SUMMARY, CERTIFYING_PLACE, DOMAIN_PLACEHOLDER, InfrastructureCommand,
+    BEHIND_PROXY_SUMMARY, CERTIFYING_PLACE, DOMAIN_PLACEHOLDER, HostNetwork, HostToServe,
     NETWORK_PLACEHOLDER, RUN_INFRASTRUCTURE_COMMAND, RelayDomain, RelayDomainRefused,
     behind_proxy_long_help, parse_relay_domain, proxy_port_parser, start_from_the_hosts_files,
 };
-use super::keeper::NetworkFrom;
 use super::lines::add_host_command;
 use super::network::{
     Failure, GUIDE_ADDRESS, NetworkCommandError, NetworkFilesystem, as_the_guide_shows,
-    configured_host, create_parent_directory, giving_a_network_up, invitation_naming_every_host,
-    io_failure, left_behind_of,
+    configured_host, create_parent_directory, invitation_naming_every_host, io_failure,
+    left_behind_of, needing_the_network_too,
 };
 use crate::config::{
     COMMAND_LOCK_WAIT, ConfigError, Host, NetworkConfig, NetworkIdentity, host_relay_url,
@@ -32,9 +31,7 @@ use crate::crypto::{
     verify_host_certificate,
 };
 use crate::dirs::{Directories, host_certificate_file_name, host_key_file_name};
-use crate::event::{
-    LOSS_OF_AN_UNRECORDED_LINE, LeftToDo, ProcessEvent, RunRecord, write_run_record,
-};
+use crate::event::{LOSS_OF_AN_UNRECORDED_LINE, LeftToDo, ProcessEvent, write_run_record};
 use crate::handle::Handle;
 use crate::invite::{InviteError, parse_with_prefix, render_with_prefix};
 use crate::keys::{
@@ -42,6 +39,7 @@ use crate::keys::{
     render_secret_key,
 };
 use crate::program::Program;
+use crate::session_start::{NetworkKeeping, SessionNetwork};
 use crate::wire::{HostSetup, SignatureBytes, WirePublicKey};
 pub use estafette_trace::HOST_SETUP_VARIABLE;
 use estafette_trace::SETUP_LINE_PREFIX;
@@ -82,14 +80,14 @@ fn keeping_a_setup_line(program: Program) -> String {
         Program::Keeper => String::new(),
     };
     format!(
-        "keep a copy where you keep passwords. Once the host has run, it also starts from its own files{started_by}. Where the network's file names the host, a lost line cannot be made again, and without those files the host needs another domain; where prepare-host ran without that file, {LOSS_OF_AN_UNRECORDED_LINE}"
+        "keep a copy where you keep passwords. Once the host has run, it also starts from its own files{started_by}. These are its key and its certificate, so the network is to be handed over beside them. Where the network's file names the host, a lost line cannot be made again, and without those files the host needs another domain; where prepare-host ran without that file, {LOSS_OF_AN_UNRECORDED_LINE}"
     )
 }
 
 /// The long help of the run-prepared-host command.
 fn run_prepared_host_long_about() -> String {
     format!(
-        "Run the host that `network prepare-host` made, from its setup line, until interrupted.\n\nReads: the setup line in the environment variable {HOST_SETUP_VARIABLE}; the network configuration file, the host key and the host certificate, where they stand.\nProduces: those three files where none stand, readable by you alone, and then everything run-infrastructure produces for the line's network and domain; a standing network configuration file names this host at the line's domain from then on, and keeps every other host it names.\nWhoever reads the line is the host and holds the network's secret. It was shown once, by prepare-host, and goes in {HOST_SETUP_VARIABLE} where the host runs; {}.\nRefuses: a variable that is not set, or whose line does not decode, is of another version or holds a certificate that does not verify; a standing file that holds another secret, owner, key or certificate than the line, or a standing network file that cannot be read, writing nothing.",
+        "Run the host that `network prepare-host` made, from its setup line, until interrupted.\n\nReads: the setup line in the environment variable {HOST_SETUP_VARIABLE}, which gives the network and its other hosts at every start; the host key, the host certificate and the last record counter, where they stand.\nProduces: the key and the certificate where none stand, readable by you alone, and then what run-infrastructure produces for the line's network and domain, except that the hosts it learns are saved nowhere: it holds them as long as it runs. A network configuration file here is neither read nor written.\nWhoever reads the line is the host and holds the network's secret. It was shown once, by prepare-host, and goes in {HOST_SETUP_VARIABLE} where the host runs; {}.\nRefuses: a variable that is not set, or whose line does not decode, is of another version or holds a certificate that does not verify; a standing file that holds another key or certificate than the line, writing nothing.",
         keeping_a_setup_line(Program::Estafette)
     )
 }
@@ -347,36 +345,12 @@ fn refuse_named_relay(
 pub struct PreparedHost {
     network: Handle,
     domain: RelayDomain,
-    config_without_this_host: NetworkConfig,
+    network_with_the_other_hosts: NetworkConfig,
     key: SecretKey,
     certificate: Signature,
 }
 
 impl PreparedHost {
-    /// This host as the network's file of every member names it.
-    fn as_configured(&self) -> Host {
-        Host::configured(
-            WirePublicKey::from(self.key.public()),
-            self.domain.wire_url(),
-        )
-    }
-
-    /// The configuration a standing network file holds, refusing one of another secret or owner than the line's.
-    fn own_network_in(&self, config_file: &Path, text: String) -> Result<NetworkConfig, Failure> {
-        let standing = NetworkConfig::from_read(config_file, Ok(text))
-            .map_err(Failure::StandingNetworkFileUnreadable)?;
-        if standing.is_of_the_same_network_as(&self.config_without_this_host) {
-            Ok(standing)
-        } else {
-            Err(Failure::BesideSetupLine(
-                StandsBesideSetupLine::AnotherNetwork {
-                    network: self.network.clone(),
-                    config_file: config_file.to_owned(),
-                },
-            ))
-        }
-    }
-
     /// Refuses a standing file of a host whose text is another host's.
     fn require_own(&self, file: HostFile, path: &Path, text: &str) -> Result<(), Failure> {
         let is_own = match file {
@@ -387,30 +361,32 @@ impl PreparedHost {
         if is_own {
             Ok(())
         } else {
-            Err(Failure::BesideSetupLine(
-                StandsBesideSetupLine::AnotherHost {
-                    network: self.network.clone(),
-                    differing: file,
-                    path: path.to_owned(),
-                },
-            ))
+            Err(Failure::AnotherHostStands(AnotherHostStands {
+                network: self.network.clone(),
+                differing: file,
+                path: path.to_owned(),
+            }))
         }
     }
 
-    /// The command that runs this host once its files stand.
+    /// The host to serve once its files stand, on the network that its line gives.
     #[must_use]
-    pub fn into_infrastructure_command(
+    pub fn into_host_to_serve(
         self,
         bind_address: IpAddr,
         behind_proxy: Option<NonZeroU16>,
-        debug: DebugArgs,
-    ) -> InfrastructureCommand {
-        InfrastructureCommand::RunInfrastructure {
-            network: NetworkFrom::FilesHere(self.network),
-            bind_address,
+    ) -> HostToServe {
+        HostToServe {
+            network: HostNetwork {
+                name: self.network,
+                kept: SessionNetwork {
+                    config: self.network_with_the_other_hosts,
+                    keeping: NetworkKeeping::InThisProcessAlone,
+                },
+            },
             domain: self.domain,
+            bind_address,
             behind_proxy,
-            debug,
         }
     }
 }
@@ -481,11 +457,13 @@ impl fmt::Display for SetupLineRefused {
         if let Some(act) = self.act() {
             write!(formatter, ". {act}")?;
         }
+        let program = Program::Estafette;
         write!(
             formatter,
-            ". If it is lost, a host that has run starts from its own files, where it ran: {}. With neither line nor files, make a line for a domain that has had no host: {}, {CERTIFYING_PLACE}",
+            ". If it is lost, a host that has run starts from its own files, where it ran: {}. {}. With neither line nor files, make a line for a domain that has had no host: {}, {CERTIFYING_PLACE}",
             start_from_the_hosts_files(NETWORK_PLACEHOLDER, DOMAIN_PLACEHOLDER),
-            Program::Estafette.network_command(&format!(
+            needing_the_network_too(program),
+            program.network_command(&format!(
                 "prepare-host {NETWORK_PLACEHOLDER} {DOMAIN_PLACEHOLDER}"
             ))
         )
@@ -528,7 +506,7 @@ pub fn prepared_host_in(handed: Option<&str>) -> Result<PreparedHost, SetupLineR
     Ok(PreparedHost {
         network,
         domain,
-        config_without_this_host: NetworkConfig {
+        network_with_the_other_hosts: NetworkConfig {
             secret: render_network_secret(&setup.secret),
             owner: render_public_key(&owner),
             hosts,
@@ -538,38 +516,28 @@ pub fn prepared_host_in(handed: Option<&str>) -> Result<PreparedHost, SetupLineR
     })
 }
 
-/// Writes the host key and the certificate at their places where none stand, and the network's file where none stands or the standing one does not name this host as it serves.
+/// Writes the host key and the certificate at their places where none stand.
 ///
 /// # Errors
 ///
-/// Returns [`NetworkCommandError`] naming a standing file that holds another value than the line, in which case nothing is written, or a file that could not be read, or written where the host cannot start without it.
+/// Returns [`NetworkCommandError`] naming a standing file that holds another value than the line, in which case nothing is written, or a file that could not be read or written.
 pub fn write_host_files(
     prepared: &PreparedHost,
     directories: &Directories,
     filesystem: &impl NetworkFilesystem,
-    now_unix_seconds: u64,
-    report: &RunRecord,
 ) -> Result<(), NetworkCommandError> {
-    place_host_files(prepared, directories, filesystem, now_unix_seconds, report)
-        .map_err(NetworkCommandError)
+    place_host_files(prepared, directories, filesystem).map_err(NetworkCommandError)
 }
 
-/// Judges every standing file by the line, and then writes what is missing, the key first since it decides which host this machine is.
+/// Judges both standing files by the line, and then writes what is missing, the key first since it decides which host this machine is.
 fn place_host_files(
     prepared: &PreparedHost,
     directories: &Directories,
     filesystem: &impl NetworkFilesystem,
-    now_unix_seconds: u64,
-    report: &RunRecord,
 ) -> Result<(), Failure> {
-    let network = &prepared.network;
-    let config_file = directories.network_config_file(network);
-    if let Some(text) = standing_text(&config_file, filesystem)? {
-        prepared.own_network_in(&config_file, text)?;
-    }
     let mut missing = Vec::new();
     for file in [HostFile::Key, HostFile::Certificate] {
-        let path = file.path(network, directories);
+        let path = file.path(&prepared.network, directories);
         match standing_text(&path, filesystem)? {
             Some(text) => prepared.require_own(file, &path, &text)?,
             None => missing.push((file, path)),
@@ -579,61 +547,6 @@ fn place_host_files(
         let contents = file.contents(prepared);
         if let Some(text) = write_unless_another_start_did(&path, &contents, filesystem)? {
             prepared.require_own(file, &path, &text)?;
-        }
-    }
-    name_host_in_network_file(prepared, &config_file, filesystem, now_unix_seconds, report)
-}
-
-/// Makes the network's file name this host as it serves, writing a new file where none stands, leaving one that names it so, and telling the run record where a standing one does not take the change.
-fn name_host_in_network_file(
-    prepared: &PreparedHost,
-    config_file: &Path,
-    filesystem: &impl NetworkFilesystem,
-    now_unix_seconds: u64,
-    report: &RunRecord,
-) -> Result<(), Failure> {
-    let standing = if let Some(text) = standing_text(config_file, filesystem)? {
-        Some(text)
-    } else {
-        let text = prepared
-            .config_without_this_host
-            .naming(prepared.as_configured(), now_unix_seconds)
-            .validated_text(config_file)?;
-        write_unless_another_start_did(config_file, &text, filesystem)?
-    };
-    let Some(standing) = standing else {
-        return Ok(());
-    };
-    let standing = prepared.own_network_in(config_file, standing)?;
-    let hosts_naming_this_host = |standing: &NetworkConfig| {
-        standing.hosts_once_naming(prepared.as_configured(), now_unix_seconds)
-    };
-    if hosts_naming_this_host(&standing).is_some() {
-        let named = prepared
-            .config_without_this_host
-            .identity()
-            .replace_standing_file(
-                filesystem,
-                config_file,
-                COMMAND_LOCK_WAIT,
-                hosts_naming_this_host,
-            );
-        match named {
-            Ok(_named) => {}
-            Err(ConfigError::Write { path, source }) => {
-                report(ProcessEvent::HostNotNamedInNetworkFile { path, source }.into());
-            }
-            Err(
-                refusal @ (ConfigError::FileHeld { .. }
-                | ConfigError::FileGone { .. }
-                | ConfigError::FileOfAnotherNetwork { .. }
-                | ConfigError::Read { .. }
-                | ConfigError::OutOfReach { .. }
-                | ConfigError::Malformed { .. }
-                | ConfigError::Unserializable(_)
-                | ConfigError::InvalidField { .. }
-                | ConfigError::InvalidHost { .. }),
-            ) => return Err(refusal.into()),
         }
     }
     Ok(())
@@ -665,47 +578,30 @@ fn write_unless_another_start_did(
 /// Where a setup line starts whose place is taken here.
 const WHERE_NOTHING_STANDS: &str = "on another server or with an empty volume";
 
-/// What stands on this machine under the setup line's network name and is another than the line's.
+/// Another host than the setup line's, which stands on this machine under the name of the line's network.
 #[derive(Debug)]
-pub(super) enum StandsBesideSetupLine {
-    AnotherNetwork {
-        network: Handle,
-        config_file: PathBuf,
-    },
-    AnotherHost {
-        network: Handle,
-        differing: HostFile,
-        path: PathBuf,
-    },
+pub(super) struct AnotherHostStands {
+    network: Handle,
+    differing: HostFile,
+    path: PathBuf,
 }
 
-impl fmt::Display for StandsBesideSetupLine {
+impl fmt::Display for AnotherHostStands {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::AnotherNetwork {
-                network,
-                config_file,
-            } => write!(
-                formatter,
-                "network {} already stands here with another secret or owner than the setup line in {HOST_SETUP_VARIABLE}, so nothing was written: {} holds it. Start this line {WHERE_NOTHING_STANDS}. Or, to give that network up here, {}",
-                network.as_str(),
-                config_file.display(),
-                giving_a_network_up(network, config_file.parent().unwrap_or(config_file))
-            ),
-            Self::AnotherHost {
-                network,
-                differing,
-                path,
-            } => write!(
-                formatter,
-                "a host of network {} already stands here: {} holds another {differing} than the setup line in {HOST_SETUP_VARIABLE}, so nothing was written. Start that host as it was started before, or this line {WHERE_NOTHING_STANDS}. Or, to give that host up, end it and move {} and {} out of `{}`. Keep the key: without it that host never comes back",
-                network.as_str(),
-                path.display(),
-                host_key_file_name(network),
-                host_certificate_file_name(network),
-                path.parent().unwrap_or(path).display()
-            ),
-        }
+        let Self {
+            network,
+            differing,
+            path,
+        } = self;
+        write!(
+            formatter,
+            "a host of network {} already stands here: {} holds another {differing} than the setup line in {HOST_SETUP_VARIABLE}, so nothing was written. Start that host as it was started before, or this line {WHERE_NOTHING_STANDS}. Or, to give that host up, end it and move {} and {} out of `{}`. Keep the key: without it that host never comes back",
+            network.as_str(),
+            path.display(),
+            host_key_file_name(network),
+            host_certificate_file_name(network),
+            path.parent().unwrap_or(path).display()
+        )
     }
 }
 
@@ -875,8 +771,7 @@ mod tests {
     fn refusal_on(disk: &ContestedDisk<'_>) -> String {
         let line = render_with_prefix(SETUP_LINE_PREFIX, &certified_setup()).unwrap();
         let prepared = prepared_host_in(Some(&line)).ok().unwrap();
-        let unheard: RunRecord = std::sync::Arc::new(|_event| {});
-        write_host_files(&prepared, &directories(), disk, 1, &unheard)
+        write_host_files(&prepared, &directories(), disk)
             .unwrap_err()
             .told_by(Program::Estafette)
             .to_string()
@@ -909,36 +804,27 @@ mod tests {
     }
 
     #[test]
-    fn host_from_one_line_decision_6_another_network_made_between_the_look_and_the_write_is_refused_and_not_rewritten()
-     {
+    fn host_from_one_line_decision_6_another_host_made_between_the_look_and_the_write_is_refused() {
         let network: Handle = "acme".parse().unwrap();
-        let config_file = directories().network_config_file(&network);
-        let another_network = NetworkConfig {
-            secret: render_network_secret(&NetworkSecret::from_bytes([9; KEY_LEN])),
-            owner: render_public_key(&SecretKey::from_bytes(&[1; KEY_LEN]).public()),
-            hosts: Vec::new(),
-        }
-        .validated_text(&config_file)
-        .unwrap();
+        let key_file = directories().infrastructure_key_file(&network);
         let written_meanwhile = OnceCell::new();
 
         let refusal = refusal_on(&ContestedDisk {
-            write_new: &|path| {
-                if path == config_file {
-                    written_meanwhile.set(another_network.clone()).unwrap();
-                    Err(io::ErrorKind::AlreadyExists.into())
-                } else {
-                    Ok(())
-                }
+            write_new: &|_path| {
+                written_meanwhile
+                    .set(render_secret_key(&SecretKey::from_bytes(&[9; KEY_LEN])))
+                    .unwrap();
+                Err(io::ErrorKind::AlreadyExists.into())
             },
             written_meanwhile: &written_meanwhile,
         });
 
         assert_eq!(
             refusal,
-            StandsBesideSetupLine::AnotherNetwork {
+            AnotherHostStands {
                 network,
-                config_file,
+                differing: HostFile::Key,
+                path: key_file,
             }
             .to_string()
         );

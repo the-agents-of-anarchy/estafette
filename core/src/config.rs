@@ -805,19 +805,6 @@ impl NetworkConfig {
         change
     }
 
-    /// The hosts of this configuration once it names the host as configured and at its relay, none where it names it so already.
-    pub(crate) fn hosts_once_naming(&self, host: Host, now_unix_seconds: u64) -> Option<Vec<Host>> {
-        let named = self.naming(host, now_unix_seconds);
-        (named.hosts != self.merged_with(None).hosts).then_some(named.hosts)
-    }
-
-    /// This configuration naming the host as configured and at its relay, with every other host as it stands.
-    pub(crate) fn naming(&self, host: Host, now_unix_seconds: u64) -> Self {
-        let mut named = self.clone();
-        named.add_host(host, now_unix_seconds);
-        named.merged_with(None)
-    }
-
     /// This configuration grown by the other's hosts that it lacks, none where it lacks none, and each host it has that the other names at another relay, which stays as it is here.
     pub(crate) fn with_hosts_added_from(
         &self,

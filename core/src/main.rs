@@ -87,9 +87,6 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-/// The milliseconds in one second, to read a millisecond clock as seconds.
-#[cfg(feature = "relay")]
-const MILLISECONDS_PER_SECOND: u64 = 1000;
 /// The bytes one fresh secret key gives the secure random fill.
 const RANDOM_BYTES_PER_SECRET_KEY: usize = 32;
 
@@ -1862,12 +1859,6 @@ fn unix_milliseconds_of(instant: SystemTime) -> Result<u64, CommandLineFailure> 
         .map_err(|_before_epoch| CommandLineFailure::ClockBeforeUnixEpoch)
 }
 
-/// Whole seconds since the Unix epoch at the instant, refusing an instant before it.
-#[cfg(feature = "relay")]
-fn unix_seconds_of(instant: SystemTime) -> Result<u64, CommandLineFailure> {
-    unix_milliseconds_of(instant).map(|milliseconds| milliseconds / MILLISECONDS_PER_SECOND)
-}
-
 /// Runs the infrastructure command on a runtime of its own, its run record on `stderr` and its trace on the given setup, and says how the process ends.
 #[cfg(feature = "relay")]
 fn run_infrastructure_command(
@@ -1886,13 +1877,15 @@ fn run_infrastructure_command(
         stderr,
         setup,
         |directories, handed, process| {
-            serve_infrastructure(command, handed, &directories, process, filesystem, result)
-                .map(|()| ProcessEnd::Exit(ExitStatus::Success))
+            ensure_clock_after_unix_epoch()?;
+            serve_infrastructure(process, |effects| {
+                infra::run(command, &directories, &filesystem, handed, effects, result)
+            })
         },
     )
 }
 
-/// Takes the setup line from the environment, writes the host's files where none stand, and serves the host as `run-infrastructure` does.
+/// Takes the setup line from the environment, writes the host's key and certificate where none stand, and serves the host on the network that the line gives.
 #[cfg(feature = "relay")]
 fn run_prepared_host_command(
     command: &PreparedHostCommand,
@@ -1925,38 +1918,26 @@ fn run_prepared_host_command(
         stderr,
         setup,
         |directories, _untaken, process| {
-            host_setup::write_host_files(
-                &prepared,
-                &directories,
-                &filesystem,
-                unix_seconds_of(SystemTime::now())?,
-                &process.record,
-            )
-            .map_err(CommandLineFailure::Network)?;
-            serve_infrastructure(
-                prepared.into_infrastructure_command(*bind_address, *behind_proxy, *debug),
-                None,
-                &directories,
-                process,
-                filesystem,
-                result,
-            )
-            .map(|()| ProcessEnd::Exit(ExitStatus::Success))
+            ensure_clock_after_unix_epoch()?;
+            host_setup::write_host_files(&prepared, &directories, &filesystem)
+                .map_err(CommandLineFailure::Network)?;
+            let host = prepared.into_host_to_serve(*bind_address, *behind_proxy);
+            serve_infrastructure(process, |effects| {
+                infra::serve_until_stopped(host, &directories, &filesystem, effects, result)
+            })
         },
     )
 }
 
-/// Refuses a clock before the Unix epoch and serves the host until a stop signal.
+/// Has the host served on a runtime of its own, with the side effects of a host, until a stop signal.
 #[cfg(feature = "relay")]
-fn serve_infrastructure(
-    command: InfrastructureCommand,
-    handed: Option<HandedInvitation>,
-    directories: &Directories,
+fn serve_infrastructure<Served>(
     process: &ProcessRecord,
-    filesystem: OperatingSystemFilesystem,
-    result: &mut (impl Write + Send),
-) -> Result<(), CommandLineFailure> {
-    ensure_clock_after_unix_epoch()?;
+    serve: impl FnOnce(InfrastructureEffects) -> Served,
+) -> Result<ProcessEnd, CommandLineFailure>
+where
+    Served: Future<Output = Result<(), InfrastructureCommandError>>,
+{
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1966,14 +1947,8 @@ fn serve_infrastructure(
         stop_requested()?
     };
     runtime
-        .block_on(infra::run(
-            command,
-            directories,
-            &filesystem,
-            handed,
-            infrastructure_effects(stopped, process)?,
-            result,
-        ))
+        .block_on(serve(infrastructure_effects(stopped, process)?))
+        .map(|()| ProcessEnd::Exit(ExitStatus::Success))
         .map_err(CommandLineFailure::Infrastructure)
 }
 
@@ -2500,25 +2475,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "relay")]
-    #[test]
-    fn spec_3_13_a_clock_after_the_unix_epoch_gives_its_seconds() {
-        let instant = UNIX_EPOCH + Duration::from_secs(SECONDS_AFTER_EPOCH);
-
-        assert_eq!(unix_seconds_of(instant).unwrap(), SECONDS_AFTER_EPOCH);
-    }
-
-    #[cfg(feature = "relay")]
-    #[test]
-    fn spec_3_13_a_clock_before_the_unix_epoch_is_refused_not_read_as_zero() {
-        let instant = UNIX_EPOCH - Duration::from_secs(1);
-
-        let refusal = unix_seconds_of(instant).unwrap_err();
-
-        assert!(matches!(refusal, CommandLineFailure::ClockBeforeUnixEpoch));
-        assert!(refusal.to_string().starts_with("the system clock reads"));
-    }
-
     #[test]
     fn spec_3_1_a_clock_after_the_unix_epoch_gives_its_milliseconds_and_one_before_it_is_refused() {
         let after = UNIX_EPOCH + Duration::from_millis(MILLISECONDS_AFTER_EPOCH);
@@ -2528,10 +2484,9 @@ mod tests {
             unix_milliseconds_of(after).unwrap(),
             MILLISECONDS_AFTER_EPOCH
         );
-        assert!(matches!(
-            unix_milliseconds_of(before).unwrap_err(),
-            CommandLineFailure::ClockBeforeUnixEpoch
-        ));
+        let refusal = unix_milliseconds_of(before).unwrap_err();
+        assert!(matches!(refusal, CommandLineFailure::ClockBeforeUnixEpoch));
+        assert!(refusal.to_string().starts_with("the system clock reads"));
     }
 
     const PROPERTY_CASES: u64 = 200;
@@ -3857,17 +3812,16 @@ mod tests {
 
     #[cfg(feature = "relay")]
     #[test]
-    fn spec_3_14_a_prepared_host_whose_standing_network_file_takes_no_write_says_so_and_goes_on() {
-        const SCRATCH_PREFIX: &str = "estafette-prepared-host-with-a-standing-file";
+    fn the_program_keeps_no_identity_file_point_11_a_prepared_host_starts_beside_a_closed_directory_of_networks_and_says_nothing_of_it()
+     {
+        const SCRATCH_PREFIX: &str = "estafette-prepared-host-with-closed-networks";
         let (scratch, scratch_variables) = scratch_environment(SCRATCH_PREFIX);
         run_on_scratch_network(&scratch_variables, &["network", "create", "lab"]);
         let networks = scratch.0.join("c/estafette/networks");
-        let file_without_the_host = std::fs::read_to_string(networks.join("lab.toml")).unwrap();
         let setup_line = run_on_scratch_network(
             &scratch_variables,
             &["network", "prepare-host", "lab", "relay.example"],
         );
-        std::fs::write(networks.join("lab.toml"), file_without_the_host).unwrap();
         let environment = |variable: Variable| match variable {
             host_setup::HOST_SETUP_VARIABLE => Some(OsString::from(setup_line.trim_end())),
             _ => scratch_variables(variable),
@@ -3876,7 +3830,7 @@ mod tests {
         let prepared =
             run_prepared_host_behind_a_proxy(proxy_port_taken.local_addr().unwrap().port());
 
-        set_mode(&networks, 0o500);
+        set_mode(&networks, 0o000);
         let run = host_run_on(
             &TraceEffects::of_the_operating_system(trace_clocks_started_now()),
             |printed, told, setup| {
@@ -3885,17 +3839,12 @@ mod tests {
         );
         set_mode(&networks, 0o700);
 
-        let [_debug_trace, not_named, no_relay] = run.told.as_slice() else {
+        let [_debug_trace, no_relay] = run.told.as_slice() else {
             panic!(
-                "the trace, a line on the network file and the refusal of the taken port: {:?}",
+                "the trace and the refusal of the taken port: {:?}",
                 run.told
             );
         };
-        assert!(
-            not_named.starts_with("cannot write this host into ")
-                && not_named.ends_with("; the host goes on"),
-            "{not_named}"
-        );
         assert!(
             no_relay.starts_with("the embedded relay did not start: "),
             "{no_relay}"

@@ -499,6 +499,33 @@ pub async fn run(
         told = told => told.map_err(InfrastructureCommandError)?,
         () = &mut effects.stopped => return Ok(()),
     };
+    let host = HostToServe {
+        network,
+        domain,
+        bind_address,
+        behind_proxy,
+    };
+    serve_until_stopped(host, directories, filesystem, effects, result).await
+}
+
+/// Runs the relay and the bootstrap node of a host whose network is known until stopped, printing its address line to `result` at start (spec 3.14).
+///
+/// # Errors
+///
+/// Returns [`InfrastructureCommandError`] naming what the operator must change, the missing or invalid certificate included.
+pub async fn serve_until_stopped(
+    host: HostToServe,
+    directories: &Directories,
+    filesystem: &impl InfrastructureFilesystem,
+    effects: InfrastructureEffects,
+    result: &mut (impl Write + Send),
+) -> Result<(), InfrastructureCommandError> {
+    let HostToServe {
+        network,
+        domain,
+        bind_address,
+        behind_proxy,
+    } = host;
     let site = match behind_proxy {
         Some(port) => RelaySite::BehindProxy { bind_address, port },
         None => RelaySite::Https(https_site(
@@ -520,10 +547,18 @@ pub async fn run(
     .map_err(InfrastructureCommandError)
 }
 
+/// A host with the network it serves, the domain of its relay, and where that relay binds: a port for a proxy, or none where the host holds its certificate itself.
+pub struct HostToServe {
+    pub(super) network: HostNetwork,
+    pub(super) domain: RelayDomain,
+    pub(super) bind_address: IpAddr,
+    pub(super) behind_proxy: Option<NonZeroU16>,
+}
+
 /// The network that a host serves, with the name that the host's own files bear.
-struct HostNetwork {
-    name: Handle,
-    kept: SessionNetwork,
+pub(super) struct HostNetwork {
+    pub(super) name: Handle,
+    pub(super) kept: SessionNetwork,
 }
 
 /// The network a host is told of: the one handed over where the command line names a keeper, else the one of the name whose file stands here.

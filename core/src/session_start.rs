@@ -234,7 +234,7 @@ pub enum NetworkKeeping {
     InFile(PathBuf),
     /// By the keeper that handed the network over.
     AtAKeeper(Keeper),
-    /// In this process alone, which was handed an invitation and has no keeper that keeps that network, and no file, or one that it could not write or found another program holding.
+    /// In this process alone, which runs a host from its setup line, or was handed an invitation and has no keeper that keeps that network, and no file, or one that it could not write or found another program holding.
     InThisProcessAlone,
 }
 

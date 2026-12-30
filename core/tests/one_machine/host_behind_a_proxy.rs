@@ -107,20 +107,7 @@ impl CertifiedHost {
 
     /// The events this host records in its machine's trace directory.
     pub fn events(&self) -> MemberEvents {
-        MemberEvents::new(HOST_LABEL, &self.traces_directory())
-    }
-
-    /// The trace directory of this host's machine.
-    fn traces_directory(&self) -> PathBuf {
-        let command = self.network.machine().command();
-        TraceDirectory::resolve(&|wanted: Variable| {
-            command
-                .get_envs()
-                .find(|(variable, _)| *variable == wanted.name())
-                .and_then(|(_, value)| value.map(ToOwned::to_owned))
-        })
-        .unwrap()
-        .path()
+        events_of_the_host_on(self.network.machine())
     }
 
     /// The command that runs this host behind a proxy, its relay on the port of the bind address.
@@ -188,6 +175,24 @@ impl RunningHost {
             .map(str::to_owned)
             .collect()
     }
+}
+
+/// The events that every run of the host on the machine records in its trace directory.
+pub fn events_of_the_host_on(machine: &ScratchMachine) -> MemberEvents {
+    MemberEvents::new(HOST_LABEL, &traces_directory_of(machine))
+}
+
+/// The trace directory of the host on the machine.
+fn traces_directory_of(machine: &ScratchMachine) -> PathBuf {
+    let command = machine.command();
+    TraceDirectory::resolve(&|wanted: Variable| {
+        command
+            .get_envs()
+            .find(|(variable, _)| *variable == wanted.name())
+            .and_then(|(_, value)| value.map(ToOwned::to_owned))
+    })
+    .unwrap()
+    .path()
 }
 
 /// What a person types to the keeper to run the network's host on the bind address under the domain that leads nowhere.
@@ -438,15 +443,16 @@ fn observability_decision_6_no_line_of_the_events_file_of_a_host_that_said_it_do
         UNREACHED_TOLD_WITHIN,
     );
 
-    let holding_the_domain: Vec<String> = events_files_in(&host.traces_directory())
-        .unwrap()
-        .iter()
-        .flat_map(|file| {
-            let text = fs::read_to_string(file).unwrap();
-            text.lines().map(str::to_owned).collect::<Vec<_>>()
-        })
-        .filter(|line| line.to_lowercase().contains(DOMAIN_LEADING_NOWHERE))
-        .collect();
+    let holding_the_domain: Vec<String> =
+        events_files_in(&traces_directory_of(host.network.machine()))
+            .unwrap()
+            .iter()
+            .flat_map(|file| {
+                let text = fs::read_to_string(file).unwrap();
+                text.lines().map(str::to_owned).collect::<Vec<_>>()
+            })
+            .filter(|line| line.to_lowercase().contains(DOMAIN_LEADING_NOWHERE))
+            .collect();
     assert_eq!(holding_the_domain, Vec::<String>::new());
 }
 
