@@ -730,6 +730,24 @@ mod a_session_that_names_no_network {
     }
 
     #[test]
+    fn given_a_port_in_a_network_without_a_host_joins_in_the_same_server_once_the_network_has_one_network_on_one_machine_decision_6()
+     {
+        let home = Home::empty("port-then-host");
+        home.create_network_told_by_its_card(LOCAL);
+        let mut session = home.start_session_beside_the_keeper(
+            "session",
+            &["--udp-port", &port_for_one_test().to_string()],
+        );
+        session.shake_hands();
+
+        let refused = session.call("join", &json!({"name": LOCAL}));
+        home.add_host_nobody_runs(LOCAL);
+
+        assert_eq!(refused["code"], json!("unreachable"), "{refused}");
+        session.join_as(LOCAL);
+    }
+
+    #[test]
     fn joins_with_new_by_a_card_whose_key_no_other_machine_has_decision_10() {
         let public_keys = ["first-key", "second-key"].map(|tag| {
             let home = Home::empty(tag);

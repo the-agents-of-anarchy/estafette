@@ -356,8 +356,9 @@ impl CommandLineFailure {
                 };
             }
             Self::MisplacedSecretLine(_) | Self::WebProxy(_) => EndedBy::AnotherVariable,
-            Self::FlagsWithoutAHost(_) => EndedBy::ALaterJoin,
-            Self::SessionMark(_) | Self::ThreadRefused => EndedBy::WhatItSaysItself,
+            Self::FlagsWithoutAHost(_) | Self::SessionMark(_) | Self::ThreadRefused => {
+                EndedBy::WhatItSaysItself
+            }
             Self::Directories(_)
             | Self::ProcessUser(_)
             | Self::ClockBeforeUnixEpoch

@@ -214,7 +214,7 @@ fn senders_waiting_at(silent: &UdpSocket) -> Vec<SocketAddr> {
 #[test]
 fn network_on_one_machine_decision_6_a_port_or_an_announced_address_is_refused_naming_the_guide_to_a_host()
  {
-    const REFUSAL: &str = "--udp-port and --announce serve members of other machines, and the network that the keeper keeps names no host, so nobody elsewhere can meet its sessions: leave them out, or give the network a host first, as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows";
+    const REFUSAL: &str = "--udp-port and --announce serve members of other machines, and the network that the keeper keeps names no host, so nobody elsewhere can meet its sessions: start this server without them, or give the network a host first and call `join` again, as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows";
     let network = LocalNetwork::create("n6", &KeptFilesPolicy::from_environment());
     for flags in [
         &["--udp-port", "4242"][..],

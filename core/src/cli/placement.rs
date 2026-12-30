@@ -96,7 +96,7 @@ impl fmt::Display for FlagsWithoutAHost {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "--udp-port and --announce serve members of other machines, and the network that the keeper keeps names no host, so nobody elsewhere can meet its sessions: leave them out, or give the network a host first, {}",
+            "--udp-port and --announce serve members of other machines, and the network that the keeper keeps names no host, so nobody elsewhere can meet its sessions: start this server without them, or give the network a host first and call `join` again, {}",
             as_the_guide_shows()
         )
     }

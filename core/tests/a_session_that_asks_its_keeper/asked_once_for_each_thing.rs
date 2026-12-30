@@ -188,7 +188,7 @@ fn is_refused_a_port_where_its_keepers_network_names_no_host() {
         told,
         failure(
             "unreachable",
-            "This session did not join: --udp-port and --announce serve members of other machines, and the network that the keeper keeps names no host, so nobody elsewhere can meet its sessions: leave them out, or give the network a host first, as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows."
+            "This session did not join: --udp-port and --announce serve members of other machines, and the network that the keeper keeps names no host, so nobody elsewhere can meet its sessions: start this server without them, or give the network a host first and call `join` again, as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows."
         )
     );
 }
