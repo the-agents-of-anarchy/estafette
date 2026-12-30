@@ -54,7 +54,7 @@ const MAY_START: Exempt = {
   lines: [
     ['estafette.ts: import { type ExtensionAPI, VERSION } from "@earendil-works/pi-coding-agent";', "pi's version, which starts nothing"],
     ['screen.ts: import { Box, Text } from "@earendil-works/pi-tui";', "what draws a message, which starts nothing"],
-    ['extension.ts: pi.registerMcpServer(SERVER_NAME, { command: program, args, exposure: "direct" });', "the server, which is to have the member's key"],
+    ['extension.ts: pi.registerMcpServer(SERVER_NAME, { command: program, args, env, exposure: "direct" });', "the server, which is to have the member's key"],
     ['run-without-key.ts: import { execFile } from "node:child_process";', "for the next line"],
     [
       'run-without-key.ts: const running = promisify(execFile)(program, args, { env: environment, signal: patience, killSignal: "SIGKILL" });',

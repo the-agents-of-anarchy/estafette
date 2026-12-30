@@ -1,33 +1,56 @@
-import { type Frame, followInbox, type InboxEvents } from "./inbox.ts";
+import { askWhose, type Frame, followInbox } from "./inbox.ts";
 import type { Reach } from "./reach.ts";
-import { lookForServers, type MachineOfServers, type SeenBefore } from "./servers.ts";
+import { lookForServers, type MachineOfServers, type SeenBefore, type Server } from "./servers.ts";
+import type { Membership, Whose } from "./whose.ts";
 
 /** How many looks go by for each one that asks about the sockets of strangers too, so that a server that one look took for a stranger's is found within a minute. */
 const LOOKS_FOR_EACH_WHOLE_ONE = 30;
+const SAYS_WHOSE_IT_IS_WITHIN_MS = 5_000;
 
-/** One server, by the number of the last message taken from it and, once its connection closed, why. */
+/** As whom a server has joined, which it does once in its life. */
+export type Joined = Extract<Membership, { readonly kind: "joined" }>;
+
+/** The session that servers are watched for: the mark its own server is handed, and whether that one is started under a name. */
+export interface WatchedSession {
+  readonly mark: string;
+  readonly isStartedUnderAName: boolean;
+}
+
+/** What following the servers gives, with whom the session's own has joined as. */
+export interface ServerEvents {
+  readonly joined: (joined: Joined) => void;
+  readonly frame: (frame: Frame) => void;
+  readonly unreadable: () => void;
+}
+
+/** One server of this session, or one that did not say whose it is: the number of the last message taken from it, and what it said last or why it is not connected. */
 interface Followed {
   lastSeq: number;
-  brokenBy: string | undefined;
+  link: { readonly whose: Whose } | { readonly brokenBy: string };
   readonly ended: AbortController;
 }
 
-/** Follows every server this pi runs, each from the last number seen of that very process, since a new one numbers from one again. */
+/** Follows the servers this pi runs for one session, which are those with its mark and those without any, each from the last number seen of that very process, since a new one numbers from one again. */
 export class ServerWatch {
   readonly #machine: MachineOfServers;
-  readonly #events: Omit<InboxEvents, "closed">;
-  readonly #session: AbortSignal;
+  readonly #session: WatchedSession;
+  readonly #events: ServerEvents;
+  readonly #closing: AbortSignal;
   readonly #followed = new Map<number, Followed>();
+  /** The marks of the servers that were in a network or were started to join one, of which those that the person registered share none. */
+  readonly #marksWithAName: Set<string | undefined>;
   #ofStrangers: SeenBefore["ofStrangers"] = new Map();
   #looks = 0;
   #unseen: string | undefined = "the first look is not over yet";
   #tellClosed: () => void = () => {};
   #lastLook = Promise.resolve();
 
-  constructor(machine: MachineOfServers, events: Omit<InboxEvents, "closed">, session: AbortSignal) {
+  constructor(machine: MachineOfServers, session: WatchedSession, events: ServerEvents, closing: AbortSignal) {
     this.#machine = machine;
-    this.#events = events;
     this.#session = session;
+    this.#events = events;
+    this.#closing = closing;
+    this.#marksWithAName = new Set(session.isStartedUnderAName ? [session.mark] : []);
   }
 
   /** Looks for the servers once the look before is over, so that none is under way behind the last one. */
@@ -36,7 +59,7 @@ export class ServerWatch {
     return this.#lastLook;
   }
 
-  /** Lets go of the servers seen to have ended and connects to each that runs and is not connected. */
+  /** Lets go of the servers seen to have ended and connects to each of this session's that runs and is not connected. */
   async #look(): Promise<void> {
     if (this.#looks % LOOKS_FOR_EACH_WHOLE_ONE === 0) this.#ofStrangers = new Map();
     this.#looks += 1;
@@ -44,22 +67,25 @@ export class ServerWatch {
       known: this.#followed.keys(),
       ofStrangers: this.#ofStrangers,
     });
+    for (const pid of ended) this.#letGo(pid);
+    const patience = this.#machine.giveUpAfter(SAYS_WHOSE_IT_IS_WITHIN_MS);
+    const ofOtherSessions = await Promise.all(running.map((server) => this.#connect(server, patience)));
     this.#unseen = unseen;
-    this.#ofStrangers = ofStrangers;
-    for (const pid of ended) {
-      this.#followed.get(pid)?.ended.abort();
-      this.#followed.delete(pid);
-    }
-    await Promise.all(running.map(({ pid, socket }) => this.#connect(pid, socket)));
+    this.#ofStrangers = new Map([...ofStrangers, ...ofOtherSessions.flat()]);
   }
 
   /** Waits until a connection closes, by when all that its server gave was taken, or until the patience ends; at once where none is open. */
   closing(patience: AbortSignal): Promise<void> {
-    if (![...this.#followed.values()].some(({ brokenBy }) => brokenBy === undefined)) return Promise.resolve();
+    if (!this.isConnected) return Promise.resolve();
     return new Promise((over) => {
       this.#tellClosed = over;
       patience.addEventListener("abort", () => over());
     });
+  }
+
+  /** Tells whether the messages of a server are taken as they arrive. */
+  get isConnected(): boolean {
+    return [...this.#followed.values()].some(({ link }) => "whose" in link);
   }
 
   /** Tells whether one server alone is followed, so that no message can have come from another. */
@@ -67,35 +93,78 @@ export class ServerWatch {
     return this.#followed.size === 1;
   }
 
-  /** Tells how the last look left the servers, naming one that is not connected before one that is, and what the look could not see before both unless all are connected. */
+  /** Tells how the last look left the servers: what it could not see where not all are connected, else one that is not connected, one that is out of the network it was in or was to join, one that is in a network, or any other, the first there is. */
   reach(): Reach {
-    let reach: Reach = this.#unseen === undefined ? { kind: "no server" } : { kind: "unseen", cause: this.#unseen };
-    for (const [pid, { brokenBy }] of this.#followed) {
-      if (brokenBy !== undefined) {
-        return this.#unseen === undefined ? { kind: "not connected", pid, cause: brokenBy } : { kind: "unseen", cause: this.#unseen };
-      }
-      reach = { kind: "shown", pid };
-    }
-    return reach;
+    const reaches = [...this.#followed].map(([pid, { link }]) => this.#reachOf(pid, link));
+    const broken = reaches.find(({ kind }) => kind === "not connected");
+    if (this.#unseen !== undefined && (broken !== undefined || reaches.length === 0)) return { kind: "unseen", cause: this.#unseen };
+    const out = reaches.find((reach) => reach.kind === "not joined" && reach.hadAName);
+    return broken ?? out ?? reaches.find(({ kind }) => kind === "shown") ?? reaches[0] ?? { kind: "no server" };
   }
 
-  /** Follows the inbox of a server, from the last number seen of it, unless it is followed already. */
-  async #connect(pid: number, socket: string): Promise<void> {
+  /** Tells how one server is reached. */
+  #reachOf(pid: number, link: Followed["link"]): Reach {
+    if ("brokenBy" in link) return { kind: "not connected", pid, cause: link.brokenBy };
+    const { membership, sessionMark } = link.whose;
+    switch (membership.kind) {
+      case "joined":
+        return { kind: "shown", pid };
+      case "joining":
+        return { kind: "joining", pid, name: membership.name };
+      case "not joined":
+        return { kind: "not joined", pid, refusal: membership.refusal, hadAName: this.#marksWithAName.has(sessionMark) };
+    }
+  }
+
+  /** Connects to a server unless it is connected already, and gives its socket to be passed over where it is another session's. */
+  async #connect({ pid, socket, file }: Server, patience: AbortSignal): Promise<[number, string][]> {
     const before = this.#followed.get(pid);
-    if (before !== undefined && before.brokenBy === undefined) return;
-    const followed: Followed = { lastSeq: before?.lastSeq ?? 0, brokenBy: undefined, ended: new AbortController() };
+    if (before !== undefined && "whose" in before.link) return [];
+    const link = await askWhose(socket, AbortSignal.any([this.#closing, patience])).then(
+      (whose) => ({ whose }),
+      (failure: Error) => ({ brokenBy: failure.message }),
+    );
+    this.#letGo(pid);
+    if ("whose" in link && !this.#isOfThisSession(link.whose)) return file === undefined ? [] : [[pid, file]];
+    const followed: Followed = { lastSeq: before?.lastSeq ?? 0, link, ended: new AbortController() };
     this.#followed.set(pid, followed);
-    const events: InboxEvents = {
-      unreadable: this.#events.unreadable,
+    if ("whose" in link) await this.#follow(socket, followed, patience);
+    return [];
+  }
+
+  /** Tells whether a server was started for this session, or by the person for any. */
+  #isOfThisSession({ sessionMark }: Whose): boolean {
+    return sessionMark === undefined || sessionMark === this.#session.mark;
+  }
+
+  /** Follows the inbox of a server from the last number seen of it. */
+  #follow(socket: string, followed: Followed, patience: AbortSignal): Promise<void> {
+    const events = {
+      whose: (whose: Whose) => this.#hear(followed, whose),
       frame: (frame: Frame) => {
         followed.lastSeq = frame.seq;
         this.#events.frame(frame);
       },
-      closed: (cause) => {
-        followed.brokenBy = cause;
+      unreadable: this.#events.unreadable,
+      closed: (cause: string) => {
+        followed.link = { brokenBy: cause };
         this.#tellClosed();
       },
     };
-    await followInbox(socket, followed.lastSeq, events, AbortSignal.any([this.#session, followed.ended.signal]));
+    return followInbox(socket, followed.lastSeq, events, AbortSignal.any([this.#closing, followed.ended.signal]), patience);
+  }
+
+  /** Takes what a server says of whose it is, and tells as whom the session's own has joined. */
+  #hear(followed: Followed, whose: Whose): void {
+    followed.link = { whose };
+    if (whose.membership.kind !== "joined") return;
+    this.#marksWithAName.add(whose.sessionMark);
+    if (whose.sessionMark !== undefined) this.#events.joined(whose.membership);
+  }
+
+  /** Ends the connection to a server, if there is one, and forgets the server. */
+  #letGo(pid: number): void {
+    this.#followed.get(pid)?.ended.abort();
+    this.#followed.delete(pid);
   }
 }

@@ -2,8 +2,9 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 import { askKeepersDoctor } from "./doctor.ts";
 import { Instructions } from "./instructions.ts";
-import { KeptMember, type Member } from "./kept-member.ts";
+import { KeptMember } from "./kept-member.ts";
 import type { Machine } from "./machine.ts";
+import type { Member } from "./member.ts";
 import { MESSAGE_TYPE } from "./message.ts";
 import { findProgram, type KeeperOrFault, keeperOrFault, NOT_INSTALLED } from "./program.ts";
 import { handedKey, runWithoutKey } from "./run-without-key.ts";
@@ -12,6 +13,7 @@ import { Session } from "./session.ts";
 import { JOIN_TOOL, SEND_TOOL, SERVER_NAME } from "./tools.ts";
 
 const SECTION_NAME = "estafette";
+const SESSION_MARK_VARIABLE = "ESTAFETTE_SESSION";
 const RUN_ENDS_WITHIN_MS = 5_000;
 const PROGRAM_ANSWERS_WITHIN_MS = 5_000;
 const KEEPERS_DOCTOR_WITHIN_MS = 30_000;
@@ -62,16 +64,21 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string, found: Keepe
   pi.on("session_start", (_, context) => {
     if (session !== undefined) return;
     const { member, messages } = keptMember.take(context.sessionManager);
+    const mark = machine.newSessionMark();
     if ("keeper" in found) {
       const keeper = found.keeper === undefined ? [] : ["--keeper", found.keeper];
       const args = ["mcp", ...keeper, ...optionsOf(member)];
-      pi.registerMcpServer(SERVER_NAME, { command: program, args, exposure: "direct" });
+      const env = { [SESSION_MARK_VARIABLE]: mark };
+      pi.registerMcpServer(SERVER_NAME, { command: program, args, env, exposure: "direct" });
     }
-    session = new Session(pi, context, machine, "keeper" in found);
+    session = new Session(pi, context, machine, keptMember, { mark, isStartedUnderAName: member !== undefined }, "keeper" in found);
     session.delivery.takeOver(messages);
   });
+  pi.on("tool_call", (call) => {
+    if (call.toolName === JOIN_TOOL) keptMember.hearCallOfJoin(call);
+  });
   pi.on("tool_result", (result, { sessionManager }) => {
-    if (result.toolName === JOIN_TOOL) keptMember.keep(result, sessionManager);
+    if (result.toolName === JOIN_TOOL) keptMember.hearAnswerOfJoin(result, sessionManager);
   });
   pi.on("session_shutdown", async (end, context) => {
     const isLeft = end.reason !== "reload";
@@ -81,9 +88,10 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string, found: Keepe
     session = undefined;
   });
   pi.on("before_agent_start", async (run, { sessionManager }) => {
-    const section = await instructions.section(keptMember.memberKeptForAnotherKey(sessionManager));
+    if (session === undefined) return;
+    const section = await instructions.section(keptMember.memberKeptForAnotherKey(sessionManager), session);
     if (section !== undefined) run.systemPromptOptions.sections[SECTION_NAME] = section;
-    session?.delivery.joinRunsStart();
+    session.delivery.joinRunsStart();
   });
   pi.on("turn_end", ({ outcome, toolResults }) => {
     if (outcome !== "error") session?.delivery.joinTurnsEnd(toolResults.length > 0);

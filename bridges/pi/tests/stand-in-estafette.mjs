@@ -23,6 +23,8 @@ const socket = `${directory}/${process.pid}.sock`;
 const frames = [];
 const lastFrames = [];
 const clients = new Set();
+const NOT_JOINED = { not_joined: "Join first, with the name you were given." };
+let membership = handed.name === undefined ? NOT_JOINED : { name: handed.name };
 let isEnding = false;
 const tell = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
 const lineOf = (frame) => `${JSON.stringify(frame)}\n`;
@@ -37,19 +39,34 @@ function refusalOf(card) {
   }
 }
 
+/** The line that says whose this server is. */
+function whoseLine() {
+  return lineOf({ mark: process.env.ESTAFETTE_SESSION || undefined, network: "local", ...membership });
+}
+
+/** Tells every client that asked whose this server is, which all do, what it is from now on. */
+function become(next) {
+  membership = next;
+  for (const client of clients) client.write(whoseLine());
+}
+
 const inbox = net.createServer((client) => {
   client.setEncoding("utf8").once("data", (line) => {
-    const { since } = JSON.parse(line);
+    const { since, whose } = JSON.parse(line);
+    if (whose) client.write(whoseLine());
+    if (since === undefined) {
+      tell({ lookedAt: true });
+      return client.end();
+    }
     for (const frame of frames) if (frame.seq > since) client.write(lineOf(frame));
     clients.add(client);
     tell({ clientSince: since });
     if (isEnding) client.end();
   });
   client.on("close", () => {
-    clients.delete(client);
-    tell({ clientLeft: true });
+    if (clients.delete(client)) tell({ clientLeft: true });
   });
-  client.on("error", () => clients.delete(client));
+  client.on("error", () => {});
 });
 
 /** Ends as the program does, which still serves a client that connected before. */
@@ -61,12 +78,14 @@ function end() {
 }
 
 const orders = {
-  join({ name, card }) {
+  join({ name, card, knownAs }) {
     const linked = card ?? handed.card;
     const message = linked === undefined ? undefined : refusalOf(linked);
-    const answer = message === undefined ? { joined: name } : { code: "card_refused", message };
+    const answer = message === undefined ? { joined: knownAs ?? name } : { code: "card_refused", message };
+    if (message === undefined && name !== membership.known_as) become({ name, known_as: knownAs });
     tell({ answered: { answer: JSON.stringify(answer), isError: message !== undefined } });
   },
+  become,
   deliver(message) {
     const frame = { seq: frames.length + 1, ...message };
     frames.push(frame);

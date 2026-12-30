@@ -5,11 +5,12 @@ import { Delivery } from "./delivery.ts";
 import { type Findings, report } from "./doctor.ts";
 import type { Frame } from "./inbox.ts";
 import { Limits, LIMITS_IN_WORDS } from "./limits.ts";
+import type { KeptMember } from "./kept-member.ts";
 import type { Machine } from "./machine.ts";
 import { peerMessage } from "./message.ts";
 import { faultOfReach, isServerRunning } from "./reach.ts";
 import { isSendToolOfAnotherServer, SEND_TOOL } from "./tools.ts";
-import { ServerWatch } from "./watch.ts";
+import { ServerWatch, type WatchedSession } from "./watch.ts";
 
 const LOOK_EVERY_MS = 2_000;
 const LONGER_THAN_PI_LETS_A_SERVER_END_MS = 3_000;
@@ -41,6 +42,8 @@ export class Session {
     pi: Pick<ExtensionAPI, "sendMessage" | "appendEntry" | "getActiveTools" | "getAllTools">,
     context: ExtensionContext,
     machine: Machine,
+    keptMember: Pick<KeptMember, "hearJoined">,
+    watched: WatchedSession,
     registersAServer: boolean,
   ) {
     this.#isAServerDue = registersAServer;
@@ -50,10 +53,15 @@ export class Session {
     this.delivery = new Delivery(pi, context);
     this.#watch = new ServerWatch(
       machine,
-      { frame: (frame) => this.#take(frame), unreadable: () => this.#leaveOut("unreadable", leftOutUnreadable) },
+      watched,
+      {
+        joined: (joined) => keptMember.hearJoined(joined, context.sessionManager),
+        frame: (frame) => this.#take(frame),
+        unreadable: () => this.#leaveOut("unreadable", leftOutUnreadable),
+      },
       this.#closing.signal,
     );
-    const alarm = new Alarm((fault) => this.#context.ui.notify(fault, "warning"));
+    const alarm = new Alarm((words) => this.#context.ui.notify(words, "warning"));
     const stopDelivering = machine.every(LOOK_EVERY_MS, async () => this.delivery.deliver());
     const stopLooking = machine.every(LOOK_EVERY_MS, async () => {
       await this.#watch.look();
@@ -69,6 +77,16 @@ export class Session {
   /** Whether a server that is not there is a fault: one is to run, or one was followed. */
   get isAServerDue(): boolean {
     return this.#isAServerDue;
+  }
+
+  /** Whether the messages of a server are taken as they arrive. */
+  get isConnected(): boolean {
+    return this.#watch.isConnected;
+  }
+
+  /** Looks for the servers beside the looks that come by themselves. */
+  look(): Promise<void> {
+    return this.#watch.look();
   }
 
   /** Reports how the messages fare, with the program that was found, its version and what came of starting it. */

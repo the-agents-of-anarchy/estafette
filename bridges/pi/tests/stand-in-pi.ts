@@ -58,7 +58,10 @@ export class StandInPi {
   readonly refusals: string[] = [];
   /** What pi prints of an extension that failed or asked for what it cannot do. */
   readonly failures: string[] = [];
+  /** The servers that extensions registered, less the variables they are handed beside pi's own environment. */
   readonly mcpServers = new Map<string, McpServerConfig>();
+  /** The variables that the extension hands to its server. */
+  variablesOfTheServer: Readonly<Record<string, string>> = {};
   #handlers = new Map<string, Handler[]>();
   readonly #commands = new Map<string, Omit<RegisteredCommand, "name" | "sourceInfo">>();
   readonly #renderers = new Map<string, MessageRenderer<unknown>>();
@@ -105,7 +108,9 @@ export class StandInPi {
       this.#handlers.set(name, [...(this.#handlers.get(name) ?? []), handler]);
     },
     registerMcpServer: (name: string, config: McpServerConfig) => {
-      this.mcpServers.set(name, config);
+      const { env = {}, ...rest } = config as Extract<McpServerConfig, { command: string }>;
+      this.variablesOfTheServer = env;
+      this.mcpServers.set(name, rest);
       this.#sendToolExposure = "direct";
     },
     unregisterMcpServer: (name: string) => {
@@ -209,6 +214,11 @@ export class StandInPi {
     this.#loading = { isOver: false };
     this.#handlers = new Map();
     this.mcpServers.clear();
+  }
+
+  /** Has the model call a tool, whose answer is to come. */
+  async callTool(toolName: string, input: object): Promise<void> {
+    await this.fire("tool_call", { toolName, input });
   }
 
   /** Has a tool answer a call of the model. */
@@ -341,13 +351,13 @@ export class StandInPi {
     };
   }
 
-  /** Begins a move in the tree back to the session's first entry, which pi summarises first, and gives its end, of which a cancelled one has no event. */
+  /** Begins a move in the tree back to the session's first message, which pi summarises first, and gives its end, of which a cancelled one has no event. */
   async moveInTree(): Promise<(ends: "moved" | "cancelled") => Promise<void>> {
     this.#isMovingBranch = true;
     await this.fire("session_before_tree");
     return async (ends) => {
       if (ends === "moved") {
-        this.#leaf = this.#entries[0]?.id ?? null;
+        this.#leaf = this.#entries.find(({ type }) => type === "message")?.id ?? null;
         this.#place({ type: "branch_summary" });
       }
       this.#isMovingBranch = false;

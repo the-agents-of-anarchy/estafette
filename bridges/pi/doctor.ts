@@ -1,7 +1,7 @@
 import { LIMITS_IN_WORDS } from "./limits.ts";
 import type { Machine } from "./machine.ts";
 import { HOW_TO_INSTALL } from "./program.ts";
-import { adviceFor, isServerRunning, type Reach, serverInWords } from "./reach.ts";
+import { isServerRunning, messagesInWords, type Reach, serverInWords } from "./reach.ts";
 import { runWithoutKey } from "./run-without-key.ts";
 
 const NO_ANSWER_BEGAN = ". No answer began to the last: send any prompt and the model reads it.";
@@ -50,7 +50,7 @@ export function report({ start, program, version, reach, isUnanswered, leftOut }
     ...(isTheKeyWithThePersonsServer ? [PERSONS_SERVER_HAS_THE_KEY] : []),
     version === undefined ? `program: does not run, at ${program}; ${HOW_TO_INSTALL}` : `program: ${version}, at ${program}`,
     `server: ${serverInWords(reach)}`,
-    reach.kind === "shown" ? `messages: shown as they arrive${isUnanswered ? NO_ANSWER_BEGAN : ""}` : `messages: not shown. ${adviceFor(reach)}`,
+    `messages: ${messagesInWords(reach)}${reach.kind === "shown" && isUnanswered ? NO_ANSWER_BEGAN : ""}`,
     `left out: ${unreadable}${leftOut.byLimits} by the limits (${LIMITS_IN_WORDS})`,
     ...("keepersDoctor" in start && start.keepersDoctor !== undefined ? [start.keepersDoctor.text] : []),
   ];

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { constants, statSync } from "node:fs";
 import { mkdir, mkdtemp, open, readFile, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
@@ -14,6 +15,8 @@ import { EVENT_WITHIN_MS, StandInPi, textOf } from "./stand-in-pi.ts";
 
 const STAND_IN_ESTAFETTE = `${import.meta.dirname}/stand-in-estafette.mjs`;
 const PIDS_OF_A_PROGRAM_AND_ITS_CHILD = /^(\d+) (\d+)\n$/;
+const FOLLOWED = "followed";
+const JOIN_TOOL = "mcp__estafette__join";
 const SENT_AT = Date.UTC(2026, 11, 27, 12, 3, 4);
 /** What a shell script does that stands for a program: all that the stand-in for estafette does. */
 export const DOES_AS_THE_STAND_IN = `'${STAND_IN_ESTAFETTE}' "$@"`;
@@ -27,17 +30,23 @@ export async function putScript(path: string, script: string): Promise<void> {
   await rename(`${path}.new`, path);
 }
 
+/** What the line by which a server tells whose it is says of its place in a network. */
+type Membership = { readonly name: string } | { readonly joining: string } | { readonly not_joined: string };
+
 /** What the tool `join` answered a call. */
 export type JoinAnswer = { readonly answer: string; readonly isError: boolean };
 /** The words by which the stand-in for the server names what it tells. */
-type ServerEvent = "handed" | "listening" | "answered" | "clientSince" | "clientLeft" | "stoppedListening";
+type ServerEvent = "handed" | "lookedAt" | "listening" | "answered" | "clientSince" | "clientLeft" | "stoppedListening";
 
 /** One run of the stand-in for `estafette mcp`, started and ended as pi does. */
 export class StandInServer {
   readonly #lines: JsonLines;
   #delivered = 0;
 
+  readonly isStartedAsNobody: boolean;
+
   constructor(command: readonly [string, ...string[]], environment: Machine["environment"]) {
+    this.isStartedAsNobody = !command.includes("--name");
     this.#lines = new JsonLines(EVENT_WITHIN_MS, command, { env: environment, errors: "inherit" });
   }
 
@@ -53,13 +62,23 @@ export class StandInServer {
 
   /** Tells whether the server has told such an event that no test waited for. */
   hasTold(name: ServerEvent): boolean {
-    return this.#lines.records.some((event) => name in event);
+    return this.timesTold(name) > 0;
   }
 
-  /** Calls the tool `join` of the server and gives its answer. */
-  async join(input: object): Promise<JoinAnswer> {
-    this.#order("join", input);
+  /** Counts the events of a name that the server has told and no test waited for. */
+  timesTold(name: ServerEvent): number {
+    return this.#lines.records.filter((event) => name in event).length;
+  }
+
+  /** Calls the tool `join` of the server and gives its answer, by which the server has also told its clients as whom it has joined, though the others know it by another name where one is given. */
+  async join(input: object, knownAs?: string): Promise<JoinAnswer> {
+    this.#order("join", { ...input, knownAs });
     return (await this.tells("answered")) as JoinAnswer;
+  }
+
+  /** Has the server tell its clients from now on what the line of a server says of its place in a network. */
+  become(membership: Membership): void {
+    this.#order("become", membership);
   }
 
   /** Hands the server one message for its inbox. */
@@ -133,6 +152,8 @@ export class Scene {
   readonly #looks = new Set<() => Promise<void>>();
   readonly #underWay = new Set<() => Promise<void>>();
   readonly #left: StandInPi[] = [];
+  /** The server that the session's agent has joined by. */
+  #joinedBy: StandInServer | undefined;
   readonly #endings: Ending[] = [];
 
   private constructor(home: string, machine: Partial<Machine>, variables: Machine["environment"]) {
@@ -145,6 +166,7 @@ export class Scene {
       environment: { HOME: home, PATH: `${home}/bin:${process.env["PATH"]}`, XDG_RUNTIME_DIR: home, ...variables },
       processTree: process.platform === "linux" ? "/proc" : undefined,
       leftBySessions: new Map(),
+      newSessionMark: () => randomUUID(),
       now: () => this.#now,
       pause: async (milliseconds) => {
         this.pass(milliseconds);
@@ -229,8 +251,9 @@ export class Scene {
     this.pi = successor;
   }
 
-  /** Loads the extension for the session. */
+  /** Loads the extension for the session, which has a server of its own from then on. */
   #load(): Promise<void> {
+    this.#joinedBy = undefined;
     return estafetteInPi(this.pi.api, this.machine);
   }
 
@@ -244,29 +267,42 @@ export class Scene {
   async startServer(): Promise<StandInServer> {
     const config = this.pi.mcpServers.get("estafette");
     if (config === undefined || !("command" in config)) throw new Error("the extension registered no server");
-    const server = await this.#started([config.command, ...(config.args ?? [])]);
+    const server = await this.#started([config.command, ...(config.args ?? [])], this.pi.variablesOfTheServer);
     this.pi.endServer = () => void server.end();
     return server;
   }
 
-  /** Starts a server as pi starts one that the person registered by hand, on a program of their own naming, and waits until it listens. */
+  /** Starts the server the extension registered with pi, and waits until it has joined, as ben where it is started as nobody. */
+  async startServerThatHasJoined(): Promise<StandInServer> {
+    const server = await this.startServer();
+    if (server.isStartedAsNobody) await server.join({ name: "ben" });
+    return server;
+  }
+
+  /** Starts a server as pi starts one that the person registered by hand, on a program of their own naming, and waits until it has joined as ben. */
   async startServerThePersonRegistered(): Promise<StandInServer> {
     const directory = `${this.home}/of-the-person`;
     await mkdir(directory, { recursive: true });
     await symlink(STAND_IN_ESTAFETTE, `${directory}/estafette`);
-    return this.#started([`${directory}/estafette`, "mcp"]);
+    const server = await this.#started([`${directory}/estafette`, "mcp"]);
+    await server.join({ name: "ben" });
+    return server;
   }
 
-  /** Has another process's listener take the socket of a server, as a container that shares the directory can. */
+  /** Has another process's listener take the socket of a server, as a container that shares the directory can, which says that it is no session's, and gives the first client that follows it. */
   async strangerListensInPlaceOf(server: StandInServer): Promise<{ client: Promise<Socket> }> {
     const path = `${this.socketDirectory}/${server.pid}.sock`;
     await rename(path, `${path}.of-the-server`);
     const stranger = createServer((client) => {
-      client.resume();
+      client.setEncoding("utf8").on("data", (line: string) => {
+        client.write('{"name":"ben","network":"local"}\n');
+        if ("since" in JSON.parse(line)) stranger.emit(FOLLOWED, client);
+        else client.end();
+      });
       this.#endings.push({ of: "the stranger's client", end: () => client.destroy() });
     });
     this.#endings.push({ of: "the stranger", end: () => stranger.close() });
-    const client = nextEvent(EVENT_WITHIN_MS, "the extension connects to the stranger's socket", stranger, "connection").then(([socket]) => socket as Socket);
+    const client = nextEvent(EVENT_WITHIN_MS, "the extension follows the stranger's socket", stranger, FOLLOWED).then(([socket]) => socket as Socket);
     const listening = nextEvent(EVENT_WITHIN_MS, "the stranger listens", stranger, "listening");
     stranger.listen(path);
     await listening;
@@ -340,8 +376,8 @@ export class Scene {
     return this.#started(["sh", "-c", '"$0" mcp; exit', `${this.home}/.local/bin/estafette`]);
   }
 
-  async #started(command: readonly [string, ...string[]]): Promise<StandInServer> {
-    const server = new StandInServer(command, { ...this.machine.environment, STAND_IN_UID: String(this.machine.uid) });
+  async #started(command: readonly [string, ...string[]], variables: Machine["environment"] = {}): Promise<StandInServer> {
+    const server = new StandInServer(command, { ...this.machine.environment, ...variables, STAND_IN_UID: String(this.machine.uid) });
     this.#endings.push({ of: `the server ${server.pid}`, end: () => server.end() });
     await server.tells("listening");
     return server;
@@ -409,13 +445,27 @@ export class Scene {
     return this.connectServer();
   }
 
-  /** Starts the server of the session that stands, and waits until the extension reads its inbox. */
+  /** Starts the server of the session that stands, which joins as ben unless it is started as somebody, and waits until the extension reads its inbox. */
   async connectServer(): Promise<StandInServer> {
-    const server = await this.startServer();
+    const server = await this.startServerThatHasJoined();
     if (this.machine.processTree === `${this.home}/proc`) await this.showsProcess(server.pid, { parent: this.machine.pid });
     await this.look();
     await server.tells("clientSince");
     return server;
+  }
+
+  /** Has the agent call `join` of the session's server, though the others know it by another name where one is given, and gives the answer once the extension has it and has taken what the server tells its clients. */
+  async joins(input: object, knownAs?: string): Promise<JoinAnswer> {
+    if (this.#joinedBy === undefined) {
+      this.#joinedBy = await this.startServer();
+      await this.look();
+      await this.#joinedBy.tells("clientSince");
+    }
+    await this.pi.callTool(JOIN_TOOL, input);
+    const { answer, isError } = await this.#joinedBy.join(input, knownAs);
+    await this.taken(this.#joinedBy);
+    await this.pi.answerCall(JOIN_TOOL, input, answer, { isError });
+    return { answer, isError };
   }
 
   /** Waits until the extension took every message handed to the server, and gives the number it goes on from. */

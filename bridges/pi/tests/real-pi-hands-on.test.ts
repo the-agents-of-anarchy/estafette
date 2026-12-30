@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { makePipe } from "./bounded.ts";
 import { RealHome } from "./real-home.ts";
-import { commandOf, EVENT_WITHIN_MS, type Member, type RealPi, STARTED_WITH_THE_KEEPER } from "./real-pi.ts";
+import { commandOf, leaveUnanswered, type RealPi, STARTED_WITH_THE_KEEPER } from "./real-pi.ts";
 
 /** The ways a person goes on in another session of the same window. */
 const WAYS = {
@@ -15,17 +14,6 @@ const WAYS = {
   },
   "/resume of the very session": async (pi: RealPi) => pi.command("switch_session", { sessionPath: await pi.sessionFile() }),
 } as const;
-
-/** Has a member send ben a message in a run that the person then stops, so that ben's session shows it and his model has not answered it. */
-async function leaveUnanswered(pi: RealPi, from: Member, body: string, pipe: string): Promise<void> {
-  await makePipe(EVENT_WITHIN_MS, pipe);
-  const running = await pi.begin(`call bash {"command":"cat ${pipe}"}`);
-  await running("tool_execution_start");
-  await pi.holds({ from, to: "ben", body });
-  await pi.command("abort");
-  await running("agent_settled");
-  assert.equal((await pi.bodiesOfPeers()).at(-1), body);
-}
 
 test("a message shown in a run that is broken off goes on with the window, once, and wakes the session that takes over", async (t) => {
   const home = await RealHome.of(t);

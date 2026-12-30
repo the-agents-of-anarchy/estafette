@@ -29,7 +29,7 @@ type Answers = ReadonlyMap<number, Process | "ended">;
 /** The sockets in the runtime directory: by the process id each is named for, which made it, the mark of its file, which no file has that had the name before or takes it later. */
 type Sockets = ReadonlyMap<number, string>;
 
-/** What earlier looks leave to the next: the servers known by then, and the sockets that were found to be of no server of this pi and are not asked about. */
+/** What earlier looks leave to the next: the servers known by then, and the sockets that were found to be of no server of this session and are not asked about. */
 export interface SeenBefore {
   readonly known: Iterable<number>;
   readonly ofStrangers: Sockets;
@@ -38,10 +38,11 @@ export interface SeenBefore {
 /** What looking for servers takes from the machine. */
 export type MachineOfServers = Pick<Machine, "pid" | "uid" | "environment" | "processTree" | "giveUpAfter">;
 
-/** One `estafette mcp` that this pi started, and the socket its messages come from. */
+/** One `estafette mcp` that this pi started, and the socket its messages come from, with the mark of that file while it stands. */
 export interface Server {
   readonly pid: number;
   readonly socket: string;
+  readonly file: string | undefined;
 }
 
 /** What one look shows of the servers among the children of this process, and why it could not see all; a server it could not see is in neither list. */
@@ -76,7 +77,7 @@ async function sightOf(machine: MachineOfServers, before: SeenBefore, patience: 
   const pidsThat = (are: "running" | "ended" | undefined) => pids.filter((pid) => stateOfServer(answers.get(pid), machine.pid) === are);
   const [unseen] = pidsThat(undefined);
   return {
-    running: pidsThat("running").map((pid) => ({ pid, socket: join(directory, `${pid}.sock`) })),
+    running: pidsThat("running").map((pid) => ({ pid, socket: join(directory, `${pid}.sock`), file: sockets.get(pid) })),
     ended: pidsThat("ended"),
     unseen: unseen === undefined ? undefined : `the system does not tell what process ${unseen} is`,
     ofStrangers: new Map([...sockets].filter((socket) => isOfAKnownStranger(socket) || isStranger(answers.get(socket[0]), machine.pid))),

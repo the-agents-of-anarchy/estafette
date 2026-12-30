@@ -10,6 +10,8 @@ export interface Machine {
   readonly processTree: string | undefined;
   /** What sessions leave to those that replace them in this process. */
   readonly leftBySessions: LeftBySessions;
+  /** Gives a mark that no session was given before, of 1 to 128 characters from `!` to `~`, by which a session knows its own server. */
+  newSessionMark(): string;
   /** Gives a time in milliseconds that only grows. */
   now(): number;
   pause(milliseconds: number): Promise<void>;

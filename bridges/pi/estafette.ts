@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { setTimeout as pause } from "node:timers/promises";
 
@@ -17,6 +18,7 @@ export default function (pi: ExtensionAPI): Promise<void> {
     environment: process.env,
     processTree: process.platform === "linux" ? "/proc" : undefined,
     leftBySessions: leftBySessionsOfThisProcess(),
+    newSessionMark: () => randomUUID(),
     now: () => performance.now(),
     pause: (milliseconds) => pause(milliseconds),
     isFile,

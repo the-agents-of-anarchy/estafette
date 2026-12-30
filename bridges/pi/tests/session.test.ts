@@ -330,7 +330,7 @@ test("a server is this session's by the process id and the user id that the mach
 
 test("the model is told the server's instructions and how pi shows a message, once the server is there", async (t) => {
   const scene = await Scene.of(t);
-  await scene.startSession();
+  await scene.connected();
   scene.pi.serverInstructions = "Words of the server.";
 
   const { estafette } = await scene.pi.sectionsOfARun();

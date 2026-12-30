@@ -1,6 +1,7 @@
+import assert from "node:assert/strict";
 import { rm, writeFile } from "node:fs/promises";
 
-import { endOfProcess, run, until } from "./bounded.ts";
+import { endOfProcess, makePipe, run, until } from "./bounded.ts";
 import { JsonLines, type JsonRecord } from "./json-lines.ts";
 
 export const EVENT_WITHIN_MS = 30_000;
@@ -216,6 +217,17 @@ export class RealPi {
     const [after] = await Promise.all([this.shown(body), from.send(to, body)]);
     return after;
   }
+}
+
+/** Has a member send ben a message in a run that the person then stops, so that ben's session shows it and his model has not answered it. */
+export async function leaveUnanswered(pi: RealPi, from: Member, body: string, pipe: string): Promise<void> {
+  await makePipe(EVENT_WITHIN_MS, pipe);
+  const running = await pi.begin(`call bash {"command":"cat ${pipe}"}`);
+  await running("tool_execution_start");
+  await pi.holds({ from, to: "ben", body });
+  await pi.command("abort");
+  await running("agent_settled");
+  assert.equal((await pi.bodiesOfPeers()).at(-1), body);
 }
 
 /** Another member of the network, in a session of its own. */

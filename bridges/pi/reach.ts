@@ -1,30 +1,61 @@
+import type { Fault } from "./alarm.ts";
+
 const START_ANEW =
-  "`/reload` starts a new server, which takes back the name this session had, unless you registered the server yourself without `--name`: then the agent has to join again. `/mcp` shows why the last one ended.";
+  "`/reload` starts a new server, which takes back the name this session had, unless you registered the server yourself without `--name`: then the agent has to join again.";
 const HOW_TO_BE_SEEN =
   "estafette finds its server by the system's list of processes and by its runtime directory: let pi read both, which a sandbox may refuse it, and messages are shown without a reload.";
 
-/** Whether the messages of this pi's servers reach the session. */
+/** Whether the messages of this session's servers reach it, and why none can come where a server is in no network, in the server's own words, with whether it was in one or was started to join one. */
 export type Reach =
   | { readonly kind: "shown"; readonly pid: number }
+  | { readonly kind: "joining"; readonly pid: number; readonly name: string }
+  | { readonly kind: "not joined"; readonly pid: number; readonly refusal: string; readonly hadAName: boolean }
   | { readonly kind: "no server" }
   | { readonly kind: "unseen"; readonly cause: string }
   | { readonly kind: "not connected"; readonly pid: number; readonly cause: string };
 
 /** Tells whether a server is known to run, though its messages may not be shown. */
-export function isServerRunning({ kind }: Reach): boolean {
-  return kind === "shown" || kind === "not connected";
+export function isServerRunning(reach: Reach): boolean {
+  return "pid" in reach;
 }
 
-/** Says what keeps the messages of the servers from being shown and what to do, or nothing. */
-export function faultOfReach(reach: Reach): string | undefined {
-  if (reach.kind === "shown") return undefined;
-  const fault = reach.kind === "unseen" ? `it cannot be seen whether the estafette server runs (${reach.cause})` : `the estafette server ${serverInWords(reach)}`;
-  return `No message from other agents can be shown: ${fault}. ${adviceFor(reach)}`;
+/** Tells what a person is to hear unasked of what keeps messages from the session, or nothing, as where a session has not joined yet. */
+export function faultOfReach(reach: Reach): Fault | undefined {
+  const words = wordsForWhoDidNotAsk(reach);
+  return words === undefined ? undefined : { kind: reach.kind, words };
 }
 
-/** Says what a person can do for the messages of the servers to be shown. */
-export function adviceFor(reach: Reach): string {
-  return reach.kind === "unseen" ? HOW_TO_BE_SEEN : START_ANEW;
+/** Says what keeps messages from the session and what to do, or nothing where that is no fault. */
+function wordsForWhoDidNotAsk(reach: Reach): string | undefined {
+  switch (reach.kind) {
+    case "shown":
+    case "joining":
+      return undefined;
+    case "not joined":
+      return reach.hadAName ? `No message from other agents can come: ${outOfAnyNetwork(reach.refusal)}` : undefined;
+    case "unseen":
+      return `No message from other agents can be shown: it cannot be seen whether the estafette server runs (${reach.cause}). ${HOW_TO_BE_SEEN}`;
+    case "no server":
+    case "not connected":
+      return `No message from other agents can be shown: the estafette server ${serverInWords(reach)}. ${START_ANEW}`;
+  }
+}
+
+/** Says how the messages of the servers fare, as what follows their name, and what a person can do where they are not shown. */
+export function messagesInWords(reach: Reach): string {
+  switch (reach.kind) {
+    case "shown":
+      return "shown as they arrive";
+    case "joining":
+      return `none can come yet: this session is still joining as \`${reach.name}\``;
+    case "not joined":
+      return `none can come: ${outOfAnyNetwork(reach.refusal)}`;
+    case "unseen":
+      return `not shown. ${HOW_TO_BE_SEEN}`;
+    case "no server":
+    case "not connected":
+      return `not shown. ${START_ANEW}`;
+  }
 }
 
 /** Says how the server is, as what follows its name. */
@@ -37,6 +68,13 @@ export function serverInWords(reach: Reach): string {
     case "not connected":
       return `runs as process ${reach.pid}, but its inbox gives no connection (${reach.cause})`;
     case "shown":
+    case "joining":
+    case "not joined":
       return `runs as process ${reach.pid}`;
   }
+}
+
+/** Says that the session is in no network, with the server's own sentence on why and what to do. */
+function outOfAnyNetwork(refusal: string): string {
+  return `this session is in no network. ${refusal}`;
 }

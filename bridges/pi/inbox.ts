@@ -1,7 +1,10 @@
 import { connect } from "node:net";
 
+import { type Whose, whoseOf } from "./whose.ts";
+
 const LINE_END = "\n";
 const CLOSED_BY_SERVER = "the server closed the connection";
+const NO_ANSWER_IN_TIME = "the server did not say in time whose it is";
 
 /** One message as an inbox socket gives it, by spec 3.11. */
 export interface Frame {
@@ -14,48 +17,70 @@ export interface Frame {
 
 /** What following an inbox socket gives. */
 export interface InboxEvents {
+  readonly whose: (whose: Whose) => void;
   readonly frame: (frame: Frame) => void;
   readonly unreadable: () => void;
   readonly closed: (cause: string) => void;
 }
 
-/** Connects to an inbox socket and gives each frame past a number, in order, until `closed` or the signal ends it; settles once connected or closed. */
-export function followInbox(socket: string, since: number, events: InboxEvents, signal: AbortSignal): Promise<void> {
+/** Asks an inbox socket whose the server is, which counts as no client that takes up messages, and fails with the cause where it does not say. */
+export async function askWhose(socket: string, patience: AbortSignal): Promise<Whose> {
+  let answer: Whose | undefined;
+  const cause = await converse(socket, { whose: true }, (line) => (answer ??= whoseOf(line)), patience);
+  if (answer === undefined) throw new Error(patience.aborted ? NO_ANSWER_IN_TIME : cause);
+  return answer;
+}
+
+/** Connects to an inbox socket and gives whose the server is, at once and at each change, and each frame past a number, in order, until `closed` or the signal ends it; settles once the first line came, the connection closed or the patience is over. */
+export function followInbox(socket: string, since: number, events: InboxEvents, signal: AbortSignal, patience: AbortSignal): Promise<void> {
   return new Promise((settled) => {
-    const connection = connect({ path: socket, signal });
-    let unread = "";
-    let cause = CLOSED_BY_SERVER;
-    connection.setEncoding("utf8");
-    connection.on("connect", () => {
-      connection.write(JSON.stringify({ since }) + LINE_END);
+    const take = (line: unknown) => {
+      const whose = whoseOf(line);
+      if (whose !== undefined) events.whose(whose);
+      else if (isFrame(line)) events.frame(line);
+      else events.unreadable();
       settled();
-    });
-    connection.on("data", (text: string) => {
-      const lines = (unread + text).split(LINE_END);
-      unread = lines.pop() ?? "";
-      for (const frame of lines.map(frameOf)) {
-        if (frame === undefined) events.unreadable();
-        else events.frame(frame);
-      }
-    });
-    connection.on("error", (error) => {
-      cause = error.message;
-    });
-    connection.on("close", () => {
+    };
+    patience.addEventListener("abort", () => settled());
+    void converse(socket, { since, whose: true }, take, signal).then((cause) => {
       events.closed(cause);
       settled();
     });
   });
 }
 
-/** Reads one line as a frame, giving nothing for a line that is none. */
-function frameOf(line: string): Frame | undefined {
+/** Opens an inbox socket with a first line and takes each line that it gives, one that cannot be read as nothing, and tells once it is closed why it is. */
+function converse(socket: string, firstLine: object, take: (line: unknown) => void, signal: AbortSignal): Promise<string> {
+  return new Promise((closed) => {
+    const connection = connect({ path: socket, signal });
+    let unread = "";
+    let cause = CLOSED_BY_SERVER;
+    connection.setEncoding("utf8");
+    connection.on("connect", () => connection.write(JSON.stringify(firstLine) + LINE_END));
+    connection.on("data", (text: string) => {
+      const lines = (unread + text).split(LINE_END);
+      unread = lines.pop() ?? "";
+      for (const line of lines) take(parsed(line));
+    });
+    connection.on("error", (error) => {
+      cause = error.message;
+    });
+    connection.on("close", () => closed(cause));
+  });
+}
+
+/** Reads a line as JSON, giving nothing for a line that is none. */
+function parsed(line: string): unknown {
   try {
-    const frame = JSON.parse(line) as Frame;
-    const texts = [frame.id, frame.from, frame.body].every((field) => typeof field === "string");
-    const isDate = Number.isInteger(frame.sent_at) && !Number.isNaN(new Date(frame.sent_at).getTime());
-    return texts && Number.isSafeInteger(frame.seq) && isDate ? frame : undefined;
+    return JSON.parse(line);
   } catch {
     return undefined;
   }
+}
+
+/** Tells whether a line is a frame. */
+function isFrame(line: unknown): line is Frame {
+  const { seq, id, from, body, sent_at: sentAt } = (line ?? {}) as Readonly<Record<string, unknown>>;
+  const isDate = typeof sentAt === "number" && Number.isInteger(sentAt) && !Number.isNaN(new Date(sentAt).getTime());
+  return [id, from, body].every((field) => typeof field === "string") && Number.isSafeInteger(seq) && isDate;
 }

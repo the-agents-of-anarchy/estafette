@@ -14,8 +14,11 @@ const SETTINGS = {
   defaultProvider: "stand-in",
   defaultModel: "stand-in",
   compaction: { keepRecentTokens: 1 },
-  extensions: [`${import.meta.dirname}/slow-extension.ts`],
+  extensions: [`${import.meta.dirname}/slow-extension.ts`, `${import.meta.dirname}/subagent-extension.ts`],
 };
+
+/** Where what a home starts finds the programs of the system, and node. */
+export const PROGRAMS = [dirname(process.execPath), "/usr/bin", "/bin"].join(":");
 
 /** What a home has started, whoever's cards it was for, and every pi among it. */
 interface Started {
@@ -41,7 +44,7 @@ export class RealHome {
     this.#environment = {
       HOME: path,
       XDG_RUNTIME_DIR: path,
-      PATH: [dirname(process.execPath), "/usr/bin", "/bin"].join(":"),
+      PATH: PROGRAMS,
       PI_OFFLINE: "1",
       ...variables,
     };
