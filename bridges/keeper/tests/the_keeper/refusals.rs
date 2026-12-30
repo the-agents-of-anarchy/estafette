@@ -628,7 +628,14 @@ fn a_networks_file_that_no_verb_can_serve_is_refused_and_changes_nothing_on_the_
         State {
             furnish: |home| led_away(home.with_networks(&["local"]), LOCALS_FILE_FROM_HOME),
             closed: Some((LED_AWAY_TO, UNREADABLE_FILE_MODE)),
-            refused: refused_for(&out_of_reach, &reading_or_making_it),
+            refused: [
+                refused_for(&out_of_reach, &reading_or_making_it),
+                failed_by(&Checks {
+                    others: format!("fail\t{out_of_reach}; other networks with files here: 0"),
+                    ..failed_config(&out_of_reach)
+                }),
+            ]
+            .concat(),
             ..state("the network's file is a link into a closed directory")
         },
         State {

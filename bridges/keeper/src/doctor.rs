@@ -1,6 +1,6 @@
 //! The keeper's checks of what it keeps: the network's file, each card with its key, the owner key, the members met and the other networks here.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
@@ -83,7 +83,7 @@ impl DoctorFilesystem for OperatingSystemFilesystem {
 /// What one look at a network's cards found, and what the keeper says of them.
 struct CardsSeen {
     network: Handle,
-    registry: Result<Vec<RegistryCard>, RegistryUnreadable>,
+    registry: Result<Vec<RegistryCard>, UnreadPlace>,
     verdict: Verdict,
 }
 
@@ -423,7 +423,7 @@ fn other_networks_verdict(
 /// The names of the networks that have files here, and each place that could not be looked into.
 struct NetworksFound {
     networks: BTreeSet<String>,
-    unread: Vec<RegistryUnreadable>,
+    unread: Vec<UnreadPlace>,
 }
 
 /// Looks for the networks of which a file stands here: the network's own, its owner key, its members met, or a card or key.
@@ -435,29 +435,33 @@ fn networks_with_files_here(
         networks: BTreeSet::new(),
         unread: Vec::new(),
     };
+    let mut named = BTreeMap::new();
     for directory in directories.directories_of_networks() {
         let entries = match filesystem.read_directory(&directory) {
             Ok(entries) => entries,
             Err(absent) if absent.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(source) => {
-                found.unread.push(RegistryUnreadable { directory, source });
+                found.unread.push(UnreadPlace {
+                    path: directory,
+                    source,
+                });
                 Vec::new()
             }
         };
-        for entry in entries {
-            let Some(network) = network_of_the_entry(&entry) else {
-                continue;
-            };
-            match has_files_here(&network, directories, filesystem) {
-                Ok(true) => {
-                    found.networks.insert(network.as_str().to_owned());
-                }
-                Ok(false) => {}
-                Err(source) => found.unread.push(RegistryUnreadable {
-                    directory: entry,
-                    source,
-                }),
+        named.extend(
+            entries
+                .iter()
+                .filter_map(|entry| network_of_the_entry(entry))
+                .map(|network| (network.as_str().to_owned(), network)),
+        );
+    }
+    for (name, network) in named {
+        match has_files_here(&network, directories, filesystem) {
+            Ok(true) => {
+                found.networks.insert(name);
             }
+            Ok(false) => {}
+            Err(unread) => found.unread.push(unread),
         }
     }
     found
@@ -468,26 +472,34 @@ fn network_of_the_entry(entry: &Path) -> Option<Handle> {
     entry.file_name()?.to_str()?.split('.').next()?.parse().ok()
 }
 
-/// Whether a file of the network stands here, which a file in the place of its cards directory is not.
+/// Whether a file of the network stands here, which a file in the place of its cards directory is not, or the path that could not be looked at.
 fn has_files_here(
     network: &Handle,
     directories: &KeptDirectories,
     filesystem: &impl CardRegistryReader,
-) -> io::Result<bool> {
+) -> Result<bool, UnreadPlace> {
     for file in [
         directories.network_config_file(network),
         directories.owner_key_file(network),
         directories.met_members_file(network),
     ] {
-        if filesystem.path_exists(&file)? {
-            return Ok(true);
+        match filesystem.path_exists(&file) {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(source) => return Err(UnreadPlace { path: file, source }),
         }
     }
+    let cards_unread = |source| UnreadPlace {
+        path: directories.cards_directory(network),
+        source,
+    };
     match card_files_of(filesystem, directories, network) {
         Err(no_directory) if no_directory.kind() == io::ErrorKind::NotADirectory => Ok(false),
-        Err(unread) => Err(unread),
+        Err(source) => Err(cards_unread(source)),
         Ok(cards) => Ok(!cards.is_empty()
-            || !key_files_without_a_card_of(filesystem, directories, network)?.is_empty()),
+            || !key_files_without_a_card_of(filesystem, directories, network)
+                .map_err(cards_unread)?
+                .is_empty()),
     }
 }
 
@@ -512,15 +524,15 @@ struct ValidCard {
     public_key: PublicKey,
 }
 
-/// The cards directory that could not be read, with the reason.
-struct RegistryUnreadable {
-    directory: PathBuf,
+/// A file or a directory that could not be looked at, with the reason.
+struct UnreadPlace {
+    path: PathBuf,
     source: io::Error,
 }
 
-impl fmt::Display for RegistryUnreadable {
+impl fmt::Display for UnreadPlace {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}: {}", self.directory.display(), self.source)
+        write!(formatter, "{}: {}", self.path.display(), self.source)
     }
 }
 
@@ -529,10 +541,10 @@ fn read_registry(
     filesystem: &impl CardRegistryReader,
     directories: &KeptDirectories,
     network: &Handle,
-) -> Result<Vec<RegistryCard>, RegistryUnreadable> {
+) -> Result<Vec<RegistryCard>, UnreadPlace> {
     let card_files =
-        card_files_of(filesystem, directories, network).map_err(|source| RegistryUnreadable {
-            directory: directories.cards_directory(network),
+        card_files_of(filesystem, directories, network).map_err(|source| UnreadPlace {
+            path: directories.cards_directory(network),
             source,
         })?;
     let mut cards: Vec<RegistryCard> = card_files
@@ -576,7 +588,7 @@ fn require_data_directory_of_cards(
 
 /// Fails naming each invalid card file, and, where no valid card stands, saying why none can be made or else why the registry cannot be read.
 fn cards_verdict(
-    registry: &Result<Vec<RegistryCard>, RegistryUnreadable>,
+    registry: &Result<Vec<RegistryCard>, UnreadPlace>,
     require_card_can_be_made: impl FnOnce() -> Result<(), CardFailure>,
 ) -> Verdict {
     let a_valid_card_stands = registry
@@ -618,7 +630,7 @@ async fn sidecars_verdict(
     directories: &KeptDirectories,
     network: &Handle,
     clock: &dyn MonotonicTime,
-    registry: &Result<Vec<RegistryCard>, RegistryUnreadable>,
+    registry: &Result<Vec<RegistryCard>, UnreadPlace>,
 ) -> Verdict {
     let cards = match registry {
         Ok(cards) => cards.as_slice(),
