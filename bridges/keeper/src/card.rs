@@ -5,9 +5,7 @@ use std::rc::Rc;
 use std::str::FromStr;
 
 use estafette::keys::{KeyError, parse_public_key};
-use estafette::public_mapping::{
-    OWN_PUBLIC_MAX_BYTES, PUBLIC_DEEPEST_NESTING, nesting_depth, refuse_over_cap,
-};
+use estafette::public_mapping::{OWN_PUBLIC_MAX_BYTES, PUBLIC_DEEPEST_NESTING, refuse_over_cap};
 use serde_json::{Map, Number, Value};
 use yaml_rust2::Yaml;
 use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser, Tag};
@@ -545,11 +543,29 @@ fn public_mapping(entries: &[Entry]) -> Result<Map<String, Value>, CardInvalid> 
 
 /// The mapping itself, or the refusal naming its depth when it nests deeper than a member receives.
 fn refuse_too_deep(mapping: Map<String, Value>) -> Result<Map<String, Value>, CardInvalid> {
-    let depth = nesting_depth(&mapping);
+    let depth = depth_around(mapping.values());
     if depth > PUBLIC_DEEPEST_NESTING {
         return Err(CardInvalid::PublicTooDeep { depth });
     }
     Ok(mapping)
+}
+
+/// How deep a mapping or a sequence of the values nests, itself counting one.
+fn depth_around<'values>(values: impl Iterator<Item = &'values Value>) -> usize {
+    values
+        .map(nesting_depth)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1)
+}
+
+/// How deep the mappings and sequences of the value nest, none in a value that is neither.
+fn nesting_depth(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => depth_around(items.iter()),
+        Value::Object(entries) => depth_around(entries.values()),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => 0,
+    }
 }
 
 /// The tag of a node, None when untagged.

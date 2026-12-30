@@ -22,10 +22,6 @@ const JSON_ESCAPE: u8 = b'\\';
 const JSON_MINUS: u8 = b'-';
 const JSON_NUMBER_BYTES: &[u8] = b"0123456789+-.eE";
 const JSON_FRACTION_OR_EXPONENT: [char; 3] = ['.', 'e', 'E'];
-const JSON_OPEN_MAPPING: u8 = b'{';
-const JSON_OPEN_SEQUENCE: u8 = b'[';
-const JSON_CLOSE_MAPPING: u8 = b'}';
-const JSON_CLOSE_SEQUENCE: u8 = b']';
 pub const DESCRIPTION_FIELD: &str = "description";
 /// What a card shows the others of its member: the JSON mapping under `public`, within the cap.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -164,31 +160,6 @@ fn json_number_tokens(json: &[u8]) -> Vec<String> {
         }
     }
     tokens
-}
-
-/// How deep the mappings and sequences of the mapping nest, the mapping itself counting one.
-#[must_use]
-pub fn nesting_depth(mapping: &Map<String, Value>) -> usize {
-    json_nesting_depth(&compact_json(mapping))
-}
-
-/// The deepest nesting of mappings and sequences in a valid JSON text, the outermost counting one.
-fn json_nesting_depth(json: &[u8]) -> usize {
-    let mut depth: usize = 0;
-    let mut deepest = 0;
-    let mut bytes = json.iter().copied();
-    while let Some(byte) = bytes.next() {
-        match byte {
-            JSON_QUOTE => skip_rest_of_json_string(&mut bytes),
-            JSON_OPEN_MAPPING | JSON_OPEN_SEQUENCE => {
-                depth = depth.saturating_add(1);
-                deepest = deepest.max(depth);
-            }
-            JSON_CLOSE_MAPPING | JSON_CLOSE_SEQUENCE => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    deepest
 }
 
 /// Consumes a JSON string's bytes up to and including its closing quote.
