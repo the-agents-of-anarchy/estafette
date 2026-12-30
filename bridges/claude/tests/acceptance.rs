@@ -3759,6 +3759,25 @@ impl PluginMachine {
             .join(INSTALLED_PROGRAMS_UNDER_HOME)
             .join(KEEPER_PROGRAM)
     }
+
+    /// What a session is told that no message appears to, with the doctor at the path where the installer puts it, which is the one that the plugin finds here.
+    fn told_that_no_message_appears(&self) -> String {
+        told_that_no_message_appears(
+            &self
+                .home()
+                .join(INSTALLED_PROGRAMS_UNDER_HOME)
+                .join(BRIDGE_PROGRAM)
+                .display()
+                .to_string(),
+        )
+    }
+}
+
+/// What a session is told that no message appears to, with the bridge as a shell is given it.
+fn told_that_no_message_appears(bridge: &str) -> String {
+    format!(
+        "No message appears here by itself; read `inbox` whenever you pause, and tell your user that `! {bridge} doctor` says what is missing."
+    )
 }
 
 /// The arguments of a server's start, each ended by one character, without the option that names the keeper right after the first of them, or none where they name no such keeper there.
@@ -4688,7 +4707,6 @@ const TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES: &str = "What `inbox` gives came over 
 const TOLD_WHAT_A_COMPACTION_LOST: &str = "Messages from other agents may have come that you no longer remember after this compaction. The estafette tool `inbox` with `last: 20` gives up to twenty that came since this session's server started; an empty answer may mean that the server was started again, not that none came.";
 const TOLD_WHY_NONE_APPEARS: &str = "Messages from other agents will not appear by themselves in this session: Claude Code gives it no messaging socket that estafette can use, which needs Claude Code 2.1.228 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched. If this Claude Code is older, tell the user to update it and to open a new session; if it is not, tell the user to type `/status`, which gives the reason under `Peer address`. Meanwhile, call the estafette tool `inbox` to see what came.";
 const TOLD_THAT_THE_CONVERSATION_GOES_ON: &str = "This conversation goes on in a new session of Claude Code, whose estafette has not joined; if you were a member, call `join` with that name; it is refused as long as the first session still runs.";
-const TOLD_THAT_NO_MESSAGE_APPEARS: &str = "No message appears here by itself; read `inbox` whenever you pause, and tell your user that `! ~/.local/bin/estafette-bridge-claude doctor` says what is missing.";
 const SHOWN_AND_ANSWERED: [&str; 2] = [TOLD_THAT_MESSAGES_APPEAR, TOLD_HOW_TO_ANSWER];
 
 /// The moments of the list, one a row.
@@ -4919,7 +4937,7 @@ impl Situation {
         };
         let has_a_key_at_hand = matches!(self.name, KeptName::KeptByACardFileAndAKeyAtHand);
         match self.programs {
-            Programs::OfThisPlugin => none_appears_at_a_start + &self.told_by_its_column(),
+            Programs::OfThisPlugin => none_appears_at_a_start + &self.told_by_its_column(machine),
             Programs::WithoutTheBridge if at_a_start => A_MISSING_BRIDGE_IS_TOLD_OF.to_owned(),
             Programs::WithoutTheBridge => String::new(),
             Programs::Older | Programs::WithoutHandedKeys if has_a_key_at_hand => {
@@ -5049,10 +5067,10 @@ impl Situation {
     }
 
     /// What the one column that holds has the session read at the moment.
-    fn told_by_its_column(self) -> String {
+    fn told_by_its_column(self, machine: &PluginMachine) -> String {
         let another = self.told_of_the_server_of_another_member();
         let none_appears = match self.socket {
-            Socket::Given => TOLD_THAT_NO_MESSAGE_APPEARS,
+            Socket::Given => &*machine.told_that_no_message_appears(),
             Socket::Withheld => TOLD_WHY_NONE_APPEARS,
         };
         let lost = [
@@ -9308,10 +9326,8 @@ fn the_server_says_as_whom_4a_a_session_of_the_network_team_comes_back_there_bes
 fn the_server_says_as_whom_shown_1_a_joined_session_without_a_bridge_is_told_that_no_message_appears()
  {
     let machine = PluginMachine::with_a_card_of_ben().unwrap();
-    let none_appears = [
-        TOLD_THAT_NO_MESSAGE_APPEARS,
-        TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES,
-    ];
+    let no_message_appears = machine.told_that_no_message_appears();
+    let none_appears = [&*no_message_appears, TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES];
     let traces = machine.fixture.traces_directory().unwrap();
     let _messaging_socket = UnixListener::bind(&machine.fixture.messaging_socket).unwrap();
     let mut server = machine.server_of(SESSION).unwrap();
@@ -9343,9 +9359,80 @@ fn the_server_says_as_whom_shown_1_a_joined_session_without_a_bridge_is_told_tha
         one_line(&[
             TOLD_WHAT_A_COMPACTION_LOST,
             TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES,
-            TOLD_THAT_NO_MESSAGE_APPEARS,
+            &no_message_appears,
         ])
     );
+}
+
+/// The sentence by which a hook of an answered `join` tells the agent something, out of the JSON that Claude Code reads.
+fn told_beside_the_answer(printed: &str) -> Option<String> {
+    serde_json::from_str::<Value>(printed)
+        .ok()?
+        .pointer("/hookSpecificOutput/additionalContext")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// The doctor stands at the path where the plugin found the program, as a person's shell takes it, wherever the programs are installed.
+#[test]
+fn the_server_says_as_whom_9_the_doctor_is_named_by_the_path_at_which_the_plugin_found_it() {
+    for (directory, in_a_shell) in [
+        ("programs", None),
+        ("my programs", Some("my programs")),
+        (
+            r#"anna's "own" \ programs"#,
+            Some(r#"anna'\''s "own" \ programs"#),
+        ),
+    ] {
+        let mut machine = PluginMachine::new().unwrap();
+        let programs = machine.fixture.root.join(directory);
+        fs::rename(installed_programs_of(&machine.fixture).unwrap(), &programs).unwrap();
+        machine.persons_variables = vec![(
+            Variable::SearchPath.name(),
+            format!("{}:{SYSTEM_PROGRAMS_PATH}", programs.display()).into(),
+        )];
+        let nobody_takes_up = json!({"joined": "anna", "attached": false}).to_string();
+
+        let at_the_join = machine
+            .joined(SESSION, r#"{"name":"anna"}"#, &nobody_takes_up)
+            .unwrap();
+        machine
+            .its_server_says(&said_by_a_member_nobody_takes_messages_up_for("anna"))
+            .unwrap();
+        let at_a_compaction = machine.told_at_the_start_of(SESSION, "compact").unwrap();
+
+        let root = machine.fixture.root.display();
+        let bridge = in_a_shell.map_or_else(
+            || format!("{root}/{directory}/{BRIDGE_PROGRAM}"),
+            |quoted| format!("'{root}/{quoted}/{BRIDGE_PROGRAM}'"),
+        );
+        let told = told_that_no_message_appears(&bridge);
+        assert_eq!(
+            told_beside_the_answer(&at_the_join),
+            Some(format!("{told} {TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES}")),
+            "{at_the_join}"
+        );
+        assert_eq!(
+            at_a_compaction,
+            one_line(&[
+                TOLD_WHAT_A_COMPACTION_LOST,
+                TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES,
+                &told,
+            ])
+        );
+        let typed = Command::new(SHELL)
+            .args(["-c", &format!("{bridge} doctor")])
+            .env_clear()
+            .env(HOME, machine.home())
+            .env("PATH", SYSTEM_PROGRAMS_PATH)
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap();
+        assert!(typed.status.success(), "{typed:?}");
+        assert_eq!(
+            fs::read_to_string(machine.home().join(BRIDGE_ARGUMENTS_FILE)).unwrap(),
+            "doctor"
+        );
+    }
 }
 
 /// Longer than the 30 seconds for which a server asks at its start for a name in use.
@@ -9527,7 +9614,7 @@ fn the_server_says_as_whom_shown_5_a_session_whose_join_was_cut_by_escape_comes_
     assert_eq!(
         after_a_clear,
         one_line(&[
-            TOLD_THAT_NO_MESSAGE_APPEARS,
+            &machine.told_that_no_message_appears(),
             TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES
         ])
     );

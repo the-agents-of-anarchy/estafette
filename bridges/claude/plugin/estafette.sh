@@ -32,7 +32,6 @@ end_of_line='
 that_messages_appear_by_themselves='Messages appear here by themselves.'
 how_a_message_is_answered="Answer a message the way it came: \`from\` absent, \`mcp__plugin_estafette_estafette__send\` to \`from-name\`; \`from\` present, \`SendMessage\`."
 how_a_shown_message_comes_and_is_answered="$that_messages_appear_by_themselves $how_a_message_is_answered"
-that_no_message_appears_by_itself='No message appears here by itself; read `inbox` whenever you pause, and tell your user that `! ~/.local/bin/estafette-bridge-claude doctor` says what is missing.'
 that_the_conversation_goes_on_in_a_new_session='This conversation goes on in a new session of Claude Code, whose estafette has not joined; if you were a member, call `join` with that name; it is refused as long as the first session still runs.'
 how_the_tools_come_back_after_a_failed_start='If the new session has no estafette tools, ask the user to type `/mcp reconnect plugin:estafette:estafette`, since Claude Code leaves a server alone for 15 minutes after it failed.'
 how_a_message_inbox_gives_is_answered="What \`inbox\` gives came over estafette: answer it with \`mcp__plugin_estafette_estafette__send\`, to the name in \`from\`."
@@ -612,9 +611,25 @@ why_no_message_appears_where_the_cause_is_known() {
   session_has_a_messaging_socket_for_the_bridge || printf '%s' "$why_no_message_appears_by_itself"
 }
 
+the_bridge_as_a_shell_is_given_it() {
+  bridge=$(command -v estafette-bridge-claude)
+  case "$bridge" in
+  *[!A-Za-z0-9_./-]*) printf "'%s'" "$(printf '%s' "$bridge" | sed "s/'/'\\\\''/g")" ;;
+  *) printf '%s' "$bridge" ;;
+  esac
+}
+
+that_no_message_appears_by_itself() {
+  printf 'No message appears here by itself; read `inbox` whenever you pause, and tell your user that `! %s doctor` says what is missing.' "$(the_bridge_as_a_shell_is_given_it)"
+}
+
 that_or_why_no_message_appears() {
   known_cause=$(why_no_message_appears_where_the_cause_is_known)
-  printf '%s' "${known_cause:-$that_no_message_appears_by_itself}"
+  printf '%s' "${known_cause:-$(that_no_message_appears_by_itself)}"
+}
+
+escaped_for_a_json_string() {
+  sed 's/[\\"]/\\&/g'
 }
 
 tell_a_cleared_session_beside_a_mute_server() {
@@ -654,7 +669,7 @@ what_a_session_is_told() {
   column=$(column_beside_the_server "$record" "$outcome" "$name_of_the_server" "$said")
   case "$moment $column" in
   'join shown') print_as_one_line "$how_a_shown_message_comes_and_is_answered$(that_the_card_is_not_shown "$card_path_in_json_not_shown")" ;;
-  'join unshown') print_as_one_line "$(that_or_why_no_message_appears)" "$how_a_message_inbox_gives_is_answered$(that_the_card_is_not_shown "$card_path_in_json_not_shown")" ;;
+  'join unshown') print_as_one_line "$(that_or_why_no_message_appears | escaped_for_a_json_string)" "$how_a_message_inbox_gives_is_answered$(that_the_card_is_not_shown "$card_path_in_json_not_shown")" ;;
   'clear shown') print_as_one_line "$how_a_shown_message_comes_and_is_answered" ;;
   'clear unshown') print_as_one_line "$(that_or_why_no_message_appears)" "$how_a_message_inbox_gives_is_answered" ;;
   'clear unanswered') tell_a_cleared_session_beside_a_mute_server ;;
