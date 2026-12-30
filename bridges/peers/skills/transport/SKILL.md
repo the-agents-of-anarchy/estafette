@@ -42,6 +42,8 @@ Call the tool `peers` with a member's name to read its calling card before you a
 <deliver-by-it>
 Deliver to one member by the tool `send`, and one text to several by one `broadcast`; never send one text by a `send` for each.
 
+Deliver what must not stand in a conversation as a file, by the tool `send_file` with the file's whole path; never put its text into a `send` or a `broadcast`.
+
 Count as delivery an answer that gives the member as `delivered` and does not name it under `not_attached`; never count any other.
 
 Say of a message you send again after an answer `unknown` that it is a copy; never take that answer for proof that the first was lost.
