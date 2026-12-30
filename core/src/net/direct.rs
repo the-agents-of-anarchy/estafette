@@ -5388,9 +5388,11 @@ pub(crate) mod tests {
         accepted: (Connection, Connection),
     }
 
-    /// A live card whose connections this node dialed on loopback and accepted from the network at once, each heard for as long as a gone process is silent after they opened.
-    async fn live_card_dialed_on_loopback_and_accepted_from_the_network() -> LiveCard {
-        let register = unrecorded_register();
+    /// A live card whose connections this node dialed on loopback and accepted from the network at once, each heard for as long as a gone process is silent after they opened, this node's events handed to the record.
+    async fn live_card_dialed_on_loopback_and_accepted_from_the_network(
+        record: &crate::event::RunRecord,
+    ) -> LiveCard {
+        let register = register_recording_to(Arc::clone(record));
         let this_node = bind_node_holding(SERVER_SEED, register.clone()).await;
         let peer_node = bind_node(CLIENT_SEED).await;
         this_node.replace_address(address_on_loopback(&peer_node));
@@ -5428,7 +5430,10 @@ pub(crate) mod tests {
             "divergent selection of paths at the two ends",
             async || {
                 setups = setups.saturating_add(1);
-                let live_card = live_card_dialed_on_loopback_and_accepted_from_the_network().await;
+                let live_card = live_card_dialed_on_loopback_and_accepted_from_the_network(
+                    &record_dropping_every_event(),
+                )
+                .await;
                 (held_on_a_selected_path(
                     &live_card.register,
                     card_of(CLIENT_SEED),
@@ -5734,32 +5739,43 @@ pub(crate) mod tests {
      {
         let (record, mut recorded) = recorded_events();
 
-        let served = verdict_of_a_restart_whose_dial_met_no_selected_path(
-            TransportRecord::new(record, test_salt()),
-            async |restart, _introduces_connections| {
-                let member = &restart.link.server_node;
-                drop(recorded_so_far(&mut recorded));
-                let probed = restart
-                    .link
-                    .client
-                    .probe(member.endpoint().id(), PROBE_NONCE)
+        let served = found_within(
+            DIVERGENT_SELECTION_WAIT,
+            "message served over an open path that iroh did not select",
+            async || {
+                let live_card =
+                    live_card_dialed_on_loopback_and_accepted_from_the_network(&record).await;
+                let _serving = serving_the_direct_protocol(&live_card.this_node, SERVER_SEED);
+                let peer = DirectClient::new(
+                    live_card.peer_node.endpoint().clone(),
+                    keys(),
+                    ClientTimeouts::SPEC,
+                    unrecorded_register(),
+                );
+                let sent = peer
+                    .send_transfer(
+                        live_card.this_node.endpoint().id(),
+                        message_to(card_of(SERVER_SEED), BODY),
+                    )
                     .await;
+                let selected = selected_path_reported_by_each_held_of(
+                    &live_card.register,
+                    card_of(CLIENT_SEED),
+                );
                 let served = next_recorded_meeting(
                     &mut recorded,
                     "direct.request_served",
-                    |fields| field(fields, "kind") == Some(&serde_json::Value::from("probe")),
+                    |fields| field(fields, "kind") == Some(&serde_json::Value::from("message")),
                     DIRECT_ANSWER_WAIT,
                 )
                 .await
                 .or_fail_the_test();
-                let selected = selected_path_reported_by_each_held_of(
-                    &member.held_connections(),
-                    card_of(CLIENT_SEED),
-                );
-                (probed.is_ok() && selected == [false]).then_some(served)
+                assert!(sent.is_ok(), "{sent:?}");
+                (selected.last() == Some(&false)).then_some(served)
             },
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         assert_eq!(
             field(&served, "way"),
