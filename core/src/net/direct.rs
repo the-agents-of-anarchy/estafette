@@ -8873,10 +8873,14 @@ pub(crate) mod tests {
         where
             Answering: Future<Output = Result<Answer, DirectError>> + Send + 'static,
         {
-            let of_the_vanished = connections_open_with(&register, card_of(CLIENT_SEED));
-            let in_place_of_the_vanished =
-                socket_in_place_of_the_vanished(&of_the_vanished[0]).await;
-            drop(of_the_vanished);
+            let dialed_to = connections_open_with(&register, card_of(CLIENT_SEED))
+                .into_iter()
+                .find(|connection| {
+                    held_on_a_selected_path(&register, card_of(CLIENT_SEED), connection)
+                })
+                .unwrap();
+            let in_place_of_the_vanished = socket_in_place_of_the_vanished(&dialed_to).await;
+            drop(dialed_to);
             let card = next_process.id;
             node.replace_address(next_process);
             let client = Arc::new(DirectClient::new(
@@ -9008,6 +9012,9 @@ pub(crate) mod tests {
         }
     }
 
+    /// How long no flight comes before one that a dial repeats, less than the second noq waits before it, in which a dial that anybody answers has ended.
+    const PAUSE_OF_AN_UNANSWERED_DIAL: Duration = Duration::from_millis(500);
+
     #[tokio::test]
     async fn spec_3_10_a_message_whose_dial_begun_anew_went_to_a_killed_process_too_is_dialed_no_third_time()
      {
@@ -9015,36 +9022,47 @@ pub(crate) mod tests {
             sealed_accepting_message_ack(MESSAGE_ID),
         )])
         .await;
-        let mut sent = DialedToAVanishedProcess::by(next_process, |client, card| async move {
-            client
-                .send_transfer(card, message_to(card_of(CLIENT_SEED), BODY))
-                .await
-        })
-        .await;
-        let first_vanished = connection_held_of(&sent.register, card_of(CLIENT_SEED));
-        connection_from_a_process_that_vanished(sent.node.endpoint().addr()).await;
-        sent.register.close_superseded(vec![first_vanished]);
-        let second_vanished = found_within(
+        let holding = HoldingTheVanished::connections(1).await;
+        connection_from_a_process_that_vanished(holding.node.endpoint().addr()).await;
+        let mut sent =
+            DialedToAVanishedProcess::beside(holding, next_process, |client, card| async move {
+                client
+                    .send_transfer(card, message_to(card_of(CLIENT_SEED), BODY))
+                    .await
+            })
+            .await;
+        let (dialed_first, dialed_next): (Vec<Connection>, Vec<Connection>) =
+            connections_open_with(&sent.register, card_of(CLIENT_SEED))
+                .into_iter()
+                .partition(|connection| {
+                    held_on_a_selected_path(&sent.register, card_of(CLIENT_SEED), connection)
+                });
+        sent.register.close_superseded(dialed_first);
+        found_within(
             REGISTER_FOLLOWS_WITHIN,
-            "the second vanished process's connection alone, on the selected path",
+            "the other vanished process's connection on the selected path",
             async || {
-                let mut held = connections_open_with(&sent.register, card_of(CLIENT_SEED));
-                held.retain(|connection| connection.close_reason().is_none());
-                let alone = held.pop().filter(|_second| held.is_empty())?;
-                held_on_a_selected_path(&sent.register, card_of(CLIENT_SEED), &alone)
-                    .then_some(alone)
+                held_on_a_selected_path(&sent.register, card_of(CLIENT_SEED), &dialed_next[0])
+                    .then_some(())
             },
         )
         .await
         .or_fail_the_test();
-        let in_its_place = socket_in_place_of_the_vanished(&second_vanished).await;
+        let in_its_place = socket_in_place_of_the_vanished(&dialed_next[0]).await;
         let dialed_from = sent.node.endpoint().sockets_dialed_from();
         flight_of_a_dial_reached(&in_its_place, &dialed_from).await;
 
-        sent.register.close_superseded(vec![second_vanished]);
-        tokio::select! {
-            answered = &mut sent.asking => panic!("the Message was dialed a third time: {answered:?}"),
-            () = flight_of_a_dial_reached(&in_its_place, &dialed_from) => {}
+        sent.register.close_superseded(dialed_next);
+        let mut last_flight = Instant::now();
+        let mut pause = Duration::ZERO;
+        while pause < PAUSE_OF_AN_UNANSWERED_DIAL {
+            tokio::select! {
+                answered = &mut sent.asking => panic!("the Message was dialed a third time: {answered:?}"),
+                () = flight_of_a_dial_reached(&in_its_place, &dialed_from) => {
+                    pause = last_flight.elapsed();
+                    last_flight = Instant::now();
+                }
+            }
         }
         sent.clock
             .move_late_past(later_by(sent.called_at, SPEC_CONNECT_TIMEOUT));
