@@ -87,8 +87,6 @@ fn both_lines_prepare_a_host_on_a_machine_that_keeps_nothing_and_leave_no_file_t
         ended_by_a_line_end,
     ] {
         office.assert_prepares_a_host_in(&home, &told_beside);
-
-        assert_eq!(home.files(), BTreeMap::new());
     }
 }
 
@@ -130,7 +128,13 @@ fn a_line_that_is_missing_or_blank_is_named_by_the_variable_that_stands_for_its_
             (without_the_key, no_owner_key_file("office")),
             (without_the_network, no_configuration_file("office")),
         ] {
-            assert_refused(&home, &PREPARES_A_HOST, NOT_DONE, &line);
+            assert_refused(
+                &home,
+                &PREPARES_A_HOST,
+                NOT_DONE,
+                &line,
+                NewDirectories::ThoseOfThePrograms,
+            );
         }
     }
 }
@@ -250,6 +254,7 @@ fn a_text_that_is_no_invitation_is_refused_where_it_is_typed_and_makes_no_file()
                 &["join", &text],
                 NOT_DONE,
                 reason,
+                NewDirectories::ThoseOfTheProgramsAndTheNetworks,
             );
         } else {
             let error = format!(
@@ -273,12 +278,15 @@ fn a_text_that_is_no_invitation_is_refused_by_the_variable_that_holds_it_whateve
         .into_iter()
         .chain([no_text_at_all])
     {
-        for home in [Standing::Nothing.home(), member.twin()] {
+        for (home, directories) in [
+            (Standing::Nothing.home(), NewDirectories::ThoseOfThePrograms),
+            (member.twin(), NewDirectories::NoDirectory),
+        ] {
             let home = home
                 .with_variable(INVITATION_VARIABLE, &text)
                 .and_variable(OWNER_KEY_VARIABLE, &office.owner_key);
 
-            assert_refused(&home, &PREPARES_A_HOST, MISUSED, &handed);
+            assert_refused(&home, &PREPARES_A_HOST, MISUSED, &handed, directories);
         }
     }
 }
@@ -308,18 +316,23 @@ fn an_invitation_to_another_network_than_the_one_named_or_kept_prepares_no_host_
             &PREPARES_A_HOST,
             NOT_DONE,
             OF_ANOTHER_SECRET_OR_OWNER,
+            NewDirectories::NoDirectory,
         );
     }
-    for home in [Standing::Nothing.home(), office.joined()] {
+    for (home, directories) in [
+        (Standing::Nothing.home(), NewDirectories::ThoseOfThePrograms),
+        (office.joined(), NewDirectories::NoDirectory),
+    ] {
         let home = home.with_variable(INVITATION_VARIABLE, &to_attic);
         let line = invited_to_another("office", "attic");
-        assert_refused(&home, &PREPARES_A_HOST, MISUSED, &line);
+        assert_refused(&home, &PREPARES_A_HOST, MISUSED, &line, directories);
     }
     assert_refused(
         &office.handed_to_nobody(),
         &["prepare-host", "local", DOMAIN],
         MISUSED,
         &invited_to_another("local", "office"),
+        NewDirectories::ThoseOfThePrograms,
     );
 }
 
@@ -349,7 +362,13 @@ fn a_line_that_is_not_the_owner_key_is_refused_by_its_variable_and_not_repeated(
             .with_variable(INVITATION_VARIABLE, &office.invitation)
             .and_variable(OWNER_KEY_VARIABLE, line);
 
-        assert_refused(&home, &PREPARES_A_HOST, status, told);
+        assert_refused(
+            &home,
+            &PREPARES_A_HOST,
+            status,
+            told,
+            NewDirectories::ThoseOfThePrograms,
+        );
     }
 
     let home = Standing::Local
@@ -360,6 +379,7 @@ fn a_line_that_is_not_the_owner_key_is_refused_by_its_variable_and_not_repeated(
         &["prepare-host", "local", DOMAIN],
         NOT_DONE,
         "ESTAFETTE_OWNER_KEY holds another key than <home>/.config/estafette/networks/local.owner.key: unset ESTAFETTE_OWNER_KEY, since the file wins; nothing was written",
+        NewDirectories::NoDirectory,
     );
 }
 
@@ -372,11 +392,12 @@ fn the_relay_that_the_handed_invitation_names_gets_no_second_host() {
         &["prepare-host", "office", "attic.example"],
         NOT_DONE,
         &relay_named_already("office", "https://attic.example/"),
+        NewDirectories::ThoseOfThePrograms,
     );
 }
 
 #[test]
-fn a_line_that_nobody_reads_leaves_a_machine_that_keeps_nothing_as_it_was() {
+fn a_line_that_nobody_reads_leaves_no_file_on_a_machine_that_keeps_nothing() {
     let home = Office::made_elsewhere().handed_to_nobody();
     let stood = Stood::in_home(&home);
 
@@ -388,6 +409,7 @@ fn a_line_that_nobody_reads_leaves_a_machine_that_keeps_nothing_as_it_was() {
         &unread,
         NOT_DONE,
         SETUP_LINE_UNWRITTEN,
+        NewDirectories::ThoseOfThePrograms,
         "unread",
     );
 }
@@ -407,9 +429,13 @@ fn a_variable_that_no_command_after_network_can_use_is_refused_and_one_for_the_v
     ] {
         let home = Standing::Nothing.home().with_variable(variable, value);
 
-        assert_refused(&home, &["create", "local"], status, line);
-
-        assert_eq!(home.paths_with_modes(), []);
+        assert_refused(
+            &home,
+            &["create", "local"],
+            status,
+            line,
+            NewDirectories::NoDirectory,
+        );
     }
 
     let home = Standing::Nothing

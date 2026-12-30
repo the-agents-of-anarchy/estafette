@@ -38,8 +38,8 @@ mod typed_to_the_keeper {
     use super::home::{
         A_CHECK_FAILED, CARDS_VARIABLE, DOMAIN, HELD_BY_A_LIVING_SESSION, Home,
         INVITATION_VARIABLE, KEEPER, LENGTH_OF_A_CARELESS_COPY, LINE_WITH_A_SECRET,
-        NETWORK_VARIABLE, PERMISSION_BITS, Unshown, assert_names_commands_of_the_keeper_alone,
-        commands_taken, host_line, of_another_version,
+        NETWORK_VARIABLE, Unshown, assert_names_commands_of_the_keeper_alone, commands_taken,
+        host_line, of_another_version,
     };
     use super::programs::KeeperBesideAScript;
     use super::rust_sources::rust_sources_beneath;

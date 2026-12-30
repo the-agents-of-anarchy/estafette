@@ -4,7 +4,7 @@ mod handed_by_variables;
 mod help;
 
 use std::io;
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use iroh::SecretKey;
@@ -23,6 +23,8 @@ const NO_PUBLIC_KEY: [u8; KEY_LEN] = {
 };
 /// The first byte of an invitation, of the address of a host and of a setup line, which tells their version.
 const THIS_VERSION: u8 = 1;
+/// The mode of a directory that everybody enters and its owner alone writes in.
+const OPEN_TO_EVERY_VISITOR: u32 = 0o755;
 const SETUP_LINE_PREFIX: &str = "estafette-host-setup-1:";
 /// What the owner key signs before the key of a host.
 const BEFORE_A_SIGNED_HOST: &[u8] = b"estafette-host-cert-v1";
@@ -304,9 +306,24 @@ fn edit(file: &Path, before: &str, after: &str) {
 }
 
 impl Home {
+    /// The keeper with the words that follow `network`, not yet started, under a umask that leaves what it makes open to every reader.
+    fn typing(&self, words: &[&str]) -> Command {
+        const UNDER_THE_UMASK: &str = "umask 022; exec \"$0\" \"$@\"";
+        let keeper = self.keeper.to_str().unwrap();
+        self.command(
+            Path::new("/bin/sh"),
+            &[&["-c", UNDER_THE_UMASK, keeper, "network"], words].concat(),
+        )
+    }
+
     /// The output of the keeper after the words that follow `network`.
     fn typed(&self, words: &[&str]) -> Output {
-        self.keeper(&[&["network"], words].concat())
+        let ended = self
+            .typing(words)
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap();
+        assert_names_commands_of_the_keeper_alone(&ended);
+        ended
     }
 
     /// The output of the keeper after the words that follow `network`, nobody reading what it prints.
@@ -314,7 +331,7 @@ impl Home {
         let (reader, unread) = io::pipe().unwrap();
         drop(reader);
         let keeper = self
-            .command(&self.keeper, &[&["network"], words].concat())
+            .typing(words)
             .stdin(Stdio::null())
             .stdout(unread)
             .stderr(Stdio::piped())
@@ -412,33 +429,64 @@ impl Office {
     }
 }
 
-/// Requires that the words, typed in the home, end well, print and tell these texts alone, and leave each of the files with its text, for its owner alone to read, and every other as it stood.
+/// The directories that come with a command where they were missing.
+#[derive(Clone, Copy)]
+enum NewDirectories {
+    NoDirectory,
+    ThoseOfThePrograms,
+    ThoseOfTheProgramsAndTheNetworks,
+}
+
+impl NewDirectories {
+    /// Each directory by its path from the home, with its mode.
+    fn paths(self, home: &Home) -> Vec<(PathBuf, u32)> {
+        let user = fs::metadata(&home.root).unwrap().uid();
+        let runtime = format!("estafette-{user}");
+        let of_the_programs = [
+            (".config", OPEN_TO_EVERY_VISITOR),
+            (".config/estafette", OPEN_TO_ITS_OWNER_ALONE),
+            (".local", OPEN_TO_EVERY_VISITOR),
+            (".local/share", OPEN_TO_EVERY_VISITOR),
+            (".local/share/estafette", OPEN_TO_ITS_OWNER_ALONE),
+            (&runtime, OPEN_TO_ITS_OWNER_ALONE),
+        ];
+        let of_the_networks = [(NETWORKS_FROM_HOME, OPEN_TO_ITS_OWNER_ALONE)];
+        let directories = match self {
+            Self::NoDirectory => Vec::new(),
+            Self::ThoseOfThePrograms => of_the_programs.to_vec(),
+            Self::ThoseOfTheProgramsAndTheNetworks => {
+                [&of_the_programs[..], &of_the_networks].concat()
+            }
+        };
+        directories
+            .into_iter()
+            .map(|(path, mode)| (PathBuf::from(path), mode))
+            .collect()
+    }
+}
+
+/// Requires that the words, typed in the home, end well, print and tell these texts alone, and leave these new directories, each of the files with its text, for its owner alone to read, and all else as it stood.
 #[track_caller]
 fn assert_done(
     home: &Home,
     words: &[&str],
     printed: &str,
     told_beside: &str,
+    directories: NewDirectories,
     left: &[(PathBuf, String)],
 ) {
     let case = in_form(&format!("{words:?}"));
-    let mut expected = home.files();
+    let stood = Stood::in_home(home);
 
     let ended = home.typed(words);
 
     assert_says(&home.without_its_path(&told(&ended)), told_beside, &case);
     assert_eq!(ended.status.code(), Some(0), "{case}");
     assert_says(std::str::from_utf8(&ended.stdout).unwrap(), printed, &case);
-    for (file, text) in left {
-        let mode = fs::metadata(file).unwrap().permissions().mode() & PERMISSION_BITS;
-        assert_eq!(mode, OPEN_TO_ITS_READING_OWNER_ALONE, "{case}");
-        let path = file.strip_prefix(&home.root).unwrap().to_owned();
-        expected.insert(path, Unshown(text.clone()));
-    }
-    assert_eq!(home.files(), expected, "{case}");
+    stood.assert_grown_by(home, directories, left, &case);
 }
 
-/// Requires that the run ended by the status with this one line told and nothing printed, and that every file and directory of the home is as it stood, directories alone having come.
+/// Requires that the run ended by the status with this one line told and nothing printed, and left these new directories and all else as it stood.
 #[track_caller]
 fn assert_refused_as(
     home: &Home,
@@ -446,6 +494,7 @@ fn assert_refused_as(
     ended: &Output,
     status: i32,
     line: &str,
+    directories: NewDirectories,
     case: &str,
 ) {
     assert_says(
@@ -458,10 +507,7 @@ fn assert_refused_as(
         (Some(status), 0),
         "{case}"
     );
-    assert_eq!(home.files(), stood.files, "{case}");
-    let mut paths = home.paths_with_modes();
-    paths.retain(|path| stood.paths.contains(path));
-    assert_eq!(paths, stood.paths, "{case}");
+    stood.assert_grown_by(home, directories, &[], case);
 }
 
 /// What stood in a home before a command.
@@ -478,29 +524,64 @@ impl Stood {
             paths: home.paths_with_modes(),
         }
     }
+
+    /// Requires that the home holds what stood there, these new directories and the files, each with its text and for its owner alone to read, and nothing else.
+    #[track_caller]
+    fn assert_grown_by(
+        &self,
+        home: &Home,
+        directories: NewDirectories,
+        left: &[(PathBuf, String)],
+        case: &str,
+    ) {
+        let mut files = self.files.clone();
+        let mut paths: BTreeMap<_, _> = self.paths.iter().cloned().collect();
+        paths.extend(directories.paths(home));
+        for (file, text) in left {
+            let path = file.strip_prefix(&home.root).unwrap();
+            files.insert(path.to_owned(), Unshown(text.clone()));
+            paths.insert(path.to_owned(), OPEN_TO_ITS_READING_OWNER_ALONE);
+        }
+        assert_eq!(home.files(), files, "{case}");
+        assert_eq!(
+            home.paths_with_modes(),
+            paths.into_iter().collect::<Vec<_>>(),
+            "{case}"
+        );
+    }
 }
 
-/// Requires that the words, typed in the home, are refused with the status and this one line, and leave every file as it stood.
+/// Requires that the words, typed in the home, are refused with the status and this one line, and leave these new directories and all else as it stood.
 #[track_caller]
-fn assert_refused(home: &Home, words: &[&str], status: i32, line: &str) {
+fn assert_refused(
+    home: &Home,
+    words: &[&str],
+    status: i32,
+    line: &str,
+    directories: NewDirectories,
+) {
     let stood = Stood::in_home(home);
     let ended = home.typed(words);
     let case = in_form(&format!("{words:?}"));
-    assert_refused_as(home, &stood, &ended, status, line, &case);
+    assert_refused_as(home, &stood, &ended, status, line, directories, &case);
 }
 
 /// Requires that the words are refused before anything is looked at or made, with this error.
 #[track_caller]
 fn assert_not_understood(words: &[&str], error: &str) {
     let line = format!("error: {error}\n\nFor more information, try '--help'.");
-    let nothing_here = Standing::Nothing.home();
-    for home in [&nothing_here, &Standing::Local.home()] {
-        assert_refused(home, words, MISUSED, &line);
+    for standing in [Standing::Nothing, Standing::Local] {
+        assert_refused(
+            &standing.home(),
+            words,
+            MISUSED,
+            &line,
+            NewDirectories::NoDirectory,
+        );
     }
-    assert_eq!(nothing_here.paths_with_modes(), []);
 }
 
-/// Requires that `prepare-host` in the home prints the line that is, byte for byte, the setup of a new host at the domain, certified by the owner key, and tells this; that the network's file, where one stands, names that host beside the others; and that no other file changed, so that the host's key stands in none.
+/// Requires that `prepare-host` in the home prints the line that is, byte for byte, the setup of a new host at the domain, certified by the owner key, and tells this; that the network's file, where one stands, names that host beside the others; and that nothing else changed, so that the host's key stands in no file, but for the directories of the programs where no network's file stands.
 #[track_caller]
 fn assert_prepares_a_host(
     home: &Home,
@@ -509,7 +590,7 @@ fn assert_prepares_a_host(
     owner_key: &str,
     line_told: &str,
 ) {
-    let mut expected_files = home.files();
+    let stood = Stood::in_home(home);
 
     let ended = home.typed(&["prepare-host", name, DOMAIN]);
 
@@ -539,12 +620,13 @@ fn assert_prepares_a_host(
         heard: None,
     };
     let file = home.network_file(name);
-    if file.exists() {
+    let (directories, left) = if file.exists() {
         let text = network.text(&[hosts, &[host]].concat());
-        let path = file.strip_prefix(&home.root).unwrap().to_owned();
-        expected_files.insert(path, Unshown(text));
-    }
-    assert_eq!(home.files(), expected_files);
+        (NewDirectories::NoDirectory, vec![(file, text)])
+    } else {
+        (NewDirectories::ThoseOfThePrograms, Vec::new())
+    };
+    stood.assert_grown_by(home, directories, &left, name);
 }
 
 #[test]
@@ -634,27 +716,48 @@ const JOINED_BESIDE_LOCAL: &str = "joined network office, but a session started 
 
 #[test]
 fn a_joined_network_is_the_invited_one_and_is_told_of_only_where_a_session_serves_another() {
+    use NewDirectories::{NoDirectory, ThoseOfTheProgramsAndTheNetworks};
     let office = Office::made_elsewhere();
     let to_local = office.network.invitation("local", &[Office::host()]);
     let garden = || Home::empty("typed-join").with_networks(&["garden"]);
     let handed = Standing::Local
         .home()
         .with_variable(INVITATION_VARIABLE, &office.invitation);
-    for (home, joined, invitation, told_beside) in [
-        (Standing::Nothing.home(), "office", &office.invitation, ""),
+    for (home, joined, invitation, told_beside, directories) in [
+        (
+            Standing::Nothing.home(),
+            "office",
+            &office.invitation,
+            "",
+            ThoseOfTheProgramsAndTheNetworks,
+        ),
         (
             Standing::Local.home(),
             "office",
             &office.invitation,
             JOINED_BESIDE_LOCAL,
+            NoDirectory,
         ),
-        (handed, "office", &office.invitation, ""),
-        (Standing::Nothing.home(), "local", &to_local, ""),
-        (garden(), "local", &to_local, ""),
+        (handed, "office", &office.invitation, "", NoDirectory),
+        (
+            Standing::Nothing.home(),
+            "local",
+            &to_local,
+            "",
+            ThoseOfTheProgramsAndTheNetworks,
+        ),
+        (garden(), "local", &to_local, "", NoDirectory),
     ] {
         let left = [(home.network_file(joined), office.text())];
 
-        assert_done(&home, &["join", invitation], "", told_beside, &left);
+        assert_done(
+            &home,
+            &["join", invitation],
+            "",
+            told_beside,
+            directories,
+            &left,
+        );
     }
 }
 
@@ -713,7 +816,14 @@ fn a_host_that_an_invitation_names_twice_is_kept_once_at_its_later_relay() {
             office.network.text(&[moved.clone(), shed.clone()]),
         )];
 
-        assert_done(&home, &["join", &invitation], "", "", &left);
+        assert_done(
+            &home,
+            &["join", &invitation],
+            "",
+            "",
+            NewDirectories::ThoseOfTheProgramsAndTheNetworks,
+            &left,
+        );
     }
 }
 
@@ -733,12 +843,20 @@ fn an_added_host_is_kept_beside_the_others_and_the_first_is_told_to_need_session
             &["add-host", "local", &host_line(seed, relay)],
             "",
             told_beside,
+            NewDirectories::NoDirectory,
             &left,
         );
     }
 
     let invitation = network.invitation("local", &hosts) + "\n";
-    assert_done(&home, &["show-invitation", "local"], &invitation, "", &[]);
+    assert_done(
+        &home,
+        &["show-invitation", "local"],
+        &invitation,
+        "",
+        NewDirectories::NoDirectory,
+        &[],
+    );
 }
 
 #[test]
@@ -754,7 +872,7 @@ fn a_host_added_at_the_relay_it_has_changes_nothing_and_at_another_is_moved_with
         };
         fs::write(&file, network.text(std::slice::from_ref(&host))).unwrap();
         let add_again = ["add-host", "local", &host_line(1, "cellar")];
-        assert_done(&home, &add_again, "", "", &[]);
+        assert_done(&home, &add_again, "", "", NewDirectories::NoDirectory, &[]);
 
         let earliest = seconds_since_1970();
         let moved = home.typed(&["add-host", "local", &host_line(1, "shed")]);
@@ -801,6 +919,7 @@ fn the_owner_key_is_shown_as_the_line_that_hands_it_over_and_a_certificate_is_it
         &["show-owner-key", "local"],
         &format!("estafette-owner-1:{owner_key}\n"),
         "the line on standard output is the owner key of network local: whoever reads it can add a relay to the network, so keep it where you keep passwords\n",
+        NewDirectories::NoDirectory,
         &[],
     );
     assert_done(
@@ -808,6 +927,7 @@ fn the_owner_key_is_shown_as_the_line_that_hands_it_over_and_a_certificate_is_it
         &["certify", "local", &host_line(3, "garden")],
         &format!("{}\n", hexadecimal(&certificate.to_bytes())),
         "",
+        NewDirectories::NoDirectory,
         &[],
     );
 }
@@ -861,7 +981,7 @@ fn a_command_that_is_refused_says_why_and_leaves_every_file_as_it_stood() {
         Local, LocalWithABrokenFile, LocalWithABrokenOwnerKey, LocalWithAHost,
         LocalWithAHostInCapitals, LocalWithAHostOfNoKey, LocalWithAPreparedHost,
         LocalWithAnOwnerOfNoKey, LocalWithTheOwnerKeyOfAnother, LocalWithoutItsOwnerKey,
-        LocalsOwnerKeyAlone, Nothing,
+        LocalsOwnerKeyAlone,
     };
     const NO_HOST: &str = "network local names no host here, so it has no invitation. If a host of this same network runs already, add it with `estafette-keeper network add-host local '<host address line>'`, the line that host printed at its start. If your host belongs to another network of this name, as one made on another machine does, join that one with `estafette-keeper network join '<invitation>'`. Else set one up: it begins with `estafette-keeper network prepare-host local '<domain>'`, as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows";
     const OWNER_KEY_ALONE: &str = "network local has no file here, only its owner key, which was left unchanged. Put local.toml back beside it in `<home>/.config/estafette/networks`, or move local.owner.key out of there and run this again. Keep the key: without it that network never gets another host";
@@ -872,15 +992,12 @@ fn a_command_that_is_refused_says_why_and_leaves_every_file_as_it_stood() {
     let already = already_here("local");
     let named = relay_named_already("local", RELAY_OF_THE_DOMAIN);
     let named_in_capitals = relay_named_already("local", "https://cellar.example/");
-    let no_file = no_configuration_file("local");
     let no_key_file = no_owner_key_file("local");
     for (standing, words, line) in [
         (Local, &["create", "local"][..], already.as_str()),
         (LocalWithoutItsOwnerKey, &["create", "local"], &already),
         (LocalsOwnerKeyAlone, &["create", "local"], OWNER_KEY_ALONE),
-        (Nothing, &["add-host", "local", &host], NO_NETWORK_HERE),
         (Local, &["add-host", "local", &of_no_key], NO_KEY_OF_A_HOST),
-        (Nothing, &["show-invitation", "local"], NO_NETWORK_HERE),
         (Local, &["show-invitation", "local"], NO_HOST),
         (LocalWithABrokenFile, &["show-invitation", "local"], NO_TOML),
         (
@@ -893,13 +1010,11 @@ fn a_command_that_is_refused_says_why_and_leaves_every_file_as_it_stood() {
             &["show-invitation", "local"],
             "the configuration's owner is not usable: the 32 bytes are not an Ed25519 public key",
         ),
-        (Nothing, &["show-owner-key", "local"], NO_OWNER_KEY_HERE),
         (
             LocalWithoutItsOwnerKey,
             &["show-owner-key", "local"],
             NO_OWNER_KEY_HERE,
         ),
-        (Nothing, &["certify", "local", &host], NO_OWNER_KEY_HERE),
         (
             LocalWithoutItsOwnerKey,
             &["certify", "local", &host],
@@ -911,7 +1026,6 @@ fn a_command_that_is_refused_says_why_and_leaves_every_file_as_it_stood() {
             &["certify", "local", &host],
             OWNER_KEY_IS_NONE,
         ),
-        (Nothing, &["prepare-host", "local", DOMAIN], &no_file),
         (
             LocalWithoutItsOwnerKey,
             &["prepare-host", "local", DOMAIN],
@@ -943,7 +1057,35 @@ fn a_command_that_is_refused_says_why_and_leaves_every_file_as_it_stood() {
             &named_in_capitals,
         ),
     ] {
-        assert_refused(&standing.home(), words, NOT_DONE, line);
+        assert_refused(
+            &standing.home(),
+            words,
+            NOT_DONE,
+            line,
+            NewDirectories::NoDirectory,
+        );
+    }
+}
+
+#[test]
+fn a_command_that_is_refused_where_nothing_stands_says_why_and_leaves_no_file() {
+    let host = host_line(3, "garden");
+    let no_file = no_configuration_file("local");
+    for (words, line) in [
+        (&["add-host", "local", &host][..], NO_NETWORK_HERE),
+        (&["show-invitation", "local"], NO_NETWORK_HERE),
+        (&["show-owner-key", "local"], NO_OWNER_KEY_HERE),
+        (&["certify", "local", &host], NO_OWNER_KEY_HERE),
+        (&["prepare-host", "local", DOMAIN], &no_file),
+    ] {
+        let home = Standing::Nothing.home();
+        assert_refused(
+            &home,
+            words,
+            NOT_DONE,
+            line,
+            NewDirectories::ThoseOfThePrograms,
+        );
     }
 }
 
@@ -957,7 +1099,13 @@ fn a_network_that_stands_is_neither_joined_nor_made_again() {
         &["join", office.invitation.as_str()][..],
         &["create", "office"],
     ] {
-        assert_refused(&home, words, NOT_DONE, &already_here("office"));
+        assert_refused(
+            &home,
+            words,
+            NOT_DONE,
+            &already_here("office"),
+            NewDirectories::NoDirectory,
+        );
     }
 }
 
@@ -976,6 +1124,7 @@ fn a_command_beside_a_program_that_holds_the_networks_file_is_refused_and_writes
             words,
             NOT_DONE,
             "<home>/.config/estafette/networks/local.toml: another program holds the file",
+            NewDirectories::NoDirectory,
         );
     }
 }
@@ -994,7 +1143,15 @@ fn an_answer_that_nobody_reads_is_a_refusal_and_leaves_every_file_as_it_stood() 
 
         let unread = home.typed_to_no_reader(words);
 
-        assert_refused_as(&home, &stood, &unread, NOT_DONE, line, words[0]);
+        assert_refused_as(
+            &home,
+            &stood,
+            &unread,
+            NOT_DONE,
+            line,
+            NewDirectories::NoDirectory,
+            words[0],
+        );
     }
 }
 
@@ -1167,6 +1324,13 @@ fn a_line_pasted_with_blanks_around_it_does_what_the_line_alone_does() {
 #[test]
 fn each_command_tells_all_of_its_help() {
     for (words, text) in help::OF_EACH_COMMAND {
-        assert_done(&Home::empty("typed-help"), words, text, "", &[]);
+        assert_done(
+            &Home::empty("typed-help"),
+            words,
+            text,
+            "",
+            NewDirectories::NoDirectory,
+            &[],
+        );
     }
 }
