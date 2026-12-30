@@ -8,6 +8,7 @@ no_test_sleeps_script := source_directory() + '/no-test-sleeps.py'
 no_identity_files_script := source_directory() + '/no-identity-files.py'
 audit_lock_script := source_directory() + '/audit-lock.py'
 test_parts_script := source_directory() + '/test-parts.py'
+red_tests_script := source_directory() + '/red-tests.py'
 every_test := "--workspace --features estafette/relay"
 tests_at_once_in_a_part := "8"
 tests_at_once_in_the_whole_run := "num-cpus"
@@ -179,10 +180,10 @@ test: nextest-pin-held temporary-directory-of-the-tests-made
 test-named filterset: nextest-pin-held temporary-directory-of-the-tests-made
     TMPDIR={{ quote(temporary_directory_of_the_tests) }} cargo nextest run {{ every_test }} --filterset {{ quote(filterset) }} --no-fail-fast
 
-[doc("Run one part of the tests that `test` runs, cut into so many parts by cargo-nextest, which deals the tests out in turn and so leaves no new one over, each test in a process of its own, none tried twice, every failure told, in the same temporary directory as by `test`: just gate::test-part 2 4 runs the second of four; CI runs each part in a job of its own")]
+[doc("Run one part of the tests that `test` runs, cut into so many parts by cargo-nextest, which deals the tests out in turn and so leaves no new one over, each test in a process of its own, none tried twice, every failure told, in the same temporary directory as by `test`: just gate::test-part 2 4 runs the second of four; CI runs each part in a job of its own; at GitHub each red test is named in an annotation of the job, with the end of its output, ten at the most")]
 [group('verify')]
 test-part part parts: nextest-pin-held temporary-directory-of-the-tests-made
-    TMPDIR={{ quote(temporary_directory_of_the_tests) }} cargo nextest run {{ every_test }} --partition slice:{{ part }}/{{ parts }} --test-threads {{ tests_at_once_in_a_part }} --no-fail-fast
+    TMPDIR={{ quote(temporary_directory_of_the_tests) }} cargo nextest run {{ every_test }} --partition slice:{{ part }}/{{ parts }} --test-threads {{ tests_at_once_in_a_part }} --no-fail-fast || { status=$?; [[ -z "${GITHUB_ACTIONS:-}" || $status != 100 ]] || python3 -I {{ quote(red_tests_script) }} target/nextest/default/junit.xml || true; exit $status; }
 
 [doc("Fail, naming each, on a test that `cargo test` lists for what `test` selects, documentation tests included, and that stands in no part or in more than one when `test-part` cuts them into so many parts, and on one that stands in a part and that `cargo test` does not list; prints how many stand in each part; runs no test")]
 [group('verify')]

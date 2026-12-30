@@ -1,3 +1,7 @@
 # A test that never ends is ended after ten minutes and told by its name.
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 10 }
+
+# What `gate::test-part` reads at GitHub to name each red test.
+[profile.default.junit]
+path = "junit.xml"
