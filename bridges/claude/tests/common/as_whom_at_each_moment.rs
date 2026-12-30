@@ -898,8 +898,11 @@ fn departure_of_what_is_given(kept: Kept, person: Person) -> io::Result<Option<S
         .then(|| format!("{kept:?} {person:?}: given {given:?} and not {by_the_page:?}")))
 }
 
-/// Each way in which the script departs from the page in the cells, which are of one crossing beside one server.
-fn departures_in(cells: &[Cell]) -> io::Result<Vec<String>> {
+/// Each way in which the script departs from the page in the cells, which are of one crossing beside one server, each taken from those never walked as its hooks have run.
+fn departures_in(
+    cells: &[Cell],
+    never_walked: &mut BTreeSet<CrossingAtAMoment>,
+) -> io::Result<Vec<String>> {
     let mut departures = Vec::new();
     let Some(first) = cells.first() else {
         return Ok(departures);
@@ -927,6 +930,7 @@ fn departures_in(cells: &[Cell]) -> io::Result<Vec<String>> {
             machine.told_at_the_moment(cell, before)?,
             machine.record_kept_of(cell.session_after()),
         );
+        never_walked.remove(&cell.crossing_at_its_moment());
         let by_the_page = (cell.line(told), cell.record_after(written));
         if seen != by_the_page {
             departures.push(format!("{cell:?}: {seen:?} and not {by_the_page:?}"));
@@ -935,9 +939,14 @@ fn departures_in(cells: &[Cell]) -> io::Result<Vec<String>> {
     Ok(departures)
 }
 
-/// Each way in which the script departs from the page for a session of that standing, by the cell.
+/// Each way in which the script departs from the page for a session of that standing, by the cell, and each crossing that was not walked at a moment at which one of its cells can be.
 fn departures_of(standing: &str) -> io::Result<Vec<String>> {
     let cells = cells_to_walk(standing);
+    let mut never_walked: BTreeSet<CrossingAtAMoment> = cells_of(standing)
+        .into_iter()
+        .filter(|cell| cell.told_and_written().is_some())
+        .map(Cell::crossing_at_its_moment)
+        .collect();
     let mut departures = Vec::new();
     for (kept, person) in crossings_of(standing) {
         departures.extend(departure_of_what_is_given(kept, person)?);
@@ -947,9 +956,14 @@ fn departures_of(standing: &str) -> io::Result<Vec<String>> {
                 .copied()
                 .filter(|cell| (cell.kept, cell.person, cell.server) == (kept, person, server))
                 .collect();
-            departures.extend(departures_in(&beside_the_server)?);
+            departures.extend(departures_in(&beside_the_server, &mut never_walked)?);
         }
     }
+    departures.extend(
+        never_walked
+            .iter()
+            .map(|crossing| format!("{crossing:?}: never walked")),
+    );
     Ok(departures)
 }
 
@@ -984,28 +998,6 @@ fn the_server_says_as_whom_every_standing_of_the_table_is_walked() {
         STANDINGS_WALKED.iter().copied().collect::<BTreeSet<_>>(),
         on_the_page
     );
-}
-
-/// Each crossing of what is kept and what the person says is walked at each moment at which one of its cells can be.
-#[test]
-fn the_server_says_as_whom_every_crossing_of_the_table_is_walked_at_every_moment() {
-    let crossings_at_a_moment = |cells: Vec<Cell>| -> BTreeSet<CrossingAtAMoment> {
-        cells
-            .into_iter()
-            .filter(|cell| cell.told_and_written().is_some())
-            .map(Cell::crossing_at_its_moment)
-            .collect()
-    };
-
-    let never_walked: Vec<CrossingAtAMoment> = STANDINGS_WALKED
-        .iter()
-        .flat_map(|standing| {
-            &crossings_at_a_moment(cells_of(standing))
-                - &crossings_at_a_moment(cells_to_walk(standing))
-        })
-        .collect();
-
-    assert_eq!(never_walked, Vec::<CrossingAtAMoment>::new());
 }
 
 /// Whatever is kept and whatever the person says, each cell lies in one row, and each row holds a cell.
