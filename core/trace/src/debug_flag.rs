@@ -1,9 +1,8 @@
 use crate::{
-    TRACE_DIRECTORY_MAX_BYTES, TRACE_FILE_ROLLOVER_BYTES, TRACE_FRESHNESS, TRACE_RUN_FILE_MAX_BYTES,
+    BYTES_PER_MEBIBYTE, TRACE_DIRECTORY_MAX_BYTES, TRACE_FILE_ROLLOVER_BYTES, TRACE_FRESHNESS,
+    TRACE_RUN_FILE_MAX_BYTES,
 };
 
-const BYTES_PER_MEBIBYTE: u64 = 1_048_576;
-const BYTES_PER_GIBIBYTE: u64 = 1_073_741_824;
 const SECONDS_PER_MINUTE: u64 = 60;
 
 /// The summary every program that writes a debug trace states first in the help of its debug flag.
@@ -21,7 +20,7 @@ pub enum Tracing {
 pub struct BoundsInHelpUnits {
     pub rollover_mib: u64,
     pub run_file_mib: u64,
-    pub directory_gib: u64,
+    pub directory_mib: u64,
     pub freshness_minutes: u64,
 }
 
@@ -30,7 +29,7 @@ impl BoundsInHelpUnits {
     pub const SPEC: Self = Self {
         rollover_mib: TRACE_FILE_ROLLOVER_BYTES / BYTES_PER_MEBIBYTE,
         run_file_mib: TRACE_RUN_FILE_MAX_BYTES / BYTES_PER_MEBIBYTE,
-        directory_gib: TRACE_DIRECTORY_MAX_BYTES / BYTES_PER_GIBIBYTE,
+        directory_mib: TRACE_DIRECTORY_MAX_BYTES / BYTES_PER_MEBIBYTE,
         freshness_minutes: TRACE_FRESHNESS.as_secs() / SECONDS_PER_MINUTE,
     };
 }

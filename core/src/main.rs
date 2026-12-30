@@ -2137,19 +2137,40 @@ mod tests {
     ];
     const DEBUG_FLAG: &str = "debug";
     const NO_DEBUG_FLAG: &str = "no-debug";
-    const SPEC_TRACE_HELP_STATEMENTS: [&str; 11] = [
+    const BYTES_PER_MEBIBYTE: u64 = 1_048_576;
+    const SECONDS_PER_MINUTE: u64 = 60;
+    const SPEC_TRACE_HELP_STATEMENTS: [&str; 7] = [
         "traces/ under the data directory",
         "<start>-<run>-estafette.events.jsonl",
         "which is the file safe to post",
         "<start>-<run>-estafette.raw.jsonl",
         "which is not safe to post",
         "the default until v1.0.0",
-        "rolls over once at 64 MiB into a .1 file that replaces any earlier one",
-        "at most 128 MiB per file",
-        "at most 1 GiB",
-        "written in the last 10 minutes",
         "Write no debug trace for this run: create no trace file and start no trace writer",
     ];
+
+    /// The statements of the help that name a bound, each with the figure the trace of this program keeps.
+    fn statements_of_the_kept_trace_bounds() -> [String; 4] {
+        let kept = TraceBounds::SPEC;
+        [
+            format!(
+                "rolls over once at {} MiB into a .1 file that replaces any earlier one",
+                kept.rollover_bytes / BYTES_PER_MEBIBYTE
+            ),
+            format!(
+                "at most {} MiB per file",
+                estafette_trace::TRACE_RUN_FILE_MAX_BYTES / BYTES_PER_MEBIBYTE
+            ),
+            format!(
+                "the directory holds at most {} MiB",
+                kept.directory_bytes / BYTES_PER_MEBIBYTE
+            ),
+            format!(
+                "written in the last {} minutes",
+                kept.freshness.as_secs() / SECONDS_PER_MINUTE
+            ),
+        ]
+    }
 
     /// The long flags the command takes, without the leading dashes.
     fn long_flags_of(command: &clap::Command) -> Vec<String> {
@@ -2236,7 +2257,11 @@ mod tests {
                 .unwrap()
                 .render_long_help()
                 .to_string();
-            for statement in SPEC_TRACE_HELP_STATEMENTS {
+            let bounds = statements_of_the_kept_trace_bounds();
+            for statement in SPEC_TRACE_HELP_STATEMENTS
+                .into_iter()
+                .chain(bounds.iter().map(String::as_str))
+            {
                 assert!(
                     help.contains(statement),
                     "{name} help lacks {statement:?}:\n{help}"

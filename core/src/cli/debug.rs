@@ -35,13 +35,13 @@ fn debug_long_help() -> String {
     let run = run_name_pattern();
     let bounds = BoundsInHelpUnits::SPEC;
     format!(
-        "{DEBUG_FLAG_SUMMARY}.\n\nWrites two files per run, readable by you alone, in {directory}: {events}, the run's typed events, which is the file safe to post; and {raw}, iroh's own lines with real addresses and full ids, which is not safe to post. The first line on standard error names both files.\n\nBounds: each file rolls over once at {rollover_mib} MiB into a {ROLLED_OVER_TRACE_SUFFIX} file that replaces any earlier one, so a run keeps at most {run_file_mib} MiB per file; at each start the oldest runs are removed, both files together, until the directory holds at most {directory_gib} GiB, keeping every run whose events file was written in the last {freshness_minutes} minutes.",
+        "{DEBUG_FLAG_SUMMARY}.\n\nWrites two files per run, readable by you alone, in {directory}: {events}, the run's typed events, which is the file safe to post; and {raw}, iroh's own lines with real addresses and full ids, which is not safe to post. The first line on standard error names both files.\n\nBounds: each file rolls over once at {rollover_mib} MiB into a {ROLLED_OVER_TRACE_SUFFIX} file that replaces any earlier one, so a run keeps at most {run_file_mib} MiB per file; at each start the oldest runs are removed, both files together, until the directory holds at most {directory_mib} MiB, keeping every run whose events file was written in the last {freshness_minutes} minutes.",
         directory = TraceDirectory::described(),
         events = events_trace_file_name(&run),
         raw = raw_trace_file_name(&run),
         rollover_mib = bounds.rollover_mib,
         run_file_mib = bounds.run_file_mib,
-        directory_gib = bounds.directory_gib,
+        directory_mib = bounds.directory_mib,
         freshness_minutes = bounds.freshness_minutes
     )
 }

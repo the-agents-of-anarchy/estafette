@@ -14,7 +14,7 @@ mod this_process_directory;
 #[path = "support/frozen_run.rs"]
 mod frozen_run;
 
-/// The bridge's run of spec/observability.md decisions 4, 5 and 13, through the package's public surface.
+/// The runs of spec/observability.md decisions 4, 5 and 13, through the package's public surface.
 #[cfg(test)]
 mod observability {
     use std::ffi::OsString;
@@ -33,9 +33,10 @@ mod observability {
     use super::run_hex::run_hex;
     use super::this_process_directory::fresh_directory_of_this_process_in;
     use estafette_trace::{
-        BridgeRun, RunId, TraceAction, TraceBounds, TraceDirectory, TraceEffects, TraceRefused,
-        TraceStop, Variable,
+        BridgeRun, EstafetteRun, RunId, TRACE_RUN_FILE_MAX_BYTES, TraceAction, TraceBounds,
+        TraceDirectory, TraceEffects, TraceRefused, TraceStop, Variable, rolled_over_trace_file,
     };
+    use serde_json::Value;
 
     const READ_WITHOUT_SEARCH_MODE: u32 = 0o400;
     const OWNER_ONLY_DIRECTORY_MODE: u32 = 0o700;
@@ -47,7 +48,10 @@ mod observability {
     const SMALL_FRESHNESS_MS: u64 = 10_000;
     const SMALL_DIRECTORY_BYTES: u64 = 150;
     const OLD_FILE_BYTES: u64 = 100;
+    const FILLER_BYTES: usize = 65_536;
     const ONE_EVENT: &str = "process.clock_before_unix_epoch";
+    /// The most one run of the endpoint program keeps: its events file and its raw file, each at its most.
+    const WHOLE_ESTAFETTE_RUN_BYTES: u64 = 2 * TRACE_RUN_FILE_MAX_BYTES;
 
     /// A fresh scratch root for the test and the trace directory under its data home.
     fn scratch_trace_directory(test_name: &str) -> (PathBuf, TraceDirectory) {
@@ -244,6 +248,86 @@ mod observability {
                 format!("{fresh_estafette}.raw.jsonl"),
             ]
         );
+        remove_scratch(&root).unwrap();
+    }
+
+    /// Stores the four files of a whole run of the endpoint program, each as large as it may grow, last written at `written_ms`, and returns their names.
+    fn stored_whole_run(traces: &Path, run: &str, written_ms: u64) -> [String; 4] {
+        let names = ["events.jsonl", "events.jsonl.1", "raw.jsonl", "raw.jsonl.1"]
+            .map(|file| format!("{run}.{file}"));
+        for name in &names {
+            stored_run_file(traces, name, WHOLE_ESTAFETTE_RUN_BYTES / 4, written_ms);
+        }
+        names
+    }
+
+    #[test]
+    fn observability_decision_13_a_start_keeps_two_whole_runs_of_a_home_and_removes_an_older_one() {
+        let (root, directory) = scratch_trace_directory("two-whole-runs");
+        let traces = directory.path();
+        fs::create_dir_all(&traces).unwrap();
+        let freshness_ms = u64::try_from(TraceBounds::SPEC.freshness.as_millis()).unwrap();
+        let stale = NOW_MS - freshness_ms - 1;
+        stored_whole_run(
+            &traces,
+            "20000101T000000Z-0000000000000001-estafette",
+            stale,
+        );
+        let kept_runs = [
+            stored_whole_run(
+                &traces,
+                "20000102T000000Z-0000000000000002-estafette",
+                stale,
+            ),
+            stored_whole_run(
+                &traces,
+                "20000103T000000Z-0000000000000003-estafette",
+                stale,
+            ),
+        ];
+
+        begun_bridge_run(&directory, NOW_MS, TraceBounds::SPEC);
+
+        assert_eq!(names_in(&traces), kept_runs.concat());
+        remove_scratch(&root).unwrap();
+    }
+
+    #[test]
+    fn observability_decision_13_a_run_that_writes_more_than_it_may_keep_holds_each_of_its_two_files_within_the_bounds()
+     {
+        let (root, directory) = scratch_trace_directory("run-within-bounds");
+        let run = EstafetteRun::begin(
+            &directory,
+            &|path: &Path| fs::create_dir_all(path),
+            RunId::from_random_bytes(RUN_BYTES),
+            &TraceEffects::of_the_operating_system(frozen_clocks_at(NOW_MS)),
+            TraceBounds::SPEC,
+        )
+        .unwrap();
+        let files = [run.open_events().unwrap(), run.open_raw().unwrap()];
+        let filler = [("filler", Value::from("x".repeat(FILLER_BYTES)))];
+        let lines = TRACE_RUN_FILE_MAX_BYTES / u64::try_from(FILLER_BYTES).unwrap();
+
+        for _ in 0..=lines {
+            for file in &files {
+                file.write(ONE_EVENT, &filler);
+            }
+        }
+        for file in &files {
+            assert!(matches!(file.finish(), TraceStop::Drained));
+        }
+
+        for path in [&run.files().events, &run.files().raw] {
+            let [last, rolled_over] = [path.clone(), rolled_over_trace_file(path)]
+                .map(|file| fs::metadata(file).unwrap().len());
+            assert!(
+                last <= TraceBounds::SPEC.rollover_bytes
+                    && rolled_over <= TraceBounds::SPEC.rollover_bytes
+                    && last + rolled_over <= TRACE_RUN_FILE_MAX_BYTES,
+                "{}: {last} and {rolled_over} bytes",
+                path.display()
+            );
+        }
         remove_scratch(&root).unwrap();
     }
 

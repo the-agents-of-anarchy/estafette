@@ -126,13 +126,13 @@ fn run_help() -> String {
     let events = events_trace_file_name(&run_name_pattern(Program::Bridge));
     let bounds = BoundsInHelpUnits::SPEC;
     format!(
-        "usage: {BRIDGE_EXECUTABLE_NAME} {RUN_FORM}\n\nServes the Claude Code session whose process is <session-pid> until that process exits, or, while the process table cannot be read, until the session's messaging socket is gone: follows the inbox socket of every estafette mcp process under it and writes one notice per frame into the session's messaging socket. Reads {MESSAGING_SOCKET_VARIABLE} and {MESSAGING_TOKEN_VARIABLE} from the environment and refuses to start without them. When another bridge serves the session, exits 0 after {one_poll} or {two_polls} seconds; of bridges that start together, the one with the lowest process id stays.\n\n{DEBUG_FLAG}     {DEBUG_FLAG_SUMMARY}. Writes one file per run, readable by you alone, in {directory}: {events}, the run's typed events, which is safe to post: it holds no message body, token or socket path. The first line on standard error names the file. Bounds: the file rolls over once at {rollover_mib} MiB into a {ROLLED_OVER_TRACE_SUFFIX} file that replaces any earlier one, so a run keeps at most {run_file_mib} MiB; at each start the oldest runs of the bridge and of estafette are removed, every file of a run together, until the directory holds at most {directory_gib} GiB, keeping every run whose events file was written in the last {freshness_minutes} minutes. Where the file cannot be written, the run serves without one and says so on standard error; a trace directory that others can read or write refuses the run.\n{NO_DEBUG_FLAG}  Write no debug trace for this run: create no trace file and start no trace writer.",
+        "usage: {BRIDGE_EXECUTABLE_NAME} {RUN_FORM}\n\nServes the Claude Code session whose process is <session-pid> until that process exits, or, while the process table cannot be read, until the session's messaging socket is gone: follows the inbox socket of every estafette mcp process under it and writes one notice per frame into the session's messaging socket. Reads {MESSAGING_SOCKET_VARIABLE} and {MESSAGING_TOKEN_VARIABLE} from the environment and refuses to start without them. When another bridge serves the session, exits 0 after {one_poll} or {two_polls} seconds; of bridges that start together, the one with the lowest process id stays.\n\n{DEBUG_FLAG}     {DEBUG_FLAG_SUMMARY}. Writes one file per run, readable by you alone, in {directory}: {events}, the run's typed events, which is safe to post: it holds no message body, token or socket path. The first line on standard error names the file. Bounds: the file rolls over once at {rollover_mib} MiB into a {ROLLED_OVER_TRACE_SUFFIX} file that replaces any earlier one, so a run keeps at most {run_file_mib} MiB; at each start the oldest runs of the bridge and of estafette are removed, every file of a run together, until the directory holds at most {directory_mib} MiB, keeping every run whose events file was written in the last {freshness_minutes} minutes. Where the file cannot be written, the run serves without one and says so on standard error; a trace directory that others can read or write refuses the run.\n{NO_DEBUG_FLAG}  Write no debug trace for this run: create no trace file and start no trace writer.",
         one_poll = POLL_INTERVAL.as_secs(),
         two_polls = POLL_INTERVAL.saturating_mul(2).as_secs(),
         directory = TraceDirectory::described(),
         rollover_mib = bounds.rollover_mib,
         run_file_mib = bounds.run_file_mib,
-        directory_gib = bounds.directory_gib,
+        directory_mib = bounds.directory_mib,
         freshness_minutes = bounds.freshness_minutes,
     )
 }
@@ -1311,6 +1311,9 @@ mod tests {
         );
     }
 
+    const BYTES_PER_MEBIBYTE: u64 = 1_048_576;
+    const SECONDS_PER_MINUTE: u64 = 60;
+
     #[test]
     fn observability_decision_3_the_help_of_run_states_what_the_trace_writes_where_that_it_is_safe_to_post_and_its_bounds()
      {
@@ -1326,11 +1329,22 @@ mod tests {
             &estafette_trace::TraceDirectory::described(),
             "<start>-<run>-bridge.events.jsonl",
             "safe to post",
-            "64 MiB",
-            ".1 file",
-            "128 MiB",
-            "1 GiB",
-            "10 minutes",
+            &format!(
+                "rolls over once at {} MiB into a .1 file",
+                TraceBounds::SPEC.rollover_bytes / BYTES_PER_MEBIBYTE
+            ),
+            &format!(
+                "at most {} MiB;",
+                estafette_trace::TRACE_RUN_FILE_MAX_BYTES / BYTES_PER_MEBIBYTE
+            ),
+            &format!(
+                "the directory holds at most {} MiB,",
+                TraceBounds::SPEC.directory_bytes / BYTES_PER_MEBIBYTE
+            ),
+            &format!(
+                "in the last {} minutes",
+                TraceBounds::SPEC.freshness.as_secs() / SECONDS_PER_MINUTE
+            ),
             "CLAUDE_CODE_MESSAGING_SOCKET",
             "CLAUDE_CODE_MESSAGING_TOKEN",
         ] {
