@@ -612,15 +612,18 @@ fn a_fault_among_cards_of_their_own_is_found_by_the_run_that_the_refusal_names_f
             .unwrap()
     };
     printed_by(&from_the_home(&["create", "anna"]));
-    let cards = home.root.join("ann's cards/local");
+    let as_the_system_names_it = home.root.canonicalize().unwrap();
+    let cards = as_the_system_names_it.join("ann's cards/local");
     fs::remove_file(cards.join("anna.key")).unwrap();
 
     let refused = refusal_of(&from_the_home(&["key", "anna"]));
 
-    let shown = home.without_its_path(&refused);
     assert_eq!(
-        shown,
-        "What is kept under that name cannot be used. Tell your user: `ESTAFETTE_CARDS_DIR='<home>/ann'\\''s cards' estafette-keeper doctor` names the fault.\n"
+        refused,
+        format!(
+            "What is kept under that name cannot be used. Tell your user: `ESTAFETTE_CARDS_DIR='{}/ann'\\''s cards' estafette-keeper doctor` names the fault.\n",
+            as_the_system_names_it.display()
+        )
     );
     let found = home.typed_elsewhere(command_in(&refused, "ESTAFETTE_CARDS_DIR="));
     let found = String::from_utf8(found.stdout).unwrap();
