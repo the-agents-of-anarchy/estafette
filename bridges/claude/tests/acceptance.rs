@@ -8520,6 +8520,64 @@ fn the_server_says_as_whom_10_a_server_that_does_not_say_whose_it_is_is_no_answe
     }
 }
 
+/// Decision 4a: the network that a session joined in is handed to its next server under the key it joined with, unless the person's environment says which network to serve.
+#[test]
+fn the_server_says_as_whom_4a_the_network_joined_in_goes_with_the_name_unless_the_person_names_one()
+{
+    let network = Variable::Network.name();
+    let mark = |variable: &'static str, text: &str| vec![(variable, OsString::from(text))];
+    for (persons, session, given) in [
+        (Vec::new(), SESSION, "mcp --name anna in team\n"),
+        (Vec::new(), CLEARED_SESSION, "mcp --name anna in team\n"),
+        (Vec::new(), OTHER_SESSION, "mcp in none\n"),
+        (mark(network, "work"), SESSION, "mcp --name anna in work\n"),
+        (
+            mark(INVITATION_VARIABLE, "an invitation"),
+            SESSION,
+            "mcp --name anna in none\n",
+        ),
+        (
+            mark(Variable::MemberKey.name(), SECRET_DIGITS),
+            SESSION,
+            "mcp in none\n",
+        ),
+    ] {
+        let mut machine = PluginMachine::new().unwrap();
+        machine.arguments_of_the_server_of(SESSION).unwrap();
+        machine
+            .its_server_says("joined anna\nnetwork team\nattached yes\n")
+            .unwrap();
+        machine.joined_as(SESSION, "anna").unwrap();
+        machine
+            .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
+            .unwrap();
+        install_program(
+            &machine.fixture,
+            ESTAFETTE_PROGRAM,
+            ESTAFETTE_THAT_TELLS_ITS_NETWORK,
+        )
+        .unwrap();
+        machine.persons_variables = persons;
+
+        assert_eq!(
+            machine.arguments_of_the_server_of(session).unwrap(),
+            given,
+            "{session} {:?}",
+            machine
+                .persons_variables
+                .first()
+                .map(|(variable, _)| variable)
+        );
+    }
+}
+
+/// Adds its arguments to a file in the home directory, a line a start, and says there which network the environment names.
+const ESTAFETTE_THAT_TELLS_ITS_NETWORK: &str = r#"#!/bin/sh
+[ "$*" != "help mcp" ] || exec printf '      --keeper <PATH>\n          unless `ESTAFETTE_KEY` hands the key\n'
+printf '%s\n' "$* in ${ESTAFETTE_NETWORK-none}" >>"$HOME/estafette-arguments"
+"#;
+const TEAM_NETWORK: &str = "team";
+
 impl PluginMachine {
     /// A machine as `with_the_built_program` gives it, on which ben has a card of the network `local`.
     fn with_a_card_of_ben() -> io::Result<Self> {
@@ -8541,6 +8599,54 @@ impl PluginMachine {
         }
         Ok(self.joined(session, &asked.to_string(), &answer.to_string())?)
     }
+}
+
+/// Decision 4a, with the real programs: a session of the only network `team` comes back there though `local` was made meanwhile, and joins nothing else once `team` is gone, which it is told.
+#[test]
+fn the_server_says_as_whom_4a_a_session_of_the_network_team_comes_back_there_beside_local_or_not_at_all()
+ {
+    let mut machine = PluginMachine::with_the_built_program().unwrap();
+    let networks = config_directory_of(&machine.fixture).join("networks");
+    let away = machine.fixture.root.join("networks-away");
+    fs::rename(&networks, &away).unwrap();
+    machine
+        .fixture
+        .type_to_the_keeper(&["network", "create", TEAM_NETWORK])
+        .unwrap();
+    machine
+        .fixture
+        .type_to_the_keeper(&["create", BENS_NAME])
+        .unwrap();
+    let mut server = machine.server_of(SESSION).unwrap();
+    machine.told_as_ben_joins_on(SESSION, &mut server).unwrap();
+    machine
+        .fixture
+        .type_to_the_keeper(&["network", "create", LOCAL_NETWORK])
+        .unwrap();
+    drop(server);
+
+    let mut taken_up = machine.server_of(SESSION).unwrap();
+    let who_is_here = taken_up.call(PEERS_TOOL, &json!({})).unwrap();
+    let (_, process_id) = machine.noted_server().unwrap();
+    let whose = told_whose_is(process_id.parse().unwrap(), &machine.fixture).unwrap();
+    drop(taken_up);
+    fs::rename(&networks, machine.fixture.root.join("networks-gone")).unwrap();
+    machine
+        .fixture
+        .type_to_the_keeper(&["network", "create", LOCAL_NETWORK])
+        .unwrap();
+    machine.claude_code = ClaudeCode::ThisProcess;
+    let mut without_team = machine.server_of(SESSION).unwrap();
+    let nobody_is_here = without_team.call(PEERS_TOOL, &json!({})).unwrap();
+    let told = machine.told_at_the_start_of(SESSION, "compact").unwrap();
+
+    assert_eq!(who_is_here["you"], BENS_NAME, "{who_is_here}");
+    assert_eq!(
+        whose.1, "joined ben\nnetwork team\nattached no\n",
+        "{whose:?}"
+    );
+    assert!(!call_succeeded(&nobody_is_here), "{nobody_is_here}");
+    assert!(told.contains("no network team here"), "{told}");
 }
 
 /// Shown before it ships: a server that no bridge follows is told of at the `join`, never with the word that messages appear, and so again after a bridge has ended, at a clear and at a compaction.

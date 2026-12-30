@@ -18,6 +18,7 @@ option_that_links_a_card=--card
 variable_that_hands_a_key=ESTAFETTE_KEY
 note_that_no_server_runs='(no server runs)'
 beginning_of_a_key_mark=key-
+beginning_of_a_kept_network=network-
 end_of_line='
 '
 that_messages_appear_by_themselves='Messages appear here by themselves.'
@@ -141,6 +142,10 @@ key_mark_in_record() {
   printf '%s' "${digest:+$beginning_of_a_key_mark$digest}"
 }
 
+network_in_record() {
+  rest_of_the_later_line_that_begins_with "$beginning_of_a_kept_network" "$1"
+}
+
 kept_name_of() {
   name_in_record "$(kept_record_of "$1")"
 }
@@ -155,8 +160,8 @@ keep_record_of_this_session() {
   [ -z "$1" ] || keep_whole_or_not_at_all "$names_directory/$CLAUDE_CODE_SESSION_ID" "$1"
 }
 
-keep_name_of_this_session() {
-  keep_record_of_this_session "$(record_by_the_key_at_hand "$1")"
+keep_name_and_network_of_this_session() {
+  keep_record_of_this_session "$(record_by_the_key_at_hand "$1" "$2")"
 }
 
 sha256_of_standard_input() {
@@ -179,7 +184,7 @@ mark_of_the_key_at_hand() {
 }
 
 record_by_the_key_at_hand() {
-  key_mark=$(mark_of_the_key_at_hand) && printf '%s' "$1${key_mark:+$end_of_line$key_mark}"
+  key_mark=$(mark_of_the_key_at_hand) && printf '%s' "$1${key_mark:+$end_of_line$key_mark}${2:+$end_of_line$beginning_of_a_kept_network$2}"
 }
 
 the_record_is_of_the_key_at_hand() {
@@ -193,6 +198,15 @@ name_kept_for_the_key_at_hand() {
 
 name_for_the_server() {
   name_kept_for_the_key_at_hand "$CLAUDE_CODE_SESSION_ID"
+}
+
+the_person_says_which_network_to_serve() {
+  [ -n "${ESTAFETTE_NETWORK:-}" ] || holds_more_than_blanks "${ESTAFETTE_INVITATION:-}"
+}
+
+network_for_the_server() {
+  record=$(kept_record_of "$CLAUDE_CODE_SESSION_ID")
+  the_person_says_which_network_to_serve || ! the_record_is_of_the_key_at_hand "$record" || network_in_record "$record"
 }
 
 name_kept_for_another_key() {
@@ -334,7 +348,7 @@ keep_name_of_the_server_of_claude_code() {
 keep_the_name_the_server_says_it_joined_by() {
   joined=$(said_of joined "$2")
   [ -n "$joined" ] && [ "$joined" != "$(name_of_the_server_of_claude_code "$1")" ] || return 0
-  keep_name_of_this_session "$joined"
+  keep_name_and_network_of_this_session "$joined" "$(said_of network "$2")"
   keep_name_of_the_server_of_claude_code "$1" "$joined"
 }
 
@@ -591,6 +605,7 @@ start_the_server() {
   card_path=$(text_of_a_json_string_then_a_full_stop "$2")
   card_path=${card_path%.}
   ! a_key_was_handed || export ESTAFETTE_KEY="$member_key_for_the_server"
+  [ -z "$3" ] || export ESTAFETTE_NETWORK="$3"
   keeper=$(path_of_the_keeper_beside_the_program)
   a_keeper_can_be_run_at "$keeper" || keeper=
   exec estafette mcp ${keeper:+$option_that_names_a_keeper "$keeper"} ${1:+$option_that_names_a_session "$1"} ${card_path:+$option_that_links_a_card "$card_path"}
@@ -615,7 +630,7 @@ fi
 
 if [ -z "${CLAUDE_PLUGIN_DATA:-}" ]; then
   case "$1" in
-  server) start_the_server '' '' ;;
+  server) start_the_server '' '' '' ;;
   bridge | tell-why-no-bridge-starts | tell-why-no-server-starts) ;;
   keep-the-name-of-a-join)
     name=$(name_of_a_successful_join "$input_of_the_hook")
@@ -633,7 +648,7 @@ server)
   note_the_server_of_claude_code "$PPID" "$name" "$$"
   keep_member_and_card_path_in_json_given_to_the_server_of_claude_code "$PPID" "$name" "$card_path_in_json"
   forget_claude_codes_that_are_gone
-  start_the_server "$name" "$card_path_in_json"
+  start_the_server "$name" "$card_path_in_json" "$(network_for_the_server)"
   ;;
 keep-the-name-of-a-join)
   name=$(name_of_a_successful_join "$input_of_the_hook")
@@ -649,7 +664,7 @@ keep-the-name-of-a-join)
     name_of_the_session=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
     name_of_the_server=$(name_of_the_server_of_claude_code "$2")
     if [ "$name" != "$name_of_the_server" ] || [ "$name" = "$name_of_the_session" ]; then
-      keep_name_of_this_session "$name"
+      keep_name_and_network_of_this_session "$name" "$(said_of network "$(what_the_server_of_claude_code_says "$2")")"
       keep_name_of_the_server_of_claude_code "$2" "$name"
       name_of_the_session=$name name_of_the_server=$name
     fi
