@@ -3133,6 +3133,11 @@ pub mod tests {
                 "Nothing was sent: an item of `to` is an object; a name of at most 74 characters belongs there.",
             ),
             (
+                "send_file",
+                json!({ "to": "ben" }),
+                "Nothing was sent: `path` is missing; a text belongs there.",
+            ),
+            (
                 "inbox",
                 json!({ "last": 0 }),
                 "`last` is 0; a whole number from 1 up belongs there.",
@@ -6057,15 +6062,58 @@ pub mod tests {
             )
             .await;
 
-        let not_reached = json!({
-            "code": "unreachable",
-            "message": "Could not reach that member, so it does not have what you sent, and nothing waits for it. Send it again once `peers` tells that it is here."
-        });
-        assert_eq!(sent, not_reached);
+        assert_eq!(sent, told_of_one_out_of_reach());
         assert_eq!(
             broadcast,
-            json!({ "not_delivered": [told_for(&["zed"], not_reached)] })
+            json!({ "not_delivered": [told_for(&["zed"], told_of_one_out_of_reach())] })
         );
+    }
+
+    fn told_of_one_out_of_reach() -> Value {
+        json!({
+            "code": "unreachable",
+            "message": "Could not reach that member, so it does not have what you sent, and nothing waits for it. Send it again once `peers` tells that it is here."
+        })
+    }
+
+    #[tokio::test]
+    async fn a_file_goes_to_a_member_point_4_a_file_to_one_that_left_over_an_hour_ago_and_to_one_as_long_out_of_reach_is_told_apart()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("file-away");
+        machine.create_card("amy", AMY_SEED);
+        let file = machine.root.join("notes");
+        fs::write(&file, MESSAGE_BODY).unwrap();
+        let ahead_ms = Arc::new(AtomicU64::new(0));
+        let mut met_at = None;
+        let (mut amy, bob) = claimed_pair_with_amys_plan(&machine, |meeting| {
+            met_at = Some(Arc::clone(meeting));
+            ServerPlan {
+                clock: clock_ahead_by(&ahead_ms),
+                ..ServerPlan::meeting(FIRST_PROCESS_ID, BOB_SEED, meeting)
+            }
+        })
+        .await;
+        let reachable_amy = met_at.unwrap().session_of(AMY_SEED);
+        let endpoint = played_endpoint().bind().await.unwrap();
+        let zed = PlayedMember::introduced_to(endpoint, reachable_amy).await;
+        let _held = zed.answer(zed.dialed_by_amy().await).await;
+        amy.path_listed_as(json!("direct")).await;
+        zed.endpoint.close().await;
+        amy.answer("send", json!({ "to": "zed", "message": MESSAGE_BODY }))
+            .await;
+        let (mut amy, _told) = told_that_bob_left((amy, bob)).await;
+        ahead_ms.store(PAST_THE_HOUR_A_MEMBER_STAYS_LISTED_MS, Ordering::SeqCst);
+
+        let mut told = Vec::new();
+        for to in ["bob", "zed"] {
+            told.push(
+                amy.answer("send_file", json!({ "to": to, "path": file }))
+                    .await,
+            );
+        }
+
+        assert_eq!(told, [told_of_one_that_left(), told_of_one_out_of_reach()]);
     }
 
     #[tokio::test]
@@ -7426,6 +7474,10 @@ pub mod tests {
                 json!({ "to": ["bob", "carol"], "message": MESSAGE_BODY }),
             ),
             ("broadcast", json!({ "to": [], "message": MESSAGE_BODY })),
+            (
+                "send_file",
+                json!({ "to": "bob", "path": "/nowhere/notes" }),
+            ),
         ] {
             let refused = doubled.amy.call(tool, arguments.clone()).await;
 
