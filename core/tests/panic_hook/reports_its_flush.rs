@@ -38,7 +38,7 @@ fn standard_error_after_a_survived_panic(trace_effects: &TraceEffects) -> Vec<St
             });
             panicking_thread_ended = thread_ended.recv_timeout(PANICKING_THREAD_ENDS_WITHIN);
             after_the_panic = lines_after_the_announcement(&standard_error);
-            Ok(ExitStatus::Success)
+            Ok(ProcessEnd::Exit(ExitStatus::Success))
         },
     );
 

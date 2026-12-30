@@ -81,6 +81,7 @@ use estafette_trace::{
 use iroh::dns::DnsResolver;
 use iroh::{RelayUrl, SecretKey};
 use rustls_native_certs::load_native_certs;
+use signal_hook::low_level::emulate_default_handler;
 use tokio::runtime::Runtime;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::mpsc;
@@ -379,7 +380,7 @@ impl CommandLineFailure {
     }
 }
 
-/// Runs the command the command line names and ends the process with its exit status.
+/// Runs the command the command line names and ends the process as the command ended.
 fn main() -> ExitCode {
     forbid_core_dumps();
     raise_open_file_limit();
@@ -399,7 +400,7 @@ fn main() -> ExitCode {
         Err(status) => return ExitCode::from(u8::from(status)),
     };
     let keeper = command.keeper().cloned();
-    let status = run_command(
+    let end = run_command(
         command,
         environment,
         ProcessSetup {
@@ -413,7 +414,25 @@ fn main() -> ExitCode {
     if let Some(keeper) = keeper {
         keeper.wait_for_the_runs_being_ended();
     }
-    ExitCode::from(u8::from(status))
+    match end {
+        ProcessEnd::Exit(status) => ExitCode::from(u8::from(status)),
+        ProcessEnd::Signal(signal) => end_this_process_by(signal),
+    }
+}
+
+/// How the process ends once its command is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProcessEnd {
+    /// By its own exit with the status.
+    Exit(ExitStatus),
+    /// By the signal that was sent to end it, as a process ends that never listened for it.
+    Signal(ShutdownSignal),
+}
+
+/// Ends this process at once by the signal's own default, whoever listens for it, and gives a failure to exit with where the system does not know the signal.
+fn end_this_process_by(signal: ShutdownSignal) -> ExitCode {
+    drop(emulate_default_handler(kind_of(signal).as_raw_value()));
+    ExitCode::from(u8::from(ExitStatus::Failure))
 }
 
 /// The command of the command line, or, where the line is refused, or a variable that the command does not judge itself, the status the process ends with once standard error says why.
@@ -466,10 +485,10 @@ fn run_command(
     command: Command,
     environment: impl Fn(Variable) -> Option<OsString>,
     setup: ProcessSetup<'_>,
-) -> ExitStatus {
+) -> ProcessEnd {
     let filesystem = setup.filesystem;
     match command {
-        Command::Cards(command) => exit_status_after(
+        Command::Cards(command) => ProcessEnd::Exit(exit_status_after(
             cards::run(
                 command,
                 &environment,
@@ -480,7 +499,7 @@ fn run_command(
             .map(|()| ExitStatus::Success)
             .map_err(CommandLineFailure::Cards),
             standard_error_record().as_ref(),
-        ),
+        )),
         #[cfg(feature = "relay")]
         Command::Infrastructure(command) => run_infrastructure_command(
             command,
@@ -497,18 +516,18 @@ fn run_command(
             io::stderr(),
             setup,
         ),
-        Command::Network { command } => exit_status_after(
+        Command::Network { command } => ProcessEnd::Exit(exit_status_after(
             run_network_command(&command, &environment, filesystem)
                 .map(|()| ExitStatus::Success)
                 .map_err(CommandLineFailure::Network),
             standard_error_record().as_ref(),
-        ),
-        Command::MakeNetwork => exit_status_after(
+        )),
+        Command::MakeNetwork => ProcessEnd::Exit(exit_status_after(
             network::print_new_network(fill_with_secure_random_bytes, &mut io::stdout())
                 .map(|()| ExitStatus::Success)
                 .map_err(CommandLineFailure::Network),
             standard_error_record().as_ref(),
-        ),
+        )),
         Command::Observer(command) => run_traced(
             TracedCommand::of_observer(&command),
             command.debug().tracing(),
@@ -555,7 +574,7 @@ fn run_mcp_command(
     arguments: McpArguments,
     environment: impl Fn(Variable) -> Option<OsString>,
     setup: ProcessSetup<'_>,
-) -> ExitStatus {
+) -> ProcessEnd {
     let stderr = Arc::new(Mutex::new(io::stderr()));
     let traced = TracedCommand::told_of(ServingCommand::Mcp, arguments.network.keeper());
     let handed = HandedInvitation::in_environment(&environment);
@@ -610,6 +629,7 @@ fn run_mcp_command(
             &process,
             setup.filesystem,
         )
+        .map(ProcessEnd::Exit)
     })
 }
 
@@ -643,10 +663,15 @@ fn run_traced<StandardError: Write + Send + 'static>(
         Directories,
         Option<HandedInvitation>,
         &ProcessRecord,
-    ) -> Result<ExitStatus, CommandLineFailure>,
-) -> ExitStatus {
+    ) -> Result<ProcessEnd, CommandLineFailure>,
+) -> ProcessEnd {
     let stderr = Arc::new(Mutex::new(stderr));
-    let ended_by = |refused| exit_status_after(Err(refused), run_record_on(&stderr, None).as_ref());
+    let ended_by = |refused| {
+        ProcessEnd::Exit(exit_status_after(
+            Err(refused),
+            run_record_on(&stderr, None).as_ref(),
+        ))
+    };
     let way_to_relays = match way_to_relays_named_by(&environment) {
         Ok(way_to_relays) => way_to_relays,
         Err(refused) => return ended_by(refused),
@@ -685,8 +710,8 @@ fn run_recorded<StandardError: Write + Send + 'static>(
     process: &ProcessRecord,
     stderr: &Arc<Mutex<StandardError>>,
     record_panics: RecordPanics,
-    work: impl FnOnce() -> Result<ExitStatus, CommandLineFailure>,
-) -> ExitStatus {
+    work: impl FnOnce() -> Result<ProcessEnd, CommandLineFailure>,
+) -> ProcessEnd {
     if let Some(trace) = &process.trace {
         announce_trace(trace, stderr, record_panics);
     }
@@ -699,12 +724,19 @@ fn run_recorded<StandardError: Write + Send + 'static>(
     for &variable in process.way_to_relays.passed_over() {
         (process.record)(ProcessEvent::ProxyPassedOver { variable }.into());
     }
-    let status = exit_status_after(work(), process.record.as_ref());
-    (process.record)(ProcessEvent::Exited { status }.into());
+    let end = work().unwrap_or_else(|failure| {
+        ProcessEnd::Exit(exit_status_after(Err(failure), process.record.as_ref()))
+    });
+    match end {
+        ProcessEnd::Exit(status) => (process.record)(ProcessEvent::Exited { status }.into()),
+        ProcessEnd::Signal(signal) => {
+            (process.record)(ProcessEvent::SignalReceived { signal }.into());
+        }
+    }
     if let Some(trace) = &process.trace {
         finish_trace(trace, stderr);
     }
-    status
+    end
 }
 
 /// A command that starts an endpoint, and so runs traced.
@@ -1455,17 +1487,27 @@ fn forward_signals(
 ) -> Result<mpsc::UnboundedReceiver<ShutdownSignal>, CommandLineFailure> {
     let (signals, received) = mpsc::unbounded_channel();
     for &listened in listened_for {
-        let mut arriving = match listened {
-            ShutdownSignal::Terminate => listen_for(SignalKind::terminate(), TERMINATE_SIGNAL),
-            ShutdownSignal::Interrupt => listen_for(SignalKind::interrupt(), INTERRUPT_SIGNAL),
-            ShutdownSignal::Hangup => listen_for(SignalKind::hangup(), HANGUP_SIGNAL),
-        }?;
+        let name = match listened {
+            ShutdownSignal::Terminate => TERMINATE_SIGNAL,
+            ShutdownSignal::Interrupt => INTERRUPT_SIGNAL,
+            ShutdownSignal::Hangup => HANGUP_SIGNAL,
+        };
+        let mut arriving = listen_for(kind_of(listened), name)?;
         let signals = signals.clone();
         tokio::spawn(async move {
             while arriving.recv().await.is_some() && signals.send(listened).is_ok() {}
         });
     }
     Ok(received)
+}
+
+/// The signal as the system knows it.
+const fn kind_of(signal: ShutdownSignal) -> SignalKind {
+    match signal {
+        ShutdownSignal::Terminate => SignalKind::terminate(),
+        ShutdownSignal::Interrupt => SignalKind::interrupt(),
+        ShutdownSignal::Hangup => SignalKind::hangup(),
+    }
 }
 
 /// What the work ends with, or the signal that came before its end, with which the work is given up, and every run of a keeper that it waits for ended.
@@ -1484,18 +1526,19 @@ async fn unless_ended_by<Done>(
 fn run_beside_a_keeper(
     runtime: Runtime,
     interruption: Interruption,
-    process: &ProcessRecord,
     work: impl Future<Output = Result<ExitStatus, CommandLineFailure>>,
-) -> Result<ExitStatus, CommandLineFailure> {
+) -> Result<ProcessEnd, CommandLineFailure> {
     let ended = runtime.block_on(async {
         let mut signals = forward_signals(signals_left_by(interruption))?;
         Ok(unless_ended_by(&mut signals, work).await)
     })?;
-    ended.unwrap_or_else(|signal| {
-        (process.record)(ProcessEvent::SignalReceived { signal }.into());
-        runtime.shutdown_background();
-        Ok(ExitStatus::Failure)
-    })
+    match ended {
+        Ok(done) => done.map(ProcessEnd::Exit),
+        Err(signal) => {
+            runtime.shutdown_background();
+            Ok(ProcessEnd::Signal(signal))
+        }
+    }
 }
 
 /// The signals that a typed command of the interruption leaves to end it, but for SIGHUP, which `nohup` has a command live through.
@@ -1662,7 +1705,7 @@ fn run_observer_command(
     process: &ProcessRecord,
     filesystem: OperatingSystemFilesystem,
     result: &mut (impl Write + Send),
-) -> Result<ExitStatus, CommandLineFailure> {
+) -> Result<ProcessEnd, CommandLineFailure> {
     let ObserverRuntime {
         directories,
         runtime,
@@ -1684,12 +1727,12 @@ fn run_observer_command(
         .map_err(CommandLineFailure::Observer)
     };
     match command.keeper() {
-        Some(_) => run_beside_a_keeper(runtime, command.interruption(), process, running),
-        None => runtime.block_on(running),
+        Some(_) => run_beside_a_keeper(runtime, command.interruption(), running),
+        None => runtime.block_on(running).map(ProcessEnd::Exit),
     }
 }
 
-/// Runs the doctor on its own runtime, on the network handed over where the command names a keeper, else on the one it finds in the files of this machine, and on the keys a session here gets, and returns its exit status.
+/// Runs the doctor on its own runtime, on the network handed over where the command names a keeper, else on the one it finds in the files of this machine, and on the keys a session here gets, and says how the process ends.
 fn run_doctor_command(
     network: NetworkFrom<Option<Handle>>,
     handed: Option<HandedInvitation>,
@@ -1698,7 +1741,7 @@ fn run_doctor_command(
     process: &ProcessRecord,
     filesystem: OperatingSystemFilesystem,
     result: &mut impl Write,
-) -> Result<ExitStatus, CommandLineFailure> {
+) -> Result<ProcessEnd, CommandLineFailure> {
     let ObserverRuntime {
         directories,
         runtime,
@@ -1708,35 +1751,27 @@ fn run_doctor_command(
     let check_relay = relay_check_of(process)?;
     let way_to_relays = &*process.way_to_relays;
     match network {
-        NetworkFrom::AKeeper(keeper) => {
-            run_beside_a_keeper(runtime, doctor::INTERRUPTION, process, async {
-                let network = match network_handed_over(
-                    handed,
-                    &keeper,
-                    &RuntimeClock,
-                    &process.record,
-                )
-                .await
-                {
+        NetworkFrom::AKeeper(keeper) => run_beside_a_keeper(runtime, doctor::INTERRUPTION, async {
+            let network =
+                match network_handed_over(handed, &keeper, &RuntimeClock, &process.record).await {
                     Ok(network) => Ok(network),
                     Err(NoNetworkHandedOver::Keeper(refusal)) => Err(refusal),
                     Err(NoNetworkHandedOver::Invitation(refusal)) => {
                         return Err(CommandLineFailure::NetworkToServe(refusal.into()));
                     }
                 };
-                doctor::run_on_what_was_handed(
-                    network,
-                    &keys,
-                    &keeper,
-                    effects,
-                    way_to_relays,
-                    check_relay,
-                    result,
-                )
-                .await
-                .map_err(CommandLineFailure::Doctor)
-            })
-        }
+            doctor::run_on_what_was_handed(
+                network,
+                &keys,
+                &keeper,
+                effects,
+                way_to_relays,
+                check_relay,
+                result,
+            )
+            .await
+            .map_err(CommandLineFailure::Doctor)
+        }),
         NetworkFrom::FilesHere(named) => {
             let asked = NetworkAsked {
                 command: ServingCommand::Doctor,
@@ -1756,6 +1791,7 @@ fn run_doctor_command(
                     check_relay,
                     result,
                 ))
+                .map(ProcessEnd::Exit)
                 .map_err(CommandLineFailure::Doctor)
         }
     }
@@ -1840,7 +1876,7 @@ fn run_infrastructure_command(
     result: &mut (impl Write + Send),
     stderr: impl Write + Send + 'static,
     setup: ProcessSetup<'_>,
-) -> ExitStatus {
+) -> ProcessEnd {
     let filesystem = setup.filesystem;
     run_traced(
         TracedCommand::of_host(&command),
@@ -1851,7 +1887,7 @@ fn run_infrastructure_command(
         setup,
         |directories, handed, process| {
             serve_infrastructure(command, handed, &directories, process, filesystem, result)
-                .map(|()| ExitStatus::Success)
+                .map(|()| ProcessEnd::Exit(ExitStatus::Success))
         },
     )
 }
@@ -1864,7 +1900,7 @@ fn run_prepared_host_command(
     result: &mut (impl Write + Send),
     stderr: impl Write + Send + 'static,
     setup: ProcessSetup<'_>,
-) -> ExitStatus {
+) -> ProcessEnd {
     let PreparedHostCommand::RunPreparedHost {
         bind_address,
         behind_proxy,
@@ -1877,7 +1913,7 @@ fn run_prepared_host_command(
             run_record_on(&Arc::new(Mutex::new(stderr)), None)(
                 ProcessEvent::CommandFailed(Box::new(refusal)).into(),
             );
-            return ExitStatus::UsageError;
+            return ProcessEnd::Exit(ExitStatus::UsageError);
         }
     };
     let filesystem = setup.filesystem;
@@ -1905,7 +1941,7 @@ fn run_prepared_host_command(
                 filesystem,
                 result,
             )
-            .map(|()| ExitStatus::Success)
+            .map(|()| ProcessEnd::Exit(ExitStatus::Success))
         },
     )
 }
@@ -2611,7 +2647,7 @@ mod tests {
             panic!("show-peers parses as an observer command");
         };
 
-        let status = run_command(
+        let end = run_command(
             Command::Observer(observer),
             environment,
             ProcessSetup {
@@ -2623,7 +2659,7 @@ mod tests {
             },
         );
 
-        assert_eq!(status, ExitStatus::Failure);
+        assert_eq!(end, ProcessEnd::Exit(ExitStatus::Failure));
         assert!(
             wrote_in_time.load(Ordering::SeqCst),
             "another thread did not write to standard error within {OTHER_THREAD_WRITES_WITHIN:?} while the command ran"
@@ -2730,7 +2766,7 @@ mod tests {
         };
         let body_running = body_ended.lock().unwrap();
 
-        let status = run_traced(
+        let end = run_traced(
             TRACED_COMMAND,
             Tracing::Debug,
             environment,
@@ -2748,7 +2784,7 @@ mod tests {
                     (process.record)(ProcessEvent::ClockBeforeUnixEpoch.into());
                 }
                 drop(body_running);
-                Ok(ExitStatus::Success)
+                Ok(ProcessEnd::Exit(ExitStatus::Success))
             },
         );
 
@@ -2760,7 +2796,7 @@ mod tests {
                     == SPEC_CLOCK_EVENT_NAME
             })
             .count();
-        assert_eq!(status, ExitStatus::Success);
+        assert_eq!(end, ProcessEnd::Exit(ExitStatus::Success));
         assert_eq!(recorded, EVENTS_RECORDED);
     }
 
@@ -2784,7 +2820,7 @@ mod tests {
         let standard_error = SharedRecord::default();
         let run_running = run_ended.lock().unwrap();
 
-        let status = run_traced(
+        let end = run_traced(
             TRACED_COMMAND,
             Tracing::Debug,
             environment,
@@ -2802,12 +2838,12 @@ mod tests {
             },
             |_directories, _handed, process| {
                 record_in_the_events_file_alone(process);
-                Ok(ExitStatus::Success)
+                Ok(ProcessEnd::Exit(ExitStatus::Success))
             },
         );
 
         drop(run_running);
-        assert_eq!(status, ExitStatus::Success);
+        assert_eq!(end, ProcessEnd::Exit(ExitStatus::Success));
         assert_eq!(
             lines_after_the_announcement(&standard_error),
             [
@@ -2993,7 +3029,7 @@ mod tests {
             trace_effects_creating(uncuttable_trace_files(), uncuttable_trace_files());
         let standard_error = SharedRecord::default();
 
-        let status = run_traced(
+        let end = run_traced(
             TRACED_COMMAND,
             Tracing::Debug,
             environment,
@@ -3011,11 +3047,11 @@ mod tests {
             },
             |_directories, _handed, process| {
                 record_in_the_events_file_alone(process);
-                Ok(ExitStatus::Success)
+                Ok(ProcessEnd::Exit(ExitStatus::Success))
             },
         );
 
-        assert_eq!(status, ExitStatus::Success);
+        assert_eq!(end, ProcessEnd::Exit(ExitStatus::Success));
         assert_eq!(
             lines_after_the_announcement(&standard_error),
             [
@@ -3037,7 +3073,7 @@ mod tests {
         );
         let standard_error = SharedRecord::default();
 
-        let status = run_traced(
+        let end = run_traced(
             TRACED_COMMAND,
             Tracing::Debug,
             environment,
@@ -3053,10 +3089,10 @@ mod tests {
                 install_iroh_lines: IROH_LINES_LEFT_OUT,
                 record_panics: PANICS_LEFT_UNRECORDED,
             },
-            |_directories, _handed, _process| Ok(ExitStatus::Success),
+            |_directories, _handed, _process| Ok(ProcessEnd::Exit(ExitStatus::Success)),
         );
 
-        assert_eq!(status, ExitStatus::Success);
+        assert_eq!(end, ProcessEnd::Exit(ExitStatus::Success));
         assert_eq!(
             lines_after_the_announcement(&standard_error),
             [spec_loss_unreported_line(
@@ -3078,7 +3114,7 @@ mod tests {
         );
         let standard_error = SharedRecord::default();
 
-        let status = run_traced(
+        let end = run_traced(
             TRACED_COMMAND,
             Tracing::Debug,
             environment,
@@ -3094,10 +3130,10 @@ mod tests {
                 install_iroh_lines: IROH_LINES_LEFT_OUT,
                 record_panics: PANICS_LEFT_UNRECORDED,
             },
-            |_directories, _handed, _process| Ok(ExitStatus::Success),
+            |_directories, _handed, _process| Ok(ProcessEnd::Exit(ExitStatus::Success)),
         );
 
-        assert_eq!(status, ExitStatus::Success);
+        assert_eq!(end, ProcessEnd::Exit(ExitStatus::Success));
         assert_eq!(
             lines_after_the_announcement(&standard_error),
             [
@@ -3122,7 +3158,7 @@ mod tests {
         );
         let standard_error = SharedRecord::default();
 
-        let status = run_traced(
+        let end = run_traced(
             TRACED_COMMAND,
             Tracing::Debug,
             environment,
@@ -3140,11 +3176,11 @@ mod tests {
             },
             |_directories, _handed, process| {
                 record_in_the_events_file_alone(process);
-                Ok(ExitStatus::Success)
+                Ok(ProcessEnd::Exit(ExitStatus::Success))
             },
         );
 
-        assert_eq!(status, ExitStatus::Success);
+        assert_eq!(end, ProcessEnd::Exit(ExitStatus::Success));
         assert_eq!(
             lines_after_the_announcement(&standard_error),
             [spec_not_cut_line(SPEC_EVENTS_FILE_WORD)]
@@ -3163,7 +3199,7 @@ mod tests {
         };
         let standard_error = SharedRecord::default();
 
-        let status = run_traced(
+        let end = run_traced(
             TRACED_COMMAND,
             Tracing::Debug,
             environment,
@@ -3179,10 +3215,10 @@ mod tests {
                 install_iroh_lines: IROH_LINES_LEFT_OUT,
                 record_panics: PANICS_LEFT_UNRECORDED,
             },
-            |_directories, _handed, _process| Ok(ExitStatus::Success),
+            |_directories, _handed, _process| Ok(ProcessEnd::Exit(ExitStatus::Success)),
         );
 
-        assert_eq!(status, ExitStatus::Success);
+        assert_eq!(end, ProcessEnd::Exit(ExitStatus::Success));
         assert_eq!(
             lines_after_the_announcement(&standard_error),
             [
@@ -3204,7 +3240,7 @@ mod tests {
         );
         let standard_error = SharedRecord::default();
 
-        let status = run_traced(
+        let end = run_traced(
             TRACED_COMMAND,
             Tracing::Debug,
             environment,
@@ -3220,10 +3256,10 @@ mod tests {
                 install_iroh_lines: IROH_LINES_LEFT_OUT,
                 record_panics: PANICS_LEFT_UNRECORDED,
             },
-            |_directories, _handed, _process| Ok(ExitStatus::Success),
+            |_directories, _handed, _process| Ok(ProcessEnd::Exit(ExitStatus::Success)),
         );
 
-        assert_eq!(status, ExitStatus::Success);
+        assert_eq!(end, ProcessEnd::Exit(ExitStatus::Success));
         assert_eq!(
             lines_after_the_announcement(&standard_error),
             [spec_not_cut_line(SPEC_RAW_FILE_WORD)]
@@ -3245,7 +3281,7 @@ mod tests {
         let standard_error = SharedRecord::default();
         let command_ran = AtomicBool::new(false);
 
-        let status = run_traced(
+        let end = run_traced(
             TRACED_COMMAND,
             Tracing::Debug,
             environment,
@@ -3260,11 +3296,11 @@ mod tests {
             },
             |_directories, _handed, _process| {
                 command_ran.store(true, Ordering::SeqCst);
-                Ok(ExitStatus::Success)
+                Ok(ProcessEnd::Exit(ExitStatus::Success))
             },
         );
 
-        assert_eq!(status, ExitStatus::Failure);
+        assert_eq!(end, ProcessEnd::Exit(ExitStatus::Failure));
         assert!(!command_ran.load(Ordering::SeqCst));
         let after_the_announcement = lines_after_the_announcement(&standard_error);
         let [refusal] = after_the_announcement.as_slice() else {
@@ -3306,7 +3342,7 @@ mod tests {
         let (_scratch_removed_when_the_test_ends, environment) =
             scratch_environment(SCRATCH_PREFIX);
 
-        let status = run_traced(
+        let end = run_traced(
             TracedCommand::NamingItsNetwork(SPEC_COMMAND),
             Tracing::Debug,
             &environment,
@@ -3321,13 +3357,13 @@ mod tests {
             },
             |_directories, _handed, process| {
                 (process.record)(ProcessEvent::ClockBeforeUnixEpoch.into());
-                Ok(ExitStatus::DoctorFoundFailedCheck)
+                Ok(ProcessEnd::Exit(ExitStatus::DoctorFoundFailedCheck))
             },
         );
 
         let lines = events_lines_under(&environment);
         let events: Vec<&serde_json::Value> = lines.iter().map(|line| &line["event"]).collect();
-        assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
+        assert_eq!(end, ProcessEnd::Exit(ExitStatus::DoctorFoundFailedCheck));
         assert_eq!(
             events,
             [
@@ -3562,7 +3598,7 @@ mod tests {
                         PANIC_HOOK_SET.store(true, Ordering::SeqCst);
                     },
                 },
-                |_directories, _handed, _process| Ok(ExitStatus::Success),
+                |_directories, _handed, _process| Ok(ProcessEnd::Exit(ExitStatus::Success)),
             );
             PANIC_HOOK_SET.load(Ordering::SeqCst)
         });
@@ -3656,7 +3692,7 @@ mod tests {
     /// What a run of a host left: how it ended, what it printed and the lines of its standard error.
     #[cfg(feature = "relay")]
     struct HostRun {
-        status: u8,
+        end: ProcessEnd,
         printed: String,
         told: Vec<String>,
     }
@@ -3684,11 +3720,11 @@ mod tests {
     #[cfg(feature = "relay")]
     fn host_run_on(
         trace_effects: &TraceEffects,
-        run: impl FnOnce(&mut Vec<u8>, SharedRecord, ProcessSetup<'_>) -> ExitStatus,
+        run: impl FnOnce(&mut Vec<u8>, SharedRecord, ProcessSetup<'_>) -> ProcessEnd,
     ) -> HostRun {
         let mut printed = Vec::new();
         let recorded = SharedRecord::default();
-        let status = run(
+        let end = run(
             &mut printed,
             recorded.clone(),
             ProcessSetup {
@@ -3701,7 +3737,7 @@ mod tests {
         );
         let recorded = String::from_utf8(recorded.0.lock().unwrap().clone()).unwrap();
         HostRun {
-            status: u8::from(status),
+            end,
             printed: String::from_utf8(printed).unwrap(),
             told: recorded.lines().map(str::to_owned).collect(),
         }
@@ -3728,7 +3764,7 @@ mod tests {
             },
         );
 
-        assert_eq!(run.status, 1);
+        assert_eq!(run.end, ProcessEnd::Exit(ExitStatus::Failure));
         assert_eq!(run.printed.lines().count(), 1);
         assert!(run.printed.starts_with("estafette-host-1:"));
         assert!(
@@ -3774,7 +3810,7 @@ mod tests {
             "{no_certificate}"
         );
         assert!(run.printed.starts_with("estafette-host-1:"));
-        assert_eq!(run.status, 1);
+        assert_eq!(run.end, ProcessEnd::Exit(ExitStatus::Failure));
     }
 
     #[cfg(feature = "relay")]
@@ -3816,7 +3852,7 @@ mod tests {
             "{no_relay}"
         );
         assert!(run.printed.starts_with("estafette-host-1:"));
-        assert_eq!(run.status, 1);
+        assert_eq!(run.end, ProcessEnd::Exit(ExitStatus::Failure));
     }
 
     #[cfg(feature = "relay")]
@@ -3941,7 +3977,7 @@ mod tests {
             run.told
         );
         assert_eq!(run.printed, "");
-        assert_eq!(run.status, 1);
+        assert_eq!(run.end, ProcessEnd::Exit(ExitStatus::Failure));
     }
 
     /// Runs the command line on a scratch machine and returns the environment variables the process looked up.

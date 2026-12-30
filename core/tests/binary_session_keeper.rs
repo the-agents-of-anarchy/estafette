@@ -204,6 +204,11 @@ mod a_session_that_asks_its_keeper {
         kill(Pid::from_raw(i32::try_from(process_id).unwrap()), signal).unwrap();
     }
 
+    /// Sends the signal to the group that the process leads, as a terminal does to the command in front.
+    fn send_signal_to_its_group(process_id: u32, signal: Signal) {
+        killpg(Pid::from_raw(i32::try_from(process_id).unwrap()), signal).unwrap();
+    }
+
     /// The text a key is handed to a session in.
     fn handed_text_of(key: &SecretKey) -> String {
         HandedKey::of(key.clone()).text()
@@ -251,6 +256,11 @@ mod a_session_that_asks_its_keeper {
     /// Whether no process of the group is left, not even one that has ended and waits to be reaped.
     fn has_no_process(group: Pid) -> bool {
         killpg(group, None) == Err(Errno::ESRCH)
+    }
+
+    /// Whether nothing that runs is left of the group, which macOS tells of ended processes not yet reaped by refusing the signal.
+    fn has_nothing_that_runs(group: Pid) -> bool {
+        matches!(killpg(group, None), Err(Errno::ESRCH | Errno::EPERM))
     }
 
     /// A key as a keeper prints it.

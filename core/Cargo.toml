@@ -30,6 +30,7 @@ estafette-private-entry = { path = "private-entry" }
 estafette-trace = { path = "trace" }
 blake3 = "1"
 nix = { workspace = true, features = ["signal", "time"] }
+signal-hook = { version = "=0.4.6", default-features = false }
 data-encoding = "2"
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 uuid = { version = "1", features = ["v7"] }

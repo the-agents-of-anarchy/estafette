@@ -1,6 +1,7 @@
 //! What is left of a keeper that never answers once estafette is ended while it waits for the answer: nothing.
 
-use std::process::Stdio;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::process::{ExitStatus, Stdio};
 
 use super::refused_or_failed::never_answering;
 use super::*;
@@ -10,6 +11,12 @@ use crate::bounded_command::wait_with_output_within;
 const ENDING_SIGNALS: [Signal; 3] = [Signal::SIGINT, Signal::SIGTERM, Signal::SIGHUP];
 /// Each signal that ends a command which a person types, whose terminal's end is left to what `nohup` says of it.
 const SIGNALS_THAT_END_A_TYPED_COMMAND: [Signal; 2] = [Signal::SIGINT, Signal::SIGTERM];
+/// The commands that take an interrupt as the end of their own look at the network, and so end by no signal then.
+const TAKE_AN_INTERRUPT_THEMSELVES: [&str; 2] = ["show-peers", "tail"];
+/// The events that tell how a process ended.
+const ENDS_IN_A_TRACE: [&str; 2] = ["process.exited", "process.signal_received"];
+/// The member that `test-send` is where no key was handed to it.
+const TEST_SENDS_MEMBER: &str = "operator";
 /// Each verb that a session given a name asks at its start.
 const ASKED_AT_A_START: [&str; 4] = ["network", "key", CARDS, MEMBERS];
 
@@ -25,6 +32,34 @@ fn silent_at(verb: &str, tag: &str) -> Home {
     let home = Home::empty(tag);
     home.type_to_the_keeper(&["create", "anna"]);
     home.with_keeper_doing(verb, &never_answering())
+}
+
+/// The exit code of an ended process, or the signal that ended it.
+fn code_and_signal_of(ended: ExitStatus) -> (Option<i32>, Option<Signal>) {
+    let signal = ended
+        .signal()
+        .map(|number| Signal::try_from(number).unwrap());
+    (ended.code(), signal)
+}
+
+impl Home {
+    /// Requires that nothing that runs is left now of any run of the stand-in so far.
+    fn assert_no_run_of_the_keeper_is_left(&self) {
+        for run in fs::read_dir(self.of_the_keeper().join(STAND_IN_RUNS)).unwrap() {
+            let group = run.unwrap().file_name().to_string_lossy().parse().unwrap();
+            assert!(has_nothing_that_runs(Pid::from_raw(group)), "{group}");
+        }
+    }
+
+    /// Whether the trace holds how the process ended, by itself or by a signal, and every file of it was cut to its last line.
+    fn holds_a_whole_trace(&self) -> bool {
+        let texts = self.trace_texts();
+        let tells_the_end = |text: &String| ENDS_IN_A_TRACE.iter().any(|end| text.contains(end));
+        texts.iter().any(tells_the_end)
+            && texts
+                .iter()
+                .all(|text| text.is_empty() || text.ends_with('\n'))
+    }
 }
 
 #[test]
@@ -95,12 +130,73 @@ fn leaves_no_keeper_behind_whichever_signal_ends_a_command_that_a_person_types()
 
                     let ended = wait_with_output_within(running, COMMAND_ENDS_WITHIN).unwrap();
                     home.assert_every_child_ends();
+                    let takes_it_itself =
+                        signal == Signal::SIGINT && TAKE_AN_INTERRUPT_THEMSELVES.contains(&command);
+                    let expected = if takes_it_itself {
+                        (Some(1), None)
+                    } else {
+                        (None, Some(signal))
+                    };
                     assert_eq!(
-                        ended.status.code(),
-                        Some(1),
+                        code_and_signal_of(ended.status),
+                        expected,
                         "{command} {verb} {signal}: {ended:?}"
                     );
                 });
+            }
+        }
+    });
+}
+
+#[test]
+fn doctor_and_test_send_end_by_the_signal_once_their_keeper_has_ended_and_their_trace_is_whole() {
+    type AtWork = fn(&Home) -> bool;
+    type Sending = fn(u32, Signal);
+    let typed: [(&str, &[&str], AtWork); 2] = [
+        ("doctor", &[], |home| home.times_asked(MEMBERS) > 0),
+        ("test-send", &["ben", "hello"], |home| {
+            home.end_of_a_look_at(TEST_SENDS_MEMBER) == Some(HELD_BY_A_LIVING_SESSION)
+        }),
+    ];
+    let sent: [(&str, Sending); 2] = [
+        ("to it alone", send_signal),
+        ("to its group", send_signal_to_its_group),
+    ];
+    std::thread::scope(|scope| {
+        for (command, words, is_at_work) in typed {
+            for signal in SIGNALS_THAT_END_A_TYPED_COMMAND {
+                for (to_whom, send) in sent {
+                    scope.spawn(move || {
+                        let home = Home::empty("ended-at-work");
+                        let arguments = [&[command, KEEPER_OPTION, STAND_IN], words].concat();
+                        let running = home
+                            .command(Path::new(ESTAFETTE), &arguments)
+                            .process_group(0)
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .spawn()
+                            .unwrap();
+                        found_in_time("command at work beside its keeper", || {
+                            is_at_work(&home).then_some(())
+                        });
+
+                        send(running.id(), signal);
+
+                        let ended = wait_with_output_within(running, COMMAND_ENDS_WITHIN).unwrap();
+                        home.assert_no_run_of_the_keeper_is_left();
+                        assert!(home.holds_a_whole_trace());
+                        assert_ne!(
+                            home.end_of_a_look_at(TEST_SENDS_MEMBER),
+                            Some(HELD_BY_A_LIVING_SESSION)
+                        );
+                        assert_eq!(
+                            code_and_signal_of(ended.status),
+                            (None, Some(signal)),
+                            "{command} {signal} {to_whom}: {ended:?}"
+                        );
+                    });
+                }
             }
         }
     });
@@ -151,8 +247,6 @@ fn leaves_no_child_behind_that_its_keeper_starts_as_it_is_ended() {
 /// Beside a child of the keeper that nobody reaps once it was killed, which stands in the keeper's group for ever, as in a container whose first process reaps nobody but its own. Such a child can be made on Linux alone.
 #[cfg(target_os = "linux")]
 mod beside_a_child_that_nobody_reaps {
-    use std::process::ExitStatus;
-
     #[cfg(feature = "relay")]
     use estafette::cli::infra::RUN_INFRASTRUCTURE_COMMAND;
 
@@ -205,15 +299,6 @@ mod beside_a_child_that_nobody_reaps {
             let let_go = Instant::now();
             let exit = ending.exit_in_time();
             (let_go.elapsed(), exit)
-        }
-
-        /// Whether the trace holds the end of the process and every file of it was cut to its last line.
-        fn holds_a_whole_trace(&self) -> bool {
-            let texts = self.trace_texts();
-            texts.iter().any(|text| text.contains("process.exited"))
-                && texts
-                    .iter()
-                    .all(|text| text.is_empty() || text.ends_with('\n'))
         }
     }
 

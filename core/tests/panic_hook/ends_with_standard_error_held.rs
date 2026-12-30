@@ -35,7 +35,7 @@ impl Write for StandardErrorPanickingWhenArmed {
 /// What a traced command left once a run record write panicked under the real panic hook, whose flush could cut neither trace file back.
 #[derive(Debug, PartialEq)]
 struct AfterThePanic {
-    status: ExitStatus,
+    end: ProcessEnd,
     recording_thread_panicked: bool,
     lines_once_the_hook_ended: Vec<String>,
     lines_once_the_command_ended: Vec<String>,
@@ -53,7 +53,7 @@ fn after_a_panic_raised_while_standard_error_is_held() -> AfterThePanic {
     let hook_before = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_panic| {}));
 
-    let status = run_traced(
+    let end = run_traced(
         TRACED_COMMAND,
         Tracing::Debug,
         environment,
@@ -80,13 +80,13 @@ fn after_a_panic_raised_while_standard_error_is_held() -> AfterThePanic {
                     .join()
                     .is_err();
             lines_once_the_hook_ended = lines_after_the_announcement(&standard_error);
-            Ok(ExitStatus::Success)
+            Ok(ProcessEnd::Exit(ExitStatus::Success))
         },
     );
 
     std::panic::set_hook(hook_before);
     AfterThePanic {
-        status,
+        end,
         recording_thread_panicked,
         lines_once_the_hook_ended,
         lines_once_the_command_ended: lines_after_the_announcement(&standard_error),
@@ -111,7 +111,7 @@ fn observability_decision_12_a_panic_raised_while_the_run_record_holds_standard_
         format!("the panic hook did not end within {HOOK_ENDS_WITHIN:?} of a panic raised while the run record held standard error: {not_ended}")
     })?;
     let expected = AfterThePanic {
-        status: ExitStatus::Success,
+        end: ProcessEnd::Exit(ExitStatus::Success),
         recording_thread_panicked: true,
         lines_once_the_hook_ended: Vec::new(),
         lines_once_the_command_ended: vec![
