@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use data_encoding::HEXLOWER;
-use estafette::config::{Host, NetworkConfig};
+use estafette::config::Host;
 use estafette::dirs::TraceDirectory;
 use estafette_trace::Variable;
 

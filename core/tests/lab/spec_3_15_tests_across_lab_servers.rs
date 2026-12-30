@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use data_encoding::HEXLOWER;
-use estafette::config::{Host, HostOrigin, NetworkConfig};
+use estafette::config::{Host, HostOrigin};
 use estafette::keys::render_public_key;
 use estafette::wire::HostAddr;
 use iroh::PublicKey;
