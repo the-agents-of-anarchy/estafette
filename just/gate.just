@@ -8,6 +8,7 @@ test_parts_script := source_directory() + '/test-parts.py'
 every_test := "--workspace --features estafette/relay"
 tests_at_once_in_a_part := "8"
 tests_at_once_in_the_whole_run := "num-cpus"
+temporary_directory_of_the_tests := "/tmp/estafette-tests-where-no-socket-fits-whose-root-comes-from-fresh_root_for_a_socket-instead"
 audit_pin := "0.22.2"
 nextest_pin := "0.9.154"
 uv_pin := "0.12.23"
@@ -151,25 +152,30 @@ install-audit:
 nextest-pin-held:
     [[ "$(cargo nextest --version 2>/dev/null | head -n 1) " == "cargo-nextest {{ nextest_pin }} "* ]] || { echo "cargo-nextest must be {{ nextest_pin }}: run just gate::install-nextest" >&2; exit 1; }
 
+[doc("Make the temporary directory in which `test` and `test-part` run the tests, the same one at every run")]
+[private]
+temporary-directory-of-the-tests-made:
+    mkdir -p {{ quote(temporary_directory_of_the_tests) }}
+
 [doc("Install the pinned cargo-nextest; the one place CI and developers take the version from")]
 [group('fix')]
 install-nextest:
     cargo binstall --no-confirm cargo-nextest@{{ nextest_pin }}
 
-[doc("Run every test of the workspace with the relay feature on, each in a process of its own by cargo-nextest, as many at once as the machine has cores, none tried twice, every failure and every ignored test told; cargo-nextest runs no documentation test, and `test-parts-hold-every-test` fails on one")]
+[doc("Run every test of the workspace with the relay feature on, each in a process of its own by cargo-nextest, as many at once as the machine has cores, none tried twice, every failure and every ignored test told, in a temporary directory whose path is so long that no socket's fits beneath it, as one may not on macOS; cargo-nextest runs no documentation test, and `test-parts-hold-every-test` fails on one")]
 [group('verify')]
-test: nextest-pin-held
-    cargo nextest run {{ every_test }} --test-threads {{ tests_at_once_in_the_whole_run }} --no-fail-fast --status-level skip --final-status-level fail
+test: nextest-pin-held temporary-directory-of-the-tests-made
+    TMPDIR={{ quote(temporary_directory_of_the_tests) }} cargo nextest run {{ every_test }} --test-threads {{ tests_at_once_in_the_whole_run }} --no-fail-fast --status-level skip --final-status-level fail
 
 [doc("Run the tests of the workspace that a cargo-nextest filterset matches, with the relay feature on, as an author runs named tests: just gate::test-named 'test(send) or test(inbox)'; reads the worktree, pushes nothing, tells every failure, and fails on a filterset that matches no test or that cargo-nextest refuses")]
 [group('verify')]
 test-named filterset: nextest-pin-held
     cargo nextest run {{ every_test }} --filterset {{ quote(filterset) }} --no-fail-fast
 
-[doc("Run one part of the tests that `test` runs, cut into so many parts by cargo-nextest, which deals the tests out in turn and so leaves no new one over, each test in a process of its own, none tried twice, every failure told: just gate::test-part 2 4 runs the second of four; CI runs each part in a job of its own")]
+[doc("Run one part of the tests that `test` runs, cut into so many parts by cargo-nextest, which deals the tests out in turn and so leaves no new one over, each test in a process of its own, none tried twice, every failure told, in the same temporary directory as by `test`: just gate::test-part 2 4 runs the second of four; CI runs each part in a job of its own")]
 [group('verify')]
-test-part part parts: nextest-pin-held
-    cargo nextest run {{ every_test }} --partition slice:{{ part }}/{{ parts }} --test-threads {{ tests_at_once_in_a_part }} --no-fail-fast
+test-part part parts: nextest-pin-held temporary-directory-of-the-tests-made
+    TMPDIR={{ quote(temporary_directory_of_the_tests) }} cargo nextest run {{ every_test }} --partition slice:{{ part }}/{{ parts }} --test-threads {{ tests_at_once_in_a_part }} --no-fail-fast
 
 [doc("Fail, naming each, on a test that `cargo test` lists for what `test` selects, documentation tests included, and that stands in no part or in more than one when `test-part` cuts them into so many parts, and on one that stands in a part and that `cargo test` does not list; prints how many stand in each part; runs no test")]
 [group('verify')]
