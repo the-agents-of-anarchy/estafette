@@ -11,16 +11,13 @@ use clap::Subcommand;
 use estafette::cli::guide::{GUIDE_ADDRESS, as_the_guide_shows};
 use estafette::cli::handed_invitation::{
     InvitationUnusable, OR_AN_INVITATION_OF_THIS_VERSION, configuration_of_invitation,
-    configured_host, host_public_key, invited_network, prepare_host_command, public_key_of,
+    configured_host, host_public_key, invited_network, prepare_host_command,
 };
 use estafette::cli::host_setup::needing_the_network_too;
 use estafette::cli::infra::RelayDomain;
 use estafette::cli::lines::add_host_command;
 use estafette::cli::make_network::new_network_text;
-use estafette::config::{
-    AcceptedValue, ConfigError, HOST_ID_FIELD, HOST_RELAY_FIELD, Host, NetworkConfig, OWNER_FIELD,
-    SECRET_FIELD,
-};
+use estafette::config::{AcceptedValue, ConfigError, HOST_RELAY_FIELD, Host, NetworkConfig};
 use estafette::crypto::{
     HOST_CERTIFICATE_HEX_CHARS, KEY_LEN, render_host_certificate, sign_host_certificate,
 };
@@ -50,8 +47,9 @@ use crate::kept_directories::{
     network_config_file_name, owner_key_file_name,
 };
 use crate::network_file::{
-    COMMAND_LOCK_WAIT, NetworkFileError, RelayChange, StandingNetworkFiles, hosts_merged_into,
-    key_of_no_use, network_read, record_host, rewrite, write_no_network_here,
+    COMMAND_LOCK_WAIT, NetworkFileError, RelayChange, StandingNetworkFiles, StoredKey,
+    hosts_merged_into, key_of_no_use, network_read, public_key_of_host, record_host, rewrite,
+    write_no_network_here,
 };
 use crate::prepare_host::{
     KeptHost, add_prepared_host, left_to_do_for, parse_new_host_domain, prepare_host_long_about,
@@ -1311,8 +1309,10 @@ pub fn invitation_naming_every_host(
     config: &NetworkConfig,
     config_file: &Path,
 ) -> Result<Invitation, Failure> {
-    let secret = parse_network_secret(&config.secret).map_err(key_of_no_use(SECRET_FIELD))?;
-    let owner = parse_public_key(&config.owner).map_err(key_of_no_use(OWNER_FIELD))?;
+    let secret = parse_network_secret(&config.secret)
+        .map_err(key_of_no_use(config_file, StoredKey::Secret))?;
+    let owner =
+        parse_public_key(&config.owner).map_err(key_of_no_use(config_file, StoredKey::Owner))?;
     let hosts = config
         .hosts
         .iter()
@@ -1334,9 +1334,7 @@ fn host_address_of(
     index_in_hosts: usize,
     config_file: &Path,
 ) -> Result<HostAddr, Failure> {
-    let id = public_key_of(&host.id)
-        .ok_or(KeyError::NotAnEd25519PublicKey)
-        .map_err(key_of_no_use(HOST_ID_FIELD))?;
+    let id = public_key_of_host(host).map_err(key_of_no_use(config_file, StoredKey::HostId))?;
     let relay = wire::WireRelayUrl::try_from(host.relay.clone()).map_err(|_over_limit| {
         ConfigError::InvalidHost {
             path: config_file.to_owned(),

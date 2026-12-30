@@ -28,7 +28,7 @@ use crate::members::Members;
 use crate::met::LinesRead;
 use crate::network_commands::NetworkToServeError;
 use crate::network_file::{
-    LEARNED_HOST_EXPIRY_DAYS, NetworkFileError, network_in_text, require_owner_is_a_key,
+    LEARNED_HOST_EXPIRY_DAYS, NetworkFileError, network_in_text, require_keys_are_keys,
 };
 use crate::place::{
     Locking, PlaceForAMember, cards_seen_alone, keep_cards, keep_network, members_of, network_made,
@@ -156,7 +156,7 @@ impl Verb {
                     source,
                 })?;
                 let told = NetworkTold::of_text(handed, &text)?;
-                require_owner_is_a_key(&told.config)?;
+                require_keys_are_keys(handed, &told.config)?;
                 Work::KeepNetwork(told)
             }
             Self::Members => Work::Members,

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use estafette::keys::render_public_key;
 use iroh::PublicKey;
 
 use super::super::home::{A_CHECK_FAILED, INVITATION_VARIABLE, public_key_in};
@@ -990,53 +991,84 @@ fn an_owner_key_left_alone_that_is_none_keeps_the_first_network_away_and_nothing
     assert_eq!(home.paths_with_modes(), stood);
 }
 
-/// The refusal of a network whose owner is no key.
-const OWNER_IS_NO_KEY: &str =
-    "the configuration's owner is not usable: the 32 bytes are not an Ed25519 public key";
+/// The refusal of a network whose owner is no key, after the name of its text.
+const OWNER_IS_NO_KEY: &str = "the configuration's owner is not usable: the 32 bytes are not an Ed25519 public key; take the owner's line from a backup or join the network again by its invitation";
+/// The refusal of a network one of whose hosts is no key, after the name of its text.
+const HOST_IS_NO_KEY: &str =
+    "the configuration's host id is not usable: the 32 bytes are not an Ed25519 public key";
+/// What a refusal of the text handed to `keep-network` names in place of a file.
+const THE_TEXT_HANDED: &str = "the text on the standard input";
+
+/// The hexadecimal digits of 32 bytes that are no public key.
+fn digits_of_no_key() -> String {
+    format!("02{}", "00".repeat(KEY_LEN - 1))
+}
 
 /// The text of the network with 32 bytes that are no public key in the place of its owner.
-fn with_an_owner_of_no_key(network: &NetworkConfig) -> String {
-    let owner = format!("02{}", "00".repeat(KEY_LEN - 1));
+pub(super) fn with_an_owner_of_no_key(network: &NetworkConfig) -> String {
     text_with_hosts(
         &NetworkConfig {
-            owner,
+            owner: digits_of_no_key(),
             ..network.clone()
         },
         &network.hosts,
     )
 }
 
+/// The text of the network with a host whose id is 32 bytes that are no public key.
+pub(super) fn with_a_host_of_no_key(network: &NetworkConfig) -> String {
+    let id = render_public_key(&SecretKey::from_bytes(&[1; KEY_LEN]).public());
+    text_with_hosts(network, &[host(1, "cellar", 1)]).replace(&id, &digits_of_no_key())
+}
+
 #[test]
-fn refuses_a_file_whose_owner_is_no_key_wherever_it_is_read_and_fails_it_in_the_doctors_line() {
-    let home = Home::empty("owner-no-key").with_members(&["anna"]);
+fn refuses_a_file_whose_owner_or_host_is_no_key_wherever_it_is_read_and_fails_it_in_the_doctors_line()
+ {
+    let whole = Home::empty("file-no-key").with_members(&["anna"]);
+    let network = whole.local_network();
+    let handed = whole.network_text("local").0;
+    for (broken, fault) in [
+        (with_an_owner_of_no_key(&network), OWNER_IS_NO_KEY),
+        (with_a_host_of_no_key(&network), HOST_IS_NO_KEY),
+    ] {
+        let home = whole.twin();
+        fs::write(home.network_file("local"), broken).unwrap();
+        let stood = (home.files(), home.paths_with_modes());
+        let told = format!("<home>/{NETWORKS_FROM_HOME}/local.toml: {fault}");
+
+        for ended in [
+            home.keeper(&["network"]),
+            home.keep_network(handed.as_bytes()),
+        ] {
+            assert_eq!(
+                home.without_its_path(&refusal_of(&ended)),
+                format!("{told}\n")
+            );
+        }
+        let checked = home.checked();
+        assert_eq!(checked.status, Some(A_CHECK_FAILED));
+        assert_eq!(checked.line("config"), format!("config\tfail\t{told}"));
+        assert_eq!(
+            printed_by(&home.keeper(&["key", "anna"])),
+            home.printed_key("anna")
+        );
+        assert_eq!((home.files(), home.paths_with_modes()), stood);
+    }
+}
+
+#[test]
+fn a_file_whose_owner_is_no_key_is_refused_beside_the_invitation_to_its_network_too() {
+    let home = Home::empty("invited-no-key").with_members(&["anna"]);
     let invitation = home.invitation_to("local");
-    let handed = home.network_text("local").0;
     let broken = with_an_owner_of_no_key(&home.local_network());
     fs::write(home.network_file("local"), broken).unwrap();
-    let stood = (home.files(), home.paths_with_modes());
-
-    for ended in [
-        home.keeper(&["network"]),
-        home.keep_network(handed.as_bytes()),
-    ] {
-        assert_eq!(refusal_of(&ended), format!("{OWNER_IS_NO_KEY}\n"));
-    }
-    let checked = home.checked();
-    assert_eq!(checked.status, Some(A_CHECK_FAILED));
-    assert_eq!(
-        checked.line("config"),
-        format!("config\tfail\t{OWNER_IS_NO_KEY}")
-    );
-    assert_eq!(
-        printed_by(&home.keeper(&["key", "anna"])),
-        home.printed_key("anna")
-    );
-
     let invited = home.with_variable(INVITATION_VARIABLE, &invitation);
+    let stood = (invited.files(), invited.paths_with_modes());
+
     for words in [&["network"][..], &["create", "ben"], &["doctor"]] {
         assert_eq!(
-            refusal_of(&invited.keeper(words)),
-            format!("{OWNER_IS_NO_KEY}\n"),
+            invited.refused(words),
+            format!("<home>/{NETWORKS_FROM_HOME}/local.toml: {OWNER_IS_NO_KEY}\n"),
             "{words:?}"
         );
     }
@@ -1044,16 +1076,27 @@ fn refuses_a_file_whose_owner_is_no_key_wherever_it_is_read_and_fails_it_in_the_
 }
 
 #[test]
-fn keeps_no_text_whose_owner_is_no_key_whether_or_not_a_network_is_here() {
-    let standing = Home::empty("keep-owner-no-key").with_networks(&["local"]);
-    let text = with_an_owner_of_no_key(&standing.local_network());
-    for home in [Home::empty("keep-first-owner-no-key"), standing] {
+fn keeps_no_text_whose_owner_or_host_is_no_key_whether_or_not_a_network_is_here() {
+    let standing = Home::empty("keep-no-key").with_networks(&["local"]);
+    let texts = [
+        (
+            with_an_owner_of_no_key(&standing.local_network()),
+            OWNER_IS_NO_KEY,
+        ),
+        (
+            with_a_host_of_no_key(&standing.local_network()),
+            HOST_IS_NO_KEY,
+        ),
+    ];
+    for home in [Home::empty("keep-first-no-key"), standing] {
         let stood = (home.files(), home.paths_with_modes());
 
-        let ended = home.keep_network(text.as_bytes());
+        for (text, fault) in &texts {
+            let ended = home.keep_network(text.as_bytes());
 
-        assert_eq!(refusal_of(&ended), format!("{OWNER_IS_NO_KEY}\n"));
-        assert_eq!((home.files(), home.paths_with_modes()), stood);
+            assert_eq!(refusal_of(&ended), format!("{THE_TEXT_HANDED}: {fault}\n"));
+            assert_eq!((home.files(), home.paths_with_modes()), stood);
+        }
     }
 }
 

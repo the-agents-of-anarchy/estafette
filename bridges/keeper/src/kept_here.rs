@@ -17,7 +17,7 @@ use crate::kept_directories::KeptDirectories;
 use crate::network_commands::{
     Failure, NetworkFilesystem, NetworkToServeError, network_of_this_machine,
 };
-use crate::network_file::NetworkFileError;
+use crate::network_file::{NetworkFileError, StoredKey};
 
 /// Who names the network, judged whole before any file is looked at.
 pub struct NetworkNamed(Namer);
@@ -168,7 +168,7 @@ pub fn network_found(
     }
 }
 
-/// The invited network, refused where a file of its name holds another or one whose owner is no key, which no invitation has; a file that holds no network stands all the same.
+/// The invited network, refused where a file of its name holds another or one whose owner is no key, which no invitation has; a file that holds no network for another cause stands all the same.
 fn invited_network_found(
     invited: &InvitedHere,
     directories: &KeptDirectories,
@@ -185,7 +185,12 @@ fn invited_network_found(
             invited.require_same_network(&standing, directories)?;
             Ok(WorkedOn::Standing(network))
         }
-        Err(refusal @ NetworkFileError::KeyOfNoUse { .. }) => Err(Failure::from(refusal).into()),
+        Err(
+            refusal @ NetworkFileError::KeyOfNoUse {
+                key: StoredKey::Owner,
+                ..
+            },
+        ) => Err(Failure::from(refusal).into()),
         Err(_no_network_in_it) => Ok(WorkedOn::Standing(network)),
     }
 }

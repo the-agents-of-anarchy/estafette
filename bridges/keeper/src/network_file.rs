@@ -7,14 +7,17 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use estafette::cli::handed_invitation::public_key_of;
 use estafette::clock::MILLIS_PER_SECOND;
 use estafette::config::{
-    ConfigError, Host, HostOrigin, NetworkConfig, OWNER_FIELD, host_relay_url,
+    ConfigError, HOST_ID_FIELD, Host, HostOrigin, NetworkConfig, OWNER_FIELD, SECRET_FIELD,
+    host_relay_url,
 };
 use estafette::dirs::OperatingSystemFilesystem;
 use estafette::keys::{KeyError, parse_public_key};
 use estafette::program::{join_network_command, network_command};
 use estafette_private_entry::write_atomically_where;
+use iroh::PublicKey;
 
 use crate::in_the_way::{FileTextReader, told_with_its_act};
 
@@ -335,9 +338,10 @@ pub fn record_host(
 pub enum NetworkFileError {
     /// What the file or the configuration to be written holds is no network's.
     Text(ConfigError),
-    /// The field holds a key by its form and none by its bytes.
+    /// The text holds a key by its form and none by its bytes.
     KeyOfNoUse {
-        field: &'static str,
+        path: PathBuf,
+        key: StoredKey,
         source: KeyError,
     },
     Read {
@@ -365,6 +369,35 @@ pub enum NetworkFileError {
     },
 }
 
+/// A key that the text of a network's file holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredKey {
+    Secret,
+    Owner,
+    HostId,
+}
+
+impl StoredKey {
+    /// The name of the field that holds it.
+    const fn field(self) -> &'static str {
+        match self {
+            Self::Secret => SECRET_FIELD,
+            Self::Owner => OWNER_FIELD,
+            Self::HostId => HOST_ID_FIELD,
+        }
+    }
+
+    /// What a person does where the text holds none, as it stands after the cause, and nothing where the cause says enough.
+    const fn act(self) -> &'static str {
+        match self {
+            Self::Owner => {
+                "; take the owner's line from a backup or join the network again by its invitation"
+            }
+            Self::Secret | Self::HostId => "",
+        }
+    }
+}
+
 impl From<ConfigError> for NetworkFileError {
     fn from(refusal: ConfigError) -> Self {
         Self::Text(refusal)
@@ -390,9 +423,12 @@ impl fmt::Display for NetworkFileError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Text(refusal) => write!(formatter, "{refusal}"),
-            Self::KeyOfNoUse { field, source } => write!(
+            Self::KeyOfNoUse { path, key, source } => write!(
                 formatter,
-                "the configuration's {field} is not usable: {source}"
+                "{}: the configuration's {} is not usable: {source}{}",
+                path.display(),
+                key.field(),
+                key.act()
             ),
             Self::Read { path, source } if source.kind() == io::ErrorKind::NotFound => {
                 write_no_network_here(
@@ -460,26 +496,41 @@ pub fn network_read(
 /// The network of the text of its file, which is judged here alone.
 ///
 /// # Errors
-/// Returns a `NetworkFileError` when the text is not a valid network configuration or its owner is no key.
+/// Returns a `NetworkFileError` when the text is not a valid network configuration, or its owner or a host's id is no key.
 pub fn network_in_text(path: &Path, text: &str) -> Result<NetworkConfig, NetworkFileError> {
     let config = NetworkConfig::of_text(path, text)?;
-    require_owner_is_a_key(&config)?;
+    require_keys_are_keys(path, &config)?;
     Ok(config)
 }
 
-/// Refuses a network whose owner is no key, which no session can join.
+/// Refuses the network of the text at the path whose owner or one of whose hosts is no key, which no session can join.
 ///
 /// # Errors
-/// Returns `KeyOfNoUse` for such an owner.
-pub fn require_owner_is_a_key(config: &NetworkConfig) -> Result<(), NetworkFileError> {
-    parse_public_key(&config.owner)
-        .map(drop)
-        .map_err(key_of_no_use(OWNER_FIELD))
+/// Returns `KeyOfNoUse` for the first such key.
+pub fn require_keys_are_keys(path: &Path, config: &NetworkConfig) -> Result<(), NetworkFileError> {
+    parse_public_key(&config.owner).map_err(key_of_no_use(path, StoredKey::Owner))?;
+    config.hosts.iter().try_for_each(|host| {
+        public_key_of_host(host)
+            .map(drop)
+            .map_err(key_of_no_use(path, StoredKey::HostId))
+    })
 }
 
-/// Turns a key error into the refusal naming the configuration field.
-pub fn key_of_no_use(field: &'static str) -> impl FnOnce(KeyError) -> NetworkFileError {
-    move |source| NetworkFileError::KeyOfNoUse { field, source }
+/// The host's id as the key that it is.
+///
+/// # Errors
+/// Returns `NotAnEd25519PublicKey` for an id that is none.
+pub fn public_key_of_host(host: &Host) -> Result<PublicKey, KeyError> {
+    public_key_of(&host.id).ok_or(KeyError::NotAnEd25519PublicKey)
+}
+
+/// Turns a key error into the refusal that names the text at the path and the key in it.
+pub fn key_of_no_use(path: &Path, key: StoredKey) -> impl FnOnce(KeyError) -> NetworkFileError {
+    move |source| NetworkFileError::KeyOfNoUse {
+        path: path.to_owned(),
+        key,
+        source,
+    }
 }
 
 /// Merges the configuration into the standing file of its secret and owner, standing by no longer than `wait` for other writers, drops expired learned hosts, writes the result whole, and returns it.
