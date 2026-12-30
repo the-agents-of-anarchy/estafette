@@ -51,11 +51,18 @@ function whereThePersonLeads({ member: { name, network }, person, served }: LedA
   return `the shell of this pi now holds an \`${INVITATION_VARIABLE}\` that this conversation did not last join by, in whose network \`${name}\` may be another member`;
 }
 
+/** Words what a person does to be the member that the conversation was, naming the variable to leave out where it would keep an invitation from leading there. */
+function wayBackToTheFormerMember({ member: { network }, person }: LedAway): string {
+  if (network !== undefined) return "without that variable";
+  if (person.network !== undefined) return `with that invitation again and without \`${NETWORK_VARIABLE}\``;
+  return "with that invitation again";
+}
+
 /** Words what the model is told of a conversation whose name stays back since the person's environment leads to another network. */
 function toldOfAnotherNetwork(led: LedAway): string {
   const { name, network } = led.member;
   const keptIn = network === undefined ? `the network of an earlier \`${INVITATION_VARIABLE}\`` : `the network \`${network}\``;
-  const wayBack = network === undefined ? "with that invitation again" : "without that variable";
+  const wayBack = wayBackToTheFormerMember(led);
   const opening = `This conversation was \`${name}\` in ${keptIn}, and ${whereThePersonLeads(led)}; `;
   if (led.hasJoinedHere) return `${opening}you are that one here now; if the user wants the former one, ask the user to start pi ${wayBack}.`;
   return `${opening}call \`join\` or \`send\` here only if the user wants you to be that one; else ask the user to start pi ${wayBack}; after a \`join\` here this conversation stays in the network it joins.`;

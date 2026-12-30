@@ -150,6 +150,8 @@ const BEN_OF_AN_INVITATION = "This conversation was `ben` in the network of an e
 
 const HOLDS_ANOTHER_INVITATION = "the shell of this pi now holds an `ESTAFETTE_INVITATION` that this conversation did not last join by, in whose network `ben` may be another member";
 
+const WITH_THE_INVITATION_ALONE = "with that invitation again and without `ESTAFETTE_NETWORK`";
+
 function toJoinOnlyIfWanted(wayBack: string): string {
   return `call \`join\` or \`send\` here only if the user wants you to be that one; else ask the user to start pi ${wayBack}; after a \`join\` here this conversation stays in the network it joins.`;
 }
@@ -182,7 +184,7 @@ for (const [how, before, after, told] of [
     "names a network where ben joined by an invitation alone",
     { ESTAFETTE_INVITATION: INVITATION },
     { ESTAFETTE_INVITATION: undefined, ESTAFETTE_NETWORK: "local" },
-    `${BEN_OF_AN_INVITATION} \`ESTAFETTE_NETWORK\` leads this pi to the network \`local\`, where \`ben\` may be another member; ${toJoinOnlyIfWanted("with that invitation again")}`,
+    `${BEN_OF_AN_INVITATION} \`ESTAFETTE_NETWORK\` leads this pi to the network \`local\`, where \`ben\` may be another member; ${toJoinOnlyIfWanted(WITH_THE_INVITATION_ALONE)}`,
   ],
 ] as const) {
   test(`the model is told where ben's conversation was, and what to do, where the person's shell ${how}`, async (t) => {
@@ -194,22 +196,37 @@ for (const [how, before, after, told] of [
   });
 }
 
-for (const [where, variables, led] of [
-  ["the network that the person's shell names", { ESTAFETTE_NETWORK: "local" }, "`ESTAFETTE_NETWORK` leads this pi to the network `local`, where `ben` is another member"],
+for (const [where, before, after, told, wayBack] of [
+  [
+    "the network that the person's shell names",
+    {},
+    { ESTAFETTE_NETWORK: "local" },
+    `${BEN_OF_TEAM} \`ESTAFETTE_NETWORK\` leads this pi to the network \`local\`, where \`ben\` is another member`,
+    "without that variable",
+  ],
   [
     "the network that the person's invitation leads into",
+    {},
     { ESTAFETTE_INVITATION: "another", STAND_IN_NETWORK_OF_THE_INVITATION: "office" },
-    "`ESTAFETTE_INVITATION` leads this pi to the network `office`, where `ben` is another member",
+    `${BEN_OF_TEAM} \`ESTAFETTE_INVITATION\` leads this pi to the network \`office\`, where \`ben\` is another member`,
+    "without that variable",
+  ],
+  [
+    "a network that the person's shell names after an invitation alone",
+    { ESTAFETTE_INVITATION: INVITATION },
+    { ESTAFETTE_INVITATION: undefined, ESTAFETTE_NETWORK: "local" },
+    `${BEN_OF_AN_INVITATION} \`ESTAFETTE_NETWORK\` leads this pi to the network \`local\`, where \`ben\` may be another member`,
+    WITH_THE_INVITATION_ALONE,
   ],
 ] as const) {
   test(`once the conversation has joined as ben in ${where}, the model is told that it is that ben now and how to be the former one`, async (t) => {
-    const scene = await benOfTeam(t);
-    await takeUpWith(scene, variables);
+    const scene = await benOfTeam(t, before);
+    await takeUpWith(scene, after);
 
     await scene.joins({ name: "ben" });
 
     const section = (await sectionOfARun(scene))!;
-    assert.ok(section.endsWith(`\n\n${BEN_OF_TEAM} ${led}; you are that one here now; if the user wants the former one, ask the user to start pi without that variable.`), section);
+    assert.ok(section.endsWith(`\n\n${told}; you are that one here now; if the user wants the former one, ask the user to start pi ${wayBack}.`), section);
   });
 }
 
