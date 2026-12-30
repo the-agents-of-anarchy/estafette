@@ -338,7 +338,7 @@ mod tests {
     ];
 
     #[test]
-    fn observability_decision_11_every_bridge_event_name_is_pinned_apart_from_the_writers_own_line_and_the_format_version_is_2()
+    fn observability_decision_11_every_bridge_event_name_and_the_format_version_are_pinned_apart_from_the_writers_own_line()
      {
         let named: Vec<&str> = BridgeEventName::ALL
             .iter()

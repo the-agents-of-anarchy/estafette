@@ -351,7 +351,7 @@ mod tests {
     ];
 
     #[test]
-    fn observability_decision_11_every_event_name_is_pinned_and_the_format_version_is_2() {
+    fn observability_decision_11_every_event_name_and_the_format_version_are_pinned() {
         let named: Vec<&str> = every_event_name()
             .chain(names_of::<TraceLineName>())
             .collect();
