@@ -1979,6 +1979,7 @@ pub(super) mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::ffi::OsString;
     use std::num::NonZeroU64;
+    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -3535,6 +3536,24 @@ pub(super) mod tests {
             assert_eq!(bodies[1], MESSAGE_BODY, "one line of the file and no other");
             drop(scratch);
         });
+    }
+
+    #[tokio::test]
+    async fn a_file_goes_to_a_member_point_6_a_runtime_directory_that_went_away_meanwhile_is_made_anew_for_its_user_alone()
+     {
+        let scratch = Scratch::new("runtime-gone").await;
+        let files = received_files_in(&scratch.root);
+        std::fs::remove_dir_all(scratch.directories.runtime_directory()).unwrap();
+
+        let kept = files
+            .keep(FILE_ID, &FileName::try_from("notes").unwrap(), b"late")
+            .unwrap();
+
+        for directory in kept.path.ancestors().skip(1).take(3) {
+            let mode = std::fs::metadata(directory).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{directory:?}");
+        }
+        drop(scratch);
     }
 
     #[tokio::test]
@@ -11554,6 +11573,50 @@ pub(super) mod tests {
         assert!(sent.is_ok(), "{sent:?}");
         assert_eq!(joined.second.bodies(), [MESSAGE_BODY]);
         assert_eq!(held.close_reason(), None);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_file_goes_to_a_member_point_13_a_try_whose_connection_lost_its_only_path_meanwhile_is_recorded_with_the_way_it_had()
+     {
+        let scratch = Scratch::new("way-lost").await;
+        let mut joined = JoinedByOneWay::started(
+            &scratch,
+            Arc::new(RuntimeClock),
+            PATH_GIVEN_UP_AFTER,
+            &[RELAY_NOBODY_RUNS.parse().unwrap()],
+        )
+        .await;
+
+        let (sent, held) = answered_within(
+            ANY_DIRECT_ANSWER_WITHIN,
+            "answer to a Message whose connection lost its path",
+            async {
+                tokio::join!(joined.first.node.send(SECOND_HANDLE, MESSAGE_BODY), async {
+                    let held = joined.cut_until_the_held_connection_has_no_path().await;
+                    joined.second_forgets_what_the_first_dialed().await;
+                    held
+                })
+            },
+        )
+        .await
+        .or_fail_the_test();
+        let first_try = next_recorded_meeting(
+            &mut joined.events,
+            "direct.request_sent",
+            |fields| crate::net::direct::tests::field(fields, KIND) == Some(&"message".into()),
+            ANY_DIRECT_ANSWER_WITHIN,
+        )
+        .await
+        .or_fail_the_test();
+
+        assert!(sent.is_ok(), "{sent:?}");
+        assert!(held.paths().is_empty());
+        assert_eq!(
+            ["outcome", "way"]
+                .map(|name| crate::net::direct::tests::field(&first_try, name).cloned()),
+            [Some("failed".into()), Some("direct".into())]
+        );
         drop(scratch);
     }
 
