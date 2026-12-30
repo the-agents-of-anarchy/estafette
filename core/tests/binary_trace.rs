@@ -14,6 +14,9 @@ mod files_under_a_root;
 #[path = "common/fresh_directory.rs"]
 mod fresh_directory;
 #[cfg(test)]
+#[path = "common/fresh_root_for_a_socket.rs"]
+mod fresh_root_for_a_socket;
+#[cfg(test)]
 #[path = "common/mcp_session.rs"]
 mod mcp_session;
 #[cfg(test)]
@@ -52,10 +55,10 @@ mod observability {
         CONFIG_HOME, DATA_HOME, RUNTIME_DIRECTORY, beside_the_keeper, binary, create_network,
         program_under, type_to_the_keeper,
     };
+    use super::fresh_root_for_a_socket::fresh_root_for_a_socket;
     use super::mcp_session::Session;
     use super::nobody_has_that_name::nobody_has_that_name;
     use super::remove_scratch::remove_scratch;
-    use super::this_process_directory::fresh_directory_of_this_process_in;
     use super::trace_files::{
         EVENTS_SUFFIX, RAW_SUFFIX, announcement_of_one_run, trace_files_of_one_run,
         traces_directory,
@@ -65,7 +68,6 @@ mod observability {
     use estafette_trace_reader::{TraceLine, stopped_trace_lines_of};
     use serde_json::json;
 
-    const SHORT_SCRATCH_PARENT: &str = "/tmp";
     const SCRATCH_PREFIX: &str = "et";
     const BINARY: &str = env!("CARGO_BIN_EXE_estafette");
     const NETWORK: &str = "lab";
@@ -130,13 +132,9 @@ mod observability {
         "\"},\"instructions\":\"estafette carries text messages and files between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, choose one that says what you do, and add `new: true`.\\n\\nA message arrives only while both of you are here, and nothing waits for one who is away. `delivered` means that the member's estafette has it, not that it was read; what was not delivered, nobody has kept but you. A file that you send with `send_file` arrives as a file and stands in no conversation.\\n\\nUnless messages appear to you by themselves, read `inbox` whenever you pause.\"}}\n"
     );
 
-    /// A scratch root under `/tmp`, short enough for an inbox socket path beneath it, with a network created in it.
+    /// A scratch root for an inbox socket, with a network created in it.
     fn machine_with_network(test_tag: &str) -> PathBuf {
-        let root = fresh_directory_of_this_process_in(
-            Path::new(SHORT_SCRATCH_PARENT),
-            &format!("{SCRATCH_PREFIX}-{test_tag}"),
-        )
-        .unwrap();
+        let root = fresh_root_for_a_socket(&format!("{SCRATCH_PREFIX}-{test_tag}")).unwrap();
         create_network(&root, NETWORK);
         root
     }
@@ -546,11 +544,7 @@ mod observability {
     #[test]
     fn observability_decision_3_a_trace_that_cannot_start_refuses_before_any_base_directory_the_trace_does_not_need()
      {
-        let root = fresh_directory_of_this_process_in(
-            Path::new(SHORT_SCRATCH_PARENT),
-            &format!("{SCRATCH_PREFIX}-refused-first"),
-        )
-        .unwrap();
+        let root = fresh_root_for_a_socket(&format!("{SCRATCH_PREFIX}-refused-first")).unwrap();
         let traces = traces_directory(&root.join(DATA_HOME));
         fs::create_dir_all(traces.parent().unwrap()).unwrap();
         fs::set_permissions(

@@ -307,9 +307,9 @@ mod tests {
     use tokio::runtime::Builder;
 
     use super::*;
+    use crate::fresh_root_for_a_socket::fresh_root_for_a_socket;
     use crate::met::LinesRead;
     use crate::remove_scratch::remove_scratch;
-    use crate::this_process_directory::fresh_directory_of_this_process_in;
     use crate::verbs::{Answered, Errand, Work, answer};
 
     const LOCKS_OF_THE_SYSTEM: Locking = Locking {
@@ -347,7 +347,7 @@ mod tests {
 
     impl ScratchMachine {
         fn empty(tag: &str) -> Self {
-            let home = fresh_directory_of_this_process_in(Path::new("/tmp"), tag).unwrap();
+            let home = fresh_root_for_a_socket(tag).unwrap();
             let filesystem = OperatingSystemFilesystem::of_this_process().unwrap();
             let machine = Machine {
                 filesystem,
@@ -512,7 +512,7 @@ mod tests {
 
     #[test]
     fn a_first_network_is_typed_under_the_lock_though_the_directory_of_the_networks_is_missing() {
-        let home = fresh_directory_of_this_process_in(Path::new("/tmp"), "ek-first").unwrap();
+        let home = fresh_root_for_a_socket("ek-first").unwrap();
         let filesystem = OperatingSystemFilesystem::of_this_process().unwrap();
         let directories = directories_of_typed(environment_of(&home), &filesystem).unwrap();
         let create = NetworkCommand::Create {

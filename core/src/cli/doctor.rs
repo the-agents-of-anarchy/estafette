@@ -1448,11 +1448,9 @@ mod tests {
         }
 
         fn without_peers_holding(slot: tokio::sync::SemaphorePermit<'static>, tag: &str) -> Self {
-            let root = crate::this_process_directory::fresh_directory_of_this_process_in(
-                &std::env::temp_dir(),
-                &format!("u28-{tag}"),
-            )
-            .unwrap();
+            let root =
+                crate::fresh_root_for_a_socket::fresh_root_for_a_socket(&format!("u28-{tag}"))
+                    .unwrap();
             let base = root.clone();
             let environment = move |variable: Variable| match variable.name() {
                 "XDG_CONFIG_HOME" => Some(base.join("c").into_os_string()),

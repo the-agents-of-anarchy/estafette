@@ -9,6 +9,9 @@ pub mod dropped_frames;
 #[cfg(test)]
 #[path = "../../../core/tests/common/fresh_directory.rs"]
 mod fresh_directory;
+#[cfg(test)]
+#[path = "../../../core/tests/common/fresh_root_for_a_socket.rs"]
+mod fresh_root_for_a_socket;
 pub mod inbox_client;
 pub mod inject;
 pub mod keeper;

@@ -14,6 +14,9 @@ mod files_under_a_root;
 #[path = "common/fresh_directory.rs"]
 mod fresh_directory;
 #[cfg(test)]
+#[path = "common/fresh_root_for_a_socket.rs"]
+mod fresh_root_for_a_socket;
+#[cfg(test)]
 #[path = "common/nobody_has_that_name.rs"]
 mod nobody_has_that_name;
 #[cfg(test)]
@@ -45,14 +48,13 @@ mod raw_iroh_lines {
     use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
     use super::bounded_lines::first_lines_within;
     use super::files_under_a_root::{DATA_HOME, beside_the_keeper, binary, create_network};
+    use super::fresh_root_for_a_socket::fresh_root_for_a_socket;
     use super::nobody_has_that_name::nobody_has_that_name;
     use super::remove_scratch::remove_scratch;
-    use super::this_process_directory::fresh_directory_of_this_process_in;
     use super::trace_files::{announcement_of_one_run, trace_files_of_one_run};
     use super::whole_trace_lines::{wait_for_whole_lines, whole_lines_of_a_run_file};
     use estafette_trace_reader::TraceLine;
 
-    const SHORT_SCRATCH_PARENT: &str = "/tmp";
     const SCRATCH_PREFIX: &str = "eri";
     const NETWORK: &str = "lab";
     const UNKNOWN_HANDLE: &str = "bob";
@@ -67,13 +69,9 @@ mod raw_iroh_lines {
     ];
     const TARGET_SEPARATOR: &str = "::";
 
-    /// A scratch root under `/tmp` with a network created in it.
+    /// A scratch root for an inbox socket, with a network created in it.
     fn machine_with_network(test_tag: &str) -> PathBuf {
-        let root = fresh_directory_of_this_process_in(
-            Path::new(SHORT_SCRATCH_PARENT),
-            &format!("{SCRATCH_PREFIX}-{test_tag}"),
-        )
-        .unwrap();
+        let root = fresh_root_for_a_socket(&format!("{SCRATCH_PREFIX}-{test_tag}")).unwrap();
         create_network(&root, NETWORK);
         root
     }

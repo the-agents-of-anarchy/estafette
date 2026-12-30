@@ -16,6 +16,8 @@ mod common;
 #[cfg(test)]
 #[path = "common/files_under_a_root.rs"]
 mod files_under_a_root;
+#[path = "common/fresh_root_for_a_socket.rs"]
+mod fresh_root_for_a_socket;
 #[path = "common/real_keeper.rs"]
 mod real_keeper;
 #[path = "common/remove_scratch.rs"]
@@ -25,6 +27,7 @@ mod runtime_directory;
 use runtime_directory::runtime_directory_of;
 
 use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
+use common::this_process_directory;
 use files_under_a_root::{
     beside_the_keeper, binary, create_network, program_under, type_to_the_keeper,
 };
@@ -1146,8 +1149,7 @@ fn binary_doctor_fails_the_cards_check_for_a_public_nested_too_deep_for_the_pars
 }
 
 const MCP_COMMAND: &str = "mcp";
-/// The parent of the runtime directory the MCP server needs, short enough for its inbox socket's path to fit a socket address.
-const SHORT_RUNTIME_PARENT: &str = "/tmp";
+/// The name of the runtime directory the MCP server needs, which binds its inbox socket there.
 const SHORT_RUNTIME_NAME: &str = "ebc-mcp-runtime";
 const MCP_ANSWERS_WITHIN: Duration = Duration::from_secs(20);
 const MCP_INITIALIZE_ID: u64 = 1;
@@ -1251,11 +1253,7 @@ fn binary_mcp_join_refuses_a_public_nested_too_deep_for_the_parser_as_card_inval
         root_with_card_extended_by("mcp_deep", &block_mapping_public(BLOCK_MAPPING_DEPTHS[1]))
             .unwrap();
     let short_runtime = RemovedOnDrop {
-        path: common::fresh_directory::fresh_directory_in(
-            Path::new(SHORT_RUNTIME_PARENT),
-            SHORT_RUNTIME_NAME,
-        )
-        .unwrap(),
+        path: fresh_root_for_a_socket::fresh_root_for_a_socket(SHORT_RUNTIME_NAME).unwrap(),
     };
 
     let answer = mcp_answer_to_a_join_of(
@@ -1316,11 +1314,7 @@ fn binary_make_key_prints_a_key_whose_digits_a_key_file_holds_and_a_session_join
     create_network(&root, NETWORK);
     let carded = type_to_the_keeper(&root, &["create", "anna"]);
     let short_runtime = RemovedOnDrop {
-        path: common::fresh_directory::fresh_directory_in(
-            Path::new(SHORT_RUNTIME_PARENT),
-            SHORT_RUNTIME_NAME,
-        )
-        .unwrap(),
+        path: fresh_root_for_a_socket::fresh_root_for_a_socket(SHORT_RUNTIME_NAME).unwrap(),
     };
     let answer = mcp_answer_to_a_join_of(
         &root,

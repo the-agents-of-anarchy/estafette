@@ -638,11 +638,9 @@ pub(super) mod tests {
     }
 
     pub(in crate::inbox) fn scratch_directories(test_name: &str) -> Directories {
-        let root = crate::this_process_directory::fresh_directory_of_this_process_in(
-            &std::env::temp_dir(),
-            &format!("e15-{test_name}"),
-        )
-        .unwrap();
+        let root =
+            crate::fresh_root_for_a_socket::fresh_root_for_a_socket(&format!("e15-{test_name}"))
+                .unwrap();
         Directories::establish(
             scratch_environment(&root),
             &OperatingSystemFilesystem::of_this_process().unwrap(),

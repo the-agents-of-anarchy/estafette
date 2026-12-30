@@ -20,6 +20,9 @@ mod file_to_send;
 #[cfg(test)]
 #[path = "../tests/common/fresh_directory.rs"]
 mod fresh_directory;
+#[cfg(test)]
+#[path = "../tests/common/fresh_root_for_a_socket.rs"]
+mod fresh_root_for_a_socket;
 pub mod handle;
 pub mod inbox;
 pub mod invite;

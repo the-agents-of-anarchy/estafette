@@ -2,11 +2,11 @@
 
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use super::home::{ESTAFETTE_BESIDE_THE_KEEPER, KEEPER, SHORT_SCRATCH_PARENT};
+use super::fresh_root_for_a_socket::fresh_root_for_a_socket;
+use super::home::{ESTAFETTE_BESIDE_THE_KEEPER, KEEPER};
 use super::remove_scratch::remove_scratch;
-use super::this_process_directory::fresh_directory_of_this_process_in;
 
 const EXECUTABLE_BY_ITS_OWNER: u32 = 0o700;
 
@@ -31,9 +31,7 @@ impl KeeperBesideAScript {
 
     /// The keeper beside an estafette that runs the lines.
     pub fn that_does(lines: &str) -> Self {
-        let directory =
-            fresh_directory_of_this_process_in(Path::new(SHORT_SCRATCH_PARENT), "ek-programs")
-                .unwrap();
+        let directory = fresh_root_for_a_socket("ek-programs").unwrap();
         let keeper = directory.join("estafette-keeper");
         fs::hard_link(KEEPER, &keeper)
             .or_else(|_on_another_disk| fs::copy(KEEPER, &keeper).map(drop))

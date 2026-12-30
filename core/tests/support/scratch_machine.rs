@@ -24,6 +24,8 @@ use iroh::EndpointId;
 pub mod bounded_command;
 #[path = "../common/fresh_directory.rs"]
 pub mod fresh_directory;
+#[path = "../common/fresh_root_for_a_socket.rs"]
+pub mod fresh_root_for_a_socket;
 #[path = "owned_process.rs"]
 pub mod owned_process;
 #[path = "recipe_run.rs"]
@@ -48,8 +50,6 @@ use crate::real_keeper::real_keeper;
 pub const BINARY: &str = env!("CARGO_BIN_EXE_estafette");
 /// What the print of a failing test's timelines says before each member's.
 pub const TIMELINE_HEADING: &str = "timeline of member";
-/// Where scratch roots go, short enough for an inbox socket path beneath them.
-const SHORT_SCRATCH_PARENT: &str = "/tmp";
 /// The start of every scratch root's name.
 const SCRATCH_PREFIX: &str = "ea";
 /// The base directory variable for configuration (spec 3.3).
@@ -395,10 +395,9 @@ pub fn asking(keeper: &Path) -> [&str; 2] {
 impl ScratchMachine {
     /// An empty scratch root named for the test and the machine, for the network of that name, its members' run records kept as the test asks.
     pub fn fresh(test_tag: &str, network: &str, kept_files_policy: &KeptFilesPolicy) -> Self {
-        let root = this_process_directory::fresh_directory_of_this_process_in(
-            Path::new(SHORT_SCRATCH_PARENT),
-            &format!("{SCRATCH_PREFIX}-{test_tag}"),
-        )
+        let root = fresh_root_for_a_socket::fresh_root_for_a_socket(&format!(
+            "{SCRATCH_PREFIX}-{test_tag}"
+        ))
         .unwrap();
         Self {
             network: network.to_owned(),

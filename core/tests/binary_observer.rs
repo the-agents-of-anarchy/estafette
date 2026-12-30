@@ -16,6 +16,9 @@ mod common;
 #[path = "common/files_under_a_root.rs"]
 mod files_under_a_root;
 #[cfg(test)]
+#[path = "common/fresh_root_for_a_socket.rs"]
+mod fresh_root_for_a_socket;
+#[cfg(test)]
 #[path = "common/mcp_session.rs"]
 mod mcp_session;
 #[path = "common/nobody_has_that_name.rs"]
@@ -68,7 +71,6 @@ use serde_json::json;
 use since_every_frame::SPEC_SINCE_EVERY_FRAME;
 use telling_ps::{CORE_LIMIT_TOLD_FILE, search_path_to_a_telling_ps};
 
-const SHORT_SCRATCH_PARENT: &str = "/tmp";
 const SCRATCH_PREFIX: &str = "estafette-binary-observer";
 const BINARY: &str = env!("CARGO_BIN_EXE_estafette");
 const NETWORK: &str = "lab";
@@ -144,10 +146,7 @@ fn run_binary(root: &Path, arguments: &[impl AsRef<OsStr>]) -> io::Result<Output
 }
 
 fn short_scratch_root(test_name: &str) -> io::Result<PathBuf> {
-    common::this_process_directory::fresh_directory_of_this_process_in(
-        Path::new(SHORT_SCRATCH_PARENT),
-        &format!("eo-{test_name}"),
-    )
+    fresh_root_for_a_socket::fresh_root_for_a_socket(&format!("eo-{test_name}"))
 }
 
 /// A scratch root removed on every way out of the scope that holds it, a removal that fails failing the test unless it is already failing, and then reported on standard error.

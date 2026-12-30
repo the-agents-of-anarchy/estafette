@@ -14,6 +14,9 @@ mod files_of_a_home;
 #[path = "common/fresh_directory.rs"]
 mod fresh_directory;
 #[cfg(test)]
+#[path = "common/fresh_root_for_a_socket.rs"]
+mod fresh_root_for_a_socket;
+#[cfg(test)]
 #[path = "common/full_card.rs"]
 mod full_card;
 #[cfg(test)]
@@ -84,13 +87,13 @@ mod a_session_that_names_no_network {
     use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
     use super::directory_modes::UNWRITABLE_DIRECTORY_MODE;
     use super::files_of_a_home::{CARDS_OF_LOCAL_FROM_HOME, NETWORKS_FROM_HOME};
+    use super::fresh_root_for_a_socket::fresh_root_for_a_socket;
     use super::full_card;
     use super::mcp_session::Session;
     use super::member_options::{CARD_OPTION, NAME_OPTION};
     use super::port_for_one_test::port_for_one_test;
     use super::real_keeper::real_keeper;
     use super::remove_scratch::remove_scratch;
-    use super::this_process_directory::fresh_directory_of_this_process_in;
     use super::usual_line::told_beside_the_usual_line;
     use estafette::config::NetworkConfig;
     use estafette::invite::render_host_line;
@@ -100,8 +103,6 @@ mod a_session_that_names_no_network {
     use iroh::{PublicKey, SecretKey};
 
     const BINARY: &str = env!("CARGO_BIN_EXE_estafette");
-    /// The parent of a scratch home, short enough for an inbox socket's path beneath it to fit a socket address.
-    const SHORT_SCRATCH_PARENT: &str = "/tmp";
     const SCRATCH_PREFIX: &str = "es";
     const DEBUG: &str = "--debug";
     const NO_DEBUG: &str = "--no-debug";
@@ -230,11 +231,7 @@ mod a_session_that_names_no_network {
     impl Home {
         /// A home that holds nothing.
         fn empty(tag: &str) -> Self {
-            let root = fresh_directory_of_this_process_in(
-                Path::new(SHORT_SCRATCH_PARENT),
-                &format!("{SCRATCH_PREFIX}-{tag}"),
-            )
-            .unwrap();
+            let root = fresh_root_for_a_socket(&format!("{SCRATCH_PREFIX}-{tag}")).unwrap();
             Self {
                 root,
                 variables: Vec::new(),

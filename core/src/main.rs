@@ -2030,6 +2030,10 @@ fn listen_for(kind: SignalKind, name: &'static str) -> Result<Signal, CommandLin
 mod fresh_directory;
 
 #[cfg(test)]
+#[path = "../tests/common/fresh_root_for_a_socket.rs"]
+mod fresh_root_for_a_socket;
+
+#[cfg(test)]
 #[path = "../tests/common/remove_scratch.rs"]
 mod remove_scratch;
 
@@ -2100,11 +2104,7 @@ mod tests {
 
     /// A scratch root for the test, removed when the guard drops, and the environment naming its three base directories.
     fn scratch_environment(prefix: &str) -> (ScratchRoot, impl Fn(Variable) -> Option<OsString>) {
-        let root = crate::this_process_directory::fresh_directory_of_this_process_in(
-            &std::env::temp_dir(),
-            prefix,
-        )
-        .unwrap();
+        let root = crate::fresh_root_for_a_socket::fresh_root_for_a_socket(prefix).unwrap();
         let environment = crate::scratch_environment::scratch_environment(&root);
         (ScratchRoot(root), environment)
     }

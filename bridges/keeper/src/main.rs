@@ -45,6 +45,9 @@ use crate::verbs::{Answered, Errand, Machine, Verb, Work, answer};
 #[cfg(test)]
 #[path = "../../../core/tests/common/fresh_directory.rs"]
 mod fresh_directory;
+#[cfg(test)]
+#[path = "../../../core/tests/common/fresh_root_for_a_socket.rs"]
+mod fresh_root_for_a_socket;
 mod members;
 mod met;
 mod place;

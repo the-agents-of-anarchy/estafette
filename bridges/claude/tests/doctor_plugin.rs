@@ -9,6 +9,8 @@ use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 mod bounded_command;
 #[path = "../../../core/tests/common/fresh_directory.rs"]
 mod fresh_directory;
+#[path = "../../../core/tests/common/fresh_root_for_a_socket.rs"]
+mod fresh_root_for_a_socket;
 #[path = "../../../core/tests/common/remove_scratch.rs"]
 mod remove_scratch;
 #[path = "../../../core/src/scratch_removal.rs"]
@@ -30,8 +32,7 @@ struct Session {
 
 impl Session {
     fn new() -> io::Result<Self> {
-        let scratch =
-            this_process_directory::fresh_directory_of_this_process_in(Path::new("/tmp"), "ebdp")?;
+        let scratch = fresh_root_for_a_socket::fresh_root_for_a_socket("ebdp")?;
         let session = Self {
             root: fs::canonicalize(scratch)?,
         };

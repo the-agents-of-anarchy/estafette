@@ -2529,11 +2529,9 @@ pub mod tests {
 
     impl Machine {
         fn new(tag: &str) -> Self {
-            let root = crate::this_process_directory::fresh_directory_of_this_process_in(
-                &std::env::temp_dir(),
-                &format!("mcp-{tag}"),
-            )
-            .unwrap();
+            let root =
+                crate::fresh_root_for_a_socket::fresh_root_for_a_socket(&format!("mcp-{tag}"))
+                    .unwrap();
             Self { root }
         }
 

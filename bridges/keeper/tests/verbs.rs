@@ -11,6 +11,9 @@ mod files_of_a_home;
 #[path = "../../../core/tests/common/fresh_directory.rs"]
 mod fresh_directory;
 #[cfg(test)]
+#[path = "../../../core/tests/common/fresh_root_for_a_socket.rs"]
+mod fresh_root_for_a_socket;
+#[cfg(test)]
 #[path = "support/home.rs"]
 mod home;
 #[cfg(test)]

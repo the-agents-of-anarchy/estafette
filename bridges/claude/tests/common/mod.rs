@@ -17,7 +17,6 @@ use crate::file_growth::GrowthWatch;
 pub const BRIDGE: &str = env!("CARGO_BIN_EXE_estafette-bridge-claude");
 /// Where a system keeps the programs of its own, so that a test finds none of estafette's that the person's machine has.
 pub const SYSTEM_PROGRAMS_PATH: &str = "/usr/bin:/bin";
-const SHORT_SCRATCH_PARENT: &str = "/tmp";
 const SCRATCH_PREFIX: &str = "eb35";
 const DEFAULT_MESSAGING_TOKEN: &str = "acceptance-token";
 const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
@@ -48,6 +47,8 @@ type MemberLine = Result<Value, String>;
 
 #[path = "../../../../core/tests/common/fresh_directory.rs"]
 mod fresh_directory;
+#[path = "../../../../core/tests/common/fresh_root_for_a_socket.rs"]
+mod fresh_root_for_a_socket;
 #[path = "../../../../core/tests/common/remove_scratch.rs"]
 mod remove_scratch;
 #[path = "../../../../core/src/scratch_removal.rs"]
@@ -71,10 +72,7 @@ impl Fixture {
         {
             return Err(io::Error::new(io::ErrorKind::NotFound, PROGRAMS_NOT_BUILT));
         }
-        let root = this_process_directory::fresh_directory_of_this_process_in(
-            Path::new(SHORT_SCRATCH_PARENT),
-            SCRATCH_PREFIX,
-        )?;
+        let root = fresh_root_for_a_socket::fresh_root_for_a_socket(SCRATCH_PREFIX)?;
         let claude_directory = root.join(HOME_DIRECTORY).join(CLAUDE_DIRECTORY);
         for directory in [
             claude_directory.clone(),

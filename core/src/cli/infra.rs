@@ -1498,10 +1498,9 @@ mod tests {
 
     impl Scratch {
         fn new(tag: &str) -> Self {
-            let root = crate::this_process_directory::fresh_directory_of_this_process_in(
-                &std::env::temp_dir(),
-                &format!("{SCRATCH_PREFIX}-{tag}"),
-            )
+            let root = crate::fresh_root_for_a_socket::fresh_root_for_a_socket(&format!(
+                "{SCRATCH_PREFIX}-{tag}"
+            ))
             .unwrap();
             let base = root.clone();
             let environment = move |variable: Variable| match variable {

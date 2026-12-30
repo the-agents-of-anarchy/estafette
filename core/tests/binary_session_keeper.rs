@@ -11,6 +11,9 @@ mod files_of_a_home;
 #[path = "common/fresh_directory.rs"]
 mod fresh_directory;
 #[cfg(test)]
+#[path = "common/fresh_root_for_a_socket.rs"]
+mod fresh_root_for_a_socket;
+#[cfg(test)]
 #[path = "support/gated_endpoint.rs"]
 mod gated_endpoint;
 #[cfg(test)]
@@ -98,13 +101,13 @@ mod a_session_that_asks_its_keeper {
 
     use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
     use super::files_of_a_home::{CARDS_OF_LOCAL_FROM_HOME, NETWORKS_FROM_HOME};
+    use super::fresh_root_for_a_socket::fresh_root_for_a_socket;
     use super::mcp_session::Session;
     use super::member_options::{CARD_OPTION, NAME_OPTION};
     use super::name_in_use::NAME_IN_USE;
     use super::real_keeper::real_keeper;
     use super::remove_scratch::remove_scratch;
     use super::rust_sources::rust_sources_beneath;
-    use super::this_process_directory::fresh_directory_of_this_process_in;
     use super::usual_line::told_beside_the_usual_line;
 
     #[cfg(feature = "relay")]
@@ -133,8 +136,6 @@ mod a_session_that_asks_its_keeper {
     const STAND_IN_RUNS: &str = "runs";
     /// Where those runs are moved to be ended, so that a run that starts from then on cannot write itself down and stops.
     const STAND_IN_RUNS_TO_END: &str = "runs-to-end";
-    /// The parent of a scratch home, short enough for an inbox socket's path beneath it to fit a socket address.
-    const SHORT_SCRATCH_PARENT: &str = "/tmp";
     const KEEPER_OPTION: &str = "--keeper";
     const NO_DEBUG: &str = "--no-debug";
     const KEY_VARIABLE: &str = Variable::MemberKey.name();
@@ -294,11 +295,7 @@ mod a_session_that_asks_its_keeper {
     impl Home {
         /// A home that holds nothing beside a keeper that keeps nothing yet.
         fn empty(tag: &str) -> Self {
-            let root = fresh_directory_of_this_process_in(
-                Path::new(SHORT_SCRATCH_PARENT),
-                &format!("sk-{tag}"),
-            )
-            .unwrap();
+            let root = fresh_root_for_a_socket(&format!("sk-{tag}")).unwrap();
             let home = Self {
                 root,
                 variables: Vec::new(),

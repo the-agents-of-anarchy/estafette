@@ -19,14 +19,12 @@ use iroh::SecretKey;
 
 use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use super::files_of_a_home::{CARDS_OF_LOCAL_FROM_HOME, NETWORKS_FROM_HOME};
+use super::fresh_root_for_a_socket::fresh_root_for_a_socket;
 use super::remove_scratch::remove_scratch;
-use super::this_process_directory::fresh_directory_of_this_process_in;
 
 pub const KEEPER: &str = env!("CARGO_BIN_EXE_estafette-keeper");
 /// The program that keeps the same files today, which cargo builds beside the keeper.
 pub const ESTAFETTE_BESIDE_THE_KEEPER: &str = "estafette";
-/// The parent of a scratch home, short enough for an inbox socket's path beneath it to fit a socket address.
-pub const SHORT_SCRATCH_PARENT: &str = "/tmp";
 pub const NETWORK_VARIABLE: &str = Variable::Network.name();
 pub const INVITATION_VARIABLE: &str = Variable::Invitation.name();
 pub const CARDS_VARIABLE: &str = Variable::CardsDirectory.name();
@@ -80,11 +78,7 @@ impl Drop for Home {
 impl Home {
     /// A home that holds nothing.
     pub fn empty(tag: &str) -> Self {
-        let root = fresh_directory_of_this_process_in(
-            Path::new(SHORT_SCRATCH_PARENT),
-            &format!("ek-{tag}"),
-        )
-        .unwrap();
+        let root = fresh_root_for_a_socket(&format!("ek-{tag}")).unwrap();
         Self {
             root,
             variables: Vec::new(),

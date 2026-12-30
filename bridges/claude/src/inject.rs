@@ -707,11 +707,8 @@ mod tests {
         use crate::inbox_client::PathSocketConnector;
         use std::os::unix::net::UnixListener;
         const SOCKET_FILE: &str = "session.sock";
-        let socket_directory = crate::this_process_directory::fresh_directory_of_this_process_in(
-            &std::env::temp_dir(),
-            "estf-u32",
-        )
-        .expect("scratch directory");
+        let socket_directory = crate::fresh_root_for_a_socket::fresh_root_for_a_socket("estf-u32")
+            .expect("scratch directory");
         let socket_path = socket_directory.join(SOCKET_FILE);
         let listener = UnixListener::bind(&socket_path).expect("bind");
         let server = std::thread::spawn(move || {
