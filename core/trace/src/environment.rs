@@ -363,7 +363,7 @@ mod tests {
                     "{line}"
                 );
                 assert_eq!(
-                    require_path_without_a_secret_line("HOME", &format!("/srv/{line}/cards")),
+                    require_path_without_a_secret_line("HOME", &format!("/srv/{line}/notes")),
                     Ok(()),
                     "{line}"
                 );
