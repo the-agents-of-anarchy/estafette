@@ -5608,13 +5608,46 @@ fn one_plugin_a_harness_18_a_session_started_with_claude_code_is_told_nothing_of
     machine.joined_as(OTHER_SESSION, "ben").unwrap();
     machine.joined_as(SESSION, "anna").unwrap();
 
-    for start in [(OTHER_SESSION, "resume"), (FOURTH_SESSION, "fork")] {
-        assert_eq!(
-            machine.told_at_the_start_of(start.0, start.1).unwrap(),
-            "",
-            "{start:?}"
-        );
-    }
+    assert_eq!(
+        machine
+            .told_at_the_start_of(OTHER_SESSION, "resume")
+            .unwrap(),
+        ""
+    );
+}
+
+/// A fork has no name, so a server that has one is another's, though no hook noted which session was left.
+#[test]
+fn one_plugin_a_harness_18_a_fork_beside_a_named_server_is_told_so_though_no_session_was_noted_as_left()
+ {
+    let machine = PluginMachine::new().unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
+
+    assert_eq!(
+        machine
+            .told_at_the_start_of(FOURTH_SESSION, "fork")
+            .unwrap(),
+        told_of_a_server_that_speaks_as("anna")
+    );
+}
+
+/// A `join` that lands between two sessions is of the one that was left, so the one that is entered is told of another's server and keeps nothing.
+#[test]
+fn one_plugin_a_harness_18_a_join_that_lands_as_its_session_is_left_is_not_of_the_one_entered() {
+    let machine = PluginMachine::new().unwrap();
+    machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
+    machine.told_at_the_end_of(OTHER_SESSION, "resume").unwrap();
+    machine
+        .its_server_says(&said_by_a_member(ANOTHERS_NAME))
+        .unwrap();
+
+    let told = machine.told_at_the_start_of(SESSION, "resume").unwrap();
+
+    assert_eq!(told, told_of_a_server_that_speaks_as(ANOTHERS_NAME));
+    assert_eq!(
+        machine.arguments_of_the_server_of(SESSION).unwrap(),
+        "mcp\n"
+    );
 }
 
 impl PluginMachine {
@@ -8248,6 +8281,7 @@ fn the_server_says_as_whom_12_a_conversation_taken_up_anew_waits_for_nothing_and
     let refused = said_by_a_refused_server(REFUSAL_OF_A_NAME);
     let kept_in_a_network = format!("anna\nnetwork-{NETWORK_OF_THE_SESSION}\n");
     let kept_without_one = "anna\n";
+    let waits_in_another = format!("{SAID_BY_A_WAITING_SERVER}network {NETWORK_OF_ANOTHER}\n");
     let kept_by_an_invitation =
         format!("{kept_in_a_network}invitation-{DIGEST_OF_AN_INVITATION}\n");
     for (variable, value, kept) in [
@@ -8310,6 +8344,13 @@ fn the_server_says_as_whom_12_a_conversation_taken_up_anew_waits_for_nothing_and
             &kept_in_a_network,
             Some(FOURTH_SESSION),
             "",
+            Socket::Given,
+            told_that_the_server_is_anothers(""),
+        ),
+        (
+            &kept_in_a_network,
+            Some(FOURTH_SESSION),
+            &waits_in_another,
             Socket::Given,
             told_that_the_server_is_anothers(""),
         ),
@@ -9268,7 +9309,7 @@ const WITH_THAT_INVITATION_AGAIN: &str = "with that invitation again";
 /// What a session is told that was anna in one network and is led to another, where she is not that other anna.
 fn told_to_join_elsewhere_only_if_the_user_wants(led_elsewhere: &str, way_back: &str) -> String {
     format!(
-        "This conversation was `anna` in {led_elsewhere}; call `join` or `send` here only if the user wants you to be that one; else ask the user to start Claude Code {way_back}; after a `join` here this conversation stays in that other network.\n"
+        "This conversation was `anna` in {led_elsewhere}; call `join` or `send` here only if the user wants you to be that one; else ask the user to start Claude Code {way_back}; after a `join` here this conversation stays in the network it joins.\n"
     )
 }
 
@@ -9290,7 +9331,7 @@ fn told_of_a_person_who_leads_to_work(variable: &str) -> String {
 /// What a session is told that was anna in the network `team`, where its shell holds an invitation to a network of which no server has said the name.
 fn told_of_another_invitation_than_that_of_team() -> String {
     told_to_join_elsewhere_only_if_the_user_wants(
-        "the network `team`, and the shell of this Claude Code now holds another `ESTAFETTE_INVITATION`, in whose network `anna` may be another member",
+        "the network `team`, and the shell of this Claude Code now holds an `ESTAFETTE_INVITATION` that this conversation did not last join by, in whose network `anna` may be another member",
         WITHOUT_THAT_VARIABLE,
     )
 }
@@ -9301,6 +9342,12 @@ fn told_that_it_is_anna_of_work(variable: &str) -> String {
         "This conversation was `anna` in {}; you are that one here now; if the user wants the former one, ask the user to start Claude Code without that variable.\n",
         from_team_to_work_by(variable)
     )
+}
+
+/// The lines that a session is told one by one elsewhere, told as one.
+fn told_in_one_line(lines: &[String]) -> String {
+    let lines: Vec<&str> = lines.iter().map(|line| line.trim_end()).collect();
+    one_line(&lines)
 }
 
 /// Decision 4a: the person's word on the network goes first, so a session kept in another one is told so at each moment, and never to reconnect, until it joins there.
@@ -9369,7 +9416,7 @@ fn the_server_says_as_whom_4a_a_session_that_its_person_leads_to_another_network
     }
 }
 
-/// Decision 4a: beside the server of another session that is anna of the network the person names, a session kept as anna of another is told whom she would be, to reconnect for a name alone, and is that member once its `join` was answered.
+/// Decision 4a: beside the server of another session that is anna of the network the person names, a session kept as anna of another is told whom she would be, to reconnect for another name, and is that member once its `join` was answered.
 #[test]
 fn the_server_says_as_whom_4a_beside_anothers_server_a_session_reconnects_for_no_network_that_its_person_names()
  {
@@ -9380,7 +9427,10 @@ fn the_server_says_as_whom_4a_beside_anothers_server_a_session_reconnects_for_no
         ),
         (
             ANOTHERS_NAME,
-            told_of_a_server_that_speaks_as(ANOTHERS_NAME),
+            told_in_one_line(&[
+                told_of_a_server_that_speaks_as(ANOTHERS_NAME),
+                told_of_a_person_who_leads_to_work(Variable::Network.name()),
+            ]),
         ),
     ] {
         let mut machine = PluginMachine::new().unwrap();
@@ -9424,7 +9474,7 @@ fn the_server_says_as_whom_4a_ben_of_team_does_not_become_ben_of_the_network_tha
 
     assert_taken_up_as_nobody(
         &machine.taken_up(SESSION).unwrap(),
-        "This conversation was `ben` in the network `team`, and `ESTAFETTE_NETWORK` leads this Claude Code to the network `local`, where `ben` is another member; call `join` or `send` here only if the user wants you to be that one; else ask the user to start Claude Code without that variable; after a `join` here this conversation stays in that other network.",
+        "This conversation was `ben` in the network `team`, and `ESTAFETTE_NETWORK` leads this Claude Code to the network `local`, where `ben` is another member; call `join` or `send` here only if the user wants you to be that one; else ask the user to start Claude Code without that variable; after a `join` here this conversation stays in the network it joins.",
     );
 }
 
@@ -9432,7 +9482,7 @@ fn the_server_says_as_whom_4a_ben_of_team_does_not_become_ben_of_the_network_tha
 #[test]
 fn the_server_says_as_whom_13_a_cut_join_is_kept_however_the_session_came_beside_the_server() {
     type Entering = fn(&PluginMachine) -> io::Result<String>;
-    let ways: [(&str, Entering); 5] = [
+    let ways: [(&str, Entering); 6] = [
         ("resumed beside a server that nobody joined on", |machine| {
             machine.arguments_of_the_server_of(OTHER_SESSION)?;
             machine.told_as_the_person_switches(OTHER_SESSION, (SESSION, "resume"))
@@ -9455,6 +9505,14 @@ fn the_server_says_as_whom_13_a_cut_join_is_kept_however_the_session_came_beside
             |machine| {
                 machine.keeps_as_the_name_of(SESSION, &format!("{OWN_NAME}\nkey-of-another\n"))?;
                 machine.arguments_of_the_server_of(OTHER_SESSION)?;
+                machine.told_at_the_start_of(SESSION, "resume")
+            },
+        ),
+        (
+            "entered under the server's name after a session that no hook noted as left",
+            |machine| {
+                machine.joined_as(OTHER_SESSION, OWN_NAME)?;
+                machine.keeps_as_the_name_of(SESSION, &format!("{OWN_NAME}\n"))?;
                 machine.told_at_the_start_of(SESSION, "resume")
             },
         ),
@@ -9665,7 +9723,7 @@ fn the_server_says_as_whom_4a_a_session_whose_shell_leads_elsewhere_is_told_so_b
             an_invitation,
             String::new(),
             told_to_join_elsewhere_only_if_the_user_wants(
-                "the network of an earlier `ESTAFETTE_INVITATION`, and the shell of this Claude Code now holds another `ESTAFETTE_INVITATION`, in whose network `anna` may be another member",
+                "the network of an earlier `ESTAFETTE_INVITATION`, and the shell of this Claude Code now holds an `ESTAFETTE_INVITATION` that this conversation did not last join by, in whose network `anna` may be another member",
                 WITH_THAT_INVITATION_AGAIN,
             ),
         ),
@@ -9846,4 +9904,115 @@ fn a_member_shows_a_card_3_a_card_linked_in_one_network_is_not_shown_by_the_same
     assert_eq!(told_in_local, beside_an_answered_join(&SHOWN_AND_ANSWERED));
     assert_eq!(given_in_local, server_words("anna", None));
     assert_eq!(given_in_team, server_words("anna", Some(&annas)));
+}
+
+/// Decision 4a: a reconnect gives a session that is led elsewhere a server there, and no hook runs at one, so beside another member's server the session is told of both networks before it reconnects, unless that server is in the kept network.
+#[test]
+fn the_server_says_as_whom_4a_a_session_led_elsewhere_beside_another_member_hears_where_before_it_reconnects()
+ {
+    type Moment = fn(&PluginMachine) -> io::Result<String>;
+    let moments: [(&str, Moment); 4] = [
+        ("a switch", |machine| {
+            machine.told_as_the_person_switches(OTHER_SESSION, (SESSION, "resume"))
+        }),
+        ("a start with no session noted as left", |machine| {
+            machine.told_at_the_start_of(SESSION, "resume")
+        }),
+        ("a compaction", |machine| {
+            machine.told_as_the_person_switches(OTHER_SESSION, (SESSION, "resume"))?;
+            machine.told_at_the_start_of(SESSION, "compact")
+        }),
+        ("a clear", |machine| {
+            machine.told_as_the_person_switches(OTHER_SESSION, (SESSION, "resume"))?;
+            machine.switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
+        }),
+    ];
+    let reconnect = told_of_a_server_that_speaks_as(ANOTHERS_NAME);
+    let both = |variable| {
+        told_in_one_line(&[
+            reconnect.clone(),
+            told_of_a_person_who_leads_to_work(variable),
+        ])
+    };
+    let by_name = Variable::Network.name();
+    for (variable, value, network, told_at_a_moment) in [
+        (by_name, "work", "work", both(by_name)),
+        (
+            INVITATION_VARIABLE,
+            AN_INVITATION,
+            "work",
+            both(INVITATION_VARIABLE),
+        ),
+        (
+            INVITATION_VARIABLE,
+            AN_INVITATION,
+            "team",
+            reconnect.clone(),
+        ),
+    ] {
+        for (moment, comes) in moments {
+            let is_silent = network == "team" && moment.starts_with("a start");
+            let mut machine = PluginMachine::new().unwrap();
+            machine
+                .keeps_as_the_name_of(SESSION, &format!("{OWN_NAME}\nnetwork-team\n"))
+                .unwrap();
+            machine.persons_variables = vec![(variable, value.into())];
+            machine
+                .joined_in(network, OTHER_SESSION, ANOTHERS_NAME)
+                .unwrap();
+            machine
+                .its_server_says(&said_by_a_member_of(network, ANOTHERS_NAME))
+                .unwrap();
+
+            assert_eq!(
+                comes(&machine).unwrap(),
+                if is_silent { "" } else { &told_at_a_moment },
+                "{variable} {network} at {moment}"
+            );
+            assert_eq!(
+                machine.arguments_of_the_server_of(SESSION).unwrap(),
+                "mcp\n",
+                "the server after a reconnect, by {variable}"
+            );
+        }
+    }
+}
+
+/// Decisions 4a and 18a: a session that is asked for a `join` by a key which may be its member's hears also that the `join` would be in another network, unless the server names the kept one.
+#[test]
+fn the_server_says_as_whom_4a_a_session_asked_to_join_by_another_key_hears_that_it_is_led_elsewhere()
+ {
+    let asked =
+        told_of_a_conversation_without_a_handed_key(OWN_NAME, Beside::AServerThatMayJoin, None);
+    let waits_in = |network: &str| format!("{SAID_BY_A_WAITING_SERVER}network {network}\n");
+    let by_name = Variable::Network.name();
+    for (variable, value, network, told) in [
+        (
+            by_name,
+            "work",
+            "work",
+            told_in_one_line(&[asked.clone(), told_of_a_person_who_leads_to_work(by_name)]),
+        ),
+        (
+            INVITATION_VARIABLE,
+            AN_INVITATION,
+            "team",
+            one_line(&[&asked]),
+        ),
+    ] {
+        let mut machine = PluginMachine::new().unwrap();
+        machine
+            .keeps_as_the_name_of(SESSION, &format!("{OWN_NAME}\nnetwork-team\n"))
+            .unwrap();
+        machine.hands_the_key(Some(&member_key()));
+        machine.persons_variables.push((variable, value.into()));
+        machine.arguments_of_the_server_of(SESSION).unwrap();
+        machine.its_server_says(&waits_in(network)).unwrap();
+
+        assert_eq!(
+            machine.told_at_the_start_of(SESSION, "compact").unwrap(),
+            told,
+            "{variable}"
+        );
+    }
 }
