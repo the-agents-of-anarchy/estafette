@@ -70,7 +70,7 @@ Where that name was kept without a handed key and one is at hand, as with a memb
 | after `/clear` | answering | nothing appears, answering `inbox` | join | reconnect | answering `inbox` |
 | after a compaction | reading again, answering `inbox`, answering | reading again, answering `inbox`, nothing appears | join | reconnect | reading again, answering `inbox` |
 
-A server that still asks for its name counts as no answer. A resume waits for no outcome. A server that asks for its name says nothing yet, and where it is refused the bridge tells the session; without a messaging socket the plugin does, at the next of these moments.
+A resume waits for no outcome. A server that still asks for the session's own name counts as no answer; where it is refused, the bridge tells the session, and without a messaging socket the plugin does, at the next of these moments.
 
 - answering: messages appear here by themselves; one shown without `from` is answered with estafette's `send` to its `from-name`, one with `from` by `SendMessage`.
 - answering `inbox`: what `inbox` gives is answered with estafette's `send`, to the name in its `from`.
