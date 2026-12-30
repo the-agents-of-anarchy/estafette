@@ -2960,24 +2960,19 @@ pub(crate) mod tests {
         );
     }
 
-    /// Dials the server under the client's card from a process of its own on a port no other running test of this user is given, answers one Message there, and ends that process without closing its connection, returning the address that process was reachable at.
-    async fn connection_from_a_process_that_vanished(
-        server: iroh::EndpointAddr,
-    ) -> iroh::EndpointAddr {
+    /// Dials the server under the client's card from a process of its own on a port no other running test of this user is given, answers one Message there, and ends that process without closing its connection.
+    async fn connection_from_a_process_that_vanished(server: iroh::EndpointAddr) {
         connection_from_a_vanished_process_of(
             SecretKey::from_bytes(&[CLIENT_SEED; KEY_LEN]),
             server,
         )
-        .await
+        .await;
     }
 
-    /// Dials the server under the card from a process of its own, answers one Message there, and ends that process without closing its connection, returning the address that process was reachable at once every datagram it sent has reached the server.
-    async fn connection_from_a_vanished_process_of(
-        card: SecretKey,
-        server: iroh::EndpointAddr,
-    ) -> iroh::EndpointAddr {
+    /// Dials the server under the card from a process of its own, answers one Message there, and ends that process without closing its connection, returning once every datagram it sent has reached the server.
+    async fn connection_from_a_vanished_process_of(card: SecretKey, server: iroh::EndpointAddr) {
         let dialed = server.clone();
-        let vanished_at = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -3000,15 +2995,12 @@ pub(crate) mod tests {
                     .unwrap();
                 (node, connection)
             });
-            let vanished_at = vanished.0.endpoint().addr();
             drop(runtime);
             drop(vanished);
-            vanished_at
         })
         .await
         .unwrap();
         every_datagram_sent_before_has_reached(server).await;
-        vanished_at
     }
 
     /// How many connections from the card the endpoint's register holds, whether or not any is still alive.
