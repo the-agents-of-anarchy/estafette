@@ -3661,13 +3661,18 @@ impl PluginMachine {
             .with_extension("jsonl")
     }
 
-    /// What the plugin's hooks tell the session on the event, given the event's input as Claude Code 2.1.358 writes it, its own fields after the common ones.
-    fn told_on(
+    /// What the plugin's hooks tell the session on the event, given its own fields.
+    fn told_on(&self, session: &str, event: (&str, &str), own_fields: &str) -> io::Result<String> {
+        told_by(self.hooks_on(session, event, own_fields)?)
+    }
+
+    /// The plugin's hooks for the session on the event, given the event's input as Claude Code 2.1.358 writes it, its own fields after the common ones.
+    fn hooks_on(
         &self,
         session: &str,
         (event, told): (&str, &str),
         own_fields: &str,
-    ) -> io::Result<String> {
+    ) -> io::Result<Vec<PluginHook>> {
         let input = self.fixture.root.join(HOOK_INPUT_FILE);
         fs::write(
             &input,
@@ -3687,7 +3692,7 @@ impl PluginMachine {
                 .current_dir(Self::working_directory_under(&self.fixture.root))
                 .stdin(fs::File::open(&input)?);
         }
-        told_by(hooks)
+        Ok(hooks)
     }
 
     /// Tells the plugin that the tool `join` answered the session's agent, both as JSON texts, on the server that this Claude Code runs, started for the session where it runs none, which says from then on as whom it joined.
@@ -6777,6 +6782,32 @@ fn a_member_shows_a_card_1_what_a_server_was_given_is_forgotten_once_its_claude_
     machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
 
     assert_eq!(fs::read_dir(&records).unwrap().count(), 0);
+}
+
+/// A session whose telling Claude Code did not take is told of its card at the next `join`.
+#[test]
+fn a_member_shows_a_card_1_a_session_counts_as_told_of_its_card_once_the_telling_was_taken() {
+    let (machine, annas) =
+        PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD_PATH).unwrap();
+    let join = fields_of_an_answered_join(r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#);
+    for mut hook in machine
+        .hooks_on(OTHER_SESSION, (TOOL_SUCCEEDED, JOIN_TOOL), &join)
+        .unwrap()
+    {
+        let takes_nothing = fs::File::open("/dev/null").unwrap();
+        let telling = hook.command.stdout(takes_nothing).spawn().unwrap();
+        wait_with_output_within(telling, COMMAND_ENDS_WITHIN).unwrap();
+    }
+
+    let told = [(); 2].map(|()| machine.joined_as(OTHER_SESSION, "anna").unwrap());
+
+    assert_eq!(
+        told,
+        [
+            beside_a_join_whose_card_is_not_shown(&annas),
+            beside_an_answered_join(&SHOWN_AND_ANSWERED)
+        ]
+    );
 }
 
 /// A session of which it cannot be kept that it was told is not told, lest it be told at every `join`.

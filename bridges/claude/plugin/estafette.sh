@@ -478,11 +478,24 @@ print_as_one_line() {
   printf '%s\n' "$*"
 }
 
-tell_a_session_once_that_its_card_is_not_shown() {
-  told_file_of_this_session=$sessions_told_of_a_card_directory/$CLAUDE_CODE_SESSION_ID
-  [ -n "$1" ] && [ ! -e "$told_file_of_this_session" ] || return 0
-  keep_whole_or_not_at_all "$told_file_of_this_session" "$1"
-  [ ! -e "$told_file_of_this_session" ] || printf ' Your card %s is not shown yet; call `join` again with `card` to show it.' "$1"
+file_that_this_session_was_told_of_its_card() {
+  printf '%s' "$sessions_told_of_a_card_directory/$CLAUDE_CODE_SESSION_ID"
+}
+
+card_path_in_json_to_tell_of_once() {
+  told_file=$(file_that_this_session_was_told_of_its_card)
+  [ -n "$1" ] && [ ! -e "$told_file" ] || return 0
+  keep_whole_or_not_at_all "$told_file.untold" "$1"
+  [ ! -e "$told_file.untold" ] || printf '%s' "$1"
+}
+
+count_this_session_as_told_of_its_card() {
+  told_file=$(file_that_this_session_was_told_of_its_card)
+  mv -f "$told_file.untold" "$told_file" 2>/dev/null || :
+}
+
+that_the_card_is_not_shown() {
+  [ -z "$1" ] || printf ' Your card %s is not shown yet; call `join` again with `card` to show it.' "$1"
 }
 
 column_by_whether_messages_are_shown() {
@@ -556,8 +569,8 @@ what_a_session_is_told() {
   moment_and_column="$1 $2" name=$3 name_of_the_server=$4 network_of_the_server=$5 what_keeps_it_out=$6 card_path_in_json_not_shown=$7
   [ -z "$(missing_programs)" ] || return 0
   case "$moment_and_column" in
-  'join shown') print_as_one_line "$how_a_shown_message_comes_and_is_answered$(tell_a_session_once_that_its_card_is_not_shown "$card_path_in_json_not_shown")" ;;
-  'join unshown') print_as_one_line "$(that_or_why_no_message_appears)" "$how_a_message_inbox_gives_is_answered$(tell_a_session_once_that_its_card_is_not_shown "$card_path_in_json_not_shown")" ;;
+  'join shown') print_as_one_line "$how_a_shown_message_comes_and_is_answered$(that_the_card_is_not_shown "$card_path_in_json_not_shown")" ;;
+  'join unshown') print_as_one_line "$(that_or_why_no_message_appears)" "$how_a_message_inbox_gives_is_answered$(that_the_card_is_not_shown "$card_path_in_json_not_shown")" ;;
   'clear shown') print_as_one_line "$how_a_shown_message_comes_and_is_answered" ;;
   'clear unshown') print_as_one_line "$(that_or_why_no_message_appears)" "$how_a_message_inbox_gives_is_answered" ;;
   'clear unanswered') tell_a_cleared_session_beside_a_mute_server ;;
@@ -574,7 +587,7 @@ what_a_session_is_told() {
 
 tell_beside_an_answered_join() {
   told=$(what_a_session_is_told join "$1" "$2" "$3" "$4" '' "$5")
-  [ -z "$told" ] || printf '{"hookSpecificOutput":{"additionalContext":"%s","hookEventName":"PostToolUse"}}\n' "$told"
+  [ -n "$told" ] && printf '{"hookSpecificOutput":{"additionalContext":"%s","hookEventName":"PostToolUse"}}\n' "$told"
 }
 
 what_keeps_the_kept_name_out_of_the_server_of_claude_code() {
@@ -681,8 +694,11 @@ keep-the-name-of-a-join)
     if [ "$name" != "$(name_of_the_server_of_claude_code "$2")" ] || the_session_was_kept_as "$record" "$name" "$(network_to_know_the_server_by "$2" "$said")"; then
       keep_membership_of_this_session "$name" "$network"
       keep_name_of_the_server_of_claude_code "$2" "$name"
+      card_path_in_json_not_shown=$(card_path_in_json_to_tell_of_once "$(card_path_in_json_the_server_lacks "$2" "$name")")
       column=$(column_by_whether_messages_are_shown "$(whether_a_successful_join_says_that_messages_are_taken_up "$input_of_the_hook")")
-      tell_beside_an_answered_join "$column" "$name" "$name" "$network" "$(card_path_in_json_the_server_lacks "$2" "$name")"
+      if tell_beside_an_answered_join "$column" "$name" "$name" "$network" "$card_path_in_json_not_shown" && [ -n "$card_path_in_json_not_shown" ]; then
+        count_this_session_as_told_of_its_card
+      fi
     else
       tell_beside_an_answered_join "$(column_beside_the_server_of_another_session)" "$(name_in_record "$record")" "$name" "$network" ''
     fi
