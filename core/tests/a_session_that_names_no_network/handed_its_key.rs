@@ -626,7 +626,11 @@ fn is_told_by_the_doctor_with_the_words_of_join_that_it_meets_nobody_where_no_ho
     let mut session = home.start_session("session", &[]);
     session.shake_hands();
     let joined = session.call("join", &json!({"name": "anna"}));
-    let said_by_join = joined["note"].as_str().unwrap();
+    let said_by_join = joined["note"]
+        .as_str()
+        .unwrap()
+        .strip_suffix(". Nothing takes up your messages here: read `inbox` whenever you pause.")
+        .unwrap();
 
     let (code, report) = home.diagnosed(&[]);
 

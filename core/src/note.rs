@@ -22,6 +22,8 @@ const BETWEEN_SENTENCES: &str = " ";
 pub enum Note {
     /// The answer names members at whose end nothing picks up messages.
     UnattachedMembers,
+    /// Nothing takes up the messages of this session itself.
+    NothingTakesUpMessages,
     /// This member's own card is refused.
     OwnCardRefused(CardRefused),
     /// The others know this member by another name than the one it asked for.
@@ -44,7 +46,10 @@ impl Note {
     /// Whether the note is whole sentences, each with its capital and its period, where it is else a part that others of one sentence can stand beside.
     const fn is_whole_sentences(&self) -> bool {
         match self {
-            Self::OwnCardRefused(_) | Self::AnotherMemberAfterARestart | Self::Superseded => true,
+            Self::NothingTakesUpMessages
+            | Self::OwnCardRefused(_)
+            | Self::AnotherMemberAfterARestart
+            | Self::Superseded => true,
             Self::UnattachedMembers
             | Self::KnownByAnotherName { .. }
             | Self::NetworkWithoutAHost { .. }
@@ -61,6 +66,8 @@ impl fmt::Display for Note {
             Self::UnattachedMembers => formatter.write_str(
                 "a member under `not_attached` reads its messages only when it next looks",
             ),
+            Self::NothingTakesUpMessages => formatter
+                .write_str("Nothing takes up your messages here: read `inbox` whenever you pause."),
             Self::OwnCardRefused(refusal) => refusal.fmt(formatter),
             Self::KnownByAnotherName {
                 asked_for,
@@ -178,7 +185,10 @@ mod tests {
     /// The note that follows in a list of every kind there is, which a new kind does not compile without.
     fn next_kind(note: &Note) -> Option<Note> {
         match note {
-            Note::UnattachedMembers => Some(Note::OwnCardRefused(refusal_for(CardFault::Blank))),
+            Note::UnattachedMembers => Some(Note::NothingTakesUpMessages),
+            Note::NothingTakesUpMessages => {
+                Some(Note::OwnCardRefused(refusal_for(CardFault::Blank)))
+            }
             Note::OwnCardRefused(_) => Some(Note::KnownByAnotherName {
                 asked_for: "anna".parse().unwrap(),
                 known_as: "anna-2".to_owned(),

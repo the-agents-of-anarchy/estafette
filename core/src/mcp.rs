@@ -40,7 +40,7 @@ use crate::file_to_send::{FileFault, FileNotSent, FileToSend};
 use crate::handle::{Handle, LocalHandle, MAX_LOCAL_LENGTH};
 use crate::inbox::reading::{InboxReading, ReadingPlace};
 use crate::inbox::socket::InboxSocket;
-use crate::inbox::whose::{Membership, SessionMark, TellsWhose, ToldAnew, Whose};
+use crate::inbox::whose::{Membership, NotAttached, SessionMark, TellsWhose, ToldAnew, Whose};
 use crate::join_at_start::{ASKS_FOR_A_NAME_FOR, MayPass, Overruled, StandingBeforeAJoin};
 use crate::local_time::local_time_text;
 use crate::net::endpoint::{BoundEndpoint, CounterSnapshot, LocationKind, SnapshotMoment};
@@ -555,6 +555,7 @@ impl Server {
                 &node.peers(),
                 node.members_away().len(),
                 node.card_refusal(),
+                self.effects.node.inbox.not_attached(),
             )),
             PeersAsked::WhoIsAway => Ok(members_away(node.members_away()).into()),
             PeersAsked::OneMember(MemberName(name)) => {
@@ -957,6 +958,7 @@ impl Server {
     fn answer_of_a_join(&self, name: &Handle, node: &Node) -> NotedResult {
         NotedResult::from(ToolResult::Joined {
             joined: node.own_handle().as_str().to_owned(),
+            attached: self.effects.node.inbox.not_attached(),
         })
         .noting(self.notes_of_a_join(name, node))
     }
@@ -1424,6 +1426,8 @@ struct InboxInput {
 enum ToolResult {
     Joined {
         joined: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        attached: Option<NotAttached>,
     },
     Here {
         you: String,
@@ -1432,6 +1436,8 @@ enum ToolResult {
         away: Option<NonZeroUsize>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         not_attached: Vec<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        attached: Option<NotAttached>,
     },
     Away {
         away: Vec<MemberInBrief>,
@@ -1481,6 +1487,18 @@ impl ToolResult {
             | Self::NobodyKnows { .. } => &[],
         }
     }
+
+    /// That nothing takes up the messages of this session, where the answer tells so.
+    const fn own_not_attached(&self) -> Option<NotAttached> {
+        match self {
+            Self::Joined { attached, .. } | Self::Here { attached, .. } => *attached,
+            Self::Away { .. }
+            | Self::Member(_)
+            | Self::Arrived { .. }
+            | Self::NobodyKnows { .. }
+            | Self::Broadcast(_) => None,
+        }
+    }
 }
 
 /// What a tool that needs the network did, with what is unusual about it.
@@ -1493,13 +1511,15 @@ struct NotedResult {
 }
 
 impl From<ToolResult> for NotedResult {
-    /// The result with the note that follows from the members it names at whose end nothing picks up messages.
+    /// The result with the notes that follow from whose messages it says nothing takes up, those of members it names or this session's own.
     fn from(result: ToolResult) -> Self {
         let names_unattached = !result.not_attached().is_empty();
+        let of_this_session = result.own_not_attached();
         Self {
             notes: names_unattached
                 .then_some(Note::UnattachedMembers)
                 .into_iter()
+                .chain(of_this_session.map(|NotAttached| Note::NothingTakesUpMessages))
                 .collect(),
             result,
         }
@@ -1894,12 +1914,13 @@ fn shown_recipient(recipient: String) -> String {
     }
 }
 
-/// This member's name and every other one that is here, naming those at whose end nothing picks up messages, with how many met are away and why this member's own card is refused, where it is.
+/// This member's name and every other one that is here, naming those at whose end nothing picks up messages, with how many met are away and, where it is so, why this member's own card is refused and that nothing takes up its messages.
 fn members_here(
     you: &LocalHandle,
     peers: &[Peer],
     away: usize,
     own_card: Option<CardRefused>,
+    attached: Option<NotAttached>,
 ) -> NotedResult {
     let here = || peers.iter().filter(|peer| peer.status == Status::Online);
     NotedResult::from(ToolResult::Here {
@@ -1910,6 +1931,7 @@ fn members_here(
             .filter(|peer| !peer.attached)
             .map(|peer| peer.effective_handle.as_str().to_owned())
             .collect(),
+        attached,
     })
     .noting(own_card.map(Note::OwnCardRefused).into_iter().collect())
 }
@@ -2341,6 +2363,8 @@ pub mod tests {
     pub const NOTE_WITHOUT_A_HOST: &str = "this network names no host: only members kept with you can meet you. To meet others, a person joins their network by its invitation, or gives this one a host; once a host is added, every session of this network must be started again";
     const NOTE_ON_THE_UNATTACHED: &str =
         "a member under `not_attached` reads its messages only when it next looks";
+    const NOTHING_TAKES_UP_MESSAGES: &str =
+        "Nothing takes up your messages here: read `inbox` whenever you pause.";
     const SPEC_TOOL_COUNT: usize = 6;
     const SPEC_LOCAL_HANDLE_MAX_CHARACTERS: usize = 74;
     const METHOD_NOT_FOUND_CODE: i64 = -32601;
@@ -2584,6 +2608,17 @@ pub mod tests {
         }
     }
 
+    /// The answer of `join` or of `peers` without a name as it reads in a session whose messages no client takes up, as nearly all of these tests have it, from what it reads beside one, whose note is no whole sentence.
+    fn read_by_nobody(beside_a_client: &Value) -> Value {
+        let mut told = beside_a_client.clone();
+        told["attached"] = json!(false);
+        told["note"] = beside_a_client["note"].as_str().map_or_else(
+            || json!(NOTHING_TAKES_UP_MESSAGES),
+            |note| json!(format!("{note}. {NOTHING_TAKES_UP_MESSAGES}")),
+        );
+        told
+    }
+
     /// Writes a text file that a member can link as its card, and gives its path.
     fn write_linkable_card(machine: &Machine, name: &str, text: &str) -> PathBuf {
         let path = machine.root.join(format!("{name}.card.md"));
@@ -2605,7 +2640,10 @@ pub mod tests {
         let told = client.answer("peers", json!({})).await;
         assert_eq!(
             told["note"],
-            json!(refusal_of_a_blank_card(path).to_string()),
+            json!(format!(
+                "{NOTHING_TAKES_UP_MESSAGES} {}",
+                refusal_of_a_blank_card(path)
+            )),
             "{told}"
         );
     }
@@ -3470,7 +3508,7 @@ pub mod tests {
         assert_eq!(failed["isError"], json!(true));
         assert_eq!(
             done["content"],
-            json!([{ "type": "text", "text": format!(r#"{{"joined":"amy","note":"{NOTE_WITHOUT_A_HOST}"}}"#) }])
+            json!([{ "type": "text", "text": format!(r#"{{"joined":"amy","attached":false,"note":"{NOTE_WITHOUT_A_HOST}. {NOTHING_TAKES_UP_MESSAGES}"}}"#) }])
         );
         assert_eq!(done["isError"], json!(false));
         for answer in [failed, done] {
@@ -3948,7 +3986,7 @@ pub mod tests {
         );
         assert_eq!(
             joined,
-            json!({ "joined": "amy", "note": NOTE_WITHOUT_A_HOST })
+            read_by_nobody(&json!({ "joined": "amy", "note": NOTE_WITHOUT_A_HOST }))
         );
     }
 
@@ -3973,7 +4011,7 @@ pub mod tests {
 
         assert_eq!(
             joined,
-            json!({ "joined": "amy", "note": NOTE_WITHOUT_A_HOST })
+            read_by_nobody(&json!({ "joined": "amy", "note": NOTE_WITHOUT_A_HOST }))
         );
         assert_eq!(again, joined);
         assert_shows_the_card_at(&mut client, second).await;
@@ -3998,10 +4036,10 @@ pub mod tests {
 
         assert_eq!(
             joined,
-            json!({
+            read_by_nobody(&json!({
                 "joined": "amy",
                 "note": "no host of this network answers this session, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; `estafette doctor acme` in a shell tells more"
-            })
+            }))
         );
     }
 
@@ -4061,7 +4099,7 @@ pub mod tests {
 
         assert_eq!(
             joined,
-            json!({ "joined": "amy", "note": NOTE_WITHOUT_A_HOST })
+            read_by_nobody(&json!({ "joined": "amy", "note": NOTE_WITHOUT_A_HOST }))
         );
         let card: Card = fs::read_to_string(machine.card_path("amy"))
             .unwrap()
@@ -5410,7 +5448,7 @@ pub mod tests {
             assert_eq!(json_of(&refused["result"])["code"], json!(code));
             assert_eq!(
                 listed,
-                json!({ "you": "amy", "here": [], "note": NOTE_WITHOUT_A_HOST }),
+                read_by_nobody(&json!({ "you": "amy", "here": [], "note": NOTE_WITHOUT_A_HOST })),
                 "{code}"
             );
         }
@@ -5484,8 +5522,8 @@ pub mod tests {
         assert_eq!(
             [first, second],
             [
-                json!({ "you": "amy", "here": [], "note": NOTE_WITHOUT_A_HOST }),
-                json!({ "you": "amy", "here": [] }),
+                read_by_nobody(&json!({ "you": "amy", "here": [], "note": NOTE_WITHOUT_A_HOST })),
+                read_by_nobody(&json!({ "you": "amy", "here": [] })),
             ]
         );
     }
@@ -5533,17 +5571,23 @@ pub mod tests {
         assert_eq!(joined["joined"], json!("amy"), "{joined}");
         assert_eq!(refused["code"], json!("name_unknown"), "{refused}");
         assert_eq!(refused_join["code"], json!("bad_request"), "{refused_join}");
-        let of_a_listing = json!({
-            "you": "amy-2",
-            "here": [{ "name": "amy" }],
-            "not_attached": ["amy"],
-            "note": NOTE_ON_THE_UNATTACHED
-        });
-        let mut of_the_first_listing = of_a_listing.clone();
-        of_the_first_listing["note"] = json!(format!(
-            "{NOTE_ON_THE_UNATTACHED}; another amy is here, so the others know you as amy-2; join again as amy"
-        ));
-        assert_eq!([told, told_again], [of_the_first_listing, of_a_listing]);
+        let of_a_listing_with = |note: &str| {
+            read_by_nobody(&json!({
+                "you": "amy-2",
+                "here": [{ "name": "amy" }],
+                "not_attached": ["amy"],
+                "note": note
+            }))
+        };
+        assert_eq!(
+            [told, told_again],
+            [
+                of_a_listing_with(&format!(
+                    "{NOTE_ON_THE_UNATTACHED}; another amy is here, so the others know you as amy-2; join again as amy"
+                )),
+                of_a_listing_with(NOTE_ON_THE_UNATTACHED)
+            ]
+        );
     }
 
     #[tokio::test]
@@ -5615,10 +5659,10 @@ pub mod tests {
         );
         assert_eq!(
             joined,
-            json!({
+            read_by_nobody(&json!({
                 "joined": "amy",
                 "note": "this network names no host, and a session that was handed its key meets others through a host. To meet them, a person joins their network by its invitation, or gives this one a host; once a host is added, every session of this network must be started again"
-            })
+            }))
         );
     }
 
@@ -5704,17 +5748,17 @@ pub mod tests {
 
         assert_eq!(
             told,
-            json!({
+            read_by_nobody(&json!({
                 "joined": "amy-2",
                 "note": "another amy is here, so the others know you as amy-2; join again as amy"
-            })
+            }))
         );
     }
 
     #[tokio::test]
     async fn no_identity_file_point_3_a_server_with_no_key_and_no_keeper_is_told_of_the_restart_after_every_other_note()
      {
-        const NOTE_OF_THE_JOIN: &str = "another amy is here, so the others know you as amy-2; join again as amy. You will be another member after a restart.";
+        const NOTE_OF_THE_JOIN: &str = "another amy is here, so the others know you as amy-2; join again as amy. Nothing takes up your messages here: read `inbox` whenever you pause. You will be another member after a restart.";
         let _slot = node_slot().await;
 
         let [listed, told, _whose] =
@@ -5724,7 +5768,10 @@ pub mod tests {
             listed["note"],
             json!(format!("{NOTE_ON_THE_UNATTACHED}; {NOTE_OF_THE_JOIN}"))
         );
-        assert_eq!(told, json!({ "joined": "amy-2", "note": NOTE_OF_THE_JOIN }));
+        assert_eq!(
+            told,
+            json!({ "joined": "amy-2", "attached": false, "note": NOTE_OF_THE_JOIN })
+        );
     }
 
     #[tokio::test]
@@ -5747,7 +5794,8 @@ pub mod tests {
             joined,
             json!({
                 "joined": "amy",
-                "note": "this network names no host, and a session whose member nobody keeps meets others through a host. To meet them, a person joins their network by its invitation, or gives this one a host; once a host is added, every session of this network must be started again. You will be another member after a restart."
+                "attached": false,
+                "note": "this network names no host, and a session whose member nobody keeps meets others through a host. To meet them, a person joins their network by its invitation, or gives this one a host; once a host is added, every session of this network must be started again. Nothing takes up your messages here: read `inbox` whenever you pause. You will be another member after a restart."
             })
         );
     }
@@ -5885,7 +5933,7 @@ pub mod tests {
 
         assert_eq!(
             joined,
-            json!({ "joined": "amy", "note": NOTE_WITHOUT_A_HOST })
+            read_by_nobody(&json!({ "joined": "amy", "note": NOTE_WITHOUT_A_HOST }))
         );
         assert_eq!(binds.load(Ordering::SeqCst), 1);
     }
@@ -6129,7 +6177,7 @@ pub mod tests {
         assert_eq!(binds.load(Ordering::SeqCst), 1);
         assert_eq!(
             client.answer("peers", json!({})).await,
-            json!({ "you": "amy", "here": [], "note": NOTE_WITHOUT_A_HOST })
+            read_by_nobody(&json!({ "you": "amy", "here": [], "note": NOTE_WITHOUT_A_HOST }))
         );
     }
 
@@ -6167,7 +6215,7 @@ pub mod tests {
             "{refused}"
         );
         assert_eq!(joined["joined"], json!("anna"), "{joined}");
-        assert_eq!(told, json!({ "you": "anna", "here": [] }));
+        assert_eq!(told, read_by_nobody(&json!({ "you": "anna", "here": [] })));
     }
 
     #[tokio::test]
@@ -6183,7 +6231,7 @@ pub mod tests {
         let told = client.answer("peers", json!({})).await;
 
         assert_eq!(joined["joined"], json!("anna"), "{joined}");
-        assert_eq!(told, json!({ "you": "anna", "here": [] }));
+        assert_eq!(told, read_by_nobody(&json!({ "you": "anna", "here": [] })));
     }
 
     #[tokio::test]
@@ -6448,17 +6496,24 @@ pub mod tests {
 
         assert_eq!(
             first["note"],
-            json!(format!("{NOTE_WITHOUT_A_HOST}. {sentence}"))
+            json!(format!(
+                "{NOTE_WITHOUT_A_HOST}. {NOTHING_TAKES_UP_MESSAGES} {sentence}"
+            ))
         );
         assert_eq!(
             second,
-            json!({ "you": "amy", "here": [], "note": sentence })
+            json!({
+                "you": "amy",
+                "here": [],
+                "attached": false,
+                "note": format!("{NOTHING_TAKES_UP_MESSAGES} {sentence}")
+            })
         );
         assert_eq!(
             refused,
             json!({ "code": "card_refused", "message": format!("{sentence} Nothing was changed.") })
         );
-        assert_eq!(mended, json!({ "you": "amy", "here": [] }));
+        assert_eq!(mended, read_by_nobody(&json!({ "you": "amy", "here": [] })));
     }
 
     #[tokio::test]
@@ -7058,14 +7113,17 @@ pub mod tests {
         let here = json!([{ "name": "bob", "description": BOB_DESCRIPTION }]);
         assert_eq!(
             unattached,
-            json!({
+            read_by_nobody(&json!({
                 "you": "amy",
                 "here": here,
                 "not_attached": ["bob"],
-                "note": "a member under `not_attached` reads its messages only when it next looks"
-            })
+                "note": NOTE_ON_THE_UNATTACHED
+            }))
         );
-        assert_eq!(attached, json!({ "you": "amy", "here": here }));
+        assert_eq!(
+            attached,
+            read_by_nobody(&json!({ "you": "amy", "here": here }))
+        );
     }
 
     #[tokio::test]
@@ -7295,7 +7353,7 @@ pub mod tests {
             })
         );
         assert_eq!(away, json!({ "away": [] }));
-        assert_eq!(here, json!({ "you": "amy", "here": [] }));
+        assert_eq!(here, read_by_nobody(&json!({ "you": "amy", "here": [] })));
     }
 
     #[test]
@@ -7317,8 +7375,8 @@ pub mod tests {
             anna,
         ];
 
-        let here = members_here(&you, &[], away.len(), None);
-        let nobody_away = members_here(&you, &[], 0, None);
+        let here = members_here(&you, &[], away.len(), None, None);
+        let nobody_away = members_here(&you, &[], 0, None, None);
         let named = members_away(away);
 
         assert_eq!(
@@ -7348,8 +7406,8 @@ pub mod tests {
         ben_unattached.attached = false;
         let refusal = || refusal_of_a_blank_card("/cards/amy.card.md".into());
         let sentence = refusal().to_string();
-        let alone = members_here(&you, &[], 0, Some(refusal()));
-        let beside_others = members_here(&you, &[ben_unattached], 0, Some(refusal()));
+        let alone = members_here(&you, &[], 0, Some(refusal()), None);
+        let beside_others = members_here(&you, &[ben_unattached], 0, Some(refusal()), None);
         let beside_others =
             read_by_an_agent(
                 beside_others.noting(Notes::from_iter([Note::NetworkWithoutAHost {
@@ -7387,7 +7445,10 @@ pub mod tests {
         assert_eq!(told["name"], json!("bob"));
         assert_eq!(told["description"], json!(BOB_DESCRIPTION));
         assert_eq!(told.get("attached"), None, "{told}");
-        assert_eq!(listed, json!({ "you": "amy", "here": [], "away": 1 }));
+        assert_eq!(
+            listed,
+            read_by_nobody(&json!({ "you": "amy", "here": [], "away": 1 }))
+        );
     }
 
     /// The system's clock, read as many milliseconds ahead as the test says at each reading.
@@ -8113,7 +8174,10 @@ pub mod tests {
         let everyone = amy.answer("peers", json!({})).await;
         let one = amy.answer("peers", json!({ "name": "zed" })).await;
 
-        assert_eq!(everyone, json!({ "you": "amy", "here": [], "away": 1 }));
+        assert_eq!(
+            everyone,
+            read_by_nobody(&json!({ "you": "amy", "here": [], "away": 1 }))
+        );
         assert_eq!(one["status"], json!("unreachable"), "{one}");
         assert_eq!(one.get("path"), None, "{one}");
         assert_eq!(one.get("attached"), None, "{one}");
@@ -8713,7 +8777,10 @@ pub mod tests {
         assert_eq!(
             answers,
             vec![
-                ("peers", json!({ "you": "amy", "here": [] })),
+                (
+                    "peers",
+                    read_by_nobody(&json!({ "you": "amy", "here": [] }))
+                ),
                 ("send", json!("name_unknown")),
                 (
                     "broadcast",
@@ -8728,7 +8795,7 @@ pub mod tests {
                 ("unknown_tool", json!("bad_request")),
                 (
                     "join",
-                    json!({ "joined": "amy", "note": NOTE_WITHOUT_A_HOST })
+                    read_by_nobody(&json!({ "joined": "amy", "note": NOTE_WITHOUT_A_HOST }))
                 ),
             ]
         );
@@ -8962,8 +9029,8 @@ pub mod tests {
                     later
                 }
             );
-            assert_eq!(amy_joined, json!({ "joined": "amy" }));
-            assert_eq!(bob_joined, json!({ "joined": "bob" }));
+            assert_eq!(amy_joined, read_by_nobody(&json!({ "joined": "amy" })));
+            assert_eq!(bob_joined, read_by_nobody(&json!({ "joined": "bob" })));
             amy.peer_listed_within("bob", PEER_LISTED_WITHIN).await;
             bob.peer_listed_within("amy", PEER_LISTED_WITHIN).await;
             Self {
@@ -9184,7 +9251,7 @@ pub mod tests {
         );
         let joined_again = amy.answer("join", json!({ "name": "amy" })).await;
 
-        assert_eq!(bob_joined, json!({ "joined": "bob" }));
+        assert_eq!(bob_joined, read_by_nobody(&json!({ "joined": "bob" })));
         assert_eq!(joined["isError"], json!(true));
         assert_eq!(
             [json_of(&joined), joined_again],
@@ -9215,7 +9282,7 @@ pub mod tests {
                     .await;
             }
         );
-        assert_eq!(bob_joined, json!({ "joined": "amy" }));
+        assert_eq!(bob_joined, read_by_nobody(&json!({ "joined": "amy" })));
         answers
     }
 
@@ -9379,11 +9446,11 @@ pub mod tests {
                 "{tool} {arguments}"
             );
         }
-        assert_eq!(linked, json!({ "joined": "amy" }));
+        assert_eq!(linked, read_by_nobody(&json!({ "joined": "amy" })));
         assert_eq!(
             before["note"],
             json!(format!(
-                "{NOTE_ON_THE_UNATTACHED}. {}",
+                "{NOTE_ON_THE_UNATTACHED}. {NOTHING_TAKES_UP_MESSAGES} {}",
                 refusal_of_a_blank_card(shown)
             ))
         );
@@ -9427,8 +9494,8 @@ pub mod tests {
                     later
                 }
             );
-            assert_eq!(amy_joined, json!({ "joined": "amy" }));
-            assert_eq!(bob_joined, json!({ "joined": "bob" }));
+            assert_eq!(amy_joined, read_by_nobody(&json!({ "joined": "amy" })));
+            assert_eq!(bob_joined, read_by_nobody(&json!({ "joined": "bob" })));
             Self {
                 server,
                 reachable_amy: meeting.session_of(AMY_SEED),
@@ -9516,7 +9583,7 @@ pub mod tests {
             assert_eq!(own_card_refused(), None, "{tool:?}");
         }
         told_by(&server, "inbox", json!({})).await;
-        assert_eq!(linked, json!({ "joined": "amy" }));
+        assert_eq!(linked, read_by_nobody(&json!({ "joined": "amy" })));
         assert_eq!(own_card_refused(), Some(refusal_of_a_blank_card(card)));
     }
 

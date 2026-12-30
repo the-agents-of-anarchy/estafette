@@ -337,6 +337,11 @@ impl InboxSocket {
         Attached::watching(self.shared.clients.subscribe())
     }
 
+    /// That no client is attached now, where none is.
+    pub(crate) fn not_attached(&self) -> Option<NotAttached> {
+        self.shared.not_attached()
+    }
+
     /// Has the clients that ask whose this socket's server is told by the server, the first one given staying.
     pub(crate) fn tell_whose_by(&self, server: &Arc<impl TellsWhose + 'static>) {
         let server = Arc::downgrade(server);

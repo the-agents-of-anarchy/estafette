@@ -7,7 +7,10 @@ use crate::no_key_handed::NO_KEY_HANDED;
 use crate::runtime_directory_without_locks::runtime_directory_without_locks_in;
 
 /// What a session of the network `handed`, whose host nobody runs, is told as it joins.
-const NOTE_OF_ITS_JOIN: &str = "no host of this network answers this session, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; `estafette doctor handed` in a shell tells more. You will be another member after a restart.";
+const NOTE_OF_ITS_JOIN: &str = "no host of this network answers this session, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; `estafette doctor handed` in a shell tells more. Nothing takes up your messages here: read `inbox` whenever you pause. You will be another member after a restart.";
+/// What each later list of the session says, whose messages no client takes up.
+const NOTE_OF_A_LIST: &str =
+    "Nothing takes up your messages here: read `inbox` whenever you pause.";
 
 /// A home whose user may not write where the network's file belongs, with the invitation in the environment.
 pub fn home_that_keeps_no_network(tag: &str) -> Home {
@@ -32,7 +35,7 @@ fn joins_with_and_without_new_under_a_name_nobody_kept_makes_no_file_and_is_told
 
         assert_eq!(
             joined,
-            json!({"joined": "anna", "note": NOTE_OF_ITS_JOIN}),
+            json!({"joined": "anna", "attached": false, "note": NOTE_OF_ITS_JOIN}),
             "{asked}"
         );
         assert_eq!(home.paths(), before, "{asked}");
@@ -88,7 +91,10 @@ fn answers_a_second_join_of_its_name_as_the_first_refuses_another_name_and_tells
     assert_eq!(joined["note"], json!(NOTE_OF_ITS_JOIN));
     assert_eq!(again, joined);
     assert_eq!(second, told_to_go_on_as_anna());
-    assert_eq!(listed, json!({"you": "anna", "here": []}));
+    assert_eq!(
+        listed,
+        json!({"you": "anna", "here": [], "attached": false, "note": NOTE_OF_A_LIST})
+    );
     assert_eq!(read, json!({"messages": []}));
 }
 
@@ -104,9 +110,12 @@ fn started_with_its_name_joins_under_it_and_is_told_in_its_first_answer_alone_th
 
     assert_eq!(
         first,
-        json!({"you": "anna", "here": [], "note": NOTE_OF_ITS_JOIN})
+        json!({"you": "anna", "here": [], "attached": false, "note": NOTE_OF_ITS_JOIN})
     );
-    assert_eq!(second, json!({"you": "anna", "here": []}));
+    assert_eq!(
+        second,
+        json!({"you": "anna", "here": [], "attached": false, "note": NOTE_OF_A_LIST})
+    );
 }
 
 /// The nodes that sessions of this home joined as, in no order.

@@ -82,7 +82,8 @@ fn passes_over_each_line_that_is_no_key_and_takes_its_neighbors() {
 fn is_told_at_its_join_that_only_sessions_that_ask_the_same_keeper_here_can_meet_it() {
     let joined = json!({
         "joined": "anna",
-        "note": "this network names no host: only sessions that ask the same keeper here can meet you. To meet others, a person joins their network by its invitation, or gives this one a host; once a host is added, every session of this network must be started again"
+        "attached": false,
+        "note": "this network names no host: only sessions that ask the same keeper here can meet you. To meet others, a person joins their network by its invitation, or gives this one a host; once a host is added, every session of this network must be started again. Nothing takes up your messages here: read `inbox` whenever you pause."
     });
     let kept = Home::empty("note-kept");
     let handed = Home::empty("note-handed").with_a_key_that_nobody_keeps();

@@ -1,4 +1,4 @@
-//! A session that tells the clients of its inbox socket as whom it has joined, for which session it runs and in which network, points 1, 2, 4 and 4a of spec/the-server-says-as-whom-and-for-whom.md, through the shipped binary.
+//! A session that tells the clients of its inbox socket as whom it has joined, for which session it runs and whether anybody takes up its messages, points 1, 2, 4, 4a and 8 of spec/the-server-says-as-whom-and-for-whom.md, through the shipped binary.
 
 use std::iter;
 
@@ -19,6 +19,8 @@ const MARK: &str = "window-7f3a";
 const LONGEST_MARK: usize = 128;
 const JOIN_FIRST: &str = "Join first, with the name you were given.";
 const SESSION_ENDING: &str = "This session is ending, so nothing was done. Once the server is started again, a new session joins by `join` with the same name.";
+const NOBODY_TAKES_UP_MESSAGES: &str =
+    "Nothing takes up your messages here: read `inbox` whenever you pause.";
 /// What a session is told of a variable that holds no mark.
 const NO_MARK: &str = "ESTAFETTE_SESSION holds no mark of a session, which is 1 to 128 characters from `!` to `~`, so it is not shown; start this server with another one, or without the variable";
 
@@ -362,6 +364,48 @@ fn tells_its_mark_to_no_member_no_answer_no_trace_no_line_and_no_program_it_star
     told.push(seen);
     for told in told {
         assert!(!told.contains(MARK), "{told}");
+    }
+}
+
+#[test]
+fn whose_messages_nobody_takes_up_is_told_so_by_join_and_by_peers_without_a_name_alone() {
+    let home = Home::empty("whose-unread");
+    let mut ben = home.start_session("ben", &[]);
+    ben.take_part_as("ben");
+    let mut anna = home.start_session("anna", &[]);
+    anna.shake_hands();
+
+    let joined = anna.call("join", &json!({"name": "anna", "new": true}));
+    anna.wait_until_here("ben");
+    let listed = anna.call("peers", &json!({}));
+    let others = [
+        anna.call("peers", &json!({"away": true})),
+        anna.call("peers", &json!({"name": "ben"})),
+        anna.call("send", &json!({"to": "ben", "message": "hi"})),
+        anna.call("broadcast", &json!({"to": ["ben"], "message": "hi"})),
+        anna.call("inbox", &json!({})),
+    ];
+    let mut client = home.follower_of(&anna);
+    client.next_line().unwrap();
+    let joined_beside_a_client = anna.call("join", &json!({"name": "anna"}));
+    let listed_beside_a_client = anna.call("peers", &json!({}));
+
+    for (alone, beside_a_client) in [
+        (joined, joined_beside_a_client),
+        (listed, listed_beside_a_client),
+    ] {
+        let mut told = beside_a_client.clone();
+        told["attached"] = json!(false);
+        told["note"] = json!(format!(
+            "{}. {NOBODY_TAKES_UP_MESSAGES}",
+            beside_a_client["note"].as_str().unwrap()
+        ));
+        assert_eq!(beside_a_client.get("attached"), None, "{beside_a_client}");
+        assert_eq!(alone, told);
+    }
+    for other in others {
+        let is_silent = !other.to_string().contains(NOBODY_TAKES_UP_MESSAGES);
+        assert!(call_succeeded(&other) && is_silent, "{other}");
     }
 }
 

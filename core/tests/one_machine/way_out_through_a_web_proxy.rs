@@ -81,6 +81,9 @@ const ANSWERED_FIELD: &str = "answered";
 const DIRECT_PATH_WITHIN: Duration = Duration::from_secs(20);
 /// The join timeout of spec 3.14 (5000 ms), the close of the old endpoint (at most 5000 ms) and the look at the relays (3000 ms), with slack.
 const PROBED_WITHIN: Duration = Duration::from_secs(30);
+/// The note of a join that meets the others, in a session whose messages no client takes up.
+const NOTHING_TAKES_UP_MESSAGES: &str =
+    "Nothing takes up your messages here: read `inbox` whenever you pause.";
 /// The exit code of a usage error (spec 3.13).
 const USAGE_ERROR_EXIT_CODE: i32 = 2;
 /// The variable that names a file of certificate authorities, and the name of that file on the machine.
@@ -1234,7 +1237,10 @@ fn told_at_a_refusal_decision_13_a_session_that_met_nobody_says_that_no_host_ans
 
     assert!(call_succeeded(&claimed_alone), "{claimed_alone}");
     let no_host_answers = told_that_no_host_answers();
-    assert_eq!(claimed_alone["note"], json!(no_host_answers));
+    assert_eq!(
+        claimed_alone["note"],
+        json!(format!("{no_host_answers}. {NOTHING_TAKES_UP_MESSAGES}"))
+    );
     let alone = name_unknown(&format!("Nothing was sent: {no_host_answers}."));
     assert_eq!(refused_alone, [alone.clone(), alone]);
     let not_listed = name_unknown(NO_PRESENT_MEMBER);
@@ -1242,8 +1248,7 @@ fn told_at_a_refusal_decision_13_a_session_that_met_nobody_says_that_no_host_ans
         refused_beside_its_host,
         [not_listed.clone(), not_listed.clone()]
     );
-    let fields_of_bobs_claim: Vec<&String> = bob_claimed.as_object().unwrap().keys().collect();
-    assert_eq!(fields_of_bobs_claim, ["joined"]);
+    assert_eq!(bob_claimed["note"], json!(NOTHING_TAKES_UP_MESSAGES));
     assert!(call_succeeded(&sent), "{sent}");
     assert_eq!(refused_once_met, [not_listed.clone(), not_listed]);
 }
@@ -1277,7 +1282,7 @@ fn told_at_a_refusal_decision_13_a_session_with_no_neighbor_and_no_member_met_ke
     );
     assert_eq!(neighbors_gained, 0);
     assert!(call_succeeded(&claimed), "{claimed}");
-    assert_eq!(claimed.get("note"), None, "{claimed}");
+    assert_eq!(claimed["note"], json!(NOTHING_TAKES_UP_MESSAGES));
     let not_listed = name_unknown(NO_PRESENT_MEMBER);
     assert_eq!(refused, [not_listed.clone(), not_listed]);
 }
