@@ -197,8 +197,17 @@ the_person_says_which_network_to_serve() {
   [ -n "${ESTAFETTE_NETWORK:-}" ] || holds_more_than_blanks "${ESTAFETTE_INVITATION:-}"
 }
 
+network_the_person_leads_to() {
+  if [ -n "${ESTAFETTE_NETWORK:-}" ]; then printf '%s' "$ESTAFETTE_NETWORK"; elif holds_more_than_blanks "${ESTAFETTE_INVITATION:-}"; then said_of network "$1"; fi
+}
+
+the_person_leads_the_member_to_another_network() {
+  kept_network=$(network_in_record "$1") network_led_to=$(network_the_person_leads_to "$3")
+  [ -n "$kept_network" ] && [ -n "$network_led_to" ] && [ "$kept_network" != "$network_led_to" ] && the_record_is_of_the_key_at_hand "$1" && { [ -z "$2" ] || [ "$2" = "$(name_in_record "$1")" ]; }
+}
+
 name_for_the_server() {
-  name_kept_for_the_key_at_hand "$CLAUDE_CODE_SESSION_ID"
+  the_person_leads_the_member_to_another_network "$(kept_record_of "$CLAUDE_CODE_SESSION_ID")" '' '' || name_kept_for_the_key_at_hand "$CLAUDE_CODE_SESSION_ID"
 }
 
 network_for_the_server() {
@@ -316,10 +325,6 @@ said_of() {
 name_the_server_goes_by() {
   goes_by=$(said_of joined "$1")
   printf '%s' "${goes_by:-$(said_of joining "$1")}"
-}
-
-network_to_know_the_server_by() {
-  the_person_says_which_network_to_serve || said_of network "$1"
 }
 
 the_session_was_kept_as() {
@@ -471,6 +476,13 @@ tell_of_a_conversation_kept_for_another_key() {
   fi
 }
 
+tell_a_session_that_the_person_leads_it_to_another_network() {
+  variable=ESTAFETTE_NETWORK
+  [ -n "${ESTAFETTE_NETWORK:-}" ] || variable=ESTAFETTE_INVITATION
+  printf 'This conversation was `%s` in the network `%s`, and `%s` leads this Claude Code to the network `%s`, where `%s` is another member; call `join` or `send` here only if the user wants you to be that one; else ask the user to start Claude Code without that variable.\n' \
+    "$1" "$(network_in_record "$(kept_record_of "$CLAUDE_CODE_SESSION_ID")")" "$variable" "$2" "$1"
+}
+
 tell_a_named_session_to_join_as() {
   printf 'Other agents reach this session once you call the estafette tool `join` with the name `%s`.\n' "$1"
 }
@@ -513,7 +525,9 @@ column_by_what_the_server_says() {
     printf 'of-another-key'
   elif [ -z "$name$2" ]; then
     printf 'never-joined'
-  elif ! the_session_was_kept_as "$1" "${2:-$name}" "$(network_to_know_the_server_by "$3")"; then
+  elif the_person_leads_the_member_to_another_network "$1" "$2" "$3"; then
+    printf 'led-elsewhere'
+  elif ! the_session_was_kept_as "$1" "${2:-$name}" "$(said_of network "$3")"; then
     printf 'another'
   elif [ -n "$(said_of joined "$3")" ]; then
     column_by_whether_messages_are_shown "$(said_of attached "$3")"
@@ -581,6 +595,7 @@ what_a_session_is_told() {
   'compaction unanswered') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" ;;
   *' of-another-key') tell_of_a_conversation_kept_for_another_key "${moment_and_column%% *}" "$name" "$name_of_the_server" ;;
   'fork '*) print_as_one_line "$that_the_conversation_goes_on_in_a_new_session" ;;
+  *' led-elsewhere') tell_a_session_that_the_person_leads_it_to_another_network "$name" "$network_of_the_server" ;;
   *' another') tell_a_session_that_the_server_is_anothers "$name" "$name_of_the_server" "$network_of_the_server" ;;
   *' not-joined') tell_a_named_session_that_it_is_in_no_network "$name" "$what_keeps_it_out" ;;
   esac
@@ -601,7 +616,8 @@ tell_by_what_the_server_of_claude_code_says() {
   if [ "$1 $column" = 'entry unanswered' ] && the_server_of_claude_code_was_given_no_name "$2"; then
     column=not-joined
   fi
-  what_a_session_is_told "$1" "$column" "$(name_in_record "$record")" "$4" "$(said_of network "$3")" \
+  network=$(said_of network "$3")
+  what_a_session_is_told "$1" "$column" "$(name_in_record "$record")" "$4" "${network:-$(network_the_person_leads_to "$3")}" \
     "$(what_keeps_the_kept_name_out_of_the_server_of_claude_code "$record" "$2" "$3")" ''
 }
 
@@ -612,7 +628,7 @@ the_starting_bridge_tells_what_becomes_of_the_name() {
 
 an_answered_join_is_of_this_sessions_member() {
   [ "$2" != "$(name_of_the_server_of_claude_code "$1")" ] || the_server_of_claude_code_runs_for "$1" "$CLAUDE_CODE_SESSION_ID" ||
-    the_session_was_kept_as "$3" "$2" "$(network_to_know_the_server_by "$4")"
+    the_session_was_kept_as "$3" "$2" "$(said_of network "$4")" || the_person_leads_the_member_to_another_network "$3" "$2" "$4"
 }
 
 text_of_a_json_string_then_a_full_stop() {
@@ -732,13 +748,17 @@ enter-a-session)
     ! session_starts_by "$input_of_the_hook" clear || tell_why_no_server_starts
     exit 0
   fi
-  if [ -z "$left" ] && the_starting_bridge_tells_what_becomes_of_the_name "$2"; then exit 0; fi
+  record=$(kept_record_of "$CLAUDE_CODE_SESSION_ID")
+  if [ -z "$left" ] && the_starting_bridge_tells_what_becomes_of_the_name "$2" && ! holds_more_than_blanks "${ESTAFETTE_INVITATION:-}"; then exit 0; fi
   said=
   if [ -n "$left" ] || [ -z "$(name_kept_for_another_key "$CLAUDE_CODE_SESSION_ID")" ]; then
     said=$(what_the_server_of_claude_code_says "$2")
   fi
   name_of_the_server=$(name_the_server_goes_by "$said")
-  if [ -z "$left" ] && [ -n "$name_of_the_server" ]; then exit 0; fi
+  if [ -z "$left" ] && ! the_person_leads_the_member_to_another_network "$record" "$name_of_the_server" "$said" &&
+    { [ -n "$name_of_the_server" ] || the_starting_bridge_tells_what_becomes_of_the_name "$2"; }; then
+    exit 0
+  fi
   if session_starts_by "$input_of_the_hook" fork; then
     [ -n "$said" ] || name_of_the_server=$(name_of_the_server_of_claude_code "$2")
     if [ -z "$name_of_the_server" ] && the_forked_conversation_may_be_of_a_member "$left"; then moment=fork; fi
