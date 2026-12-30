@@ -122,6 +122,34 @@ pub struct NetworkToJoin {
     pub read_registry_keys: Option<ReadRegistryKeys>,
 }
 
+/// What ends the refusal of a join.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndedBy {
+    /// A later `join`, at which this server looks anew.
+    ALaterJoin,
+    /// A server started anew once the cause is put right, since this one looked at it once.
+    AServerStartedAnew,
+    /// A server started with another variable, since this one has read its own.
+    AnotherVariable,
+    /// What the refusal itself tells whole.
+    WhatItSaysItself,
+}
+
+impl EndedBy {
+    /// The sentence that tells it after the refusal, none where nothing is left to tell.
+    pub(crate) const fn last_sentence(self) -> Option<&'static str> {
+        match self {
+            Self::AServerStartedAnew => Some(
+                "Once that is put right, this server has to be started again, since it does not look a second time.",
+            ),
+            Self::AnotherVariable => Some(
+                "This server reads its variables once, as it starts: a changed one counts only when it is started again.",
+            ),
+            Self::ALaterJoin | Self::WhatItSaysItself => None,
+        }
+    }
+}
+
 /// What keeps a session out of every network, whatever name its agent asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeptOut {
@@ -137,8 +165,8 @@ pub enum KeptOut {
     NetworkHeld { told: String },
     /// The keeper gave neither what it was asked for nor a refusal.
     KeeperFailed(KeeperFailure),
-    /// This process lacks what every join needs, for the cause.
-    CannotJoin { cause: String },
+    /// This process lacks what every join needs, for the cause, with what ends it.
+    CannotJoin { cause: String, ended_by: EndedBy },
 }
 
 impl KeptOut {
@@ -162,7 +190,7 @@ impl fmt::Display for KeptOut {
             Self::NothingHandedOver => formatter.write_str(NO_NETWORK_HANDED_OVER),
             Self::NetworkRefused { told } | Self::NetworkHeld { told } => formatter.write_str(told),
             Self::KeeperFailed(failure) => failure.fmt(formatter),
-            Self::NoNetwork { cause } | Self::CannotJoin { cause } => {
+            Self::NoNetwork { cause } | Self::CannotJoin { cause, .. } => {
                 formatter.write_str(&did_not_join_message(cause))
             }
         }

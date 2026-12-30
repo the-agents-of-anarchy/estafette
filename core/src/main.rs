@@ -53,7 +53,7 @@ use estafette::handle::Handle;
 use estafette::inbox::socket::{InboxSocket, InboxSocketError, OperatingSystemProcessTable};
 use estafette::inbox::whose::{SessionMark, SessionMarkInvalid};
 use estafette::keeper::Keeper;
-use estafette::mcp::{self, EndedBy, ServerEffects, SessionKeptOut};
+use estafette::mcp::{self, ServerEffects, SessionKeptOut};
 use estafette::net::direct::HeldConnections;
 use estafette::net::endpoint::{GateFailure, NodeEndpoint, TransportRecord};
 use estafette::net::placement::{EndpointNotBound, EndpointPlacement};
@@ -66,7 +66,8 @@ use estafette::session_keys::{
     WayToAName,
 };
 use estafette::session_start::{
-    AskForTheNetwork, KeptOut, MemberKeySource, NetworkToJoin, SessionNetwork, SessionStart,
+    AskForTheNetwork, EndedBy, KeptOut, MemberKeySource, NetworkToJoin, SessionNetwork,
+    SessionStart,
 };
 use estafette::trace::iroh_lines::{self, IrohLinesRefused};
 use estafette::trace::{
@@ -339,26 +340,31 @@ impl CommandLineFailure {
         }
     }
 
-    /// What ends this where it keeps every session of `estafette mcp` out.
-    const fn ended_by(&self) -> EndedBy {
-        match self {
-            Self::FlagsWithoutAHost(_)
-            | Self::NoNetworkHandedOver(NoNetworkHandedOver::Keeper(_)) => EndedBy::ALaterJoin,
-            Self::MisplacedSecretLine(_)
-            | Self::WebProxy(_)
-            | Self::HandedKey(_)
-            | Self::NoNetworkHandedOver(
-                NoNetworkHandedOver::ByNobody(_) | NoNetworkHandedOver::Invitation(_),
-            ) => EndedBy::AnotherVariable,
-            Self::SessionMark(_) => EndedBy::AnotherVariableAsTheCauseSays,
+    /// What keeps every session of `estafette mcp` out where this stops it, with what ends it.
+    fn keeping_out(self) -> KeptOut {
+        let ended_by = match self {
+            Self::HandedKey(invalid) => return KeptOut::KeyInvalid(invalid),
+            Self::NoNetworkHandedOver(NoNetworkHandedOver::ByNobody(_)) => {
+                return KeptOut::NothingHandedOver;
+            }
+            Self::NoNetworkHandedOver(NoNetworkHandedOver::Keeper(refusal)) => {
+                return refusal.into();
+            }
+            Self::NoNetworkHandedOver(NoNetworkHandedOver::Invitation(_)) => {
+                return KeptOut::NoNetwork {
+                    cause: self.to_string(),
+                };
+            }
+            Self::MisplacedSecretLine(_) | Self::WebProxy(_) => EndedBy::AnotherVariable,
+            Self::FlagsWithoutAHost(_) => EndedBy::ALaterJoin,
+            Self::SessionMark(_) | Self::ThreadRefused => EndedBy::WhatItSaysItself,
             Self::Directories(_)
             | Self::ProcessUser(_)
             | Self::ClockBeforeUnixEpoch
             | Self::Gone(_)
-            | Self::KeyNotPrinted(_)
             | Self::NetworkNotPrinted(_)
+            | Self::KeyNotPrinted(_)
             | Self::Runtime(_)
-            | Self::ThreadRefused
             | Self::InboxSocket(_)
             | Self::KeyLockNotMade(_)
             | Self::Observer(_)
@@ -369,46 +375,10 @@ impl CommandLineFailure {
             | Self::IrohLines(_) => EndedBy::AServerStartedAnew,
             #[cfg(feature = "relay")]
             Self::Infrastructure(_) | Self::HostNotPlaced(_) => EndedBy::AServerStartedAnew,
-        }
-    }
-
-    /// What keeps every session of `estafette mcp` out where this stops it.
-    fn keeping_out(self) -> KeptOut {
-        match self {
-            Self::HandedKey(invalid) => KeptOut::KeyInvalid(invalid),
-            Self::NoNetworkHandedOver(NoNetworkHandedOver::ByNobody(_)) => {
-                KeptOut::NothingHandedOver
-            }
-            Self::NoNetworkHandedOver(NoNetworkHandedOver::Keeper(refusal)) => refusal.into(),
-            Self::NoNetworkHandedOver(NoNetworkHandedOver::Invitation(_)) => KeptOut::NoNetwork {
-                cause: self.to_string(),
-            },
-            Self::Directories(_)
-            | Self::ProcessUser(_)
-            | Self::MisplacedSecretLine(_)
-            | Self::WebProxy(_)
-            | Self::ClockBeforeUnixEpoch
-            | Self::Gone(_)
-            | Self::NetworkNotPrinted(_)
-            | Self::KeyNotPrinted(_)
-            | Self::FlagsWithoutAHost(_)
-            | Self::SessionMark(_)
-            | Self::Runtime(_)
-            | Self::ThreadRefused
-            | Self::InboxSocket(_)
-            | Self::KeyLockNotMade(_)
-            | Self::Observer(_)
-            | Self::SignalNotHeard { .. }
-            | Self::Doctor(_)
-            | Self::RelayTrust(_)
-            | Self::Trace(_)
-            | Self::IrohLines(_) => KeptOut::CannotJoin {
-                cause: self.to_string(),
-            },
-            #[cfg(feature = "relay")]
-            Self::Infrastructure(_) | Self::HostNotPlaced(_) => KeptOut::CannotJoin {
-                cause: self.to_string(),
-            },
+        };
+        KeptOut::CannotJoin {
+            cause: self.to_string(),
+            ended_by,
         }
     }
 }
@@ -1230,10 +1200,8 @@ fn serve_mcp(
         match session {
             Ok((start, effects)) => mcp::serve(input, output, signals, start, effects).await,
             Err(refused) => {
-                let ended_by = refused.ended_by();
                 let kept_out = SessionKeptOut::by(
                     refused.keeping_out(),
-                    ended_by,
                     name,
                     way_to_a_name,
                     mark,
@@ -2355,7 +2323,13 @@ mod tests {
         let refusal = unix_milliseconds_of(before).unwrap_err();
         assert!(matches!(refusal, CommandLineFailure::ClockBeforeUnixEpoch));
         assert!(refusal.to_string().starts_with("the system clock reads"));
-        assert_eq!(refusal.ended_by(), EndedBy::AServerStartedAnew);
+        assert!(matches!(
+            refusal.keeping_out(),
+            KeptOut::CannotJoin {
+                ended_by: EndedBy::AServerStartedAnew,
+                ..
+            }
+        ));
     }
 
     const PROPERTY_CASES: u64 = 200;

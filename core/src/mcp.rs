@@ -29,7 +29,6 @@ use tokio::time::Instant;
 use crate::argument_shown::shown_in_a_refusal;
 use crate::clock::{MonotonicClock, MonotonicTime, before_deadline, later_by, paused_for};
 use crate::config::{NetworkConfig, host_relay_url};
-pub use crate::errors::EndedBy;
 use crate::errors::{
     ASK_BEFORE_SENDING_AGAIN, DoctorCommand, ErrorCode, NOTHING_WAS_SENT, NoHostAnswers,
     PortNotLetGo,
@@ -314,7 +313,7 @@ impl Tools {
 
 /// A session that a cause keeps out for as long as this process runs, judged once.
 pub struct SessionKeptOut {
-    refusal: ErrorCode,
+    cause: KeptOut,
     was_met_by_a_join: watch::Sender<bool>,
     way_to_a_name: WayToAName,
     mark: Option<SessionMark>,
@@ -322,29 +321,27 @@ pub struct SessionKeptOut {
 }
 
 impl SessionKeptOut {
-    /// The session kept out by the cause until what ends it, whose join at the start is refused by it where the server was given a name.
+    /// The session kept out by the cause, whose join at the start is refused by it where the server was given a name.
     #[must_use]
     pub fn by(
         cause: KeptOut,
-        ended_by: EndedBy,
         name: Option<Handle>,
         way_to_a_name: WayToAName,
         mark: Option<SessionMark>,
         report: RunRecord,
     ) -> Self {
-        let refusal = ErrorCode::KeptOutFromTheStart { cause, ended_by };
         let was_met_by_a_join = watch::Sender::new(name.is_some());
         if let Some(name) = name {
             report(
                 ProcessEvent::JoinAtStartRefused {
                     name,
-                    code: refusal.clone(),
+                    code: told_that_it_is_kept_out(&cause),
                 }
                 .into(),
             );
         }
         Self {
-            refusal,
+            cause,
             was_met_by_a_join,
             way_to_a_name,
             mark,
@@ -359,14 +356,15 @@ impl SessionKeptOut {
             Ok(Call::Join(input)) => match handle_given_as(NAME_ARGUMENT, &input.name) {
                 Err(refusal) => refusal,
                 Ok(_name) => {
+                    let refusal = told_that_it_is_kept_out(&self.cause);
                     self.was_met_by_a_join.send_replace(true);
                     (self.report)(
                         ProcessEvent::ClaimRefused {
-                            code: self.refusal.clone(),
+                            code: refusal.clone(),
                         }
                         .into(),
                     );
-                    self.refusal.clone()
+                    refusal
                 }
             },
             Ok(
@@ -382,7 +380,7 @@ impl SessionKeptOut {
     /// What every call but one of `join` is told now.
     fn told_past_a_join(&self) -> ErrorCode {
         if *self.was_met_by_a_join.borrow() {
-            self.refusal.clone()
+            told_that_it_is_kept_out(&self.cause)
         } else {
             ErrorCode::NotJoined
         }
@@ -401,6 +399,11 @@ impl TellsWhose for SessionKeptOut {
     fn next_change(&self) -> NextChange {
         Box::pin(next_change_of(&self.was_met_by_a_join))
     }
+}
+
+/// What a session is told that the cause keeps out.
+fn told_that_it_is_kept_out(cause: &KeptOut) -> ErrorCode {
+    RefusedJoin::from(cause.clone()).into()
 }
 
 /// A call of a tool whose arguments match its inputs.
@@ -636,7 +639,6 @@ impl Server {
             | ErrorCode::KeeperStillFails { .. }
             | ErrorCode::NotJoinedAtStart { .. }
             | ErrorCode::JoinRefused(_)
-            | ErrorCode::KeptOutFromTheStart { .. }
             | ErrorCode::MemberUnknown
             | ErrorCode::OwnName
             | ErrorCode::SentToOneself

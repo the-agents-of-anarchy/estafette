@@ -7,7 +7,7 @@ use crate::keeper::KeeperFailure;
 use crate::net::placement::HeldPort;
 use crate::node::PORT_LET_GO_WITHIN;
 use crate::session_keys::{KeyLockNotMade, KeySource};
-use crate::session_start::{KEEPER_FAILED, KeptOut, did_not_join_message};
+use crate::session_start::{EndedBy, KEEPER_FAILED, KeptOut, did_not_join_message};
 use estafette_trace::KEY_VARIABLE;
 
 /// The code of a join that did not come about for want of something of this machine or of its network.
@@ -91,6 +91,37 @@ impl RefusedJoin {
             Self::ForLackOf(lack) => lack.code(),
         }
     }
+
+    /// What ends this refusal.
+    const fn ended_by(&self) -> EndedBy {
+        match self {
+            Self::NameInUse(
+                NameInUse::Here(KeySource::NotHanded) | NameInUse::AtTheKeeper { .. },
+            )
+            | Self::ForLackOf(
+                Lack::Network(
+                    KeptOut::NetworkRefused { .. }
+                    | KeptOut::NetworkHeld { .. }
+                    | KeptOut::KeeperFailed(_),
+                )
+                | Lack::Key(KeyNotHad::KeeperFailed(_))
+                | Lack::Member(NoMember::RefusedByTheKeeper { .. } | NoMember::NotMade { .. })
+                | Lack::Port(PortNotHad::NotLetGo(_))
+                | Lack::OpenNetwork { .. },
+            ) => EndedBy::ALaterJoin,
+            Self::ForLackOf(
+                Lack::Network(
+                    KeptOut::KeyInvalid(_) | KeptOut::NothingHandedOver | KeptOut::NoNetwork { .. },
+                )
+                | Lack::Key(KeyNotHad::LockNotMade(_)),
+            ) => EndedBy::AnotherVariable,
+            Self::NameInUse(NameInUse::Here(KeySource::Handed))
+            | Self::ForLackOf(Lack::Port(PortNotHad::HeldByAnother(_))) => {
+                EndedBy::WhatItSaysItself
+            }
+            Self::ForLackOf(Lack::Network(KeptOut::CannotJoin { ended_by, .. })) => *ended_by,
+        }
+    }
 }
 
 impl Lack {
@@ -132,7 +163,12 @@ impl fmt::Display for RefusedJoin {
         match self {
             Self::NameInUse(in_use) => in_use.fmt(formatter),
             Self::ForLackOf(lack) => lack.fmt(formatter),
-        }
+        }?;
+        self.ended_by()
+            .last_sentence()
+            .map_or(Ok(()), |last_sentence| {
+                write!(formatter, " {last_sentence}")
+            })
     }
 }
 

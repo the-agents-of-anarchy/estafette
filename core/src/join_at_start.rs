@@ -536,6 +536,7 @@ mod tests {
     use crate::net::placement::HeldPort;
     use crate::refused_join::{NoMember, PortNotHad};
     use crate::session_keys::HandedKeyInvalid;
+    use crate::session_start::EndedBy;
 
     const TOLD: &str = "The key of anna lies in the other safe.";
 
@@ -563,7 +564,11 @@ mod tests {
                 KeptOut::NetworkHeld { .. } => {
                     KeptOut::KeeperFailed(KeeperFailure::of_a_late_network()).into()
                 }
-                KeptOut::KeeperFailed(_) => KeptOut::CannotJoin { cause: told() }.into(),
+                KeptOut::KeeperFailed(_) => KeptOut::CannotJoin {
+                    cause: told(),
+                    ended_by: EndedBy::AServerStartedAnew,
+                }
+                .into(),
                 KeptOut::CannotJoin { .. } => {
                     KeyNotHad::KeeperFailed(KeeperFailure::of_a_late_network()).into()
                 }

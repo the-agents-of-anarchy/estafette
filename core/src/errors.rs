@@ -3,9 +3,9 @@ use crate::handle::{Handle, HandleError};
 use crate::join_at_start::{ASKS_FOR_A_NAME_FOR, NotHandedOver};
 use crate::keeper::Keeper;
 use crate::program::ESTAFETTE;
-use crate::refused_join::{KeyNotHad, Lack, RefusedJoin};
+use crate::refused_join::{Lack, RefusedJoin};
 use crate::session_keys::KeySource;
-use crate::session_start::{KEEPER_FAILED, KeptOut};
+use crate::session_start::KEEPER_FAILED;
 use crate::shown_card::CardRefused;
 use crate::wire::MESSAGE_BODY_LIMIT_BYTES;
 use serde::Serialize;
@@ -43,57 +43,6 @@ impl fmt::Display for PortNotLetGo {
     }
 }
 
-/// What ends a cause that keeps a session out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EndedBy {
-    /// A later `join`, at which this server looks at the cause again.
-    ALaterJoin,
-    /// A server started anew once the cause is put right, since this one looked at it once.
-    AServerStartedAnew,
-    /// A server started with another variable, since this one has read its own.
-    AnotherVariable,
-    /// A server started with another variable, as the words of the cause themselves say.
-    AnotherVariableAsTheCauseSays,
-}
-
-impl EndedBy {
-    /// What ends a refusal that a join met, which the next join looks at again.
-    const fn of(refusal: &RefusedJoin) -> Self {
-        match refusal {
-            RefusedJoin::ForLackOf(Lack::Key(KeyNotHad::LockNotMade(_))) => Self::AnotherVariable,
-            RefusedJoin::NameInUse(_)
-            | RefusedJoin::ForLackOf(
-                Lack::Network(_)
-                | Lack::Key(KeyNotHad::KeeperFailed(_))
-                | Lack::Member(_)
-                | Lack::Port(_)
-                | Lack::OpenNetwork { .. },
-            ) => Self::ALaterJoin,
-        }
-    }
-
-    /// The sentence that tells it after the cause, none where the cause leaves nothing to tell.
-    const fn last_sentence(self) -> Option<&'static str> {
-        match self {
-            Self::AServerStartedAnew => Some(
-                "Once that is put right, this server has to be started again, since it does not look a second time.",
-            ),
-            Self::AnotherVariable => Some(
-                "This server reads its variables once, as it starts: a changed one counts only when it is started again.",
-            ),
-            Self::ALaterJoin | Self::AnotherVariableAsTheCauseSays => None,
-        }
-    }
-
-    /// The cause with what ends it.
-    fn told_after(self, cause: &dyn fmt::Display) -> String {
-        self.last_sentence().map_or_else(
-            || cause.to_string(),
-            |last_sentence| format!("{cause} {last_sentence}"),
-        )
-    }
-}
-
 /// The closed list of failures a tool may report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ErrorCode {
@@ -123,11 +72,6 @@ pub enum ErrorCode {
     },
     /// A join was refused past the words of its call.
     JoinRefused(RefusedJoin),
-    /// The cause, looked at once as this server started, keeps every session of it out.
-    KeptOutFromTheStart {
-        cause: KeptOut,
-        ended_by: EndedBy,
-    },
     NameUnknown,
     /// This session knows no member of the name it was asked about.
     MemberUnknown,
@@ -251,7 +195,6 @@ impl ErrorCode {
             | Self::NameStillInUse { .. }
             | Self::NotJoinedAtStart { .. } => "not_joined",
             Self::JoinRefused(refusal) => refusal.code(),
-            Self::KeptOutFromTheStart { cause, .. } => cause.code(),
             Self::KeeperStillFails { .. } => KEEPER_FAILED,
             Self::NameUnknown | Self::MemberUnknown | Self::NoHostAnswers(_) => "name_unknown",
             Self::NameAmbiguous => "name_ambiguous",
@@ -300,7 +243,6 @@ impl ErrorCode {
             | Self::KeeperStillFails { .. }
             | Self::NotJoinedAtStart { .. }
             | Self::JoinRefused(_)
-            | Self::KeptOutFromTheStart { .. }
             | Self::NameUnknown
             | Self::MemberUnknown
             | Self::OwnName
@@ -347,8 +289,7 @@ impl ErrorCode {
                 "This session was started to join as {} and did not: {reason} `join` is open to you.",
                 name.as_str()
             )),
-            Self::JoinRefused(refusal) => Cow::Owned(EndedBy::of(refusal).told_after(refusal)),
-            Self::KeptOutFromTheStart { cause, ended_by } => Cow::Owned(ended_by.told_after(cause)),
+            Self::JoinRefused(refusal) => Cow::Owned(refusal.to_string()),
             Self::NameUnknown => {
                 Cow::Borrowed("No member here has that name. `peers` tells who is here.")
             }
