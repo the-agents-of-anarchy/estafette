@@ -44,11 +44,12 @@
     ],
     "SessionEnd": [
       {
-        "matcher": "clear|resume|logout|prompt_input_exit|bypass_permissions_disabled|other",
+        "matcher": "clear|resume",
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/estafette.sh\" note-the-session-left \"$PPID\""
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/estafette.sh\" leave-a-session \"$PPID\"",
+            "timeout": 10
           }
         ]
       }

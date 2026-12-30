@@ -948,7 +948,7 @@ const WAYS_OF_THE_PLUGIN_SCRIPT: [(&str, &str, &str); 9] = [
     (SERVER_WAY, SESSION, ""),
     ("enter-a-session", SESSION, r#"{"source":"resume"}"#),
     ("tell-of-messages-before-a-compaction", SESSION, ""),
-    ("note-the-session-left", SESSION, ""),
+    ("leave-a-session", SESSION, ""),
     (
         "enter-a-session",
         SESSION_AFTER_A_CLEAR,
@@ -5266,6 +5266,35 @@ fn claude_code_plugin_5_the_hook_at_a_join_is_given_a_time_limit() {
     assert_eq!(limits, [Some(LONGEST_WAIT_OF_A_SESSION_START_SECONDS)]);
 }
 
+/// Each hook that asks a server has a time limit, and the asking ends within it beside a server that is stopped.
+#[test]
+fn the_server_says_as_whom_10_a_look_ends_within_the_time_of_every_hook_that_makes_one_beside_a_server_that_is_silent()
+ {
+    let fixture = Fixture::new().unwrap();
+    let limits: Vec<Option<u64>> = [
+        ("SessionEnd", "clear"),
+        ("SessionEnd", "resume"),
+        (SESSION_START, "compact"),
+        (TOOL_SUCCEEDED, JOIN_TOOL),
+    ]
+    .iter()
+    .flat_map(|(event, told)| plugin_hooks(&fixture, event, told).unwrap())
+    .map(|hook| hook.seconds_waited_for)
+    .collect();
+    let _held_open = listening_as_a_server(&fixture).unwrap();
+    let began = Instant::now();
+
+    let (status, printed, said) = told_whose_is(std::process::id(), &fixture).unwrap();
+
+    let took = began.elapsed();
+    assert_eq!((status, printed.as_str()), (Some(1), ""), "{said}");
+    assert_eq!(limits, [Some(LONGEST_WAIT_OF_A_SESSION_START_SECONDS); 4]);
+    assert!(
+        took < Duration::from_secs(LONGEST_WAIT_OF_A_SESSION_START_SECONDS),
+        "the look took {took:?}"
+    );
+}
+
 /// What a session is told whose server speaks under another session's name.
 fn told_of_a_server_that_speaks_as(name: &str) -> String {
     format!(
@@ -8413,8 +8442,8 @@ fn one_plugin_a_harness_21_beside_an_ignored_key_no_server_starts_and_the_sessio
     );
 }
 
-/// The server's own inbox socket as this test process listens on it, answering each client with one line and closing.
-fn answering_as_a_server(fixture: &Fixture, line: &'static str) -> io::Result<()> {
+/// The inbox socket of a server as this test process listens on it.
+fn listening_as_a_server(fixture: &Fixture) -> io::Result<UnixListener> {
     let directory = runtime_directory_of(fixture)?;
     if !directory.exists() {
         fs::create_dir(&directory)?;
@@ -8423,8 +8452,12 @@ fn answering_as_a_server(fixture: &Fixture, line: &'static str) -> io::Result<()
             fs::Permissions::from_mode(PRIVATE_DIRECTORY_MODE),
         )?;
     }
-    let socket = directory.join(format!("{}.{INBOX_SOCKET_EXTENSION}", std::process::id()));
-    let listener = UnixListener::bind(socket)?;
+    UnixListener::bind(directory.join(format!("{}.{INBOX_SOCKET_EXTENSION}", std::process::id())))
+}
+
+/// Has this test process answer each client of a server's inbox socket with one line and close.
+fn answering_as_a_server(fixture: &Fixture, line: &'static str) -> io::Result<()> {
+    let listener = listening_as_a_server(fixture)?;
     thread::spawn(move || {
         for mut client in listener.incoming().map_while(Result::ok) {
             let mut asked = String::new();
@@ -8881,15 +8914,14 @@ fn the_server_says_as_whom_shown_5_a_session_whose_join_was_cut_by_escape_comes_
     assert_eq!(seen.who_is_here["you"], BENS_NAME, "{}", seen.who_is_here);
 }
 
-/// A `join` cut by Escape is known from the server as the person leaves Claude Code or its context is compacted too.
+/// A `join` cut by Escape is known from the server at a compaction and as its session is left, and nothing is written as Claude Code ends, where no server is there to ask.
 #[test]
-fn the_server_says_as_whom_5_a_join_cut_by_escape_is_kept_at_a_compaction_and_as_claude_code_ends()
-{
+fn the_server_says_as_whom_5_a_join_cut_by_escape_is_kept_at_a_compaction_and_as_its_session_is_left()
+ {
     for (moment, reason) in [
         (SESSION_START, "compact"),
-        ("SessionEnd", "prompt_input_exit"),
-        ("SessionEnd", "logout"),
-        ("SessionEnd", "other"),
+        ("SessionEnd", "clear"),
+        ("SessionEnd", "resume"),
     ] {
         let machine = PluginMachine::new().unwrap();
         machine.arguments_of_the_server_of(SESSION).unwrap();
@@ -8909,6 +8941,20 @@ fn the_server_says_as_whom_5_a_join_cut_by_escape_is_kept_at_a_compaction_and_as
             machine.arguments_of_the_server_of(SESSION).unwrap(),
             "mcp --name ben\n",
             "{moment} {reason}"
+        );
+    }
+    for exit in [
+        "logout",
+        "prompt_input_exit",
+        "bypass_permissions_disabled",
+        "other",
+    ] {
+        let fixture = Fixture::new().unwrap();
+        assert!(
+            plugin_hooks(&fixture, "SessionEnd", exit)
+                .unwrap()
+                .is_empty(),
+            "{exit}"
         );
     }
 }

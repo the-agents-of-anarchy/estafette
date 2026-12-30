@@ -673,7 +673,7 @@ keep-the-name-of-a-join)
   fi
   forget_sessions_claude_code_has_deleted "$input_of_the_hook" "$CLAUDE_CODE_SESSION_ID"
   ;;
-note-the-session-left)
+leave-a-session)
   keep_whole_or_not_at_all "$(session_left_file_of_claude_code "$2")" "$CLAUDE_CODE_SESSION_ID"
   keep_the_name_the_server_says_it_joined_by "$2" "$(what_the_server_of_claude_code_says "$2")"
   ;;
