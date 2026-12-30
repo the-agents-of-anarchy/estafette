@@ -5029,7 +5029,7 @@ impl Situation {
             (KeptName::Kept, Server::MuteAndGivenNoName)
                 if matches!(self.moment, Moment::Resumed) =>
             {
-                Column::NotJoined(None)
+                Column::AnothersServer
             }
             (
                 KeptName::Kept,
@@ -8284,7 +8284,7 @@ fn the_server_says_as_whom_12_a_conversation_taken_up_anew_waits_for_nothing_and
             Some(FOURTH_SESSION),
             "",
             Socket::Given,
-            told_to_join_as("anna"),
+            told_that_the_server_is_anothers(""),
         ),
         (
             kept_without_one,

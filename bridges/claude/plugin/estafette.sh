@@ -610,11 +610,15 @@ what_keeps_the_kept_name_out_of_the_server_of_claude_code() {
   ! the_session_was_kept_as "$1" "$(name_of_the_server_of_claude_code "$2")" '' || said_of kept-out "$3"
 }
 
+column_beside_a_mute_server_that_was_given_no_name() {
+  if [ -z "$(network_in_record "$1")" ] || the_person_says_which_network_to_serve; then printf 'not-joined'; else printf 'another'; fi
+}
+
 tell_by_what_the_server_of_claude_code_says() {
   record=$(kept_record_of "$CLAUDE_CODE_SESSION_ID")
   column=$(column_by_what_the_server_says "$record" "$4" "$3")
   if [ "$1 $column" = 'entry unanswered' ] && the_server_of_claude_code_was_given_no_name "$2"; then
-    column=not-joined
+    column=$(column_beside_a_mute_server_that_was_given_no_name "$record")
   fi
   network=$(said_of network "$3")
   what_a_session_is_told "$1" "$column" "$(name_in_record "$record")" "$4" "${network:-$(network_the_person_leads_to "$3")}" \
