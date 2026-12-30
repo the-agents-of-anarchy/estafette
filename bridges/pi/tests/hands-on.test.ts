@@ -213,7 +213,11 @@ for (const reason of ["new", "fork"] as const) {
   });
 }
 
-for (const [way, reason] of [["/new", "new"], ["/clone", "fork"]] as const) {
+for (const [way, reason, successor, shown] of [
+  ["/new", "new", () => new StandInPi(), []],
+  ["/clone", "fork", (left: StandInPi) => new StandInPi({ copiedFrom: left }), ["one", "two"]],
+  ["/resume of that very session", "resume", (left: StandInPi) => new StandInPi({ openedAgain: left, copiedFrom: left }), ["one", "two"]],
+] as const) {
   test(`messages that went on are not handed on again by ${way} in the session that was left, where the person still sees them`, async (t) => {
     const { scene, server } = await meeting(t);
     await shownInABrokenRun(scene, server, "one", "two");
@@ -225,9 +229,9 @@ for (const [way, reason] of [["/new", "new"], ["/clone", "fork"]] as const) {
     await scene.replaceSession("resume", new StandInPi({ openedAgain: left, copiedFrom: left }));
     await wantShown(scene, ["one", "two"], 0);
     const openedAgain = scene.pi;
-    await scene.replaceSession(reason, reason === "fork" ? new StandInPi({ copiedFrom: openedAgain }) : new StandInPi());
+    await scene.replaceSession(reason, successor(openedAgain));
 
-    await wantShown(scene, reason === "fork" ? ["one", "two"] : [], 0);
+    await wantShown(scene, [...shown], 0);
     assert.equal(notesOfHandingOn(openedAgain).length, 1);
   });
 }
