@@ -6696,23 +6696,32 @@ pub mod tests {
             "message": "Nothing was sent, since your own name is in `to`. Name other members alone; `peers` tells who is here."
         });
 
-        for (tool, to, told) in [
-            ("send", json!("amy"), own_name.clone()),
-            ("broadcast", json!(["bob", "amy"]), own_name),
+        for (tool, arguments, told) in [
+            (
+                "send",
+                json!({ "to": "amy", "message": MESSAGE_BODY }),
+                own_name.clone(),
+            ),
             (
                 "broadcast",
-                json!([]),
+                json!({ "to": ["bob", "amy"], "message": MESSAGE_BODY }),
+                own_name.clone(),
+            ),
+            (
+                "send_file",
+                json!({ "to": "amy", "path": "/nowhere/notes" }),
+                own_name,
+            ),
+            (
+                "broadcast",
+                json!({ "to": [], "message": MESSAGE_BODY }),
                 json!({
                     "code": "bad_request",
                     "message": "Nobody is named in `to`, so nothing was sent. Name at least one member; `peers` tells who is here."
                 }),
             ),
         ] {
-            assert_eq!(
-                amy.answer(tool, json!({ "to": to, "message": MESSAGE_BODY }))
-                    .await,
-                told
-            );
+            assert_eq!(amy.answer(tool, arguments).await, told, "{tool}");
         }
 
         assert_eq!(bob.answer("inbox", json!({})).await["messages"], json!([]));
