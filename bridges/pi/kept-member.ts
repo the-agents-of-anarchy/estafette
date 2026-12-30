@@ -37,10 +37,10 @@ interface CardAsked {
 
 type SessionRecord = Pick<SessionManager, "getEntries" | "getSessionId" | "getSessionFile">;
 
-/** A name of the conversation that is kept from the session: by another key, or since the person's environment leads to another network, with what that environment says, the network that the server serves and whether the server says that it has joined under the name. */
+/** A name of the conversation that is kept from the session: by another key, or since the person's environment leads to another network, with what that environment says, the network that the server serves and whether the conversation has joined under the name here: not yet, so that the former member is still kept, now by the server's word, or before. */
 export type KeptBack =
   | { readonly by: "key"; readonly member: Member }
-  | { readonly by: "network"; readonly member: Member; readonly person: KnownNetwork; readonly served: string | undefined; readonly hasJoinedHere: boolean };
+  | { readonly by: "network"; readonly member: Member; readonly person: KnownNetwork; readonly served: string | undefined; readonly joinedHere: "not yet" | "now" | "before" };
 
 /** What a session leaves to the one that takes its place, or to itself where it goes on: whom it has joined as, if it has, and the messages that go on and that its model has not answered, in their order. */
 export interface Left {
@@ -101,7 +101,8 @@ export class KeptMember {
     const served = this.#lastLine?.network;
     if (member === undefined || now?.name !== member.name) return undefined;
     if (member.network !== undefined && served === member.network) return undefined;
-    return { by: "network", member, person: this.#handed, served, hasJoinedHere: this.#joinedAs?.name === member.name };
+    const joinedHere = this.#joinedAs?.name === member.name ? "now" : isSameMember(now, member) ? "not yet" : "before";
+    return { by: "network", member, person: this.#handed, served, joinedHere };
   }
 
   /** Whether the session is in a network by the last that was heard: that its server was started under its name, what that server said, or a call of `join` that was answered. */

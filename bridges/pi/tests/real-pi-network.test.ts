@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { until } from "./bounded.ts";
 import { RealHome } from "./real-home.ts";
 import { commandOf, EVENT_WITHIN_MS, leaveUnanswered, type RealPi, STARTED_WITH_THE_KEEPER } from "./real-pi.ts";
+import { wayBackToldIn } from "./way-back.ts";
 
 const JOIN = "mcp__estafette__join";
 
@@ -134,6 +135,38 @@ test("ben of `office`, started again by --continue in a shell that names no netw
     assert.ok(!(await dave.here()).includes("ben"));
     await again.answers({ from: anna, to: "ben", body: "good that you are back" });
   });
+});
+
+/** What the model's last request holds that no person wrote. */
+function toldToTheModel({ model }: RealHome): string {
+  return model.requests.at(-1)!.messages.filter(({ role }) => role !== "user").map(({ text }) => text).join("\n");
+}
+
+test("ben of `team`, who has joined in `local`, is ben of `team` again once the person does what his model is told", async (t) => {
+  const home = await RealHome.of(t);
+  await home.typeToTheKeeper("network", "create", "team");
+  const first = home.startPi();
+  await first.call(JOIN, { name: "ben", new: true });
+  const file = await first.sessionFile();
+  await first.end();
+  await home.typeToTheKeeper("network", "create", "local");
+  const local = home.withVariables({ ESTAFETTE_NETWORK: "local" });
+  await local.typeToTheKeeper("create", "ben");
+  const inLocal = local.startPi("--session", file);
+  await inLocal.call(JOIN, { name: "ben" });
+  await inLocal.prompt("who am I here?");
+  const { variables, joinAs } = wayBackToldIn(toldToTheModel(home), undefined);
+  await inLocal.end();
+
+  const set = Object.entries(variables).filter((variable): variable is [string, string] => variable[1] !== undefined);
+  const again = home.withVariables(Object.fromEntries(set)).startPi("--session", file);
+  assert.ok(joinAs !== undefined);
+  assert.match(await again.call(JOIN, { name: joinAs }), /^{"joined":"ben"[,}]/);
+
+  const anna = await home.withVariables({ ESTAFETTE_NETWORK: "team" }).member("anna");
+  const dave = await local.member("dave");
+  await anna.hears("ben");
+  assert.ok(!(await dave.here()).includes("ben"));
 });
 
 test("a message that ben's server takes as he is joining stays his where the person then names `local`", async (t) => {

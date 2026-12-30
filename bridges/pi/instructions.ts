@@ -51,9 +51,9 @@ function whereThePersonLeads({ member: { name, network }, person, served }: LedA
   return `the shell of this pi now holds an \`${INVITATION_VARIABLE}\` that this conversation did not last join by, in whose network \`${name}\` may be another member`;
 }
 
-/** Words what a person does to be the member that the conversation was, naming the variable to leave out where it would keep an invitation from leading there. */
+/** Words how a person starts pi to lead to the former member again: by the name of its network, or else by its invitation, without the variable that would lead elsewhere. */
 function wayBackToTheFormerMember({ member: { network }, person }: LedAway): string {
-  if (network !== undefined) return "without that variable";
+  if (network !== undefined) return `with \`${NETWORK_VARIABLE}\` set to \`${network}\` and without \`${INVITATION_VARIABLE}\``;
   if (person.network !== undefined) return `with that invitation again and without \`${NETWORK_VARIABLE}\``;
   return "with that invitation again";
 }
@@ -62,10 +62,11 @@ function wayBackToTheFormerMember({ member: { network }, person }: LedAway): str
 function toldOfAnotherNetwork(led: LedAway): string {
   const { name, network } = led.member;
   const keptIn = network === undefined ? `the network of an earlier \`${INVITATION_VARIABLE}\`` : `the network \`${network}\``;
-  const wayBack = wayBackToTheFormerMember(led);
+  const joinThere = led.joinedHere === "not yet" ? "" : `, and call \`join\` as \`${name}\` there`;
+  const backToTheFormer = `ask the user to start pi ${wayBackToTheFormerMember(led)}${joinThere}`;
   const opening = `This conversation was \`${name}\` in ${keptIn}, and ${whereThePersonLeads(led)}; `;
-  if (led.hasJoinedHere) return `${opening}you are that one here now; if the user wants the former one, ask the user to start pi ${wayBack}.`;
-  return `${opening}call \`join\` or \`send\` here only if the user wants you to be that one; else ask the user to start pi ${wayBack}; after a \`join\` here this conversation stays in the network it joins.`;
+  if (led.joinedHere === "now") return `${opening}you are that one here now; if the user wants the former one, ${backToTheFormer}.`;
+  return `${opening}call \`join\` or \`send\` here only if the user wants you to be that one; else ${backToTheFormer}; after a \`join\` here this conversation stays in the network it joins.`;
 }
 
 /** Words what the model is told of a name of the conversation that is kept from the session. */
