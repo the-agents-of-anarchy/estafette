@@ -171,15 +171,12 @@ struct LastRefusal {
 }
 
 impl LastRefusal {
-    /// What a call that needs a name is told of it: what keeps the session out whatever its name in its own words, and what was met under a name with that name, where the join at the start was under it.
+    /// What a call that needs a name is told of it, with the name where the join at the start was under it.
     fn told(&self) -> ErrorCode {
         let refusal = RefusedJoin::from(self.lack.clone());
-        match (&self.lack, &self.started_as) {
-            (Lack::Network(_) | Lack::Key(_), Some(_) | None)
-            | (Lack::Member(_) | Lack::Port(_) | Lack::OpenNetwork { .. }, None) => refusal.into(),
-            (Lack::Member(_) | Lack::Port(_) | Lack::OpenNetwork { .. }, Some(name)) => {
-                told_of_a_start(name, &refusal)
-            }
+        match &self.started_as {
+            Some(name) => told_of_a_start(name, &refusal),
+            None => refusal.into(),
         }
     }
 }
@@ -615,7 +612,14 @@ mod tests {
             told_to_a_call(&standing).await;
             let past_a_later_one = standing.membership();
 
-            assert_ne!(first_told, Membership::refused_with(&ErrorCode::NotJoined));
+            assert_eq!(
+                first_told,
+                Membership::NotJoined {
+                    not_joined: format!(
+                        "This session was started to join as anna and did not: {refusal} `join` is open to you."
+                    )
+                }
+            );
             assert_eq!(
                 [before_any_call, past_the_first, past_a_later_one],
                 [(); 3].map(|()| first_told.clone()),

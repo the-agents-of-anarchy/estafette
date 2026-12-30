@@ -578,10 +578,8 @@ fn told_of_a_start_refused(refusal: &str) -> Value {
 fn asks_once_at_its_start_for_what_its_keeper_refuses_tells_it_at_once_to_every_call_and_leaves_join_to_its_agent()
  {
     let (network, _owner) = network_without_a_host();
-    for (verb, asked, told_to_every_call) in [
-        ("network", "network", failure("keeper_failed", SENTENCE)),
-        ("key", "key anna", told_of_a_start_refused(SENTENCE)),
-    ] {
+    let told_to_every_call = told_of_a_start_refused(SENTENCE);
+    for (verb, asked) in [("network", "network"), ("key", "key anna")] {
         let home = Home::empty("not-again")
             .with_network(&network)
             .with_keeper_doing(verb, &refusing());

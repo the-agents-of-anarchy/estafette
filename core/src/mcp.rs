@@ -4509,9 +4509,10 @@ cat \"$key\" && echo && exec cat > /dev/null",
 
         assert_eq!(
             answers,
-            told_by_every_tool_that_needs_a_name(
-                &json!({ "code": "keeper_failed", "message": TOLD_OF_A_LATE_NETWORK })
-            )
+            told_by_every_tool_that_needs_a_name(&json!({
+                "code": "not_joined",
+                "message": format!("This session was started to join as amy and did not: {TOLD_OF_A_LATE_NETWORK} `join` is open to you.")
+            }))
         );
         assert_eq!(asked_at_the_start, ASKS_BY_THE_30TH_SECOND);
         assert_eq!(
