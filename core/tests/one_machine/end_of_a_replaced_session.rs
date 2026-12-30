@@ -20,7 +20,7 @@ use crate::way_out_through_a_web_proxy::NetworkBehindAWebProxy;
 const KEY_VARIABLE: &str = Variable::MemberKey.name();
 /// The event a session records as it leaves the network to a later one of its key.
 const SUPERSEDED_EVENT: &str = "process.superseded";
-/// The longest the earlier session takes to leave where the later one's dials close its gossip links: the 15 s of silence, a rebind and the 2 s over which it hears the later one, and as long again on a machine that runs other tests beside it.
+/// The longest the earlier session takes to leave where it has lost its gossip links: the 15 s of silence, a rebind and the 2 s over which it hears the later one, and as long again on a machine that runs other tests beside it.
 const SUPERSEDED_WITHIN: Duration = Duration::from_secs(45);
 /// What every tool but `inbox` answers in a session that has left to a later one of its key.
 pub const SUPERSEDED: &str = "This key is in use by a session that joined after this one, so this one has left the network. If that session is not you, tell your user. Once it has ended, this session can join again when its estafette server is started anew.";

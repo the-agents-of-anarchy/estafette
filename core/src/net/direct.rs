@@ -37,7 +37,7 @@ use crate::wire::{
 
 const SERVER_READ_TIMEOUT: Duration = Duration::from_millis(10_000);
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(5000);
-/// How long a path may go unanswered before it is doubted, the one a dial's first flight went to or the next one of a connection that lost its last, less than the 999 ms after which QUIC repeats a dial's flight.
+/// How long a dial goes unanswered before its card is also looked for on this machine, and how long a connection that lost its last path waits for the next one.
 const PATH_ANSWERED_WITHIN: Duration = Duration::from_millis(900);
 pub(crate) const ACK_TIMEOUT: Duration = Duration::from_millis(10_000);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(3000);
@@ -955,7 +955,7 @@ impl<H: DirectHost> ServerState<H> {
         });
     }
 
-    /// Reads and opens the request, writes the response and finishes the send side, keeping an Introduce's answer counted in flight until its peer acknowledges it, and says which request it was, by which way it came and how the stream ended once it opened, or how the stream ended before.
+    /// Reads and opens the request, writes the response and finishes the send side, and says which request it was, by which way it came and how the stream ended once it opened, or how the stream ended before.
     async fn answer_stream(
         &self,
         sender: wire::WirePublicKey,
@@ -5478,7 +5478,7 @@ pub(crate) mod tests {
         assert_the_server_dials_back_to_the_restarted_process(&link).await;
     }
 
-    /// A quarter of QUIC's first probe timeout, 999 ms under noq's initial round-trip estimate of 333 ms, which a dial whose first flight went to a gone process's path waits before it resends to every known path.
+    /// A quarter of QUIC's first probe timeout, 999 ms under noq's initial round-trip estimate of 333 ms, which a dial whose first flight went to a gone process's path waits before it sends again.
     const ANSWERED_WITHOUT_A_RESEND_WITHIN: Duration = Duration::from_millis(250);
 
     /// A member that held a connection from a vanished process of the client's card, and the client restarted under that card, serving the direct protocol, after its Introduce to the member.
