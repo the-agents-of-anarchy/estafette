@@ -798,8 +798,16 @@ fn a_directory_that_takes_no_network_is_named_and_none_is_made() {
     }
 }
 
+/// What the doctor says of the network where none is here and the first cannot be made.
+fn no_first_network(cause_and_act: &str) -> String {
+    format!("config\tfail\tno network is here yet, and none can be made: {cause_and_act}")
+}
+
+const FIRST_NETWORK_TO_COME: &str =
+    "config\tpass\tno network is here yet: the first session that joins makes `local`";
+
 #[test]
-fn a_disk_that_takes_no_network_is_told_of_by_each_verb_that_makes_one_and_nothing_is_left() {
+fn a_disk_that_takes_no_network_fails_the_doctor_as_it_refuses_each_verb_and_nothing_is_left() {
     let elsewhere = Home::empty("network-to-hand").with_networks(&["local"]);
     let handed = elsewhere.network_text("local").0;
     let invitation = elsewhere.invitation_to("local");
@@ -830,6 +838,13 @@ fn a_disk_that_takes_no_network_is_told_of_by_each_verb_that_makes_one_and_nothi
         let stood = home.paths_with_modes();
         let case = format!("{directory} at {mode:04o}");
 
+        let checked = home.checked();
+        assert_eq!(checked.status, Some(A_CHECK_FAILED), "{case}");
+        assert_eq!(
+            checked.line("config"),
+            no_first_network(&format!("{cause}{act}")),
+            "{case}"
+        );
         for makes_the_network in [&["network"][..], &["create", "anna"]] {
             assert_eq!(
                 home.refused(makes_the_network),
@@ -861,8 +876,28 @@ fn a_disk_that_takes_no_network_is_told_of_by_each_verb_that_makes_one_and_nothi
         assert_eq!(home.paths_with_modes(), stood, "{case}");
 
         home.set_mode(directory, PRIVATE_DIRECTORY_MODE);
+        let mended = home.checked();
+        assert_eq!(mended.status, Some(0), "{case}");
+        assert_eq!(mended.line("config"), FIRST_NETWORK_TO_COME, "{case}");
         printed_by(&home.keeper(&["network"]));
     }
+}
+
+#[test]
+fn a_first_network_that_the_runtime_directory_keeps_away_is_told_of_with_the_variable_that_helps() {
+    let home =
+        Home::empty("network-no-runtime").with_directory("runtime", UNWRITABLE_DIRECTORY_MODE);
+    let runtime = home.root.join("runtime").to_str().unwrap().to_owned();
+    let home = home.with_variable("XDG_RUNTIME_DIR", &runtime);
+    let stood = home.paths_with_modes();
+    let cause = format!(
+        "cannot create <home>/runtime/estafette-{}: Permission denied (os error 13); give the runtime directory another place through XDG_RUNTIME_DIR",
+        process_user_id().unwrap()
+    );
+
+    assert_eq!(home.checked().line("config"), no_first_network(&cause));
+    assert_eq!(home.refused(&["network"]), format!("{cause}\n"));
+    assert_eq!(home.paths_with_modes(), stood);
 }
 
 /// What keeps a further member from being made beside anna, whose network has no file.
@@ -946,6 +981,9 @@ fn an_owner_key_left_alone_that_is_none_keeps_the_first_network_away_and_nothing
     let stood = home.paths_with_modes();
     let cause = "<home>/.config/estafette/networks/local.owner.key: the owner key is not usable: a key is exactly 64 hexadecimal characters, found 6";
 
+    let checked = home.checked();
+    assert_eq!(checked.status, Some(A_CHECK_FAILED));
+    assert_eq!(checked.line("config"), no_first_network(cause));
     for makes_the_network in [&["network"][..], &["create", "anna"]] {
         assert_eq!(home.refused(makes_the_network), format!("{cause}\n"));
     }

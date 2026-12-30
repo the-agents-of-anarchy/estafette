@@ -32,6 +32,7 @@ use crate::network_file::{
 };
 use crate::place::{
     Locking, PlaceForAMember, cards_seen_alone, keep_cards, keep_network, members_of, network_made,
+    require_first_network_can_be_made,
 };
 use crate::refusal::{Reader, Refusal};
 
@@ -297,6 +298,7 @@ fn checked(
     let checking = run_on_what_the_keeper_keeps(
         &machine.named,
         cards_seen_alone(found, machine),
+        || require_first_network_can_be_made(machine),
         &machine.directories,
         &machine.filesystem,
         &machine.clock,

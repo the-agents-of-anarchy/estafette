@@ -27,6 +27,7 @@ use crate::network_commands::{
     Failure, NetworkFilesystem, configured_networks, names_of, names_owner, owner_key,
 };
 use crate::network_file::{NetworkFileError, network_read};
+use crate::refusal::Refusal;
 use crate::sidecar::{CreationError, SEED_BYTES, SidecarError, claim, require_a_card_can_complete};
 
 /// The permission bits by which others than its owner read a file.
@@ -138,7 +139,7 @@ impl<'found> KeptCardsSeen<'found> {
     }
 }
 
-/// Runs the keeper's checks, a line each: those of the network's file, then those of what else is kept, whether or not the network's file stands.
+/// Runs the keeper's checks, a line each: those of the network's file, or of whether the first one can be made where none is here, then those of what else is kept, whether or not the network's file stands.
 ///
 /// # Errors
 ///
@@ -151,6 +152,7 @@ pub async fn run_on_what_the_keeper_keeps(
         lone_keys,
         lock_not_given,
     }: KeptCardsSeen<'_>,
+    require_first_network_can_be_made: impl FnOnce() -> Result<(), Refusal>,
     directories: &KeptDirectories,
     filesystem: &(impl DoctorFilesystem + NetworkFilesystem + Sync),
     clock: &dyn MonotonicTime,
@@ -160,7 +162,12 @@ pub async fn run_on_what_the_keeper_keeps(
     let network = &cards.network;
     report.record(
         Check::ConfigurationFile,
-        &kept_network_verdict(directories, filesystem, found),
+        &kept_network_verdict(
+            directories,
+            filesystem,
+            found,
+            require_first_network_can_be_made,
+        ),
     )?;
     record_the_checks_of_the_cards(&mut report, &cards, directories, clock).await?;
     if let Some(verdict) = lock_not_given {
@@ -207,6 +214,7 @@ fn kept_network_verdict(
     directories: &KeptDirectories,
     filesystem: &impl DoctorFilesystem,
     found: &NetworkFound,
+    require_first_network_can_be_made: impl FnOnce() -> Result<(), Refusal>,
 ) -> Verdict {
     match found {
         NetworkFound::ToWorkOn(WorkedOn::Standing(network)) => {
@@ -216,7 +224,13 @@ fn kept_network_verdict(
             None => Verdict::Passed(invited.to_string()),
             Some(_) => Verdict::Failed(invited.to_string()),
         },
-        NetworkFound::ToWorkOn(WorkedOn::NoneYet) => no_network_yet(&found.network()),
+        NetworkFound::ToWorkOn(WorkedOn::NoneYet) => match require_first_network_can_be_made() {
+            Ok(()) => no_network_yet(&found.network()),
+            Err(refusal) => Verdict::Failed(format!(
+                "no network is here yet, and none can be made: {}",
+                refusal.with_its_act(filesystem)
+            )),
+        },
         NetworkFound::NamedAndMissing { network, refusal } => Verdict::Failed(format!(
             "{}{ITEM_SEPARATOR}until {} every other verb is refused, `create` too where a line below names it",
             told_of_an_unread_file(directories, filesystem, refusal),

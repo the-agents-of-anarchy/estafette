@@ -225,7 +225,7 @@ pub fn network_made(machine: &Machine) -> Result<Handle, Refusal> {
 }
 
 /// Refuses the network `local` where the disk takes none or an owner key left alone here is none, and makes nothing.
-fn require_first_network_can_be_made(machine: &Machine) -> Result<(), Refusal> {
+pub fn require_first_network_can_be_made(machine: &Machine) -> Result<(), Refusal> {
     place_for_the_first_network(machine).require_can_be_made()?;
     match owner_key(
         &Handle::local_network(),

@@ -167,7 +167,7 @@ impl Refusal {
     }
 
     /// What stands in the way, with what a person does to end it.
-    fn with_its_act(&self, disk: &impl FileTextReader) -> String {
+    pub fn with_its_act(&self, disk: &impl FileTextReader) -> String {
         match self {
             Self::NetworkNotSettled(source) => source.with_its_act(disk),
             Self::NetworkFile(source) => source.with_its_act(disk),
