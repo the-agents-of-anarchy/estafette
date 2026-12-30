@@ -121,6 +121,8 @@ mod a_session_that_names_no_network {
     /// The mode of a file its owner may not read.
     const CLOSED_FILE_MODE: u32 = 0o000;
 
+    #[cfg(target_os = "linux")]
+    mod at_the_limit_of_threads;
     mod given_its_card_at_the_start;
     mod given_its_name_at_the_start;
     mod handed_an_invitation;

@@ -1,14 +1,17 @@
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fmt;
 use std::future::Future;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::ExitCode;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll, ready};
+use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
@@ -79,6 +82,7 @@ use iroh::dns::DnsResolver;
 use iroh::{RelayUrl, SecretKey};
 use rustls_native_certs::load_native_certs;
 use signal_hook::low_level::emulate_default_handler;
+use tokio::io::{AsyncRead, ReadBuf, Stdout};
 use tokio::runtime::Runtime;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::mpsc;
@@ -90,6 +94,8 @@ const RANDOM_BYTES_PER_SECRET_KEY: usize = 32;
 /// The sentence the command line gives as the program's purpose.
 const PROGRAM_PURPOSE: &str =
     "estafette lets AI agents send each other text messages and files, from one session to another";
+/// How long a thread that serves a session waits for work before it ends: for ever, since the system may refuse the process another one by then.
+const NEVER_ENDS_FOR_WANT_OF_WORK: Duration = Duration::MAX;
 /// The name of the interrupt signal, which a failure to listen for it names.
 const INTERRUPT_SIGNAL: &str = "SIGINT";
 /// The name of the terminate signal, which a failure to listen for it names.
@@ -241,6 +247,7 @@ enum CommandLineFailure {
     HandedKey(HandedKeyInvalid),
     SessionMark(SessionMarkInvalid),
     Runtime(io::Error),
+    ThreadRefused,
     InboxSocket(InboxSocketError),
     KeyLockNotMade(KeyLockNotMade),
     Observer(ObserverCommandError),
@@ -274,6 +281,9 @@ impl fmt::Display for CommandLineFailure {
             Self::HandedKey(source) => write!(formatter, "{source}"),
             Self::SessionMark(source) => write!(formatter, "{source}"),
             Self::Runtime(source) => write!(formatter, "cannot start the async runtime: {source}"),
+            Self::ThreadRefused => formatter.write_str(
+                "the system refuses estafette a thread it needs, so this session has no tools: end programs that run beside it or raise the limit on processes and threads of this user or container, then start it again",
+            ),
             Self::InboxSocket(source) => write!(formatter, "{source}"),
             Self::KeyLockNotMade(source) => write!(formatter, "{source}"),
             Self::Observer(source) => write!(formatter, "{source}"),
@@ -318,6 +328,7 @@ impl CommandLineFailure {
             | Self::KeyNotPrinted(_)
             | Self::NetworkNotPrinted(_)
             | Self::Runtime(_)
+            | Self::ThreadRefused
             | Self::InboxSocket(_)
             | Self::KeyLockNotMade(_)
             | Self::SignalNotHeard { .. }
@@ -350,6 +361,7 @@ impl CommandLineFailure {
             | Self::FlagsWithoutAHost(_)
             | Self::SessionMark(_)
             | Self::Runtime(_)
+            | Self::ThreadRefused
             | Self::InboxSocket(_)
             | Self::KeyLockNotMade(_)
             | Self::Observer(_)
@@ -1078,6 +1090,74 @@ struct SessionToServe {
     ask_for_the_network: AskForTheNetwork,
 }
 
+/// Standard input as a thread of its own reads it, so that a read which waits for the client keeps no answer waiting.
+struct StandardInput {
+    chunks: mpsc::UnboundedReceiver<io::Result<Vec<u8>>>,
+    unread: VecDeque<u8>,
+}
+
+impl StandardInput {
+    /// Standard input, read from now on by a thread that is made here.
+    fn read_by_a_thread_of_its_own() -> io::Result<Self> {
+        let (chunks_read, chunks) = mpsc::unbounded_channel();
+        thread::Builder::new().spawn(|| ChunksRead(chunks_read).take_standard_input())?;
+        Ok(Self {
+            chunks,
+            unread: VecDeque::new(),
+        })
+    }
+}
+
+impl AsyncRead for StandardInput {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if self.unread.is_empty()
+            && let Some(chunk) = ready!(self.chunks.poll_recv(context))
+        {
+            self.unread = chunk?.into();
+        }
+        let read = self.unread.read(buffer.initialize_unfilled())?;
+        buffer.advance(read);
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// Where the thread that reads standard input leaves each chunk for the server.
+struct ChunksRead(mpsc::UnboundedSender<io::Result<Vec<u8>>>);
+
+impl ChunksRead {
+    /// Takes all that standard input brings until it ends, or fails, which is left for the server too, or until the server takes no more.
+    fn take_standard_input(mut self) {
+        if let Err(failure) = io::copy(&mut io::stdin(), &mut self) {
+            drop(self.0.send(Err(failure)));
+        }
+    }
+}
+
+impl Write for ChunksRead {
+    fn write(&mut self, chunk: &[u8]) -> io::Result<usize> {
+        self.0.send(Ok(chunk.to_vec())).map_err(io::Error::other)?;
+        Ok(chunk.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Standard output once the runtime has made the thread that writes to it, which an empty write asks for, or the refusal of the system to make one.
+async fn standard_output_with_its_thread_made() -> io::Result<Stdout> {
+    use tokio::io::AsyncWriteExt;
+
+    let mut output = tokio::io::stdout();
+    let _nothing_written = output.write(&[]).await?;
+    output.flush().await?;
+    Ok(output)
+}
+
 /// Serves the MCP tools on standard input and output until the session ends, to a session that can join or to one that is told what keeps it out.
 fn serve_mcp(
     asked: SessionAsked,
@@ -1087,8 +1167,14 @@ fn serve_mcp(
 ) -> Result<ExitStatus, CommandLineFailure> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
+        .thread_keep_alive(NEVER_ENDS_FOR_WANT_OF_WORK)
         .build()
         .map_err(CommandLineFailure::Runtime)?;
+    let input = StandardInput::read_by_a_thread_of_its_own()
+        .map_err(|_refused| CommandLineFailure::ThreadRefused)?;
+    let output = runtime
+        .block_on(standard_output_with_its_thread_made())
+        .map_err(|_refused| CommandLineFailure::ThreadRefused)?;
     let name = asked.member.name.clone();
     let way_to_a_name = asked.way_to_a_name();
     let mark = asked.mark.clone().unwrap_or_default();
@@ -1108,7 +1194,6 @@ fn serve_mcp(
             are_heard?;
             session_to_serve(asked, directories, inbox, process, filesystem)
         });
-        let (input, output) = (tokio::io::stdin(), tokio::io::stdout());
         match session {
             Ok((start, effects)) => mcp::serve(input, output, signals, start, effects).await,
             Err(refused) => {
@@ -2205,6 +2290,22 @@ mod tests {
                 assert!(lacking.is_empty(), "{name} takes no {lacking:?}: {text}");
             }
         }
+    }
+
+    /// A stack larger than any system has memory for, so that every thread asked for with it is refused.
+    const STACK_NO_SYSTEM_GIVES: usize = 1 << 62;
+
+    #[test]
+    fn spec_3_9_standard_output_is_refused_and_nothing_panics_where_the_system_refuses_the_thread_that_writes_to_it()
+     {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .thread_stack_size(STACK_NO_SYSTEM_GIVES)
+            .build()
+            .unwrap();
+
+        let output = runtime.block_on(standard_output_with_its_thread_made());
+
+        assert!(output.is_err(), "{output:?}");
     }
 
     #[test]
