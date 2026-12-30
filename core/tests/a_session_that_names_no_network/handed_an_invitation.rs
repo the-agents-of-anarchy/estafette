@@ -581,6 +581,50 @@ fn given_as_the_path_of_a_card_is_refused_and_not_repeated_of_a_key_is_handed_in
 }
 
 #[test]
+fn whose_agent_gives_a_key_as_the_path_of_a_file_is_refused_without_it_of_a_key_is_handed_in_decision_4()
+ {
+    let [_, _, digits, ..] = text_forms_of(&bytes_of(SECRET_SEED));
+    let home = Home::empty("key-as-file");
+    let mut session = home.start_session_beside_the_keeper("session", &[]);
+    session.take_part_as("ana");
+
+    let refused = session.call(
+        "send_file",
+        &json!({"to": "ben", "path": format!("{MEMBER_KEY_PREFIX}{digits}")}),
+    );
+
+    let without_the_key = json!({
+        "code": "bad_request",
+        "message": format!("Nothing was sent: {NOT_SHOWN} is no whole path. Give the path from the root.")
+    });
+    assert!(
+        refused == without_the_key,
+        "the refusal says something else, not shown here since it may hold the key"
+    );
+}
+
+#[test]
+fn whose_agent_gives_a_card_with_many_digits_in_its_path_reads_that_path_in_the_refusal_of_a_key_is_handed_in_decision_4()
+ {
+    let home = Home::empty("digits-as-card");
+    let mut session = home.start_session_beside_the_keeper("session", &[]);
+    session.shake_hands();
+
+    let refused = session.call(
+        "join",
+        &json!({"name": "ana", "new": true, "card": "0123456789ab.md"}),
+    );
+
+    assert_eq!(
+        refused,
+        json!({
+            "code": "card_refused",
+            "message": "A card's file is given by its whole path and its name ends in card.md; 0123456789ab.md is not. Nothing was joined."
+        })
+    );
+}
+
+#[test]
 fn that_is_a_key_given_as_the_card_of_the_start_is_told_nowhere_of_a_key_is_handed_in_decision_4() {
     let secret = bytes_of(SECRET_SEED);
     let [_, _, digits, ..] = text_forms_of(&secret);
