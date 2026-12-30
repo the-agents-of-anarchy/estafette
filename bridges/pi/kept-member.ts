@@ -60,6 +60,7 @@ export class KeptMember {
   /** As whom the session's own server has joined, while that is connected. */
   #joinedAs: Identity | undefined;
   #isInANetwork = false;
+  #lineOfTheServer: Whose | undefined;
   /** The member that pi could not write into its file of the session yet. */
   #notWritten: Member | undefined;
 
@@ -92,9 +93,14 @@ export class KeptMember {
     return this.#isInANetwork;
   }
 
-  /** Gives the variables that lead a member's server back into the network it joined in, where the person's environment names none. */
-  variablesInto(member: Member | undefined): Record<string, string> {
-    return member === undefined ? {} : variablesInto(member, this.#handed);
+  /** What the session's own server said last of whose it is, which stands after that server has gone. */
+  get lineOfTheServer(): Whose | undefined {
+    return this.#lineOfTheServer;
+  }
+
+  /** Gives the variables that lead a program of the session into the network of its member or of its server's line, where the person's environment names none. */
+  variablesInto(of: Member | Whose | undefined): Record<string, string> {
+    return of === undefined ? {} : variablesInto(of, this.#handed);
   }
 
   /** Gives by what the member is known again that the session's own server names. */
@@ -131,6 +137,7 @@ export class KeptMember {
 
   /** Takes what the session's own server says of its place in a network, or that it is connected no more, and keeps whom it has joined as, at its first such word with the card that made it join. */
   hearOwnServer(whose: Whose | undefined, session: SessionRecord): void {
+    this.#lineOfTheServer = whose ?? this.#lineOfTheServer;
     if (whose !== undefined) this.#isInANetwork = whose.membership.kind !== "not joined";
     const isNews = this.#joinedAs === undefined;
     this.#joinedAs = whose?.membership.kind === "joined" ? this.identityOf({ name: whose.membership.name, network: whose.network }) : undefined;

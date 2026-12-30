@@ -55,8 +55,8 @@ export function goesOnUnder(handed: Handed, member: Member): boolean {
   return isKnown(handed) ? isSameNetwork(member, handed) : member.network !== undefined;
 }
 
-/** Gives the variables that lead a member's server back into its network, of which there are none where the person's own word does. */
-export function variablesInto({ network }: Member, handed: Handed): Record<string, string> {
+/** Gives the variables that lead a program of the session into a network, of which there are none where the person's own word does. */
+export function variablesInto({ network }: Pick<KnownNetwork, "network">, handed: Handed): Record<string, string> {
   return network === undefined || isKnown(handed) ? {} : { [NETWORK_VARIABLE]: network };
 }
 

@@ -64,6 +64,22 @@ test("a session of `team`, the only network here, stays ben of `team` with his m
   });
 });
 
+test("/estafette has the keeper look at the network that the session is in, though another stands beside it and none is `local`", async (t) => {
+  const home = await RealHome.of(t);
+  await home.typeToTheKeeper("network", "create", "team");
+  const pi = home.startPi();
+  await pi.call(JOIN, { name: "ben", new: true });
+  await home.typeToTheKeeper("network", "create", "office");
+  await pi.server();
+
+  const after = await pi.begin("/estafette");
+  await after("extension_ui_request", ({ method }) => method === "notify");
+  const { message } = await after("extension_ui_request", ({ method }) => method === "notify");
+
+  assert.match(String(message), /^network\s+pass\b/m);
+  assert.doesNotMatch(String(message), /several networks/);
+});
+
 const TAKE_OUT_THE_SERVER_OF_A_NETWORK = "A server that was registered by hand with a network's name no longer starts; `pi mcp remove estafette`, then `/reload`.";
 
 test("whoever registered the server with a network's name is told the way out by /estafette, and is well after it", async (t) => {

@@ -107,6 +107,41 @@ test("a message to ben of one network does not go on with a ben who has joined i
   assert.deepEqual(startedWith(scene), { member: BEN, network: undefined });
 });
 
+const KEEPER_TELLS_ITS_NETWORK = 'echo "network: ${ESTAFETTE_NETWORK-none}"';
+
+for (const [what, variables, act, network] of [
+  ["is the session's own, which the person names none of", {}, async () => {}, "team"],
+  [
+    "is still the session's once its server is gone",
+    {},
+    async (scene: Scene) => {
+      await scene.joinedBy.end();
+      await scene.look();
+    },
+    "team",
+  ],
+  [
+    "is the person's where their shell names another since the session was ben's",
+    {},
+    async (scene: Scene) => {
+      await takeUpWith(scene, { ESTAFETTE_NETWORK: "local" });
+      await scene.connectServer();
+    },
+    "local",
+  ],
+  ["is not named beside the person's invitation", { ESTAFETTE_INVITATION: INVITATION, STAND_IN_NETWORK_OF_THE_INVITATION: "team" }, async () => {}, "none"],
+] as const) {
+  test(`the network that the keeper's doctor looks at ${what}`, async (t) => {
+    const scene = await benOfTeam(t, variables);
+    await scene.keeperDoes(KEEPER_TELLS_ITS_NETWORK);
+    await act(scene);
+
+    await scene.pi.type("estafette");
+
+    assert.equal(scene.pi.notices.at(-1)!.text.split("\n").at(-1), `network: ${network}`);
+  });
+}
+
 const JOIN_FIRST = "Join first, with the name you were given.";
 const IN_NO_NETWORK = `No message from other agents can come: this session is in no network. ${JOIN_FIRST}`;
 const SUPERSEDED = "This key is in use by a session that joined after this one, so this one left.";
