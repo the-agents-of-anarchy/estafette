@@ -34,7 +34,7 @@ use super::way_to_relays::{WayOut, WayToRelays, WebProxy};
 use crate::clock::{MonotonicClock, MonotonicTime, before_deadline, later_by, paused_for};
 use crate::crypto::GateKey;
 use crate::event::{RunRecord, ShortId, TransportEvent};
-use crate::stream_items::BoxStream;
+use crate::stream_items::{BoxStream, FuturesUnordered, StreamExt};
 use crate::trace::LocationSalt;
 use crate::wire::Addr;
 
@@ -81,6 +81,99 @@ impl DialPauses {
 
 /// How long a look for a card's session goes on, whoever began it: as long as a send may take to connect, so no send outlasts its look.
 const LOOK_LASTS: Duration = ClientTimeouts::SPEC.connect;
+
+/// A dial under way.
+type Dial<'dials> = Pin<Box<dyn Future<Output = Result<Connection, ConnectError>> + Send + 'dials>>;
+
+/// The dials of one address under one ALPN that run beside each other, of which the end of one never ends another and the first that connects is used.
+pub(crate) struct Dials<'dials> {
+    endpoint: &'dials BoundEndpoint,
+    target: EndpointAddr,
+    alpn: &'dials [u8],
+    running: FuturesUnordered<Dial<'dials>>,
+}
+
+impl Dials<'_> {
+    /// Dials the card beside the dials that run; on an endpoint with no other way to look for the card's session it dials again after each answer that is not that session for as long as it is awaited, so the caller bounds it; none once the last dial has failed and none is made again.
+    pub(crate) async fn going_on(&mut self, clock: &MonotonicClock) -> Option<Connection> {
+        if self.endpoint.session_finder.is_some() {
+            self.one_more(|_| false).await.ok()
+        } else {
+            self.past_refusals(clock).await
+        }
+    }
+
+    /// Dials the address beside the dials that run, and again after a growing pause each time an answer ends a handshake, as another key's or a leaving session's does, for as long as it is awaited, while those that still run go on; none once the last dial has failed any other way.
+    async fn past_refusals(&mut self, clock: &MonotonicClock) -> Option<Connection> {
+        let mut pauses = DialPauses::default();
+        loop {
+            match self.one_more(is_a_handshake_ended_by_an_answer).await {
+                Ok(connection) => return Some(connection),
+                Err(failure) if is_a_handshake_ended_by_an_answer(&failure) => {
+                    tokio::select! {
+                        biased;
+                        connection = self.connected() => return Some(connection),
+                        () = paused_for(&**clock, pauses.next()) => {}
+                    }
+                }
+                Err(_unanswered) => return None,
+            }
+        }
+    }
+
+    /// Dials the address beside the dials that run, and once more when every connection on the path that dial went to has closed before any was answered, since iroh repeats a dial's flights ever more rarely and sends a new one by another path at once; the first that connects is returned.
+    ///
+    /// # Errors
+    /// The iroh connect error the closure waits for no other dial after, or else that of the dial that ended last.
+    pub(crate) async fn one_more(
+        &mut self,
+        mut ends_the_wait: impl FnMut(&ConnectError) -> bool,
+    ) -> Result<Connection, ConnectError> {
+        let path_left = self
+            .endpoint
+            .connections
+            .path_left_of(self.target.id.into());
+        self.begin();
+        tokio::select! {
+            biased;
+            ended = self.ended(&mut ends_the_wait) => return ended,
+            () = path_left => self.begin(),
+        }
+        self.ended(&mut ends_the_wait).await
+    }
+
+    /// Begins a dial beside those that run.
+    fn begin(&mut self) {
+        let endpoint = self.endpoint;
+        self.running.push(Box::pin(
+            endpoint.iroh.connect(self.target.clone(), self.alpn),
+        ));
+    }
+
+    /// What the dials that run end with: the first that connects, or the failure the closure waits for no other after, or else the last one's; never ends where none runs.
+    async fn ended(
+        &mut self,
+        mut ends_the_wait: impl FnMut(&ConnectError) -> bool,
+    ) -> Result<Connection, ConnectError> {
+        while let Some(ended) = self.running.next().await {
+            match ended {
+                Err(ref failure) if !ends_the_wait(failure) && !self.running.is_empty() => {}
+                Ok(_) | Err(_) => return ended,
+            }
+        }
+        std::future::pending().await
+    }
+
+    /// The first of the dials that run to connect; never ends where none does.
+    async fn connected(&mut self) -> Connection {
+        while let Some(ended) = self.running.next().await {
+            if let Ok(connection) = ended {
+                return connection;
+            }
+        }
+        std::future::pending().await
+    }
+}
 
 /// What binding a node's endpoint yields, which every command that binds one awaits.
 pub(crate) type EndpointBinding =
@@ -286,41 +379,29 @@ impl BoundEndpoint {
         )
     }
 
-    /// Dials the address under the ALPN, and once more beside that dial when every connection on the path it went to has closed before it was answered, since iroh repeats a dial's flights ever more rarely and sends a new one by another path at once; the first of the two that connects is returned.
+    /// Dials the address under the ALPN, and once more beside that dial when every connection on the path it went to has closed before it was answered; the first of the two that connects is returned, and the end of one never ends the other.
     ///
     /// # Errors
-    /// The iroh connect error of the dial, or of the second one where that was begun.
+    /// The iroh connect error of the dial that ended last.
     pub async fn connect(
         &self,
         target: impl Into<EndpointAddr>,
         alpn: &[u8],
     ) -> Result<Connection, ConnectError> {
-        let target = target.into();
-        let path_left = self.connections.path_left_of(target.id.into());
-        let mut dial = Box::pin(self.iroh.connect(target.clone(), alpn));
-        tokio::select! {
-            biased;
-            connected = &mut dial => return connected,
-            () = path_left => {}
-        }
-        tokio::select! {
-            biased;
-            Ok(connection) = dial => Ok(connection),
-            connected = self.iroh.connect(target, alpn) => connected,
-        }
+        self.dials_of(target.into(), alpn).one_more(|_| false).await
     }
 
-    /// Dials the card under the ALPN at every address known for it; on an endpoint with no other way to look for the card's session it dials again after each answer that is not that session for as long as it is awaited, so the caller bounds it; none once a dial fails and is not made again.
-    pub(crate) async fn connect_to_card(
-        &self,
-        card: EndpointId,
-        alpn: &[u8],
-        clock: &MonotonicClock,
-    ) -> Option<Connection> {
-        if self.session_finder.is_some() {
-            self.connect(card, alpn).await.ok()
-        } else {
-            self.connect_past_refusals(card.into(), alpn, clock).await
+    /// The dials of the address under the ALPN, none begun yet.
+    pub(crate) fn dials_of<'dials>(
+        &'dials self,
+        target: EndpointAddr,
+        alpn: &'dials [u8],
+    ) -> Dials<'dials> {
+        Dials {
+            endpoint: self,
+            target,
+            alpn,
+            running: FuturesUnordered::new(),
         }
     }
 
@@ -336,29 +417,10 @@ impl BoundEndpoint {
         before_deadline(&**clock, Some(look_ends_at), async {
             let socket = finder.socket_answering_as(card).await?;
             let address = EndpointAddr::from_parts(card, [TransportAddr::Ip(socket)]);
-            self.connect_past_refusals(address, alpn, clock).await
+            self.dials_of(address, alpn).past_refusals(clock).await
         })
         .await
         .flatten()
-    }
-
-    /// Dials the address, and again after a growing pause each time an answer ends the handshake, as another key's or a leaving session's does, for as long as it is awaited; none once a dial fails any other way.
-    async fn connect_past_refusals(
-        &self,
-        address: EndpointAddr,
-        alpn: &[u8],
-        clock: &MonotonicClock,
-    ) -> Option<Connection> {
-        let mut pauses = DialPauses::default();
-        loop {
-            match self.connect(address.clone(), alpn).await {
-                Ok(connection) => return Some(connection),
-                Err(failure) if is_a_handshake_ended_by_an_answer(&failure) => {
-                    paused_for(&**clock, pauses.next()).await;
-                }
-                Err(_unanswered) => return None,
-            }
-        }
     }
 
     /// Each change of the endpoint's own address.
@@ -1973,6 +2035,37 @@ pub(crate) mod tests {
         );
 
         assert!(connected.is_ok(), "{:?}", connected.err());
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_two_dials_that_both_fail_end_with_the_failure_of_the_one_that_ended_last() {
+        let dialer = bind_node(MEMBER_SEED, MEMBER_SECRET).await;
+        let peer = bind_node(SECOND_MEMBER_SEED, MEMBER_SECRET).await;
+        let stranger = bind_node(STRANGER_SEED, MEMBER_SECRET).await;
+        let (earlier, _earlier_at_the_peer) =
+            dial_bound(&dialer.endpoint, &peer.endpoint, DIRECT_ALPN).await;
+        let earlier = earlier.unwrap();
+        let dialed_from = dialer.endpoint.sockets_dialed_from();
+        let mut peer_or_stranger = peer.endpoint.addr();
+        peer_or_stranger
+            .addrs
+            .extend(stranger.endpoint.addr().addrs);
+
+        let (connected, _begun_anew) = tokio::join!(
+            dialer.endpoint.connect(peer_or_stranger, DIRECT_ALPN),
+            async {
+                let first = peer.endpoint.next_dial_from(&dialed_from).await.unwrap();
+                earlier.close(VarInt::from_u32(0), b"");
+                let begun_anew = peer.endpoint.next_dial_from(&dialed_from).await.unwrap();
+                let at_the_stranger = stranger.endpoint.next_dial_from(&dialed_from).await;
+                at_the_stranger.unwrap().await.unwrap_err();
+                first.refuse();
+                begun_anew
+            }
+        );
+
+        let failure = connected.unwrap_err();
+        assert!(is_refusal_of_a_leaving_session(&failure), "{failure:?}");
     }
 
     fn dial_is_locally_rejected(outcome: &Result<Connection, ConnectError>) -> bool {

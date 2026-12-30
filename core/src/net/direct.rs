@@ -1251,10 +1251,10 @@ impl Leaving {
     }
 }
 
-/// What a request's dial does after an answer that is not the peer's session: dials again, or fails unless a leaving session refused and a second try is due.
+/// What a request does after an answer to its dial that is not the peer's session: dials again, or lets that dial end alone unless a leaving session refused and a second try is due.
 enum AnsweredByAnother<'dial, 'ask> {
     GoesOn,
-    FailsAtOnceUnlessALeavingSessionRefuses(&'dial mut SecondTry<'ask>),
+    EndsThatDialUnlessALeavingSessionRefuses(&'dial mut SecondTry<'ask>),
 }
 
 /// The connection a request goes out on, whether it was held, and how what the request writes leaves by it.
@@ -1683,7 +1683,7 @@ impl DirectClient {
         let called = self.register.monotonic.now();
         let connection_due = due.connection_due(called, self.timeouts.connect);
         let stay = Stay::of(&question);
-        let refused = AnsweredByAnother::FailsAtOnceUnlessALeavingSessionRefuses(&mut second_try);
+        let refused = AnsweredByAnother::EndsThatDialUnlessALeavingSessionRefuses(&mut second_try);
         let connected = self
             .in_hand_by(connection_due, self.connection_at_once(to, stay, refused))
             .await?;
@@ -1943,17 +1943,22 @@ impl DirectClient {
         let endpoint = self.endpoint().ok_or(DirectError::Unreachable)?;
         let clock = &self.register.monotonic;
         let mut dial = Box::pin(async {
-            if let AnsweredByAnother::FailsAtOnceUnlessALeavingSessionRefuses(second_try) =
+            let mut dials = endpoint.dials_of(to.into(), DIRECT_ALPN);
+            if let AnsweredByAnother::EndsThatDialUnlessALeavingSessionRefuses(second_try) =
                 answered_by_another
             {
-                match endpoint.connect(to, DIRECT_ALPN).await {
-                    Ok(connection) => return Some(connection),
-                    Err(refusal)
-                        if is_refusal_of_a_leaving_session(&refusal) && second_try.take() => {}
-                    Err(_unanswered) => return None,
+                let mut goes_on = false;
+                let ended = dials
+                    .one_more(|refusal| {
+                        goes_on = is_refusal_of_a_leaving_session(refusal) && second_try.take();
+                        goes_on
+                    })
+                    .await;
+                if !goes_on {
+                    return ended.ok();
                 }
             }
-            endpoint.connect_to_card(to, DIRECT_ALPN, clock).await
+            dials.going_on(clock).await
         });
         let session_here = Box::pin(endpoint.connect_to_session_here(to, DIRECT_ALPN, clock));
         let dialed = tokio::select! {
@@ -9125,5 +9130,384 @@ pub(crate) mod tests {
 
         assert_eq!(answered, Ok(accepting_ack(MESSAGE_ID)));
         assert_eq!(server.streams_taken(), 1);
+    }
+
+    /// A request of any kind that a member makes of a card's session.
+    #[derive(Debug, Clone, Copy)]
+    enum OneRequest {
+        Message,
+        File,
+        Question(Asked),
+    }
+
+    impl OneRequest {
+        const EVERY: [Self; 4] = [
+            Self::Message,
+            Self::File,
+            Self::Question(Asked::Probe),
+            Self::Question(Asked::Introduce),
+        ];
+
+        /// How long after its call the request waits for a connection.
+        const fn connection_due_within(self) -> Duration {
+            match self {
+                Self::Question(Asked::Probe) => SPEC_PROBE_TIMEOUT,
+                Self::Message | Self::File | Self::Question(Asked::Introduce) => {
+                    SPEC_CONNECT_TIMEOUT
+                }
+            }
+        }
+
+        /// The answer of a session that is there.
+        fn answer(self) -> StreamScript {
+            match self {
+                Self::Message | Self::File => {
+                    StreamScript::Reply(sealed_accepting_message_ack(MESSAGE_ID))
+                }
+                Self::Question(asked) => asked.answer(),
+            }
+        }
+
+        /// Makes the request of the card for a client that holds a later session of it or does not.
+        async fn put_to(
+            self,
+            card: EndpointId,
+            client: &DirectClient,
+            a_later_session_is_held: bool,
+        ) -> Result<(), DirectError> {
+            let transfer = match self {
+                Self::Message => Transfer::from(message_to(card_of(CLIENT_SEED), BODY)),
+                Self::File => Transfer::File(file_to(card_of(CLIENT_SEED))),
+                Self::Question(asked) => {
+                    return asked.put_to(card, client, a_later_session_is_held).await;
+                }
+            };
+            client.send_transfer(card, transfer).await.map(drop)
+        }
+    }
+
+    /// The next dial of the member that reaches the node, failing the test when none does.
+    async fn dial_reaching(node: &NodeEndpoint, member: &NodeEndpoint) -> iroh::endpoint::Incoming {
+        answered_within(
+            DIAL_ARRIVES_WITHIN,
+            "dial of the member",
+            node.endpoint()
+                .next_dial_from(&member.endpoint().sockets_dialed_from()),
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap()
+    }
+
+    /// A member on a clock the test moves whose request has two dials under way, each waiting at the card's one living session for the end the test gives it.
+    struct DialedTwice {
+        clock: StandingClock,
+        called_at: tokio::time::Instant,
+        request: OneRequest,
+        asking: tokio::task::JoinHandle<Result<(), DirectError>>,
+        client: Arc<DirectClient>,
+        member: NodeEndpoint,
+        session: NodeEndpoint,
+        server: ScriptedServer,
+    }
+
+    impl DialedTwice {
+        /// The request to the card of a client that holds a later session of it or does not, with its two dials in the order begun, the second begun as the last connection on the first one's path closed and gone to the address beside the session's too.
+        async fn by(
+            request: OneRequest,
+            a_later_session_is_held: bool,
+            beside_the_session: Option<iroh::EndpointAddr>,
+        ) -> (Self, [iroh::endpoint::Incoming; 2]) {
+            let clock = StandingClock::standing_now();
+            let register = HeldConnections::new(clock.monotonic(), dropping_transport());
+            let member = bind_node_holding(SERVER_SEED, register.clone()).await;
+            let session = bind_node(CLIENT_SEED).await;
+            let mut known = session.endpoint().addr();
+            member.replace_address(known.clone());
+            let (earlier, _earlier_at_the_session) =
+                dialed_and_accepted(&member, &session, DIRECT_ALPN).await;
+            found_within(
+                REGISTER_FOLLOWS_WITHIN,
+                "the earlier connection on the selected path",
+                async || {
+                    held_on_a_selected_path(&register, card_of(CLIENT_SEED), &earlier).then_some(())
+                },
+            )
+            .await
+            .or_fail_the_test();
+            known.addrs.extend(
+                beside_the_session
+                    .into_iter()
+                    .flat_map(|beside| beside.addrs),
+            );
+            member.replace_address(known);
+            let client = Arc::new(DirectClient::new(
+                member.endpoint().clone(),
+                keys(),
+                ClientTimeouts::SPEC,
+                register.clone(),
+            ));
+            let called_at = clock.now();
+            let asking = tokio::spawn({
+                let client = client.clone();
+                let card = session.endpoint().id();
+                async move { request.put_to(card, &client, a_later_session_is_held).await }
+            });
+            let begun_first = dial_reaching(&session, &member).await;
+            register.close_superseded(vec![earlier]);
+            let begun_second = dial_reaching(&session, &member).await;
+            let dialed = Self {
+                clock,
+                called_at,
+                request,
+                asking,
+                client,
+                member,
+                session,
+                server: ScriptedServer::following(vec![request.answer()]),
+            };
+            (dialed, [begun_first, begun_second])
+        }
+
+        /// Lets the dial in, whose request the session answers.
+        fn let_in(&self, dial: iroh::endpoint::Incoming) {
+            let server = self.server.clone();
+            tokio::spawn(async move {
+                if let Ok(connection) = dial.await {
+                    server.accept(connection).await.unwrap();
+                }
+            });
+        }
+
+        /// Has the first pause after a refused dial pass.
+        async fn the_pause_passes(&self) {
+            let pause = Duration::from_millis(BUILT_GROWING_PAUSES_MS[0]);
+            self.clock
+                .asked_to_wake(
+                    "the pause after a refused dial",
+                    later_by(self.clock.now(), pause),
+                )
+                .await;
+            self.clock.move_forward(pause);
+        }
+
+        /// The dial begun once the first pause after a refused one has passed.
+        async fn next_dial(&self) -> iroh::endpoint::Incoming {
+            self.the_pause_passes().await;
+            dial_reaching(&self.session, &self.member).await
+        }
+
+        /// What the request ends with, and how many of its tries the session took.
+        async fn answered(self) -> Answered {
+            let answered = answered_within(
+                DIRECT_ANSWER_WAIT,
+                "end of a request with two dials",
+                self.asking,
+            )
+            .await
+            .or_fail_the_test()
+            .unwrap();
+            (answered, self.server.streams_taken())
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_request_whose_second_dial_a_stranger_answers_is_answered_over_its_first() {
+        for request in OneRequest::EVERY {
+            let stranger = bind_node(ANOTHER_SEED).await;
+            let (dialed, [begun_first, _begun_second]) =
+                DialedTwice::by(request, false, Some(stranger.endpoint().addr())).await;
+            let turned_from_the_stranger = answered_within(
+                DIAL_ARRIVES_WITHIN,
+                "end of the dial at the stranger",
+                dial_reaching(&stranger, &dialed.member).await.into_future(),
+            )
+            .await
+            .or_fail_the_test();
+            assert!(turned_from_the_stranger.is_err(), "{request:?}");
+
+            dialed.let_in(begun_first);
+            let answered = dialed.answered().await;
+
+            assert_eq!(answered, ANSWERED, "{request:?}");
+        }
+    }
+
+    /// What happens to a request while its two dials are under way.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Happens {
+        FirstLetIn,
+        FirstRefused,
+        SecondLetIn,
+        SecondRefused,
+        NextBegins,
+        NextLetIn,
+        TimeOver,
+        WoundDown,
+        EndpointClosed,
+        PausePasses,
+    }
+
+    /// The events of a request with two dials, in their order.
+    type Order = &'static [Happens];
+    /// What a request ends with, and how many of its tries the session took.
+    type Answered = (Result<(), DirectError>, usize);
+
+    /// Each order of events with what the request is answered whose two dials meet it.
+    async fn answered_after_each(
+        request: OneRequest,
+        orders: &[(Order, Answered)],
+    ) -> Vec<(Order, Answered)> {
+        let mut told = Vec::new();
+        for (order, _expected) in orders {
+            let (dialed, [begun_first, begun_second]) = DialedTwice::by(request, false, None).await;
+            let (mut begun_first, mut begun_second) = (Some(begun_first), Some(begun_second));
+            let mut begun_next = None;
+            for happens in *order {
+                match happens {
+                    Happens::FirstLetIn => dialed.let_in(begun_first.take().unwrap()),
+                    Happens::FirstRefused => begun_first.take().unwrap().refuse(),
+                    Happens::SecondLetIn => dialed.let_in(begun_second.take().unwrap()),
+                    Happens::SecondRefused => begun_second.take().unwrap().refuse(),
+                    Happens::NextBegins => begun_next = Some(dialed.next_dial().await),
+                    Happens::NextLetIn => dialed.let_in(begun_next.take().unwrap()),
+                    Happens::TimeOver => dialed.clock.move_late_past(later_by(
+                        dialed.called_at,
+                        dialed.request.connection_due_within(),
+                    )),
+                    Happens::WoundDown => dialed.client.wind_down(),
+                    Happens::EndpointClosed => dialed.member.endpoint().close().await,
+                    Happens::PausePasses => dialed.the_pause_passes().await,
+                }
+            }
+            told.push((*order, dialed.answered().await));
+        }
+        told
+    }
+
+    const ANSWERED: Answered = (Ok(()), 1);
+    const UNREACHABLE: Answered = (Err(DirectError::Unreachable), 0);
+
+    #[tokio::test]
+    async fn spec_3_8_a_question_with_two_dials_is_answered_by_the_first_that_connects_and_unreachable_once_both_have_ended_or_its_time_is_over()
+     {
+        let orders: [(Order, Answered); 13] = [
+            (&[Happens::FirstLetIn], ANSWERED),
+            (&[Happens::SecondLetIn], ANSWERED),
+            (&[Happens::FirstRefused, Happens::SecondLetIn], ANSWERED),
+            (&[Happens::SecondRefused, Happens::FirstLetIn], ANSWERED),
+            (
+                &[Happens::FirstRefused, Happens::SecondRefused],
+                UNREACHABLE,
+            ),
+            (
+                &[Happens::SecondRefused, Happens::FirstRefused],
+                UNREACHABLE,
+            ),
+            (&[Happens::FirstRefused, Happens::TimeOver], UNREACHABLE),
+            (&[Happens::SecondRefused, Happens::TimeOver], UNREACHABLE),
+            (&[Happens::TimeOver], UNREACHABLE),
+            (&[Happens::FirstRefused, Happens::WoundDown], UNREACHABLE),
+            (&[Happens::SecondRefused, Happens::WoundDown], UNREACHABLE),
+            (&[Happens::WoundDown], UNREACHABLE),
+            (&[Happens::EndpointClosed], UNREACHABLE),
+        ];
+        for asked in Asked::EVERY {
+            let told = answered_after_each(OneRequest::Question(asked), &orders).await;
+
+            assert_eq!(told, orders, "{asked:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_or_a_file_with_two_dials_takes_the_first_that_connects_and_dials_again_past_a_refusal_beside_the_one_that_runs()
+     {
+        let orders: [(Order, Answered); 17] = [
+            (&[Happens::FirstLetIn], ANSWERED),
+            (&[Happens::SecondLetIn], ANSWERED),
+            (&[Happens::FirstRefused, Happens::SecondLetIn], ANSWERED),
+            (&[Happens::SecondRefused, Happens::FirstLetIn], ANSWERED),
+            (
+                &[
+                    Happens::FirstRefused,
+                    Happens::SecondRefused,
+                    Happens::NextBegins,
+                    Happens::NextLetIn,
+                ],
+                ANSWERED,
+            ),
+            (
+                &[
+                    Happens::SecondRefused,
+                    Happens::FirstRefused,
+                    Happens::NextBegins,
+                    Happens::NextLetIn,
+                ],
+                ANSWERED,
+            ),
+            (
+                &[
+                    Happens::FirstRefused,
+                    Happens::NextBegins,
+                    Happens::NextLetIn,
+                ],
+                ANSWERED,
+            ),
+            (
+                &[
+                    Happens::SecondRefused,
+                    Happens::NextBegins,
+                    Happens::NextLetIn,
+                ],
+                ANSWERED,
+            ),
+            (
+                &[
+                    Happens::FirstRefused,
+                    Happens::NextBegins,
+                    Happens::SecondLetIn,
+                ],
+                ANSWERED,
+            ),
+            (
+                &[
+                    Happens::SecondRefused,
+                    Happens::NextBegins,
+                    Happens::FirstLetIn,
+                ],
+                ANSWERED,
+            ),
+            (&[Happens::FirstRefused, Happens::TimeOver], UNREACHABLE),
+            (&[Happens::SecondRefused, Happens::TimeOver], UNREACHABLE),
+            (&[Happens::TimeOver], UNREACHABLE),
+            (&[Happens::FirstRefused, Happens::WoundDown], UNREACHABLE),
+            (&[Happens::SecondRefused, Happens::WoundDown], UNREACHABLE),
+            (&[Happens::WoundDown], UNREACHABLE),
+            (
+                &[Happens::EndpointClosed, Happens::PausePasses],
+                UNREACHABLE,
+            ),
+        ];
+        for request in [OneRequest::Message, OneRequest::File] {
+            let told = answered_after_each(request, &orders).await;
+
+            assert_eq!(told, orders, "{request:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_a_question_whose_second_dial_a_leaving_session_refuses_goes_on_to_the_later_one_beside_its_first()
+     {
+        for asked in Asked::EVERY {
+            let (dialed, [_begun_first, begun_second]) =
+                DialedTwice::by(OneRequest::Question(asked), true, None).await;
+
+            begun_second.refuse();
+            let begun_next = dial_reaching(&dialed.session, &dialed.member).await;
+            dialed.let_in(begun_next);
+            let answered = dialed.answered().await;
+
+            assert_eq!(answered, ANSWERED, "{asked:?}");
+        }
     }
 }
