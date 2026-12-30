@@ -989,3 +989,45 @@ fn the_program_keeps_no_identity_file_point_11_two_prepared_hosts_know_each_othe
     records_heard_of(&second_id, &of_the_first, heard_by_the_first + 1);
     records_heard_of(&first_id, &of_the_second, heard_by_the_second + 1);
 }
+
+/// What an older version left is of the line's own network, names this host, and lacks the second one, which only a record can bring.
+#[test]
+fn the_program_keeps_no_identity_file_point_11_a_file_of_the_lines_own_network_stays_as_it_is_while_the_host_learns_another()
+ {
+    let prepared = PreparedHost::of_a_fresh_network("os");
+    prepared.join_the_network_on_the_hosts_machine();
+    let config_file = prepared
+        .machine
+        .directories()
+        .network_config_file(&NETWORK.parse().unwrap());
+    let standing = fs::read_to_string(&config_file).unwrap();
+    let named: Vec<EndpointId> = NetworkConfig::load(&config_file)
+        .unwrap()
+        .hosts
+        .iter()
+        .map(|host| EndpointId::from_bytes(host.id.as_bytes()).unwrap())
+        .collect();
+    assert_eq!(named, [prepared.host_id()]);
+    let second_line = prepared.owner.machine().type_to_the_keeper(&[
+        "network",
+        "prepare-host",
+        NETWORK,
+        SECOND_DOMAIN,
+    ]);
+    let second_machine =
+        ScratchMachine::fresh("osb", NETWORK, &KeptFilesPolicy::from_environment());
+    let port = free_tcp_port();
+    let _proxies = [&prepared.machine, &second_machine]
+        .map(|machine| web_proxy_every_run_goes_through(machine, port));
+    let first = prepared.started(port);
+    let (_second, second_id) =
+        started_with_its_id(&second_machine, second_line.trim_end(), free_tcp_port());
+
+    records_heard_of(&second_id, &events_of_the_host_on(&prepared.machine), 1);
+
+    require_clean_end_on_sigterm(first);
+    assert!(
+        fs::read_to_string(&config_file).unwrap() == standing,
+        "the network's file was rewritten"
+    );
+}
