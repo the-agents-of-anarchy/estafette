@@ -112,7 +112,7 @@ impl<'look, Wanted: DirectoryWanted, Names> FreeDirectory<'look, Wanted, Names> 
         })
     }
 
-    /// Refuses what `looked_for` refuses, and neither waits for a lock nor leaves anything to make the directory by.
+    /// Refuses what `looked_for` refuses but a lock that is not given, waits for none, and leaves nothing to make the directory by.
     pub fn require_one_can_be_made(
         wanted: Wanted,
         filesystem: OperatingSystemFilesystem,

@@ -589,7 +589,7 @@ impl<'typed> JudgedCommand<'typed> {
     ///
     /// # Errors
     ///
-    /// Refuses, having made nothing, what stands under a new name, a directory that takes no file or gives no lock, and a host for a network where none can be.
+    /// Refuses, having made nothing, what stands under a new name, a directory that takes no file, and a host for a network where none can be; a directory that gives no lock is refused once it is made.
     pub fn of(
         command: &'typed NetworkCommand,
         now: UnixSeconds,

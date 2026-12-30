@@ -72,18 +72,23 @@ fn made(machine: &Machine) -> Result<Handle, Refusal> {
     Ok(network)
 }
 
-/// The network that another keeper made since none was found here, none where there is still none, what stands then as the owner key of `local` and is none being refused.
+/// The network that another keeper made since none was found here, none where one can still be made.
 fn network_that_came(machine: &Machine) -> Result<Option<Handle>, Refusal> {
     let came = network_of_this_machine(&machine.directories, &machine.filesystem)?;
-    if came.is_some() {
-        return Ok(came);
+    if came.is_none() {
+        require_a_lone_owner_key_is_one(machine)?;
     }
+    Ok(came)
+}
+
+/// Refuses what stands as the owner key of the network `local` and is none.
+fn require_a_lone_owner_key_is_one(machine: &Machine) -> Result<(), Refusal> {
     match owner_key(
         &Handle::local_network(),
         &machine.directories,
         &machine.filesystem,
     ) {
-        Ok(_) | Err(Failure::NoOwnerKey { .. }) => Ok(None),
+        Ok(_) | Err(Failure::NoOwnerKey { .. }) => Ok(()),
         Err(refusal) => Err(refusal.into()),
     }
 }
