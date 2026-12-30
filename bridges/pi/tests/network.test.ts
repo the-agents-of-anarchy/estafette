@@ -132,6 +132,17 @@ for (const [what, variables, act, network] of [
     "local",
   ],
   ["is not named beside the person's invitation", { ESTAFETTE_INVITATION: INVITATION, STAND_IN_NETWORK_OF_THE_INVITATION: "team" }, async () => {}, "none"],
+  [
+    "is the one that the server was started with, where its line names none since that network is gone from this machine",
+    {},
+    async (scene: Scene) => {
+      await takeUpWith(scene, { STAND_IN_GONE_NETWORK: "team" });
+      await scene.startServer();
+      await scene.look();
+    },
+    "team",
+  ],
+  ["is the shell's own before the server has said anything", {}, async (scene: Scene) => takeUpWith(scene, {}), "none"],
 ] as const) {
   test(`the network that the keeper's doctor looks at ${what}`, async (t) => {
     const scene = await benOfTeam(t, variables);

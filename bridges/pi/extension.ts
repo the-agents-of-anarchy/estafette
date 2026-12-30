@@ -68,8 +68,10 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string, found: Keepe
     if ("keeper" in found) {
       const keeper = found.keeper === undefined ? [] : ["--keeper", found.keeper];
       const args = ["mcp", ...keeper, ...optionsOf(member)];
-      const env = { [SESSION_MARK_VARIABLE]: mark, ...keptMember.variablesInto(member) };
+      const variables = keptMember.variablesInto(member);
+      const env = { [SESSION_MARK_VARIABLE]: mark, ...variables };
       pi.registerMcpServer(SERVER_NAME, { command: program, args, env, exposure: "direct" });
+      keptMember.noteServerStart(variables);
     }
     const isServed = () => "fault" in found || hasSendTool(pi);
     session = new Session(pi, context, machine, keptMember, { mark, hadAName, isServed }, "keeper" in found);

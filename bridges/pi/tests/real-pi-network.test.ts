@@ -60,6 +60,9 @@ test("a session of `team`, the only network here, stays ben of `team` with his m
     await pi.server();
     const { message } = await pi.askDoctor();
     assert.match(message, /^messages: none can come: this session is in no network\. .*\bteam\b/m);
+    const after = await pi.begin("/estafette");
+    const keepers = await after("extension_ui_request", ({ method, message }) => method === "notify" && !/^(program: |No message )/.test(String(message)));
+    assert.match(String(keepers["message"]), /\bteam\b/);
     assert.ok(!(await dave.here()).includes("ben"));
   });
 });
