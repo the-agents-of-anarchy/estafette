@@ -547,7 +547,7 @@ fn write_no_host(
 /// What a host that starts from its own files needs beside them, as a sentence without its period.
 pub(super) fn needing_the_network_too(program: Program) -> String {
     format!(
-        "Those are its key and its certificate, so where no file of the network stands beside them, first join the network there with {}",
+        "Those are its key and its certificate, so where the network has no file there, first join it with {}",
         program.join_network_command()
     )
 }

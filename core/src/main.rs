@@ -2389,10 +2389,12 @@ mod tests {
     /// The words in angle brackets that a help text gives the parts of a trace file's name.
     const PARTS_OF_A_TRACE_FILES_NAME: [&str; 2] = ["start", "run"];
     /// The words in angle brackets that a command's help gives the arguments of another command.
-    const NAMED_FOR_ANOTHER_COMMAND: [(&str, &str); 3] = [
+    const NAMED_FOR_ANOTHER_COMMAND: [(&str, &str); 5] = [
         ("prepare-host", "bind IP"),
+        ("prepare-host", "invitation"),
         ("run-infrastructure", "host address line"),
         ("run-prepared-host", "domain"),
+        ("run-prepared-host", "invitation"),
     ];
 
     /// Every text that a command's definition gives its help, the arguments' own among them.

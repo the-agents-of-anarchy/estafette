@@ -79,8 +79,9 @@ fn keeping_a_setup_line(program: Program) -> String {
         Program::Estafette => format!(", with {RUN_INFRASTRUCTURE_COMMAND}"),
         Program::Keeper => String::new(),
     };
+    let needing_the_network = needing_the_network_too(program);
     format!(
-        "keep a copy where you keep passwords. Once the host has run, it also starts from its own files{started_by}. These are its key and its certificate, so the network is to be handed over beside them. Where the network's file names the host, a lost line cannot be made again, and without those files the host needs another domain; where prepare-host ran without that file, {LOSS_OF_AN_UNRECORDED_LINE}"
+        "keep a copy where you keep passwords. Once the host has run, it also starts from its own files{started_by}. {needing_the_network}. Where the network's file names the host, a lost line cannot be made again, and without those files the host needs another domain; where prepare-host ran without that file, {LOSS_OF_AN_UNRECORDED_LINE}"
     )
 }
 

@@ -267,7 +267,7 @@ mod network_commands {
             "ESTAFETTE_HOST_SETUP",
             "estafette run-prepared-host <bind IP>",
             "owner key file",
-            "keep a copy where you keep passwords. Once the host has run, it also starts from its own files, with run-infrastructure. These are its key and its certificate, so the network is to be handed over beside them. Where the network's file names the host, a lost line cannot be made again, and without those files the host needs another domain; where prepare-host ran without that file, the same command prints another line, and a second line for one domain makes a second host that takes the first one's members",
+            "keep a copy where you keep passwords. Once the host has run, it also starts from its own files, with run-infrastructure. Those are its key and its certificate, so where the network has no file there, first join it with `estafette network join '<invitation>'`. Where the network's file names the host, a lost line cannot be made again, and without those files the host needs another domain; where prepare-host ran without that file, the same command prints another line, and a second line for one domain makes a second host that takes the first one's members",
             "Refuses:",
             "a domain whose relay the network's file already names",
             "A domain must be a lowercase host name",
@@ -291,7 +291,7 @@ mod network_commands {
         assert_eq!(String::from_utf8(refused.stdout).unwrap(), "");
         assert_eq!(
             String::from_utf8(refused.stderr).unwrap(),
-            "network home-lab already names a host with the relay https://relay.example/, and two hosts of one domain would take each other's members. That host starts from its setup line or, where it has run, from its own files: `estafette run-infrastructure home-lab <bind IP> relay.example`, with `--behind-proxy <port>` if it had that. Those are its key and its certificate, so where no file of the network stands beside them, first join the network there with `estafette network join '<invitation>'`. With neither line nor files, prepare a host of another domain\n"
+            "network home-lab already names a host with the relay https://relay.example/, and two hosts of one domain would take each other's members. That host starts from its setup line or, where it has run, from its own files: `estafette run-infrastructure home-lab <bind IP> relay.example`, with `--behind-proxy <port>` if it had that. Those are its key and its certificate, so where the network has no file there, first join it with `estafette network join '<invitation>'`. With neither line nor files, prepare a host of another domain\n"
         );
         assert_eq!(fs::read(machine.config_file(NETWORK)).unwrap(), before);
     }
@@ -1110,7 +1110,7 @@ mod network_commands {
 
         require_refused(
             &refused,
-            "network home-lab already names a host with the relay https://other.example/, and two hosts of one domain would take each other's members. That host starts from its setup line or, where it has run, from its own files: `estafette run-infrastructure home-lab <bind IP> other.example`, with `--behind-proxy <port>` if it had that. Those are its key and its certificate, so where no file of the network stands beside them, first join the network there with `estafette network join '<invitation>'`. With neither line nor files, prepare a host of another domain",
+            "network home-lab already names a host with the relay https://other.example/, and two hosts of one domain would take each other's members. That host starts from its setup line or, where it has run, from its own files: `estafette run-infrastructure home-lab <bind IP> other.example`, with `--behind-proxy <port>` if it had that. Those are its key and its certificate, so where the network has no file there, first join it with `estafette network join '<invitation>'`. With neither line nor files, prepare a host of another domain",
         );
     }
 
