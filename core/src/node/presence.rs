@@ -11098,6 +11098,23 @@ pub(super) mod tests {
         drop(scratch);
     }
 
+    /// Has the first member send to the second until it holds a connection to it from one send to the next.
+    async fn sent_until_a_connection_is_held(first: &Member) {
+        found_within(
+            RESTARTED_LISTED_WAIT,
+            "connection held by the first member from one send to the next",
+            async || {
+                first.node.send(SECOND_HANDLE, MESSAGE_BODY).await.unwrap();
+                first
+                    .node
+                    .held_path_kind(&card(SECOND_SEED))
+                    .map(|_kind| ())
+            },
+        )
+        .await
+        .or_fail_the_test();
+    }
+
     /// The body of the message that follows the one whose arrivals a test counts.
     const SENT_AFTERWARDS: &str = "amy to the restarted bob, afterwards";
 
@@ -11113,19 +11130,7 @@ pub(super) mod tests {
         listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
             .await
             .or_fail_the_test();
-        found_within(
-            RESTARTED_LISTED_WAIT,
-            "connection held by the first member from one send to the next",
-            async || {
-                first.node.send(SECOND_HANDLE, MESSAGE_BODY).await.unwrap();
-                first
-                    .node
-                    .held_path_kind(&card(SECOND_SEED))
-                    .map(|_kind| ())
-            },
-        )
-        .await
-        .or_fail_the_test();
+        sent_until_a_connection_is_held(&first).await;
         let killed = killed.vanish().await;
 
         let (sent, restarted) = tokio::join!(
@@ -11149,6 +11154,47 @@ pub(super) mod tests {
             .map(|frame| frame["body"].clone())
             .collect();
         assert_eq!(bodies, [FIRST_TO_THE_RESTARTED_SECOND, SENT_AFTERWARDS]);
+        killed.forget().await;
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_under_way_to_a_killed_process_costs_the_cards_next_process_no_neighbor()
+     {
+        let scratch = Scratch::new("under-way-kept").await;
+        let (first, first_address, killed) = first_and_a_second_on_its_own_runtime(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC),
+        )
+        .await;
+        listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
+            .await
+            .or_fail_the_test();
+        sent_until_a_connection_is_held(&first).await;
+        let killed = killed.vanish().await;
+
+        let (sent, (restarted, mut recorded)) = tokio::join!(
+            biased;
+            first.node.send(SECOND_HANDLE, FIRST_TO_THE_RESTARTED_SECOND),
+            second_started_again_and_introduced(&scratch, &first, &first_address, wall_clock_ms()),
+        );
+        restarted.node.start_stopping();
+        let listed_after_the_stop = entry_meeting_within(
+            &first,
+            SECOND_SEED,
+            "restarted second member gone at the first once it stopped",
+            |peer| matches!(peer.status, Status::Gone { .. }),
+            PAYLOAD_WAIT,
+        )
+        .await;
+        let neighbors_lost = crate::net::direct::tests::recorded_so_far(&mut recorded)
+            .into_iter()
+            .filter(|(name, _)| *name == NEIGHBOR_DOWN)
+            .count();
+
+        assert!(sent.is_ok(), "{sent:?}");
+        listed_after_the_stop.or_fail_the_test();
+        assert_eq!(neighbors_lost, 0);
         killed.forget().await;
         drop(scratch);
     }
