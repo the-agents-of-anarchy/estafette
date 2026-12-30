@@ -105,11 +105,10 @@ pub struct HeldConnections {
     transport: TransportRecord,
 }
 
-/// The connections held for one card, and whether the ones kept when a gone process's were closed leave iroh on that process's path.
+/// The connections held for one card.
 #[derive(Default)]
 struct CardConnections {
     connections: Vec<HeldConnection>,
-    left_on_a_gone_path: bool,
 }
 
 impl CardConnections {
@@ -192,17 +191,6 @@ impl HeldConnections {
     /// Closes every connection to or from the card whose process no longer runs, but the one an Introduce arrived on (spec 3.8, address lookup).
     fn close_silent_others_of(&self, card: wire::WirePublicKey, arrived_on: &Connection) {
         self.close_silent_of_sparing(card, Some(ConnectionId::of(arrived_on)));
-    }
-
-    /// Closes the card's connections that keep iroh on a gone process's path, if any do, so a dial to the card that follows reaches its live process (spec 3.8, address lookup).
-    pub(super) async fn leave_gone_path_of(&self, card: wire::WirePublicKey) {
-        let left_on_a_gone_path = self
-            .held()
-            .get(&card)
-            .is_some_and(|of_card| of_card.left_on_a_gone_path);
-        if left_on_a_gone_path {
-            self.give_up_unanswered_path_of(card).await;
-        }
     }
 
     /// Closes the card's connections, once its peer has acknowledged every Introduce answer to the card, when none of them reports the path iroh selected, since iroh keeps that path until the card's last connection closes.
@@ -295,10 +283,10 @@ impl HeldConnections {
         ));
     }
 
-    /// Adds the connection under its card, forgetting every card left with no connection and not marked as left on a gone path.
+    /// Adds the connection under its card, forgetting every card left with no connection.
     fn add(&self, card: wire::WirePublicKey, held_connection: HeldConnection) {
         let mut held = self.held();
-        held.retain(|_, of_card| !of_card.connections.is_empty() || of_card.left_on_a_gone_path);
+        held.retain(|_, of_card| !of_card.connections.is_empty());
         held.entry(card)
             .or_default()
             .connections
@@ -638,26 +626,21 @@ impl Drop for IntroduceAnswerInFlight {
     }
 }
 
-/// Takes out the card's connections found to be from a gone process, telling the request under way on each, and marks whether those left stay on that process's path, which iroh keeps selected until the card's last connection closes.
+/// Takes out the card's connections found to be from a gone process, telling the request under way on each.
 fn take_superseded(
     of_card: &mut CardConnections,
     is_superseded: impl Fn(&HeldConnection) -> bool,
 ) -> Vec<Connection> {
-    let superseded: Vec<Connection> = of_card
+    of_card
         .connections
         .extract_if(.., |held_connection| is_superseded(held_connection))
         .inspect(|held_connection| held_connection.process_end.tell())
         .filter_map(|held_connection| held_connection.connection.upgrade())
-        .collect();
-    of_card.left_on_a_gone_path = (!superseded.is_empty() || of_card.left_on_a_gone_path)
-        && !of_card.connections.is_empty()
-        && !of_card.report_a_selected_path();
-    superseded
+        .collect()
 }
 
-/// Takes out every connection of the card when none reports the path iroh selected, and leaves the card marked as on no gone process's path.
+/// Takes out every connection of the card when none reports the path iroh selected.
 fn take_connections_left_unselected(of_card: &mut CardConnections) -> Vec<Connection> {
-    of_card.left_on_a_gone_path = false;
     if of_card.report_a_selected_path() {
         return Vec::new();
     }
@@ -3322,8 +3305,8 @@ pub(crate) mod tests {
     const SPEC_SUPERSEDED_CLOSE_CODE: u64 = 410;
 
     use crate::test_waits::{
-        RecordedEvent, first_heard_from, next_recorded, next_recorded_meeting,
-        record_dropping_every_event, recorded_events, recorded_until,
+        RecordedEvent, next_recorded, next_recorded_meeting, record_dropping_every_event,
+        recorded_events, recorded_until,
     };
     #[cfg(feature = "relay")]
     use crate::{
@@ -5494,7 +5477,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_8_a_live_card_whose_other_connection_reports_no_selected_path_keeps_it_until_this_side_dials_and_each_side_is_answered()
+    async fn spec_3_8_a_live_card_whose_other_connection_reports_no_selected_path_keeps_it_when_this_side_dials_and_each_side_is_answered()
      {
         let live_card = live_card_whose_accepted_connection_is_off_the_selected_path().await;
         let this_node = live_card.this_node.endpoint().id();
@@ -5519,7 +5502,7 @@ pub(crate) mod tests {
         )
         .probe(peer, PROBE_NONCE)
         .await;
-        let closed_at_the_card = timeout(DIRECT_ANSWER_WAIT, live_card.accepted.1.closed()).await;
+        let closed_at_the_card = live_card.accepted.1.close_reason();
         let answered_by_this_node = DirectClient::new(
             live_card.peer_node.endpoint().clone(),
             keys(),
@@ -5533,14 +5516,7 @@ pub(crate) mod tests {
             held_after_the_pass, 1,
             "the live card's heard connection was closed with its stalled one"
         );
-        assert!(
-            matches!(
-                &closed_at_the_card,
-                Ok(ConnectionError::ApplicationClosed(close))
-                    if close.error_code == VarInt::from_u32(SUPERSEDED_CONNECTION_CLOSE_CODE)
-            ),
-            "{closed_at_the_card:?}"
-        );
+        assert_eq!(closed_at_the_card, None);
         assert_eq!(answered_by_the_peer.unwrap().nonce, PROBE_NONCE);
         assert_eq!(answered_by_this_node.unwrap().nonce, PROBE_NONCE);
     }
@@ -5620,18 +5596,15 @@ pub(crate) mod tests {
         link: Link,
         member: Arc<DirectClient>,
         introduced: Result<IntroduceAck, DirectError>,
-        reported_after_the_introduce: Vec<bool>,
-        vanished_at: iroh::EndpointAddr,
         _restarted_serving: StartedRouter,
     }
 
-    /// The member's server, its register recording to the transport record, over the host built from the member's own client, a connection from a vanished process of the client's card held past a gone process's silence, then the restarted client's Introduce, with whether each connection from the card reports a selected path after it.
+    /// The member's server over the host built from the member's own client, a connection from a vanished process of the client's card held past a gone process's silence, then the restarted client's Introduce.
     async fn restarted_process_introduced_to_a_member<Host: DirectHost>(
-        transport: TransportRecord,
         host_of: impl FnOnce(Arc<DirectClient>) -> Host,
     ) -> RestartedProcessIntroduced {
         let clock = StandingClock::standing_now();
-        let register = HeldConnections::new(clock.monotonic(), transport);
+        let register = HeldConnections::new(clock.monotonic(), dropping_transport());
         let member_node = bind_node_holding(SERVER_SEED, register.clone()).await;
         let member = Arc::new(DirectClient::new(
             member_node.endpoint().clone(),
@@ -5642,8 +5615,7 @@ pub(crate) mod tests {
         let server = DirectServer::new(keys(), host_of(Arc::clone(&member)), &member_node);
         let link = link_on(member_node, server, ClientTimeouts::SPEC).await;
         let restarted_serving = serving_the_direct_protocol(&link.client_node, CLIENT_SEED);
-        let vanished_at =
-            connection_from_a_process_that_vanished(link.server_node.endpoint().addr()).await;
+        connection_from_a_process_that_vanished(link.server_node.endpoint().addr()).await;
         wait_until_every_datagram_of_is_noted(&register, card_of(CLIENT_SEED), &clock).await;
         move_past_the_silence_of_a_gone_process(&clock);
 
@@ -5651,82 +5623,36 @@ pub(crate) mod tests {
             .client
             .introduce(link.server_node.endpoint().id(), introduction_from_client())
             .await;
-        let reported_after_the_introduce =
-            selected_path_reported_by_each_held_of(&register, card_of(CLIENT_SEED));
         RestartedProcessIntroduced {
             link,
             member,
             introduced,
-            reported_after_the_introduce,
-            vanished_at,
             _restarted_serving: restarted_serving,
         }
     }
 
-    /// Whether the member's probe failed or the Introduce's connections were closed, which is what the dial leaves unless iroh selected the restarted process's path again before it.
-    fn dial_met_no_selected_path(
-        introduces_connections: &[Connection],
-        members_probe: &Result<ProbeAck, DirectError>,
-    ) -> bool {
-        let left_open = introduces_connections
-            .iter()
-            .any(|connection| connection.close_reason().is_none());
-        members_probe.is_err() || !left_open
-    }
-
-    /// The verdict of the first attempt over a fresh restart whose Introduce's connection reported no selected path and that returns one, each attempt handed the Introduce's connections the member holds, failing by the setup's name after `RESTART_ATTEMPTS` restarts that iroh selected the gone process's path before the test read it, or after `RESTART_ATTEMPTS` attempts that returned none.
-    async fn verdict_of_a_restart_whose_dial_met_no_selected_path<Verdict>(
-        transport: TransportRecord,
-        mut attempt: impl AsyncFnMut(&RestartedProcessIntroduced, &[Connection]) -> Option<Verdict>,
-    ) -> Verdict {
-        let mut restarts_selected_before_the_read: usize = 0;
-        for _ in 0..RESTART_ATTEMPTS {
-            let restart = loop {
-                let restart =
-                    restarted_process_introduced_to_a_member(transport.clone(), |_member| {
-                        RecordingHost::with_card(card_of(SERVER_SEED))
-                    })
-                    .await;
-                if restart.reported_after_the_introduce == [false] {
-                    break restart;
-                }
-                restarts_selected_before_the_read =
-                    restarts_selected_before_the_read.saturating_add(1);
-                assert!(
-                    restarts_selected_before_the_read < RESTART_ATTEMPTS,
-                    "setup: iroh selected the restarted process's path before the test read it in each of {RESTART_ATTEMPTS} attempts"
-                );
-            };
-            let introduces_connections =
-                connections_held_open_from(&restart.link.server_node, card_of(CLIENT_SEED));
-            if let Some(verdict) = attempt(&restart, &introduces_connections).await {
-                return verdict;
-            }
-        }
-        panic!(
-            "setup: iroh selected the restarted process's path after the test read it, shown by the introduce's connection left open or a selected path reported when the dial ended, in each of {RESTART_ATTEMPTS} attempts"
-        )
+    /// The restarted process introduced to a member that applies its Introduce alone.
+    async fn restarted_process_introduced() -> RestartedProcessIntroduced {
+        restarted_process_introduced_to_a_member(|_member| {
+            RecordingHost::with_card(card_of(SERVER_SEED))
+        })
+        .await
     }
 
     #[tokio::test]
     async fn spec_3_15_test_18_a_members_probe_between_a_restarted_introduce_and_the_presence_is_answered_off_the_gone_path()
      {
-        let (probed, took) = verdict_of_a_restart_whose_dial_met_no_selected_path(
-            dropping_transport(),
-            async |restart, introduces_connections| {
-                assert!(
-                    matches!(restart.introduced, Ok(IntroduceAck { .. })),
-                    "{:?}",
-                    restart.introduced
-                );
-                let started = Instant::now();
-                let probed = members_probe_of_the_restarted(restart).await;
-                let took = started.elapsed();
-                dial_met_no_selected_path(introduces_connections, &probed).then_some((probed, took))
-            },
-        )
-        .await;
+        let restart = restarted_process_introduced().await;
 
+        let started = Instant::now();
+        let probed = members_probe_of_the_restarted(&restart).await;
+        let took = started.elapsed();
+
+        assert!(
+            matches!(restart.introduced, Ok(IntroduceAck { .. })),
+            "{:?}",
+            restart.introduced
+        );
         assert_eq!(probed.unwrap().nonce, PROBE_NONCE);
         assert!(
             took < ANSWERED_WITHOUT_A_RESEND_WITHIN,
@@ -5798,79 +5724,6 @@ pub(crate) mod tests {
         .or_fail_the_test()
     }
 
-    /// The longest the test waits for the member's dial to send its first flight.
-    const FIRST_FLIGHT_WAIT: Duration = Duration::from_secs(5);
-
-    /// The gone process's IPv4 socket bound again by the test, which answers nothing and so stands where the dead port stood, while showing when a datagram reaches it.
-    async fn gone_processs_port_bound_again(
-        restart: &RestartedProcessIntroduced,
-    ) -> tokio::net::UdpSocket {
-        let port = restart
-            .vanished_at
-            .ip_addrs()
-            .find(|address| address.is_ipv4())
-            .map(std::net::SocketAddr::port)
-            .expect("the gone process was reachable over IPv4");
-        tokio::net::UdpSocket::bind(std::net::SocketAddr::from((
-            std::net::Ipv4Addr::UNSPECIFIED,
-            port,
-        )))
-        .await
-        .unwrap()
-    }
-
-    #[tokio::test]
-    async fn spec_3_15_test_18_a_members_probe_after_its_dials_first_flight_and_before_the_presence_pass_is_answered_off_the_gone_path()
-     {
-        let (probed, first_flight_reached_the_gone_port, took) =
-            verdict_of_a_restart_whose_dial_met_no_selected_path(
-                dropping_transport(),
-                async |restart, _introduces_connections| {
-                    let register = restart.link.server_node.held_connections();
-                    let gone_port = gone_processs_port_bound_again(restart).await;
-                    let members_sockets = restart.link.server_node.endpoint().sockets_dialed_from();
-
-                    let started = Instant::now();
-                    let (probed, (first_flight_reached_the_gone_port, reported_when_it_ended)) =
-                        tokio::join!(members_probe_of_the_restarted(restart), async {
-                            let first_flight = timeout(
-                                FIRST_FLIGHT_WAIT,
-                                first_heard_from(&gone_port, &members_sockets),
-                            )
-                            .await;
-                            let reported = selected_path_reported_by_each_held_of(
-                                &register,
-                                card_of(CLIENT_SEED),
-                            );
-                            if first_flight.is_ok() {
-                                register.close_silent_of(card_of(CLIENT_SEED));
-                            }
-                            (first_flight, reported)
-                        });
-                    let took = started.elapsed();
-
-                    let selected_after_the_read = first_flight_reached_the_gone_port.is_err()
-                        && reported_when_it_ended.contains(&true);
-                    (!selected_after_the_read).then_some((
-                        probed,
-                        first_flight_reached_the_gone_port,
-                        took,
-                    ))
-                },
-            )
-            .await;
-
-        assert!(
-            first_flight_reached_the_gone_port.is_ok(),
-            "the member's dial sent no first flight to the gone process's port within {FIRST_FLIGHT_WAIT:?}: {first_flight_reached_the_gone_port:?}"
-        );
-        assert_eq!(probed.unwrap().nonce, PROBE_NONCE);
-        assert!(
-            took < ANSWERED_WITHOUT_A_RESEND_WITHIN,
-            "the member's probe of the restarted process was answered in {took:?}"
-        );
-    }
-
     /// The restarted process's probe of the member, or failing by name when no answer comes within the wait.
     async fn restarted_processs_probe_of_the_member(
         restart: &RestartedProcessIntroduced,
@@ -5890,18 +5743,10 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn spec_3_15_test_18_dial_layer_after_a_restarted_processs_introduce_the_members_probe_of_it_and_then_its_probe_of_the_member_are_answered()
      {
-        let (answered_by_the_restarted, answered_by_the_member) =
-            verdict_of_a_restart_whose_dial_met_no_selected_path(
-                dropping_transport(),
-                async |restart, introduces_connections| {
-                    let answered_by_the_restarted = members_probe_of_the_restarted(restart).await;
-                    let answered_by_the_member =
-                        restarted_processs_probe_of_the_member(restart).await;
-                    dial_met_no_selected_path(introduces_connections, &answered_by_the_restarted)
-                        .then_some((answered_by_the_restarted, answered_by_the_member))
-                },
-            )
-            .await;
+        let restart = restarted_process_introduced().await;
+
+        let answered_by_the_restarted = members_probe_of_the_restarted(&restart).await;
+        let answered_by_the_member = restarted_processs_probe_of_the_member(&restart).await;
 
         assert_eq!(answered_by_the_restarted.unwrap().nonce, PROBE_NONCE);
         assert_eq!(answered_by_the_member.unwrap().nonce, PROBE_NONCE_REVERSED);
@@ -5910,61 +5755,13 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn spec_3_15_test_18_dial_layer_after_a_restarted_processs_introduce_its_probe_of_the_member_and_then_the_members_probe_of_it_are_answered()
      {
-        let (answered_by_the_member, answered_by_the_restarted) =
-            verdict_of_a_restart_whose_dial_met_no_selected_path(
-                dropping_transport(),
-                async |restart, introduces_connections| {
-                    let answered_by_the_member =
-                        restarted_processs_probe_of_the_member(restart).await;
-                    let answered_by_the_restarted = members_probe_of_the_restarted(restart).await;
-                    dial_met_no_selected_path(introduces_connections, &answered_by_the_restarted)
-                        .then_some((answered_by_the_member, answered_by_the_restarted))
-                },
-            )
-            .await;
+        let restart = restarted_process_introduced().await;
+
+        let answered_by_the_member = restarted_processs_probe_of_the_member(&restart).await;
+        let answered_by_the_restarted = members_probe_of_the_restarted(&restart).await;
 
         assert_eq!(answered_by_the_member.unwrap().nonce, PROBE_NONCE_REVERSED);
         assert_eq!(answered_by_the_restarted.unwrap().nonce, PROBE_NONCE);
-    }
-
-    #[tokio::test]
-    async fn observability_decision_9_the_close_before_a_members_dial_to_a_restarted_process_is_recorded_closing_the_introduces_connection_with_estafettes_code_and_reason()
-     {
-        let (record, mut recorded) = recorded_events();
-        let (introduces_connection, probed, closing) =
-            verdict_of_a_restart_whose_dial_met_no_selected_path(
-                TransportRecord::new(record, test_salt()),
-                async |restart, introduces_connections| {
-                    drop(recorded_so_far(&mut recorded));
-                    let probed = members_probe_of_the_restarted(restart).await;
-                    if !dial_met_no_selected_path(introduces_connections, &probed) {
-                        return None;
-                    }
-                    let closing = next_recorded(&mut recorded, "transport.connection_closing")
-                        .await
-                        .or_fail_the_test();
-                    Some((introduces_connections.to_vec(), probed, closing))
-                },
-            )
-            .await;
-
-        assert_eq!(introduces_connection.len(), 1);
-        assert_eq!(
-            closing,
-            vec![
-                (
-                    "connection",
-                    serde_json::Value::from(introduces_connection[0].stable_id())
-                ),
-                (
-                    "peer",
-                    serde_json::Value::from(ShortId::from(&card_of(CLIENT_SEED)).text())
-                ),
-                ("code", serde_json::Value::from(SPEC_SUPERSEDED_CLOSE_CODE)),
-                ("reason", serde_json::Value::from("superseded")),
-            ]
-        );
-        assert_eq!(probed.unwrap().nonce, PROBE_NONCE);
     }
 
     /// The member's probe of the introducing process, running.
@@ -6044,18 +5841,17 @@ pub(crate) mod tests {
             let recording = RecordingHost::with_card(card_of(SERVER_SEED));
             let started_probe = Arc::new(Mutex::new(None));
             let reported_before_the_probe_is_polled = Arc::new(Mutex::new(None));
-            let restart =
-                restarted_process_introduced_to_a_member(dropping_transport(), |member| {
-                    HostProbingTheIntroducerWhileAnswering {
-                        recording: recording.clone(),
-                        member,
-                        started_probe: Arc::clone(&started_probe),
-                        reported_before_the_probe_is_polled: Arc::clone(
-                            &reported_before_the_probe_is_polled,
-                        ),
-                    }
-                })
-                .await;
+            let restart = restarted_process_introduced_to_a_member(|member| {
+                HostProbingTheIntroducerWhileAnswering {
+                    recording: recording.clone(),
+                    member,
+                    started_probe: Arc::clone(&started_probe),
+                    reported_before_the_probe_is_polled: Arc::clone(
+                        &reported_before_the_probe_is_polled,
+                    ),
+                }
+            })
+            .await;
             let reported = reported_before_the_probe_is_polled
                 .lock()
                 .unwrap()
@@ -8362,7 +8158,7 @@ pub(crate) mod tests {
     /// The longest a test waits for a connection to report a selected path, or for the register to forget one that closed.
     const REGISTER_FOLLOWS_WITHIN: Duration = Duration::from_secs(10);
 
-    /// A peer that never restarted, with a direct connection dialed to one of its two addresses and a gossip connection it dialed over the other, the direct one closed since, so that iroh may stand on a path the gossip one does not report.
+    /// A peer that never restarted, with a direct connection dialed to one of its two addresses and a gossip connection it dialed over the other, the direct one closed since.
     struct PeerOfTwoAddresses {
         this_node: NodeEndpoint,
         peer: Link,
@@ -8466,115 +8262,45 @@ pub(crate) mod tests {
         }
     }
 
-    /// Whether the card is marked as left on a gone process's path, and how many connections the register holds for it.
-    fn mark_and_connections_held_of(
-        register: &HeldConnections,
-        card: wire::WirePublicKey,
-    ) -> (bool, usize) {
-        register.held().get(&card).map_or((false, 0), |of_card| {
-            (of_card.left_on_a_gone_path, of_card.connections.len())
-        })
-    }
-
     #[tokio::test]
-    async fn spec_3_8_a_card_whose_path_is_given_up_with_its_last_connection_stays_marked_as_left_on_no_path()
+    async fn network_on_one_machine_decision_4_a_look_finds_a_cards_next_process_and_closes_no_living_connection_of_it()
      {
-        let card = card_of(CLIENT_SEED);
-        for _ in 0..RESTART_ATTEMPTS {
-            let clock = StandingClock::standing_now();
-            let Rig { link, .. } = rig_over(
-                RecordingHost::with_card(card_of(SERVER_SEED)),
-                clock.monotonic(),
-            )
-            .await;
-            let register = link.server_node.held_connections();
-            connection_from_a_process_that_vanished(link.server_node.endpoint().addr()).await;
-            wait_until_every_datagram_of_is_noted(&register, card, &clock).await;
-            move_past_the_silence_of_a_gone_process(&clock);
-            link.client
-                .introduce(link.server_node.endpoint().id(), introduction_from_client())
-                .await
-                .unwrap();
-            if mark_and_connections_held_of(&register, card) != (true, 1) {
-                continue;
-            }
-
-            register.give_up_unanswered_path_of(card).await;
-
-            if register.held_connection_facts_of(card).is_empty() {
-                assert_eq!(mark_and_connections_held_of(&register, card), (false, 0));
-                return;
-            }
-        }
-        panic!(
-            "setup: no introduce left its connection off the path iroh selected in {RESTART_ATTEMPTS} attempts"
-        );
-    }
-
-    #[tokio::test]
-    async fn network_on_one_machine_decision_4_a_dial_of_the_look_closes_the_living_connection_a_card_has_beside_the_path_of_its_gone_process()
-     {
-        let runtime_clock = || -> MonotonicClock { Arc::new(RuntimeClock) };
         let card = card_with_ports_of_its_own(309);
         let card_key = card.public();
-        for _ in 0..RESTART_ATTEMPTS {
-            let clock = StandingClock::standing_now();
-            let looking = SessionHere::of(card_with_ports_of_its_own(310), clock.monotonic()).await;
-            let register = looking.node.held_connections();
-            connection_from_a_vanished_process_of(card.clone(), looking.node.endpoint().addr())
-                .await;
-            wait_until_every_datagram_of_is_noted(&register, card_key.into(), &clock).await;
-            move_past_the_silence_of_a_gone_process(&clock);
-            let next_process = SessionHere::of(card.clone(), runtime_clock()).await;
-            next_process
-                .node
-                .replace_address(looking.node.endpoint().addr());
-            next_process
-                .client
-                .introduce(looking.node.endpoint().id(), introduction_from_client())
-                .await
-                .unwrap();
-            if mark_and_connections_held_of(&register, card_key.into()) != (true, 1) {
-                continue;
-            }
-            let living = connection_held_of(
-                &next_process.node.held_connections(),
-                looking.node.endpoint().id().into(),
-            );
-
-            let found = answered_within(
-                LOOK_ENDS_WITHIN,
-                "end of the look",
-                looking.node.endpoint().connect_to_session_here(
-                    card_key,
-                    DIRECT_ALPN,
-                    &clock.monotonic(),
-                ),
-            )
+        let clock = StandingClock::standing_now();
+        let looking = SessionHere::of(card_with_ports_of_its_own(310), clock.monotonic()).await;
+        let register = looking.node.held_connections();
+        connection_from_a_vanished_process_of(card.clone(), looking.node.endpoint().addr()).await;
+        wait_until_every_datagram_of_is_noted(&register, card_key.into(), &clock).await;
+        move_past_the_silence_of_a_gone_process(&clock);
+        let next_process = SessionHere::of(card, Arc::new(RuntimeClock)).await;
+        next_process
+            .node
+            .replace_address(looking.node.endpoint().addr());
+        next_process
+            .client
+            .introduce(looking.node.endpoint().id(), introduction_from_client())
             .await
-            .or_fail_the_test();
-            let ended = answered_within(
-                DIRECT_ANSWER_WAIT,
-                "close of the living connection",
-                living.closed(),
-            )
-            .await
-            .or_fail_the_test();
-
-            assert!(found.is_some());
-            assert!(
-                matches!(
-                    &ended,
-                    ConnectionError::ApplicationClosed(close)
-                        if close.error_code == VarInt::from_u32(SUPERSEDED_CONNECTION_CLOSE_CODE)
-                ),
-                "{ended:?}"
-            );
-            return;
-        }
-        panic!(
-            "setup: no introduce left its connection off the path iroh selected in {RESTART_ATTEMPTS} attempts"
+            .unwrap();
+        let living = connection_held_of(
+            &next_process.node.held_connections(),
+            looking.node.endpoint().id().into(),
         );
+
+        let found = answered_within(
+            LOOK_ENDS_WITHIN,
+            "end of the look",
+            looking.node.endpoint().connect_to_session_here(
+                card_key,
+                DIRECT_ALPN,
+                &clock.monotonic(),
+            ),
+        )
+        .await
+        .or_fail_the_test();
+
+        assert!(found.is_some());
+        assert_eq!(living.close_reason(), None);
     }
 
     /// How long a path may go unanswered as built, which spec:450 leaves to the implementer.
