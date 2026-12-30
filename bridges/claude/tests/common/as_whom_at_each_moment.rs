@@ -363,32 +363,36 @@ struct Cell {
     moment: Moment,
 }
 
-/// Every cell, by every crossing that makes its standing, those that cannot be among them.
-fn all_cells() -> Vec<Cell> {
+/// Every crossing of what is kept and what the person says that makes the standing.
+fn crossings_of(standing: &str) -> impl Iterator<Item = (Kept, Person)> {
+    Kept::all()
+        .flat_map(|kept| Person::ALL.iter().map(move |&person| (kept, person)))
+        .filter(move |&(kept, person)| Standing::of(kept, person).name == standing)
+}
+
+/// Every cell of a session of that standing, by every crossing that makes it, those that cannot be among them.
+fn cells_of(standing: &str) -> Vec<Cell> {
     let mut cells = Vec::new();
-    for kept in Kept::all() {
-        for &person in Person::ALL {
-            let standing = Standing::of(kept, person);
-            for &server in Server::ALL {
-                for &says in Says::ALL {
-                    let networks = match says {
-                        Says::Mute => &[Network::Unsaid][..],
-                        Says::Waits
-                        | Says::Asks
-                        | Says::Refused
-                        | Says::JoinedAsAnna
-                        | Says::JoinedAsBen => standing.networks_of(server),
-                    };
-                    for &network in networks {
-                        cells.extend(Moment::ALL.iter().map(|&moment| Cell {
-                            kept,
-                            person,
-                            server,
-                            says,
-                            network,
-                            moment,
-                        }));
-                    }
+    for (kept, person) in crossings_of(standing) {
+        for &server in Server::ALL {
+            for &says in Says::ALL {
+                let networks = match says {
+                    Says::Mute => &[Network::Unsaid][..],
+                    Says::Waits
+                    | Says::Asks
+                    | Says::Refused
+                    | Says::JoinedAsAnna
+                    | Says::JoinedAsBen => Standing::of(kept, person).networks_of(server),
+                };
+                for &network in networks {
+                    cells.extend(Moment::ALL.iter().map(|&moment| Cell {
+                        kept,
+                        person,
+                        server,
+                        says,
+                        network,
+                        moment,
+                    }));
                 }
             }
         }
@@ -851,10 +855,10 @@ fn start_of_a_server_given(given: &str, person: Person) -> String {
 /// A crossing of what is kept and what the person says at a moment.
 type CrossingAtAMoment = (String, &'static str, &'static str);
 
-/// Every cell that can be, each brought about by that one of the crossings that make its standing which was walked the least at its moment.
-fn cells_to_walk() -> Vec<Cell> {
+/// Every cell of that standing that can be, each brought about by that one of the crossings that make it which was walked the least at its moment.
+fn cells_to_walk(standing: &str) -> Vec<Cell> {
     let mut crossings_of_each_cell: BTreeMap<[&str; 5], Vec<Cell>> = BTreeMap::new();
-    for cell in all_cells()
+    for cell in cells_of(standing)
         .into_iter()
         .filter(|cell| cell.told_and_written().is_some())
     {
@@ -926,22 +930,17 @@ fn departures_in(cells: &[Cell]) -> io::Result<Vec<String>> {
 
 /// Each way in which the script departs from the page for a session of that standing, by the cell.
 fn departures_of(standing: &str) -> io::Result<Vec<String>> {
-    let cells = cells_to_walk();
+    let cells = cells_to_walk(standing);
     let mut departures = Vec::new();
-    for kept in Kept::all() {
-        for &person in Person::ALL {
-            if Standing::of(kept, person).name != standing {
-                continue;
-            }
-            departures.extend(departure_of_what_is_given(kept, person)?);
-            for &server in Server::ALL {
-                let beside_the_server: Vec<Cell> = cells
-                    .iter()
-                    .copied()
-                    .filter(|cell| (cell.kept, cell.person, cell.server) == (kept, person, server))
-                    .collect();
-                departures.extend(departures_in(&beside_the_server)?);
-            }
+    for (kept, person) in crossings_of(standing) {
+        departures.extend(departure_of_what_is_given(kept, person)?);
+        for &server in Server::ALL {
+            let beside_the_server: Vec<Cell> = cells
+                .iter()
+                .copied()
+                .filter(|cell| (cell.kept, cell.person, cell.server) == (kept, person, server))
+                .collect();
+            departures.extend(departures_in(&beside_the_server)?);
         }
     }
     Ok(departures)
@@ -983,18 +982,20 @@ fn the_server_says_as_whom_every_standing_of_the_table_is_walked() {
 /// Each crossing of what is kept and what the person says is walked at each moment at which one of its cells can be.
 #[test]
 fn the_server_says_as_whom_every_crossing_of_the_table_is_walked_at_every_moment() {
-    let at_a_moment = |cells: Vec<Cell>| -> BTreeSet<CrossingAtAMoment> {
+    let crossings_at_a_moment = |cells: Vec<Cell>| -> BTreeSet<CrossingAtAMoment> {
         cells
             .into_iter()
             .filter(|cell| cell.told_and_written().is_some())
             .map(Cell::crossing_at_its_moment)
             .collect()
     };
-    let walked = at_a_moment(cells_to_walk());
 
-    let never_walked: Vec<CrossingAtAMoment> = at_a_moment(all_cells())
-        .into_iter()
-        .filter(|crossing| !walked.contains(crossing))
+    let never_walked: Vec<CrossingAtAMoment> = STANDINGS_WALKED
+        .iter()
+        .flat_map(|standing| {
+            &crossings_at_a_moment(cells_of(standing))
+                - &crossings_at_a_moment(cells_to_walk(standing))
+        })
         .collect();
 
     assert_eq!(never_walked, Vec::<CrossingAtAMoment>::new());
@@ -1005,7 +1006,10 @@ fn the_server_says_as_whom_every_crossing_of_the_table_is_walked_at_every_moment
 fn the_server_says_as_whom_each_cell_of_the_table_lies_in_one_row() {
     let mut cells_in_a_row = vec![0_usize; ROWS.len()];
     let mut in_none_or_several = Vec::new();
-    for cell in all_cells() {
+    for cell in STANDINGS_WALKED
+        .iter()
+        .flat_map(|standing| cells_of(standing))
+    {
         let places = cell.rows();
         if places.len() != 1 {
             in_none_or_several.push(format!("{cell:?} is in {} rows", places.len()));
