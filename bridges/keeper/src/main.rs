@@ -330,7 +330,7 @@ fn is_program(path: &Path) -> bool {
     facts.is_ok_and(|facts| facts.is_file() && facts.permissions().mode() & EXECUTABLE_BITS != 0)
 }
 
-/// Runs the command that a person typed about a network, and ends as estafette does after the same.
+/// Runs the command that a person typed about a network, and ends with its status.
 fn end_of_typed_network_command(
     command: &NetworkCommand,
     environment: fn(Variable) -> Option<OsString>,

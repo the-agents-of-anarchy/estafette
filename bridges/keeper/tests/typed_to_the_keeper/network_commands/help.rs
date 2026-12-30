@@ -33,7 +33,7 @@ Options:
 const JOIN: &str = r"Join a network from an invitation string.
 
 Reads: the invitation argument.
-Produces: the network configuration file, readable by you alone, with the hosts the invitation names; on stderr how to serve the network, where a session started without a name serves another.
+Produces: the network configuration file, readable by you alone, with the hosts the invitation names; on stderr how to serve the network, where a session for which nobody names a network serves another.
 Refuses: text that does not start with `estafette-invite-1:` followed by lowercase hexadecimal; an invitation naming no host; an invitation whose owner or a host node id is not an Ed25519 public key; a network that already has a configuration file here.
 
 Usage: estafette-keeper network join <INVITATION>

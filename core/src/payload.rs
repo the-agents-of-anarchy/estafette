@@ -1300,7 +1300,7 @@ pub(crate) mod tests {
             id: MESSAGE_ID,
             accepted: false,
             attached: true,
-            reason: Some("card_invalid".to_owned()),
+            reason: Some("not_joined".to_owned()),
         })
     }
 

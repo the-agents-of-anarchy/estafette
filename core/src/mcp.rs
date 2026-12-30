@@ -1290,7 +1290,7 @@ pub fn handle_given_as(argument: &'static str, value: &str) -> Result<Handle, Er
     })
 }
 
-/// The arguments of `join`, claiming a card that stands when `new` is absent.
+/// The arguments of `join`, joining as a member that is kept when `new` is absent.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct JoinInput {

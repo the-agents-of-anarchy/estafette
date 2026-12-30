@@ -10280,7 +10280,7 @@ pub(super) mod tests {
         .await;
     }
 
-    /// Starts the member of the plan on this runtime, its endpoint reaching the address, with its inbox and network file under the scratch index given.
+    /// Starts the member of the plan on this runtime, its endpoint reaching the address, with its inbox under the scratch index given.
     pub(in crate::node) async fn member_reaching(
         scratch: &Scratch,
         plan: MemberPlan,
@@ -10290,7 +10290,7 @@ pub(super) mod tests {
         member_reaching_all(scratch, plan, std::slice::from_ref(reaching), files_index).await
     }
 
-    /// The member of the plan, which knows where each of the nodes is reached, its inbox and its network's file under the index.
+    /// The member of the plan, which knows where each of the nodes is reached, its inbox under the scratch index given.
     pub(in crate::node) async fn member_reaching_all(
         scratch: &Scratch,
         plan: MemberPlan,

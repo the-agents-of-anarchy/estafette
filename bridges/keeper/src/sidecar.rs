@@ -26,7 +26,7 @@ pub const SIDECAR_READ_LIMIT_BYTES: usize = 4096;
 /// What mends a sidecar that holds more than its key.
 const LEAVE_THE_KEY_ALONE: &str = "leave in it the 64 characters of its key and nothing else, with at most one newline after them";
 
-/// Why a sidecar fails the claim checks of spec 3.5, all reported as `sidecar_invalid`.
+/// Why a sidecar fails the claim checks of spec 3.5.
 #[derive(Debug, PartialEq, Eq)]
 pub enum InvalidSidecar {
     Missing,

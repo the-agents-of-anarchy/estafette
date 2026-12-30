@@ -711,8 +711,8 @@ fn a_new_network_is_closed_to_every_other_user_under_whatever_umask() {
     }
 }
 
-/// What is told of a joined `office` where a session without a name serves `local`.
-const JOINED_BESIDE_LOCAL: &str = "joined network office, but a session started without a name serves network local, which is here too. Where the environment of a session started without a name holds the invitation, it serves office: `export ESTAFETTE_INVITATION=\"$(estafette-keeper network show-invitation office)\"` puts it there for a session started from the same shell; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#use-more-than-one-network shows how to set that. Where you start the server yourself, set ESTAFETTE_NETWORK to its name\n";
+/// What is told of a joined `office` where a session for which nobody names a network serves `local`.
+const JOINED_BESIDE_LOCAL: &str = "joined network office, but a session for which nobody names a network serves network local, which is here too. Where the environment of a session for which nobody names a network holds the invitation, it serves office: `export ESTAFETTE_INVITATION=\"$(estafette-keeper network show-invitation office)\"` puts it there for a session started from the same shell; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#use-more-than-one-network shows how to set that. Where you start the server yourself, set ESTAFETTE_NETWORK to its name\n";
 
 #[test]
 fn a_joined_network_is_the_invited_one_and_is_told_of_only_where_a_session_serves_another() {

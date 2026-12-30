@@ -1,6 +1,6 @@
 //! Two sessions handed one key, each with a card of its own, among members of a network with a host: decisions 8 and 11 of "A key is handed in" beside decisions 2 and 6 of "A member shows a card", through the shipped binary.
 
-use std::fs::{self};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

@@ -78,7 +78,7 @@ impl DoctorFilesystem for OperatingSystemFilesystem {
     }
 }
 
-/// What one look at a network's cards found, and what the program says of them.
+/// What one look at a network's cards found, and what the keeper says of them.
 struct CardsSeen {
     network: Handle,
     registry: Result<Vec<RegistryCard>, RegistryUnreadable>,
@@ -138,7 +138,7 @@ impl<'found> KeptCardsSeen<'found> {
     }
 }
 
-/// Runs the keeper's checks, a line each: those of `run` that read files, then those of what else is kept, whether or not the network's file stands.
+/// Runs the keeper's checks, a line each: those of the network's file, then those of what else is kept, whether or not the network's file stands.
 ///
 /// # Errors
 ///

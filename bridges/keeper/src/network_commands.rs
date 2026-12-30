@@ -83,7 +83,7 @@ fn create_long_about() -> String {
 /// The long help of the join command.
 fn join_long_about() -> String {
     format!(
-        "Join a network from an invitation string.\n\nReads: the invitation argument.\nProduces: the network configuration file, readable by you alone, with the hosts the invitation names; on stderr how to serve the network, where a session started without a name serves another.\nRefuses: text that does not start with `{INVITATION_PREFIX}` followed by lowercase hexadecimal; an invitation naming no host; an invitation whose owner or a host node id is not an Ed25519 public key; a network that already has a configuration file here."
+        "Join a network from an invitation string.\n\nReads: the invitation argument.\nProduces: the network configuration file, readable by you alone, with the hosts the invitation names; on stderr how to serve the network, where a session for which nobody names a network serves another.\nRefuses: text that does not start with `{INVITATION_PREFIX}` followed by lowercase hexadecimal; an invitation naming no host; an invitation whose owner or a host node id is not an Ed25519 public key; a network that already has a configuration file here."
     )
 }
 
@@ -584,10 +584,10 @@ pub fn run_typed(
     .map_err(NetworkCommandError)
 }
 
-/// What has a session started without a name serve the network, which has an invitation, whichever it serves otherwise.
+/// What has a session for which nobody names a network serve this one, which has an invitation, whichever it serves otherwise.
 fn served_by_its_invitation(network: &Handle) -> String {
     format!(
-        "Where the environment of a session started without a name holds the invitation, it serves {network}: `export {INVITATION_VARIABLE}=\"$({KEEPER} network show-invitation {network})\"` puts it there for a session started from the same shell; {GUIDE_ADDRESS}{GUIDE_SECTION_ON_SEVERAL_NETWORKS} shows how to set that",
+        "Where the environment of a session for which nobody names a network holds the invitation, it serves {network}: `export {INVITATION_VARIABLE}=\"$({KEEPER} network show-invitation {network})\"` puts it there for a session started from the same shell; {GUIDE_ADDRESS}{GUIDE_SECTION_ON_SEVERAL_NETWORKS} shows how to set that",
         network = network.as_str()
     )
 }
@@ -1032,7 +1032,7 @@ pub fn io_failure(path: &Path) -> impl FnOnce(io::Error) -> Failure {
     }
 }
 
-/// Writes the configuration of the invitation's network, refusing a network that already exists, and tells where a session without a name goes on serving `local`.
+/// Writes the configuration of the invitation's network, refusing a network that already exists, and tells where a session for which nobody names a network goes on serving `local`.
 fn join_network(
     invitation: &Invitation,
     sources: &NetworkSources<'_>,
@@ -1055,7 +1055,7 @@ fn join_network(
     }
 }
 
-/// Whether the network is another than `local` and `local` is configured here, which a command without a name then serves.
+/// Whether the network is another than `local` and `local` is configured here, which a command for which nobody names a network then works on.
 fn stands_beside_local(
     network: &Handle,
     directories: &KeptDirectories,
@@ -1069,14 +1069,14 @@ fn stands_beside_local(
             .map_err(io_failure(&local_config_file))?)
 }
 
-/// Writes the line telling that a session without a name does not serve the joined network and how to serve it.
+/// Writes the line telling that a session for which nobody names a network does not serve the joined network and how to serve it.
 fn write_joined_beside_local_line(
     record: &mut impl Write,
     network: &Handle,
 ) -> Result<(), Failure> {
     writeln!(
         record,
-        "joined network {network}, but a session started without a name serves network {LOCAL_NETWORK}, which is here too. {}. Where you start the server yourself, set {} to its name",
+        "joined network {network}, but a session for which nobody names a network serves network {LOCAL_NETWORK}, which is here too. {}. Where you start the server yourself, set {} to its name",
         served_by_its_invitation(network),
         Variable::Network,
         network = network.as_str()

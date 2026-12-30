@@ -43,10 +43,8 @@ def one_of(words):
 FORMS = tuple(
     (label, re.compile(pattern))
     for label, pattern in (
-        # core/tests/cli_network.rs:65
+        # core/tests/cli_arguments.rs, bridges/keeper/src/network_commands/tests.rs
         ("estafette-cli-network-*", f"estafette-cli-network-{TAG}"),
-        # core/tests/cli_cards.rs:19
-        ("estafette-cli-cards-*", f"estafette-cli-cards-{TAG}"),
         # core/tests/binary_cards.rs:22
         ("estafette-binary-cards-*", f"estafette-binary-cards-{TAG}"),
         # core/tests/binary_cards.rs:358
@@ -66,8 +64,12 @@ FORMS = tuple(
         ("estafette-rebind-*", f"estafette-rebind-{TAG}"),
         # core/src/cli/infra.rs:1259, core/src/main.rs:2774
         ("estafette-infra-*", f"estafette-infra-{TAG}"),
-        # core/src/dirs.rs:624, called from config.rs:759, sidecar.rs:569, dirs.rs:802, cli/card_trial.rs:199
-        ("estafette-{config,sidecar,dirs,card-trial}-*", f"estafette-(?:config|sidecar|dirs|card-trial)-{TAG}"),
+        # core/tests/common/scratch_directory.rs, called from dirs.rs and session_keys.rs of core/src,
+        # and from card_trial.rs, cards.rs, kept_directories.rs, network_file.rs and sidecar.rs of bridges/keeper/src
+        (
+            "estafette-{card-trial,cards,dirs,network-file,session-keys,sidecar}-*",
+            f"estafette-(?:card-trial|cards|dirs|network-file|session-keys|sidecar)-{TAG}",
+        ),
         # core/src/main.rs:1766, 2418, 2486, 2541, 2585, 2694, 2726, 2846
         (
             "estafette-<a test of main.rs>",

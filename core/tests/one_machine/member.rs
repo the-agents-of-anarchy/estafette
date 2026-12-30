@@ -325,7 +325,7 @@ mod stopping_a_claimed_member {
     const STEP_WAIT: Duration = Duration::from_secs(20);
     /// The event a member records when it has handed its Departure over (spec 3.8).
     const DEPARTURE_HANDED_OVER_EVENT: &str = "process.departure_handed_over";
-    /// The event a member records when it has released its sidecar lock (spec 3.8).
+    /// The event a member records when it has released its member's lock (spec 3.8).
     const LOCK_RELEASED_EVENT: &str = "process.lock_released";
     /// The event a member records when it has decided whether to save its network configuration (spec 3.8).
     const CONFIGURATION_REWRITE_DECIDED_EVENT: &str = "process.configuration_rewrite_decided";

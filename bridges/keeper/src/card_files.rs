@@ -23,7 +23,7 @@ use crate::member_refused::{
 use crate::sidecar;
 use crate::sidecar::{HeldSidecar, SidecarError};
 
-/// Where a session gets the key of a name, new or kept, and what the others are shown with it.
+/// Where a session gets the key of a name, new or kept.
 #[derive(Clone)]
 pub struct CardFiles {
     directories: KeptDirectories,
@@ -33,7 +33,7 @@ pub struct CardFiles {
 }
 
 impl CardFiles {
-    /// The card files of the network in the directories, their refusals told by the program, a new key made of a seed from the source.
+    /// The card files of the network in the directories, a new key made of a seed from the source.
     #[must_use]
     pub const fn new(
         directories: KeptDirectories,

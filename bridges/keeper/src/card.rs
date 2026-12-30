@@ -35,7 +35,7 @@ const DATE_TIME_SEPARATORS: [char; 2] = ['T', 't'];
 const UTC_DESIGNATOR: &str = "Z";
 const ZONE_SIGNS: [char; 2] = ['+', '-'];
 
-/// The refusal of a card that cannot be claimed, mapped to `card_invalid` by the caller.
+/// The refusal of a card that cannot be claimed.
 #[derive(Debug, PartialEq, Eq)]
 pub enum CardInvalid {
     Unparsable(String),
@@ -174,7 +174,7 @@ impl Card {
     }
 }
 
-/// Why a card cannot be used on a network, mapped to `card_invalid` by the MCP server.
+/// Why a card cannot be used on a network.
 #[derive(Debug)]
 pub enum CardUnusable {
     PublicKey(KeyError),

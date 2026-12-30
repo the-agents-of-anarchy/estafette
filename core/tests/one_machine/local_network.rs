@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::fs::{self};
+use std::fs;
 #[cfg(feature = "relay")]
 use std::path::Path;
 use std::path::PathBuf;
