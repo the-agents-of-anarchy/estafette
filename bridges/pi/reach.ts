@@ -14,6 +14,12 @@ export type Reach =
   | { readonly kind: "unseen"; readonly cause: string }
   | { readonly kind: "not connected"; readonly pid: number; readonly cause: string };
 
+/** How the session's own server is reached, and each other one, which the person registered. */
+export interface Reaches {
+  readonly own: Reach;
+  readonly others: readonly Reach[];
+}
+
 /** Tells whether a server is known to run, though its messages may not be shown. */
 export function isServerRunning(reach: Reach): boolean {
   return "pid" in reach;
@@ -71,6 +77,23 @@ export function serverInWords(reach: Reach): string {
     case "joining":
     case "not joined":
       return `runs as process ${reach.pid}`;
+  }
+}
+
+/** Says how a server of the person's is and how its messages fare, as what follows its name. */
+export function otherServerInWords(reach: Reach): string {
+  const server = serverInWords(reach);
+  switch (reach.kind) {
+    case "shown":
+      return `${server}; its messages are shown as they arrive`;
+    case "joining":
+      return `${server} and is still joining as \`${reach.name}\``;
+    case "not joined":
+      return `${server} and is in no network: ${reach.refusal}`;
+    case "unseen":
+    case "no server":
+    case "not connected":
+      return server;
   }
 }
 

@@ -1,5 +1,5 @@
 import { askWhose, type Frame, followInbox } from "./inbox.ts";
-import type { Reach } from "./reach.ts";
+import type { Reach, Reaches } from "./reach.ts";
 import { lookForServers, type MachineOfServers, type SeenBefore, type Server } from "./servers.ts";
 import type { Membership, Whose } from "./whose.ts";
 
@@ -10,15 +10,16 @@ const SAYS_WHOSE_IT_IS_WITHIN_MS = 5_000;
 /** As whom a server has joined, which it does once in its life. */
 export type Joined = Extract<Membership, { readonly kind: "joined" }>;
 
-/** The session that servers are watched for: the mark its own server is handed, and whether it had a name as it started. */
+/** The session that servers are watched for: the mark its own server is handed, whether it had a name as it started, and whether pi has a server under the extension's name wherever the extension registered one. */
 export interface WatchedSession {
   readonly mark: string;
   readonly hadAName: boolean;
+  readonly isServed: () => boolean;
 }
 
-/** What following the servers gives: whom the session's own has joined as, and each message, with whom it was sent to where the session's own took it. */
+/** What following the servers gives: each word of the session's own on its place in a network, or nothing once that is connected no more, and each message, with whom it was sent to where the session's own took it. */
 export interface ServerEvents {
-  readonly joined: (joined: Joined) => void;
+  readonly ownIs: (membership: Membership | undefined) => void;
   readonly frame: (frame: Frame, to: Joined | undefined) => void;
   readonly unreadable: () => void;
 }
@@ -40,7 +41,8 @@ export class ServerWatch {
   readonly #closing: AbortSignal;
   readonly #followed = new Map<number, Followed>();
   #hadAName: boolean;
-  #hasSeenItsOwn = false;
+  /** The server found last to be the session's own by its mark, gone or not. */
+  #own: Followed | undefined;
   #ofStrangers: SeenBefore["ofStrangers"] = new Map();
   #looks = 0;
   #unseen: string | undefined = "the first look is not over yet";
@@ -76,20 +78,13 @@ export class ServerWatch {
     this.#ofStrangers = new Map([...ofStrangers, ...ofOtherSessions.flat()]);
   }
 
-  /** Waits until a connection closes, by when all that its server gave was taken, or until the patience ends; at once where none is open. */
+  /** Waits until the connection to the session's own server closes, by when all that it gave was taken, or until the patience ends; at once where that is not open. */
   closing(patience: AbortSignal): Promise<void> {
-    if (![...this.#followed.values()].some(({ link }) => "whose" in link)) return Promise.resolve();
+    if (this.#own === undefined || "brokenBy" in this.#own.link) return Promise.resolve();
     return new Promise((over) => {
       this.#tellClosed = over;
       patience.addEventListener("abort", () => over());
     });
-  }
-
-  /** Tells whether the messages of the session's own server are taken as they arrive, or those of every other where none was seen that is its own by its mark. */
-  get isConnected(): boolean {
-    const followed = [...this.#followed.values()];
-    const judged = this.#hasSeenItsOwn ? followed.filter(({ isOwn }) => isOwn) : followed;
-    return judged.length > 0 && judged.every(({ link }) => "whose" in link);
   }
 
   /** Tells whether one server alone is followed, so that no message can have come from another. */
@@ -97,13 +92,25 @@ export class ServerWatch {
     return this.#followed.size === 1;
   }
 
-  /** Tells how the last look left the servers: what it could not see where not all are connected, else one that is not connected, that the session's own is gone, one that is out of the network it was in or was to join, one that is in a network, or any other, the first there is. */
-  reach(): Reach {
-    const reaches = [...this.#followed].map(([pid, followed]) => this.#reachOf(pid, followed));
+  /** Tells how the last look left the session's own server and each other one. */
+  reaches(): Reaches {
+    const isOwn = this.#tellsTheOwn();
+    const followed = [...this.#followed].map(([pid, server]) => ({ isOwn: isOwn(server), reach: this.#reachOf(pid, server) }));
+    const reachesOf = (own: boolean) => followed.filter((server) => server.isOwn === own).map(({ reach }) => reach);
+    return { own: this.#reachOfTheOwn(reachesOf(true)), others: reachesOf(false) };
+  }
+
+  /** Gives what tells the session's own server from the others: its mark once that was seen, till then that none has said whose it is, and where pi has a server under the extension's name, which may be one of the person's in its place, nothing. */
+  #tellsTheOwn(): (server: Followed) => boolean {
+    if (this.#own !== undefined) return ({ isOwn }) => isOwn === true;
+    const isServed = this.#session.isServed();
+    return ({ isOwn }) => isServed || isOwn === undefined;
+  }
+
+  /** Tells how the servers are reached of which each may be the session's own: what the last look could not see where not all are connected, else one that is not connected, one that is out of the network it was in or was to join, one that is in a network, or any other, the first there is. */
+  #reachOfTheOwn(reaches: readonly Reach[]): Reach {
     const broken = reaches.find(({ kind }) => kind === "not connected");
-    const isItsOwnGone = this.#hasSeenItsOwn && ![...this.#followed.values()].some(({ isOwn }) => isOwn);
-    if (this.#unseen !== undefined && (broken !== undefined || isItsOwnGone || reaches.length === 0)) return { kind: "unseen", cause: this.#unseen };
-    if (broken === undefined && isItsOwnGone) return { kind: "no server" };
+    if (this.#unseen !== undefined && (broken !== undefined || reaches.length === 0)) return { kind: "unseen", cause: this.#unseen };
     const out = reaches.find((reach) => reach.kind === "not joined" && reach.hadAName);
     return broken ?? out ?? reaches.find(({ kind }) => kind === "shown") ?? reaches[0] ?? { kind: "no server" };
   }
@@ -133,9 +140,9 @@ export class ServerWatch {
     this.#letGo(pid);
     if ("whose" in link && !this.#isOfThisSession(link.whose)) return file === undefined ? [] : [[pid, file]];
     const isOwn = "whose" in link ? link.whose.sessionMark === this.#session.mark : before?.isOwn;
-    this.#hasSeenItsOwn ||= isOwn === true;
     const followed: Followed = { lastSeq: before?.lastSeq ?? 0, link, joined: before?.joined, isOwn, ended: new AbortController() };
     this.#followed.set(pid, followed);
+    if (isOwn) this.#own = followed;
     if ("whose" in link) await this.#follow(socket, followed, patience);
     return [];
   }
@@ -156,20 +163,21 @@ export class ServerWatch {
       unreadable: this.#events.unreadable,
       closed: (cause: string) => {
         followed.link = { brokenBy: cause };
+        if (followed !== this.#own || this.#closing.aborted) return;
+        this.#events.ownIs(undefined);
         this.#tellClosed();
       },
     };
     return followInbox(socket, followed.lastSeq, events, AbortSignal.any([this.#closing, followed.ended.signal]), patience);
   }
 
-  /** Takes what a server says of whose it is, and tells as whom the session's own has joined. */
+  /** Takes what a server says of whose it is, and tells what the session's own says of its place in a network. */
   #hear(followed: Followed, whose: Whose): void {
     followed.link = { whose };
-    if (whose.membership.kind !== "joined") return;
-    followed.joined = whose.membership;
-    if (!followed.isOwn) return;
-    this.#hadAName = true;
-    this.#events.joined(whose.membership);
+    if (whose.membership.kind === "joined") followed.joined = whose.membership;
+    if (followed !== this.#own) return;
+    this.#hadAName ||= followed.joined !== undefined;
+    this.#events.ownIs(whose.membership);
   }
 
   /** Ends the connection to a server, if there is one, and forgets the server. */

@@ -96,15 +96,20 @@ export class RealHome {
     return run(EVENT_WITHIN_MS, `\`estafette-keeper ${parameters[0]}\` has run`, [this.keeper, ...parameters], { env: this.#environment, cwd: this.path });
   }
 
-  /** Registers the program's server with pi in the person's own `mcp.json`, beside the keeper that no installation moves. */
-  async registerServerByHand(): Promise<void> {
-    const own = { mcpServers: { estafette: { command: this.installedProgram, args: ["mcp", "--keeper", this.keeper], exposure: "direct" } } };
+  /** Registers the program's server with pi in the person's own `mcp.json`, by the extension's name unless told otherwise, beside the keeper that no installation moves. */
+  async registerServerByHand(name = "estafette", program = this.installedProgram): Promise<void> {
+    const own = { mcpServers: { [name]: { command: program, args: ["mcp", "--keeper", this.keeper], exposure: "direct" } } };
     await writeFile(`${this.path}/.pi/agent/mcp.json`, JSON.stringify(own));
   }
 
   /** Puts in the installed program's place one whose help names no keeper and which otherwise is the program. */
   async installOlderProgram(): Promise<void> {
     await putScript(this.installedProgram, `if [ "$1" = help ]; then ${HELP_OF_AN_OLDER_PROGRAM}; exit; fi\nexec '${this.program}' "$@"`);
+  }
+
+  /** Puts in the installed program's place one whose server ends at once and which otherwise is the program. */
+  async installProgramWhoseServerEnds(): Promise<void> {
+    await putScript(this.installedProgram, `[ "$1" = mcp ] && exit 1\nexec '${this.program}' "$@"`);
   }
 
   /** Starts pi with parameters of its command line, and ends it with the test. */

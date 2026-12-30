@@ -14,6 +14,7 @@ import type { Machine } from "./machine.ts";
 import { goesOnUnder, type Handed, handedBy, type Identity, isSameMember, type Member, variablesInto } from "./member.ts";
 import type { PeerMessage } from "./message.ts";
 import type { Joined } from "./watch.ts";
+import type { Membership } from "./whose.ts";
 
 const ENTRY_TYPE = "estafette-name";
 /** The entry in a session that is left which names the messages handed on to another, so that the session, opened again, hands none of them on once more. */
@@ -27,6 +28,12 @@ interface MemberEntry extends CustomEntry {
 /** The messages that a session has handed on, by their ids. */
 interface HandedOnEntry extends CustomEntry {
   readonly data: { readonly ids: readonly string[] };
+}
+
+/** The card that the server was started with or a call of `join` has named, and that is not known to be linked or refused, with whether the server had joined by then, whose line says nothing new of such a call. */
+interface CardAsked {
+  readonly path: string;
+  readonly hadJoined: boolean;
 }
 
 type SessionRecord = Pick<SessionManager, "getEntries" | "getSessionId" | "getSessionFile">;
@@ -50,9 +57,10 @@ export class KeptMember {
   readonly #pi: Pick<ExtensionAPI, "appendEntry">;
   readonly #left: LeftBySessions;
   readonly #handed: Handed;
-  /** The card that the server was started with or a call of `join` has named, and that is not known to be linked or refused. */
-  #cardAsked: string | undefined;
+  #cardAsked: CardAsked | undefined;
+  /** As whom the session's own server has joined, while that is connected. */
   #joinedAs: Identity | undefined;
+  #isInANetwork = false;
   /** The member that pi could not write into its file of the session yet. */
   #notWritten: Member | undefined;
 
@@ -69,7 +77,8 @@ export class KeptMember {
     this.#left.delete(session.getSessionFile());
     const kept = this.#memberOf(session);
     const member = kept !== undefined && goesOnUnder(this.#handed, kept) ? kept : undefined;
-    this.#cardAsked = member?.card;
+    this.#cardAsked = member?.card === undefined ? undefined : { path: member.card, hadJoined: false };
+    this.#isInANetwork = member !== undefined;
     return { member, hadAName: kept !== undefined, messages: left?.messages ?? [] };
   }
 
@@ -77,6 +86,11 @@ export class KeptMember {
   memberKeptForAnotherKey(session: SessionRecord): Member | undefined {
     const member = this.#memberOf(session);
     return member?.keyMark === this.#handed.keyMark ? undefined : member;
+  }
+
+  /** Whether the session is in a network by the last that was heard: that its server was started under its name, what that server said, or a call of `join` that was answered. */
+  get isInANetwork(): boolean {
+    return this.#isInANetwork;
   }
 
   /** Gives the variables that lead a member's server back into the network it joined in, where the person's environment names none. */
@@ -102,21 +116,27 @@ export class KeptMember {
 
   /** Notes the card that a call of `join` names, before the server has the call. */
   hearCallOfJoin({ input }: Pick<ToolCallEvent, "input">): void {
-    this.#cardAsked = (input as { readonly card?: string | null }).card ?? undefined;
+    const path = (input as { readonly card?: string | null }).card ?? undefined;
+    this.#cardAsked = path === undefined ? undefined : { path, hadJoined: this.#joinedAs !== undefined };
   }
 
-  /** Keeps the card of a call of `join` that was answered where the server had joined before, since it says nothing new then, and forgets that of a call that was refused; of a call that was cut the server's word is still to come. */
+  /** Keeps the card of a call of `join` that was answered, at once where the server is known to have joined and else at its next word, and forgets that of a call that was refused; of a call that was cut the server's word is still to come, and never comes where it had joined before, so that its card is not kept there. */
   hearAnswerOfJoin({ content }: Pick<ToolResultEvent, "content">, session: SessionRecord): void {
     const answer = answerIn(content);
     if (answer === "refused") this.#cardAsked = undefined;
-    if (answer === "joined" && this.#joinedAs !== undefined) this.#keepWithTheCardAsked(this.#joinedAs, session);
+    if (answer !== "joined") return;
+    this.#isInANetwork = true;
+    if (this.#joinedAs !== undefined) this.#keepWithTheCardAsked(this.#joinedAs, session);
+    else if (this.#cardAsked !== undefined) this.#cardAsked = { ...this.#cardAsked, hadJoined: false };
   }
 
-  /** Keeps whom the session's own server says it has joined as, and at its first such word the card that the call which made it join has named. */
-  hearJoined(joined: Joined, session: SessionRecord): void {
+  /** Takes what the session's own server says of its place in a network, or that it is connected no more, and keeps whom it has joined as, at its first such word with the card that made it join. */
+  hearOwnServer(membership: Membership | undefined, session: SessionRecord): void {
+    if (membership !== undefined) this.#isInANetwork = membership.kind !== "not joined";
     const isNews = this.#joinedAs === undefined;
-    this.#joinedAs = this.identityOf(joined);
-    if (isNews) this.#keepWithTheCardAsked(this.#joinedAs, session);
+    this.#joinedAs = membership?.kind === "joined" ? this.identityOf(membership) : undefined;
+    if (this.#joinedAs === undefined) return;
+    if (isNews && this.#cardAsked?.hadJoined !== true) this.#keepWithTheCardAsked(this.#joinedAs, session);
     else this.#keep(this.#joinedAs, undefined, session);
   }
 
@@ -127,7 +147,7 @@ export class KeptMember {
 
   /** Keeps a member with the card that was asked for last, which is asked for no more. */
   #keepWithTheCardAsked(identity: Identity, session: SessionRecord): void {
-    const card = this.#cardAsked;
+    const card = this.#cardAsked?.path;
     this.#cardAsked = undefined;
     this.#keep(identity, card, session);
   }

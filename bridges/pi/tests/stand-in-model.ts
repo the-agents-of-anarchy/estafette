@@ -19,10 +19,11 @@ export function assertNamesAListedTool({ messages, tools }: ModelRequest): void 
   assert.ok(tools.has(named), message);
 }
 
-/** Wants a request to tell the model what the server says of itself, and that messages appear by themselves. */
+/** Wants a request to tell the model what the server says of itself, and nothing of how messages come, as before the session has joined. */
 export function assertTellsWhatTheServerSays({ messages }: ModelRequest): void {
   const system = messages.filter(({ role }) => role !== "user").map(({ text }) => text).join("\n");
-  assert.match(system, /<estafette>\s*estafette carries text messages[^]*In this session messages appear by themselves/);
+  assert.match(system, /<estafette>\s*estafette carries text messages/);
+  assert.doesNotMatch(system, /In this session/);
 }
 
 /** A request the model holds back, to be answered or refused when the test says so. */

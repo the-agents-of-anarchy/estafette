@@ -1,7 +1,7 @@
 import { LIMITS_IN_WORDS } from "./limits.ts";
 import type { Machine } from "./machine.ts";
 import { HOW_TO_INSTALL } from "./program.ts";
-import { isServerRunning, messagesInWords, type Reach, serverInWords } from "./reach.ts";
+import { isServerRunning, messagesInWords, otherServerInWords, type Reaches, serverInWords } from "./reach.ts";
 import { runWithoutKey } from "./run-without-key.ts";
 
 const NO_ANSWER_BEGAN = ". No answer began to the last: send any prompt and the model reads it.";
@@ -26,7 +26,7 @@ export interface Findings {
   readonly noStart: NoStart | undefined;
   readonly program: string;
   readonly version: string | undefined;
-  readonly reach: Reach;
+  readonly reaches: Reaches;
   /** Whether pi is idle though the model gave no answer since the last message. */
   readonly isUnanswered: boolean;
   readonly leftOut: { readonly byLimits: number; readonly unreadable: number };
@@ -51,16 +51,18 @@ export function behindOwnLines(own: Report, keepers: Report): Report {
 }
 
 /** Words what the extension itself finds, a line each, first what keeps it from starting a server, and tells whether all is well. */
-export function report({ noStart, program, version, reach, isUnanswered, leftOut }: Findings): Report {
-  const isTheKeyWithThePersonsServer = noStart?.isHandedAKey === true && isServerRunning(reach);
+export function report({ noStart, program, version, reaches: { own, others }, isUnanswered, leftOut }: Findings): Report {
+  const isTheKeyWithThePersonsServer = noStart?.isHandedAKey === true && isServerRunning(own);
   const unreadable = leftOut.unreadable === 0 ? "" : `${leftOut.unreadable} that this version cannot read; `;
   const lines = [
     ...(noStart === undefined ? [] : [noStart.fault]),
     ...(isTheKeyWithThePersonsServer ? [PERSONS_SERVER_HAS_THE_KEY] : []),
     version === undefined ? `program: does not run, at ${program}; ${HOW_TO_INSTALL}` : `program: ${version}, at ${program}`,
-    `server: ${serverInWords(reach)}`,
-    `messages: ${messagesInWords(reach)}${reach.kind === "shown" && isUnanswered ? NO_ANSWER_BEGAN : ""}`,
+    `server: ${serverInWords(own)}`,
+    `messages: ${messagesInWords(own)}${own.kind === "shown" && isUnanswered ? NO_ANSWER_BEGAN : ""}`,
+    ...others.map((other) => `another server, which you registered: ${otherServerInWords(other)}`),
     `left out: ${unreadable}${leftOut.byLimits} by the limits (${LIMITS_IN_WORDS})`,
   ];
-  return { text: lines.join("\n"), allIsWell: version !== undefined && reach.kind === "shown" && noStart === undefined };
+  const areServersWell = own.kind === "shown" && others.every(({ kind }) => kind !== "not connected");
+  return { text: lines.join("\n"), allIsWell: version !== undefined && areServersWell && noStart === undefined };
 }

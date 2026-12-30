@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
 import type { Machine } from "../machine.ts";
-import { Scene } from "./scene.ts";
+import { Scene, type StandInServer } from "./scene.ts";
 import { StandInPi } from "./stand-in-pi.ts";
 
 const INVITATION = "the-invitation-to-team";
@@ -109,6 +109,7 @@ test("a message to ben of one network does not go on with a ben who has joined i
 
 const JOIN_FIRST = "Join first, with the name you were given.";
 const IN_NO_NETWORK = `No message from other agents can come: this session is in no network. ${JOIN_FIRST}`;
+const SUPERSEDED = "This key is in use by a session that joined after this one, so this one left.";
 const LONGER_THAN_A_START_MS = 10_001;
 const BENS_CARD = `${import.meta.dirname}/ben.card.md`;
 
@@ -168,8 +169,8 @@ test("the card of a ben of one network does not go on with a ben of another", as
 test("ben of `team`, taken up in a shell that names `local` beside a server of the person's that is ben of `local`, is told that he is in no network", async (t) => {
   const scene = await benOfTeam(t);
   await takeUpWith(scene, { ESTAFETTE_NETWORK: "local" });
-  await scene.startServerThePersonRegistered();
-  await scene.startServer();
+  const persons = await scene.startServerThePersonRegistered();
+  const own = await scene.startServer();
   await scene.look();
   await scene.lookFor(LONGER_THAN_A_START_MS);
   await scene.lookFor(LONGER_THAN_A_START_MS);
@@ -177,7 +178,7 @@ test("ben of `team`, taken up in a shell that names `local` beside a server of t
   await scene.pi.type("estafette");
 
   assert.equal(scene.warnings()[0], IN_NO_NETWORK);
-  assert.match(scene.pi.lastReport.text, /^messages: none can come: this session is in no network\. /m);
+  assert.match(scene.pi.lastReport.text, new RegExp(`^server: runs as process ${own.pid}\nmessages: none can come: this session is in no network\\. ${JOIN_FIRST}\nanother server, which you registered: runs as process ${persons.pid}; its messages are shown as they arrive$`, "m"));
   assert.equal(scene.pi.lastReport.level, "warning");
 });
 
@@ -215,4 +216,159 @@ test("the session's own server that takes no connection leaves the model told so
   await scene.look();
 
   assert.match((await scene.pi.sectionsOfARun())["estafette"]!, /no message appears by itself/);
+});
+
+test("a session that never joined is told of by /estafette in a line of its own beside a server of the person's that has joined, and of nothing unasked", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.startSession();
+  const persons = await scene.startServerThePersonRegistered();
+  const own = await scene.startServer();
+  await scene.look();
+  await scene.lookFor(LONGER_THAN_A_START_MS);
+  assert.deepEqual(scene.warnings(), []);
+
+  await scene.pi.type("estafette");
+
+  const lines = scene.pi.lastReport.text.split("\n");
+  assert.deepEqual(lines.slice(1, 4), [
+    `server: runs as process ${own.pid}`,
+    `messages: none can come: this session is in no network. ${JOIN_FIRST}`,
+    `another server, which you registered: runs as process ${persons.pid}; its messages are shown as they arrive`,
+  ]);
+  assert.equal(scene.pi.lastReport.level, "warning");
+  assert.equal((await scene.pi.sectionsOfARun())["estafette"], "Words of the server.");
+});
+
+test("a session whose own server never came up is told so, unasked and by /estafette, though a server of the person's is connected", async (t) => {
+  const scene = await Scene.of(t);
+  scene.pi.serverInstructions = undefined;
+  await scene.startSession();
+  const persons = await scene.startServerThePersonRegistered();
+  await scene.look();
+  await scene.lookFor(LONGER_THAN_A_START_MS);
+  await scene.lookFor(LONGER_THAN_A_START_MS);
+
+  assert.equal(scene.warnings().length, 1);
+  assert.match(scene.warnings()[0]!, /: the estafette server does not run\. /);
+  await scene.pi.type("estafette");
+  assert.match(scene.pi.lastReport.text, new RegExp(`^server: does not run\nmessages: not shown\\. .*\nanother server, which you registered: runs as process ${persons.pid}; its messages are shown as they arrive$`, "m"));
+  assert.equal(scene.pi.lastReport.level, "warning");
+});
+
+for (const [how, act, words, level] of [
+  ["is in no network", async () => {}, `runs as process PID and is in no network: ${JOIN_FIRST}`, "info"],
+  ["is still joining", async (server: StandInServer) => server.become({ joining: "ben" }), "runs as process PID and is still joining as `ben`", "info"],
+  ["takes no connection", (server: StandInServer) => server.stopListening(), "runs as process PID, but its inbox gives no connection (connect ECONNREFUSED SOCKET)", "warning"],
+] as const) {
+  test(`a server that the person registered and that ${how} is told of by /estafette alone, beside the session's own that is well`, async (t) => {
+    const scene = await benOfTeam(t);
+    const persons = await scene.startServerThePersonRegisteredThatJoinsNobody();
+    await act(persons);
+    await scene.look();
+    await scene.lookFor(LONGER_THAN_A_START_MS);
+    await scene.lookFor(LONGER_THAN_A_START_MS);
+    assert.deepEqual(scene.warnings(), []);
+
+    await scene.pi.type("estafette");
+
+    const line = `another server, which you registered: ${words.replace("PID", String(persons.pid)).replace("SOCKET", `${scene.socketDirectory}/${persons.pid}.sock`)}`;
+    assert.ok(scene.pi.lastReport.text.split("\n").includes(line), scene.pi.lastReport.text);
+    assert.match(scene.pi.lastReport.text, new RegExp(`^server: runs as process ${scene.joinedBy.pid}\nmessages: shown as they arrive$`, "m"));
+    assert.equal(scene.pi.lastReport.level, level);
+  });
+}
+
+test("a session whose own server is gone waits at its end for no server of the person's", async (t) => {
+  const scene = await benOfTeam(t);
+  await scene.startServerThePersonRegistered();
+  await scene.joinedBy.end();
+  await scene.look();
+
+  await scene.replaceSession("new");
+
+  assert.deepEqual(startedWith(scene).member, BEN);
+});
+
+test("a message that the own server gives as it ends goes on though a server of the person's closes its connection first", async (t) => {
+  const scene = await benOfTeam(t);
+  const persons = await scene.startServerThePersonRegistered();
+  await scene.look();
+  await persons.tells("clientSince");
+  const own = scene.joinedBy;
+  own.deliverAsItEnds("anna", "one more thing");
+  scene.pi.endServer = () => {
+    persons.closeClients();
+    void persons.tells("clientLeft").then(() => own.end());
+  };
+
+  await scene.replaceSession("new");
+  await scene.look();
+
+  assert.deepEqual(scene.bodies(), ["one more thing"]);
+});
+
+/** Anna's session, beside whose server one that the person registered has joined as ben. */
+async function annasBesideBenOfThePerson(t: TestContext): Promise<{ scene: Scene; persons: StandInServer }> {
+  const scene = await Scene.of(t);
+  await scene.startSession();
+  await scene.joins({ name: "anna" });
+  const persons = await scene.startServerThePersonRegistered();
+  await scene.look();
+  return { scene, persons };
+}
+
+test("a server that the person registered and that joins leaves the session its own name", async (t) => {
+  const { scene, persons } = await annasBesideBenOfThePerson(t);
+  await scene.pi.type("estafette");
+  assert.match(scene.pi.lastReport.text, new RegExp(`^server: runs as process ${scene.joinedBy.pid}\nmessages: shown as they arrive\nanother server, which you registered: runs as process ${persons.pid}; its messages are shown as they arrive$`, "m"));
+
+  await scene.reload();
+
+  assert.deepEqual(startedWith(scene).member, ["--name", "anna"]);
+});
+
+test("a message to a server that the person registered has no recipient of the session's, and goes on with the window", async (t) => {
+  const { scene, persons } = await annasBesideBenOfThePerson(t);
+  await scene.pi.prompt("build it");
+  persons.deliver("carol", "for ben of the person");
+  await scene.taken(persons);
+  await scene.pi.escape();
+  assert.equal((scene.pi.shown[0]!.details as { to?: object }).to, undefined);
+
+  await scene.replaceSession("new");
+
+  assert.deepEqual(scene.bodies(), ["for ben of the person"]);
+  assert.deepEqual(startedWith(scene).member, ["--name", "anna"]);
+});
+
+test("a server that the person registered and that leaves its network is told of by /estafette in its own words, and the session keeps its name and is well", async (t) => {
+  const { scene, persons } = await annasBesideBenOfThePerson(t);
+  persons.become({ not_joined: SUPERSEDED });
+  await scene.taken(persons);
+  await scene.lookFor(LONGER_THAN_A_START_MS);
+  await scene.lookFor(LONGER_THAN_A_START_MS);
+
+  await scene.pi.type("estafette");
+
+  assert.deepEqual(scene.warnings(), []);
+  assert.match(scene.pi.lastReport.text, new RegExp(`^server: runs as process ${scene.joinedBy.pid}\nmessages: shown as they arrive\nanother server, which you registered: runs as process ${persons.pid} and is in no network: ${SUPERSEDED}$`, "m"));
+  await scene.reload();
+  assert.deepEqual(startedWith(scene).member, ["--name", "anna"]);
+});
+
+test("a server that the person registered in the place of the extension's and that leaves its network is told of once, unasked, and by /estafette", async (t) => {
+  const scene = await Scene.of(t);
+  scene.pi.runsServerOfThePerson = true;
+  await scene.startSession();
+  const persons = await scene.startServerThePersonRegistered();
+  await scene.look();
+  persons.become({ not_joined: SUPERSEDED });
+  await scene.taken(persons);
+  await scene.look();
+  await scene.lookFor(LONGER_THAN_A_START_MS);
+  await scene.lookFor(LONGER_THAN_A_START_MS);
+
+  assert.deepEqual(scene.warnings(), [`No message from other agents can come: this session is in no network. ${SUPERSEDED}`]);
+  await scene.pi.type("estafette");
+  assert.match(scene.pi.lastReport.text, new RegExp(`^server: runs as process ${persons.pid}\nmessages: none can come: this session is in no network\\. ${SUPERSEDED}$`, "m"));
 });

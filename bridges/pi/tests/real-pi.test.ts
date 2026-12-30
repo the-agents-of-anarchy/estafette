@@ -144,6 +144,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     assert.match(messages.at(-2)!.text, /^Message from peer anna \(verified member of your network\), sent .*Z\.\none\nReply with the `mcp__estafette__send` tool\.$/);
     assertNamesAListedTool(model.requests[asked]!);
     assert.match(messages[0]!.role, /system|developer/);
+    assert.match(messages[0]!.text, /<estafette>\s*estafette carries text messages[^]*In this session messages appear by themselves/);
   });
 
   const startTool = async (name: string) => {

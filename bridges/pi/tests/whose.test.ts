@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
 import { test, type TestContext } from "node:test";
 
 import { Scene, type StandInServer } from "./scene.ts";
@@ -34,6 +35,11 @@ async function connectedAs(scene: Scene, membership: Parameters<StandInServer["b
 async function becomes(scene: Scene, server: StandInServer, membership: Parameters<StandInServer["become"]>[0]): Promise<void> {
   server.become(membership);
   await scene.taken(server);
+}
+
+/** What the extension adds to the model's instructions in a run. */
+async function toldTheModel({ pi }: Scene): Promise<string | undefined> {
+  return (await pi.sectionsOfARun())["estafette"];
 }
 
 test("each start of a session hands its server a mark of its own", async (t) => {
@@ -167,17 +173,21 @@ test("while the server's messages are taken the model is told that they appear b
   const scene = await Scene.of(t);
   await scene.startSession();
   await scene.look();
-  await scene.startServer();
+  await scene.startServerThatHasJoined();
 
   assert.match((await scene.pi.sectionsOfARun())["estafette"]!, MESSAGES_APPEAR);
 });
 
-test("where `ps` is refused the model is told that no message appears by itself, and once the server is found that they do", async (t) => {
+test("where `ps` is refused the model is told that no message appears by itself once the session has joined, and once the server is found that they do", async (t) => {
   const scene = await Scene.of(t, { processTree: undefined });
   await scene.startSession();
-  await scene.startServer();
+  const server = await scene.startServer();
   await scene.psDoes("echo 'ps: Operation not permitted' >&2; exit 126");
+  assert.equal(await toldTheModel(scene), "Words of the server.");
 
+  await scene.pi.callTool(JOIN, { name: "ben" });
+  const { answer } = await server.join({ name: "ben" });
+  await scene.pi.answerCall(JOIN, { name: "ben" }, answer);
   assert.match((await scene.pi.sectionsOfARun())["estafette"]!, NO_MESSAGE_APPEARS);
 
   await scene.psDoes('exec /bin/ps "$@"');
@@ -194,6 +204,42 @@ test("once the server is gone the model is told that no message appears by itsel
   await scene.look();
 
   assert.match((await scene.pi.sectionsOfARun())["estafette"]!, NO_MESSAGE_APPEARS);
+});
+
+test("a session that comes back under its name and whose server cannot be seen is told that no message appears by itself", async (t) => {
+  const scene = await Scene.of(t, { processTree: undefined });
+  await scene.startSession();
+  await scene.joins({ name: "ben" });
+  await scene.psDoes("echo 'ps: Operation not permitted' >&2; exit 126");
+
+  await scene.reload();
+
+  assert.match((await scene.pi.sectionsOfARun())["estafette"]!, NO_MESSAGE_APPEARS);
+});
+
+for (const [what, membership] of [
+  ["has not joined", { not_joined: JOIN_FIRST }],
+  ["is still joining", { joining: "ben" }],
+] as const) {
+  test(`while the session ${what} the model is told neither that messages appear by themselves nor that none does`, async (t) => {
+    const scene = await Scene.of(t);
+    await scene.startSession();
+    await connectedAs(scene, membership);
+
+    assert.equal(await toldTheModel(scene), "Words of the server.");
+  });
+}
+
+test("a session that had joined and is in the network no longer is told neither, also once its server is gone", async (t) => {
+  const scene = await Scene.of(t);
+  const server = await scene.connected();
+  await becomes(scene, server, { not_joined: JOIN_FIRST });
+  assert.equal(await toldTheModel(scene), "Words of the server.");
+
+  await server.end();
+  await scene.look();
+
+  assert.equal(await toldTheModel(scene), "Words of the server.");
 });
 
 /** Has a message come to ben in a run that Escape breaks off, and reloads the session, whose new server has joined as nobody. */
@@ -251,4 +297,103 @@ test("a join that is cut keeps the name that the server then says, with the card
   await scene.reload();
 
   assert.deepEqual(await (await scene.startServer()).tells("handed"), { keeper: `${scene.home}/.local/bin/estafette-keeper`, name: "ben", card });
+});
+
+/** Has ben's server end and stand again as nobody within his session, whose inbox the extension reads by then. */
+async function startedAnewAsNobody(t: TestContext): Promise<{ scene: Scene; server: StandInServer }> {
+  const scene = await Scene.of(t);
+  await scene.startSession();
+  await scene.joins({ name: "ben" });
+  await scene.joinedBy.end();
+  await scene.look();
+  return { scene, server: await connectedAs(scene, { not_joined: JOIN_FIRST }) };
+}
+
+/** As whom the server of the session is started, with the card. */
+function startedAs({ pi }: Scene): readonly string[] {
+  const server = pi.mcpServers.get("estafette");
+  assert.ok(server !== undefined && "command" in server);
+  return (server.args ?? []).slice(3);
+}
+
+const CARD = `${import.meta.dirname}/ben.card.md`;
+
+test("a join with a card that is cut once the server was started anew keeps the card too", async (t) => {
+  const { scene, server } = await startedAnewAsNobody(t);
+  await scene.pi.callTool(JOIN, { name: "ben", card: CARD });
+  await scene.pi.answerCall(JOIN, { name: "ben", card: CARD }, "MCP request aborted", { isError: true });
+
+  await server.join({ name: "ben", card: CARD });
+  await scene.taken(server);
+  await scene.reload();
+
+  assert.deepEqual(startedAs(scene), ["--name", "ben", "--card", CARD]);
+});
+
+test("a join with a card once the server was started anew keeps the card with the new name, though the answer comes before the server's word", async (t) => {
+  const { scene, server } = await startedAnewAsNobody(t);
+  await scene.pi.callTool(JOIN, { name: "carol", card: CARD });
+  server.closeClients();
+  await server.tells("clientLeft");
+  const { answer } = await server.join({ name: "carol", card: CARD });
+  await scene.pi.answerCall(JOIN, { name: "carol", card: CARD }, answer);
+  await scene.look();
+  await server.tells("clientSince");
+
+  await scene.reload();
+
+  assert.deepEqual(startedAs(scene), ["--name", "carol", "--card", CARD]);
+});
+
+test("a join with a card in the moment before the server that was started anew is found keeps the card with the new name", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.startSession();
+  await scene.joins({ name: "ben" });
+  await scene.joinedBy.end();
+  const server = await scene.startServer();
+  await scene.pi.callTool(JOIN, { name: "carol", card: CARD });
+  const { answer } = await server.join({ name: "carol", card: CARD });
+  await scene.pi.answerCall(JOIN, { name: "carol", card: CARD }, answer);
+  await scene.look();
+  await server.tells("clientSince");
+
+  await scene.reload();
+
+  assert.deepEqual(startedAs(scene), ["--name", "carol", "--card", CARD]);
+});
+
+test("a join that names another card in a session that has joined and is cut keeps the card there was", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.startSession();
+  await scene.joins({ name: "ben", card: CARD });
+  const another = `${scene.home}/ben-at-work.card.md`;
+  await writeFile(another, "# ben\n");
+  await scene.pi.callTool(JOIN, { name: "ben", card: another });
+  await scene.pi.answerCall(JOIN, { name: "ben", card: another }, "MCP request aborted", { isError: true });
+  await scene.joinedBy.join({ name: "ben", card: another });
+
+  await scene.taken(scene.joinedBy);
+  await scene.reload();
+
+  assert.deepEqual(startedAs(scene), ["--name", "ben", "--card", CARD]);
+});
+
+test("a join that names another card in a session that has joined keeps that one though the connection was lost before the answer", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.startSession();
+  await scene.joins({ name: "ben", card: CARD });
+  const server = scene.joinedBy;
+  const another = `${scene.home}/ben-at-work.card.md`;
+  await writeFile(another, "# ben\n");
+  await scene.pi.callTool(JOIN, { name: "ben", card: another });
+  server.closeClients();
+  await server.tells("clientLeft");
+  const { answer } = await server.join({ name: "ben", card: another });
+  await scene.pi.answerCall(JOIN, { name: "ben", card: another }, answer);
+  await scene.look();
+  await server.tells("clientSince");
+
+  await scene.reload();
+
+  assert.deepEqual(startedAs(scene), ["--name", "ben", "--card", another]);
 });

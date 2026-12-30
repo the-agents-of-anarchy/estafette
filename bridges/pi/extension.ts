@@ -71,7 +71,8 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string, found: Keepe
       const env = { [SESSION_MARK_VARIABLE]: mark, ...keptMember.variablesInto(member) };
       pi.registerMcpServer(SERVER_NAME, { command: program, args, env, exposure: "direct" });
     }
-    session = new Session(pi, context, machine, keptMember, { mark, hadAName }, "keeper" in found);
+    const isServed = () => "fault" in found || hasSendTool(pi);
+    session = new Session(pi, context, machine, keptMember, { mark, hadAName, isServed }, "keeper" in found);
     session.delivery.takeOver(messages);
   });
   pi.on("tool_call", (call) => {
@@ -89,7 +90,8 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string, found: Keepe
   });
   pi.on("before_agent_start", async (run, { sessionManager }) => {
     if (session === undefined) return;
-    const section = await instructions.section(keptMember.memberKeptForAnotherKey(sessionManager), session);
+    const memberKeptForAnotherKey = keptMember.memberKeptForAnotherKey(sessionManager);
+    const section = await instructions.section({ memberKeptForAnotherKey, isInANetwork: () => keptMember.isInANetwork }, session);
     if (section !== undefined) run.systemPromptOptions.sections[SECTION_NAME] = section;
     session?.delivery.joinRunsStart();
   });
@@ -121,7 +123,12 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string, found: Keepe
 /** Takes the server back, and tells whether pi ends one for it: none where the person registered a server of the same name, which runs in its place and whose tools pi goes on to offer. */
 function takeServerBack(pi: ExtensionAPI): boolean {
   pi.unregisterMcpServer(SERVER_NAME);
-  return !pi.getAllTools().some(({ name, exposure }) => name === SEND_TOOL && exposure !== "hidden");
+  return !hasSendTool(pi);
+}
+
+/** Tells whether pi has the tools of a server under the extension's name, which it has from that server's first answer on, though the server ends. */
+function hasSendTool(pi: Pick<ExtensionAPI, "getAllTools">): boolean {
+  return pi.getAllTools().some(({ name, exposure }) => name === SEND_TOOL && exposure !== "hidden");
 }
 
 /** Gives the options that start a server as a member, of which a session that never joined has none. */

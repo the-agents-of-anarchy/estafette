@@ -9,7 +9,7 @@ import type { KeptMember } from "./kept-member.ts";
 import type { Machine } from "./machine.ts";
 import type { Identity } from "./member.ts";
 import { peerMessage } from "./message.ts";
-import { faultOfReach, isServerRunning } from "./reach.ts";
+import { faultOfReach, isServerRunning, type Reach } from "./reach.ts";
 import { isSendToolOfAnotherServer, SEND_TOOL } from "./tools.ts";
 import { ServerWatch, type WatchedSession } from "./watch.ts";
 
@@ -44,7 +44,7 @@ export class Session {
     pi: Pick<ExtensionAPI, "sendMessage" | "appendEntry" | "getActiveTools" | "getAllTools">,
     context: ExtensionContext,
     machine: Machine,
-    keptMember: Pick<KeptMember, "hearJoined" | "identityOf" | "writeAgain">,
+    keptMember: Pick<KeptMember, "hearOwnServer" | "identityOf" | "writeAgain">,
     watched: WatchedSession,
     registersAServer: boolean,
   ) {
@@ -57,7 +57,7 @@ export class Session {
       machine,
       watched,
       {
-        joined: (joined) => keptMember.hearJoined(joined, context.sessionManager),
+        ownIs: (membership) => keptMember.hearOwnServer(membership, context.sessionManager),
         frame: (frame, joined) => this.#take(frame, joined && keptMember.identityOf(joined)),
         unreadable: () => this.#leaveOut("unreadable", leftOutUnreadable),
       },
@@ -71,9 +71,9 @@ export class Session {
     const stopLooking = machine.every(LOOK_EVERY_MS, async () => {
       await this.#watch.look();
       if (this.#ending.signal.aborted) return;
-      const reach = this.#watch.reach();
-      this.#isAServerDue ||= isServerRunning(reach);
-      alarm.hear(this.#isAServerDue ? faultOfReach(reach) : undefined, machine.now());
+      const { ownReach } = this;
+      this.#isAServerDue ||= isServerRunning(ownReach);
+      alarm.hear(this.#isAServerDue ? faultOfReach(ownReach) : undefined, machine.now());
     });
     this.#ending.signal.addEventListener("abort", stopDelivering);
     this.#ending.signal.addEventListener("abort", stopLooking);
@@ -84,9 +84,9 @@ export class Session {
     return this.#isAServerDue;
   }
 
-  /** Whether the messages of a server are taken as they arrive. */
-  get isConnected(): boolean {
-    return this.#watch.isConnected;
+  /** How the session's own server is reached. */
+  get ownReach(): Reach {
+    return this.#watch.reaches().own;
   }
 
   /** Looks for the servers beside the looks that come by themselves. */
@@ -97,7 +97,7 @@ export class Session {
   /** Tells the person how the messages fare, with the program that was found, its version and what kept the extension from starting it, and gives what was told. */
   report({ noStart, program, version }: Pick<Findings, "noStart" | "program" | "version">): Report {
     const isUnanswered = this.#context.isIdle() && this.delivery.isLastOnTheBranchUnanswered;
-    const own = report({ noStart, program, version, reach: this.#watch.reach(), isUnanswered, leftOut: this.#leftOut });
+    const own = report({ noStart, program, version, reaches: this.#watch.reaches(), isUnanswered, leftOut: this.#leftOut });
     this.tell(own);
     return own;
   }
