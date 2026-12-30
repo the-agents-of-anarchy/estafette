@@ -3550,6 +3550,16 @@ fn said_by_a_member_nobody_takes_messages_up_for(name: &str) -> String {
     format!("joined {name}\nattached no\n")
 }
 
+/// What the bridge says of a server that has joined under the name in the network and whose messages are taken up.
+fn said_by_a_member_of(network: &str, name: &str) -> String {
+    format!("joined {name}\nnetwork {network}\nattached yes\n")
+}
+
+/// What the bridge says of a server whose join at its start still asks for the name.
+fn said_by_a_server_that_asks_for(name: &str) -> String {
+    format!("joining {name}\nattached yes\n")
+}
+
 /// What the bridge says of a server that something keeps out of its network, in the server's sentence.
 fn said_by_a_refused_server(sentence: &str) -> String {
     format!("kept-out {sentence}\nattached yes\n")
@@ -3712,9 +3722,8 @@ impl PluginMachine {
     /// The name and the process id that the plugin noted of the server of this Claude Code, none where it noted none that runs.
     fn noted_server(&self) -> Option<(String, String)> {
         let note = fs::read_to_string(self.server_file_of(self.claude_code)).ok()?;
-        let (name, process_id) = note.split_once('\n')?;
-        let process_id = process_id.trim_end();
-        (!process_id.is_empty()).then(|| (name.to_owned(), process_id.to_owned()))
+        let mut lines = note.lines();
+        Some((lines.next()?.to_owned(), lines.next()?.to_owned()))
     }
 
     /// Has the stand-in for the bridge say this of the server that the plugin noted, where it noted one.
@@ -3731,6 +3740,13 @@ impl PluginMachine {
             &json!({"name": name}).to_string(),
             &json!({"joined": name}).to_string(),
         )
+    }
+
+    /// Tells the plugin that the session joined under the name on a server started for it, which says that it is in the network.
+    fn joined_in(&self, network: &str, session: &str, name: &str) -> io::Result<String> {
+        self.start_of_the_server_of(session)?;
+        self.its_server_says(&said_by_a_member_of(network, name))?;
+        self.joined_as(session, name)
     }
 
     /// How the session's server ends as Claude Code starts it, and the arguments that `estafette` was given for it.
@@ -4746,24 +4762,52 @@ const INSTALLATIONS: [Programs; 6] = [
     Programs::Absent,
 ];
 
-/// Whose the server beside the session says it is, before the moment.
+/// Whose the server beside the session says it is, before the moment, its network told where it is another than the session's.
 #[derive(Clone, Copy, Debug)]
 enum Server {
     ItsOwn,
     Anothers,
     Unnamed,
     ItsOwnWhoseMessagesNobodyTakesUp,
+    OfItsNameInAnotherNetwork,
+    UnnamedInAnotherNetwork,
+    AsksForItsName,
+    AsksForAnothersName,
     RefusedItsName,
     Mute,
+    MuteAndGivenNoName,
 }
 
 const SERVERS: [Server; 3] = [Server::ItsOwn, Server::Anothers, Server::Unnamed];
 /// Those that say something else than the first three do, or nothing.
-const FURTHER_SERVERS: [Server; 3] = [
+const FURTHER_SERVERS: [Server; 8] = [
     Server::ItsOwnWhoseMessagesNobodyTakesUp,
+    Server::OfItsNameInAnotherNetwork,
+    Server::UnnamedInAnotherNetwork,
+    Server::AsksForItsName,
+    Server::AsksForAnothersName,
     Server::RefusedItsName,
     Server::Mute,
+    Server::MuteAndGivenNoName,
 ];
+
+impl Server {
+    /// The name the server says it has or asks for, none where it says none.
+    const fn name_it_says(self) -> Option<&'static str> {
+        match self {
+            Self::ItsOwn
+            | Self::ItsOwnWhoseMessagesNobodyTakesUp
+            | Self::OfItsNameInAnotherNetwork
+            | Self::AsksForItsName => Some(OWN_NAME),
+            Self::Anothers | Self::AsksForAnothersName => Some(ANOTHERS_NAME),
+            Self::Unnamed
+            | Self::UnnamedInAnotherNetwork
+            | Self::RefusedItsName
+            | Self::Mute
+            | Self::MuteAndGivenNoName => None,
+        }
+    }
+}
 
 /// What a server says of itself whose join at its start was refused.
 const REFUSAL_OF_A_NAME: &str =
@@ -4829,6 +4873,8 @@ fn situations_at(moment: Moment) -> impl Iterator<Item = Situation> {
 
 const OWN_NAME: &str = "anna";
 const ANOTHERS_NAME: &str = "ben";
+const NETWORK_OF_THE_SESSION: &str = "team";
+const NETWORK_OF_ANOTHER: &str = "local";
 const SESSION_BEFORE: &str = "0c1d2e3f-5a6b-4c7d-8e9f-a0b1c2d3e4f5";
 
 impl Situation {
@@ -4838,7 +4884,11 @@ impl Situation {
             (
                 _,
                 _,
-                Server::ItsOwn | Server::ItsOwnWhoseMessagesNobodyTakesUp | Server::RefusedItsName,
+                Server::ItsOwn
+                | Server::ItsOwnWhoseMessagesNobodyTakesUp
+                | Server::AsksForItsName
+                | Server::RefusedItsName
+                | Server::Mute,
                 KeptName::Unkept,
             ) => Some("a named server beside an unnamed session is another's"),
             (
@@ -4849,7 +4899,12 @@ impl Situation {
                 | KeptName::KeptByAnotherKey
                 | KeptName::KeptByACardFileAndAKeyAtHand,
             ) => Some("a new session has no name yet"),
-            (Moment::StartsNew, _, Server::Anothers, _) => Some("its server is its own"),
+            (
+                Moment::StartsNew,
+                _,
+                Server::Anothers | Server::AsksForAnothersName | Server::OfItsNameInAnotherNetwork,
+                _,
+            ) => Some("its server is its own"),
             (
                 Moment::JoinAnswered | Moment::JoinRefused,
                 Programs::Older
@@ -4892,62 +4947,109 @@ impl Situation {
 
     /// The one column that holds at the moment.
     const fn column(self) -> Column {
-        let (server, name) = match (self.moment, self.server, self.name) {
+        match self.moment {
+            Moment::Forked => self.column_of_a_fork(),
+            Moment::JoinAnswered => self.column_at_an_answered_join(),
+            Moment::StartsNew
+            | Moment::Resumed
+            | Moment::JoinRefused
+            | Moment::Cleared
+            | Moment::Compacted => self.column_by_what_the_server_says(),
+        }
+    }
+
+    /// The column of a fork, which has no name: its source's server is another's where that has one.
+    const fn column_of_a_fork(self) -> Column {
+        match (self.server.name_it_says(), self.name) {
+            (Some(_), _) => Column::AnothersServer,
+            (None, _) if matches!(self.server, Server::Mute) => Column::NeverJoined,
+            (None, KeptName::Kept) => Column::ConversationGoneOn,
             (
-                Moment::Forked,
-                Server::ItsOwn | Server::ItsOwnWhoseMessagesNobodyTakesUp,
-                KeptName::Kept
-                | KeptName::KeptByAnotherKey
-                | KeptName::KeptByACardFileAndAKeyAtHand,
-            ) => (Server::Anothers, KeptName::Unkept),
-            (Moment::Forked, server, _) => (server, KeptName::Unkept),
-            (_, server, name) => (server, name),
-        };
-        match (self.moment, server, name, self.socket) {
-            (Moment::Forked, Server::Unnamed | Server::RefusedItsName, _, _)
-                if matches!(self.name, KeptName::Kept) =>
-            {
-                Column::ConversationGoneOn
-            }
-            (Moment::JoinAnswered, Server::Anothers, KeptName::KeptByAnotherKey, _)
+                None,
+                KeptName::KeptByAnotherKey
+                | KeptName::KeptByACardFileAndAKeyAtHand
+                | KeptName::Unkept,
+            ) => Column::NeverJoined,
+        }
+    }
+
+    /// The column beside an answered `join`, by which the server first took its name or which the session's own member made, or else which another session's server answered.
+    const fn column_at_an_answered_join(self) -> Column {
+        match (self.server, self.name) {
+            (Server::Unnamed | Server::UnnamedInAnotherNetwork | Server::MuteAndGivenNoName, _)
             | (
-                Moment::Resumed | Moment::Cleared | Moment::Compacted,
-                _,
-                KeptName::KeptByAnotherKey,
-                _,
-            ) => Column::ConversationOfAnotherKey,
-            (Moment::JoinAnswered, Server::Anothers, KeptName::KeptByACardFileAndAKeyAtHand, _) => {
+                Server::ItsOwn
+                | Server::ItsOwnWhoseMessagesNobodyTakesUp
+                | Server::AsksForItsName
+                | Server::RefusedItsName
+                | Server::Mute,
+                KeptName::Kept,
+            ) => self.column_by_whether_messages_are_shown(),
+            (_, KeptName::KeptByAnotherKey) => Column::ConversationOfAnotherKey,
+            (_, KeptName::KeptByACardFileAndAKeyAtHand) => {
                 Column::ConversationOfACardFileAndAKeyAtHand
             }
-            (
-                Moment::Resumed | Moment::Cleared | Moment::Compacted,
-                _,
-                KeptName::KeptByACardFileAndAKeyAtHand,
-                _,
-            ) => Column::ConversationOfACardFileAndAKeyAtHand,
-            (_, Server::Anothers, _, _) => Column::AnothersServer,
-            (_, Server::ItsOwnWhoseMessagesNobodyTakesUp, _, _)
-            | (Moment::JoinAnswered, _, _, Socket::Withheld) => Column::JoinedAndNotAttached,
-            (Moment::JoinAnswered, _, _, Socket::Given) => Column::JoinedAndAttached,
-            (_, _, KeptName::Unkept, _) => Column::NeverJoined,
-            (_, Server::Unnamed, _, _) => Column::NotJoined(None),
-            (_, Server::RefusedItsName, _, _) => Column::NotJoined(Some(REFUSAL_OF_A_NAME)),
-            (_, Server::Mute, _, _) => Column::NoAnswer,
-            (_, Server::ItsOwn, _, Socket::Withheld) => Column::JoinedAndNotAttached,
-            (_, Server::ItsOwn, _, Socket::Given) => Column::JoinedAndAttached,
+            (_, KeptName::Kept | KeptName::Unkept) => Column::AnothersServer,
         }
+    }
+
+    const fn column_by_whether_messages_are_shown(self) -> Column {
+        match (self.server, self.socket) {
+            (Server::ItsOwnWhoseMessagesNobodyTakesUp, _) | (_, Socket::Withheld) => {
+                Column::JoinedAndNotAttached
+            }
+            (_, Socket::Given) => Column::JoinedAndAttached,
+        }
+    }
+
+    const fn column_by_what_the_server_says(self) -> Column {
+        match (self.name, self.server) {
+            (KeptName::KeptByAnotherKey, _) => Column::ConversationOfAnotherKey,
+            (KeptName::KeptByACardFileAndAKeyAtHand, _) => {
+                Column::ConversationOfACardFileAndAKeyAtHand
+            }
+            (KeptName::Unkept, _) if self.server.name_it_says().is_none() => Column::NeverJoined,
+            (KeptName::Unkept, _)
+            | (
+                KeptName::Kept,
+                Server::Anothers
+                | Server::AsksForAnothersName
+                | Server::OfItsNameInAnotherNetwork
+                | Server::UnnamedInAnotherNetwork,
+            ) => Column::AnothersServer,
+            (KeptName::Kept, Server::ItsOwn | Server::ItsOwnWhoseMessagesNobodyTakesUp) => {
+                self.column_by_whether_messages_are_shown()
+            }
+            (KeptName::Kept, Server::Unnamed) => Column::NotJoined(None),
+            (KeptName::Kept, Server::RefusedItsName) => Column::NotJoined(Some(REFUSAL_OF_A_NAME)),
+            (
+                KeptName::Kept,
+                Server::AsksForItsName | Server::Mute | Server::MuteAndGivenNoName,
+            ) => Column::NoAnswer,
+        }
+    }
+
+    /// How the session is told of a server that serves another member, in which network too where the names are alike.
+    fn told_of_the_server_of_another_member(self) -> String {
+        let is_kept =
+            !matches!(self.moment, Moment::Forked) && !matches!(self.name, KeptName::Unkept);
+        self.server.name_it_says().map_or_else(
+            || told_that_the_server_is_anothers(""),
+            |name| {
+                if is_kept && name == OWN_NAME {
+                    told_that_the_server_is_anothers(&format!(
+                        ": until a reconnect, messages shown and sent are `{name}`'s in the network `{NETWORK_OF_ANOTHER}`"
+                    ))
+                } else {
+                    told_of_a_server_that_speaks_as(name)
+                }
+            },
+        )
     }
 
     /// What the one column that holds has the session read at the moment.
     fn told_by_its_column(self) -> String {
-        let another = told_of_a_server_that_speaks_as(match self.server {
-            Server::Anothers => ANOTHERS_NAME,
-            Server::ItsOwn
-            | Server::Unnamed
-            | Server::ItsOwnWhoseMessagesNobodyTakesUp
-            | Server::RefusedItsName
-            | Server::Mute => OWN_NAME,
-        });
+        let another = self.told_of_the_server_of_another_member();
         let none_appears = match self.socket {
             Socket::Given => TOLD_THAT_NO_MESSAGE_APPEARS,
             Socket::Withheld => TOLD_WHY_NONE_APPEARS,
@@ -4980,7 +5082,7 @@ impl Situation {
                 )])
             }
             (_, Column::ConversationOfACardFileAndAKeyAtHand) => {
-                let beside = if matches!(self.server, Server::Anothers) {
+                let beside = if self.server.name_it_says().is_some() {
                     Beside::AnothersServer
                 } else {
                     Beside::AServerThatMayJoin
@@ -5093,11 +5195,11 @@ impl PluginMachine {
         let mut machine = Self::new()?;
         match situation.name {
             KeptName::Kept | KeptName::KeptByACardFileAndAKeyAtHand => {
-                machine.joined_as(SESSION, OWN_NAME)?;
+                machine.joined_in(NETWORK_OF_THE_SESSION, SESSION, OWN_NAME)?;
             }
             KeptName::KeptByAnotherKey => {
                 machine.hands_the_key(Some(&member_key()));
-                machine.joined_as(SESSION, OWN_NAME)?;
+                machine.joined_in(NETWORK_OF_THE_SESSION, SESSION, OWN_NAME)?;
                 machine.hands_the_key(None);
             }
             KeptName::Unkept => {}
@@ -5114,13 +5216,31 @@ impl PluginMachine {
                 machine
                     .its_server_says(&said_by_a_member_nobody_takes_messages_up_for(OWN_NAME))?;
             }
+            Server::OfItsNameInAnotherNetwork => {
+                machine.joined_as(OTHER_SESSION, OWN_NAME)?;
+                machine.its_server_says(&said_by_a_member_of(NETWORK_OF_ANOTHER, OWN_NAME))?;
+            }
+            Server::UnnamedInAnotherNetwork => {
+                machine.arguments_of_the_server_of(FOURTH_SESSION)?;
+                machine.its_server_says(&format!(
+                    "{SAID_BY_A_WAITING_SERVER}network {NETWORK_OF_ANOTHER}\n"
+                ))?;
+            }
+            Server::AsksForItsName => {
+                machine.its_server_says(&said_by_a_server_that_asks_for(OWN_NAME))?;
+            }
+            Server::AsksForAnothersName => {
+                machine.joined_as(OTHER_SESSION, ANOTHERS_NAME)?;
+                machine.its_server_says(&said_by_a_server_that_asks_for(ANOTHERS_NAME))?;
+            }
             Server::RefusedItsName => {
                 machine.its_server_says(&said_by_a_refused_server(REFUSAL_OF_A_NAME))?;
             }
             Server::Mute => {
-                if machine.noted_server().is_none() {
-                    machine.arguments_of_the_server_of(FOURTH_SESSION)?;
-                }
+                machine.its_server_says("")?;
+            }
+            Server::MuteAndGivenNoName => {
+                machine.arguments_of_the_server_of(FOURTH_SESSION)?;
                 machine.its_server_says("")?;
             }
         }
@@ -5142,14 +5262,7 @@ impl PluginMachine {
             Moment::Resumed => self.switched((SESSION_BEFORE, "resume"), (SESSION, "resume")),
             Moment::Forked => self.switched((SESSION, "resume"), (CLEARED_SESSION, "fork")),
             Moment::JoinAnswered => {
-                let name = match situation.server {
-                    Server::Anothers => ANOTHERS_NAME,
-                    Server::ItsOwn
-                    | Server::Unnamed
-                    | Server::ItsOwnWhoseMessagesNobodyTakesUp
-                    | Server::RefusedItsName
-                    | Server::Mute => OWN_NAME,
-                };
+                let name = situation.server.name_it_says().unwrap_or(OWN_NAME);
                 if matches!(situation.server, Server::ItsOwnWhoseMessagesNobodyTakesUp) {
                     self.joined(
                         SESSION,
@@ -5297,8 +5410,15 @@ fn the_server_says_as_whom_10_a_look_ends_within_the_time_of_every_hook_that_mak
 
 /// What a session is told whose server speaks under another session's name.
 fn told_of_a_server_that_speaks_as(name: &str) -> String {
+    told_that_the_server_is_anothers(&format!(
+        ": until a reconnect, messages shown and sent are `{name}`'s"
+    ))
+}
+
+/// What a session is told whose server serves another member, with the words on whose its messages are.
+fn told_that_the_server_is_anothers(whose_messages: &str) -> String {
     format!(
-        "From this switch on, estafette here serves another session: until a reconnect, messages shown and sent are `{name}`'s. Before you send or call `join`, ask the user to type `/mcp reconnect plugin:estafette:estafette`: it gives this session its own server.\n"
+        "From this switch on, estafette here serves another session{whose_messages}. Before you send or call `join`, ask the user to type `/mcp reconnect plugin:estafette:estafette`: it gives this session its own server.\n"
     )
 }
 
@@ -7531,6 +7651,7 @@ fn one_plugin_a_harness_18a_an_answered_join_keeps_the_new_name_by_the_key_at_ha
         machine.hands_the_key(Some(&member_key()));
         machine.joined_as(SESSION, ANNAS_NAME).unwrap();
         machine.hands_the_key(None);
+        machine.arguments_of_the_server_of(SESSION).unwrap();
 
         let told = machine.joined_as(SESSION, new_name).unwrap();
 
@@ -8979,4 +9100,85 @@ fn the_server_says_as_whom_12_no_server_is_asked_at_a_resume_that_the_bridge_tel
     machine.told_at_the_start_of(SESSION, "resume").unwrap();
 
     assert!(!machine.home().join(ASKED_FILE).exists());
+}
+
+/// A session entered beside the server of another keeps its own name and network, though that server joins later under a `join` which the other session had cut short, or has its name in another network.
+#[test]
+fn one_plugin_a_harness_18_a_session_entered_beside_anothers_server_keeps_its_own_name_and_network()
+{
+    for (said_on_entering, said_later) in [
+        (
+            SAID_BY_A_WAITING_SERVER.to_owned(),
+            said_by_a_member_of(NETWORK_OF_ANOTHER, ANOTHERS_NAME),
+        ),
+        (
+            said_by_a_member_of(NETWORK_OF_ANOTHER, OWN_NAME),
+            said_by_a_member_of(NETWORK_OF_ANOTHER, OWN_NAME),
+        ),
+    ] {
+        for (event, reason) in [(SESSION_START, "compact"), ("SessionEnd", "resume")] {
+            let machine = PluginMachine::new().unwrap();
+            machine
+                .joined_in(NETWORK_OF_THE_SESSION, SESSION, OWN_NAME)
+                .unwrap();
+            machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
+            machine.its_server_says(&said_on_entering).unwrap();
+            machine
+                .told_as_the_person_switches(OTHER_SESSION, (SESSION, "resume"))
+                .unwrap();
+
+            machine.its_server_says(&said_later).unwrap();
+            machine
+                .told_on(SESSION, (event, reason), &format!(r#""reason":"{reason}""#))
+                .unwrap();
+            install_program(
+                &machine.fixture,
+                ESTAFETTE_PROGRAM,
+                ESTAFETTE_THAT_TELLS_ITS_NETWORK,
+            )
+            .unwrap();
+
+            assert_eq!(
+                machine.arguments_of_the_server_of(SESSION).unwrap(),
+                "mcp --name anna in team\n",
+                "{said_on_entering:?} {said_later:?} {reason}"
+            );
+        }
+    }
+}
+
+/// Decision 4a: a session whose person names another network is no other member beside its own server, and is one beside the server of a session left before.
+#[test]
+fn the_server_says_as_whom_4a_a_network_that_the_person_names_makes_a_sessions_own_server_no_others()
+ {
+    for (left_before, told) in [
+        (None, one_line(&TOLD_AT_A_COMPACTION_BESIDE_ITS_OWN_SERVER)),
+        (
+            Some(OTHER_SESSION),
+            told_that_the_server_is_anothers(
+                ": until a reconnect, messages shown and sent are `anna`'s in the network `work`",
+            ),
+        ),
+    ] {
+        let mut machine = PluginMachine::new().unwrap();
+        machine
+            .joined_in(NETWORK_OF_THE_SESSION, SESSION, OWN_NAME)
+            .unwrap();
+        machine.persons_variables = vec![(Variable::Network.name(), "work".into())];
+        machine.arguments_of_the_server_of(SESSION).unwrap();
+        machine
+            .its_server_says(&said_by_a_member_of("work", OWN_NAME))
+            .unwrap();
+        if let Some(left) = left_before {
+            machine
+                .told_as_the_person_switches(left, (SESSION, "resume"))
+                .unwrap();
+        }
+
+        assert_eq!(
+            machine.told_at_the_start_of(SESSION, "compact").unwrap(),
+            told,
+            "{left_before:?}"
+        );
+    }
 }
