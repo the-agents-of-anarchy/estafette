@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use estafette_private_entry::process_user_id;
-use nix::libc::SYS_futex;
+use nix::libc::{SYS_futex, SYS_read};
 
 use super::handed_its_network_alone::home_that_keeps_no_network;
 use super::*;
@@ -26,6 +26,11 @@ const FOR_EVER: &str = "0x0";
 const TIME_WAITED: usize = 4;
 /// How long the server's idle threads may take to end: chosen, not measured, far above the ten seconds that tokio keeps one.
 const IDLE_THREADS_END_WITHIN: Duration = Duration::from_secs(60);
+
+/// Whether the thread in the call that the system tells of waits for what a file or a pipe brings.
+fn is_reading(call: &str) -> bool {
+    call.split_whitespace().next() == Some(SYS_read.to_string().as_str())
+}
 
 /// Whether the thread in the call that the system tells of is at work or ends once it has waited long enough.
 fn is_yet_to_settle(call: &str) -> bool {
@@ -84,6 +89,19 @@ impl Session {
         self.refuse_new_threads();
         self.call(tool, arguments)
     }
+}
+
+#[test]
+fn spec_3_10_reads_what_its_client_asks_on_none_of_the_threads_that_answer_of_which_one_stays() {
+    let home = home_that_keeps_no_network("limit-read");
+    let mut anna = home.start_session("anna", &[]);
+    anna.shake_hands();
+    anna.wait_until_the_idle_threads_ended();
+
+    let calls = anna.calls_of_the_blocking_threads();
+
+    assert_ne!(calls, Vec::<String>::new());
+    assert!(!calls.iter().any(|call| is_reading(call)), "{calls:?}");
 }
 
 #[test]
