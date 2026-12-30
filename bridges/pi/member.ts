@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import type { Machine } from "./machine.ts";
 import { handedKey } from "./run-without-key.ts";
 
-const NETWORK_VARIABLE = "ESTAFETTE_NETWORK";
-const INVITATION_VARIABLE = "ESTAFETTE_INVITATION";
+export const NETWORK_VARIABLE = "ESTAFETTE_NETWORK";
+export const INVITATION_VARIABLE = "ESTAFETTE_INVITATION";
 
 /** By what a network is known again: the name this machine knows it by, and the mark of the invitation that a session was handed to it, each where there is one. */
 export interface KnownNetwork {

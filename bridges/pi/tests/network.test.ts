@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
 import type { Machine } from "../machine.ts";
+import { BEFORE_THE_DIGITS } from "./key-text.ts";
 import { Scene, type StandInServer } from "./scene.ts";
 import { StandInPi } from "./stand-in-pi.ts";
+import { toldOfAConversationWithoutAHandedKey } from "./told-of-a-key.ts";
 
 const INVITATION = "the-invitation-to-team";
 
@@ -141,6 +143,100 @@ for (const [what, variables, act, network] of [
     assert.equal(scene.pi.notices.at(-1)!.text.split("\n").at(-1), `network: ${network}`);
   });
 }
+
+const SERVERS_WORDS = "Words of the server.";
+const BEN_OF_TEAM = "This conversation was `ben` in the network `team`, and";
+const BEN_OF_AN_INVITATION = "This conversation was `ben` in the network of an earlier `ESTAFETTE_INVITATION`, and";
+
+function toJoinOnlyIfWanted(wayBack: string): string {
+  return `call \`join\` or \`send\` here only if the user wants you to be that one; else ask the user to start pi ${wayBack}; after a \`join\` here this conversation stays in the network it joins.`;
+}
+
+/** What the model reads in a run behind the server's words. */
+async function sectionOfARun(scene: Scene): Promise<string | undefined> {
+  return (await scene.pi.sectionsOfARun())["estafette"];
+}
+
+for (const [how, before, after, told] of [
+  [
+    "names another network",
+    {},
+    { ESTAFETTE_NETWORK: "local" },
+    `${BEN_OF_TEAM} \`ESTAFETTE_NETWORK\` leads this pi to the network \`local\`, where \`ben\` is another member; ${toJoinOnlyIfWanted("without that variable")}`,
+  ],
+  [
+    "holds an invitation to another network that this machine keeps",
+    {},
+    { ESTAFETTE_INVITATION: "another", STAND_IN_NETWORK_OF_THE_INVITATION: "office" },
+    `${BEN_OF_TEAM} \`ESTAFETTE_INVITATION\` leads this pi to the network \`office\`, where \`ben\` is another member; ${toJoinOnlyIfWanted("without that variable")}`,
+  ],
+  [
+    "holds an invitation to a network that the server names by none",
+    {},
+    { ESTAFETTE_INVITATION: "another" },
+    `${BEN_OF_TEAM} the shell of this pi now holds an \`ESTAFETTE_INVITATION\` that this conversation did not last join by, in whose network \`ben\` may be another member; ${toJoinOnlyIfWanted("without that variable")}`,
+  ],
+  [
+    "no longer holds the invitation that alone he joined by",
+    { ESTAFETTE_INVITATION: INVITATION },
+    { ESTAFETTE_INVITATION: undefined },
+    `${BEN_OF_AN_INVITATION} the shell of this pi now holds none, so that \`ben\` may be another member here; ${toJoinOnlyIfWanted("with that invitation again")}`,
+  ],
+  [
+    "names a network where ben joined by an invitation alone",
+    { ESTAFETTE_INVITATION: INVITATION },
+    { ESTAFETTE_INVITATION: undefined, ESTAFETTE_NETWORK: "local" },
+    `${BEN_OF_AN_INVITATION} \`ESTAFETTE_NETWORK\` leads this pi to the network \`local\`, where \`ben\` may be another member; ${toJoinOnlyIfWanted("with that invitation again")}`,
+  ],
+] as const) {
+  test(`the model is told where ben's conversation was, and what to do, where the person's shell ${how}`, async (t) => {
+    const scene = await benOfTeam(t, before);
+    await takeUpWith(scene, after);
+    await scene.startServer();
+
+    assert.equal(await sectionOfARun(scene), `${SERVERS_WORDS}\n\n${told}`);
+  });
+}
+
+test("once the conversation has joined as ben in the other network, the model is told that it is that ben now and how to be the former one", async (t) => {
+  const scene = await benOfTeam(t);
+  await takeUpWith(scene, { ESTAFETTE_NETWORK: "local" });
+
+  await scene.joins({ name: "ben" });
+
+  assert.ok(
+    (await sectionOfARun(scene))!.endsWith(
+      `\n\n${BEN_OF_TEAM} \`ESTAFETTE_NETWORK\` leads this pi to the network \`local\`, where \`ben\` is another member; you are that one here now; if the user wants the former one, ask the user to start pi without that variable.`,
+    ),
+    await sectionOfARun(scene),
+  );
+});
+
+test("once the conversation has joined under another name, the model is told no more of where ben's was", async (t) => {
+  const scene = await benOfTeam(t);
+  await takeUpWith(scene, { ESTAFETTE_NETWORK: "local" });
+
+  await scene.joins({ name: "carol" });
+
+  assert.doesNotMatch((await sectionOfARun(scene))!, /This conversation was/);
+});
+
+test("the model is told of no other network where the person's invitation leads into the one that ben joined in", async (t) => {
+  const scene = await benOfTeam(t);
+  await takeUpWith(scene, { ESTAFETTE_INVITATION: "renewed", STAND_IN_NETWORK_OF_THE_INVITATION: "team" });
+  await scene.startServer();
+
+  assert.equal(await sectionOfARun(scene), SERVERS_WORDS);
+});
+
+test("where the key at hand keeps ben's name back and the network would too, the model is told of the key alone", async (t) => {
+  const scene = await benOfTeam(t);
+  await takeUpWith(scene, { ESTAFETTE_NETWORK: "local", ESTAFETTE_KEY: `${BEFORE_THE_DIGITS}${"0f".repeat(32)}` });
+
+  assert.equal(await sectionOfARun(scene), `${SERVERS_WORDS}\n\n${toldOfAConversationWithoutAHandedKey("ben")}`);
+  await scene.joins({ name: "ben" });
+  assert.doesNotMatch((await sectionOfARun(scene))!, /This conversation was/);
+});
 
 const JOIN_FIRST = "Join first, with the name you were given.";
 const IN_NO_NETWORK = `No message from other agents can come: this session is in no network. ${JOIN_FIRST}`;

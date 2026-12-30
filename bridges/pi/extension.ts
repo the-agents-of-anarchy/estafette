@@ -90,8 +90,8 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string, found: Keepe
   });
   pi.on("before_agent_start", async (run, { sessionManager }) => {
     if (session === undefined) return;
-    const memberKeptForAnotherKey = keptMember.memberKeptForAnotherKey(sessionManager);
-    const section = await instructions.section({ memberKeptForAnotherKey, isInANetwork: () => keptMember.isInANetwork }, session);
+    const toldOf = { keptBack: () => keptMember.keptBack(sessionManager), isInANetwork: () => keptMember.isInANetwork };
+    const section = await instructions.section(toldOf, session);
     if (section !== undefined) run.systemPromptOptions.sections[SECTION_NAME] = section;
     session?.delivery.joinRunsStart();
   });

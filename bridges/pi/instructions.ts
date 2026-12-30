@@ -1,7 +1,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
+import type { KeptBack } from "./kept-member.ts";
 import type { Machine } from "./machine.ts";
-import type { Member } from "./member.ts";
+import { INVITATION_VARIABLE, type Member, NETWORK_VARIABLE } from "./member.ts";
 import { OPENING } from "./message.ts";
 import type { Reach } from "./reach.ts";
 import type { Session } from "./session.ts";
@@ -38,9 +39,41 @@ function toldOfAnotherKey({ name, card, keyMark }: Member, isFile: Machine["isFi
   return `This conversation was \`${name}\`, by a key that did not come from \`ESTAFETTE_KEY\`, and this pi was started with a key there; call \`join\` with the name \`${name}\`${withTheCard} only if the user or your own records say that this key is \`${name}\`'s; else do not call \`join\` or \`send\` here, and ask the user to start it without that variable.`;
 }
 
-/** What of the session's member the model is told of: one that joined by another key than the one at hand, and whether the session is in a network by the last that was heard. */
+type LedAway = Extract<KeptBack, { readonly by: "network" }>;
+
+/** Words where the person's environment leads, and that a member of the conversation's name there is or may be another one. */
+function whereThePersonLeads({ member: { name, network }, person, served }: LedAway): string {
+  const isOrMayBe = network === undefined ? "may be" : "is";
+  const leadsTo = (variable: string, ledTo: string) => `\`${variable}\` leads this pi to the network \`${ledTo}\`, where \`${name}\` ${isOrMayBe} another member`;
+  if (person.network !== undefined) return leadsTo(NETWORK_VARIABLE, person.network);
+  if (person.invitationMark === undefined) return `the shell of this pi now holds none, so that \`${name}\` may be another member here`;
+  if (served !== undefined) return leadsTo(INVITATION_VARIABLE, served);
+  return `the shell of this pi now holds an \`${INVITATION_VARIABLE}\` that this conversation did not last join by, in whose network \`${name}\` may be another member`;
+}
+
+/** Words what the model is told of a conversation whose name stays back since the person's environment leads to another network. */
+function toldOfAnotherNetwork(led: LedAway): string {
+  const { name, network } = led.member;
+  const keptIn = network === undefined ? `the network of an earlier \`${INVITATION_VARIABLE}\`` : `the network \`${network}\``;
+  const wayBack = network === undefined ? "with that invitation again" : "without that variable";
+  const opening = `This conversation was \`${name}\` in ${keptIn}, and ${whereThePersonLeads(led)}; `;
+  if (led.hasJoinedHere) return `${opening}you are that one here now; if the user wants the former one, ask the user to start pi ${wayBack}.`;
+  return `${opening}call \`join\` or \`send\` here only if the user wants you to be that one; else ask the user to start pi ${wayBack}; after a \`join\` here this conversation stays in the network it joins.`;
+}
+
+/** Words what the model is told of a name of the conversation that is kept from the session. */
+function toldOfAKeptName(kept: KeptBack, isFile: Machine["isFile"]): string {
+  switch (kept.by) {
+    case "key":
+      return toldOfAnotherKey(kept.member, isFile);
+    case "network":
+      return toldOfAnotherNetwork(kept);
+  }
+}
+
+/** What of the session's member the model is told of, each as it stands once the first look for the server is over: a name that is kept from the session, and whether the session is in a network by the last that was heard. */
 interface ToldOf {
-  readonly memberKeptForAnotherKey: Member | undefined;
+  readonly keptBack: () => KeptBack | undefined;
   readonly isInANetwork: () => boolean;
 }
 
@@ -55,8 +88,8 @@ export class Instructions {
     this.#machine = machine;
   }
 
-  /** Words the section for a run, for the first of which it waits while the server connects and has the session look for it, with how messages come and what a session of another key is told, or gives nothing without a server. */
-  async section({ memberKeptForAnotherKey, isInANetwork }: ToldOf, session: Pick<Session, "ownReach" | "look">): Promise<string | undefined> {
+  /** Words the section for a run, for the first of which it waits while the server connects and has the session look for it, with how messages come and what name is kept from the session, or gives nothing without a server. */
+  async section({ keptBack, isInANetwork }: ToldOf, session: Pick<Session, "ownReach" | "look">): Promise<string | undefined> {
     const giveUpAt = this.#machine.now() + CONNECTED_WITHIN_MS;
     while (!this.#waited && this.#ofServer() === undefined && this.#machine.now() < giveUpAt) {
       await this.#machine.pause(ASK_EVERY_MS);
@@ -66,8 +99,9 @@ export class Instructions {
     const instructions = this.#ofServer();
     if (instructions === undefined) return undefined;
     if (isFirst) await session.look();
-    const ofAnotherKey = memberKeptForAnotherKey && toldOfAnotherKey(memberKeptForAnotherKey, this.#machine.isFile);
-    return [instructions, howMessagesCome(session.ownReach, isInANetwork()), ofAnotherKey].filter((words) => words !== undefined).join("\n\n");
+    const kept = keptBack();
+    const ofTheName = kept && toldOfAKeptName(kept, this.#machine.isFile);
+    return [instructions, howMessagesCome(session.ownReach, isInANetwork()), ofTheName].filter((words) => words !== undefined).join("\n\n");
   }
 
   /** Gives what the server says of itself, or nothing while pi has no tool of it. */

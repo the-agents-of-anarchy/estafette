@@ -11,7 +11,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 
 import type { Machine } from "./machine.ts";
-import { goesOnUnder, type Handed, handedBy, type Identity, isSameMember, type Member, type NameInANetwork, variablesInto } from "./member.ts";
+import { goesOnUnder, type Handed, handedBy, type Identity, isSameMember, type KnownNetwork, type Member, type NameInANetwork, variablesInto } from "./member.ts";
 import type { PeerMessage } from "./message.ts";
 import type { Whose } from "./whose.ts";
 
@@ -37,6 +37,11 @@ interface CardAsked {
 
 type SessionRecord = Pick<SessionManager, "getEntries" | "getSessionId" | "getSessionFile">;
 
+/** A name of the conversation that is kept from the session: by another key, or since the person's environment leads to another network, with what that environment says, the network that the server serves and whether the conversation has joined under the name here since. */
+export type KeptBack =
+  | { readonly by: "key"; readonly member: Member }
+  | { readonly by: "network"; readonly member: Member; readonly person: KnownNetwork; readonly served: string | undefined; readonly hasJoinedHere: boolean };
+
 /** What a session leaves to the one that takes its place, or to itself where it goes on: whom it has joined as, if it has, and the messages that go on and that its model has not answered, in their order. */
 export interface Left {
   readonly member: Member | undefined;
@@ -57,6 +62,8 @@ export class KeptMember {
   readonly #left: LeftBySessions;
   readonly #handed: Handed;
   #cardAsked: CardAsked | undefined;
+  /** The member that the session could not go on as at its start, since the person's environment leads to another network. */
+  #ledAway: Member | undefined;
   /** As whom the session's own server has joined, while that is connected. */
   #joinedAs: Identity | undefined;
   #isInANetwork = false;
@@ -77,15 +84,21 @@ export class KeptMember {
     this.#left.delete(session.getSessionFile());
     const kept = this.#memberOf(session);
     const member = kept !== undefined && goesOnUnder(this.#handed, kept) ? kept : undefined;
+    this.#ledAway = member === undefined && kept?.keyMark === this.#handed.keyMark ? kept : undefined;
     this.#cardAsked = member?.card === undefined ? undefined : { path: member.card, hadJoined: false };
     this.#isInANetwork = member !== undefined;
     return { member, hadAName: kept !== undefined, messages: left?.messages ?? [] };
   }
 
-  /** Gives the session's member where it joined by another key than the one at hand. */
-  memberKeptForAnotherKey(session: SessionRecord): Member | undefined {
-    const member = this.#memberOf(session);
-    return member?.keyMark === this.#handed.keyMark ? undefined : member;
+  /** Gives the name of the conversation that is kept from the session, and by what, or nothing, as once the conversation has joined under another name. */
+  keptBack(session: SessionRecord): KeptBack | undefined {
+    const now = this.#memberOf(session);
+    if (now !== undefined && now.keyMark !== this.#handed.keyMark) return { by: "key", member: now };
+    const member = this.#ledAway;
+    const served = this.#lineOfTheServer?.network;
+    if (member === undefined || now?.name !== member.name) return undefined;
+    if (member.network !== undefined && served === member.network) return undefined;
+    return { by: "network", member, person: this.#handed, served, hasJoinedHere: !isSameMember(now, member) };
   }
 
   /** Whether the session is in a network by the last that was heard: that its server was started under its name, what that server said, or a call of `join` that was answered. */
