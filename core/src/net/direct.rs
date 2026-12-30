@@ -1214,7 +1214,7 @@ impl Question<'_> {
     }
 }
 
-/// The one more time a question goes out after a leaving session has refused it, when a later session of the card is held by then.
+/// The one more time a question goes out after a leaving session has refused it or its connection ended before its answer, when a later session of the card is held by then.
 struct SecondTry<'ask>(Option<Box<dyn FnOnce() -> bool + Send + 'ask>>);
 
 impl<'ask> SecondTry<'ask> {
@@ -1530,7 +1530,7 @@ impl DirectClient {
         }
     }
 
-    /// Probes the peer, once more when a leaving session refuses and the closure says that a later one of the card is held, and returns its acknowledgement when it is valid for the nonce, letting go of a connection that Probes alone have used.
+    /// Probes the peer, once more after a leaving session has refused the Probe or its connection ended before its answer when the closure says that a later session of the card is held, and returns its acknowledgement when it is valid for the nonce, letting go of a connection that Probes alone have used.
     ///
     /// # Errors
     /// `DirectError` when no valid acknowledgement arrives within the probe timeout of the call, the dial included.
@@ -1563,7 +1563,7 @@ impl DirectClient {
         answered
     }
 
-    /// Introduces this node to the peer by what the closure composes once a connection is in hand, once more when a leaving session refuses and a later one of the card is held, and returns the peer's introduction.
+    /// Introduces this node to the peer by what the closure composes once a connection is in hand, once more after a leaving session has refused it or its connection ended before its answer when a later session of the card is held, and returns the peer's introduction.
     ///
     /// # Errors
     /// `DirectError` when no valid acknowledgement arrives within the connect and ack timeouts.
