@@ -4767,7 +4767,7 @@ const INSTALLATIONS: [Programs; 6] = [
     Programs::Absent,
 ];
 
-/// Whose the server beside the session says it is, before the moment, its network told where it is another than the session's.
+/// Whose the server beside the session says it is, before the moment, its network told where it is another than the session's; its own is that of a member of its name by the key at hand where the session's name is kept by another key.
 #[derive(Clone, Copy, Debug)]
 enum Server {
     ItsOwn,
@@ -5212,13 +5212,19 @@ impl PluginMachine {
     fn in_the_situation(situation: Situation) -> io::Result<Self> {
         let mut machine = Self::new()?;
         match situation.name {
-            KeptName::Kept | KeptName::KeptByACardFileAndAKeyAtHand => {
+            KeptName::Kept => {
                 machine.joined_in(NETWORK_OF_THE_SESSION, SESSION, OWN_NAME)?;
+            }
+            KeptName::KeptByACardFileAndAKeyAtHand => {
+                machine.joined_in(NETWORK_OF_THE_SESSION, SESSION, OWN_NAME)?;
+                machine.hands_the_key(Some(&member_key()));
+                machine.joined_in(NETWORK_OF_THE_SESSION, OTHER_SESSION, OWN_NAME)?;
             }
             KeptName::KeptByAnotherKey => {
                 machine.hands_the_key(Some(&member_key()));
                 machine.joined_in(NETWORK_OF_THE_SESSION, SESSION, OWN_NAME)?;
                 machine.hands_the_key(None);
+                machine.joined_in(NETWORK_OF_THE_SESSION, OTHER_SESSION, OWN_NAME)?;
             }
             KeptName::Unkept => {}
         }
@@ -5235,7 +5241,7 @@ impl PluginMachine {
                     .its_server_says(&said_by_a_member_nobody_takes_messages_up_for(OWN_NAME))?;
             }
             Server::OfItsNameInAnotherNetwork => {
-                machine.joined_as(OTHER_SESSION, OWN_NAME)?;
+                machine.joined_in(NETWORK_OF_ANOTHER, OTHER_SESSION, OWN_NAME)?;
                 machine.its_server_says(&said_by_a_member_of(NETWORK_OF_ANOTHER, OWN_NAME))?;
             }
             Server::UnnamedInAnotherNetwork => {
@@ -5261,9 +5267,6 @@ impl PluginMachine {
                 machine.arguments_of_the_server_of(FOURTH_SESSION)?;
                 machine.its_server_says("")?;
             }
-        }
-        if matches!(situation.name, KeptName::KeptByACardFileAndAKeyAtHand) {
-            machine.hands_the_key(Some(&member_key()));
         }
         machine.has_a_messaging_socket = matches!(situation.socket, Socket::Given);
         machine.install(situation.programs)?;
@@ -7695,7 +7698,6 @@ fn one_plugin_a_harness_18a_an_answered_join_keeps_the_new_name_by_the_key_at_ha
         machine.hands_the_key(Some(&member_key()));
         machine.joined_as(SESSION, ANNAS_NAME).unwrap();
         machine.hands_the_key(None);
-        machine.arguments_of_the_server_of(SESSION).unwrap();
 
         let told = machine.joined_as(SESSION, new_name).unwrap();
 
@@ -8225,44 +8227,76 @@ fn one_plugin_a_harness_21_a_moved_conversation_is_told_of_a_join_only_where_a_n
     }
 }
 
+impl PluginMachine {
+    /// Keeps for the session what an earlier Claude Code kept of its member.
+    fn keeps_as_the_name_of(&self, session: &str, kept: &str) -> io::Result<()> {
+        let names = self.plugin_data().join("names");
+        fs::create_dir_all(&names)?;
+        fs::write(names.join(session), kept)
+    }
+}
+
 /// A conversation that another Claude Code joined in is taken up beside a server of its own: one that was given no name is told of at once, one that was given it is left to the bridge, and to nobody but the hook where no bridge can be.
 #[test]
 fn the_server_says_as_whom_12_a_conversation_taken_up_anew_waits_for_nothing_and_is_told_once_of_a_server_in_no_network()
  {
     let refused = said_by_a_refused_server(REFUSAL_OF_A_NAME);
-    for (server_of, said, socket, told) in [
+    let kept_in_a_network = format!("anna\nnetwork-{NETWORK_OF_THE_SESSION}\n");
+    let kept_without_one = "anna\n";
+    for (kept, server_of, said, socket, told) in [
         (
+            kept_without_one,
             Some(FOURTH_SESSION),
             SAID_BY_A_WAITING_SERVER,
             Socket::Given,
             told_to_join_as("anna"),
         ),
-        (Some(SESSION), &refused, Socket::Given, String::new()),
         (
+            kept_without_one,
+            Some(SESSION),
+            &refused,
+            Socket::Given,
+            String::new(),
+        ),
+        (
+            kept_without_one,
             Some(SESSION),
             &refused,
             Socket::Withheld,
             one_line(&[TOLD_WHY_NONE_APPEARS]) + &one_line(&[REFUSAL_OF_A_NAME]),
         ),
         (
+            kept_without_one,
             Some(SESSION),
             "joining anna\nattached yes\n",
             Socket::Given,
             String::new(),
         ),
         (
+            kept_without_one,
             Some(FOURTH_SESSION),
             "",
             Socket::Given,
             told_to_join_as("anna"),
         ),
-        (Some(SESSION), "", Socket::Given, String::new()),
-        (None, "", Socket::Given, String::new()),
+        (
+            &kept_in_a_network,
+            Some(FOURTH_SESSION),
+            "",
+            Socket::Given,
+            told_to_join_as("anna"),
+        ),
+        (
+            kept_without_one,
+            Some(SESSION),
+            "",
+            Socket::Given,
+            String::new(),
+        ),
+        (kept_without_one, None, "", Socket::Given, String::new()),
     ] {
         let mut machine = PluginMachine::new().unwrap();
-        machine.claude_code = ClaudeCode::AnotherProcess;
-        machine.joined_as(SESSION, "anna").unwrap();
-        machine.claude_code = ClaudeCode::ThisProcess;
+        machine.keeps_as_the_name_of(SESSION, kept).unwrap();
         machine.has_a_messaging_socket = matches!(socket, Socket::Given);
         if let Some(session) = server_of {
             machine.arguments_of_the_server_of(session).unwrap();
@@ -8272,7 +8306,7 @@ fn the_server_says_as_whom_12_a_conversation_taken_up_anew_waits_for_nothing_and
         assert_eq!(
             machine.told_at_the_start_of(SESSION, "resume").unwrap(),
             told,
-            "{server_of:?} {said:?} {socket:?}"
+            "{kept:?} {server_of:?} {said:?} {socket:?}"
         );
     }
 }
@@ -9130,15 +9164,18 @@ fn the_server_says_as_whom_5_a_join_cut_by_escape_is_kept_at_a_compaction_and_as
     }
 }
 
-/// A resumed session whose server was given its name is told of by the bridge, so its hook asks for nothing that it would throw away.
+/// A resumed session whose server was given its name and network is told of by the bridge, so its hook asks for nothing that it would throw away.
 #[test]
 fn the_server_says_as_whom_12_no_server_is_asked_at_a_resume_that_the_bridge_tells_the_outcome_of()
 {
     const ASKED_FILE: &str = "bridge-was-asked";
-    let mut machine = PluginMachine::new().unwrap();
-    machine.claude_code = ClaudeCode::AnotherProcess;
-    machine.joined_as(SESSION, "anna").unwrap();
-    machine.claude_code = ClaudeCode::ThisProcess;
+    let machine = PluginMachine::new().unwrap();
+    machine
+        .keeps_as_the_name_of(
+            SESSION,
+            &format!("anna\nnetwork-{NETWORK_OF_THE_SESSION}\n"),
+        )
+        .unwrap();
     machine.arguments_of_the_server_of(SESSION).unwrap();
     install_program(
         &machine.fixture,
@@ -9197,19 +9234,11 @@ fn one_plugin_a_harness_18_a_session_entered_beside_anothers_server_keeps_its_ow
     }
 }
 
-/// Decision 4a: a session whose person names another network is no other member beside its own server, and is one beside the server of a session left before.
+/// Decision 4a: a session whose person names another network is no other member beside a server of its name, entered once or again.
 #[test]
 fn the_server_says_as_whom_4a_a_network_that_the_person_names_makes_a_sessions_own_server_no_others()
  {
-    for (left_before, told) in [
-        (None, one_line(&TOLD_AT_A_COMPACTION_BESIDE_ITS_OWN_SERVER)),
-        (
-            Some(OTHER_SESSION),
-            told_that_the_server_is_anothers(
-                ": until a reconnect, messages shown and sent are `anna`'s in the network `work`",
-            ),
-        ),
-    ] {
+    for left_before in [None, Some(OTHER_SESSION)] {
         let mut machine = PluginMachine::new().unwrap();
         machine
             .joined_in(NETWORK_OF_THE_SESSION, SESSION, OWN_NAME)
@@ -9227,8 +9256,65 @@ fn the_server_says_as_whom_4a_a_network_that_the_person_names_makes_a_sessions_o
 
         assert_eq!(
             machine.told_at_the_start_of(SESSION, "compact").unwrap(),
-            told,
+            one_line(&TOLD_AT_A_COMPACTION_BESIDE_ITS_OWN_SERVER),
             "{left_before:?}"
+        );
+    }
+}
+
+/// Point 13: a `join` cut by Escape is the session's own however the session came beside its server, and its name goes on like any other.
+#[test]
+fn the_server_says_as_whom_13_a_cut_join_is_kept_however_the_session_came_beside_the_server() {
+    type Entering = fn(&PluginMachine) -> io::Result<String>;
+    let ways: [(&str, Entering); 5] = [
+        ("resumed beside a server that nobody joined on", |machine| {
+            machine.arguments_of_the_server_of(OTHER_SESSION)?;
+            machine.told_as_the_person_switches(OTHER_SESSION, (SESSION, "resume"))
+        }),
+        ("cleared", |machine| {
+            machine.arguments_of_the_server_of(OTHER_SESSION)?;
+            machine.switched((OTHER_SESSION, "clear"), (SESSION, "clear"))
+        }),
+        ("cleared under a name", |machine| {
+            machine.joined_as(OTHER_SESSION, OWN_NAME)?;
+            machine.switched((OTHER_SESSION, "clear"), (SESSION, "clear"))
+        }),
+        ("back beside its own server", |machine| {
+            machine.joined_as(SESSION, OWN_NAME)?;
+            machine.told_as_the_person_switches(SESSION, (OTHER_SESSION, "resume"))?;
+            machine.told_as_the_person_switches(OTHER_SESSION, (SESSION, "resume"))
+        }),
+        (
+            "taken up beside a server started before its id was known",
+            |machine| {
+                machine.keeps_as_the_name_of(SESSION, &format!("{OWN_NAME}\nkey-of-another\n"))?;
+                machine.arguments_of_the_server_of(OTHER_SESSION)?;
+                machine.told_at_the_start_of(SESSION, "resume")
+            },
+        ),
+    ];
+    for (way, enters) in ways {
+        let machine = PluginMachine::new().unwrap();
+        enters(&machine).unwrap();
+        machine
+            .its_server_says(&said_by_a_member_of(NETWORK_OF_THE_SESSION, BENS_NAME))
+            .unwrap();
+
+        let at_a_compaction = machine.told_at_the_start_of(SESSION, "compact").unwrap();
+        let at_a_clear = machine
+            .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
+            .unwrap();
+
+        assert_eq!(
+            at_a_compaction,
+            one_line(&TOLD_AT_A_COMPACTION_BESIDE_ITS_OWN_SERVER),
+            "{way}"
+        );
+        assert_eq!(at_a_clear, one_line(&SHOWN_AND_ANSWERED), "{way}");
+        assert_eq!(
+            machine.arguments_of_the_server_of(CLEARED_SESSION).unwrap(),
+            "mcp --name ben\n",
+            "{way}"
         );
     }
 }
