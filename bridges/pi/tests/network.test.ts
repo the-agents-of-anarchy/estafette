@@ -241,6 +241,35 @@ for (const [where, before, after, told, wayBack] of [
   });
 }
 
+for (const [when, leave] of [
+  [
+    "a later session of its key has replaced it",
+    async (scene: Scene) => {
+      scene.joinedBy.become({ not_joined: SUPERSEDED });
+      await scene.taken(scene.joinedBy);
+    },
+  ],
+  [
+    "its server is gone",
+    async (scene: Scene) => {
+      await scene.joinedBy.end();
+      await scene.look();
+    },
+  ],
+] as const) {
+  test(`once the conversation has joined as ben elsewhere and ${when}, the model is told no more that it is that ben, and to join only if the user wants it`, async (t) => {
+    const scene = await benOfTeam(t);
+    await takeUpWith(scene, { ESTAFETTE_NETWORK: "local" });
+    await scene.joins({ name: "ben" });
+
+    await leave(scene);
+
+    const section = (await sectionOfARun(scene))!;
+    const told = `${BEN_OF_TEAM} \`ESTAFETTE_NETWORK\` leads this pi to the network \`local\`, where \`ben\` is another member; ${toJoinOnlyIfWanted("without that variable")}`;
+    assert.ok(section.endsWith(`\n\n${told}`), section);
+  });
+}
+
 test("once the conversation has joined under another name, the model is told no more of where ben's was", async (t) => {
   const scene = await benOfTeam(t);
   await takeUpWith(scene, { ESTAFETTE_NETWORK: "local" });
