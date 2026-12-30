@@ -73,6 +73,7 @@ mod the_keeper {
     use iroh::SecretKey;
     use serde_json::{Value, json};
 
+    mod kept_on_a_disk;
     mod place;
 
     /// The directory that all the data stands under, from the home.
