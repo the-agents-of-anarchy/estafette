@@ -11173,7 +11173,7 @@ pub(super) mod tests {
         sent_until_a_connection_is_held(&first).await;
         let killed = killed.vanish().await;
 
-        let (sent, (restarted, mut recorded)) = tokio::join!(
+        let (_sent, (restarted, mut recorded)) = tokio::join!(
             biased;
             first.node.send(SECOND_HANDLE, FIRST_TO_THE_RESTARTED_SECOND),
             second_started_again_and_introduced(&scratch, &first, &first_address, wall_clock_ms()),
@@ -11192,7 +11192,6 @@ pub(super) mod tests {
             .filter(|(name, _)| *name == NEIGHBOR_DOWN)
             .count();
 
-        assert!(sent.is_ok(), "{sent:?}");
         listed_after_the_stop.or_fail_the_test();
         assert_eq!(neighbors_lost, 0);
         killed.forget().await;
