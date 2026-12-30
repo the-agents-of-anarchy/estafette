@@ -176,7 +176,7 @@ impl Shared {
         Some(server.whose())
     }
 
-    /// Whose the server is once that is something else than what was told, never at its end, which the closed connection tells; nothing of the server is held meanwhile.
+    /// Whose the server is once that is something else than what was told, never at its end, which the closed connection tells; the server is not held meanwhile.
     async fn whose_anew(&self, told: Option<&Whose>) -> Whose {
         let server = self.server.wait().await;
         loop {

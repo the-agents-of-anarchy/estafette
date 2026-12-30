@@ -490,12 +490,10 @@ impl Server {
     /// Ends once this session leaves the network to a later one of its key or stops, never where it is in none at this call.
     fn membership_ended(&self) -> impl Future<Output = ()> + Send + use<> {
         let node = self.session.node().ok();
-        let ended = node
-            .filter(|node| !node.is_superseded())
-            .map(|node| node.membership_ended());
+        let member = node.filter(|node| !node.is_superseded());
         async move {
-            match ended {
-                Some(ended) => ended.await,
+            match member {
+                Some(node) => node.membership_ended().await,
                 None => pending().await,
             }
         }
@@ -1100,13 +1098,13 @@ impl TellsWhose for Server {
     }
 
     fn next_change(&self) -> NextChange {
-        let claimed = self.session.next_claim();
+        let session_changed = self.session.next_change();
         let standing_changed = self.standing.next_change();
         let network_changed = next_change_of(&self.network);
         let membership_ended = self.membership_ended();
         Box::pin(async move {
             tokio::select! {
-                () = claimed => {}
+                () = session_changed => {}
                 () = standing_changed => {}
                 () = network_changed => {}
                 () = membership_ended => {}

@@ -125,7 +125,7 @@ impl Whose {
     }
 }
 
-/// The wait for a change of a server, which holds nothing of the server.
+/// The wait for a change of a server, which does not keep the server and ends once that is gone.
 pub(crate) type NextChange = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// A server that tells whose it is.
@@ -133,7 +133,7 @@ pub(crate) trait TellsWhose: Send + Sync {
     /// Whose the server is now.
     fn whose(&self) -> Whose;
 
-    /// Ends at the next change after this call of what `whose` is read from.
+    /// Ends at the next change after this call of what `whose` is read from, or once the server is gone.
     fn next_change(&self) -> NextChange;
 }
 

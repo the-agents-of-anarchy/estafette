@@ -390,12 +390,9 @@ impl Node {
         self.state.is_superseded()
     }
 
-    /// Ends once this node is a member no more, whether it stops or has left the network to a session that joined after it, holding nothing of the node meanwhile.
-    pub(crate) fn membership_ended(&self) -> impl Future<Output = ()> + Send + use<> {
-        let ending = Arc::clone(&self.state.ending);
-        async move {
-            ending.wait().await;
-        }
+    /// Waits until this node is a member no more, whether it stops or has left the network to a session that joined after it.
+    pub(crate) async fn membership_ended(&self) {
+        self.state.membership_ended().await;
     }
 
     /// The peer table of this node and the direct exchanges its tests read.
@@ -540,7 +537,7 @@ pub(super) struct NodeState {
     attached: Attached,
     clock: Clock,
     to_loop: mpsc::UnboundedSender<LoopEvent>,
-    ending: Arc<SetOnce<Ending>>,
+    ending: SetOnce<Ending>,
     rows: PeerRows,
     may_hold_a_neighbor: AtomicBool,
     taken_transfers: TakenTransfers,
@@ -592,7 +589,7 @@ impl NodeState {
             attached: effects.inbox.attached(),
             clock: Arc::clone(&effects.clock),
             to_loop,
-            ending: Arc::default(),
+            ending: SetOnce::new(),
             rows: PeerRows::new(own_card, held_connections, Arc::clone(&effects.report)),
             may_hold_a_neighbor: AtomicBool::new(false),
             taken_transfers: TakenTransfers::default(),

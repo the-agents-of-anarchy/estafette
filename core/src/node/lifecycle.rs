@@ -3,7 +3,7 @@
 use std::convert::Infallible;
 use std::future::pending;
 use std::io;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -82,9 +82,7 @@ enum Phase {
 
 /// The one card this process claims for its life, and the end of that life.
 pub struct Session {
-    phase: Mutex<Phase>,
-    /// Told of the claim, which stands in the phase alone.
-    claimed: watch::Sender<()>,
+    phase: watch::Sender<Phase>,
     record: RunRecord,
     monotonic: MonotonicClock,
 }
@@ -94,8 +92,7 @@ impl Session {
     #[must_use]
     pub fn new(record: RunRecord, monotonic: MonotonicClock) -> Self {
         Self {
-            phase: Mutex::new(Phase::Unclaimed),
-            claimed: watch::Sender::default(),
+            phase: watch::Sender::new(Phase::Unclaimed),
             record,
             monotonic,
         }
@@ -123,8 +120,8 @@ impl Session {
         node: Node,
         key: TakenKey,
     ) -> Result<(Arc<Node>, ClaimedCard), ErrorCode> {
-        let mut phase = self.phase();
-        match &*phase {
+        let mut outcome = Err(ErrorCode::SessionEnding);
+        self.phase.send_if_modified(|phase| match phase {
             Phase::Unclaimed => {
                 let identity = ClaimedCard {
                     card,
@@ -136,21 +133,24 @@ impl Session {
                     key,
                     identity: identity.clone(),
                 }));
-                drop(phase);
-                self.claimed.send_replace(());
-                Ok((node, identity))
+                outcome = Ok((node, identity));
+                true
             }
-            Phase::Claimed(claimed) => Err(ErrorCode::AlreadyJoined {
-                name: claimed.identity.card.clone(),
-            }),
-            Phase::Stopping(_) => Err(ErrorCode::SessionEnding),
-        }
+            Phase::Claimed(claimed) => {
+                outcome = Err(ErrorCode::AlreadyJoined {
+                    name: claimed.identity.card.clone(),
+                });
+                false
+            }
+            Phase::Stopping(_) => false,
+        });
+        outcome
     }
 
     /// The card and handle this session claimed, kept while it stops, none before a claim.
     #[must_use]
     pub fn claimed_card(&self) -> Option<ClaimedCard> {
-        match &*self.phase() {
+        match &*self.phase.borrow() {
             Phase::Unclaimed => None,
             Phase::Claimed(claimed) => Some(claimed.identity.clone()),
             Phase::Stopping(identity) => identity.clone(),
@@ -170,16 +170,16 @@ impl Session {
     /// # Errors
     /// As `node` gives them.
     pub(crate) fn joined(&self) -> Result<(ClaimedCard, Arc<Node>), ErrorCode> {
-        match &*self.phase() {
+        match &*self.phase.borrow() {
             Phase::Unclaimed => Err(ErrorCode::NotJoined),
             Phase::Claimed(claimed) => Ok((claimed.identity.clone(), Arc::clone(&claimed.node))),
             Phase::Stopping(_) => Err(ErrorCode::SessionEnding),
         }
     }
 
-    /// Ends once this session claims a card after this call, holding nothing of the session meanwhile.
-    pub(crate) fn next_claim(&self) -> impl Future<Output = ()> + Send + use<> {
-        next_change_of(&self.claimed)
+    /// Ends once this session claims a card or begins to stop, whichever comes first after this call.
+    pub(crate) fn next_change(&self) -> impl Future<Output = ()> + Send + use<> {
+        next_change_of(&self.phase)
     }
 
     /// Looks at the claimed node's linked card and waits for that look no longer than a reading may take, returning at once where a look is under way or no card is linked or claimed.
@@ -190,12 +190,9 @@ impl Session {
     }
 
     /// Whether no card is claimed yet.
+    #[must_use]
     pub fn is_unclaimed(&self) -> bool {
-        matches!(*self.phase(), Phase::Unclaimed)
-    }
-
-    fn phase(&self) -> MutexGuard<'_, Phase> {
-        self.phase.lock().unwrap_or_else(PoisonError::into_inner)
+        matches!(*self.phase.borrow(), Phase::Unclaimed)
     }
 
     /// Hands the event to the run record.
@@ -303,18 +300,16 @@ impl Session {
 
     /// Takes the claim out of the session and leaves it Stopping.
     fn enter_stopping(&self) -> Option<Box<Claimed>> {
-        let mut phase = self.phase();
-        match std::mem::replace(&mut *phase, Phase::Stopping(None)) {
-            Phase::Claimed(claimed) => {
-                *phase = Phase::Stopping(Some(claimed.identity.clone()));
-                Some(claimed)
-            }
-            Phase::Unclaimed => None,
-            Phase::Stopping(identity) => {
-                *phase = Phase::Stopping(identity);
-                None
-            }
-        }
+        let mut left = None;
+        self.phase.send_modify(|phase| {
+            let identity = match std::mem::replace(phase, Phase::Stopping(None)) {
+                Phase::Claimed(claimed) => Some(left.insert(claimed).identity.clone()),
+                Phase::Unclaimed => None,
+                Phase::Stopping(identity) => identity,
+            };
+            *phase = Phase::Stopping(identity);
+        });
+        left
     }
 }
 
@@ -383,6 +378,7 @@ async fn write_queued(
 mod tests {
     use std::path::PathBuf;
     use std::pin::Pin;
+    use std::sync::Mutex;
     use std::task::{Context, Poll};
     use std::time::Instant;
 
