@@ -205,7 +205,6 @@ const WORDS_OF_THE_RUN: &str = "$*";
 #[cfg(target_os = "macos")]
 const FIRST_PROCESS: u32 = 1;
 /// An id of a process in a container that shares the directory, larger than any of this system, which `ps` refuses with a word.
-#[cfg(target_os = "macos")]
 const PROCESS_OF_A_CONTAINER: u32 = 4_194_304;
 /// A session of the shell that starts the program it is given as a server beside the keeper it is given.
 #[cfg(target_os = "macos")]
@@ -5919,7 +5918,7 @@ impl PluginMachine {
     }
 }
 
-/// A card is given where it was linked: under the same invitation, or under none where there was none.
+/// A card is given where it was linked: under the same invitation, or under none where there was none; a name joined by an invitation goes under no other.
 #[test]
 fn a_member_shows_a_card_3_a_kept_card_is_given_in_the_network_it_was_linked_in_and_in_no_other() {
     for linked_in in NETWORKS {
@@ -5931,9 +5930,16 @@ fn a_member_shows_a_card_3_a_kept_card_is_given_in_the_network_it_was_linked_in_
 
         for served_in in NETWORKS {
             machine.in_the_network(served_in);
+            let words = if served_in == linked_in {
+                server_words("anna", Some(ANNAS_CARD_PATH))
+            } else if linked_in.is_none() {
+                server_words("anna", None)
+            } else {
+                vec!["mcp".to_owned()]
+            };
             assert_eq!(
                 machine.words_of_the_server_of(SESSION).unwrap(),
-                server_words("anna", (served_in == linked_in).then_some(ANNAS_CARD_PATH)),
+                words,
                 "linked in {linked_in:?}, served in {served_in:?}"
             );
         }
@@ -6158,7 +6164,7 @@ fn a_member_shows_a_card_3_no_program_the_script_starts_is_given_a_part_of_an_in
 
 /// Where no digest of an invitation can be made, its card is kept nowhere that another network reads.
 #[test]
-fn a_member_shows_a_card_3_without_a_digest_of_the_invitation_no_card_is_kept() {
+fn a_member_shows_a_card_3_without_a_digest_of_the_invitation_no_member_is_kept() {
     let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
     install_program(&machine.fixture, "sha256sum", "#!/bin/sh\nexit 1\n").unwrap();
     machine.in_the_network(NETWORKS[1]);
@@ -6170,7 +6176,7 @@ fn a_member_shows_a_card_3_without_a_digest_of_the_invitation_no_card_is_kept() 
         machine.in_the_network(served_in);
         assert_eq!(
             machine.words_of_the_server_of(SESSION).unwrap(),
-            server_words("anna", None),
+            ["mcp"],
             "served in {served_in:?}"
         );
     }
@@ -6764,23 +6770,20 @@ fn a_member_shows_a_card_1_a_path_two_members_linked_is_not_taken_for_the_others
     );
 }
 
-/// What is kept of the card a server was given goes with its long gone Claude Code.
+/// What an older plugin kept of the card a server was given goes with its long gone Claude Code.
 #[test]
 fn a_member_shows_a_card_1_what_a_server_was_given_is_forgotten_once_its_claude_code_is_long_gone()
 {
-    let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
-    machine.claude_code = ClaudeCode::AnotherProcess;
-    machine
-        .joined_with_card(SESSION, "anna", ANNAS_CARD_PATH)
-        .unwrap();
+    let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
     let records = machine.plugin_data().join("servers-with-a-card");
-    for record in fs::read_dir(&records).unwrap() {
-        fs::File::open(record.unwrap().path())
-            .unwrap()
-            .set_times(FileTimes::new().set_modified(UNIX_EPOCH))
-            .unwrap();
-    }
-    machine.claude_code = ClaudeCode::ThisProcess;
+    fs::create_dir_all(&records).unwrap();
+    let of_one_long_gone = machine.server_file_of(ClaudeCode::OfProcess(PROCESS_OF_A_CONTAINER));
+    let record = records.join(of_one_long_gone.file_name().unwrap());
+    fs::write(&record, format!("anna {ANNAS_CARD_PATH}\n")).unwrap();
+    fs::File::open(&record)
+        .unwrap()
+        .set_times(FileTimes::new().set_modified(UNIX_EPOCH))
+        .unwrap();
 
     machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
 
@@ -7375,8 +7378,11 @@ impl PluginMachine {
         Ok(machine)
     }
 
-    /// Claude Code is started from here on with this member's key in its environment, or with none.
+    /// Claude Code is started anew with this member's key in its environment, or with none, and no server of it is noted yet.
     fn hands_the_key(&mut self, key: Option<&str>) {
+        let note = self.server_file_of(self.claude_code);
+        let removed = fs::remove_file(&note);
+        assert!(!note.exists(), "an earlier server stays noted: {removed:?}");
         self.persons_variables = self
             .fixture
             .own_directories()
@@ -7814,8 +7820,7 @@ fn one_plugin_a_harness_18a_without_a_digest_of_a_handed_key_no_name_goes_to_it(
 }
 
 /// The folders whose files stand for one running Claude Code, whose key cannot change, or for what one session was told.
-const KEPT_FOR_ONE_PROCESS_OR_TELLING: [&str; 3] =
-    ["servers", "servers-with-a-card", "sessions-told-of-a-card"];
+const KEPT_FOR_ONE_PROCESS_OR_TELLING: [&str; 2] = ["servers", "sessions-told-of-a-card"];
 
 /// Whatever the plugin keeps of a member for a later start stands beside the digest of the key it joined by.
 #[test]
@@ -7897,8 +7902,8 @@ fn one_plugin_a_harness_18a_a_card_files_conversation_is_told_the_card_that_stan
         machine
             .joined_with_card(SESSION, ANNAS_NAME, &annas)
             .unwrap();
-        machine.joined_as(OTHER_SESSION, BENS_NAME).unwrap();
         machine.hands_the_key(Some(&member_key()));
+        machine.joined_as(OTHER_SESSION, BENS_NAME).unwrap();
         let naming =
             |beside| told_of_a_conversation_without_a_handed_key(ANNAS_NAME, beside, Some(&annas));
 
@@ -8243,6 +8248,28 @@ fn the_server_says_as_whom_12_a_conversation_taken_up_anew_waits_for_nothing_and
     let refused = said_by_a_refused_server(REFUSAL_OF_A_NAME);
     let kept_in_a_network = format!("anna\nnetwork-{NETWORK_OF_THE_SESSION}\n");
     let kept_without_one = "anna\n";
+    let kept_by_an_invitation =
+        format!("{kept_in_a_network}invitation-{DIGEST_OF_AN_INVITATION}\n");
+    for (variable, value, kept) in [
+        (
+            Variable::Network.name(),
+            NETWORK_OF_THE_SESSION,
+            &kept_in_a_network,
+        ),
+        (INVITATION_VARIABLE, AN_INVITATION, &kept_by_an_invitation),
+    ] {
+        let mut machine = PluginMachine::new().unwrap();
+        machine.keeps_as_the_name_of(SESSION, kept).unwrap();
+        machine.persons_variables = vec![(variable, value.into())];
+        machine.arguments_of_the_server_of(FOURTH_SESSION).unwrap();
+        machine.its_server_says("").unwrap();
+
+        assert_eq!(
+            machine.told_at_the_start_of(SESSION, "resume").unwrap(),
+            told_to_join_as("anna"),
+            "no reconnect where the person leads to the kept network by {variable}"
+        );
+    }
     for (kept, server_of, said, socket, told) in [
         (
             kept_without_one,
@@ -8773,7 +8800,7 @@ fn the_server_says_as_whom_4a_the_network_joined_in_goes_with_the_name_unless_th
         (
             mark(INVITATION_VARIABLE, "an invitation"),
             SESSION,
-            "mcp --name anna in none\n",
+            "mcp in none\n",
         ),
         (
             mark(Variable::MemberKey.name(), SECRET_DIGITS),
@@ -9235,10 +9262,36 @@ fn one_plugin_a_harness_18_a_session_entered_beside_anothers_server_keeps_its_ow
     }
 }
 
+const WITHOUT_THAT_VARIABLE: &str = "without that variable";
+const WITH_THAT_INVITATION_AGAIN: &str = "with that invitation again";
+
+/// What a session is told that was anna in one network and is led to another, where she is not that other anna.
+fn told_to_join_elsewhere_only_if_the_user_wants(led_elsewhere: &str, way_back: &str) -> String {
+    format!(
+        "This conversation was `anna` in {led_elsewhere}; call `join` or `send` here only if the user wants you to be that one; else ask the user to start Claude Code {way_back}; after a `join` here this conversation stays in that other network.\n"
+    )
+}
+
+/// How the variable of a person leads a session that was anna in the network `team` to the network `work`.
+fn from_team_to_work_by(variable: &str) -> String {
+    format!(
+        "the network `team`, and `{variable}` leads this Claude Code to the network `work`, where `anna` is another member"
+    )
+}
+
 /// What a session is told that was anna in the network `team`, where the variable of its person leads to the network `work`.
 fn told_of_a_person_who_leads_to_work(variable: &str) -> String {
+    told_to_join_elsewhere_only_if_the_user_wants(
+        &from_team_to_work_by(variable),
+        WITHOUT_THAT_VARIABLE,
+    )
+}
+
+/// What a session is told that was anna in the network `team` and has the server of the anna of the network `work`, to which the variable leads.
+fn told_that_it_is_anna_of_work(variable: &str) -> String {
     format!(
-        "This conversation was `anna` in the network `team`, and `{variable}` leads this Claude Code to the network `work`, where `anna` is another member; call `join` or `send` here only if the user wants you to be that one; else ask the user to start Claude Code without that variable.\n"
+        "This conversation was `anna` in {}; you are that one here now; if the user wants the former one, ask the user to start Claude Code without that variable.\n",
+        from_team_to_work_by(variable)
     )
 }
 
@@ -9251,7 +9304,7 @@ fn the_server_says_as_whom_4a_a_session_that_its_person_leads_to_another_network
     for (variable, value, said) in [
         (Variable::Network.name(), "work", ""),
         (Variable::Network.name(), "work", &waits_in_work),
-        (INVITATION_VARIABLE, AN_INVITATION, &anna_of_work),
+        (INVITATION_VARIABLE, AN_INVITATION, &waits_in_work),
     ] {
         let mut machine = PluginMachine::new().unwrap();
         machine
@@ -9288,6 +9341,11 @@ fn the_server_says_as_whom_4a_a_session_that_its_person_leads_to_another_network
             once_joined,
             one_line(&TOLD_AT_A_COMPACTION_BESIDE_ITS_OWN_SERVER)
         );
+        assert_eq!(
+            machine.arguments_of_the_server_of(CLEARED_SESSION).unwrap(),
+            "mcp --name anna\n",
+            "{variable}"
+        );
     }
 }
 
@@ -9298,7 +9356,7 @@ fn the_server_says_as_whom_4a_beside_anothers_server_a_session_reconnects_for_no
     for (name_of_the_other, told) in [
         (
             OWN_NAME,
-            told_of_a_person_who_leads_to_work(Variable::Network.name()),
+            told_that_it_is_anna_of_work(Variable::Network.name()),
         ),
         (
             ANOTHERS_NAME,
@@ -9346,7 +9404,7 @@ fn the_server_says_as_whom_4a_ben_of_team_does_not_become_ben_of_the_network_tha
 
     assert_taken_up_as_nobody(
         &machine.taken_up(SESSION).unwrap(),
-        "This conversation was `ben` in the network `team`, and `ESTAFETTE_NETWORK` leads this Claude Code to the network `local`, where `ben` is another member; call `join` or `send` here only if the user wants you to be that one; else ask the user to start Claude Code without that variable.",
+        "This conversation was `ben` in the network `team`, and `ESTAFETTE_NETWORK` leads this Claude Code to the network `local`, where `ben` is another member; call `join` or `send` here only if the user wants you to be that one; else ask the user to start Claude Code without that variable; after a `join` here this conversation stays in that other network.",
     );
 }
 
@@ -9482,4 +9540,293 @@ fn the_server_says_as_whom_4a_a_name_kept_without_a_network_gets_the_one_its_own
             "{moment}"
         );
     }
+}
+
+/// Decision 4a: the server is given a kept name only where the person's word leaves the member in its network, which counts by its name where both sides have one and else by the invitation, and its network only where the person says nothing.
+#[test]
+fn the_server_says_as_whom_4a_a_kept_name_is_given_only_where_the_person_leaves_it_in_its_network()
+{
+    const ANOTHER_INVITATION: &str = "estafette-invitation-1:pxgyqmzkvj";
+    let by_the_invitation = format!("invitation-{DIGEST_OF_AN_INVITATION}\n");
+    let words_of_the_person = [
+        None,
+        Some((Variable::Network.name(), NETWORK_OF_THE_SESSION)),
+        Some((Variable::Network.name(), "work")),
+        Some((INVITATION_VARIABLE, AN_INVITATION)),
+        Some((INVITATION_VARIABLE, ANOTHER_INVITATION)),
+    ];
+    let nobody =
+        ["none", "team", "work", "none", "none"].map(|network| format!("mcp in {network}\n"));
+    let anna_in = |network: &str| format!("mcp --name anna in {network}\n");
+    let [silent, team, work, invited, invited_elsewhere] = nobody.clone();
+    for (kept, given) in [
+        (String::new(), nobody),
+        (
+            "anna\n".to_owned(),
+            ["none", "team", "work", "none", "none"].map(anna_in),
+        ),
+        (
+            "anna\nnetwork-team\n".to_owned(),
+            [
+                anna_in("team"),
+                anna_in("team"),
+                work.clone(),
+                invited,
+                invited_elsewhere.clone(),
+            ],
+        ),
+        (
+            format!("anna\nnetwork-team\n{by_the_invitation}"),
+            [
+                anna_in("team"),
+                anna_in("team"),
+                work.clone(),
+                anna_in("none"),
+                invited_elsewhere.clone(),
+            ],
+        ),
+        (
+            format!("anna\n{by_the_invitation}"),
+            [silent, team, work, anna_in("none"), invited_elsewhere],
+        ),
+    ] {
+        for (word, given) in words_of_the_person.iter().zip(given) {
+            let mut machine = PluginMachine::new().unwrap();
+            install_program(
+                &machine.fixture,
+                ESTAFETTE_PROGRAM,
+                ESTAFETTE_THAT_TELLS_ITS_NETWORK,
+            )
+            .unwrap();
+            machine.keeps_as_the_name_of(SESSION, &kept).unwrap();
+            machine.persons_variables = word
+                .iter()
+                .map(|(variable, value)| (*variable, value.into()))
+                .collect();
+
+            assert_eq!(
+                machine.arguments_of_the_server_of(SESSION).unwrap(),
+                given,
+                "{kept:?} {word:?}"
+            );
+        }
+    }
+}
+
+/// Decision 4a: a session whose name stays back is told at the resume which network it was kept in and what its shell leads to, as far as either has a name, though its server has not answered yet, and is asked for a `join` where the server names the kept network.
+#[test]
+fn the_server_says_as_whom_4a_a_session_whose_shell_leads_elsewhere_is_told_so_before_its_server_has_answered()
+ {
+    let kept_in_team = "anna\nnetwork-team\n";
+    let kept_by_an_earlier_invitation = "anna\ninvitation-of-another\n";
+    let an_invitation = Some((INVITATION_VARIABLE, AN_INVITATION));
+    let waits_in = |network: &str| format!("{SAID_BY_A_WAITING_SERVER}network {network}\n");
+    for (kept, word, said, told) in [
+        (
+            kept_in_team,
+            an_invitation,
+            String::new(),
+            told_to_join_elsewhere_only_if_the_user_wants(
+                "the network `team`, and the shell of this Claude Code now holds another `ESTAFETTE_INVITATION`, in whose network `anna` may be another member",
+                WITHOUT_THAT_VARIABLE,
+            ),
+        ),
+        (
+            kept_in_team,
+            an_invitation,
+            waits_in("work"),
+            told_of_a_person_who_leads_to_work(INVITATION_VARIABLE),
+        ),
+        (
+            kept_in_team,
+            an_invitation,
+            waits_in("team"),
+            told_to_join_as("anna"),
+        ),
+        (
+            kept_by_an_earlier_invitation,
+            an_invitation,
+            String::new(),
+            told_to_join_elsewhere_only_if_the_user_wants(
+                "the network of an earlier `ESTAFETTE_INVITATION`, and the shell of this Claude Code now holds another `ESTAFETTE_INVITATION`, in whose network `anna` may be another member",
+                WITH_THAT_INVITATION_AGAIN,
+            ),
+        ),
+        (
+            kept_by_an_earlier_invitation,
+            Some((Variable::Network.name(), "work")),
+            String::new(),
+            told_to_join_elsewhere_only_if_the_user_wants(
+                "the network of an earlier `ESTAFETTE_INVITATION`, and `ESTAFETTE_NETWORK` leads this Claude Code to the network `work`, where `anna` may be another member",
+                WITH_THAT_INVITATION_AGAIN,
+            ),
+        ),
+        (
+            kept_by_an_earlier_invitation,
+            None,
+            waits_in("local"),
+            told_to_join_elsewhere_only_if_the_user_wants(
+                "the network of an earlier `ESTAFETTE_INVITATION`, and the shell of this Claude Code now holds none, so that `anna` may be another member here",
+                WITH_THAT_INVITATION_AGAIN,
+            ),
+        ),
+    ] {
+        let mut machine = PluginMachine::new().unwrap();
+        machine.keeps_as_the_name_of(SESSION, kept).unwrap();
+        machine.persons_variables = word
+            .iter()
+            .map(|(variable, value)| (*variable, value.into()))
+            .collect();
+        machine.arguments_of_the_server_of(SESSION).unwrap();
+        machine.its_server_says(&said).unwrap();
+
+        assert_eq!(
+            machine.told_at_the_start_of(SESSION, "resume").unwrap(),
+            told,
+            "{kept:?} {word:?} {said:?}"
+        );
+    }
+}
+
+/// Decision 4a: a server that asks for the name, was refused it, waits or is mute has joined nowhere, so nothing it says is kept beside the name.
+#[test]
+fn the_server_says_as_whom_4a_a_server_that_has_not_joined_binds_a_name_to_no_network() {
+    let in_local = |said: &str| format!("{said}network {NETWORK_OF_ANOTHER}\n");
+    for said in [
+        in_local(&said_by_a_refused_server(REFUSAL_OF_A_NAME)),
+        in_local(&said_by_a_server_that_asks_for(OWN_NAME)),
+        in_local(SAID_BY_A_WAITING_SERVER),
+        String::new(),
+    ] {
+        let machine = PluginMachine::new().unwrap();
+        machine
+            .keeps_as_the_name_of(SESSION, &format!("{OWN_NAME}\n"))
+            .unwrap();
+        machine.arguments_of_the_server_of(SESSION).unwrap();
+        machine.its_server_says(&said).unwrap();
+
+        machine.told_at_the_start_of(SESSION, "resume").unwrap();
+        machine.told_at_the_start_of(SESSION, "compact").unwrap();
+        machine
+            .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
+            .unwrap();
+
+        for session in [SESSION, CLEARED_SESSION] {
+            assert_eq!(
+                fs::read_to_string(machine.plugin_data().join("names").join(session)).unwrap(),
+                "anna\n",
+                "{said:?}"
+            );
+        }
+    }
+}
+
+/// Decision 4a: an answered `join` that the server's word does not follow is kept with the network the person names, else with the one kept for this very name, else with none, and is completed at the next moment.
+#[test]
+fn the_server_says_as_whom_4a_an_answered_join_beside_a_mute_server_is_kept_by_what_is_known_and_completed_later()
+ {
+    let names_work = Some((Variable::Network.name(), "work"));
+    for (kept, word, name, kept_at_the_join) in [
+        (
+            "anna\nnetwork-team\n",
+            None,
+            OWN_NAME,
+            "anna\nnetwork-team\n",
+        ),
+        ("anna\nnetwork-team\n", None, ANOTHERS_NAME, "ben\n"),
+        (
+            "anna\nnetwork-team\n",
+            names_work,
+            OWN_NAME,
+            "anna\nnetwork-work\n",
+        ),
+        (
+            "anna\nnetwork-team\n",
+            Some((INVITATION_VARIABLE, AN_INVITATION)),
+            OWN_NAME,
+            &format!("anna\ninvitation-{DIGEST_OF_AN_INVITATION}\n"),
+        ),
+        ("", None, OWN_NAME, "anna\n"),
+    ] {
+        let mut machine = PluginMachine::new().unwrap();
+        machine.keeps_as_the_name_of(SESSION, kept).unwrap();
+        machine.persons_variables = word
+            .iter()
+            .map(|(variable, value)| (*variable, value.into()))
+            .collect();
+        machine.arguments_of_the_server_of(SESSION).unwrap();
+        machine.its_server_says("").unwrap();
+        let record = machine.plugin_data().join("names").join(SESSION);
+
+        machine.joined_as(SESSION, name).unwrap();
+        let at_the_join = fs::read_to_string(&record).unwrap();
+        machine
+            .its_server_says(&said_by_a_member_of("work", name))
+            .unwrap();
+        machine.told_at_the_start_of(SESSION, "compact").unwrap();
+
+        assert_eq!(at_the_join, kept_at_the_join, "{kept:?} {word:?} {name}");
+        assert!(
+            fs::read_to_string(&record)
+                .unwrap()
+                .starts_with(&format!("{name}\nnetwork-work\n")),
+            "{kept:?} {word:?} {name}"
+        );
+    }
+}
+
+/// A `join` which another session had cut short lands after a session entered beside its server was cleared, and leaves that one's name as it was.
+#[test]
+fn one_plugin_a_harness_18_a_cleared_session_beside_anothers_server_keeps_its_own_name() {
+    let machine = PluginMachine::new().unwrap();
+    machine
+        .joined_in(NETWORK_OF_THE_SESSION, SESSION, OWN_NAME)
+        .unwrap();
+    machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
+    machine
+        .told_as_the_person_switches(OTHER_SESSION, (SESSION, "resume"))
+        .unwrap();
+    machine
+        .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
+        .unwrap();
+
+    machine
+        .its_server_says(&said_by_a_member_of(NETWORK_OF_THE_SESSION, ANOTHERS_NAME))
+        .unwrap();
+
+    assert_eq!(
+        machine
+            .told_at_the_start_of(CLEARED_SESSION, "compact")
+            .unwrap(),
+        told_of_a_server_that_speaks_as(ANOTHERS_NAME)
+    );
+    assert_eq!(
+        machine.arguments_of_the_server_of(CLEARED_SESSION).unwrap(),
+        "mcp --name anna\n"
+    );
+}
+
+/// Decision 3 of "A member shows a card": the card that ben linked in one network is neither given to nor asked for of a ben of another, and one kept by an older plugin goes on with the first network its member is known in.
+#[test]
+fn a_member_shows_a_card_3_a_card_linked_in_one_network_is_not_shown_by_the_same_name_in_another() {
+    let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+    let annas = machine.standing_card(ANNAS_CARD_PATH).unwrap();
+    machine
+        .joined_with_card(FOURTH_SESSION, "anna", &annas)
+        .unwrap();
+    machine.joined_in("team", SESSION, "anna").unwrap();
+    machine.persons_variables = vec![(Variable::Network.name(), "local".into())];
+    machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
+    machine
+        .its_server_says(&said_by_a_member_of("local", "anna"))
+        .unwrap();
+
+    let told_in_local = machine.joined_as(OTHER_SESSION, "anna").unwrap();
+    let given_in_local = machine.words_of_the_server_of(OTHER_SESSION).unwrap();
+    machine.persons_variables = Vec::new();
+    let given_in_team = machine.words_of_the_server_of(SESSION).unwrap();
+
+    assert_eq!(told_in_local, beside_an_answered_join(&SHOWN_AND_ANSWERED));
+    assert_eq!(given_in_local, server_words("anna", None));
+    assert_eq!(given_in_team, server_words("anna", Some(&annas)));
 }
