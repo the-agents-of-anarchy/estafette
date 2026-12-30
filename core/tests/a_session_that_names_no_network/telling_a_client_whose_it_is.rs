@@ -61,7 +61,7 @@ fn told_once_joined_or_refused(client: &mut AskingClient) -> Value {
 }
 
 #[test]
-fn says_before_and_after_its_join_as_whom_and_for_which_session_it_runs_and_that_it_is_ending() {
+fn says_before_and_after_its_join_as_whom_and_for_which_session_it_runs_and_nothing_at_its_end() {
     let home = Home::empty("whose").marked(MARK);
     let mut session = home.start_session("session", &[]);
     session.shake_hands();
@@ -73,8 +73,7 @@ fn says_before_and_after_its_join_as_whom_and_for_which_session_it_runs_and_that
     let joined = client.next_line();
     session.join_as("anna");
     session.requests = None;
-    let ending = client.next_line();
-    let after = client.next_line();
+    let past_the_end = client.next_line();
     session.ends_well_once_its_requests_end();
 
     assert_eq!(
@@ -85,12 +84,68 @@ fn says_before_and_after_its_join_as_whom_and_for_which_session_it_runs_and_that
         joined,
         Some(json!({"mark": MARK, "name": "anna", "network": LOCAL}))
     );
-    assert_eq!(
-        ending,
-        Some(json!({"mark": MARK, "not_joined": SESSION_ENDING, "network": LOCAL}))
-    );
-    assert_eq!(after, None);
+    assert_eq!(past_the_end, None);
     assert!(!socket.exists(), "{} stayed", socket.display());
+}
+
+/// The ways a session comes to be in no network beside anna: by the options and the mark it is started with, and what its line then holds.
+const NOT_JOINED: [(&[&str], &str, &str); 4] = [
+    (&[], MARK, "not_joined"),
+    (&[NAME_OPTION, "ben"], MARK, "not_joined"),
+    (&[NAME_OPTION, "anna"], MARK, "joining"),
+    (&[], "no mark", "not_joined"),
+];
+
+#[test]
+fn that_never_joined_says_nothing_at_its_end_which_the_closed_connection_tells() {
+    let home = Home::empty("whose-unjoined-end");
+    let mut anna = home.start_session("anna", &[]);
+    anna.take_part_as("anna");
+
+    for (arguments, mark, told_by) in NOT_JOINED {
+        let mut session = Session::start(
+            home.command(&["mcp", NO_DEBUG])
+                .args(arguments)
+                .env(SESSION_VARIABLE, mark),
+            home.root.join("unjoined.stderr"),
+        );
+        session.shake_hands();
+        let mut client = home.follower_of(&session);
+        let before = iter::from_fn(|| client.next_line())
+            .find(|told| told.get(told_by).is_some())
+            .unwrap();
+        session.requests = None;
+        let past_the_end = client.next_line();
+
+        assert!(before.get("name").is_none(), "{before}");
+        assert_eq!(past_the_end, None, "{arguments:?} {mark}");
+        session.ends_well_once_its_requests_end();
+    }
+}
+
+#[test]
+fn that_departs_answers_a_look_in_the_words_of_its_tools_and_tells_a_client_that_follows_it_from_then_on_nothing()
+ {
+    let home = Home::empty("whose-departing");
+    let mut anna = home.start_session("anna", &[]);
+    let mut ben = home.start_session("ben", &[]);
+    anna.take_part_as("anna");
+    ben.take_part_as("ben");
+    anna.wait_until_here("ben");
+    anna.requests = None;
+
+    let of_the_end = iter::repeat_with(|| home.look_at(&anna))
+        .find(|told| told.get("name").is_none())
+        .unwrap();
+    let mut late = home.follower_of(&anna);
+    let told_late = late.next_line();
+
+    assert_eq!(
+        of_the_end,
+        json!({"not_joined": SESSION_ENDING, "network": LOCAL, "attached": false})
+    );
+    assert_eq!(told_late, None);
+    anna.ends_well_once_its_requests_end();
 }
 
 #[test]

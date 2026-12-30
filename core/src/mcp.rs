@@ -40,7 +40,7 @@ use crate::file_to_send::{FileFault, FileNotSent, FileToSend};
 use crate::handle::{Handle, LocalHandle, MAX_LOCAL_LENGTH};
 use crate::inbox::reading::{InboxReading, ReadingPlace};
 use crate::inbox::socket::InboxSocket;
-use crate::inbox::whose::{Membership, NotAttached, SessionMark, TellsWhose, ToldAnew, Whose};
+use crate::inbox::whose::{Membership, NextChange, NotAttached, SessionMark, TellsWhose, Whose};
 use crate::join_at_start::{ASKS_FOR_A_NAME_FOR, MayPass, Overruled, StandingBeforeAJoin};
 use crate::local_time::local_time_text;
 use crate::net::endpoint::{BoundEndpoint, CounterSnapshot, LocationKind, SnapshotMoment};
@@ -128,7 +128,7 @@ pub struct ServerEffects {
     pub time_zone: TimeZoneNow,
 }
 
-/// Serves the six tools over the standard streams until the end of standard input or a signal, joining at once under the name it starts with where there is one, then says how the session ended.
+/// Serves the six tools over the standard streams until the end of standard input or a signal, joining at once under the name it starts with where there is one and telling whose it is at the inbox socket until it has departed, then says how the session ended.
 pub async fn serve(
     standard_input: impl AsyncRead + Unpin + Send + 'static,
     standard_output: impl AsyncWrite + Unpin + Send + 'static,
@@ -143,7 +143,7 @@ pub async fn serve(
     let server = Arc::new(Server::new(Arc::clone(&session), start, effects));
     server.effects.node.inbox.tell_whose_by(&server);
     let joining = name.map(|name| tokio::spawn(Arc::clone(&server).join_at_start(name)));
-    let tools = Tools::OfASession(server);
+    let tools = Tools::OfASession(Arc::clone(&server));
     let exit = serve_until_the_end(
         (standard_input, standard_output),
         signals,
@@ -155,6 +155,7 @@ pub async fn serve(
     if let Some(joining) = joining {
         joining.abort();
     }
+    drop(server);
     exit
 }
 
@@ -173,7 +174,7 @@ pub async fn serve_a_session_kept_out(
     if let Some(inbox) = &inbox {
         inbox.tell_whose_by(&kept_out);
     }
-    let tools = Tools::OfNoSession(kept_out);
+    let tools = Tools::OfNoSession(Arc::clone(&kept_out));
     let exit = serve_until_the_end(
         (standard_input, standard_output),
         signals,
@@ -182,7 +183,7 @@ pub async fn serve_a_session_kept_out(
         monotonic,
     )
     .await;
-    drop(inbox);
+    drop((kept_out, inbox));
     exit
 }
 
@@ -388,21 +389,16 @@ impl SessionKeptOut {
 }
 
 impl TellsWhose for SessionKeptOut {
-    fn whose_other_than<'server>(&'server self, told: Option<&'server Whose>) -> ToldAnew<'server> {
-        Box::pin(async move {
-            loop {
-                let met_by_a_join = next_change_of(&self.was_met_by_a_join);
-                let whose = Whose {
-                    mark: self.mark.clone(),
-                    membership: Membership::refused_with(&self.told_past_a_join()),
-                    network: None,
-                };
-                if told != Some(&whose) {
-                    return whose;
-                }
-                met_by_a_join.await;
-            }
-        })
+    fn whose(&self) -> Whose {
+        Whose {
+            mark: self.mark.clone(),
+            membership: Membership::refused_with(&self.told_past_a_join()),
+            network: None,
+        }
+    }
+
+    fn next_change(&self) -> NextChange {
+        Box::pin(next_change_of(&self.was_met_by_a_join))
     }
 }
 
@@ -491,37 +487,15 @@ impl Server {
         }
     }
 
-    /// Whose this server is now, read from where the session and the join before it stand, from which the tools read their refusals too.
-    fn whose(&self) -> Whose {
-        let membership = match self.session.joined() {
-            Ok((_claimed, node)) if node.is_superseded() => {
-                Membership::refused_with(&ErrorCode::Superseded)
-            }
-            Ok((ClaimedCard { card: name, .. }, node)) => Membership::Joined {
-                known_as: other_name_of(&name, &node),
-                name: name.as_str().to_owned(),
-            },
-            Err(ErrorCode::NotJoined) => self.standing.membership(),
-            Err(ending) => Membership::refused_with(&ending),
-        };
-        Whose {
-            mark: self.start.mark.clone(),
-            membership,
-            network: self
-                .network
-                .borrow()
-                .as_ref()
-                .map(|network| network.as_str().to_owned()),
-        }
-    }
-
     /// Ends once this session leaves the network to a later one of its key or stops, never where it is in none at this call.
-    fn membership_ended(&self) -> impl Future<Output = ()> + Send {
+    fn membership_ended(&self) -> impl Future<Output = ()> + Send + use<> {
         let node = self.session.node().ok();
-        let member = node.filter(|node| !node.is_superseded());
+        let ended = node
+            .filter(|node| !node.is_superseded())
+            .map(|node| node.membership_ended());
         async move {
-            match member {
-                Some(node) => node.membership_ended().await,
+            match ended {
+                Some(ended) => ended.await,
                 None => pending().await,
             }
         }
@@ -1102,23 +1076,40 @@ impl Server {
 }
 
 impl TellsWhose for Server {
-    fn whose_other_than<'server>(&'server self, told: Option<&'server Whose>) -> ToldAnew<'server> {
+    fn whose(&self) -> Whose {
+        let membership = match self.session.joined() {
+            Ok((_claimed, node)) if node.is_superseded() => {
+                Membership::refused_with(&ErrorCode::Superseded)
+            }
+            Ok((ClaimedCard { card: name, .. }, node)) => Membership::Joined {
+                known_as: other_name_of(&name, &node),
+                name: name.as_str().to_owned(),
+            },
+            Err(ErrorCode::NotJoined) => self.standing.membership(),
+            Err(ending) => Membership::ending(&ending),
+        };
+        Whose {
+            mark: self.start.mark.clone(),
+            membership,
+            network: self
+                .network
+                .borrow()
+                .as_ref()
+                .map(|network| network.as_str().to_owned()),
+        }
+    }
+
+    fn next_change(&self) -> NextChange {
+        let claimed = self.session.next_claim();
+        let standing_changed = self.standing.next_change();
+        let network_changed = next_change_of(&self.network);
+        let membership_ended = self.membership_ended();
         Box::pin(async move {
-            loop {
-                let session_changed = self.session.next_change();
-                let standing_changed = self.standing.next_change();
-                let network_changed = next_change_of(&self.network);
-                let membership_ended = self.membership_ended();
-                let whose = self.whose();
-                if told != Some(&whose) {
-                    return whose;
-                }
-                tokio::select! {
-                    () = session_changed => {}
-                    () = standing_changed => {}
-                    () = network_changed => {}
-                    () = membership_ended => {}
-                }
+            tokio::select! {
+                () = claimed => {}
+                () = standing_changed => {}
+                () = network_changed => {}
+                () = membership_ended => {}
             }
         })
     }
@@ -5683,6 +5674,49 @@ pub mod tests {
         .or_fail_the_test()
         .unwrap();
         serde_json::from_str(&told).unwrap()
+    }
+
+    /// Without `serve`, which a server outlives only where its caller goes on past it.
+    #[tokio::test]
+    async fn the_server_says_point_2_a_client_that_follows_a_server_keeps_neither_it_nor_its_socket()
+     {
+        let machine = Machine::new("followed-and-dropped");
+        let (start, effects) = start_of(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
+        let session = Arc::new(Session::new(
+            Arc::clone(&effects.node.report),
+            Arc::clone(&effects.node.monotonic),
+        ));
+        let server = Arc::new(Server::new(session, start, effects));
+        server.effects.node.inbox.tell_whose_by(&server);
+        let socket = machine.directories().inbox_socket_file(FIRST_PROCESS_ID);
+        let mut following = BufReader::new(tokio::net::UnixStream::connect(&socket).await.unwrap());
+        following
+            .write_all(b"{\"since\":0,\"whose\":true}\n")
+            .await
+            .unwrap();
+        let mut told = String::new();
+        let first = answered_within(
+            RESPONSE_WAIT,
+            "line of whose the server is",
+            following.read_line(&mut told),
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap();
+
+        drop(server);
+        let past_the_server = answered_within(
+            RESPONSE_WAIT,
+            "end of the connection",
+            following.read_line(&mut told),
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap();
+
+        assert_ne!(first, 0);
+        assert_eq!(past_the_server, 0, "{told}");
+        assert!(!socket.exists(), "{} stayed", socket.display());
     }
 
     /// What a server with the keys, started under the name amy, tells by `peers`, then by `join`, and then a client that looks whose it is, where another member has that name.

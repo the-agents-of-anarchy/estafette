@@ -63,7 +63,7 @@ impl std::error::Error for SessionMarkInvalid {}
 /// Whether a server is in the network, and as whom.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
-pub enum Membership {
+pub(crate) enum Membership {
     /// It has joined under the name, by which the others know it but where another name stands beside it.
     Joined {
         name: String,
@@ -74,6 +74,8 @@ pub enum Membership {
     Joining { joining: String },
     /// It is in no network, for what a tool that needs one answers now or, of a name in use at the start, has answered once.
     NotJoined { not_joined: String },
+    /// It is ending, which is told to a client that looks, for what its tools answer then.
+    Ending { not_joined: String },
 }
 
 impl Membership {
@@ -90,11 +92,18 @@ impl Membership {
             not_joined: failure.to_string(),
         }
     }
+
+    /// That of a server that is ending, whose tools say so by the failure.
+    pub(crate) fn ending(failure: &ErrorCode) -> Self {
+        Self::Ending {
+            not_joined: failure.to_string(),
+        }
+    }
 }
 
 /// Whose a server is.
 #[derive(Clone, PartialEq, Eq, Serialize)]
-pub struct Whose {
+pub(crate) struct Whose {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mark: Option<SessionMark>,
     #[serde(flatten)]
@@ -104,18 +113,33 @@ pub struct Whose {
     pub network: Option<String>,
 }
 
-/// The wait for a server to be somebody else's than it was told to be.
-pub type ToldAnew<'server> = Pin<Box<dyn Future<Output = Whose> + Send + 'server>>;
+impl Whose {
+    /// Whether the server is ending.
+    pub(crate) const fn is_of_the_end(&self) -> bool {
+        match self.membership {
+            Membership::Ending { .. } => true,
+            Membership::Joined { .. }
+            | Membership::Joining { .. }
+            | Membership::NotJoined { .. } => false,
+        }
+    }
+}
+
+/// The wait for a change of a server, which holds nothing of the server.
+pub(crate) type NextChange = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// A server that tells whose it is.
-pub trait TellsWhose: Send + Sync {
-    /// Whose the server is once that is not what was told, at once where it is something else now or nothing was told.
-    fn whose_other_than<'server>(&'server self, told: Option<&'server Whose>) -> ToldAnew<'server>;
+pub(crate) trait TellsWhose: Send + Sync {
+    /// Whose the server is now.
+    fn whose(&self) -> Whose;
+
+    /// Ends at the next change after this call of what `whose` is read from.
+    fn next_change(&self) -> NextChange;
 }
 
 /// That no client takes up a server's messages, told as `false` where one that does leaves nothing to tell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NotAttached;
+pub(crate) struct NotAttached;
 
 impl Serialize for NotAttached {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {

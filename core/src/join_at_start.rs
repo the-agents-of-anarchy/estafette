@@ -454,7 +454,7 @@ impl StandingBeforeAJoin {
     }
 
     /// Ends at the next change of the standing after this call.
-    pub fn next_change(&self) -> impl Future<Output = ()> + Send {
+    pub fn next_change(&self) -> impl Future<Output = ()> + Send + use<> {
         next_change_of(&self.standing)
     }
 

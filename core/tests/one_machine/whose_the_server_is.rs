@@ -40,7 +40,7 @@ fn presences_heard_of(card: &Card, member: &Member) -> usize {
 }
 
 #[test]
-fn the_server_says_point_2_a_session_that_left_to_a_later_one_of_its_key_tells_its_client_so_in_the_words_of_its_tools()
+fn the_server_says_point_2_a_session_that_left_to_a_later_one_of_its_key_tells_its_client_so_in_the_words_of_its_tools_and_nothing_at_its_end()
  {
     let hosted = NetworkBehindAWebProxy::start_reached_directly("ws1");
     let amy_card = hosted.network.create_card(AMY);
@@ -57,6 +57,8 @@ fn the_server_says_point_2_a_session_that_left_to_a_later_one_of_its_key_tells_i
     let before = client.next_line();
     let _later = later_session_of(&hosted, &amy_card, &earlier);
     let after = client.next_line();
+    earlier.terminate();
+    let past_the_end = client.next_line();
 
     assert_eq!(
         before,
@@ -66,6 +68,7 @@ fn the_server_says_point_2_a_session_that_left_to_a_later_one_of_its_key_tells_i
         after,
         Some(json!({ "mark": MARK, "not_joined": SUPERSEDED, "network": NETWORK }))
     );
+    assert_eq!(past_the_end, None);
 }
 
 #[test]

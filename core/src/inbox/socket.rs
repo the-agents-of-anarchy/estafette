@@ -1,5 +1,6 @@
 use std::fmt;
 use std::fs;
+use std::future::pending;
 use std::io;
 use std::num::NonZeroU64;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
@@ -117,7 +118,7 @@ struct RequestLine {
 
 /// What a client asks for.
 enum ClientRequest {
-    /// The frames after a seq, and whose the server is before them and at each change where the client asks that too.
+    /// The frames after a seq, and whose the server is before them and at each change but its end where the client asks that too.
     Frames { since: u64, asks_whose: bool },
     /// Whose the server is now, and nothing more.
     Look,
@@ -169,10 +170,27 @@ struct Shared {
 }
 
 impl Shared {
-    /// Whose the server is once that is not what was told, none once the server has ended.
-    async fn whose_other_than(&self, told: Option<&Whose>) -> Option<Whose> {
+    /// Whose the server is now, none once it is gone.
+    async fn whose_now(&self) -> Option<Whose> {
         let server = self.server.wait().await.upgrade()?;
-        Some(server.whose_other_than(told).await)
+        Some(server.whose())
+    }
+
+    /// Whose the server is once that is something else than what was told, never at its end, which the closed connection tells; nothing of the server is held meanwhile.
+    async fn whose_anew(&self, told: Option<&Whose>) -> Whose {
+        let server = self.server.wait().await;
+        loop {
+            let Some((changed, whose)) = server
+                .upgrade()
+                .map(|server| (server.next_change(), server.whose()))
+            else {
+                return pending().await;
+            };
+            if !whose.is_of_the_end() && told != Some(&whose) {
+                return whose;
+            }
+            changed.await;
+        }
     }
 
     /// That no client is attached, where none is.
@@ -519,13 +537,13 @@ async fn write_whose_now(
     writer: &mut (impl AsyncWrite + Unpin),
     shared: &Shared,
 ) -> io::Result<()> {
-    match shared.whose_other_than(None).await {
+    match shared.whose_now().await {
         Some(whose) => write_line(writer, &shared.line_of(&whose)).await,
         None => Ok(()),
     }
 }
 
-/// Counts a client as attached and sends it the buffered frames after its seq and every frame published later, until it disconnects, and where it asks whose the server is that before them and anew at each change.
+/// Counts a client as attached and sends it the buffered frames after its seq and every frame published later, until it disconnects, and where it asks whose the server is that before them and anew at each change but the end.
 async fn stream_frames(
     (mut reader, mut writer): (BufReader<impl AsyncRead + Unpin>, impl AsyncWrite + Unpin),
     shared: Arc<Shared>,
@@ -536,7 +554,8 @@ async fn stream_frames(
     let _attachment = Attachment::begin(Arc::clone(&shared));
     let mut last_sent = since;
     let mut told = if asks_whose {
-        shared.whose_other_than(None).await
+        let now = shared.whose_now().await;
+        now.filter(|whose| !whose.is_of_the_end())
     } else {
         None
     };
@@ -551,8 +570,7 @@ async fn stream_frames(
         }
         tokio::select! {
             changed = newest_seq.changed() => if changed.is_err() { return Ok(()); },
-            anew = shared.whose_other_than(told.as_ref()), if asks_whose => {
-                let Some(whose) = anew else { return Ok(()); };
+            whose = shared.whose_anew(told.as_ref()), if asks_whose => {
                 write_line(&mut writer, &shared.line_of(&whose)).await?;
                 told = Some(whose);
             },
