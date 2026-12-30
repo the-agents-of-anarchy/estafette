@@ -3,7 +3,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Alarm } from "./alarm.ts";
 import { Delivery } from "./delivery.ts";
 import { type Findings, type Report, report } from "./doctor.ts";
-import type { Frame } from "./inbox.ts";
+import type { Message } from "./inbox.ts";
 import { Limits, LIMITS_IN_WORDS } from "./limits.ts";
 import type { KeptMember } from "./kept-member.ts";
 import type { Machine } from "./machine.ts";
@@ -58,7 +58,7 @@ export class Session {
       watched,
       {
         ownIs: (whose) => keptMember.hearOwnServer(whose, context.sessionManager),
-        frame: (frame, to) => this.#take(frame, to && keptMember.identityOf(to)),
+        message: (message, to) => this.#take(message, to && keptMember.identityOf(to)),
         unreadable: () => this.#leaveOut("unreadable", leftOutUnreadable),
       },
       this.#closing.signal,
@@ -118,10 +118,10 @@ export class Session {
     this.#closing.abort();
   }
 
-  /** Takes a frame that a server had for a member, to be shown if the limits admit it. */
-  #take(frame: Frame, to: Identity | undefined): void {
-    if (this.#limits.admit(frame.from, frame.body, this.#machine.now())) this.delivery.arrive(peerMessage(frame, to, this.#answeringTool()));
-    else this.#leaveOut("byLimits", leftOutByLimits(frame.from));
+  /** Takes a message that a server had for a member, to be shown if the limits admit it. */
+  #take(message: Message, to: Identity | undefined): void {
+    if (this.#limits.admit(message.from, message.body, this.#machine.now())) this.delivery.arrive(peerMessage(message, to, this.#answeringTool()));
+    else this.#leaveOut("byLimits", leftOutByLimits(message.from));
   }
 
   /** Gives the name of the tool that answers a message, or nothing where the message may have come from a server under another name. */

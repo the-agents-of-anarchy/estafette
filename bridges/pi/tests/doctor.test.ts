@@ -328,6 +328,7 @@ test("a line that cannot be read as a message is told and counted, and what foll
   const lastReadable = { seq: 1, id: "last", from: "ben", body: "from the last day", sent_at: LAST_TIME_OF_A_DATE };
   server.writeRaw('{"seq": 1, "from": "anna"}\nnot json\n');
   server.writeRaw(`${JSON.stringify({ ...lastReadable, id: "past", sent_at: LAST_TIME_OF_A_DATE + 1 })}\n`);
+  server.writeRaw(`${JSON.stringify({ ...lastReadable, id: "to-no-name", to: 1 })}\n`);
   server.deliver("anna", "one");
   await scene.pi.until("the message after the lines", () => scene.bodies().length > 0);
   await scene.pi.type("estafette");
@@ -338,7 +339,7 @@ test("a line that cannot be read as a message is told and counted, and what foll
     scene.warnings()[0],
     "estafette left out a message that cannot be read by this version of the extension. `pi update --extensions` updates it, and /estafette counts what is left out.",
   );
-  assert.match(scene.pi.lastReport.text, /^left out: 3 that this version cannot read; 0 by the limits /m);
+  assert.match(scene.pi.lastReport.text, /^left out: 4 that this version cannot read; 0 by the limits /m);
 });
 
 test("without the program a person is told how to install it, at the start and by /estafette, and no server is registered", async (t) => {

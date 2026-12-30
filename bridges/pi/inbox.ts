@@ -6,14 +6,18 @@ const LINE_END = "\n";
 const CLOSED_BY_SERVER = "the server closed the connection";
 const NO_ANSWER_IN_TIME = "the server did not say in time whose it is";
 
-/** One message as an inbox socket gives it, by spec 3.11, with the name under which the server took it, which older servers do not say. */
-export interface Frame {
+/** One message as an inbox socket gives it, by spec 3.11. */
+export interface Message {
   readonly seq: number;
   readonly id: string;
   readonly from: string;
-  readonly to?: string | undefined;
   readonly body: string;
   readonly sent_at: number;
+}
+
+/** A message with the name under which the server took it, which older servers do not say. */
+export interface Frame extends Message {
+  readonly to?: string | undefined;
 }
 
 /** What following an inbox socket gives. */

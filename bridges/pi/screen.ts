@@ -1,7 +1,7 @@
 import type { MessageRenderer } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 
-import type { Frame } from "./inbox.ts";
+import type { Message } from "./inbox.ts";
 
 const CONTROL_CHARACTERS = /[^\P{Cc}\n\t]/gu;
 const LINES_ABOVE_AND_BELOW = 1;
@@ -13,7 +13,7 @@ const SENDER_COLOUR = "customMessageLabel";
 const BODY_COLOUR = "customMessageText";
 
 /** Draws a message with its sender above it, without the control characters by which it could draw elsewhere on the screen. */
-export const drawMessage: MessageRenderer<Frame> = ({ details }, { outputPad }, theme) => {
+export const drawMessage: MessageRenderer<Message> = ({ details }, { outputPad }, theme) => {
   if (details === undefined) return undefined;
   const sentAt = new Date(details.sent_at).toISOString().slice(0, DATE_AND_MINUTE_LENGTH).replace(TIME_MARK_OF_ISO, TIME_MARK_ON_SCREEN);
   const sender = `${details.from}, another agent, ${sentAt} UTC`;

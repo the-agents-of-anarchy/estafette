@@ -1,4 +1,4 @@
-import { askWhose, type Frame, followInbox } from "./inbox.ts";
+import { askWhose, type Frame, followInbox, type Message } from "./inbox.ts";
 import type { NameInANetwork } from "./member.ts";
 import type { Reach, ReachOfAServer, Reaches } from "./reach.ts";
 import { lookForServers, type MachineOfServers, type SeenBefore, type Server } from "./servers.ts";
@@ -18,7 +18,7 @@ export interface WatchedSession {
 /** What following the servers gives: each word of the session's own on its place in a network, or nothing once that is connected no more, and each message, with whom it was sent to where the session's own took it and says so. */
 export interface ServerEvents {
   readonly ownIs: (whose: Whose | undefined) => void;
-  readonly frame: (frame: Frame, to: NameInANetwork | undefined) => void;
+  readonly message: (message: Message, to: NameInANetwork | undefined) => void;
   readonly unreadable: () => void;
 }
 
@@ -150,7 +150,7 @@ export class ServerWatch {
       whose: (whose: Whose) => this.#hear(followed, whose),
       frame: (frame: Frame) => {
         followed.lastSeq = frame.seq;
-        this.#events.frame(frame, sentTo(frame, followed));
+        this.#events.message(frame, sentTo(frame, followed));
       },
       unreadable: this.#events.unreadable,
       closed: (cause: string) => {
