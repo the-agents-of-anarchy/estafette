@@ -49,9 +49,9 @@ mod observability {
     const SMALL_DIRECTORY_BYTES: u64 = 150;
     const OLD_FILE_BYTES: u64 = 100;
     const FILLER_BYTES: usize = 65_536;
+    const FILLER_FIELD: &str = "filler";
+    const FILLER_LETTER: &str = "x";
     const ONE_EVENT: &str = "process.clock_before_unix_epoch";
-    /// The most one run of the endpoint program keeps: its events file and its raw file, each at its most.
-    const WHOLE_ESTAFETTE_RUN_BYTES: u64 = 2 * TRACE_RUN_FILE_MAX_BYTES;
 
     /// A fresh scratch root for the test and the trace directory under its data home.
     fn scratch_trace_directory(test_name: &str) -> (PathBuf, TraceDirectory) {
@@ -256,7 +256,7 @@ mod observability {
         let names = ["events.jsonl", "events.jsonl.1", "raw.jsonl", "raw.jsonl.1"]
             .map(|file| format!("{run}.{file}"));
         for name in &names {
-            stored_run_file(traces, name, WHOLE_ESTAFETTE_RUN_BYTES / 4, written_ms);
+            stored_run_file(traces, name, TraceBounds::SPEC.rollover_bytes, written_ms);
         }
         names
     }
@@ -305,7 +305,10 @@ mod observability {
         )
         .unwrap();
         let files = [run.open_events().unwrap(), run.open_raw().unwrap()];
-        let filler = [("filler", Value::from("x".repeat(FILLER_BYTES)))];
+        let filler = [(
+            FILLER_FIELD,
+            Value::from(FILLER_LETTER.repeat(FILLER_BYTES)),
+        )];
         let lines = TRACE_RUN_FILE_MAX_BYTES / u64::try_from(FILLER_BYTES).unwrap();
 
         for _ in 0..=lines {
