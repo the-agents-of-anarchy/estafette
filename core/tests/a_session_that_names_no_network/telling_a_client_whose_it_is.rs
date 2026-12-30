@@ -572,6 +572,22 @@ fn send_text(from: &mut Session, to: &str, text: &str) {
     assert_eq!(sent["delivered"], json!(true), "{sent}");
 }
 
+/// Has the session send the other member a file of its home, which must be delivered.
+#[track_caller]
+fn send_file(from: &mut Session, to: &str, home: &Home) {
+    let file = home.root.join("notes");
+    fs::write(&file, "a few words").unwrap();
+    let sent = from.call("send_file", &json!({"to": to, "path": file}));
+    assert_eq!(sent["delivered"], json!(true), "{sent}");
+}
+
+/// Whether the frame tells of a file that anna sent.
+fn tells_of_a_file_of_anna(frame: &Value) -> bool {
+    frame["body"]
+        .as_str()
+        .is_some_and(|body| body.starts_with("anna sent you a file: "))
+}
+
 /// A session that takes the place of ben's, which was killed, and what stands around it: anna, who has met ben and still lists him, and a client that asks whose the session is and has read its first line.
 struct BenComesBack {
     anna: Session,
@@ -712,17 +728,20 @@ fn names_in_a_message_its_own_name_and_not_the_one_the_others_know_it_by_point_2
     let joined = namesake.call("join", &json!({"name": "anna"}));
     anna.wait_until_here("anna-2");
     send_text(&mut anna, "anna-2", "a word for the other anna");
+    send_file(&mut anna, "anna-2", &home);
 
     let mut client = home.follower_of(&namesake);
-    let [whose, sent] = [(); 2].map(|()| client.next_line().unwrap());
+    let [whose, text, of_the_file] = [(); 3].map(|()| client.next_line().unwrap());
 
     assert_eq!(joined["joined"], json!("anna-2"), "{joined}");
     assert_eq!(
         whose,
         json!({"name": "anna", "known_as": "anna-2", "network": LOCAL})
     );
-    assert_eq!(sent["body"], json!("a word for the other anna"), "{sent}");
-    assert_eq!(sent["to"], json!("anna"), "{sent}");
+    assert_eq!(text["body"], json!("a word for the other anna"), "{text}");
+    assert_eq!(text["to"], json!("anna"), "{text}");
+    assert!(tells_of_a_file_of_anna(&of_the_file), "{of_the_file}");
+    assert_eq!(of_the_file["to"], json!("anna"), "{of_the_file}");
 }
 
 #[test]
