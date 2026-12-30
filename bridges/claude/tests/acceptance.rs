@@ -5863,33 +5863,70 @@ fn the_server_says_as_whom_13_a_name_heard_as_a_named_session_is_in_is_of_the_se
     }
 }
 
+impl PluginMachine {
+    /// Has a server of the session start, and be noted, each time that the server which is noted now is asked what it says, which is that it joined as ben; what the plugin notes of the new one.
+    fn notes_a_new_server_of_the_session_as_it_asks(&self) -> io::Result<String> {
+        let note = self.server_file_of(self.claude_code);
+        let noted_now = fs::read_to_string(&note)?;
+        self.arguments_of_the_server_of(SESSION)?;
+        let new_note = fs::read_to_string(&note)?;
+        fs::write(self.home().join("new-note"), &new_note)?;
+        fs::write(&note, noted_now)?;
+        install_program(
+            &self.fixture,
+            BRIDGE_PROGRAM,
+            &format!(
+                "#!/bin/sh\n[ \"$1\" != whose ] || {{ /bin/cat \"$HOME/new-note\" >'{}'; printf 'joined ben\\nattached yes\\n'; }}\n",
+                note.display()
+            ),
+        )?;
+        Ok(new_note)
+    }
+}
+
 /// An entry that hears the name noted already writes nothing, so what a new server noted while the entry asked the one before it stands.
 #[test]
 fn the_server_says_as_whom_13_an_entry_leaves_the_note_of_a_server_that_started_as_it_asked() {
     let machine = PluginMachine::new().unwrap();
     machine.keeps_as_the_name_of(SESSION, "anna\n").unwrap();
-    machine.arguments_of_the_server_of(SESSION).unwrap();
-    let note = machine.server_file_of(machine.claude_code);
-    let new_note = fs::read_to_string(&note).unwrap();
-    fs::write(machine.home().join("new-note"), &new_note).unwrap();
     machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
     machine.joined_as(OTHER_SESSION, BENS_NAME).unwrap();
-    install_program(
-        &machine.fixture,
-        BRIDGE_PROGRAM,
-        &format!(
-            "#!/bin/sh\n[ \"$1\" != whose ] || {{ /bin/cat \"$HOME/new-note\" >'{}'; printf 'joined ben\\nattached yes\\n'; }}\n",
-            note.display()
-        ),
-    )
-    .unwrap();
+    let new_note = machine
+        .notes_a_new_server_of_the_session_as_it_asks()
+        .unwrap();
 
     machine.told_at_the_start_of(SESSION, "resume").unwrap();
 
-    assert_eq!(fs::read_to_string(note).unwrap(), new_note);
+    assert_eq!(
+        fs::read_to_string(machine.server_file_of(machine.claude_code)).unwrap(),
+        new_note
+    );
     assert_eq!(
         machine.record_of_the_session(SESSION).as_deref(),
         Some("anna\n")
+    );
+}
+
+/// What an entry writes of a name that it is the first to hear is of the one server that it asked, though another started meanwhile.
+#[test]
+fn the_server_says_as_whom_13_an_entry_writes_of_the_one_server_that_it_asked() {
+    let machine = PluginMachine::new().unwrap();
+    machine.keeps_as_the_name_of(SESSION, "anna\n").unwrap();
+    machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
+    let (_, process_asked) = machine.noted_server().unwrap();
+    machine
+        .notes_a_new_server_of_the_session_as_it_asks()
+        .unwrap();
+
+    machine.told_at_the_start_of(SESSION, "resume").unwrap();
+
+    assert_eq!(
+        machine.noted_server(),
+        Some((BENS_NAME.to_owned(), process_asked))
+    );
+    assert_eq!(
+        [SESSION, OTHER_SESSION].map(|session| machine.record_of_the_session(session)),
+        [Some("anna\n".to_owned()), Some("ben\n".to_owned())]
     );
 }
 

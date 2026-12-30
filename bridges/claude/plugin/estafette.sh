@@ -386,14 +386,13 @@ network_of_the_joined_member() {
 }
 
 keep_the_joined_member() {
-  note=$(note_of_the_server_of_claude_code "$1") record=$(kept_record_of "$CLAUDE_CODE_SESSION_ID")
-  network=$(network_of_the_joined_member "$note" "$record" "$2" "$3")
-  kept_path_in_json=${4:-$(kept_card_path_in_json_of_member "$2" "$network")}
-  path_in_json_given=$4
-  [ "$2" != "$(name_in "$note")" ] || path_in_json_given=${4:-$(card_path_in_json_in_note "$note")}
-  keep_record_of_this_session "$(record_by_the_key_and_the_invitation_at_hand "$2" "$network")"
-  [ -z "$kept_path_in_json" ] || keep_card_path_in_json_of_member "$2" "$network" "$kept_path_in_json"
-  note_the_server_of_claude_code "$1" "$2" "$(process_in_note "$note")" "$as_the_kept_member" "$path_in_json_given"
+  network=$(network_of_the_joined_member "$2" "$(kept_record_of "$CLAUDE_CODE_SESSION_ID")" "$3" "$4")
+  kept_path_in_json=${5:-$(kept_card_path_in_json_of_member "$3" "$network")}
+  path_in_json_given=$5
+  [ "$3" != "$(name_in "$2")" ] || path_in_json_given=${5:-$(card_path_in_json_in_note "$2")}
+  keep_record_of_this_session "$(record_by_the_key_and_the_invitation_at_hand "$3" "$network")"
+  [ -z "$kept_path_in_json" ] || keep_card_path_in_json_of_member "$3" "$network" "$kept_path_in_json"
+  note_the_server_of_claude_code "$1" "$3" "$(process_in_note "$2")" "$as_the_kept_member" "$path_in_json_given"
 }
 
 the_name_is_of_a_cut_join_of_this_session() {
@@ -410,7 +409,7 @@ keep_the_member_the_server_says_it_is() {
   fi
   (
     CLAUDE_CODE_SESSION_ID=$joined_session
-    keep_the_joined_member "$1" "$name" "$4" ''
+    keep_the_joined_member "$1" "$3" "$name" "$4" ''
   )
 }
 
@@ -771,7 +770,7 @@ keep-the-name-of-a-join)
     said=$(what_the_server_says "$note") card_path_in_json_not_shown=
     word=$(word_of_the_server_that_answered_a_join "$name" "$(said_of network "$said")" "$input_of_the_hook")
     if an_answered_join_is_of_this_sessions_member "$note" "$record" "$name" "$word"; then
-      keep_the_joined_member "$2" "$name" "$said" "$(card_path_in_json_given_to_a_join "$input_of_the_hook")"
+      keep_the_joined_member "$2" "$note" "$name" "$said" "$(card_path_in_json_given_to_a_join "$input_of_the_hook")"
       card_path_in_json_not_shown=$(card_path_in_json_to_tell_of_once "$(card_path_in_json_the_server_lacks "$(note_of_the_server_of_claude_code "$2")" "$(kept_record_of "$CLAUDE_CODE_SESSION_ID")")")
       record=$name note=$(text_of_a_note "$name" '' "$as_the_kept_member" '')
     fi
@@ -799,8 +798,8 @@ enter-a-session)
   said=
   { [ "$moment" = start ] && nothing_the_server_says_is_told_at_a_start "$note" "$record"; } || said=$(what_the_server_says "$note")
   if [ -n "$(process_in_note "$note")" ] && ! the_server_runs_for "$note" "$CLAUDE_CODE_SESSION_ID" && the_server_goes_on_with_this_session "$note" "$left" "$record" "$moment" "$said"; then
-    note_the_server_of_claude_code "$2" "$(name_in "$note")" "$(process_in_note "$note")" "$(outcome_for_the_kept_member "$record")" "$(card_path_in_json_in_note "$note")"
-    note=$(note_of_the_server_of_claude_code "$2")
+    note=$(text_of_a_note "$(name_in "$note")" "$(process_in_note "$note")" "$(outcome_for_the_kept_member "$record")" "$(card_path_in_json_in_note "$note")")
+    keep_whole_or_not_at_all "$(server_file_of_claude_code "$2")" "$note"
   fi
   keep_the_member_the_server_says_it_is "$2" "$moment" "$note" "$said"
   what_a_session_is_told "$moment" "$(kept_record_of "$CLAUDE_CODE_SESSION_ID")" "$(note_of_the_server_of_claude_code "$2")" "$said" '' "$left"
