@@ -51,7 +51,7 @@ use crate::kept_directories::{
 };
 use crate::network_file::{
     COMMAND_LOCK_WAIT, NetworkFileError, RelayChange, StandingNetworkFiles, hosts_merged_into,
-    network_read, record_host, rewrite, write_no_network_here,
+    key_of_no_use, network_read, record_host, rewrite, write_no_network_here,
 };
 use crate::prepare_host::{
     KeptHost, add_prepared_host, left_to_do_for, parse_new_host_domain, prepare_host_long_about,
@@ -301,10 +301,6 @@ pub enum Failure {
         path: PathBuf,
         source: KeyError,
     },
-    StoredKey {
-        field: &'static str,
-        source: KeyError,
-    },
     Invitation(InviteError),
     OwnerKeyLeftBehind {
         path: PathBuf,
@@ -417,12 +413,6 @@ impl fmt::Display for Failure {
                     formatter,
                     "{}: the owner key is not usable: {source}",
                     path.display()
-                )
-            }
-            Self::StoredKey { field, source } => {
-                write!(
-                    formatter,
-                    "the configuration's {field} is not usable: {source}"
                 )
             }
             Self::Invitation(source) => write!(formatter, "{source}"),
@@ -1249,8 +1239,8 @@ pub fn invitation_naming_every_host(
     config: &NetworkConfig,
     config_file: &Path,
 ) -> Result<Invitation, Failure> {
-    let secret = parse_network_secret(&config.secret).map_err(stored_key(SECRET_FIELD))?;
-    let owner = parse_public_key(&config.owner).map_err(stored_key(OWNER_FIELD))?;
+    let secret = parse_network_secret(&config.secret).map_err(key_of_no_use(SECRET_FIELD))?;
+    let owner = parse_public_key(&config.owner).map_err(key_of_no_use(OWNER_FIELD))?;
     let hosts = config
         .hosts
         .iter()
@@ -1272,10 +1262,9 @@ fn host_address_of(
     index_in_hosts: usize,
     config_file: &Path,
 ) -> Result<HostAddr, Failure> {
-    let id = public_key_of(&host.id).ok_or(Failure::StoredKey {
-        field: HOST_ID_FIELD,
-        source: KeyError::NotAnEd25519PublicKey,
-    })?;
+    let id = public_key_of(&host.id)
+        .ok_or(KeyError::NotAnEd25519PublicKey)
+        .map_err(key_of_no_use(HOST_ID_FIELD))?;
     let relay = wire::WireRelayUrl::try_from(host.relay.clone()).map_err(|_over_limit| {
         ConfigError::InvalidHost {
             path: config_file.to_owned(),
@@ -1289,11 +1278,6 @@ fn host_address_of(
         id: wire::WirePublicKey::from(id),
         relay,
     })
-}
-
-/// Turns a key error into the failure naming the configuration field.
-fn stored_key(field: &'static str) -> impl FnOnce(KeyError) -> Failure {
-    move |source| Failure::StoredKey { field, source }
 }
 
 /// Writes the certificate the owner key makes for the host to `result`.

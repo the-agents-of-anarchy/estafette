@@ -14,7 +14,9 @@ use crate::cards::CardRegistryReader;
 use crate::in_the_way::closed_directory_above;
 use crate::invited::{InvitationNotTaken, InvitedHere, NameGiven, standing_configuration};
 use crate::kept_directories::KeptDirectories;
-use crate::network_commands::{NetworkFilesystem, NetworkToServeError, network_of_this_machine};
+use crate::network_commands::{
+    Failure, NetworkFilesystem, NetworkToServeError, network_of_this_machine,
+};
 use crate::network_file::NetworkFileError;
 
 /// Who names the network, judged whole before any file is looked at.
@@ -166,12 +168,12 @@ pub fn network_found(
     }
 }
 
-/// The invited network, refused where a file of its name holds another; a file that holds no network stands all the same.
+/// The invited network, refused where a file of its name holds another or one whose owner is no key, which no invitation has; a file that holds no network stands all the same.
 fn invited_network_found(
     invited: &InvitedHere,
     directories: &KeptDirectories,
     filesystem: &impl NetworkFilesystem,
-) -> Result<WorkedOn, InvitationNotTaken> {
+) -> Result<WorkedOn, NetworkToServeError> {
     let network = invited.network.network.clone();
     let file = directories.network_config_file(&network);
     match standing_configuration(&file, filesystem) {
@@ -183,6 +185,7 @@ fn invited_network_found(
             invited.require_same_network(&standing, directories)?;
             Ok(WorkedOn::Standing(network))
         }
+        Err(refusal @ NetworkFileError::KeyOfNoUse { .. }) => Err(Failure::from(refusal).into()),
         Err(_no_network_in_it) => Ok(WorkedOn::Standing(network)),
     }
 }

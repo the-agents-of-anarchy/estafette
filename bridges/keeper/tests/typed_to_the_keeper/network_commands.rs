@@ -36,6 +36,8 @@ const HEARD_BEFORE: u64 = 1_700_000_000;
 const HEARD_BY_A_FAST_CLOCK: u64 = 4_000_000_000;
 const NO_NETWORK_HERE: &str = "there is no network local here: `estafette-keeper network create local` makes it, `estafette-keeper network join '<invitation>'` joins one";
 const NO_OWNER_KEY_HERE: &str = "network local has no owner key here: run this where the network was made, or where a backup of local.owner.key stands beside the network's file. To make a new host without that file, `estafette-keeper network prepare-host local '<domain>'` also takes the owner key from ESTAFETTE_OWNER_KEY, and the network from its invitation in ESTAFETTE_INVITATION";
+const OWNER_IS_NO_KEY: &str =
+    "the configuration's owner is not usable: the 32 bytes are not an Ed25519 public key";
 const NO_KEY_OF_A_HOST: &str = "the host's node id is not an Ed25519 public key";
 const NO_HTTPS_RELAY: &str =
     "the invitation: the host relay of entry 1 in hosts must be an https URL of at most 128 bytes";
@@ -980,8 +982,7 @@ fn a_command_that_is_refused_says_why_and_leaves_every_file_as_it_stood() {
     use Standing::{
         Local, LocalWithABrokenFile, LocalWithABrokenOwnerKey, LocalWithAHost,
         LocalWithAHostInCapitals, LocalWithAHostOfNoKey, LocalWithAPreparedHost,
-        LocalWithAnOwnerOfNoKey, LocalWithTheOwnerKeyOfAnother, LocalWithoutItsOwnerKey,
-        LocalsOwnerKeyAlone,
+        LocalWithTheOwnerKeyOfAnother, LocalWithoutItsOwnerKey, LocalsOwnerKeyAlone,
     };
     const NO_HOST: &str = "network local names no host here, so it has no invitation. If a host of this same network runs already, add it with `estafette-keeper network add-host local '<host address line>'`, the line that host printed at its start. If your host belongs to another network of this name, as one made on another machine does, join that one with `estafette-keeper network join '<invitation>'`. Else set one up: it begins with `estafette-keeper network prepare-host local '<domain>'`, as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows";
     const OWNER_KEY_ALONE: &str = "network local has no file here, only its owner key, which was left unchanged. Put local.toml back beside it in `<home>/.config/estafette/networks`, or move local.owner.key out of there and run this again. Keep the key: without it that network never gets another host";
@@ -1004,11 +1005,6 @@ fn a_command_that_is_refused_says_why_and_leaves_every_file_as_it_stood() {
             LocalWithAHostOfNoKey,
             &["show-invitation", "local"],
             "the configuration's host id is not usable: the 32 bytes are not an Ed25519 public key",
-        ),
-        (
-            LocalWithAnOwnerOfNoKey,
-            &["show-invitation", "local"],
-            "the configuration's owner is not usable: the 32 bytes are not an Ed25519 public key",
         ),
         (
             LocalWithoutItsOwnerKey,
@@ -1062,6 +1058,25 @@ fn a_command_that_is_refused_says_why_and_leaves_every_file_as_it_stood() {
             words,
             NOT_DONE,
             line,
+            NewDirectories::NoDirectory,
+        );
+    }
+}
+
+#[test]
+fn a_network_whose_owner_is_no_key_is_refused_by_every_command_that_reads_its_file() {
+    let host = host_line(3, "garden");
+    for words in [
+        &["show-invitation", "local"][..],
+        &["add-host", "local", &host],
+        &["prepare-host", "local", DOMAIN],
+        &["certify", "local", &host],
+    ] {
+        assert_refused(
+            &Standing::LocalWithAnOwnerOfNoKey.home(),
+            words,
+            NOT_DONE,
+            OWNER_IS_NO_KEY,
             NewDirectories::NoDirectory,
         );
     }

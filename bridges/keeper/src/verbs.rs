@@ -8,7 +8,6 @@ use std::time::SystemTime;
 use clap::Subcommand;
 use estafette::argument_shown::typed_word_shown;
 use estafette::clock::RuntimeClock;
-use estafette::config::NetworkConfig;
 use estafette::dirs::OperatingSystemFilesystem;
 use estafette::event::{ErrorCode, ExitStatus};
 use estafette::handle::{Handle, LOCAL_NETWORK};
@@ -28,7 +27,9 @@ use crate::kept_here::{NetworkFound, NetworkNamed, WorkedOn, network_found};
 use crate::members::Members;
 use crate::met::LinesRead;
 use crate::network_commands::NetworkToServeError;
-use crate::network_file::{LEARNED_HOST_EXPIRY_DAYS, NetworkFileError};
+use crate::network_file::{
+    LEARNED_HOST_EXPIRY_DAYS, NetworkFileError, network_in_text, require_owner_is_a_key,
+};
 use crate::place::{
     Locking, PlaceForAMember, cards_seen_alone, keep_cards, keep_network, members_of, network_made,
 };
@@ -150,7 +151,9 @@ impl Verb {
                     path: handed.to_owned(),
                     source,
                 })?;
-                Work::KeepNetwork(NetworkTold::of_text(handed, &text)?)
+                let told = NetworkTold::of_text(handed, &text)?;
+                require_owner_is_a_key(&told.config)?;
+                Work::KeepNetwork(told)
             }
             Self::Members => Work::Members,
             Self::Cards => Work::Cards,
@@ -400,6 +403,6 @@ fn network_text(worked_on: WorkedOn, machine: &Machine) -> Result<String, Refusa
             path: file.clone(),
             source,
         })?;
-    NetworkConfig::of_text(&file, &text)?;
+    network_in_text(&file, &text)?;
     Ok(text_that_names(&network, &text))
 }

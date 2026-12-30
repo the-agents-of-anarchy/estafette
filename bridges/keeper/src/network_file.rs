@@ -8,8 +8,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use estafette::clock::MILLIS_PER_SECOND;
-use estafette::config::{ConfigError, Host, HostOrigin, NetworkConfig, host_relay_url};
+use estafette::config::{
+    ConfigError, Host, HostOrigin, NetworkConfig, OWNER_FIELD, host_relay_url,
+};
 use estafette::dirs::OperatingSystemFilesystem;
+use estafette::keys::{KeyError, parse_public_key};
 use estafette::program::{join_network_command, network_command};
 use estafette_private_entry::write_atomically_where;
 
@@ -222,7 +225,7 @@ impl NetworkIdentity {
         read: io::Result<String>,
     ) -> Result<NetworkConfig, NetworkFileError> {
         let text = read.map_err(standing_file_error(path, read_error(path)))?;
-        let standing = NetworkConfig::of_text(path, &text)?;
+        let standing = network_in_text(path, &text)?;
         if *self == Self::of(&standing) {
             Ok(standing)
         } else {
@@ -332,6 +335,11 @@ pub fn record_host(
 pub enum NetworkFileError {
     /// What the file or the configuration to be written holds is no network's.
     Text(ConfigError),
+    /// The field holds a key by its form and none by its bytes.
+    KeyOfNoUse {
+        field: &'static str,
+        source: KeyError,
+    },
     Read {
         path: PathBuf,
         source: io::Error,
@@ -372,6 +380,7 @@ impl NetworkFileError {
             | Self::Write { .. }
             | Self::OutOfReach { .. }
             | Self::FileHeld { .. }
+            | Self::KeyOfNoUse { .. }
             | Self::Text(_) => false,
         }
     }
@@ -381,6 +390,10 @@ impl fmt::Display for NetworkFileError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Text(refusal) => write!(formatter, "{refusal}"),
+            Self::KeyOfNoUse { field, source } => write!(
+                formatter,
+                "the configuration's {field} is not usable: {source}"
+            ),
             Self::Read { path, source } if source.kind() == io::ErrorKind::NotFound => {
                 write_no_network_here(
                     formatter,
@@ -427,6 +440,7 @@ impl NetworkFileError {
             Self::FileGone { .. }
             | Self::FileOfAnotherNetwork { .. }
             | Self::FileHeld { .. }
+            | Self::KeyOfNoUse { .. }
             | Self::Text(_) => self.to_string(),
         }
     }
@@ -435,15 +449,37 @@ impl NetworkFileError {
 /// The network of the text that a read of the file at the path returned.
 ///
 /// # Errors
-/// Returns a `NetworkFileError` when the read failed or the text is not a valid network configuration.
+/// Returns a `NetworkFileError` when the read failed or the text is that of no network.
 pub fn network_read(
     path: &Path,
     read: io::Result<String>,
 ) -> Result<NetworkConfig, NetworkFileError> {
-    Ok(NetworkConfig::of_text(
-        path,
-        &read.map_err(read_error(path))?,
-    )?)
+    network_in_text(path, &read.map_err(read_error(path))?)
+}
+
+/// The network of the text of its file, which is judged here alone.
+///
+/// # Errors
+/// Returns a `NetworkFileError` when the text is not a valid network configuration or its owner is no key.
+pub fn network_in_text(path: &Path, text: &str) -> Result<NetworkConfig, NetworkFileError> {
+    let config = NetworkConfig::of_text(path, text)?;
+    require_owner_is_a_key(&config)?;
+    Ok(config)
+}
+
+/// Refuses a network whose owner is no key, which no session can join.
+///
+/// # Errors
+/// Returns `KeyOfNoUse` for such an owner.
+pub fn require_owner_is_a_key(config: &NetworkConfig) -> Result<(), NetworkFileError> {
+    parse_public_key(&config.owner)
+        .map(drop)
+        .map_err(key_of_no_use(OWNER_FIELD))
+}
+
+/// Turns a key error into the refusal naming the configuration field.
+pub fn key_of_no_use(field: &'static str) -> impl FnOnce(KeyError) -> NetworkFileError {
+    move |source| NetworkFileError::KeyOfNoUse { field, source }
 }
 
 /// Merges the configuration into the standing file of its secret and owner, standing by no longer than `wait` for other writers, drops expired learned hosts, writes the result whole, and returns it.
@@ -983,7 +1019,7 @@ mod tests {
         let others = [
             ("secret", hex_key('7'), held.owner.clone()),
             ("owner", held.secret.clone(), hex_key('7')),
-            ("both", hex_key('7'), hex_key('8')),
+            ("both", hex_key('8'), hex_key('7')),
         ];
         for (differing, secret, owner) in others {
             let path = directory.join(format!("{differing}.toml"));

@@ -831,6 +831,73 @@ fn an_owner_key_that_stands_alone_gets_its_network_and_one_that_is_closed_is_nam
     assert!(!closed.network_file("local").exists());
 }
 
+/// The refusal of a network whose owner is no key.
+const OWNER_IS_NO_KEY: &str =
+    "the configuration's owner is not usable: the 32 bytes are not an Ed25519 public key";
+
+/// The text of the network with 32 bytes that are no public key in the place of its owner.
+fn with_an_owner_of_no_key(network: &NetworkConfig) -> String {
+    let owner = format!("02{}", "00".repeat(KEY_LEN - 1));
+    text_with_hosts(
+        &NetworkConfig {
+            owner,
+            ..network.clone()
+        },
+        &network.hosts,
+    )
+}
+
+#[test]
+fn refuses_a_file_whose_owner_is_no_key_wherever_it_is_read_and_fails_it_in_the_doctors_line() {
+    let home = Home::empty("owner-no-key").with_members(&["anna"]);
+    let invitation = home.invitation_to("local");
+    let handed = home.network_text("local").0;
+    let broken = with_an_owner_of_no_key(&home.local_network());
+    fs::write(home.network_file("local"), broken).unwrap();
+    let stood = (home.files(), home.paths_with_modes());
+
+    for ended in [
+        home.keeper(&["network"]),
+        home.keep_network(handed.as_bytes()),
+    ] {
+        assert_eq!(refusal_of(&ended), format!("{OWNER_IS_NO_KEY}\n"));
+    }
+    let checked = home.checked();
+    assert_eq!(checked.status, Some(A_CHECK_FAILED));
+    assert_eq!(
+        checked.line("config"),
+        format!("config\tfail\t{OWNER_IS_NO_KEY}")
+    );
+    assert_eq!(
+        printed_by(&home.keeper(&["key", "anna"])),
+        home.printed_key("anna")
+    );
+
+    let invited = home.with_variable(INVITATION_VARIABLE, &invitation);
+    for words in [&["network"][..], &["create", "ben"], &["doctor"]] {
+        assert_eq!(
+            refusal_of(&invited.keeper(words)),
+            format!("{OWNER_IS_NO_KEY}\n"),
+            "{words:?}"
+        );
+    }
+    assert_eq!((invited.files(), invited.paths_with_modes()), stood);
+}
+
+#[test]
+fn keeps_no_text_whose_owner_is_no_key_whether_or_not_a_network_is_here() {
+    let standing = Home::empty("keep-owner-no-key").with_networks(&["local"]);
+    let text = with_an_owner_of_no_key(&standing.local_network());
+    for home in [Home::empty("keep-first-owner-no-key"), standing] {
+        let stood = (home.files(), home.paths_with_modes());
+
+        let ended = home.keep_network(text.as_bytes());
+
+        assert_eq!(refusal_of(&ended), format!("{OWNER_IS_NO_KEY}\n"));
+        assert_eq!((home.files(), home.paths_with_modes()), stood);
+    }
+}
+
 #[test]
 fn a_file_among_the_networks_that_is_none_is_passed_over() {
     let home = Home::empty("networks-among-others").with_networks(&["office"]);
