@@ -12,6 +12,11 @@ const NOTE_OF_ITS_JOIN: &str = "no host of this network answers this session, an
 const NOTE_OF_A_LIST: &str =
     "Nothing takes up your messages here: read `inbox` whenever you pause.";
 
+/// The directory under a home in which a person's networks are kept, which their keeper alone makes and judges.
+const NETWORKS_KEPT_FROM_HOME: &str = ".config/estafette";
+/// The permission bits of a directory that every user may write in.
+const OPEN_TO_EVERYBODY: u32 = 0o777;
+
 /// A home with the invitation in the environment.
 pub fn home_that_keeps_no_network(tag: &str) -> Home {
     Home::empty(tag).handed(&line_of(&invitation()))
@@ -144,4 +149,32 @@ fn is_another_member_once_it_is_started_again() {
     };
     assert!(one.is_string() && other.is_string(), "{nodes:?}");
     assert_ne!(one, other);
+}
+
+#[test]
+fn neither_makes_nor_judges_the_directory_of_a_persons_networks_the_program_keeps_no_identity_file_point_2()
+ {
+    for (tag, mode) in [("kept-none", None), ("kept-open", Some(OPEN_TO_EVERYBODY))] {
+        let home = home_that_keeps_no_network(tag);
+        let kept = home.root.join(NETWORKS_KEPT_FROM_HOME);
+        if let Some(mode) = mode {
+            fs::create_dir_all(&kept).unwrap();
+            fs::set_permissions(&kept, Permissions::from_mode(mode)).unwrap();
+        }
+        let mut session = home.start_session("session", &[]);
+        session.shake_hands();
+
+        session.join_as("anna");
+        let diagnosed = home.run(&["doctor", NO_DEBUG]);
+
+        let report = String::from_utf8(diagnosed.stdout).unwrap();
+        assert!(!report.contains(NETWORKS_KEPT_FROM_HOME), "{report}");
+        assert_eq!(
+            fs::metadata(&kept)
+                .ok()
+                .map(|kept| kept.permissions().mode() & OPEN_TO_EVERYBODY),
+            mode,
+            "{tag}"
+        );
+    }
 }

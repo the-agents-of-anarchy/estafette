@@ -93,16 +93,17 @@ const fn ensure_one_host(invitation: &Invitation) -> Result<(), InviteError> {
 }
 
 /// Renders the structure as the prefix followed by its lowercase hexadecimal wire bytes.
-pub(crate) fn render_with_prefix<T: Wire>(
-    prefix: &str,
-    structure: &T,
-) -> Result<String, InviteError> {
+///
+/// # Errors
+/// `InviteError::Encode` when the structure cannot be written.
+pub fn render_with_prefix<T: Wire>(prefix: &str, structure: &T) -> Result<String, InviteError> {
     let bytes = wire::encode(structure).map_err(InviteError::Encode)?;
     Ok(format!("{prefix}{}", HEXLOWER.encode(&bytes)))
 }
 
 /// The digits a line holds after its prefix, blanks and line ends around the line counting for nothing, none where it starts otherwise.
-pub(crate) fn digits_in_line<'line>(prefix: &str, line: &'line str) -> Option<&'line str> {
+#[must_use]
+pub fn digits_in_line<'line>(prefix: &str, line: &'line str) -> Option<&'line str> {
     line.trim().strip_prefix(prefix)
 }
 

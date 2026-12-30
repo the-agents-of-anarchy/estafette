@@ -13,14 +13,13 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinError;
 use tokio::time::Instant;
 
-use crate::card::PublicMapping;
 use crate::cli::debug::DebugArgs;
+use crate::cli::handed_invitation::HandedInvitation;
 use crate::cli::keeper::{
     CommandOfAKeeper, KeeperArg, NetworkHandedOver, NoNetworkHandedOver, WHICH_NETWORK,
     network_handed_over,
 };
 use crate::cli::lines::tab_separated_line;
-use crate::cli::network::HandedInvitation;
 use crate::cli::placement::{placement_of, registry_reader_at};
 use crate::clock::{MonotonicClock, deadline_reached};
 use crate::crypto::GateKey;
@@ -49,6 +48,7 @@ use crate::node::{
 use crate::payload::{DescribedPayload, OpenedPayload, ZERO_MAC};
 use crate::peers::{Effect, Peer, WordsTaken};
 use crate::program::ESTAFETTE;
+use crate::public_mapping::PublicMapping;
 use crate::received_files::ReceivedFiles;
 use crate::refused_join::NameInUse;
 use crate::session_keys::{
@@ -1205,11 +1205,10 @@ pub(crate) mod tests {
     use iroh::protocol::ProtocolHandler;
 
     use super::*;
-    use crate::cli::handed::INVITATION_VARIABLE;
     use crate::clock::{MonotonicTime, RuntimeClock, WorldInstant, later_by};
     use crate::config::{Host, HostOrigin, NetworkConfig};
     use crate::crypto::{KEY_LEN, NetworkKeys, NetworkSecret};
-    use crate::dirs::{CardsDirectoryOverride, Directories, OperatingSystemFilesystem};
+    use crate::dirs::{Directories, OperatingSystemFilesystem};
     use crate::handle::AnnouncedHandle;
     use crate::inbox::socket::ProcessTable;
     use crate::invite::render_invitation;
@@ -1243,6 +1242,7 @@ pub(crate) mod tests {
     };
     use crate::test_waits::{OrFailTheTest, WaitMissed};
     use crate::wire::{Addr, Nonce, Payload};
+    use estafette_trace::INVITATION_VARIABLE;
     use estafette_trace::Variable;
 
     const NETWORK_NAME: &str = "lab";
@@ -1402,12 +1402,8 @@ pub(crate) mod tests {
                 "XDG_RUNTIME_DIR" => Some(base.join("r").into_os_string()),
                 _ => None::<OsString>,
             };
-            let directories = Directories::establish(
-                environment,
-                operating_system_filesystem(),
-                CardsDirectoryOverride::Offered(None),
-            )
-            .unwrap();
+            let directories =
+                Directories::establish(environment, operating_system_filesystem()).unwrap();
             Self {
                 root,
                 directories: Arc::new(directories),

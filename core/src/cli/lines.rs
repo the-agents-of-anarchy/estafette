@@ -4,10 +4,11 @@ use crate::program::KEEPER;
 const FIELD_SEPARATOR: char = '\t';
 const LINE_END: &str = "\n";
 /// Stands in a printed command for the host address line the reader has to supply.
-pub(super) const HOST_LINE_PLACEHOLDER: &str = "<host address line>";
+pub const HOST_LINE_PLACEHOLDER: &str = "<host address line>";
 
 /// The keeper's command that adds a host to the network's file by the line the host prints.
-pub(super) fn add_host_command(network: &Handle) -> String {
+#[must_use]
+pub fn add_host_command(network: &Handle) -> String {
     format!(
         "{KEEPER} network add-host {} '{HOST_LINE_PLACEHOLDER}'",
         network.as_str()
@@ -15,6 +16,7 @@ pub(super) fn add_host_command(network: &Handle) -> String {
 }
 
 /// Joins the fields into one tab-separated line.
+#[must_use]
 pub fn tab_separated_line(fields: &[&str]) -> String {
     let escaped: Vec<String> = fields.iter().map(|field| escape_controls(field)).collect();
     escaped.join(&FIELD_SEPARATOR.to_string()) + LINE_END

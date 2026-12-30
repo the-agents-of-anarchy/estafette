@@ -1,43 +1,24 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::fmt;
 use std::mem;
 use std::rc::Rc;
 use std::str::FromStr;
 
-use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use estafette::keys::{KeyError, parse_public_key};
+use estafette::public_mapping::{
+    OWN_PUBLIC_MAX_BYTES, PUBLIC_DEEPEST_NESTING, nesting_depth, refuse_over_cap,
+};
 use serde_json::{Map, Number, Value};
 use yaml_rust2::Yaml;
 use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser, Tag};
 use yaml_rust2::scanner::{Marker, ScanError, TScalarStyle};
 
-use crate::keys::{KeyError, parse_public_key};
-
-/// The most bytes of a `public` mapping, as compact JSON, that a member takes from another.
-pub const PUBLIC_MAX_BYTES: usize = 3072;
-/// The public fact that tells when a member's session joined, in milliseconds since 1970 by its own clock.
-pub const JOINED_FACT: &str = "joined";
-/// What each session of a member adds to its `public` mapping, with the last of the thirteen-digit times that a clock gives until the year 2286.
-const JOINED_BESIDE_OTHER_FACTS: &str = r#","joined":9999999999999"#;
-/// The most bytes a member's own `public` mapping takes as compact JSON, 23 less than others take from it, which is the room for the time its session joined.
-pub const OWN_PUBLIC_MAX_BYTES: usize = PUBLIC_MAX_BYTES - JOINED_BESIDE_OTHER_FACTS.len();
-/// The deepest nesting of mappings and sequences a member's JSON parser receives: `serde_json`'s recursion limit of 128 admits 127 levels.
-pub const PUBLIC_DEEPEST_NESTING: usize = 127;
-const JSON_QUOTE: u8 = b'"';
-const JSON_ESCAPE: u8 = b'\\';
-const JSON_MINUS: u8 = b'-';
-const JSON_NUMBER_BYTES: &[u8] = b"0123456789+-.eE";
-const JSON_FRACTION_OR_EXPONENT: [char; 3] = ['.', 'e', 'E'];
-const JSON_OPEN_MAPPING: u8 = b'{';
-const JSON_OPEN_SEQUENCE: u8 = b'[';
-const JSON_CLOSE_MAPPING: u8 = b'}';
-const JSON_CLOSE_SEQUENCE: u8 = b']';
 const ALIAS_EXPANSION_MAX_NODES: usize = 4096;
 const CARD_DEEPEST_NESTING: usize = 256;
 pub const HANDLE_FIELD: &str = "handle";
 pub const PUBLIC_KEY_FIELD: &str = "public_key";
 const NETWORK_FIELD: &str = "network";
 const PUBLIC_FIELD: &str = "public";
-pub const DESCRIPTION_FIELD: &str = "description";
 const YAML_CORE_TAG_HANDLE: &str = "tag:yaml.org,2002:";
 const YAML_BINARY_TAG_SUFFIX: &str = "binary";
 const YAML_MERGE_KEY: &str = "<<";
@@ -148,31 +129,6 @@ impl std::error::Error for CardInvalid {}
 pub struct Card {
     public_key: String,
     network: Option<String>,
-    public: PublicMapping,
-}
-
-/// What a card shows the others of its member: the JSON mapping under `public`, within the cap.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PublicMapping(Map<String, Value>);
-
-impl PublicMapping {
-    /// The mapping of what a member says of itself, or the byte size of its compact JSON when that passes `OWN_PUBLIC_MAX_BYTES`.
-    pub(crate) fn of_a_member(facts: Map<String, Value>) -> Result<Self, usize> {
-        refuse_over_cap(facts).map(Self)
-    }
-
-    /// The mapping as compact JSON bytes.
-    #[cfg(test)]
-    pub(crate) fn json(&self) -> Vec<u8> {
-        compact_json(&self.0)
-    }
-
-    /// The mapping as compact JSON bytes as a session that joined then sends it: with that time, in place of whatever the card says under its name.
-    pub(crate) fn json_of_a_session(&self, joined_ms: u64) -> Vec<u8> {
-        let mut facts = self.0.clone();
-        facts.insert(JOINED_FACT.to_owned(), Value::from(joined_ms));
-        compact_json(&facts)
-    }
 }
 
 impl FromStr for Card {
@@ -180,14 +136,19 @@ impl FromStr for Card {
 
     /// Parses card YAML into a card, refusing every `public` content spec 3.5 rejects.
     fn from_str(text: &str) -> Result<Self, CardInvalid> {
-        let root = read_single_document(text)?;
-        let entries = mapping_entries(&root)?;
-        Ok(Self {
-            public_key: required_scalar_text(entries, PUBLIC_KEY_FIELD)?,
-            network: optional_scalar_text(entries, NETWORK_FIELD)?,
-            public: PublicMapping(public_mapping(entries)?),
-        })
+        card_and_its_public(text).map(|(card, _public)| card)
     }
+}
+
+/// The card in the text and what stands under `public` in it, as JSON.
+fn card_and_its_public(text: &str) -> Result<(Card, Map<String, Value>), CardInvalid> {
+    let root = read_single_document(text)?;
+    let entries = mapping_entries(&root)?;
+    let card = Card {
+        public_key: required_scalar_text(entries, PUBLIC_KEY_FIELD)?,
+        network: optional_scalar_text(entries, NETWORK_FIELD)?,
+    };
+    Ok((card, public_mapping(entries)?))
 }
 
 impl Card {
@@ -584,163 +545,9 @@ fn public_mapping(entries: &[Entry]) -> Result<Map<String, Value>, CardInvalid> 
 
 /// The mapping itself, or the refusal naming its depth when it nests deeper than a member receives.
 fn refuse_too_deep(mapping: Map<String, Value>) -> Result<Map<String, Value>, CardInvalid> {
-    let depth = json_nesting_depth(&compact_json(&mapping));
+    let depth = nesting_depth(&mapping);
     if depth > PUBLIC_DEEPEST_NESTING {
         return Err(CardInvalid::PublicTooDeep { depth });
-    }
-    Ok(mapping)
-}
-
-/// The compact JSON bytes of the mapping, without whitespace.
-pub fn compact_json(mapping: &Map<String, Value>) -> Vec<u8> {
-    Value::Object(mapping.clone()).to_string().into_bytes()
-}
-
-/// Whether `public` bytes a peer sent are what a card sends: a JSON mapping within the cap and the deepest nesting whose mappings name each key once and whose integers fit 64 bits, judged on the bytes as they arrived (spec 3.5).
-#[must_use]
-pub fn is_card_public(bytes: &[u8]) -> bool {
-    bytes.len() <= PUBLIC_MAX_BYTES
-        && serde_json::from_slice::<ReceivedPublicMapping>(bytes).is_ok()
-        && every_integer_fits_64_bits(bytes)
-}
-
-/// A received `public` that is a JSON mapping in which no mapping, at any depth, names a key twice.
-struct ReceivedPublicMapping;
-
-impl<'de> Deserialize<'de> for ReceivedPublicMapping {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_map(UniqueKeys).map(|()| Self)
-    }
-}
-
-/// A JSON value inside a received `public` in which no mapping names a key twice.
-struct ReceivedPublicValue;
-
-impl<'de> Deserialize<'de> for ReceivedPublicValue {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(UniqueKeys).map(|()| Self)
-    }
-}
-
-/// The visitor that takes any JSON value a card holds and refuses a mapping that names a key twice.
-struct UniqueKeys;
-
-impl<'de> Visitor<'de> for UniqueKeys {
-    type Value = ();
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("JSON whose mappings name each key once")
-    }
-
-    fn visit_bool<E: de::Error>(self, _flag: bool) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_i64<E: de::Error>(self, _number: i64) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_u64<E: de::Error>(self, _number: u64) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_f64<E: de::Error>(self, _number: f64) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_str<E: de::Error>(self, _text: &str) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_unit<E: de::Error>(self) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<(), A::Error> {
-        while items.next_element::<ReceivedPublicValue>()?.is_some() {}
-        Ok(())
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<(), A::Error> {
-        let mut keys = BTreeSet::new();
-        while let Some(key) = entries.next_key::<String>()? {
-            entries.next_value::<ReceivedPublicValue>()?;
-            if !keys.insert(key.clone()) {
-                return Err(de::Error::custom(CardInvalid::DuplicatePublicKey(key)));
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Whether every integer a valid JSON text writes outside its strings fits 64 bits, signed or unsigned, as every integer a card holds does (spec 3.5).
-fn every_integer_fits_64_bits(json: &[u8]) -> bool {
-    json_number_tokens(json)
-        .iter()
-        .all(|token| token.contains(JSON_FRACTION_OR_EXPONENT) || fits_64_bits(token))
-}
-
-/// Whether the integer text parses as a signed or an unsigned 64-bit integer.
-fn fits_64_bits(integer: &str) -> bool {
-    integer.parse::<i64>().is_ok() || integer.parse::<u64>().is_ok()
-}
-
-/// The number tokens of a valid JSON text, in order, leaving out whatever its strings hold.
-fn json_number_tokens(json: &[u8]) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut bytes = json.iter().copied().peekable();
-    while let Some(byte) = bytes.next() {
-        if byte == JSON_QUOTE {
-            skip_rest_of_json_string(&mut bytes);
-        } else if byte == JSON_MINUS || byte.is_ascii_digit() {
-            let mut token = String::from(char::from(byte));
-            while let Some(next) = bytes.next_if(|next| JSON_NUMBER_BYTES.contains(next)) {
-                token.push(char::from(next));
-            }
-            tokens.push(token);
-        }
-    }
-    tokens
-}
-
-/// The deepest nesting of mappings and sequences in a valid JSON text, the outermost counting one.
-fn json_nesting_depth(json: &[u8]) -> usize {
-    let mut depth: usize = 0;
-    let mut deepest = 0;
-    let mut bytes = json.iter().copied();
-    while let Some(byte) = bytes.next() {
-        match byte {
-            JSON_QUOTE => skip_rest_of_json_string(&mut bytes),
-            JSON_OPEN_MAPPING | JSON_OPEN_SEQUENCE => {
-                depth = depth.saturating_add(1);
-                deepest = deepest.max(depth);
-            }
-            JSON_CLOSE_MAPPING | JSON_CLOSE_SEQUENCE => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    deepest
-}
-
-/// Consumes a JSON string's bytes up to and including its closing quote.
-fn skip_rest_of_json_string(bytes: &mut impl Iterator<Item = u8>) {
-    let mut escaped = false;
-    for byte in bytes {
-        if escaped {
-            escaped = false;
-        } else if byte == JSON_ESCAPE {
-            escaped = true;
-        } else if byte == JSON_QUOTE {
-            return;
-        }
-    }
-}
-
-/// The mapping itself, or the byte size of its compact JSON when that passes the cap of a member's own.
-fn refuse_over_cap(mapping: Map<String, Value>) -> Result<Map<String, Value>, usize> {
-    let bytes = compact_json(&mapping).len();
-    if bytes > OWN_PUBLIC_MAX_BYTES {
-        return Err(bytes);
     }
     Ok(mapping)
 }
@@ -935,39 +742,43 @@ fn convert_mapping(entries: &[Entry]) -> Result<Value, CardInvalid> {
 }
 
 #[cfg(test)]
-pub mod tests {
+mod tests {
     use super::*;
+    use estafette::public_mapping::is_card_public;
+    use estafette::public_mapping::{DESCRIPTION_FIELD, compact_json};
+
     use crate::seeded_draws::Draws;
     use std::num::NonZeroU64;
 
-    pub const SPEC_PUBLIC_CAP_BYTES: usize = 3072;
     /// The 3072 bytes less the 23 that the time a session joined takes until the year 2286.
-    pub const SPEC_OWN_PUBLIC_CAP_BYTES: usize = 3049;
-    const MAPPING_OF_ONE_EMPTY_TEXT: &str = r#"{"k":""}"#;
+    const SPEC_OWN_PUBLIC_CAP_BYTES: usize = 3049;
     const DEEP_ANCHORED_LEVELS: usize = 1000;
     const FAR_BEYOND_BOUND_LEVELS: usize = 100_000;
 
-    pub fn public_mapping_of_bytes(bytes: usize) -> Vec<u8> {
-        let filler = "x".repeat(bytes.checked_sub(MAPPING_OF_ONE_EMPTY_TEXT.len()).unwrap());
-        let public = format!(r#"{{"k":"{filler}"}}"#).into_bytes();
-        assert_eq!(public.len(), bytes);
-        public
+    /// A card and what its file shows under `public`.
+    #[derive(Debug, PartialEq, Eq)]
+    struct CardRead {
+        card: Card,
+        public: Map<String, Value>,
     }
 
-    fn parse_card(text: &str) -> Result<Card, CardInvalid> {
-        text.parse()
+    fn parse_card(text: &str) -> Result<CardRead, CardInvalid> {
+        card_and_its_public(text).map(|(card, public)| CardRead { card, public })
     }
 
     #[test]
     fn parse_reads_the_three_keys_and_renders_public_as_compact_json_spec_3_5() {
         let text = "handle: ada\npublic_key: abc\nnetwork: lab\nignored: [1, 2]\npublic:\n  role: builder\n  tags: [a, 2]\n";
         let card = parse_card(text).unwrap();
-        assert_eq!(card.public_key(), "abc");
-        assert_eq!(card.network.as_deref(), Some("lab"));
-        assert_eq!(card.public.json(), br#"{"role":"builder","tags":["a",2]}"#);
+        assert_eq!(card.card.public_key(), "abc");
+        assert_eq!(card.card.network.as_deref(), Some("lab"));
+        assert_eq!(
+            compact_json(&card.public),
+            br#"{"role":"builder","tags":["a",2]}"#
+        );
     }
 
-    fn card_with_public(public: &str) -> Result<Card, CardInvalid> {
+    fn card_with_public(public: &str) -> Result<CardRead, CardInvalid> {
         parse_card(&format!("handle: ada\npublic_key: abc\npublic:\n{public}"))
     }
 
@@ -1009,12 +820,12 @@ pub mod tests {
             let card =
                 parse_card(&format!("public_key: {key}\n{handle_line}{network_line}")).unwrap();
 
-            let outcome = card.check_usable_on("lab");
+            let outcome = card.card.check_usable_on("lab");
 
             match (key_passes, network_passes, outcome) {
                 (true, true, Ok(public_key)) => {
                     assert_eq!(
-                        crate::keys::render_public_key(&public_key),
+                        estafette::keys::render_public_key(&public_key),
                         VALID_PUBLIC_KEY
                     );
                 }
@@ -1052,7 +863,7 @@ pub mod tests {
         let card =
             card_with_public("  a: \"2026-10-24\"\n  b: 2026-10-24x\n  c: 12-10-24\n").unwrap();
         assert_eq!(
-            card.public.json(),
+            compact_json(&card.public),
             br#"{"a":"2026-10-24","b":"2026-10-24x","c":"12-10-24"}"#
         );
     }
@@ -1065,7 +876,7 @@ pub mod tests {
         let filler_bytes_at_cap = SPEC_OWN_PUBLIC_CAP_BYTES - json_overhead;
 
         let card = card_filled_with(&"x".repeat(filler_bytes_at_cap)).unwrap();
-        assert_eq!(card.public.json().len(), SPEC_OWN_PUBLIC_CAP_BYTES);
+        assert_eq!(compact_json(&card.public).len(), SPEC_OWN_PUBLIC_CAP_BYTES);
         assert_eq!(
             card_filled_with(&"x".repeat(filler_bytes_at_cap + 1)),
             Err(CardInvalid::PublicOverCap { bytes: 3050 })
@@ -1076,11 +887,7 @@ pub mod tests {
             let count_at_cap = (filler_bytes_at_cap - one_byte.len()) / 2;
             let filler = |count| format!("{one_byte}{}", written_in_two_bytes.repeat(count));
             assert_eq!(
-                card_filled_with(&filler(count_at_cap))
-                    .unwrap()
-                    .public
-                    .json()
-                    .len(),
+                compact_json(&card_filled_with(&filler(count_at_cap)).unwrap().public).len(),
                 SPEC_OWN_PUBLIC_CAP_BYTES,
                 "{written_in_two_bytes}"
             );
@@ -1115,7 +922,7 @@ pub mod tests {
             Err(CardInvalid::MergeKey)
         );
         let card = card_with_public("  \"<<\": 1\n").unwrap();
-        assert_eq!(card.public.json(), br#"{"<<":1}"#);
+        assert_eq!(compact_json(&card.public), br#"{"<<":1}"#);
     }
 
     #[test]
@@ -1128,11 +935,11 @@ pub mod tests {
             );
         }
         let card = card_with_public("  \"1\": a\n  'true': b\n").unwrap();
-        assert_eq!(card.public.json(), br#"{"1":"a","true":"b"}"#);
+        assert_eq!(compact_json(&card.public), br#"{"1":"a","true":"b"}"#);
     }
 
     /// The lines of a card file that show the description under `public.description`, as a quoted text that YAML reads as JSON does.
-    pub fn description_lines(description: &str) -> String {
+    fn description_lines(description: &str) -> String {
         format!(
             "{PUBLIC_FIELD}:\n  {DESCRIPTION_FIELD}: {}\n",
             Value::from(description)
@@ -1154,7 +961,7 @@ pub mod tests {
             .unwrap();
 
             assert_eq!(
-                serde_json::from_slice::<Value>(&card.public.json()).unwrap(),
+                serde_json::from_slice::<Value>(&compact_json(&card.public)).unwrap(),
                 serde_json::json!({ "description": description }),
                 "from {:?}",
                 characters.first()
@@ -1169,7 +976,7 @@ pub mod tests {
         )
         .unwrap();
         assert_eq!(
-            card.public.json(),
+            compact_json(&card.public),
             br#"{"again":{"k":"v"},"base":[1,"x"],"copy":[1,"x"],"map":{"k":"v"},"out":5}"#
         );
 
@@ -1244,7 +1051,7 @@ pub mod tests {
         )
         .unwrap();
         assert_eq!(
-            card.public.json(),
+            compact_json(&card.public),
             br#"{"float":1500.0,"max":18446744073709551615,"min":-9223372036854775808,"plus":18446744073709551615}"#
         );
         for wide in [
@@ -1266,7 +1073,7 @@ pub mod tests {
             card_with_public("  hex: 0xFFFFFFFFFFFFFFFFFF\n  octal: 0o7777777777777777777777\n")
                 .unwrap();
         assert_eq!(
-            card.public.json(),
+            compact_json(&card.public),
             br#"{"hex":"0xFFFFFFFFFFFFFFFFFF","octal":"0o7777777777777777777777"}"#
         );
     }
@@ -1281,7 +1088,7 @@ pub mod tests {
             );
         }
         let card = card_with_public("  i: -7\n  f: 1.5\n  h: 0x10\n").unwrap();
-        assert_eq!(card.public.json(), br#"{"f":1.5,"h":16,"i":-7}"#);
+        assert_eq!(compact_json(&card.public), br#"{"f":1.5,"h":16,"i":-7}"#);
     }
 
     #[test]
@@ -1337,15 +1144,15 @@ pub mod tests {
                 "{something:?}"
             );
         }
-        assert!(is_card_public(&without_the_line.public.json()));
+        assert!(is_card_public(&compact_json(&without_the_line.public)));
     }
 
     #[test]
     fn parse_ignores_every_key_beyond_the_four_even_when_odd_spec_3_5() {
         let text = "handle: ada\npublic_key: abc\nextra: !custom 2026-10-24\n<<: x\n? [a]\n: b\nextra: 1\n";
         let card = parse_card(text).unwrap();
-        assert_eq!(card.public.json(), b"{}");
-        assert_eq!(card.network, None);
+        assert_eq!(compact_json(&card.public), b"{}");
+        assert_eq!(card.card.network, None);
     }
 
     #[test]
@@ -1375,57 +1182,7 @@ pub mod tests {
         assert_eq!(card_with_public("  !custom a: x\n"), Err(CardInvalid::Tag));
     }
 
-    #[test]
-    fn a_received_public_the_card_check_refuses_is_not_a_card_public_spec_3_5() {
-        let over_cap = public_mapping_of_bytes(SPEC_PUBLIC_CAP_BYTES + 1);
-        let refused: [&[u8]; 13] = [
-            br#"{"a":1,"a":2}"#,
-            br#"{"a":{"b":1,"b":2}}"#,
-            br#"{"a":[{"b":1,"b":2}]}"#,
-            br#"{"a":1,"\u0061":2}"#,
-            br#"{"a":18446744073709551616}"#,
-            br#"{"a":-9223372036854775809}"#,
-            br#"{"a":[1,18446744073709551616]}"#,
-            br#"{"a":1e400}"#,
-            br#"["a"]"#,
-            br#""a""#,
-            b"not json",
-            b"",
-            &over_cap,
-        ];
-        for public in refused {
-            assert!(
-                !is_card_public(public),
-                "{}",
-                String::from_utf8_lossy(public)
-            );
-        }
-    }
-
-    #[test]
-    fn a_received_public_at_the_edges_the_card_check_admits_is_a_card_public_spec_3_5() {
-        let at_cap = public_mapping_of_bytes(SPEC_PUBLIC_CAP_BYTES);
-        let admitted: [&[u8]; 9] = [
-            b"{}",
-            br#"{"a":18446744073709551615}"#,
-            br#"{"a":-9223372036854775808}"#,
-            br#"{"a":1e19,"b":-2.5e-3,"c":1.5}"#,
-            br#"{"a":{"a":{"a":1}},"b":[{"a":1},{"a":2}]}"#,
-            br#"{"a":"18446744073709551616","b":"1,\"a\":2"}"#,
-            br#"{"<<":"a merge key text","a":null,"b":true}"#,
-            br#"{ "a" : [ 1 , 2 ] }"#,
-            &at_cap,
-        ];
-        for public in admitted {
-            assert!(
-                is_card_public(public),
-                "{}",
-                String::from_utf8_lossy(public)
-            );
-        }
-    }
-
-    fn card_with_ignored_key_nested(depth: usize) -> Result<Card, CardInvalid> {
+    fn card_with_ignored_key_nested(depth: usize) -> Result<CardRead, CardInvalid> {
         parse_card(&format!(
             "handle: ada\npublic_key: abc\nignored:\n{}1\n",
             "- ".repeat(depth)
@@ -1436,7 +1193,7 @@ pub mod tests {
     fn a_card_keeps_an_ignored_key_nested_beyond_the_nesting_bound_valid_spec_3_5() {
         for depth in [CARD_DEEPEST_NESTING, 300, 2000, FAR_BEYOND_BOUND_LEVELS] {
             let card = card_with_ignored_key_nested(depth).unwrap();
-            assert_eq!(card.public.json(), b"{}");
+            assert_eq!(compact_json(&card.public), b"{}");
         }
     }
 
@@ -1469,7 +1226,7 @@ pub mod tests {
 
     fn card_aliasing_into_public_an_anchor_beyond_the_bound(
         anchored_node: &str,
-    ) -> Result<Card, CardInvalid> {
+    ) -> Result<CardRead, CardInvalid> {
         let beyond_bound = "- ".repeat(CARD_DEEPEST_NESTING);
         parse_card(&format!(
             "handle: ada\npublic_key: abc\nignored:\n{beyond_bound}{anchored_node}\npublic:\n  seen: *anchor\n"
@@ -1479,13 +1236,13 @@ pub mod tests {
     #[test]
     fn an_alias_to_a_scalar_anchored_beyond_the_nesting_bound_resolves_to_its_value_spec_3_5() {
         let card = card_aliasing_into_public_an_anchor_beyond_the_bound("&anchor 7").unwrap();
-        assert_eq!(card.public.json(), br#"{"seen":7}"#);
+        assert_eq!(compact_json(&card.public), br#"{"seen":7}"#);
     }
 
     #[test]
     fn an_alias_to_a_container_anchored_beyond_the_nesting_bound_resolves_to_its_value_spec_3_5() {
         let card = card_aliasing_into_public_an_anchor_beyond_the_bound("&anchor [7]").unwrap();
-        assert_eq!(card.public.json(), br#"{"seen":[7]}"#);
+        assert_eq!(compact_json(&card.public), br#"{"seen":[7]}"#);
     }
 
     #[test]
@@ -1505,7 +1262,7 @@ pub mod tests {
             "handle: ada\npublic_key: abc\nignored:\n{beyond_bound}{deep_container}\nalso: *anchor\n"
         ))
         .unwrap();
-        assert_eq!(card.public.json(), b"{}");
+        assert_eq!(compact_json(&card.public), b"{}");
     }
 
     #[test]
@@ -1531,7 +1288,7 @@ pub mod tests {
         );
     }
 
-    fn public_nested_directly(depth: usize) -> Result<Card, CardInvalid> {
+    fn public_nested_directly(depth: usize) -> Result<CardRead, CardInvalid> {
         let sequence_levels = depth.saturating_sub(1);
         parse_card(&format!(
             "handle: ada\npublic_key: abc\npublic:\n  k:\n  {}1\n",
@@ -1539,7 +1296,7 @@ pub mod tests {
         ))
     }
 
-    fn public_nested_by_alias(depth: usize) -> Result<Card, CardInvalid> {
+    fn public_nested_by_alias(depth: usize) -> Result<CardRead, CardInvalid> {
         card_aliasing_into_public_an_anchor_beyond_the_bound(&anchored_container_nesting(
             depth.saturating_sub(1),
         ))
@@ -1562,7 +1319,7 @@ pub mod tests {
         }
     }
 
-    fn card_nested(depth: usize) -> Result<Card, CardInvalid> {
+    fn card_nested(depth: usize) -> Result<CardRead, CardInvalid> {
         let opening = "{a: ".repeat(depth);
         let closing = "}".repeat(depth);
         parse_card(&format!(
@@ -1576,32 +1333,13 @@ pub mod tests {
         let at_bound = card_nested(PUBLIC_DEEPEST_NESTING).unwrap();
         let one_deeper = card_nested(PUBLIC_DEEPEST_NESTING + 1);
 
-        assert!(is_card_public(&at_bound.public.json()));
+        assert!(is_card_public(&compact_json(&at_bound.public)));
         assert_eq!(
             one_deeper,
             Err(CardInvalid::PublicTooDeep {
                 depth: PUBLIC_DEEPEST_NESTING + 1
             })
         );
-    }
-
-    #[test]
-    fn the_deepest_nesting_bound_is_the_deepest_the_json_parser_receives_spec_3_5() {
-        let nested = |depth: usize| format!("{}1{}", r#"{"a":"#.repeat(depth), "}".repeat(depth));
-
-        let at_bound = serde_json::from_str::<Value>(&nested(PUBLIC_DEEPEST_NESTING));
-        let one_deeper = serde_json::from_str::<Value>(&nested(PUBLIC_DEEPEST_NESTING + 1));
-
-        at_bound.unwrap();
-        one_deeper.unwrap_err();
-    }
-
-    #[test]
-    fn a_received_public_one_level_deeper_than_the_bound_is_not_a_card_public_spec_3_5() {
-        let opening = r#"{"a":"#.repeat(PUBLIC_DEEPEST_NESTING + 1);
-        let closing = "}".repeat(PUBLIC_DEEPEST_NESTING + 1);
-
-        assert!(!is_card_public(format!("{opening}1{closing}").as_bytes()));
     }
 
     const PROPERTY_CASES: u64 = 2000;
@@ -1662,7 +1400,7 @@ pub mod tests {
             )) else {
                 continue;
             };
-            let public = card.public.json();
+            let public = compact_json(&card.public);
             assert!(
                 is_card_public(&public),
                 "case {case}: {}",
@@ -1671,12 +1409,5 @@ pub mod tests {
             checked = checked.checked_add(1).unwrap();
         }
         assert!(checked > PROPERTY_CASES / 2, "only {checked} cards parsed");
-    }
-
-    impl PublicMapping {
-        /// The mapping those JSON bytes hold.
-        pub(crate) fn of(json: &[u8]) -> Self {
-            Self(serde_json::from_slice(json).unwrap())
-        }
     }
 }

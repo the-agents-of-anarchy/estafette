@@ -6,7 +6,7 @@ use std::num::NonZeroU16;
 use clap::error::ErrorKind;
 use clap::{ArgMatches, Args, Command, FromArgMatches};
 
-use super::network::GUIDE_ADDRESS;
+use super::guide::GUIDE_ADDRESS;
 use crate::config::NetworkConfig;
 use crate::net::placement::{
     AnnouncedAddress, AnnouncedAddresses, ChosenPlacement, EndpointPlacement,

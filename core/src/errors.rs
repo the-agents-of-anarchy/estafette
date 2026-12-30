@@ -1,9 +1,8 @@
-use crate::dirs::{Directories, FileTextReader, InTheWay};
 use crate::file_to_send::{FileFault, FileNotSent};
 use crate::handle::{Handle, HandleError};
 use crate::join_at_start::{ASKS_FOR_A_NAME_FOR, NotHandedOver};
 use crate::keeper::Keeper;
-use crate::program::{ESTAFETTE, KEEPER};
+use crate::program::ESTAFETTE;
 use crate::refused_join::{Lack, RefusedJoin};
 use crate::session_keys::KeySource;
 use crate::session_start::KEEPER_FAILED;
@@ -13,9 +12,7 @@ use serde::Serialize;
 use serde::ser::Serializer;
 use std::borrow::Cow;
 use std::fmt;
-use std::io;
 use std::num::NonZeroU16;
-use std::path::Path;
 
 /// What a sender does about a message of which nobody can know whether it arrived.
 pub const ASK_BEFORE_SENDING_AGAIN: &str = "Ask before you send it again.";
@@ -43,51 +40,6 @@ impl fmt::Display for PortNotLetGo {
             "this server has not yet let UDP port {} go from its earlier join; call `join` again, without `new`, in some seconds",
             self.0
         )
-    }
-}
-
-/// Why no card can be read or made, naming the directory of the cards, and what a person does about it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CardsKeptAway {
-    pub reason: String,
-    /// None where the failure is of no mode and no read-only disk, so that only another place helps.
-    pub in_the_way: Option<InTheWay>,
-    /// What a person does to have cards in another directory.
-    pub elsewhere: String,
-}
-
-impl CardsKeptAway {
-    /// The cards kept away for the reason, which names the directory where the system failed so to read or to make them.
-    pub(crate) fn of(
-        reason: String,
-        directory: &Path,
-        failure: &io::Error,
-        directories: &Directories,
-        filesystem: &(impl FileTextReader + ?Sized),
-    ) -> Self {
-        Self {
-            reason,
-            in_the_way: InTheWay::of(directory, failure, filesystem),
-            elsewhere: directories.have_cards_elsewhere(),
-        }
-    }
-}
-
-impl fmt::Display for CardsKeptAway {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self {
-            reason,
-            in_the_way,
-            elsewhere,
-        } = self;
-        let Some(in_the_way) = in_the_way else {
-            return write!(formatter, "{reason}; {elsewhere}");
-        };
-        let joined_by = match in_the_way {
-            InTheWay::OnReadOnlyDisk(_) => ", so ",
-            InTheWay::Closed(_) | InTheWay::Unwritable(_) | InTheWay::ClosedItself(_) => "; or ",
-        };
-        write!(formatter, "{reason}; {in_the_way}{joined_by}{elsewhere}")
     }
 }
 
@@ -195,17 +147,6 @@ pub struct DoctorCommand {
 }
 
 impl DoctorCommand {
-    /// The keeper's own command for the network and the directories of this run.
-    #[must_use]
-    pub fn of_the_keeper(network: &Handle, directories: &Directories) -> Self {
-        Self {
-            typed: format!(
-                "`{}{KEEPER} doctor`",
-                directories.settings_for_the_keeper(network)
-            ),
-        }
-    }
-
     /// The command for a network handed over, which asks the keeper where one is named.
     #[must_use]
     pub fn asking(keeper: Option<&Keeper>) -> Self {
@@ -453,14 +394,6 @@ fn already_joined_message(name: &Handle) -> String {
     )
 }
 
-/// What is told of a name whose member nobody can find or make before a person has ended the cause.
-pub fn kept_from_a_member_message(name: &Handle, cause: &impl fmt::Display) -> String {
-    format!(
-        "No member named {} can be found or made until a person mends this: {cause}.",
-        name.as_str()
-    )
-}
-
 impl From<RefusedJoin> for ErrorCode {
     fn from(refusal: RefusedJoin) -> Self {
         Self::JoinRefused(refusal)
@@ -479,14 +412,12 @@ impl Serialize for ErrorCode {
 
 #[cfg(test)]
 pub mod tests {
-    use std::num::NonZeroU16;
-
     use super::*;
     use crate::net::placement::HeldPort;
     use crate::refused_join::{NameInUse, NoMember, PortNotHad};
     use crate::shown_card::CardFault;
     use serde_json::json;
-
+    use std::num::NonZeroU16;
     /// The command of a session that a keeper serves.
     pub fn doctor_beside_a_keeper() -> DoctorCommand {
         DoctorCommand::asking(Some(&Keeper::at("/keeper".into())))
@@ -544,60 +475,6 @@ pub mod tests {
             held.to_string(),
             "This session did not join its network: another process holds UDP port 4242. If your own session on it just ended, call `join` again, without `new`, in 10 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`."
         );
-    }
-
-    #[test]
-    fn session_from_what_it_is_handed_decision_3_cards_out_of_reach_are_not_found_and_the_reason_is_told()
-     {
-        let out_of_reach = RefusedJoin::from(NoMember::CardsOutOfReach {
-            name: "sara".parse().unwrap(),
-            kept_away: CardsKeptAway {
-                reason: "the reason".to_owned(),
-                in_the_way: Some(InTheWay::ClosedItself("/cards".into())),
-                elsewhere: "go elsewhere".to_owned(),
-            },
-        });
-
-        assert_eq!(out_of_reach.code(), "name_unknown");
-        assert_eq!(
-            out_of_reach.to_string(),
-            "No member named sara can be found or made until a person mends this: the reason; open /cards to the user of this session alone; or go elsewhere."
-        );
-    }
-
-    /// A file system on which this directory stands, with every one above it and nothing beneath it.
-    struct StandsDownTo(&'static Path);
-
-    impl FileTextReader for StandsDownTo {
-        fn read_text(&self, _path: &Path) -> io::Result<String> {
-            Err(io::ErrorKind::NotFound.into())
-        }
-
-        fn path_exists(&self, path: &Path) -> io::Result<bool> {
-            Ok(self.0.starts_with(path))
-        }
-    }
-
-    #[test]
-    fn told_at_a_refusal_decision_7_cards_on_a_read_only_disk_are_told_of_the_directory_that_stands_there_and_of_another_place_alone()
-     {
-        let cards = Path::new("/volume/cards/local");
-        for standing in cards.ancestors() {
-            let read_only = io::ErrorKind::ReadOnlyFilesystem.into();
-            let kept_away = CardsKeptAway {
-                reason: "the reason".to_owned(),
-                in_the_way: InTheWay::of(cards, &read_only, &StandsDownTo(standing)),
-                elsewhere: "go elsewhere".to_owned(),
-            };
-
-            assert_eq!(
-                kept_away.to_string(),
-                format!(
-                    "the reason; {} is on a disk that is mounted read-only, so go elsewhere",
-                    standing.display()
-                )
-            );
-        }
     }
 
     #[test]
@@ -664,24 +541,16 @@ pub mod tests {
      {
         let expected = [
             (
-                RefusedJoin::from(NoMember::NameUnknown {
-                    name: "sara".parse().unwrap(),
-                    near: vec!["sarah".parse().unwrap(), "tara".parse().unwrap()],
-                }),
-                "name_unknown",
-                "No member named `sara` is kept. Near it are: sarah, tara. If sara was a member before, tell your user, and do not join as sara. If the name is new, call `join` again with `new: true`.",
-            ),
-            (
                 RefusedJoin::from(NameInUse::Here(KeySource::NotHanded)),
                 "name_in_use",
                 "Another running session has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name.",
             ),
             (
-                RefusedJoin::from(NoMember::CardInvalid {
-                    doctor: doctor_beside_a_keeper(),
+                RefusedJoin::from(NoMember::RefusedByTheKeeper {
+                    told: "the keeper's sentence".to_owned(),
                 }),
-                "card_invalid",
-                "What is kept under that name cannot be used. Tell your user: `estafette doctor --keeper '/keeper'` names the fault.",
+                "name_unknown",
+                "the keeper's sentence",
             ),
             (
                 RefusedJoin::from(NoMember::NotMade {
@@ -689,13 +558,6 @@ pub mod tests {
                 }),
                 "card_not_created",
                 "the reason alone",
-            ),
-            (
-                RefusedJoin::from(NoMember::SidecarInvalid {
-                    doctor: doctor_beside_a_keeper(),
-                }),
-                "sidecar_invalid",
-                "What is kept under that name cannot be used. Tell your user: `estafette doctor --keeper '/keeper'` names the fault.",
             ),
             (
                 RefusedJoin::from(Lack::OpenNetwork {

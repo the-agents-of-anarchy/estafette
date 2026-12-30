@@ -85,11 +85,11 @@ pub fn sign_host_certificate(owner: &SecretKey, host: &PublicKey) -> Signature {
 }
 
 /// The length of a rendered host certificate: two hexadecimal characters per signature byte.
-pub(crate) const HOST_CERTIFICATE_HEX_CHARS: usize = Signature::LENGTH * 2;
+pub const HOST_CERTIFICATE_HEX_CHARS: usize = Signature::LENGTH * 2;
 
 /// Writes a host certificate as lowercase hexadecimal characters.
 #[must_use]
-pub(crate) fn render_host_certificate(certificate: &Signature) -> String {
+pub fn render_host_certificate(certificate: &Signature) -> String {
     HEXLOWER.encode(&certificate.to_bytes())
 }
 

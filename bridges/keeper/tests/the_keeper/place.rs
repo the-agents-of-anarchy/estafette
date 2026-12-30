@@ -271,7 +271,7 @@ fn each_verb_does_in_each_column_of_the_table_what_the_table_says_and_changes_no
     let mut networks = TwoNetworks::furnished();
     networks.home.keeper.clone_from(&programs.keeper);
     let learned = host(LEARNED_HOST_SEED, "learned", 1);
-    let mut handed = NetworkConfig::load(&networks.home.network_file(OFFICE)).unwrap();
+    let mut handed = crate::network_in_file::network_in_file(&networks.home.network_file(OFFICE));
     handed.hosts.push(learned.clone());
     let handed = handed
         .validated_text(Path::new("a test's network"))
@@ -304,7 +304,8 @@ fn each_verb_does_in_each_column_of_the_table_what_the_table_says_and_changes_no
                     let printed = Unshown(String::from_utf8(ended.stdout).unwrap());
                     home.assert_answered_for(network, row.words, &printed);
                     if row.words == ["keep-network"] {
-                        let kept = NetworkConfig::load(&home.network_file(network)).unwrap();
+                        let kept =
+                            crate::network_in_file::network_in_file(&home.network_file(network));
                         assert!(kept.hosts.contains(&learned), "{case}");
                     }
                 }
@@ -328,7 +329,7 @@ fn each_verb_does_in_each_column_of_the_table_what_the_table_says_and_changes_no
 fn keep_network_compares_the_name_of_a_text_with_a_network_that_stands_and_with_nothing_else() {
     let networks = TwoNetworks::furnished();
     let learned = host(LEARNED_HOST_SEED, "learned", 1);
-    let mut handed = NetworkConfig::load(&networks.home.network_file(OFFICE)).unwrap();
+    let mut handed = crate::network_in_file::network_in_file(&networks.home.network_file(OFFICE));
     handed.hosts.push(learned);
     let unnamed = handed
         .validated_text(Path::new("a test's network"))

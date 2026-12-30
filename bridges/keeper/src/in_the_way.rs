@@ -1,0 +1,147 @@
+//! What keeps a file from being read or made, by the directory that is in the way and by what a person does about it.
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use estafette::dirs::OperatingSystemFilesystem;
+use estafette_private_entry::ITSELF_FROM_INSIDE;
+
+/// The reads of a path, supplied by the composition root.
+pub trait FileTextReader {
+    /// Returns the text of a file.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be read as UTF-8 text.
+    fn read_text(&self, path: &Path) -> io::Result<String>;
+
+    /// Tells whether a file or directory exists at the path.
+    ///
+    /// # Errors
+    ///
+    /// Fails when existence cannot be determined.
+    fn path_exists(&self, path: &Path) -> io::Result<bool>;
+}
+
+impl FileTextReader for OperatingSystemFilesystem {
+    /// Reads the file with `fs::read_to_string`.
+    fn read_text(&self, path: &Path) -> io::Result<String> {
+        fs::read_to_string(path)
+    }
+
+    /// Asks the operating system whether the path exists.
+    fn path_exists(&self, path: &Path) -> io::Result<bool> {
+        path.try_exists()
+    }
+}
+
+/// Whether the user may not enter a directory on the way to the path, and so cannot learn what stands there.
+pub fn is_out_of_reach(path: &Path, filesystem: &(impl FileTextReader + ?Sized)) -> bool {
+    filesystem
+        .path_exists(path)
+        .is_err_and(|failure| tells_of_a_closed_directory(&failure))
+}
+
+/// The directory that keeps the user from what stands or belongs in another, or that one itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InTheWay {
+    /// One above it that the user may not enter.
+    Closed(PathBuf),
+    /// The nearest one above it that stands, which the user may enter and not write in.
+    Unwritable(PathBuf),
+    /// The nearest one that stands, itself or above it, on a disk that is mounted read-only.
+    OnReadOnlyDisk(PathBuf),
+    /// Itself, which stands and withholds what the user asks of it.
+    ClosedItself(PathBuf),
+}
+
+impl InTheWay {
+    /// The directory in the way where the system failed so to read or to make the directory or what it holds, none where the failure is of no mode and no read-only disk.
+    pub fn of(
+        directory: &Path,
+        failure: &io::Error,
+        filesystem: &(impl FileTextReader + ?Sized),
+    ) -> Option<Self> {
+        let nearest_standing = || {
+            directory
+                .ancestors()
+                .find(|above| filesystem.path_exists(above).is_ok_and(|stands| stands))
+                .map(Path::to_path_buf)
+        };
+        if failure.kind() == io::ErrorKind::ReadOnlyFilesystem {
+            return nearest_standing().map(Self::OnReadOnlyDisk);
+        }
+        if !tells_of_a_closed_directory(failure) {
+            return None;
+        }
+        if let Some(closed) = closed_directory_above(directory, filesystem) {
+            return Some(Self::Closed(closed));
+        }
+        let standing = nearest_standing()?;
+        Some(if standing == directory {
+            Self::ClosedItself(standing)
+        } else {
+            Self::Unwritable(standing)
+        })
+    }
+}
+
+impl fmt::Display for InTheWay {
+    /// What a person does to end it, or, for a disk that takes nothing, that it does not.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Closed(closed) => write!(
+                formatter,
+                "open {} to the user of this session",
+                closed.display()
+            ),
+            Self::Unwritable(unwritable) => write!(
+                formatter,
+                "let the user of this session write in {}",
+                unwritable.display()
+            ),
+            Self::OnReadOnlyDisk(standing) => write!(
+                formatter,
+                "{} is on a disk that is mounted read-only",
+                standing.display()
+            ),
+            Self::ClosedItself(directory) => write!(
+                formatter,
+                "open {} to the user of this session alone",
+                directory.display()
+            ),
+        }
+    }
+}
+
+/// The refusal with what a person does to end it where a directory is in the way of the one the system failed at, and as it stands where none is.
+pub fn told_with_its_act(
+    told: &impl fmt::Display,
+    directory: &Path,
+    failure: &io::Error,
+    filesystem: &impl FileTextReader,
+) -> String {
+    InTheWay::of(directory, failure, filesystem).map_or_else(
+        || told.to_string(),
+        |in_the_way| format!("{told}; {in_the_way}"),
+    )
+}
+
+/// The first directory above the path, from the root down, that the user may not enter, none where nothing above it is closed.
+pub fn closed_directory_above(
+    path: &Path,
+    filesystem: &(impl FileTextReader + ?Sized),
+) -> Option<PathBuf> {
+    path.ancestors()
+        .skip(1)
+        .filter(|above| is_out_of_reach(&above.join(ITSELF_FROM_INSIDE), filesystem))
+        .last()
+        .map(Path::to_path_buf)
+}
+
+/// Whether the failure to read is that of a directory the user may not list or enter.
+pub fn tells_of_a_closed_directory(unread: &io::Error) -> bool {
+    unread.kind() == io::ErrorKind::PermissionDenied
+}

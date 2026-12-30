@@ -74,8 +74,7 @@ impl MayPass {
             RefusedJoin::ForLackOf(Lack::Key(KeyNotHad::KeeperFailed(failure))) => {
                 Some(Self::NotHandedOver(NotHandedOver::Key(failure.clone())))
             }
-            RefusedJoin::NameInUse(NameInUse::WithoutAMember { .. })
-            | RefusedJoin::ForLackOf(
+            RefusedJoin::ForLackOf(
                 Lack::Network(
                     KeptOut::NothingHandedOver
                     | KeptOut::KeyInvalid(_)
@@ -544,7 +543,7 @@ mod tests {
         "anna".parse().unwrap()
     }
 
-    /// The cause that follows in a list of every one there is but the two that a disk makes, which a new one does not compile without.
+    /// The cause that follows in a list of every one there is but the one that a disk makes, which a new one does not compile without.
     fn next_cause(refusal: &RefusedJoin) -> Option<RefusedJoin> {
         let told = || TOLD.to_owned();
         let doctor = || doctor_beside_a_keeper();
@@ -552,9 +551,8 @@ mod tests {
             RefusedJoin::NameInUse(in_use) => Some(match in_use {
                 NameInUse::Here(KeySource::NotHanded) => NameInUse::Here(KeySource::Handed).into(),
                 NameInUse::Here(KeySource::Handed) => {
-                    NameInUse::WithoutAMember { name: anna() }.into()
+                    NameInUse::AtTheKeeper { told: told() }.into()
                 }
-                NameInUse::WithoutAMember { .. } => NameInUse::AtTheKeeper { told: told() }.into(),
                 NameInUse::AtTheKeeper { .. } => KeptOut::NothingHandedOver.into(),
             }),
             RefusedJoin::ForLackOf(Lack::Network(cause)) => Some(match cause {
@@ -571,22 +569,13 @@ mod tests {
                 }
             }),
             RefusedJoin::ForLackOf(Lack::Key(not_had)) => Some(match not_had {
-                KeyNotHad::KeeperFailed(_) | KeyNotHad::LockNotMade(_) => NoMember::NameUnknown {
-                    name: anna(),
-                    near: Vec::new(),
-                }
-                .into(),
-            }),
-            RefusedJoin::ForLackOf(Lack::Member(none)) => Some(match none {
-                NoMember::NameUnknown { .. } => {
+                KeyNotHad::KeeperFailed(_) | KeyNotHad::LockNotMade(_) => {
                     NoMember::RefusedByTheKeeper { told: told() }.into()
                 }
-                NoMember::RefusedByTheKeeper { .. } => {
-                    NoMember::CardInvalid { doctor: doctor() }.into()
-                }
-                NoMember::CardInvalid { .. } => NoMember::NotMade { reason: told() }.into(),
-                NoMember::NotMade { .. } => NoMember::SidecarInvalid { doctor: doctor() }.into(),
-                NoMember::SidecarInvalid { .. } | NoMember::CardsOutOfReach { .. } => {
+            }),
+            RefusedJoin::ForLackOf(Lack::Member(none)) => Some(match none {
+                NoMember::RefusedByTheKeeper { .. } => NoMember::NotMade { reason: told() }.into(),
+                NoMember::NotMade { .. } => {
                     Lack::Port(PortNotHad::HeldByAnother(HeldPort(NonZeroU16::MAX))).into()
                 }
             }),
@@ -606,7 +595,7 @@ mod tests {
         Membership::refused_with(&told.err().unwrap_or(ErrorCode::NotJoined))
     }
 
-    /// Beside the standing itself, since no start of a server meets some of the causes: one that a call alone meets, as it makes a member (`WithoutAMember`, `NotMade`) or comes after a join that let its port go (`NotLetGo`), and one that keeps the process out before it has a standing (`KeyInvalid`, `NoNetwork`, `CannotJoin`); a lock that cannot be made and cards out of reach are met at the server alone, since a disk makes their cause.
+    /// Beside the standing itself, since no start of a server meets some of the causes: one that a call alone meets, as its keeper makes a member (`NotMade`) or comes after a join that let its port go (`NotLetGo`), and one that keeps the process out before it has a standing (`NothingHandedOver`, `KeyInvalid`, `NoNetwork`, `CannotJoin`); a lock that cannot be made is met at the server alone, since a disk makes its cause.
     #[tokio::test]
     async fn the_server_says_point_11_a_start_refused_for_any_cause_is_told_to_a_client_as_the_first_call_is_whatever_later_ones_are()
      {

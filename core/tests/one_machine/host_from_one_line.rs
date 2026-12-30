@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use data_encoding::HEXLOWER;
 use estafette::cli::host_setup::RUN_PREPARED_HOST_COMMAND;
-use estafette::config::NetworkConfig;
 use estafette::dirs::{DirectoryFilesystem, OperatingSystemFilesystem};
 use estafette::invite::{parse_host_line, render_host_line};
 use estafette::keys::parse_secret_key;
@@ -28,6 +27,7 @@ use crate::member::{LOOPBACK, Member, loopback_address, terminate};
 use crate::member_events::MemberEvents;
 use crate::real_keeper::real_keeper;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
+use crate::scratch_machine::network_in_file::network_in_file;
 use crate::scratch_machine::owned_process::OwnedProcess;
 use crate::scratch_machine::{KeptFilesPolicy, ScratchMachine, asking};
 
@@ -96,9 +96,9 @@ impl PreparedHost {
         let config_file = self
             .owner
             .machine()
-            .directories()
+            .kept_files()
             .network_config_file(&NETWORK.parse().unwrap());
-        let config = NetworkConfig::load(&config_file).unwrap();
+        let config = network_in_file(&config_file);
         EndpointId::from_bytes(config.hosts[0].id.as_bytes()).unwrap()
     }
 
@@ -744,10 +744,8 @@ fn host_from_one_line_decision_3_no_secret_part_of_the_line_stands_in_an_output_
     let refused = refused.output_within(COMMAND_ENDS_WITHIN).unwrap();
 
     let directories = prepared.machine.directories();
-    let owners_directories = prepared.owner.machine().directories();
-    let secret = NetworkConfig::load(&owners_directories.network_config_file(&network))
-        .unwrap()
-        .secret;
+    let owners_files = prepared.owner.machine().kept_files();
+    let secret = network_in_file(&owners_files.network_config_file(&network)).secret;
     let key = fs::read_to_string(directories.infrastructure_key_file(&network)).unwrap();
     let parts = [prepared.setup_line.as_str(), &secret, key.trim_end()];
     let mut searched = vec![
@@ -868,9 +866,9 @@ fn the_program_keeps_no_identity_file_point_11_a_start_from_a_changed_line_serve
     let config_file = prepared
         .owner
         .machine()
-        .directories()
+        .kept_files()
         .network_config_file(&NETWORK.parse().unwrap());
-    let mut config = NetworkConfig::load(&config_file).unwrap();
+    let mut config = network_in_file(&config_file);
     assert!(prepared.setup_line.contains(&config.secret));
     prepared.setup_line = prepared
         .setup_line
@@ -895,7 +893,7 @@ fn the_program_keeps_no_identity_file_point_11_a_networks_file_of_an_older_versi
         .type_to_the_keeper(&["network", "create", NETWORK]);
     let config_file = prepared
         .machine
-        .directories()
+        .kept_files()
         .network_config_file(&NETWORK.parse().unwrap());
     let of_another_network = fs::read_to_string(&config_file).unwrap();
     let unreadable = format!("extra = 1\n{of_another_network}");
@@ -999,11 +997,10 @@ fn the_program_keeps_no_identity_file_point_11_a_file_of_the_lines_own_network_s
     prepared.join_the_network_on_the_hosts_machine();
     let config_file = prepared
         .machine
-        .directories()
+        .kept_files()
         .network_config_file(&NETWORK.parse().unwrap());
     let standing = fs::read_to_string(&config_file).unwrap();
-    let named: Vec<EndpointId> = NetworkConfig::load(&config_file)
-        .unwrap()
+    let named: Vec<EndpointId> = network_in_file(&config_file)
         .hosts
         .iter()
         .map(|host| EndpointId::from_bytes(host.id.as_bytes()).unwrap())

@@ -198,7 +198,7 @@ impl Home {
 
     /// The network of the name as the keeper has it.
     pub fn kept_network_named(&self, network: &str) -> NetworkConfig {
-        NetworkConfig::load(&self.kept_file(&format!("{network}.toml"))).unwrap()
+        crate::network_in_file::network_in_file(&self.kept_file(&format!("{network}.toml")))
     }
 
     /// Has the network of the name, as the keeper has it, name the host of the key at the relay beside those it names.

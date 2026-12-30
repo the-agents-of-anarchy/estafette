@@ -5,7 +5,6 @@ use std::panic::Location;
 use std::time::Duration;
 
 use estafette_trace::{TraceRefused, VERSION_FIELD, Variable};
-use iroh::RelayUrl;
 use serde_json::Value;
 
 use super::{AreaEvent, Event, EventFields, HANDLE_FIELD, OUTCOME_FIELD, STATUS_FIELD, answered};
@@ -55,15 +54,10 @@ impl From<ExitStatus> for u8 {
     }
 }
 
-/// What running prepare-host again does where no file names the host it prepared.
-pub const LOSS_OF_AN_UNRECORDED_LINE: &str = "the same command prints another line, and a second line for one domain makes a second host that takes the first one's members";
-
 super::event_names! {
     /// The names of the process's events: its command, its clock and its claim.
     ProcessEventName {
         CommandFailed => "process.command_failed",
-        NetworkCreated => "process.network_created",
-        HostPrepared => "process.host_prepared",
         HostLineNotWritten => "process.host_line_not_written",
         InvitedHostsNotMoved => "process.invited_hosts_not_moved",
         ClockBeforeUnixEpoch => "process.clock_before_unix_epoch",
@@ -94,55 +88,10 @@ super::event_names! {
     }
 }
 
-/// What the running sessions of a network must do to reach its first host, after the words that name the network.
-pub fn told_of_the_first_host(network_named: &str) -> String {
-    format!(
-        "{network_named} this is its first host, so every running session of the network must be started again to reach it"
-    )
-}
-
-/// What is left to do once a prepared host serves, by where the network's file names it.
-pub enum LeftToDo {
-    /// The file here names it alone, and the guide has the steps to a second machine.
-    StepsToASecondMachine { guide: &'static str },
-    /// The file here names it beside others, through which running members learn of it.
-    Nothing,
-    /// No file here names it, so the machine that made the network must add it.
-    AddItWhereTheNetworkWasMade { adding_command: String },
-}
-
-impl LeftToDo {
-    /// What ends the line on a prepared host, from the period after its last sentence, empty where nothing is left.
-    fn as_line_end(&self, network: &Handle) -> String {
-        match self {
-            Self::Nothing => String::new(),
-            Self::StepsToASecondMachine { guide } => {
-                format!(
-                    ". {}. What is left to do once it serves: {guide}#add-a-second-machine",
-                    told_of_the_first_host(&format!("For network {},", network.as_str()))
-                )
-            }
-            Self::AddItWhereTheNetworkWasMade { adding_command } => format!(
-                ". Nothing here records this host, so {LOSS_OF_AN_UNRECORDED_LINE}. Once it serves, run `{adding_command}` where the network was made, with the line that this host prints at its start, and then print the invitation there, since the one from before does not name this host"
-            ),
-        }
-    }
-}
-
 /// What the process records of its command, its clock and the claim a join makes.
 pub enum ProcessEvent {
     /// The command ended in failure, stated for whoever ran it.
     CommandFailed(Box<dyn std::error::Error + Send + Sync>),
-    /// `network create` made the network, which names no host yet.
-    NetworkCreated { network: Handle },
-    /// `network prepare-host` added a host of that relay, whose setup line goes into the variable at the place.
-    HostPrepared {
-        network: Handle,
-        relay: RelayUrl,
-        variable: Variable,
-        place: String,
-        left_to_do: LeftToDo,
-    },
     /// Standard output did not take the address line of the host being run.
     HostLineNotWritten(io::Error),
     /// The invitation names hosts of the network at other relays than those they stay at.
@@ -326,8 +275,6 @@ impl AreaEvent for ProcessEvent {
     fn name(&self) -> ProcessEventName {
         match self {
             Self::CommandFailed(_) => ProcessEventName::CommandFailed,
-            Self::NetworkCreated { .. } => ProcessEventName::NetworkCreated,
-            Self::HostPrepared { .. } => ProcessEventName::HostPrepared,
             Self::HostLineNotWritten(_) => ProcessEventName::HostLineNotWritten,
             Self::InvitedHostsNotMoved(_) => ProcessEventName::InvitedHostsNotMoved,
             Self::ClockBeforeUnixEpoch => ProcessEventName::ClockBeforeUnixEpoch,
@@ -386,21 +333,6 @@ impl AreaEvent for ProcessEvent {
                 "did not join as {} at the start: {code}",
                 name.as_str()
             )),
-            Self::NetworkCreated { network } => Some(format!(
-                "created network {network}: sessions here can join it now. For sessions elsewhere, set up a host first; then it has an invitation",
-                network = network.as_str()
-            )),
-            Self::HostPrepared {
-                network,
-                relay,
-                variable,
-                place,
-                left_to_do,
-            } => Some(format!(
-                "prepared a host of network {network} at {relay}. The line on standard output is shown once: put it in {variable} {place}, and keep a copy where you keep passwords, since whoever reads it is that host and holds the network's secret{}",
-                left_to_do.as_line_end(network),
-                network = network.as_str()
-            )),
             Self::HostLineNotWritten(source) => Some(format!(
                 "cannot write the host address line: {source}; the host goes on"
             )),
@@ -449,8 +381,6 @@ impl AreaEvent for ProcessEvent {
     fn fields(&self) -> EventFields {
         match self {
             Self::CommandFailed(_)
-            | Self::NetworkCreated { .. }
-            | Self::HostPrepared { .. }
             | Self::HostLineNotWritten(_)
             | Self::InvitedHostsNotMoved(_)
             | Self::ClockBeforeUnixEpoch

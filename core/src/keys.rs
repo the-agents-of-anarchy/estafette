@@ -54,7 +54,8 @@ pub fn render_public_key(key: &PublicKey) -> String {
 }
 
 /// Writes the bytes of a key as 64 lowercase hexadecimal characters.
-pub(crate) fn render_key_bytes(bytes: &[u8; KEY_LEN]) -> String {
+#[must_use]
+pub fn render_key_bytes(bytes: &[u8; KEY_LEN]) -> String {
     HEXLOWER.encode(bytes)
 }
 

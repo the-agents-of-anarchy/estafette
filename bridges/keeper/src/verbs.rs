@@ -6,14 +6,9 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use clap::Subcommand;
-use estafette::cli::cards::{Listing, SeedSource, listing};
-use estafette::cli::doctor::run_on_what_the_keeper_keeps;
-use estafette::cli::network::{
-    NetworkFound, NetworkNamed, NetworkToServeError, WorkedOn, network_found,
-};
 use estafette::clock::RuntimeClock;
-use estafette::config::{ConfigError, LEARNED_HOST_EXPIRY_DAYS, NetworkConfig};
-use estafette::dirs::{Directories, FileTextReader, OperatingSystemFilesystem};
+use estafette::config::{LEARNED_HOST_EXPIRY_DAYS, NetworkConfig};
+use estafette::dirs::OperatingSystemFilesystem;
 use estafette::event::ExitStatus;
 use estafette::handle::{Handle, LOCAL_NETWORK};
 use estafette::keys::{HEX_CHARS_PER_KEY, render_public_key};
@@ -24,8 +19,15 @@ use estafette::shown_card::{LONGEST_KEPT_LINE_BYTES, MOST_MEMBERS_REMEMBERED};
 use iroh::PublicKey;
 use tokio::runtime::Runtime;
 
+use crate::cards::{Listing, SeedSource, listing};
+use crate::doctor::run_on_what_the_keeper_keeps;
+use crate::in_the_way::FileTextReader;
+use crate::kept_directories::KeptDirectories;
+use crate::kept_here::{NetworkFound, NetworkNamed, WorkedOn, network_found};
 use crate::members::Members;
 use crate::met::LinesRead;
+use crate::network_commands::NetworkToServeError;
+use crate::network_file::NetworkFileError;
 use crate::place::{
     Locking, PlaceForAMember, cards_seen_alone, keep_cards, keep_network, members_of, network_made,
 };
@@ -141,10 +143,14 @@ impl Verb {
             Self::Doctor => return Ok(Errand::Doctor),
             Self::Key { name } => Work::Key(member_named(name)?),
             Self::NewKey { name } => Work::NewKey(member_named(name)?),
-            Self::KeepNetwork => Work::KeepNetwork(NetworkTold::from_read(
-                Path::new(THE_TEXT_HANDED),
-                io::read_to_string(input),
-            )?),
+            Self::KeepNetwork => {
+                let handed = Path::new(THE_TEXT_HANDED);
+                let text = io::read_to_string(input).map_err(|source| NetworkFileError::Read {
+                    path: handed.to_owned(),
+                    source,
+                })?;
+                Work::KeepNetwork(NetworkTold::of_text(handed, &text)?)
+            }
             Self::Members => Work::Members,
             Self::Cards => Work::Cards,
             Self::KeepCards => {
@@ -169,7 +175,7 @@ pub struct Machine {
     pub replace_whole: fn(&Path, &str) -> io::Result<()>,
     pub locking: Locking,
     /// Where everything is kept, whether or not it stands.
-    pub directories: Directories,
+    pub directories: KeptDirectories,
     /// Who names the network.
     pub named: NetworkNamed,
     pub fill_seed: SeedSource,
@@ -383,10 +389,10 @@ fn network_text(worked_on: WorkedOn, machine: &Machine) -> Result<String, Refusa
     let text = machine
         .filesystem
         .read_text(&file)
-        .map_err(|source| ConfigError::Read {
+        .map_err(|source| NetworkFileError::Read {
             path: file.clone(),
             source,
         })?;
-    NetworkConfig::from_read(&file, Ok(text.clone()))?;
+    NetworkConfig::of_text(&file, &text)?;
     Ok(text_that_names(&network, &text))
 }

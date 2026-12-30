@@ -11,7 +11,6 @@ use std::sync::OnceLock;
 use estafette::cli::host_setup::RUN_PREPARED_HOST_COMMAND;
 use estafette::cli::infra::RUN_INFRASTRUCTURE_COMMAND;
 use estafette::crypto::KEY_LEN;
-use estafette::dirs::CARD_EXTENSION;
 use estafette::invite::render_host_line;
 use estafette::wire::{HostAddr, Version, WirePublicKey, WireRelayUrl};
 use estafette_trace::Variable;
@@ -175,7 +174,7 @@ impl Home {
             .into_iter()
             .flatten()
             .map(|entry| entry.unwrap().path())
-            .filter(|file| file.extension().is_some_and(|kind| kind == CARD_EXTENSION))
+            .filter(|file| file.extension().is_some_and(|kind| kind == "yaml"))
             .map(|card| {
                 let name = card.file_stem().unwrap().to_str().unwrap().to_owned();
                 (name, public_key_in(&fs::read_to_string(card).unwrap()))

@@ -27,7 +27,6 @@ use tokio::task::spawn_blocking;
 use tokio::time::Instant;
 
 use crate::argument_shown::shown_in_a_refusal;
-use crate::card::{DESCRIPTION_FIELD, PublicMapping};
 use crate::clock::{MonotonicClock, MonotonicTime, before_deadline, later_by, paused_for};
 use crate::config::{NetworkConfig, host_relay_url};
 use crate::errors::{
@@ -52,6 +51,7 @@ use crate::node::{
 };
 use crate::note::{Note, Notes};
 use crate::peers::{MetMember, Peer, Status};
+use crate::public_mapping::{DESCRIPTION_FIELD, PublicMapping};
 use crate::refused_join::{Got, Lack, RefusedJoin};
 use crate::session_keys::{KeyAsked, KeyLocks, MemberToJoin, TakenKey, WayToAName};
 use crate::session_start::{KeptOut, NetworkToJoin, SessionNetwork, SessionStart};
@@ -2257,7 +2257,7 @@ pub mod tests {
     use crate::config::{Host, HostOrigin};
     use crate::crypto::{NetworkKeys, NetworkSecret};
     use crate::dirs::scratch::scratch_environment;
-    use crate::dirs::{CardsDirectoryOverride, Directories, OperatingSystemFilesystem};
+    use crate::dirs::{Directories, OperatingSystemFilesystem};
     use crate::errors::tests::SPEC_SUPERSEDED;
     use crate::event::Event;
     use crate::event::test_fixtures::ENTRY_CREATED;
@@ -2283,13 +2283,13 @@ pub mod tests {
     use crate::session_keys::{KeySource, SessionKeys};
     use crate::session_start::{BindEndpoint, NetworkKeeping};
     use crate::shown_card::CardFault;
+    use crate::standing_clock::BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW;
     use crate::test_clocks::{CLAIM_PAUSE_WAITER, StandingClock};
     use crate::test_relays::every_relay_answers;
     use crate::test_waits::{
-        BUILT_LOCK_RETRY_INTERVAL, BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW, OrFailTheTest,
-        RecordedEvent, StandingDisk, answered_within, found_within, next_dial_from,
-        record_dropping_every_event, recorded_events, recorded_until, run_with_one_blocking_thread,
-        secret_key, wall_clock_ms,
+        BUILT_LOCK_RETRY_INTERVAL, OrFailTheTest, RecordedEvent, StandingDisk, answered_within,
+        found_within, next_dial_from, record_dropping_every_event, recorded_events, recorded_until,
+        run_with_one_blocking_thread, secret_key, wall_clock_ms,
     };
     use crate::tools_that_need_a_name::calls_that_need_a_name;
     use crate::trace::Clock;
@@ -2565,7 +2565,6 @@ pub mod tests {
             Directories::establish(
                 scratch_environment(&self.root),
                 &OperatingSystemFilesystem::of_this_process().unwrap(),
-                CardsDirectoryOverride::Offered(None),
             )
             .unwrap()
         }

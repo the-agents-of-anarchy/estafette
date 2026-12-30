@@ -33,6 +33,7 @@ use crate::new_presence_window::new_presence_accepted;
 use crate::payload_placeholders::{wall_clock_ms, wall_clock_reading};
 use crate::real_keeper::real_keeper;
 use crate::relay_placement::placement_held;
+use crate::scratch_machine::network_in_file::network_in_file;
 use crate::scratch_machine::{Card, ScratchMachine, asking};
 use crate::server_member::ServerMember;
 use crate::tail::{
@@ -190,7 +191,7 @@ impl Member {
     fn joined_by_invitation(network: &LiveNetwork, base: &str) -> Self {
         let handle = unique_handle(base);
         let machine = ScratchMachine::fresh(&handle, network.name(), network.kept_files_policy());
-        network.join(&machine.directories());
+        network.join(&machine.kept_files());
         Self::claimed_on(machine, handle)
     }
 
@@ -199,7 +200,7 @@ impl Member {
     fn joined_through(network: &LiveNetwork, base: &str, hosts: &[HostAddr]) -> Self {
         let handle = unique_handle(base);
         let machine = ScratchMachine::fresh(&handle, network.name(), network.kept_files_policy());
-        network.join_through(&machine.directories(), hosts);
+        network.join_through(&machine.kept_files(), hosts);
         Self::claimed_on(machine, handle)
     }
 
@@ -298,13 +299,13 @@ impl StoppedMember {
 
 /// The hosts the machine's network configuration names now.
 fn hosts_configured_on(machine: &ScratchMachine) -> Vec<Host> {
-    NetworkConfig::load(&config_file_of(machine)).unwrap().hosts
+    network_in_file(&config_file_of(machine)).hosts
 }
 
 /// The machine's network configuration file.
 fn config_file_of(machine: &ScratchMachine) -> PathBuf {
     machine
-        .directories()
+        .kept_files()
         .network_config_file(&machine.network().parse().unwrap())
 }
 

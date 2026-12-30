@@ -4,29 +4,29 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use estafette::clock::MonotonicTime;
+use estafette::dirs::OperatingSystemFilesystem;
+use estafette::handle::Handle;
 use iroh::PublicKey;
 
 use crate::card::Card;
-use crate::cli::card_trial::trial_of_a_card;
-use crate::cli::cards::{
+use crate::card_trial::trial_of_a_card;
+use crate::cards::{
     CardFailure, CardRegistryReader, SeedSource, card_files_of, card_name_of,
     create_card_in_registry, make_cards_directory,
 };
-use crate::clock::MonotonicTime;
-use crate::dirs::{
-    Directories, FileTextReader, OperatingSystemFilesystem, is_out_of_reach,
-    tells_of_a_closed_directory,
+use crate::in_the_way::{FileTextReader, is_out_of_reach, tells_of_a_closed_directory};
+use crate::kept_directories::KeptDirectories;
+use crate::member_refused::{
+    CardsKeptAway, DoctorOfTheFiles, MemberRefused, kept_from_a_member_message,
 };
-use crate::errors::{CardsKeptAway, DoctorCommand, kept_from_a_member_message};
-use crate::handle::Handle;
-use crate::refused_join::{NameInUse, NoMember, RefusedJoin};
-use crate::session_keys::KeySource;
-use crate::sidecar::{self, HeldSidecar, SidecarError};
+use crate::sidecar;
+use crate::sidecar::{HeldSidecar, SidecarError};
 
 /// Where a session gets the key of a name, new or kept, and what the others are shown with it.
 #[derive(Clone)]
 pub struct CardFiles {
-    directories: Directories,
+    directories: KeptDirectories,
     network: Handle,
     filesystem: OperatingSystemFilesystem,
     fill_seed: SeedSource,
@@ -36,7 +36,7 @@ impl CardFiles {
     /// The card files of the network in the directories, their refusals told by the program, a new key made of a seed from the source.
     #[must_use]
     pub const fn new(
-        directories: Directories,
+        directories: KeptDirectories,
         network: Handle,
         filesystem: OperatingSystemFilesystem,
         fill_seed: SeedSource,
@@ -50,8 +50,8 @@ impl CardFiles {
     }
 
     /// The command that checks the network and these files.
-    fn doctor_command(&self) -> DoctorCommand {
-        DoctorCommand::of_the_keeper(&self.network, &self.directories)
+    fn doctor_command(&self) -> DoctorOfTheFiles {
+        DoctorOfTheFiles::of(&self.network, &self.directories)
     }
 
     /// The key of every member kept here, as `registry_keys` reads them.
@@ -65,8 +65,8 @@ impl CardFiles {
     /// Makes the name's card, with a fresh key unless its key file already stands, and returns its public key.
     ///
     /// # Errors
-    /// `NotMade` when a card of the name stands or none can be written; `WithoutAMember` when another holder keeps the lock of a key file that has to be replaced first.
-    pub fn make_card(&self, name: &Handle) -> Result<PublicKey, RefusedJoin> {
+    /// `NotMade` when a card of the name stands or none can be written; `HeldWithoutAMember` when another holder keeps the lock of a key file that has to be replaced first.
+    pub fn make_card(&self, name: &Handle) -> Result<PublicKey, MemberRefused> {
         create_card_in_registry(
             &self.directories,
             &self.filesystem,
@@ -78,19 +78,18 @@ impl CardFiles {
     }
 
     /// The refusal of a member that was not made: for one that is kept already, for a key that its holder lets go by itself, and for what a person has to end.
-    fn why_no_member_is_made(&self, name: &Handle, refusal: &CardFailure) -> RefusedJoin {
+    fn why_no_member_is_made(&self, name: &Handle, refusal: &CardFailure) -> MemberRefused {
         if refusal.is_of_a_held_key() {
-            NameInUse::WithoutAMember { name: name.clone() }.into()
+            MemberRefused::HeldWithoutAMember { name: name.clone() }
         } else if refusal.is_of_an_existing_card() {
-            NoMember::NotMade {
+            MemberRefused::NotMade {
                 reason: format!(
                     "A member named {} is kept already. If that is you, call `join` without `new`; if not, choose another name.",
                     name.as_str()
                 ),
             }
-            .into()
         } else {
-            self.not_made(name, refusal).into()
+            self.not_made(name, refusal)
         }
     }
 
@@ -98,84 +97,78 @@ impl CardFiles {
     ///
     /// # Errors
     /// `NotMade`, as `make_card` answers where no directory for the card can be made.
-    pub fn directory_made(&self, name: &Handle) -> Result<PathBuf, NoMember> {
+    pub fn directory_made(&self, name: &Handle) -> Result<PathBuf, MemberRefused> {
         make_cards_directory(&self.directories, &self.filesystem, &self.network)
             .map_err(|refusal| self.not_made(name, &refusal))
     }
 
     /// The refusal of a member that the disk does not take, with the act that ends that.
-    fn not_made(&self, name: &Handle, refusal: &CardFailure) -> NoMember {
-        NoMember::NotMade {
-            reason: kept_from_a_member_message(
-                name,
-                &refusal.with_its_act(&self.directories, &self.filesystem),
-            ),
+    fn not_made(&self, name: &Handle, refusal: &CardFailure) -> MemberRefused {
+        MemberRefused::NotMade {
+            reason: kept_from_a_member_message(name, &refusal.with_its_act(&self.filesystem)),
         }
     }
 
-    /// The public key of the member kept under the name, `name_unknown` when there is none or none can be reached and `card_invalid` when its card file is unreadable or no card usable on the network.
+    /// The public key of the member kept under the name.
     ///
     /// # Errors
-    /// The refusal that `join` answers with.
-    pub fn kept_key(&self, name: &Handle) -> Result<PublicKey, NoMember> {
+    /// `NameUnknown` or `CardsOutOfReach` when there is none or none can be reached, `Unusable` when its card file is unreadable or no card usable on the network.
+    pub fn kept_key(&self, name: &Handle) -> Result<PublicKey, MemberRefused> {
         self.read_card(name)?
             .check_usable_on(self.network.as_str())
-            .map_err(|_unusable| self.card_invalid())
+            .map_err(|_unusable| self.unusable())
     }
 
     /// Validates the key file of the name's card against the card's public key and takes its lock within the lock retry window, pausing between tries on the clock.
     ///
     /// # Errors
-    /// `NameInUse::Here` when another holder keeps the lock past the window; `SidecarInvalid` for a key file that cannot be used.
+    /// `Held` when another holder keeps the lock past the window; `Unusable` for a key file that cannot be used.
     pub async fn hold_key(
         &self,
         name: &Handle,
         public_key: &PublicKey,
         clock: &dyn MonotonicTime,
-    ) -> Result<HeldSidecar, RefusedJoin> {
+    ) -> Result<HeldSidecar, MemberRefused> {
         let key_file = self.directories.card_sidecar_file(&self.network, name);
         sidecar::claim(&key_file, public_key.as_bytes(), clock)
             .await
             .map_err(|refusal| self.claim_refusal(&refusal))
     }
 
-    /// The refusal of a key file that could not be claimed: `name_in_use` for a lock still taken, `sidecar_invalid` for anything else.
-    fn claim_refusal(&self, refusal: &SidecarError) -> RefusedJoin {
+    /// The refusal of a key file that could not be claimed, one whose lock is still taken told from the rest.
+    fn claim_refusal(&self, refusal: &SidecarError) -> MemberRefused {
         match refusal {
-            SidecarError::CardHeld => NameInUse::Here(KeySource::NotHanded).into(),
-            SidecarError::Invalid(_) | SidecarError::Io(_) => NoMember::SidecarInvalid {
-                doctor: self.doctor_command(),
-            }
-            .into(),
+            SidecarError::CardHeld => MemberRefused::Held,
+            SidecarError::Invalid(_) | SidecarError::Io(_) => self.unusable(),
         }
     }
 
     /// The card in the name's file, refused as `kept_key` says.
-    fn read_card(&self, name: &Handle) -> Result<Card, NoMember> {
+    fn read_card(&self, name: &Handle) -> Result<Card, MemberRefused> {
         let card_file = self.directories.card_file(&self.network, name);
         let text = self.filesystem.read_text(&card_file).map_err(|unread| {
             if unread.kind() == io::ErrorKind::NotFound {
                 self.why_no_card_is_found(name)
             } else {
                 self.why_the_cards_are_out_of_reach(name)
-                    .unwrap_or_else(|| self.card_invalid())
+                    .unwrap_or_else(|| self.unusable())
             }
         })?;
-        text.parse().map_err(|_invalid| self.card_invalid())
+        text.parse().map_err(|_invalid| self.unusable())
     }
 
-    /// `card_invalid` for a card of the network.
-    fn card_invalid(&self) -> NoMember {
-        NoMember::CardInvalid {
+    /// The refusal of a card or of a key beside it that is none.
+    fn unusable(&self) -> MemberRefused {
+        MemberRefused::Unusable {
             doctor: self.doctor_command(),
         }
     }
 
     /// What a session is told of a name without a card: which directory keeps cards from being read or made, or, where none does, that no card here has that name and which have one near it.
-    fn why_no_card_is_found(&self, name: &Handle) -> NoMember {
+    fn why_no_card_is_found(&self, name: &Handle) -> MemberRefused {
         self.why_the_cards_are_out_of_reach(name)
             .or_else(|| self.why_the_disk_takes_no_card(name))
-            .unwrap_or_else(|| NoMember::NameUnknown {
+            .unwrap_or_else(|| MemberRefused::NameUnknown {
                 name: name.clone(),
                 near: self.names_near(name),
             })
@@ -195,30 +188,29 @@ impl CardFiles {
     }
 
     /// The closed directory that keeps the cards from being read, none where they can be read or fail to for another cause.
-    fn why_the_cards_are_out_of_reach(&self, name: &Handle) -> Option<NoMember> {
+    fn why_the_cards_are_out_of_reach(&self, name: &Handle) -> Option<MemberRefused> {
         card_files_in(&self.directories, &self.network, &self.filesystem)
             .err()
             .filter(RegistryFailure::is_of_a_closed_directory)
-            .map(|closed| NoMember::CardsOutOfReach {
+            .map(|closed| MemberRefused::CardsOutOfReach {
                 name: name.clone(),
                 kept_away: CardsKeptAway::of(
                     closed.to_string(),
                     &closed.path,
                     &closed.source,
-                    &self.directories,
                     &self.filesystem,
                 ),
             })
     }
 
     /// The directory that keeps a card of the name from being made, none where one can be made or none is tried, or where the directory is refused as one not private to the user.
-    fn why_the_disk_takes_no_card(&self, name: &Handle) -> Option<NoMember> {
+    fn why_the_disk_takes_no_card(&self, name: &Handle) -> Option<MemberRefused> {
         trial_of_a_card(&self.directories, &self.filesystem, &self.network, |seed| {
             (self.fill_seed)(seed);
         })?
         .err()
-        .and_then(|failure| failure.kept_away(&self.directories, &self.filesystem))
-        .map(|kept_away| NoMember::CardsOutOfReach {
+        .and_then(|failure| failure.kept_away(&self.filesystem))
+        .map(|kept_away| MemberRefused::CardsOutOfReach {
             name: name.clone(),
             kept_away,
         })
@@ -234,7 +226,7 @@ pub struct RegistryFailure {
 
 impl RegistryFailure {
     /// The failed read of the network's cards directory.
-    fn of(directories: &Directories, network: &Handle, source: io::Error) -> Self {
+    fn of(directories: &KeptDirectories, network: &Handle, source: io::Error) -> Self {
         Self {
             path: directories.cards_directory(network),
             source,
@@ -260,7 +252,7 @@ impl fmt::Display for RegistryFailure {
 
 /// The card files of the network's registry, none when its directory does not exist, a failure when it cannot be read.
 fn card_files_in(
-    directories: &Directories,
+    directories: &KeptDirectories,
     network: &Handle,
     registry: &(dyn CardRegistryReader + Send + Sync),
 ) -> Result<Vec<PathBuf>, RegistryFailure> {
@@ -273,7 +265,7 @@ fn card_files_in(
 /// # Errors
 /// `RegistryFailure` when the registry's directory exists and cannot be read.
 pub fn registry_keys(
-    directories: &Directories,
+    directories: &KeptDirectories,
     network: &Handle,
     registry: &(dyn CardRegistryReader + Send + Sync),
 ) -> Result<Vec<PublicKey>, RegistryFailure> {

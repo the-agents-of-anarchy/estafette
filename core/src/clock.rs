@@ -25,7 +25,7 @@ const STANDS_ASLEEP: ClockId = ClockId::CLOCK_MONOTONIC;
 const SLEEP_LOOK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Milliseconds in a second, the one conversion between the clocks' seconds and milliseconds.
-pub(crate) const MILLIS_PER_SECOND: u64 = 1000;
+pub const MILLIS_PER_SECOND: u64 = 1000;
 
 /// An instant of the world's time, which runs on while the machine sleeps and which nobody can set, kept apart from the readings of a clock that a sleep stops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -38,23 +38,16 @@ impl WorldInstant {
     }
 
     /// The instant a span after this one, or this one past the clock's range.
-    pub(crate) fn later_by(self, span: Duration) -> Self {
+    #[must_use]
+    pub fn later_by(self, span: Duration) -> Self {
         Self(later_by(self.0, span))
     }
 
     /// What a clock that has missed the sleeps given reads at this instant, when the machine sleeps no more until then.
-    pub(crate) fn reading_after(self, slept: Duration) -> Instant {
+    #[must_use]
+    pub fn reading_after(self, slept: Duration) -> Instant {
         self.0.checked_sub(slept).unwrap_or(self.0)
     }
-}
-
-/// A clock for a wait that holds its thread, read for the instant now and paused on.
-pub trait BlockingClock {
-    /// The instant the clock reads now.
-    fn now(&self) -> std::time::Instant;
-
-    /// Holds the thread for the span.
-    fn pause(&self, span: Duration);
 }
 
 /// A monotonic clock, read for the instant now and waited on until it reads a deadline.
@@ -79,20 +72,6 @@ pub trait MonotonicTime: Send + Sync {
 
 /// The runtime's own clock, read with the runtime's `Instant::now` and waited on with the runtime's timer, both of which miss the machine's sleeps; the world's time adds them. A wait on it ends in time beside work in the same task that always has more to do and leaves nothing of the task's budget.
 pub struct RuntimeClock;
-
-/// The system's monotonic clock, for a wait that holds its thread.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ThreadClock;
-
-impl BlockingClock for ThreadClock {
-    fn now(&self) -> std::time::Instant {
-        std::time::Instant::now()
-    }
-
-    fn pause(&self, span: Duration) {
-        std::thread::sleep(span);
-    }
-}
 
 impl MonotonicTime for RuntimeClock {
     fn now(&self) -> Instant {
@@ -144,12 +123,13 @@ async fn reached_over_sleeps(deadline: WorldInstant, slept: impl Fn() -> Duratio
 pub type MonotonicClock = Arc<dyn MonotonicTime>;
 
 /// The instant a span after `at`, or `at` itself past the clock's range.
-pub(crate) fn later_by(at: Instant, span: Duration) -> Instant {
+#[must_use]
+pub fn later_by(at: Instant, span: Duration) -> Instant {
     at.checked_add(span).unwrap_or(at)
 }
 
 /// Waits until the clock reads the span past its reading now.
-pub(crate) async fn paused_for(clock: &dyn MonotonicTime, span: Duration) {
+pub async fn paused_for(clock: &dyn MonotonicTime, span: Duration) {
     clock.reached(later_by(clock.now(), span)).await;
 }
 

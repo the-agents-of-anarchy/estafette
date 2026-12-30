@@ -1,46 +1,30 @@
 use std::fmt;
-use std::io::{self, Write};
+use std::io;
 use std::net::IpAddr;
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
-use iroh::{PublicKey, RelayUrl, SecretKey, Signature};
+use iroh::{PublicKey, SecretKey, Signature};
 
 use super::debug::DebugArgs;
-use super::handed::{
-    HandedNetwork, INVITATION_VARIABLE, NetworkSources, OWNER_KEY_VARIABLE, handed_network,
-    handed_owner_key,
-};
+use super::guide::as_the_guide_shows;
+use super::handed_invitation::configured_host;
 use super::infra::{
     BEHIND_PROXY_SUMMARY, CERTIFYING_PLACE, DOMAIN_PLACEHOLDER, HostNetwork, HostToServe,
-    NETWORK_PLACEHOLDER, RelayDomain, RelayDomainRefused, behind_proxy_long_help,
+    InfrastructureFilesystem, NETWORK_PLACEHOLDER, RelayDomain, behind_proxy_long_help,
     parse_relay_domain, proxy_port_parser, start_from_the_hosts_files,
 };
-use super::lines::add_host_command;
-use super::network::{
-    Failure, GUIDE_ADDRESS, NetworkCommandError, NetworkFilesystem, as_the_guide_shows,
-    configured_host, create_parent_directory, invitation_naming_every_host, io_failure,
-    left_behind_of, needing_the_network_too,
-};
-use crate::config::{
-    COMMAND_LOCK_WAIT, ConfigError, Host, NetworkConfig, NetworkIdentity, host_relay_url,
-};
-use crate::crypto::{
-    HostKeySeed, KEY_LEN, parse_host_certificate, render_host_certificate, sign_host_certificate,
-    verify_host_certificate,
-};
+use crate::config::{NetworkConfig, host_relay_url};
+use crate::crypto::{parse_host_certificate, render_host_certificate, verify_host_certificate};
 use crate::dirs::{Directories, host_certificate_file_name, host_key_file_name};
-use crate::event::{LOSS_OF_AN_UNRECORDED_LINE, LeftToDo, ProcessEvent, write_run_record};
 use crate::handle::Handle;
-use crate::invite::{InviteError, parse_with_prefix, render_with_prefix};
-use crate::keys::{
-    generate_secret_key, parse_secret_key, render_network_secret, render_public_key,
-    render_secret_key,
-};
-use crate::program::network_command;
+use crate::invite::{InviteError, parse_with_prefix};
+use crate::keys::{parse_secret_key, render_network_secret, render_public_key, render_secret_key};
+use crate::program::{join_network_command, network_command};
 use crate::session_start::{NetworkKeeping, SessionNetwork};
-use crate::wire::{HostSetup, SignatureBytes, WirePublicKey};
+use crate::wire::HostSetup;
+use estafette_private_entry::LeftBehind;
 pub use estafette_trace::HOST_SETUP_VARIABLE;
 use estafette_trace::SETUP_LINE_PREFIX;
 
@@ -63,13 +47,18 @@ pub enum PreparedHostCommand {
     },
 }
 
+/// What running prepare-host again does where no file names the host it prepared.
+pub const LOSS_OF_AN_UNRECORDED_LINE: &str = "the same command prints another line, and a second line for one domain makes a second host that takes the first one's members";
+
 /// Where the setup line of a prepared host goes.
-fn place_of_a_setup_line() -> String {
+#[must_use]
+pub fn place_of_a_setup_line() -> String {
     format!("where the host is to start, {}", as_the_guide_shows())
 }
 
 /// What the help says of keeping a setup line and of what a lost one costs.
-fn keeping_a_setup_line() -> String {
+#[must_use]
+pub fn keeping_a_setup_line() -> String {
     format!(
         "keep a copy where you keep passwords. Once the host has run, it also starts from its own files. {}. Where the network's file names the host, a lost line cannot be made again, and without those files the host needs another domain; where prepare-host ran without that file, {LOSS_OF_AN_UNRECORDED_LINE}",
         needing_the_network_too()
@@ -85,253 +74,6 @@ fn run_prepared_host_long_about() -> String {
     )
 }
 
-/// The long help of the prepare-host command.
-pub(super) fn prepare_host_long_about() -> String {
-    format!(
-        "Make a new host and add it to a network.\n\nReads: the network configuration file and the owner key file, and where one is missing the variable that stands for it: {INVITATION_VARIABLE} holds the invitation and {OWNER_KEY_VARIABLE} the line `network show-owner-key` prints. A file that stands wins.\nProduces: the configuration file, where one stands, rewritten with the host, whose relay is https://<domain>/, and one line on stdout, the setup line; the run record on stderr. When the line cannot be written, the host is taken out of the file again. The host's key is written nowhere on this machine.\nWhoever reads the line is the host and holds the network's secret. It is shown once. Put it in {HOST_SETUP_VARIABLE} {}, and {}.\nRefuses: a network with neither a configuration file here nor an invitation; a network with neither an owner key file here nor an owner key line; a variable that cannot be read or differs from its file; an owner key that is not the network's; a domain whose relay the network's file already names; a domain that ends in a dot. A domain {RelayDomainRefused}.",
-        place_of_a_setup_line(),
-        keeping_a_setup_line()
-    )
-}
-
-/// A host added to the network's file whose setup line is yet to be written out.
-pub(super) struct AddedHost {
-    config_file: PathBuf,
-    network_of_file: NetworkIdentity,
-    id: WirePublicKey,
-    relay: RelayUrl,
-}
-
-impl AddedHost {
-    /// Takes the host out of the network's file and returns why its line was not written, naming the file when it still holds the host, or saying that no file of the network stands there.
-    fn taken_back_after(
-        self,
-        unwritten: io::Error,
-        filesystem: &impl NetworkFilesystem,
-    ) -> Failure {
-        match self.remove_from_the_file(filesystem) {
-            Ok(()) => Failure::SetupLineNotWritten {
-                source: unwritten,
-                kept: None,
-            },
-            Err(refusal) if refusal.finds_no_own_file() => {
-                Failure::SetupLineNotWrittenBesideNoOwnFile {
-                    source: unwritten,
-                    relay: self.relay,
-                    refusal,
-                }
-            }
-            Err(refusal) => Failure::SetupLineNotWritten {
-                source: unwritten,
-                kept: Some(KeptHost {
-                    relay: self.relay,
-                    config_file: self.config_file,
-                    refusal,
-                }),
-            },
-        }
-    }
-
-    /// Rewrites the network's file without the host.
-    fn remove_from_the_file(&self, filesystem: &impl NetworkFilesystem) -> Result<(), ConfigError> {
-        self.network_of_file
-            .replace_standing_file(
-                filesystem,
-                &self.config_file,
-                COMMAND_LOCK_WAIT,
-                |standing| {
-                    let mut hosts = standing.hosts.clone();
-                    hosts.retain(|host| host.id != self.id);
-                    Some(hosts)
-                },
-            )
-            .map(drop)
-    }
-}
-
-/// A host whose setup line was never written and which the network's file still names.
-#[derive(Debug)]
-pub(super) struct KeptHost {
-    pub(super) relay: RelayUrl,
-    pub(super) config_file: PathBuf,
-    pub(super) refusal: ConfigError,
-}
-
-/// Writes the setup line to `result`, taking the added host out of the network's file when the line cannot be written.
-pub(super) fn write_setup_line(
-    setup: &HostSetup,
-    added: Option<AddedHost>,
-    filesystem: &impl NetworkFilesystem,
-    result: &mut impl Write,
-) -> Result<(), Failure> {
-    render_with_prefix(SETUP_LINE_PREFIX, setup)
-        .map_err(io::Error::other)
-        .and_then(|line| writeln!(result, "{line}").and_then(|()| result.flush()))
-        .map_err(|unwritten| match added {
-            Some(added) => added.taken_back_after(unwritten, filesystem),
-            None => Failure::SetupLineNotWritten {
-                source: unwritten,
-                kept: None,
-            },
-        })
-}
-
-/// What is left to do for the host of the setup line, which the network's file here names where it was added.
-pub(super) fn left_to_do_for(
-    network: &Handle,
-    setup: &HostSetup,
-    added: Option<&AddedHost>,
-) -> LeftToDo {
-    if added.is_none() {
-        LeftToDo::AddItWhereTheNetworkWasMade {
-            adding_command: add_host_command(network),
-        }
-    } else if setup.hosts.is_empty() {
-        LeftToDo::StepsToASecondMachine {
-            guide: GUIDE_ADDRESS,
-        }
-    } else {
-        LeftToDo::Nothing
-    }
-}
-
-/// Writes to the run record who the setup line makes a host, where the line goes and what is left to do.
-pub(super) fn record_prepared_host(
-    network: &Handle,
-    domain: &RelayDomain,
-    left_to_do: LeftToDo,
-    record: &mut impl Write,
-) -> Result<(), Failure> {
-    write_run_record(
-        record,
-        &ProcessEvent::HostPrepared {
-            network: network.clone(),
-            relay: domain.url().clone(),
-            variable: HOST_SETUP_VARIABLE,
-            place: place_of_a_setup_line(),
-            left_to_do,
-        }
-        .into(),
-    )
-    .map_err(Failure::Output)
-}
-
-/// Why the domain of a new host is refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum NewHostDomainRefused {
-    EndsInADot,
-    NoRelayDomain(RelayDomainRefused),
-}
-
-impl fmt::Display for NewHostDomainRefused {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EndsInADot => formatter
-                .write_str("must not end in a dot: the name with and without it is one host"),
-            Self::NoRelayDomain(refusal) => write!(formatter, "{refusal}"),
-        }
-    }
-}
-
-impl std::error::Error for NewHostDomainRefused {}
-
-/// Reads the domain of a new host: a relay domain that does not end in a dot.
-pub(super) fn parse_new_host_domain(text: &str) -> Result<RelayDomain, NewHostDomainRefused> {
-    if text.ends_with('.') {
-        return Err(NewHostDomainRefused::EndsInADot);
-    }
-    parse_relay_domain(text).map_err(NewHostDomainRefused::NoRelayDomain)
-}
-
-/// Makes a key for a new host of the domain and certifies it with the owner key, adding the host to the network's file where one stands, and returns what the host starts from and the host as added.
-pub(super) fn add_prepared_host(
-    network: &Handle,
-    domain: &RelayDomain,
-    sources: &NetworkSources<'_>,
-    filesystem: &impl NetworkFilesystem,
-    fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
-    now_unix_seconds: u64,
-) -> Result<(HostSetup, Option<AddedHost>), Failure> {
-    let directories = sources.directories;
-    let HandedNetwork {
-        config_file,
-        mut config,
-        stands,
-    } = handed_network(
-        network,
-        directories,
-        filesystem,
-        sources.handed.invitation.as_ref(),
-    )?;
-    refuse_named_relay(network, &config, domain)?;
-    let (owner, origin) = handed_owner_key(
-        network,
-        directories,
-        filesystem,
-        sources.handed.owner_key.as_deref(),
-    )?;
-    let mut others = invitation_naming_every_host(network, &config, &config_file)?;
-    if WirePublicKey::from(owner.public()) != others.owner {
-        return Err(Failure::OwnerKeyOfAnotherNetwork {
-            network: network.clone(),
-            origin,
-        });
-    }
-    let key = generate_secret_key(fill_from_secure_source);
-    let added = if stands {
-        let id = WirePublicKey::from(key.public());
-        config.hosts.push(Host::configured(id, domain.wire_url()));
-        let saved = config.rewrite(
-            filesystem,
-            &config_file,
-            now_unix_seconds,
-            COMMAND_LOCK_WAIT,
-        )?;
-        others
-            .hosts
-            .retain(|other| saved.hosts.iter().any(|kept| kept.id == other.id));
-        Some(AddedHost {
-            config_file,
-            network_of_file: saved.identity(),
-            id,
-            relay: domain.url().clone(),
-        })
-    } else {
-        None
-    };
-    let setup = HostSetup {
-        v: others.v,
-        network: others.network,
-        secret: others.secret,
-        owner: others.owner,
-        hosts: others.hosts,
-        domain: domain.name().to_owned(),
-        key: HostKeySeed::from_bytes(key.to_bytes()),
-        certificate: SignatureBytes(sign_host_certificate(&owner, &key.public()).to_bytes()),
-    };
-    Ok((setup, added))
-}
-
-/// Refuses a domain whose relay a host of the network already has.
-fn refuse_named_relay(
-    network: &Handle,
-    config: &NetworkConfig,
-    domain: &RelayDomain,
-) -> Result<(), Failure> {
-    let is_named = config
-        .hosts
-        .iter()
-        .any(|host| host_relay_url(&host.relay).as_ref() == Some(domain.url()));
-    if is_named {
-        Err(Failure::RelayAlreadyNamed {
-            network: network.clone(),
-            domain: domain.clone(),
-        })
-    } else {
-        Ok(())
-    }
-}
-
 /// What a setup line gives the machine that is to be a host.
 pub struct PreparedHost {
     network: Handle,
@@ -343,7 +85,7 @@ pub struct PreparedHost {
 
 impl PreparedHost {
     /// Refuses a standing file of a host whose text is another host's.
-    fn require_own(&self, file: HostFile, path: &Path, text: &str) -> Result<(), Failure> {
+    fn require_own(&self, file: HostFile, path: &Path, text: &str) -> Result<(), HostNotPlaced> {
         let is_own = match file {
             HostFile::Key => parse_secret_key(text)
                 .is_ok_and(|standing| standing.to_bytes() == self.key.to_bytes()),
@@ -352,7 +94,7 @@ impl PreparedHost {
         if is_own {
             Ok(())
         } else {
-            Err(Failure::AnotherHostStands(AnotherHostStands {
+            Err(HostNotPlaced::AnotherHostStands(AnotherHostStands {
                 network: self.network.clone(),
                 differing: file,
                 path: path.to_owned(),
@@ -515,13 +257,13 @@ impl HostWithItsFiles {
 ///
 /// # Errors
 ///
-/// Returns [`NetworkCommandError`] naming a standing file that holds another value than the line, in which case nothing is written, or a file that could not be read or written.
+/// Returns [`HostNotPlaced`] naming a standing file that holds another value than the line, in which case nothing is written, or a file that could not be read or written.
 pub fn write_host_files(
     prepared: PreparedHost,
     directories: &Directories,
-    filesystem: &impl NetworkFilesystem,
-) -> Result<HostWithItsFiles, NetworkCommandError> {
-    place_host_files(&prepared, directories, filesystem).map_err(NetworkCommandError)?;
+    filesystem: &impl InfrastructureFilesystem,
+) -> Result<HostWithItsFiles, HostNotPlaced> {
+    place_host_files(&prepared, directories, filesystem)?;
     Ok(HostWithItsFiles(prepared))
 }
 
@@ -529,8 +271,8 @@ pub fn write_host_files(
 fn place_host_files(
     prepared: &PreparedHost,
     directories: &Directories,
-    filesystem: &impl NetworkFilesystem,
-) -> Result<(), Failure> {
+    filesystem: &impl InfrastructureFilesystem,
+) -> Result<(), HostNotPlaced> {
     let mut missing = Vec::new();
     for file in [HostFile::Key, HostFile::Certificate] {
         let path = file.path(&prepared.network, directories);
@@ -552,13 +294,13 @@ fn place_host_files(
 fn write_unless_another_start_did(
     path: &Path,
     contents: &str,
-    filesystem: &impl NetworkFilesystem,
-) -> Result<Option<String>, Failure> {
-    create_parent_directory(filesystem, path)?;
+    filesystem: &impl InfrastructureFilesystem,
+) -> Result<Option<String>, HostNotPlaced> {
+    make_directory_of(path, filesystem)?;
     match filesystem.create_new_owner_only_file(path, contents) {
         Ok(()) => Ok(None),
-        Err(source) if source.kind() == io::ErrorKind::AlreadyExists => left_behind_of(source)
-            .map_or_else(
+        Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {
+            LeftBehind::carried_by(source).map_or_else(
                 || {
                     filesystem
                         .read_text(path)
@@ -566,7 +308,8 @@ fn write_unless_another_start_did(
                         .map_err(io_failure(path))
                 },
                 |left_behind| Err(io_failure(path)(io::Error::other(left_behind.sentence()))),
-            ),
+            )
+        }
         Err(source) => Err(io_failure(path)(source)),
     }
 }
@@ -576,7 +319,7 @@ const WHERE_NOTHING_STANDS: &str = "on another server or with an empty volume";
 
 /// Another host than the setup line's, which stands on this machine under the name of the line's network.
 #[derive(Debug)]
-pub(super) struct AnotherHostStands {
+pub struct AnotherHostStands {
     network: Handle,
     differing: HostFile,
     path: PathBuf,
@@ -603,7 +346,7 @@ impl fmt::Display for AnotherHostStands {
 
 /// A file of a standing host that a setup line is compared with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum HostFile {
+pub enum HostFile {
     Key,
     Certificate,
 }
@@ -640,8 +383,8 @@ impl HostFile {
 /// The text of the file at the path, none where no file stands.
 fn standing_text(
     path: &Path,
-    filesystem: &impl NetworkFilesystem,
-) -> Result<Option<String>, Failure> {
+    filesystem: &impl InfrastructureFilesystem,
+) -> Result<Option<String>, HostNotPlaced> {
     match filesystem.read_text(path) {
         Ok(text) => Ok(Some(text)),
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -649,19 +392,63 @@ fn standing_text(
     }
 }
 
+/// What a host that starts from its own files needs beside them, as a sentence without its period.
+#[must_use]
+pub fn needing_the_network_too() -> String {
+    format!(
+        "Those are its key and its certificate, so where the network has no file there, first join it with {}",
+        join_network_command()
+    )
+}
+
+/// The private directory that holds the file, made where it is missing.
+fn make_directory_of(
+    file: &Path,
+    filesystem: &impl InfrastructureFilesystem,
+) -> Result<(), HostNotPlaced> {
+    file.parent().map_or(Ok(()), |parent| {
+        filesystem
+            .create_private_directory(parent)
+            .map_err(io_failure(parent))
+    })
+}
+
+/// Turns an I/O error into the failure naming the path.
+fn io_failure(path: &Path) -> impl FnOnce(io::Error) -> HostNotPlaced {
+    |source| HostNotPlaced::Io {
+        path: path.to_owned(),
+        source,
+    }
+}
+
+/// Why the key and the certificate of a prepared host are not at their places, stated for whoever started it.
+#[derive(Debug)]
+pub enum HostNotPlaced {
+    AnotherHostStands(AnotherHostStands),
+    Io { path: PathBuf, source: io::Error },
+}
+
+impl fmt::Display for HostNotPlaced {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AnotherHostStands(standing) => write!(formatter, "{standing}"),
+            Self::Io { path, source } => write!(formatter, "{}: {source}", path.display()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::cell::OnceCell;
+    use std::sync::OnceLock;
 
     use super::*;
-    use crate::clock::{BlockingClock, ThreadClock};
-    use crate::config::{OwnNetworkText, StandingNetworkFiles};
-    use crate::crypto::NetworkSecret;
+    use crate::crypto::{HostKeySeed, KEY_LEN, NetworkSecret, sign_host_certificate};
+    use crate::dirs::DirectoryFilesystem;
     use crate::dirs::scratch::scratch_environment;
-    use crate::dirs::{CardsDirectoryOverride, DirectoryFilesystem, FileTextReader};
+    use crate::invite::render_with_prefix;
     use crate::secret_leak_forms::{SECRET_DEBUG_CASES, text_forms_of};
     use crate::seeded_draws::Draws;
-    use crate::wire::{HostAddr, Version, WireRelayUrl};
+    use crate::wire::{HostAddr, SignatureBytes, Version, WirePublicKey, WireRelayUrl};
     use estafette_private_entry::{numbered_temporary_path, with_cleanup_outcome};
 
     /// A setup whose certificate the owner made for its key, naming one other host.
@@ -687,8 +474,8 @@ mod tests {
 
     /// A disk with no file at the start, where each write of a new file ends as `write_new` says and a read finds the text that `written_meanwhile` holds by then.
     struct ContestedDisk<'a> {
-        write_new: &'a dyn Fn(&Path) -> io::Result<()>,
-        written_meanwhile: &'a OnceCell<String>,
+        write_new: &'a (dyn Fn(&Path) -> io::Result<()> + Sync),
+        written_meanwhile: &'a OnceLock<String>,
     }
 
     impl DirectoryFilesystem for ContestedDisk<'_> {
@@ -699,13 +486,9 @@ mod tests {
         fn user_id(&self) -> u32 {
             1000
         }
-
-        fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
-            Ok(path.to_path_buf())
-        }
     }
 
-    impl FileTextReader for ContestedDisk<'_> {
+    impl InfrastructureFilesystem for ContestedDisk<'_> {
         fn read_text(&self, _path: &Path) -> io::Result<String> {
             self.written_meanwhile
                 .get()
@@ -713,39 +496,16 @@ mod tests {
                 .ok_or_else(|| io::ErrorKind::NotFound.into())
         }
 
-        fn path_exists(&self, _path: &Path) -> io::Result<bool> {
-            Ok(self.written_meanwhile.get().is_some())
-        }
-    }
-
-    impl StandingNetworkFiles for ContestedDisk<'_> {
-        type Lock = ();
-
-        fn lock_clock(&self) -> &dyn BlockingClock {
-            &ThreadClock
-        }
-
-        fn try_lock_network_file(&self, _config_file: &Path) -> io::Result<Option<()>> {
-            Ok(Some(()))
-        }
-
-        fn replace_file(
-            &self,
-            _path: &Path,
-            _replacement: &OwnNetworkText,
-            _locked: &(),
-        ) -> io::Result<bool> {
-            Err(io::ErrorKind::PermissionDenied.into())
-        }
-    }
-
-    impl NetworkFilesystem for ContestedDisk<'_> {
         fn create_new_owner_only_file(&self, path: &Path, _contents: &str) -> io::Result<()> {
             (self.write_new)(path)
         }
 
-        fn remove_file(&self, _path: &Path) -> io::Result<()> {
+        fn replace_owner_only_file(&self, _path: &Path, _contents: &str) -> io::Result<()> {
             Err(io::ErrorKind::PermissionDenied.into())
+        }
+
+        fn require_absent_or_private_directory(&self, _path: &Path) -> io::Result<()> {
+            Ok(())
         }
     }
 
@@ -755,9 +515,8 @@ mod tests {
             scratch_environment(Path::new("/scratch")),
             &ContestedDisk {
                 write_new: &|_path| Ok(()),
-                written_meanwhile: &OnceCell::new(),
+                written_meanwhile: &OnceLock::new(),
             },
-            CardsDirectoryOverride::NotOffered,
         )
         .unwrap()
     }
@@ -785,7 +544,7 @@ mod tests {
                     Err(io::ErrorKind::PermissionDenied.into()),
                 ))
             },
-            written_meanwhile: &OnceCell::new(),
+            written_meanwhile: &OnceLock::new(),
         });
 
         assert_eq!(
@@ -802,7 +561,7 @@ mod tests {
     fn host_from_one_line_decision_6_another_host_made_between_the_look_and_the_write_is_refused() {
         let network: Handle = "acme".parse().unwrap();
         let key_file = directories().infrastructure_key_file(&network);
-        let written_meanwhile = OnceCell::new();
+        let written_meanwhile = OnceLock::new();
 
         let refusal = refusal_on(&ContestedDisk {
             write_new: &|_path| {

@@ -26,6 +26,9 @@ mod mcp_session;
 #[path = "../../../core/tests/common/name_in_use.rs"]
 mod name_in_use;
 #[cfg(test)]
+#[path = "../../../core/tests/common/network_in_file.rs"]
+mod network_in_file;
+#[cfg(test)]
 #[path = "../../../core/tests/common/printed_core_limit.rs"]
 mod printed_core_limit;
 #[cfg(test)]
@@ -200,7 +203,7 @@ mod the_keeper {
 
         /// The network `local` as its file here has it.
         fn local_network(&self) -> NetworkConfig {
-            NetworkConfig::load(&self.network_file("local")).unwrap()
+            crate::network_in_file::network_in_file(&self.network_file("local"))
         }
 
         /// Puts a mistake into the file of the network `local`, in the line of its secret.

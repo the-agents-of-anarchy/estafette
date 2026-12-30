@@ -15,9 +15,9 @@ use tokio::sync::Notify;
 use tokio::task::{JoinHandle, spawn_blocking};
 
 use crate::argument_shown::path_shown_in_a_refusal;
-use crate::card::{DESCRIPTION_FIELD, OWN_PUBLIC_MAX_BYTES, PublicMapping};
 use crate::clock::MonotonicTime;
 use crate::local_time::local_time_text;
+use crate::public_mapping::{DESCRIPTION_FIELD, OWN_PUBLIC_MAX_BYTES, PublicMapping};
 use crate::waited_reading::{not_read_in_time, read_in_time};
 
 /// The field of the public mapping that holds what follows the first line of a card.
@@ -545,8 +545,8 @@ pub(crate) mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::card::tests::{SPEC_OWN_PUBLIC_CAP_BYTES, SPEC_PUBLIC_CAP_BYTES};
     use crate::clock::RuntimeClock;
+    use crate::public_mapping::tests::{SPEC_OWN_PUBLIC_CAP_BYTES, SPEC_PUBLIC_CAP_BYTES};
     use crate::test_clocks::StandingClock;
     use crate::test_waits::{
         FIFO_WORK_ENDS_WITHIN, FifoWithNoWriter, OrFailTheTest, answered_within,
@@ -744,7 +744,8 @@ pub(crate) mod tests {
         let directory = CardDirectory::new("pipe");
         let path = directory.path(CARD_NAME);
         let pipe = FifoWithNoWriter::made("card");
-        pipe.moved_to(&path);
+        fs::rename(pipe.path(), &path).unwrap();
+        std::os::unix::fs::symlink(&path, pipe.path()).unwrap();
         let looked_at = path.clone();
 
         let linked = ended_on_a_thread_within(

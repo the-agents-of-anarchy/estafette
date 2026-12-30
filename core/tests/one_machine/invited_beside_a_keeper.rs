@@ -1,6 +1,5 @@
 //! A session that is handed an invitation and names a keeper too, whose invitation names a host that is gone: section 1 of spec/what-estafette-is-handed.md, through the shipped binaries.
 
-use estafette::config::NetworkConfig;
 use estafette::invite::render_invitation;
 use estafette::keys::{parse_network_secret, parse_public_key};
 use estafette::wire::{HostAddr, Invitation, Version, WirePublicKey, WireRelayUrl};
@@ -11,15 +10,16 @@ use crate::local_network::{AMY, BOB, LocalNetwork, NETWORK};
 use crate::mcp_server::{PRESENCE_WAIT, call_succeeded, here};
 use crate::message_body::BODY;
 use crate::real_keeper::real_keeper;
+use crate::scratch_machine::network_in_file::network_in_file;
 use crate::way_out_through_a_web_proxy::{DEAD_RELAY, NetworkBehindAWebProxy};
 
 /// The invitation to the network from before its living host, which names one that is gone.
 fn invitation_that_names_a_host_that_is_gone(network: &LocalNetwork) -> String {
     let file = network
         .machine()
-        .directories()
+        .kept_files()
         .network_config_file(&NETWORK.parse().unwrap());
-    let kept = NetworkConfig::load(&file).unwrap();
+    let kept = network_in_file(&file);
     render_invitation(&Invitation {
         v: Version::CURRENT,
         network: NETWORK.to_owned(),

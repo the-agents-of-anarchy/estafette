@@ -1673,7 +1673,7 @@ mod tests {
     /// The host of `HOST_SEED` in the network's text that a keeper keeps at the path.
     fn kept_host(kept: &std::path::Path) -> Option<Host> {
         let id = crate::wire::WirePublicKey::from(secret_key(HOST_SEED).public());
-        NetworkConfig::from_read(kept, std::fs::read_to_string(kept))
+        NetworkConfig::of_text(kept, &std::fs::read_to_string(kept).unwrap())
             .ok()?
             .hosts
             .into_iter()

@@ -6,17 +6,17 @@ use clap::Args;
 use clap::builder::{PathBufValueParser, TypedValueParser};
 use estafette_trace::require_path_without_a_secret_line;
 
-use super::handed::INVITATION_VARIABLE;
+use super::handed_invitation::{HandedInvitation, InvitationRefused};
 use super::infra::RUN_INFRASTRUCTURE_COMMAND;
 use super::lines::add_host_command;
-use super::network::{HandedInvitation, InvitationRefused, NameGiven};
 use crate::clock::MonotonicTime;
-use crate::config::{Host, InvitedHostsNotMoved, NetworkConfig, StandingHosts};
+use crate::config::{Host, InvitedHostsNotMoved, NetworkConfig};
 use crate::event::{Event, ExitStatus, ProcessEvent, RunRecord};
 use crate::handle::Handle;
 use crate::keeper::{KEEPER_FLAG, Keeper, KeeperRefusal, KeeperVerb};
 use crate::program::KEEPER;
 use crate::session_start::{NO_NETWORK_HANDED_OVER, NetworkKeeping, SessionNetwork};
+use estafette_trace::INVITATION_VARIABLE;
 
 /// Whose network a command works on, as its help says it.
 pub const WHICH_NETWORK: &str = "the network is the one that the invitation in `ESTAFETTE_INVITATION` names, else, with `--keeper`, the keeper's, who makes `local` where it keeps none";
@@ -172,7 +172,7 @@ impl NoNetworkHandedOver {
     #[must_use]
     pub const fn exit_status(&self) -> ExitStatus {
         match self {
-            Self::Invitation(refusal) => refusal.exit_status(),
+            Self::Invitation(_) => ExitStatus::UsageError,
             Self::ByNobody(_) | Self::Keeper(_) => ExitStatus::Failure,
         }
     }
@@ -214,7 +214,7 @@ impl HandedInvitation {
     ///
     /// Returns [`InvitationRefused`] where nobody can join by the invitation.
     pub fn network_handed_over(&self) -> Result<NetworkHandedOver, InvitationRefused> {
-        let invited = self.network(None, NameGiven::InTheVariable)?;
+        let invited = self.network()?;
         Ok(NetworkHandedOver {
             config: invited.config,
             by: HandedBy::TheInvitation(invited.network),
@@ -235,7 +235,7 @@ impl InvitedBesideAKeeper {
     ///
     /// Returns [`InvitationRefused`] where nobody can join by the invitation.
     pub fn by(invitation: &HandedInvitation, keeper: &Keeper) -> Result<Self, InvitationRefused> {
-        let invited = invitation.network(None, NameGiven::InTheVariable)?;
+        let invited = invitation.network()?;
         Ok(Self {
             name: invited.network.clone(),
             config: keeper.configuration_to_stay_in(invitation.told_to_a_keeper(invited)),
@@ -302,7 +302,6 @@ fn handed_over_by_both(
     let hosts_not_moved = (!at_two_relays.is_empty()).then(|| InvitedHostsNotMoved {
         variable: INVITATION_VARIABLE,
         network: name.clone(),
-        standing: StandingHosts::AtTheKeeper,
         hosts: at_two_relays,
         moving_command: add_host_command(&name),
     });

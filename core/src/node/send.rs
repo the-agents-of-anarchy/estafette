@@ -297,8 +297,6 @@ mod tests {
 
     use crate::clock::{MonotonicTime, later_by};
     use crate::crypto::CryptoError;
-    use crate::errors::CardsKeptAway;
-    use crate::errors::tests::doctor_beside_a_keeper;
     use crate::event::test_fixtures::ENCODE_FAILURE_ONE_BYTE_PAST_THE_WIRE_LIMIT;
     use crate::net::direct::tests::{SPEC_CONNECT_TIMEOUT, closed_within_the_documented_latency};
     use crate::net::direct::{ClientTimeouts, DirectClient, DirectServer};
@@ -1493,36 +1491,14 @@ mod tests {
     fn spec_3_10_a_refusal_reason_is_too_large_only_when_it_is_the_too_large_code() {
         let other_codes = [
             ErrorCode::NotJoined,
-            RefusedJoin::from(NoMember::NameUnknown {
-                name: "amy".parse().unwrap(),
-                near: Vec::new(),
-            })
-            .into(),
-            RefusedJoin::from(NoMember::CardsOutOfReach {
-                name: "amy".parse().unwrap(),
-                kept_away: CardsKeptAway {
-                    reason: String::new(),
-                    in_the_way: None,
-                    elsewhere: String::new(),
-                },
+            RefusedJoin::from(NoMember::RefusedByTheKeeper {
+                told: String::new(),
             })
             .into(),
             RefusedJoin::from(NameInUse::Here(KeySource::NotHanded)).into(),
             RefusedJoin::from(NameInUse::Here(KeySource::Handed)).into(),
-            RefusedJoin::from(NameInUse::WithoutAMember {
-                name: "amy".parse().unwrap(),
-            })
-            .into(),
-            RefusedJoin::from(NoMember::CardInvalid {
-                doctor: doctor_beside_a_keeper(),
-            })
-            .into(),
             RefusedJoin::from(NoMember::NotMade {
                 reason: String::new(),
-            })
-            .into(),
-            RefusedJoin::from(NoMember::SidecarInvalid {
-                doctor: doctor_beside_a_keeper(),
             })
             .into(),
             ErrorCode::NameUnknown,

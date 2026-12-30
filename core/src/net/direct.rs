@@ -2097,7 +2097,6 @@ pub(crate) mod tests {
     use tokio::time::timeout;
 
     use super::*;
-    use crate::card::tests::{SPEC_PUBLIC_CAP_BYTES, public_mapping_of_bytes};
     use crate::clock::{MonotonicTime, RuntimeClock, WorldInstant};
     use crate::crypto::{KEY_LEN, NetworkSecret};
     use crate::drawn_units::{CATCH_ALL_CASES, text_beside};
@@ -2108,6 +2107,7 @@ pub(crate) mod tests {
     use crate::net::placement::tests::card_with_ports_of_its_own;
     use crate::net::placement::{ChosenPlacement, EndpointPlacement};
     use crate::port_for_one_test::port_for_one_test;
+    use crate::public_mapping::tests::{SPEC_PUBLIC_CAP_BYTES, public_mapping_of_bytes};
     use crate::seeded_draws::Draws;
     use crate::stream_items::join_all;
     use crate::test_clocks::{LeapingClock, ShiftedClock, StandingClock, WAKE_ASKED_WAIT};

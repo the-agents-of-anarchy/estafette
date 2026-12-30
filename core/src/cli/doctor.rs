@@ -1,36 +1,17 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::fmt;
-use std::fs;
-use std::io::{self, Write};
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::io::Write;
 
 use iroh::{PublicKey, RelayUrl};
 
-use crate::cli::card_trial::trial_of_a_card;
-use crate::cli::cards::{
-    CardFailure, CardRegistryReader, NeededDirectory, ReadCard, card_files_of, card_making_command,
-    card_name_of, key_file_refusal, key_files_without_a_card_of, read_card_file,
-};
-use crate::cli::handed::INVITATION_VARIABLE;
+use crate::cli::checks::{DoctorError, ITEM_SEPARATOR, NamedCheck, Report, Verdict};
 use crate::cli::keeper::{
     HandedBy, InvitedBesideTheKept, NetworkHandedOver, NoNetworkHandedOver, WHICH_NETWORK,
 };
-use crate::cli::lines::tab_separated_line;
-use crate::cli::network::{
-    Failure, NetworkFilesystem, NetworkFound, NetworkNamed, WorkedOn, configured_networks,
-    names_of, names_owner, owner_key,
-};
 use crate::cli::observer::{self, Interruption, ObservationStart, ObserverEffects};
 use crate::clock::MonotonicTime;
-use crate::config::{ConfigError, Host, NetworkConfig};
-use crate::dirs::{
-    Directories, DirectoryFilesystem, OperatingSystemFilesystem, TrialFilesystem,
-    tells_of_a_closed_directory,
-};
+use crate::config::{Host, NetworkConfig};
 use crate::event::ExitStatus;
-use crate::handle::Handle;
 use crate::keeper::Keeper;
 use crate::keys::render_public_key;
 use crate::net::relay_check::{RelayCheck, answer_in_time, relay_failure};
@@ -38,18 +19,10 @@ use crate::net::way_to_relays::WayToRelays;
 use crate::node::known_host_addresses;
 use crate::program::{KEEPER, join_network_command};
 use crate::session_keys::{HandedKey, HandedKeyInvalid, MembersKept};
-use crate::sidecar::{CreationError, SEED_BYTES, SidecarError, claim, require_a_card_can_complete};
 use crate::stream_items::join_all;
-use estafette_private_entry::{OWNER_ONLY_FILE_MODE, PERMISSION_BITS_MASK, shell_word};
+use estafette_trace::INVITATION_VARIABLE;
 use estafette_trace::{KEY_VARIABLE, Variable};
 
-/// The permission bits by which others than its owner read a file.
-const READ_BITS_OF_GROUP_AND_OTHER: u32 = 0o044;
-const ITEM_SEPARATOR: &str = "; ";
-const PASSED_WORD: &str = "pass";
-const FAILED_WORD: &str = "fail";
-/// What a check says that asks for the cards where their directory cannot be read, as the check of the cards tells.
-const REGISTRY_UNREAD: &str = "the card registry cannot be read";
 /// What the peers check says when its observer saw no member, whether or not one it cannot reach is in the network.
 const NOBODY_ELSE_SEEN: &str =
     "nobody else was seen in the network: this passes once an agent has joined and can be reached";
@@ -107,137 +80,22 @@ impl KeysOfASession {
     }
 }
 
-/// The reads the doctor performs beyond the card registry, supplied by the composition root.
-pub trait DoctorFilesystem: CardRegistryReader + TrialFilesystem {
-    /// Returns the permission bits of the file, such as 0o600.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the file cannot be inspected; `NotFound` when it does not exist.
-    fn permission_bits(&self, path: &Path) -> io::Result<u32>;
-}
-
-impl DoctorFilesystem for OperatingSystemFilesystem {
-    /// Reads the permission bits from the file's metadata.
-    fn permission_bits(&self, path: &Path) -> io::Result<u32> {
-        Ok(fs::metadata(path)?.permissions().mode() & PERMISSION_BITS_MASK)
-    }
-}
-
-/// A doctor run that could not report, stated for whoever ran it.
-#[derive(Debug)]
-pub struct DoctorError(io::Error);
-
-impl fmt::Display for DoctorError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "cannot write the result: {}", self.0)
-    }
-}
-
-impl std::error::Error for DoctorError {}
-
-/// One of the five checks of spec 3.13, that of a network handed over, the one of a handed key, or one of the keeper's own of what else it keeps.
+/// A check of what a session started here is handed, or of whom it reaches.
 #[derive(Debug, Clone, Copy)]
 enum Check {
-    ConfigurationFile,
+    NetworkHandedOver,
     HandedKey,
-    Cards,
-    Sidecars,
     KnownRelays,
     VisiblePeer,
-    NetworkHandedOver,
-    LoneKeys,
-    OwnerKey,
-    MembersMet,
-    OtherNetworks,
-    CardsLock,
 }
 
-impl Check {
-    /// The word that opens the check's line.
-    const fn name(self) -> &'static str {
+impl NamedCheck for Check {
+    fn name(self) -> &'static str {
         match self {
-            Self::ConfigurationFile => "config",
+            Self::NetworkHandedOver => "network",
             Self::HandedKey => "key",
-            Self::Cards => "cards",
-            Self::Sidecars => "sidecars",
             Self::KnownRelays => "relays",
             Self::VisiblePeer => "peers",
-            Self::NetworkHandedOver => "network",
-            Self::LoneKeys => "lone-keys",
-            Self::OwnerKey => "owner-key",
-            Self::MembersMet => "met-members",
-            Self::OtherNetworks => "others",
-            Self::CardsLock => "cards-lock",
-        }
-    }
-}
-
-/// What a check decided, with the detail printed beside it.
-#[derive(Debug, PartialEq, Eq)]
-enum Verdict {
-    Passed(String),
-    Failed(String),
-}
-
-impl Verdict {
-    /// Passes with the detail when no item failed, else fails listing every failed item.
-    fn of_failures(passed_detail: String, failures: &[String]) -> Self {
-        if failures.is_empty() {
-            Self::Passed(passed_detail)
-        } else {
-            Self::Failed(failures.join(ITEM_SEPARATOR))
-        }
-    }
-}
-
-/// Prints each check as one line the moment it is decided, and remembers whether any failed.
-struct Report<'stream, Stream: Write> {
-    stdout: &'stream mut Stream,
-    any_failed: bool,
-}
-
-impl<'stream, Stream: Write> Report<'stream, Stream> {
-    /// A report that has printed nothing and failed nothing.
-    const fn new(stdout: &'stream mut Stream) -> Self {
-        Self {
-            stdout,
-            any_failed: false,
-        }
-    }
-
-    /// Prints the check's line and flushes it, remembering a failed verdict.
-    fn record(&mut self, check: Check, verdict: &Verdict) -> Result<(), DoctorError> {
-        let (word, detail) = match verdict {
-            Verdict::Passed(detail) => (PASSED_WORD, detail),
-            Verdict::Failed(detail) => {
-                self.any_failed = true;
-                (FAILED_WORD, detail)
-            }
-        };
-        let line = tab_separated_line(&[check.name(), word, detail]);
-        self.stdout
-            .write_all(line.as_bytes())
-            .and_then(|()| self.stdout.flush())
-            .map_err(DoctorError)
-    }
-
-    /// Prints the line on the variable for a key where it is set.
-    fn record_the_variable_for_a_key(
-        &mut self,
-        keys: &KeysOfASession,
-        kept: MembersKept,
-    ) -> Result<(), DoctorError> {
-        keys.verdict_on_the_variable(kept)
-            .map_or(Ok(()), |verdict| self.record(Check::HandedKey, &verdict))
-    }
-
-    /// The exit status of the whole report: failure when any check failed.
-    const fn exit_status(&self) -> ExitStatus {
-        if self.any_failed {
-            ExitStatus::DoctorFoundFailedCheck
-        } else {
-            ExitStatus::Success
         }
     }
 }
@@ -268,7 +126,9 @@ pub async fn run(
         }
     };
     report.record(Check::NetworkHandedOver, &handed_network_verdict(&network))?;
-    report.record_the_variable_for_a_key(keys, MembersKept::by(keeper))?;
+    if let Some(verdict) = keys.verdict_on_the_variable(MembersKept::by(keeper)) {
+        report.record(Check::HandedKey, &verdict)?;
+    }
     let relays = known_relays_verdict(
         &network.config,
         way_to_relays,
@@ -329,611 +189,12 @@ fn relays_of<'host>(hosts: impl IntoIterator<Item = &'host Host>) -> String {
     }
 }
 
-/// What one look at a network's cards found, and what the program says of them.
-struct CardsSeen {
-    network: Handle,
-    registry: Result<Vec<RegistryCard>, RegistryUnreadable>,
-    verdict: Verdict,
-}
-
-impl CardsSeen {
-    /// Looks at the network's cards, and where none can be used tries whether one can be made.
-    fn of(
-        network: &Handle,
-        directories: &Directories,
-        filesystem: &impl DoctorFilesystem,
-        fill_seed: &(dyn Fn(&mut [u8; SEED_BYTES]) + Send + Sync),
-    ) -> Self {
-        let registry = read_registry(filesystem, directories, network);
-        let verdict = cards_verdict(&registry, directories, || {
-            trial_of_a_card(directories, filesystem, network, fill_seed)
-                .unwrap_or_else(|| require_data_directory_of_cards(directories, filesystem))
-        });
-        Self {
-            network: network.clone(),
-            registry,
-            verdict,
-        }
-    }
-}
-
-/// What one look at the cards directory of the network found: its cards, and what is said of the keys without one and of a lock that was not given.
-pub struct KeptCardsSeen<'found> {
-    found: &'found NetworkFound,
-    cards: CardsSeen,
-    lone_keys: Verdict,
-    lock_not_given: Option<Verdict>,
-}
-
-impl<'found> KeptCardsSeen<'found> {
-    /// Looks at what the keeper keeps in the cards directory of the network found, where nobody may make a member meanwhile, whose key stands alone for a moment, or where the file system gave no lock against that for the reason given.
-    pub fn of(
-        found: &'found NetworkFound,
-        lock_not_given: Option<String>,
-        directories: &Directories,
-        filesystem: &impl DoctorFilesystem,
-        fill_seed: &(dyn Fn(&mut [u8; SEED_BYTES]) + Send + Sync),
-    ) -> Self {
-        let network = &found.network();
-        Self {
-            found,
-            cards: CardsSeen::of(network, directories, filesystem, fill_seed),
-            lone_keys: lone_keys_verdict(directories, filesystem, network),
-            lock_not_given: lock_not_given.map(|reason| {
-                Verdict::Failed(format!(
-                    "{reason}, so no member can be made there: {}",
-                    directories.have_cards_elsewhere()
-                ))
-            }),
-        }
-    }
-}
-
-/// Runs the keeper's checks, a line each: those of `run` that read files, then those of what else is kept, whether or not the network's file stands.
-///
-/// # Errors
-///
-/// Returns [`DoctorError`] when the result stream refuses; a failed check is a line and an exit status, not an error.
-pub async fn run_on_what_the_keeper_keeps(
-    named: &NetworkNamed,
-    KeptCardsSeen {
-        found,
-        cards,
-        lone_keys,
-        lock_not_given,
-    }: KeptCardsSeen<'_>,
-    directories: &Directories,
-    filesystem: &(impl DoctorFilesystem + NetworkFilesystem + Sync),
-    clock: &dyn MonotonicTime,
-    stdout: &mut impl Write,
-) -> Result<ExitStatus, DoctorError> {
-    let mut report = Report::new(stdout);
-    let network = &cards.network;
-    report.record(
-        Check::ConfigurationFile,
-        &kept_network_verdict(directories, filesystem, found),
-    )?;
-    record_the_checks_of_the_cards(&mut report, &cards, directories, clock).await?;
-    if let Some(verdict) = lock_not_given {
-        report.record(Check::CardsLock, &verdict)?;
-    }
-    for (check, verdict) in [
-        (Check::LoneKeys, lone_keys),
-        (
-            Check::OwnerKey,
-            owner_key_verdict(directories, filesystem, network),
-        ),
-        (
-            Check::MembersMet,
-            members_met_verdict(directories, filesystem, network),
-        ),
-        (
-            Check::OtherNetworks,
-            other_networks_verdict(named, directories, filesystem, network),
-        ),
-    ] {
-        report.record(check, &verdict)?;
-    }
-    Ok(report.exit_status())
-}
-
-/// Records the checks of the network's cards and of the keys beside them.
-async fn record_the_checks_of_the_cards(
-    report: &mut Report<'_, impl Write>,
-    CardsSeen {
-        network,
-        registry,
-        verdict,
-    }: &CardsSeen,
-    directories: &Directories,
-    clock: &dyn MonotonicTime,
-) -> Result<(), DoctorError> {
-    report.record(Check::Cards, verdict)?;
-    let sidecars = sidecars_verdict(directories, network, clock, registry).await;
-    report.record(Check::Sidecars, &sidecars)
-}
-
-/// What the keeper says of the network it found, which fails where the variable names it and it is not here, since every other verb is refused then.
-fn kept_network_verdict(
-    directories: &Directories,
-    filesystem: &impl DoctorFilesystem,
-    found: &NetworkFound,
-) -> Verdict {
-    match found {
-        NetworkFound::ToWorkOn(WorkedOn::Standing(network)) => {
-            standing_network_verdict(directories, filesystem, network)
-        }
-        NetworkFound::ToWorkOn(WorkedOn::InvitedOnly(invited)) => match invited.closed {
-            None => Verdict::Passed(invited.to_string()),
-            Some(_) => Verdict::Failed(invited.to_string()),
-        },
-        NetworkFound::ToWorkOn(WorkedOn::NoneYet) => no_network_yet(&found.network()),
-        NetworkFound::NamedAndMissing { network, refusal } => Verdict::Failed(format!(
-            "{}{ITEM_SEPARATOR}until {} every other verb is refused, `create` too where a line below names it",
-            told_of_an_unread_file(directories, filesystem, refusal),
-            if is_of_a_missing_file(refusal) {
-                "it is here".to_owned()
-            } else {
-                format!("the file of {} can be looked for", network.as_str())
-            }
-        )),
-    }
-}
-
-/// What is said of the file of a network that stands here, which fails too where it holds no network.
-fn standing_network_verdict(
-    directories: &Directories,
-    filesystem: &impl DoctorFilesystem,
-    network: &Handle,
-) -> Verdict {
-    let verdict = configuration_file_verdict(directories, filesystem, network);
-    let file = directories.network_config_file(network);
-    let Err(refusal) = NetworkConfig::from_read(&file, filesystem.read_text(&file)) else {
-        return verdict;
-    };
-    match (verdict, &refusal) {
-        (Verdict::Failed(fault), ConfigError::Read { .. }) => Verdict::Failed(fault),
-        (Verdict::Failed(fault), _) => Verdict::Failed(format!("{fault}{ITEM_SEPARATOR}{refusal}")),
-        (Verdict::Passed(_), _) => Verdict::Failed(refusal.to_string()),
-    }
-}
-
-/// Passes a machine that no session has joined from yet, naming the network the first one makes.
-fn no_network_yet(first: &Handle) -> Verdict {
-    Verdict::Passed(format!(
-        "no network is here yet: the first session that joins makes `{}`",
-        first.as_str()
-    ))
-}
-
-/// Passes only a configuration file whose permissions are the owner-only mode, naming the networks here beside one that is missing.
-fn configuration_file_verdict(
-    directories: &Directories,
-    filesystem: &impl DoctorFilesystem,
-    network: &Handle,
-) -> Verdict {
-    let path = &directories.network_config_file(network);
-    match filesystem.permission_bits(path) {
-        Ok(bits) => owner_only_file_verdict(path, bits),
-        Err(source) => Verdict::Failed(told_of_an_unread_file(
-            directories,
-            filesystem,
-            &ConfigError::Read {
-                path: path.to_owned(),
-                source,
-            },
-        )),
-    }
-}
-
-/// What is said of a network's file that was not read, with the networks here where it is missing.
-fn told_of_an_unread_file(
-    directories: &Directories,
-    filesystem: &impl CardRegistryReader,
-    refusal: &ConfigError,
-) -> String {
-    let networks_beside = if is_of_a_missing_file(refusal) {
-        networks_here(directories, filesystem)
-    } else {
-        String::new()
-    };
-    format!("{refusal}{networks_beside}")
-}
-
-/// Whether the refusal is that of a file which is not here.
-fn is_of_a_missing_file(refusal: &ConfigError) -> bool {
-    matches!(
-        refusal,
-        ConfigError::Read { source, .. } if source.kind() == io::ErrorKind::NotFound
-    )
-}
-
-/// Passes a file with the owner-only mode alone, naming the command that gives it that mode.
-fn owner_only_file_verdict(path: &Path, bits: u32) -> Verdict {
-    if bits == OWNER_ONLY_FILE_MODE {
-        return Verdict::Passed(format!(
-            "{} has permissions {OWNER_ONLY_FILE_MODE:04o}",
-            path.display()
-        ));
-    }
-    Verdict::Failed(format!(
-        "{} has permissions {bits:04o}{}: run `chmod {OWNER_ONLY_FILE_MODE:o} {}`",
-        path.display(),
-        if bits & READ_BITS_OF_GROUP_AND_OTHER == 0 {
-            format!(", not {OWNER_ONLY_FILE_MODE:04o}")
-        } else {
-            ", so others can read it".to_owned()
-        },
-        shell_word(path)
-    ))
-}
-
-/// Passes a file with the owner-only mode, or one that is not here, in the words given for it.
-fn kept_file_verdict(filesystem: &impl DoctorFilesystem, path: &Path, not_kept: String) -> Verdict {
-    match filesystem.permission_bits(path) {
-        Ok(bits) => owner_only_file_verdict(path, bits),
-        Err(absent) if absent.kind() == io::ErrorKind::NotFound => Verdict::Passed(not_kept),
-        Err(source) => Verdict::Failed(format!("{}: {source}", path.display())),
-    }
-}
-
-/// Passes an owner key that is the network's and readable by its owner alone, or one that is not here.
-fn owner_key_verdict(
-    directories: &Directories,
-    filesystem: &(impl DoctorFilesystem + NetworkFilesystem),
-    network: &Handle,
-) -> Verdict {
-    let path = directories.owner_key_file(network);
-    let not_kept = format!(
-        "no owner key of `{}` is kept here: the machine that made the network keeps it",
-        network.as_str()
-    );
-    match owner_key(network, directories, filesystem) {
-        Err(Failure::NoOwnerKey { .. }) => Verdict::Passed(not_kept),
-        Err(refused) => Verdict::Failed(refused.to_string()),
-        Ok(owner)
-            if names_owner(
-                &directories.network_config_file(network),
-                &owner,
-                filesystem,
-            ) == Some(false) =>
-        {
-            Verdict::Failed(format!(
-                "{} is not the owner key of the network `{}` here, so no session accepts a host that it certifies: move it to another place and keep it, since its own network gets no host without it",
-                path.display(),
-                network.as_str()
-            ))
-        }
-        Ok(_the_networks) => kept_file_verdict(filesystem, &path, not_kept),
-    }
-}
-
-/// Passes a file of the members met that its owner alone reads, or one that is not here.
-fn members_met_verdict(
-    directories: &Directories,
-    filesystem: &impl DoctorFilesystem,
-    network: &Handle,
-) -> Verdict {
-    kept_file_verdict(
-        filesystem,
-        &directories.met_members_file(network),
-        format!("no member met on `{}` is kept here", network.as_str()),
-    )
-}
-
-/// Passes naming the networks beside the one checked that have files here, and fails naming each place that cannot be looked into beside them.
-fn other_networks_verdict(
-    named: &NetworkNamed,
-    directories: &Directories,
-    filesystem: &impl CardRegistryReader,
-    checked: &Handle,
-) -> Verdict {
-    let NetworksFound {
-        mut networks,
-        unread,
-    } = networks_with_files_here(directories, filesystem);
-    networks.remove(checked.as_str());
-    let found = if networks.is_empty() {
-        String::from("other networks with files here: 0")
-    } else {
-        let others: Vec<&str> = networks.iter().map(String::as_str).collect();
-        format!(
-            "other networks with files here: {}; {} to the name of one to check it",
-            others.join(", "),
-            named.setting_that_names_another()
-        )
-    };
-    if unread.is_empty() {
-        return Verdict::Passed(found);
-    }
-    let told: Vec<String> = unread
-        .iter()
-        .map(ToString::to_string)
-        .chain([found])
-        .collect();
-    Verdict::Failed(told.join(ITEM_SEPARATOR))
-}
-
-/// The names of the networks that have files here, and each place that could not be looked into.
-struct NetworksFound {
-    networks: BTreeSet<String>,
-    unread: Vec<RegistryUnreadable>,
-}
-
-/// Looks for the networks of which a file stands here: the network's own, its owner key, its members met, or a card or key.
-fn networks_with_files_here(
-    directories: &Directories,
-    filesystem: &impl CardRegistryReader,
-) -> NetworksFound {
-    let mut found = NetworksFound {
-        networks: BTreeSet::new(),
-        unread: Vec::new(),
-    };
-    for directory in directories.directories_of_networks() {
-        let entries = match filesystem.read_directory(&directory) {
-            Ok(entries) => entries,
-            Err(absent) if absent.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Err(source) => {
-                found.unread.push(RegistryUnreadable { directory, source });
-                Vec::new()
-            }
-        };
-        for entry in entries {
-            let Some(network) = network_of_the_entry(&entry) else {
-                continue;
-            };
-            match has_files_here(&network, directories, filesystem) {
-                Ok(true) => {
-                    found.networks.insert(network.as_str().to_owned());
-                }
-                Ok(false) => {}
-                Err(source) => found.unread.push(RegistryUnreadable {
-                    directory: entry,
-                    source,
-                }),
-            }
-        }
-    }
-    found
-}
-
-/// The network that the file or the directory is named after, none where its name begins with none.
-fn network_of_the_entry(entry: &Path) -> Option<Handle> {
-    entry.file_name()?.to_str()?.split('.').next()?.parse().ok()
-}
-
-/// Whether a file of the network stands here, which a file in the place of its cards directory is not.
-fn has_files_here(
-    network: &Handle,
-    directories: &Directories,
-    filesystem: &impl CardRegistryReader,
-) -> io::Result<bool> {
-    for file in [
-        directories.network_config_file(network),
-        directories.owner_key_file(network),
-        directories.met_members_file(network),
-    ] {
-        if filesystem.path_exists(&file)? {
-            return Ok(true);
-        }
-    }
-    match card_files_of(filesystem, directories, network) {
-        Err(no_directory) if no_directory.kind() == io::ErrorKind::NotADirectory => Ok(false),
-        Err(unread) => Err(unread),
-        Ok(cards) => Ok(!cards.is_empty()
-            || !key_files_without_a_card_of(filesystem, directories, network)?.is_empty()),
-    }
-}
-
-/// The end of a line on a missing network: the networks that are here, nothing where none is, or why they cannot be listed.
-fn networks_here(directories: &Directories, filesystem: &impl CardRegistryReader) -> String {
-    match configured_networks(directories, filesystem) {
-        Ok(networks) if networks.is_empty() => String::new(),
-        Ok(networks) => format!("{ITEM_SEPARATOR}networks here: {}", names_of(&networks)),
-        Err(failure) => format!("{ITEM_SEPARATOR}{failure}"),
-    }
-}
-
 /// Passes a handed key, showing the public key as a listed card's is shown.
 fn handed_key_shown(public_key: &PublicKey) -> Verdict {
     Verdict::Passed(format!(
         "a session started here is handed its key by `{KEY_VARIABLE}`; its public key is {}",
         render_public_key(public_key)
     ))
-}
-
-/// A card file of the registry, read and validated.
-struct RegistryCard {
-    file: PathBuf,
-    validated: Result<ValidCard, CardFailure>,
-}
-
-/// A card of the registry that parses and is usable on the network.
-struct ValidCard {
-    name: Handle,
-    public_key: PublicKey,
-}
-
-/// The cards directory that could not be read, with the reason.
-struct RegistryUnreadable {
-    directory: PathBuf,
-    source: io::Error,
-}
-
-impl fmt::Display for RegistryUnreadable {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}: {}", self.directory.display(), self.source)
-    }
-}
-
-/// Reads and validates every card file of the network, in path order.
-fn read_registry(
-    filesystem: &impl CardRegistryReader,
-    directories: &Directories,
-    network: &Handle,
-) -> Result<Vec<RegistryCard>, RegistryUnreadable> {
-    let card_files =
-        card_files_of(filesystem, directories, network).map_err(|source| RegistryUnreadable {
-            directory: directories.cards_directory(network),
-            source,
-        })?;
-    let mut cards: Vec<RegistryCard> = card_files
-        .into_iter()
-        .map(|file| RegistryCard {
-            validated: validate_card_file(filesystem, &file, network),
-            file,
-        })
-        .collect();
-    cards.sort_by(|first, second| first.file.cmp(&second.file));
-    Ok(cards)
-}
-
-/// Reads the card file and keeps what its key file is held against.
-fn validate_card_file(
-    filesystem: &impl CardRegistryReader,
-    file: &Path,
-    network: &Handle,
-) -> Result<ValidCard, CardFailure> {
-    let ReadCard {
-        name, public_key, ..
-    } = read_card_file(filesystem, file, network)?;
-    Ok(ValidCard { name, public_key })
-}
-
-/// Requires that the data directory can stand where the cards stand beneath it, which is all that is asked where no card is tried.
-fn require_data_directory_of_cards(
-    directories: &Directories,
-    filesystem: &impl DirectoryFilesystem,
-) -> Result<(), CardFailure> {
-    directories
-        .data_directory_of_cards()
-        .map_or(Ok(()), |data| {
-            NeededDirectory {
-                named: data.to_path_buf(),
-                made_at: data.to_path_buf(),
-            }
-            .make(filesystem)
-        })
-}
-
-/// Fails naming each invalid card file, and, where no valid card stands, saying why none can be made or else why the registry cannot be read.
-fn cards_verdict(
-    registry: &Result<Vec<RegistryCard>, RegistryUnreadable>,
-    directories: &Directories,
-    require_card_can_be_made: impl FnOnce() -> Result<(), CardFailure>,
-) -> Verdict {
-    let a_valid_card_stands = registry
-        .as_ref()
-        .is_ok_and(|cards| cards.iter().any(|card| card.validated.is_ok()));
-    let makeable = if a_valid_card_stands {
-        Ok(())
-    } else {
-        require_card_can_be_made()
-    };
-    let no_card_can_be_made = makeable.as_ref().err().map(|failure| {
-        format!(
-            "no card can be made here: {}; {}{}",
-            failure,
-            if failure.names_a_chmod() { "or " } else { "" },
-            directories.have_cards_elsewhere()
-        )
-    });
-    let (valid, problems) = match registry {
-        Ok(cards) => (cards.len(), problems_of(cards)),
-        Err(_told_already) if makeable.is_err() => (0, Vec::new()),
-        Err(unreadable) => (0, vec![unreadable.to_string()]),
-    };
-    let failures: Vec<String> = no_card_can_be_made.into_iter().chain(problems).collect();
-    Verdict::of_failures(format!("cards valid: {valid}"), &failures)
-}
-
-/// What is wrong with each card file that is not valid.
-fn problems_of(cards: &[RegistryCard]) -> Vec<String> {
-    cards
-        .iter()
-        .filter_map(|card| card.validated.as_ref().err())
-        .map(ToString::to_string)
-        .collect()
-}
-
-/// Fails naming each sidecar that does not match its card, a sidecar held by a running session matching and a registry closed to the user holding none.
-async fn sidecars_verdict(
-    directories: &Directories,
-    network: &Handle,
-    clock: &dyn MonotonicTime,
-    registry: &Result<Vec<RegistryCard>, RegistryUnreadable>,
-) -> Verdict {
-    let cards = match registry {
-        Ok(cards) => cards.as_slice(),
-        Err(unread) if tells_of_a_closed_directory(&unread.source) => &[],
-        Err(_unreadable) => {
-            return Verdict::Failed(String::from(REGISTRY_UNREAD));
-        }
-    };
-    let valid_cards: Vec<&ValidCard> = cards
-        .iter()
-        .filter_map(|card| card.validated.as_ref().ok())
-        .collect();
-    let mut failures = Vec::new();
-    for valid in &valid_cards {
-        let sidecar = directories.card_sidecar_file(network, &valid.name);
-        match claim(&sidecar, valid.public_key.as_bytes(), clock).await {
-            Ok(_) | Err(SidecarError::CardHeld) => {}
-            Err(problem) => failures.push(format!(
-                "{}: {}",
-                sidecar.display(),
-                key_file_refusal(&problem, directories, network, &valid.name)
-            )),
-        }
-    }
-    Verdict::of_failures(
-        format!("key files matching: {}", valid_cards.len()),
-        &failures,
-    )
-}
-
-/// Fails naming each key file that stands without its card, with the command of the program that completes it or what keeps one from doing so, a registry closed to the user holding none.
-fn lone_keys_verdict(
-    directories: &Directories,
-    filesystem: &impl CardRegistryReader,
-    network: &Handle,
-) -> Verdict {
-    let alone = match key_files_without_a_card_of(filesystem, directories, network) {
-        Ok(alone) => alone,
-        Err(unread) if tells_of_a_closed_directory(&unread) => Vec::new(),
-        Err(_unreadable) => return Verdict::Failed(String::from(REGISTRY_UNREAD)),
-    };
-    let failures: Vec<String> = alone
-        .into_iter()
-        .map(|key_file| lone_key_failure(directories, network, key_file))
-        .collect();
-    Verdict::of_failures(String::from("key files without a card: 0"), &failures)
-}
-
-/// What is said of a key file that stands without its card.
-fn lone_key_failure(directories: &Directories, network: &Handle, key_file: PathBuf) -> String {
-    let name = match card_name_of(&key_file) {
-        Ok(name) => name,
-        Err(source) => {
-            return CardFailure::CardNameRefused {
-                path: key_file,
-                source,
-            }
-            .to_string();
-        }
-    };
-    match require_a_card_can_complete(&key_file) {
-        Ok(()) => format!(
-            "the key file {} stands without its card: `{}` completes it",
-            key_file.display(),
-            card_making_command(directories, network, &name)
-        ),
-        Err(refusal) => CreationError::StandingKeyUnusable {
-            path: key_file,
-            refusal,
-        }
-        .to_string(),
-    }
 }
 
 /// Passes when the network names no host or every known relay answers, and fails naming each that does not, with the way taken.
@@ -1031,7 +292,7 @@ mod tests {
     use crate::clock::{MonotonicTime, RuntimeClock, later_by};
     use crate::config::{Host, HostOrigin, NetworkConfig};
     use crate::crypto::{KEY_LEN, NetworkKeys, NetworkSecret};
-    use crate::dirs::CardsDirectoryOverride;
+    use crate::dirs::{Directories, OperatingSystemFilesystem};
     use crate::event::test_fixtures::ENTRY_CREATED;
     use crate::handle::AnnouncedHandle;
     use crate::inbox::socket::{InboxSocket, ProcessTable};
@@ -1150,7 +411,6 @@ mod tests {
             let directories = Directories::establish(
                 environment,
                 &OperatingSystemFilesystem::of_this_process().unwrap(),
-                CardsDirectoryOverride::Offered(None),
             )
             .unwrap();
             Self {
@@ -1181,7 +441,7 @@ mod tests {
                 Identity {
                     card_key: secret_key(MEMBER_SEED),
                     requested_handle: MEMBER_HANDLE.parse::<AnnouncedHandle>().unwrap(),
-                    public: crate::card::PublicMapping::of(MEMBER_PUBLIC),
+                    public: crate::public_mapping::PublicMapping::of(MEMBER_PUBLIC),
                 },
                 Network::new(
                     NetworkConfig {

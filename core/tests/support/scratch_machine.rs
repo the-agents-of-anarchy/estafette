@@ -12,8 +12,7 @@ use std::time::{Duration, Instant};
 
 use estafette::config::NetworkConfig;
 use estafette::dirs::{
-    CardsDirectoryOverride, Directories, DirectoryFilesystem, OperatingSystemFilesystem,
-    TraceDirectory, trace_file_of,
+    Directories, DirectoryFilesystem, OperatingSystemFilesystem, TraceDirectory, trace_file_of,
 };
 use estafette::keeper::KEEPER_FLAG;
 use estafette::keys::parse_public_key;
@@ -26,6 +25,10 @@ pub mod bounded_command;
 pub mod fresh_directory;
 #[path = "../common/fresh_root_for_a_socket.rs"]
 pub mod fresh_root_for_a_socket;
+#[path = "kept_files.rs"]
+pub mod kept_files;
+#[path = "../common/network_in_file.rs"]
+pub mod network_in_file;
 #[path = "owned_process.rs"]
 pub mod owned_process;
 #[path = "recipe_run.rs"]
@@ -40,6 +43,7 @@ pub mod this_process_directory;
 use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use estafette_trace::Variable;
 use estafette_trace_reader::{WritingProcess, timeline_read_as};
+use kept_files::KeptFiles;
 use owned_process::{END_FAILED_EXTENSION, EndMarks, FailedEnd, OwnedProcess};
 use recipe_run::succeeded;
 
@@ -421,9 +425,13 @@ impl ScratchMachine {
         Directories::establish(
             |variable: Variable| variable_of(&environment, variable.name()),
             &OperatingSystemFilesystem::of_this_process().unwrap(),
-            CardsDirectoryOverride::Offered(None),
         )
         .unwrap()
+    }
+
+    /// The files that the keeper keeps in this machine's environment.
+    pub fn kept_files(&self) -> KeptFiles {
+        KeptFiles::under(&self.root.join(CONFIG_HOME), &self.root.join(DATA_HOME))
     }
 
     /// The inbox socket that the machine's member process of that id serves.
@@ -528,7 +536,6 @@ impl ScratchMachine {
         Directories::establish(
             |variable: Variable| variable_of(&environment, variable.name()),
             &OperatingSystemFilesystem::of_this_process().unwrap(),
-            CardsDirectoryOverride::Offered(None),
         )
         .unwrap();
         OperatingSystemFilesystem::of_this_process()
@@ -737,7 +744,7 @@ impl ScratchMachine {
     /// The environment of the member of that number: the machine's, but with a data directory of its own under the machine's data directory, and the machine's cards.
     fn member_environment(&self, number: u32) -> Vec<(&'static str, OsString)> {
         let cards = self
-            .directories()
+            .kept_files()
             .cards_directory(&self.network.parse().unwrap());
         let mut variables: Vec<(&'static str, OsString)> = environment(&self.root)
             .into_iter()
@@ -1130,8 +1137,6 @@ mod tests {
     const FIRST_LINE_WITHIN: Duration = Duration::from_secs(60);
     /// The failure a test raises before a machine it holds is dropped.
     pub(super) const FIRST_FAILURE: &str = "the test failed first";
-    /// Where a test moves a machine's configuration base directory so a file can take its place.
-    const CONFIGURATION_HOME_SET_ASIDE: &str = "c-set-aside";
     /// The card whose secret key file a test plants.
     const CARD: &str = "amy";
     /// The events file a test plants in a member's trace directory.
@@ -1274,7 +1279,7 @@ mod tests {
     fn observability_decision_15_a_failing_machine_whose_secrets_cannot_be_read_prints_no_timeline_and_says_so()
      {
         let machine = machine_with_a_member_naming_the_network_secret("timeline-unprinted");
-        let configuration = machine.directories().network_config_file(&NETWORK_HANDLE);
+        let configuration = machine.kept_files().network_config_file(&NETWORK_HANDLE);
         fs::set_permissions(&configuration, fs::Permissions::from_mode(UNREADABLE)).unwrap();
 
         let timelines = machine.member_timelines();
@@ -1391,13 +1396,17 @@ mod tests {
                 "observer events line\n",
             ),
             (
-                directories.card_file(&NETWORK_HANDLE, &"amy".parse().unwrap()),
+                machine
+                    .kept_files()
+                    .card_file(&NETWORK_HANDLE, &"amy".parse().unwrap()),
                 "card of amy\n",
             ),
         ];
         let secret_key_files = [
             (
-                directories.card_sidecar_file(&NETWORK_HANDLE, &"amy".parse().unwrap()),
+                machine
+                    .kept_files()
+                    .card_sidecar_file(&NETWORK_HANDLE, &"amy".parse().unwrap()),
                 "secret key of amy\n",
             ),
             (
@@ -1613,7 +1622,7 @@ mod tests {
         let data = machine.root.join(DATA_HOME);
         let traces = machine.traces_directory_of_member(0);
         let sidecar = machine
-            .directories()
+            .kept_files()
             .card_sidecar_file(&NETWORK_HANDLE, &"amy".parse().unwrap());
         let naming_the_invitation =
             traces.join("20261117T080000Z-1111111111111111-estafette.events.jsonl");
@@ -1622,7 +1631,7 @@ mod tests {
         let naming_the_network_secret =
             traces.join("20261117T080002Z-3333333333333333-estafette.events.jsonl");
         let neither_bytes = NOT_TEXT_IN_ANY_ENCODING;
-        let network_config_file = machine.directories().network_config_file(&NETWORK_HANDLE);
+        let network_config_file = machine.kept_files().network_config_file(&NETWORK_HANDLE);
         fs::create_dir_all(network_config_file.parent().unwrap()).unwrap();
         write_network_file(
             &network_config_file,
@@ -1803,7 +1812,7 @@ mod tests {
     }
 
     #[test]
-    fn observability_decision_16_a_machine_dropped_on_a_failing_test_whose_base_directories_cannot_be_made_leaves_that_failure_standing_and_keeps_no_unsearched_data()
+    fn observability_decision_16_a_machine_dropped_on_a_failing_test_whose_configuration_directory_cannot_be_listed_leaves_that_failure_standing_and_keeps_no_unsearched_data()
      {
         let kept_in = fresh_scratch_directory_in_temp("estafette-kept-unmade-base-test");
         let machine = ScratchMachine::fresh(
@@ -1821,13 +1830,7 @@ mod tests {
                 .join("20261117T080000Z-1111111111111111-estafette.events.jsonl");
             fs::create_dir_all(data_file.parent().unwrap()).unwrap();
             fs::write(&data_file, "events line\n").unwrap();
-            let configuration_home = machine.root.join(CONFIG_HOME);
-            fs::rename(
-                &configuration_home,
-                machine.root.join(CONFIGURATION_HOME_SET_ASIDE),
-            )
-            .unwrap();
-            fs::write(&configuration_home, "").unwrap();
+            fs::write(machine.root.join(CONFIG_HOME), "").unwrap();
             machine.servers_started.set(1);
             panic!("{FIRST_FAILURE}");
         }));
@@ -1916,7 +1919,7 @@ mod tests {
     fn observability_decision_16_a_machine_whose_network_configuration_does_not_parse_keeps_nothing_and_names_the_configuration()
      {
         let dropped = dropped_with_a_source_unread("unloaded-configuration", |machine| {
-            let configuration = machine.directories().network_config_file(&NETWORK_HANDLE);
+            let configuration = machine.kept_files().network_config_file(&NETWORK_HANDLE);
             fs::create_dir_all(configuration.parent().unwrap()).unwrap();
             fs::write(&configuration, NOT_A_NETWORK_CONFIGURATION).unwrap();
             configuration
@@ -1936,7 +1939,7 @@ mod tests {
     fn observability_decision_16_a_machine_whose_network_configurations_secret_line_does_not_parse_names_the_configuration_and_the_kind_of_failure_and_neither_prints_nor_keeps_the_line()
      {
         let dropped = dropped_with_a_source_unread("malformed-secret-line", |machine| {
-            let configuration = machine.directories().network_config_file(&NETWORK_HANDLE);
+            let configuration = machine.kept_files().network_config_file(&NETWORK_HANDLE);
             fs::create_dir_all(configuration.parent().unwrap()).unwrap();
             fs::write(
                 &configuration,
@@ -1970,7 +1973,7 @@ mod tests {
                 invitation: InvitationVariable::Unset,
             },
         );
-        let configuration = machine.directories().network_config_file(&NETWORK_HANDLE);
+        let configuration = machine.kept_files().network_config_file(&NETWORK_HANDLE);
         fs::create_dir_all(configuration.parent().unwrap()).unwrap();
         fs::write(
             &configuration,
@@ -2002,7 +2005,7 @@ mod tests {
      {
         let dropped = dropped_with_a_source_unread("unread-key-file", |machine| {
             let sidecar = machine
-                .directories()
+                .kept_files()
                 .card_sidecar_file(&NETWORK_HANDLE, &CARD.parse().unwrap());
             fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
             fs::write(&sidecar, format!("{PLANTED_TOKEN}\n")).unwrap();
@@ -2025,7 +2028,7 @@ mod tests {
      {
         let dropped = dropped_with_a_source_unread("unread-key-directory", |machine| {
             let sidecar = machine
-                .directories()
+                .kept_files()
                 .card_sidecar_file(&NETWORK_HANDLE, &CARD.parse().unwrap());
             let cards = sidecar.parent().unwrap().to_path_buf();
             fs::create_dir_all(&cards).unwrap();
@@ -2068,7 +2071,7 @@ mod tests {
      {
         let dropped = dropped_with_a_source_unread("configuration-naming-no-secret", |machine| {
             let configuration = machine
-                .directories()
+                .kept_files()
                 .network_config_file(&OTHER_NETWORK_HANDLE);
             fs::create_dir_all(configuration.parent().unwrap()).unwrap();
             fs::write(&configuration, CONFIGURATION_NAMING_NO_SECRET).unwrap();
@@ -2151,7 +2154,7 @@ mod tests {
         let kept = kept_after_planting("other-network-secret", &text, |machine| {
             planted_network_configuration(machine, NETWORK);
             let other = machine
-                .directories()
+                .kept_files()
                 .network_config_file(&OTHER_NETWORK_HANDLE);
             write_network_file(
                 &other,
@@ -2176,11 +2179,13 @@ mod tests {
             let directories = machine.directories();
             for (key_file, key) in [
                 (
-                    directories.owner_key_file(&NETWORK_HANDLE),
+                    machine.kept_files().owner_key_file(&NETWORK_HANDLE),
                     PLANTED_OWNER_KEY,
                 ),
                 (
-                    directories.card_sidecar_file(&NETWORK_HANDLE, &CARD.parse().unwrap()),
+                    machine
+                        .kept_files()
+                        .card_sidecar_file(&NETWORK_HANDLE, &CARD.parse().unwrap()),
                     PLANTED_TOKEN,
                 ),
                 (
@@ -2574,6 +2579,7 @@ mod tests {
      {
         let kept_in = fresh_scratch_directory_in_temp("estafette-kept-unwritten-test");
         let machine = machine_keeping_in("unwritten", &kept_in);
+        machine.directories();
         planted_network_configuration(&machine, NETWORK);
         let long_name = "a".repeat(NAME_TOO_LONG_FOR_ITS_NOTE);
         let holding_the_secret = line_holding_the_planted_network_secret();
@@ -2628,7 +2634,7 @@ mod tests {
     /// Writes the network configuration of the network on the machine naming the planted secret, and returns its file.
     fn planted_network_configuration(machine: &ScratchMachine, network: &str) -> PathBuf {
         let configuration = machine
-            .directories()
+            .kept_files()
             .network_config_file(&network.parse().unwrap());
         fs::create_dir_all(configuration.parent().unwrap()).unwrap();
         write_network_file(

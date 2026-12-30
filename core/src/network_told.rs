@@ -1,11 +1,10 @@
 //! The text by which a keeper and estafette tell each other of a network: that of the network's file, after a line with the network's name, which stands in no file.
 
-use std::io;
 use std::path::Path;
 
 use toml::Table;
 
-use crate::config::{ConfigError, MalformedProblem, NetworkConfig, read_error};
+use crate::config::{ConfigError, MalformedProblem, NetworkConfig};
 use crate::handle::Handle;
 
 /// The key of the line that names the network.
@@ -22,16 +21,14 @@ pub struct NetworkTold {
 }
 
 impl NetworkTold {
-    /// Validates the text that a read of the path returned, with or without the line that names the network.
+    /// Validates the text, with or without the line that names the network, naming the path or the thing that it was read from where it is refused.
     ///
     /// # Errors
-    /// Returns a `ConfigError` when the read failed, the name is outside the grammar of names, or the rest is not the text of a network's file.
-    pub fn from_read(path: &Path, read: io::Result<String>) -> Result<Self, ConfigError> {
-        let text = read.map_err(read_error(path))?;
-        let (first_line, rest) = text.split_once(LINE_END).unwrap_or((&text, ""));
+    /// Returns a `ConfigError` when the name is outside the grammar of names, or the rest is not the text of a network's file.
+    pub fn of_text(path: &Path, text: &str) -> Result<Self, ConfigError> {
+        let (first_line, rest) = text.split_once(LINE_END).unwrap_or((text, ""));
         let Some(name) = name_on(first_line.trim_end()) else {
-            return NetworkConfig::from_read(path, Ok(text))
-                .map(|config| Self { name: None, config });
+            return NetworkConfig::of_text(path, text).map(|config| Self { name: None, config });
         };
         let name = name.parse().map_err(|rule| ConfigError::Malformed {
             path: path.to_owned(),
@@ -43,7 +40,7 @@ impl NetworkTold {
         let at_its_lines = format!("{LINE_END}{}", rest.trim_start_matches(BYTE_ORDER_MARK));
         Ok(Self {
             name: Some(name),
-            config: NetworkConfig::from_read(path, Ok(at_its_lines))?,
+            config: NetworkConfig::of_text(path, &at_its_lines)?,
         })
     }
 

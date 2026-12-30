@@ -3,9 +3,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::card::{DESCRIPTION_FIELD, compact_json, is_card_public};
 use crate::handle::LocalHandle;
 use crate::keys::{parse_public_key, render_key_bytes};
+use crate::public_mapping::{DESCRIPTION_FIELD, compact_json, is_card_public};
 use crate::shown_card::{CARD_FIELD, CardOfAMember, KEPT_LINE_START, WRITTEN_FIELD};
 use crate::wire::WirePublicKey;
 
@@ -93,7 +93,7 @@ impl LastHeard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::card::tests::SPEC_PUBLIC_CAP_BYTES;
+    use crate::public_mapping::tests::SPEC_PUBLIC_CAP_BYTES;
     use crate::test_waits::secret_key;
 
     const HEARD_AT: u64 = 1_798_324_789_123;

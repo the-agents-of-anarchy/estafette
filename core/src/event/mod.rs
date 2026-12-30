@@ -47,17 +47,16 @@ mod state;
 pub(crate) mod test_fixtures;
 mod transport;
 
-pub use crate::errors::{ErrorCode, kept_from_a_member_message};
-pub use crate::refused_join::RefusedJoin;
+pub use crate::errors::ErrorCode;
+pub use crate::refused_join::{NameInUse, RefusedJoin};
 pub use direct::DirectEvent;
 pub use gossip::{GossipEvent, SessionsLookedFor};
 pub use inbox::InboxEvent;
 pub use peer_table::{CauseWord, PeerTableEvent, StatusWord};
 pub use process::{
-    CLOCK_BEFORE_UNIX_EPOCH, ClaimFailure, ConfigurationRewrite, ExitStatus, LeftToDo,
-    PanicLocation, ProcessEvent,
+    CLOCK_BEFORE_UNIX_EPOCH, ClaimFailure, ConfigurationRewrite, ExitStatus, PanicLocation,
+    ProcessEvent,
 };
-pub(crate) use process::{LOSS_OF_AN_UNRECORDED_LINE, told_of_the_first_host};
 pub(crate) use short_id::ShortId;
 pub use state::StateEvent;
 pub use transport::TransportEvent;
@@ -259,10 +258,8 @@ mod tests {
 
     const RELAY_PORT: u16 = 443;
     const DEFERRED_MS: u64 = 2000;
-    const PINNED_EVENT_NAMES: [&str; 89] = [
+    const PINNED_EVENT_NAMES: [&str; 87] = [
         "process.command_failed",
-        "process.network_created",
-        "process.host_prepared",
         "process.host_line_not_written",
         "process.invited_hosts_not_moved",
         "process.clock_before_unix_epoch",

@@ -120,6 +120,16 @@ pub struct LeftBehind {
 }
 
 impl LeftBehind {
+    /// What a failed write left behind, where its error carries it.
+    #[must_use]
+    pub fn carried_by(failure: io::Error) -> Option<Self> {
+        failure
+            .into_inner()?
+            .downcast()
+            .ok()
+            .map(|left_behind| *left_behind)
+    }
+
     /// The sentence naming the file left behind and why its removal failed.
     #[must_use]
     pub fn sentence(&self) -> String {

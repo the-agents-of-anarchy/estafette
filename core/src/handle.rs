@@ -76,7 +76,8 @@ impl Handle {
     }
 
     /// Whether one character added, left out or changed, or two neighbors swapped, make the one name of the other.
-    pub(crate) fn is_one_slip_from(&self, other: &Self) -> bool {
+    #[must_use]
+    pub fn is_one_slip_from(&self, other: &Self) -> bool {
         let (mut mine, mut theirs) = (self.0.as_bytes(), other.0.as_bytes());
         while let ([first, my_rest @ ..], [same, their_rest @ ..]) = (mine, theirs)
             && first == same

@@ -13,13 +13,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Parser, Subcommand};
 use estafette::argument_shown::refusal_without_secrets;
+use estafette::cli::checks::DoctorError;
 use estafette::cli::debug::{DebugArgs, Tracing};
-use estafette::cli::doctor::{self, DoctorError, KeysOfASession};
+use estafette::cli::doctor::{self, KeysOfASession};
 use estafette::cli::gone::TakenByTheKeeper;
+use estafette::cli::handed_invitation::HandedInvitation;
 #[cfg(feature = "relay")]
-use estafette::cli::handed::handed_text;
+use estafette::cli::handed_invitation::handed_text;
 #[cfg(feature = "relay")]
-use estafette::cli::host_setup::{self, PreparedHostCommand};
+use estafette::cli::host_setup::{self, HostNotPlaced, PreparedHostCommand};
 #[cfg(feature = "relay")]
 use estafette::cli::infra::{
     self, InfrastructureCommand, InfrastructureCommandError, InfrastructureEffects, StopRequested,
@@ -29,7 +31,7 @@ use estafette::cli::keeper::{
     WHICH_NETWORK, network_asked_of, network_handed_over,
 };
 use estafette::cli::make_key::{self, print_new_key};
-use estafette::cli::network::{HandedInvitation, NetworkCommandError, print_new_network};
+use estafette::cli::make_network::{NetworkNotPrinted, print_new_network};
 use estafette::cli::observer::{
     self, Interruption, ObserverCommand, ObserverCommandError, ObserverEffects, OperatorEffects,
 };
@@ -37,8 +39,8 @@ use estafette::cli::placement::{FlagsWithoutAHost, PlacementArgs, registry_reade
 use estafette::clock::{MonotonicClock, RuntimeClock};
 use estafette::crypto::GateKey;
 use estafette::dirs::{
-    CardsDirectoryOverride, Directories, DirectoriesError, DirectoryFilesystem,
-    OperatingSystemFilesystem, ProcessUserUnknown, TraceDirectory, UnwritableBase, UnwritableBases,
+    Directories, DirectoriesError, DirectoryFilesystem, OperatingSystemFilesystem,
+    ProcessUserUnknown, TraceDirectory, UnwritableBase, UnwritableBases,
 };
 use estafette::event::{
     CLOCK_BEFORE_UNIX_EPOCH, Event, ExitStatus, InboxEvent, PanicLocation, ProcessEvent, RunRecord,
@@ -230,7 +232,9 @@ enum CommandLineFailure {
     ClockBeforeUnixEpoch,
     TakenByTheKeeper(TakenByTheKeeper),
     KeyNotPrinted(io::Error),
-    Network(NetworkCommandError),
+    NetworkNotPrinted(NetworkNotPrinted),
+    #[cfg(feature = "relay")]
+    HostNotPlaced(HostNotPlaced),
     NoNetworkHandedOver(NoNetworkHandedOver),
     FlagsWithoutAHost(FlagsWithoutAHost),
     HandedKey(HandedKeyInvalid),
@@ -261,7 +265,9 @@ impl fmt::Display for CommandLineFailure {
             Self::ClockBeforeUnixEpoch => formatter.write_str(CLOCK_BEFORE_UNIX_EPOCH),
             Self::TakenByTheKeeper(source) => write!(formatter, "{source}"),
             Self::KeyNotPrinted(source) => write!(formatter, "cannot write the result: {source}"),
-            Self::Network(source) => write!(formatter, "{source}"),
+            Self::NetworkNotPrinted(source) => write!(formatter, "{source}"),
+            #[cfg(feature = "relay")]
+            Self::HostNotPlaced(source) => write!(formatter, "{source}"),
             Self::NoNetworkHandedOver(source) => write!(formatter, "{source}"),
             Self::FlagsWithoutAHost(source) => write!(formatter, "{source}"),
             Self::HandedKey(source) => write!(formatter, "{source}"),
@@ -294,7 +300,6 @@ impl CommandLineFailure {
     const fn exit_status(&self) -> ExitStatus {
         match self {
             Self::NoNetworkHandedOver(source) => source.exit_status(),
-            Self::Network(source) => source.exit_status(),
             Self::Observer(source) => source.exit_status(),
             Self::TakenByTheKeeper(_)
             | Self::MisplacedSecretLine(_)
@@ -304,10 +309,13 @@ impl CommandLineFailure {
             | Self::SessionMark(_) => ExitStatus::UsageError,
             #[cfg(feature = "relay")]
             Self::Infrastructure(source) => source.exit_status(),
+            #[cfg(feature = "relay")]
+            Self::HostNotPlaced(_) => ExitStatus::Failure,
             Self::Directories(_)
             | Self::ProcessUser(_)
             | Self::ClockBeforeUnixEpoch
             | Self::KeyNotPrinted(_)
+            | Self::NetworkNotPrinted(_)
             | Self::Runtime(_)
             | Self::InboxSocket(_)
             | Self::KeyLockNotMade(_)
@@ -327,17 +335,16 @@ impl CommandLineFailure {
                 KeptOut::NothingHandedOver
             }
             Self::NoNetworkHandedOver(NoNetworkHandedOver::Keeper(refusal)) => refusal.into(),
-            Self::Network(_) | Self::NoNetworkHandedOver(NoNetworkHandedOver::Invitation(_)) => {
-                KeptOut::NoNetwork {
-                    cause: self.to_string(),
-                }
-            }
+            Self::NoNetworkHandedOver(NoNetworkHandedOver::Invitation(_)) => KeptOut::NoNetwork {
+                cause: self.to_string(),
+            },
             Self::Directories(_)
             | Self::ProcessUser(_)
             | Self::MisplacedSecretLine(_)
             | Self::WebProxy(_)
             | Self::ClockBeforeUnixEpoch
             | Self::TakenByTheKeeper(_)
+            | Self::NetworkNotPrinted(_)
             | Self::KeyNotPrinted(_)
             | Self::FlagsWithoutAHost(_)
             | Self::SessionMark(_)
@@ -353,7 +360,7 @@ impl CommandLineFailure {
                 cause: self.to_string(),
             },
             #[cfg(feature = "relay")]
-            Self::Infrastructure(_) => KeptOut::CannotJoin {
+            Self::Infrastructure(_) | Self::HostNotPlaced(_) => KeptOut::CannotJoin {
                 cause: self.to_string(),
             },
         }
@@ -499,7 +506,7 @@ fn run_command(
         Command::MakeNetwork => ProcessEnd::Exit(exit_status_after(
             print_new_network(fill_with_secure_random_bytes, &mut io::stdout())
                 .map(|()| ExitStatus::Success)
-                .map_err(CommandLineFailure::Network),
+                .map_err(CommandLineFailure::NetworkNotPrinted),
             standard_error_record().as_ref(),
         )),
         Command::Observer(command) => run_traced(
@@ -753,11 +760,7 @@ impl TracedCommand {
                 (UnwritableBase::IsDoneWithout, UnwritableBase::IsDoneWithout)
             }
         };
-        UnwritableBases {
-            config: UnwritableBase::IsDoneWithout,
-            data,
-            runtime,
-        }
+        UnwritableBases { data, runtime }
     }
 }
 
@@ -822,13 +825,8 @@ fn established_directories(
     install_iroh_lines: InstallIrohLines,
     process: &ProcessRecord,
 ) -> Result<Directories, CommandLineFailure> {
-    let directories = Directories::establish_where_writable(
-        environment,
-        &filesystem,
-        CardsDirectoryOverride::NotOffered,
-        unwritable,
-    )
-    .map_err(CommandLineFailure::Directories)?;
+    let directories = Directories::establish_where_writable(environment, &filesystem, unwritable)
+        .map_err(CommandLineFailure::Directories)?;
     if let Some(trace) = &process.trace {
         install_iroh_lines(Arc::clone(trace)).map_err(CommandLineFailure::IrohLines)?;
     }
@@ -1703,7 +1701,7 @@ fn run_prepared_host_command(
         |directories, _untaken, process| {
             ensure_clock_after_unix_epoch()?;
             let host = host_setup::write_host_files(prepared, &directories, &filesystem)
-                .map_err(CommandLineFailure::Network)?
+                .map_err(CommandLineFailure::HostNotPlaced)?
                 .into_host_to_serve(*bind_address, *behind_proxy);
             serve_infrastructure(process, |effects| {
                 infra::serve_until_stopped(host, &directories, &filesystem, effects, result)

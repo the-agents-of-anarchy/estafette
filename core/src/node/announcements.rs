@@ -5,11 +5,11 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::card::PublicMapping;
 use crate::clock::later_by;
 use crate::node::doubled_key::SHOWS_LIFE_AGAIN_AFTER;
 use crate::payload::PayloadDropRule;
 use crate::peers::{is_within_announcement_max_age, is_within_announcement_max_age_ahead};
+use crate::public_mapping::PublicMapping;
 use crate::shown_card::{CardRefused, CardText, LinkedCard};
 use crate::wire::{self, Addr, PresenceRequest};
 
@@ -19,18 +19,18 @@ const ANSWER_INTERVAL: Duration = Duration::from_millis(500);
 /// The longest a node goes without a look at its linked card, and the shortest time between two states of it going out.
 const CARD_INTERVAL: Duration = Duration::from_secs(10);
 
-/// What this node says of itself: the card that went out last, before the first the linked card's last good text, and without either the mapping of its card file.
+/// What this node says of itself: the card that went out last, before the first the linked card's last good text, and without either what the start knew of the member.
 pub(super) struct OwnPublic {
-    of_card_file: PublicMapping,
+    of_the_start: PublicMapping,
     linked: Option<LinkedCard>,
     out: Option<CardText>,
 }
 
 impl OwnPublic {
     /// The mapping of a node that links no card.
-    pub(super) const fn of_card_file(of_card_file: PublicMapping) -> Self {
+    pub(super) const fn of_the_start(of_the_start: PublicMapping) -> Self {
         Self {
-            of_card_file,
+            of_the_start,
             linked: None,
             out: None,
         }
@@ -41,7 +41,7 @@ impl OwnPublic {
         self.out
             .clone()
             .or_else(|| self.last_good())
-            .map_or_else(|| self.of_card_file.clone(), CardText::into_mapping)
+            .map_or_else(|| self.of_the_start.clone(), CardText::into_mapping)
     }
 
     /// Links the card in place of any linked before.

@@ -5,18 +5,17 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
-use super::handed_invitation::{InvitedNetwork, NameGiven, standing_configuration};
-use super::{
-    HandedInvitation, InvitationRefused, NetworkFilesystem, NetworkToServeError,
-    network_of_this_machine,
-};
-use crate::cli::cards::CardRegistryReader;
-use crate::cli::handed::INVITATION_VARIABLE;
-use crate::config::ConfigError;
-use crate::dirs::{Directories, closed_directory_above};
-use crate::handle::Handle;
-use crate::program::network_command;
-use estafette_trace::Variable;
+use estafette::cli::handed_invitation::HandedInvitation;
+use estafette::handle::Handle;
+use estafette::program::network_command;
+use estafette_trace::{INVITATION_VARIABLE, Variable};
+
+use crate::cards::CardRegistryReader;
+use crate::in_the_way::closed_directory_above;
+use crate::invited::{InvitationNotTaken, InvitedHere, NameGiven, standing_configuration};
+use crate::kept_directories::KeptDirectories;
+use crate::network_commands::{NetworkFilesystem, NetworkToServeError, network_of_this_machine};
+use crate::network_file::NetworkFileError;
 
 /// Who names the network, judged whole before any file is looked at.
 pub struct NetworkNamed(Namer);
@@ -24,7 +23,7 @@ pub struct NetworkNamed(Namer);
 /// The one who names the network.
 enum Namer {
     Variable(Handle),
-    Invitation(InvitedNetwork),
+    Invitation(InvitedHere),
     Nobody,
 }
 
@@ -33,16 +32,18 @@ impl NetworkNamed {
     ///
     /// # Errors
     ///
-    /// Returns [`InvitationRefused`] for a text that nobody can join by, and for an invitation to another network than the variable names.
+    /// Returns [`InvitationNotTaken`] for a text that nobody can join by, and for an invitation to another network than the variable names.
     pub fn in_environment(
         variable: Option<Handle>,
         environment: impl Fn(Variable) -> Option<OsString>,
-    ) -> Result<Self, InvitationRefused> {
+    ) -> Result<Self, InvitationNotTaken> {
         Ok(Self(
             match (HandedInvitation::in_environment(environment), variable) {
-                (Some(handed), variable) => {
-                    Namer::Invitation(handed.network(variable.as_ref(), NameGiven::InTheVariable)?)
-                }
+                (Some(handed), variable) => Namer::Invitation(InvitedHere::by(
+                    &handed,
+                    variable.as_ref(),
+                    NameGiven::InTheVariable,
+                )?),
                 (None, Some(network)) => Namer::Variable(network),
                 (None, None) => Namer::Nobody,
             },
@@ -50,7 +51,7 @@ impl NetworkNamed {
     }
 
     /// What a person sets to have the keeper work on another network than this one.
-    pub(crate) fn setting_that_names_another(&self) -> String {
+    pub fn setting_that_names_another(&self) -> String {
         let variable = Variable::Network;
         match self.0 {
             Namer::Invitation(_) => format!("unset {INVITATION_VARIABLE} and set {variable}"),
@@ -87,7 +88,7 @@ impl WorkedOn {
 pub struct InvitedAndNotHere {
     pub network: Handle,
     /// The directory that keeps the file from being looked for, none where there is no file.
-    pub(crate) closed: Option<PathBuf>,
+    pub closed: Option<PathBuf>,
 }
 
 impl fmt::Display for InvitedAndNotHere {
@@ -115,7 +116,7 @@ pub enum NetworkFound {
     /// The variable names it and it is not here, of which the doctor tells and which every other verb refuses.
     NamedAndMissing {
         network: Handle,
-        refusal: ConfigError,
+        refusal: NetworkFileError,
     },
 }
 
@@ -124,8 +125,8 @@ impl NetworkFound {
     ///
     /// # Errors
     ///
-    /// Returns the `ConfigError` of the file that is not here.
-    pub fn required(self) -> Result<WorkedOn, ConfigError> {
+    /// Returns the `NetworkFileError` of the file that is not here.
+    pub fn required(self) -> Result<WorkedOn, NetworkFileError> {
         match self {
             Self::ToWorkOn(worked_on) => Ok(worked_on),
             Self::NamedAndMissing { refusal, .. } => Err(refusal),
@@ -149,7 +150,7 @@ impl NetworkFound {
 /// Returns [`NetworkToServeError`] where several networks stand and none is named, where the one of the invited name has another secret or owner, and where the networks here cannot be listed.
 pub fn network_found(
     named: &NetworkNamed,
-    directories: &Directories,
+    directories: &KeptDirectories,
     filesystem: &(impl NetworkFilesystem + CardRegistryReader),
 ) -> Result<NetworkFound, NetworkToServeError> {
     match &named.0 {
@@ -167,11 +168,11 @@ pub fn network_found(
 
 /// The invited network, refused where a file of its name holds another; a file that holds no network stands all the same.
 fn invited_network_found(
-    invited: &InvitedNetwork,
-    directories: &Directories,
+    invited: &InvitedHere,
+    directories: &KeptDirectories,
     filesystem: &impl NetworkFilesystem,
-) -> Result<WorkedOn, InvitationRefused> {
-    let network = invited.network.clone();
+) -> Result<WorkedOn, InvitationNotTaken> {
+    let network = invited.network.network.clone();
     let file = directories.network_config_file(&network);
     match standing_configuration(&file, filesystem) {
         Ok(None) => Ok(WorkedOn::InvitedOnly(InvitedAndNotHere {
@@ -189,7 +190,7 @@ fn invited_network_found(
 /// The network of the variable, missing where its file is not seen, which is told of the directory that is closed where one is.
 fn named_network_found(
     network: &Handle,
-    directories: &Directories,
+    directories: &KeptDirectories,
     filesystem: &impl NetworkFilesystem,
 ) -> NetworkFound {
     let network = network.clone();
@@ -200,12 +201,12 @@ fn named_network_found(
         Err(unseen) => unseen,
     };
     let refusal = match closed_directory_above(&file, filesystem) {
-        Some(closed) => ConfigError::OutOfReach {
+        Some(closed) => NetworkFileError::OutOfReach {
             path: file,
             closed,
             source,
         },
-        None => ConfigError::Read { path: file, source },
+        None => NetworkFileError::Read { path: file, source },
     };
     NetworkFound::NamedAndMissing { network, refusal }
 }

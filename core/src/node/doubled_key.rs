@@ -343,8 +343,6 @@ pub(super) mod tests {
     use tokio::sync::mpsc::UnboundedReceiver;
 
     use super::*;
-    use crate::card::PublicMapping;
-    use crate::card::tests::SPEC_OWN_PUBLIC_CAP_BYTES;
     use crate::clock::MonotonicTime as _;
     use crate::net::direct::tests::PAYLOAD_ACCEPTED;
     use crate::node::addresses::endpoint_id;
@@ -364,6 +362,8 @@ pub(super) mod tests {
     use crate::node::{DEPARTURE_WAIT, Exit, Node, Session};
     use crate::payload::{ZERO_MAC, ZERO_SIGNATURE};
     use crate::peers::Status;
+    use crate::public_mapping::PublicMapping;
+    use crate::public_mapping::tests::SPEC_OWN_PUBLIC_CAP_BYTES;
     use crate::seeded_draws::Draws;
     use crate::test_clocks::StandingClock;
     use crate::test_waits::{

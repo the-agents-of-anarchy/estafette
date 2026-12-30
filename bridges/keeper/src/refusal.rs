@@ -5,18 +5,23 @@ use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use estafette::card_files::RegistryFailure;
-use estafette::cli::cards::CardCommandError;
-use estafette::cli::doctor::DoctorError;
-use estafette::cli::network::{InvitationRefused, InvitedAndNotHere, NetworkToServeError};
+use estafette::cli::checks::DoctorError;
 use estafette::config::ConfigError;
-use estafette::dirs::{DirectoriesError, FileTextReader, ProcessUserUnknown};
-use estafette::event::{CLOCK_BEFORE_UNIX_EPOCH, ErrorCode, kept_from_a_member_message};
+use estafette::dirs::{DirectoriesError, ProcessUserUnknown};
+use estafette::event::{CLOCK_BEFORE_UNIX_EPOCH, ErrorCode};
 use estafette::handle::Handle;
 use estafette::keeper::{HELD_STATUS, REFUSED_STATUS};
 use estafette_trace::MisplacedSecretLine;
 
-use crate::members::MemberRefused;
+use crate::card_files::RegistryFailure;
+use crate::cards::CardCommandError;
+use crate::in_the_way::FileTextReader;
+use crate::invited::InvitationNotTaken;
+use crate::kept_directories::KeptDirectoriesError;
+use crate::kept_here::InvitedAndNotHere;
+use crate::member_refused::{MemberRefused, kept_from_a_member_message};
+use crate::network_commands::NetworkToServeError;
+use crate::network_file::NetworkFileError;
 
 /// How the program ends where its input or its output breaks, after which a key may have been printed.
 pub const STREAM_BROKEN: u8 = 1;
@@ -35,13 +40,13 @@ pub enum Refusal {
     /// The variable for the name of the network holds what no network can be named.
     NetworkMisnamed(ErrorCode),
     ProcessUser(ProcessUserUnknown),
-    Directories(DirectoriesError),
+    Directories(KeptDirectoriesError),
     /// The words that `join` has for it.
     Member(MemberRefused),
     /// The command line gives as a member's name what no member can be named.
     MemberMisnamed(ErrorCode),
     NetworkNotSettled(NetworkToServeError),
-    NetworkFile(ConfigError),
+    NetworkFile(NetworkFileError),
     MembersUnreadable(RegistryFailure),
     /// A card's file is none, or the members cannot be read.
     MembersUnlisted(CardCommandError),
@@ -211,9 +216,15 @@ impl From<MemberRefused> for Refusal {
     }
 }
 
+impl From<KeptDirectoriesError> for Refusal {
+    fn from(source: KeptDirectoriesError) -> Self {
+        Self::Directories(source)
+    }
+}
+
 impl From<DirectoriesError> for Refusal {
     fn from(source: DirectoriesError) -> Self {
-        Self::Directories(source)
+        Self::Directories(source.into())
     }
 }
 
@@ -223,14 +234,20 @@ impl From<NetworkToServeError> for Refusal {
     }
 }
 
-impl From<InvitationRefused> for Refusal {
-    fn from(source: InvitationRefused) -> Self {
+impl From<InvitationNotTaken> for Refusal {
+    fn from(source: InvitationNotTaken) -> Self {
         Self::NetworkNotSettled(source.into())
+    }
+}
+
+impl From<NetworkFileError> for Refusal {
+    fn from(source: NetworkFileError) -> Self {
+        Self::NetworkFile(source)
     }
 }
 
 impl From<ConfigError> for Refusal {
     fn from(source: ConfigError) -> Self {
-        Self::NetworkFile(source)
+        Self::NetworkFile(source.into())
     }
 }

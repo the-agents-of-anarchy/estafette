@@ -2,8 +2,7 @@
 
 use std::fmt;
 
-use crate::errors::{CardsKeptAway, DoctorCommand, PortNotLetGo, kept_from_a_member_message};
-use crate::handle::Handle;
+use crate::errors::{DoctorCommand, PortNotLetGo};
 use crate::keeper::KeeperFailure;
 use crate::net::placement::HeldPort;
 use crate::node::PORT_LET_GO_WITHIN;
@@ -28,8 +27,6 @@ pub enum RefusedJoin {
 pub enum NameInUse {
     /// It is one of this machine, and the key came to this session from the source.
     Here(KeySource),
-    /// It holds the key that stands under the name without a member, as one that makes the member does.
-    WithoutAMember { name: Handle },
     /// The keeper told so in its own sentence.
     AtTheKeeper { told: String },
 }
@@ -61,29 +58,10 @@ pub enum KeyNotHad {
 /// Why no member is had under a name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NoMember {
-    /// No member kept has the name, which the near ones resemble.
-    NameUnknown {
-        name: Handle,
-        near: Vec<Handle>,
-    },
-    /// Neither a card of the name nor the making of one can be had from the disk.
-    CardsOutOfReach {
-        name: Handle,
-        kept_away: CardsKeptAway,
-    },
     /// The keeper refused the key of a member, in its own sentence.
-    RefusedByTheKeeper {
-        told: String,
-    },
-    CardInvalid {
-        doctor: DoctorCommand,
-    },
-    NotMade {
-        reason: String,
-    },
-    SidecarInvalid {
-        doctor: DoctorCommand,
-    },
+    RefusedByTheKeeper { told: String },
+    /// The keeper made no member of the name, in its own sentence.
+    NotMade { reason: String },
 }
 
 /// Who has the UDP port that this server was started with.
@@ -143,12 +121,8 @@ impl NoMember {
     /// The stable code that names this cause to an agent.
     const fn code(&self) -> &'static str {
         match self {
-            Self::NameUnknown { .. }
-            | Self::CardsOutOfReach { .. }
-            | Self::RefusedByTheKeeper { .. } => "name_unknown",
-            Self::CardInvalid { .. } => "card_invalid",
+            Self::RefusedByTheKeeper { .. } => "name_unknown",
             Self::NotMade { .. } => "card_not_created",
-            Self::SidecarInvalid { .. } => "sidecar_invalid",
         }
     }
 }
@@ -171,11 +145,6 @@ impl fmt::Display for NameInUse {
             Self::Here(KeySource::Handed) => write!(
                 formatter,
                 "Another running session here has the key that this one was handed, so another name does not help. Do not end it yourself: tell your user, and if you are to be somebody else, ask to be started with `env -u {KEY_VARIABLE}` before the command. A session that died has already freed its key."
-            ),
-            Self::WithoutAMember { name } => write!(
-                formatter,
-                "No member named {} was made, since another running session holds its key. Try again shortly.",
-                name.as_str()
             ),
             Self::AtTheKeeper { told } => formatter.write_str(told),
         }
@@ -209,19 +178,9 @@ impl fmt::Display for KeyNotHad {
 impl fmt::Display for NoMember {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NameUnknown { name, near } => {
-                formatter.write_str(&name_unknown_message(name, near))
-            }
-            Self::CardsOutOfReach { name, kept_away } => {
-                formatter.write_str(&kept_from_a_member_message(name, kept_away))
-            }
             Self::RefusedByTheKeeper { told } | Self::NotMade { reason: told } => {
                 formatter.write_str(told)
             }
-            Self::CardInvalid { doctor } | Self::SidecarInvalid { doctor } => write!(
-                formatter,
-                "What is kept under that name cannot be used. Tell your user: {doctor} names the fault."
-            ),
         }
     }
 }
@@ -239,26 +198,6 @@ impl fmt::Display for PortNotHad {
             }
         }
     }
-}
-
-/// What is told of a name that no member kept has, with the names near it, what to do where the name was a member's before, and how a new name gets its member.
-fn name_unknown_message(name: &Handle, near: &[Handle]) -> String {
-    let name = name.as_str();
-    let near = match near {
-        [] => String::new(),
-        [one] => format!(" Near it is: {}.", one.as_str()),
-        several => format!(
-            " Near it are: {}.",
-            several
-                .iter()
-                .map(Handle::as_str)
-                .collect::<Vec<&str>>()
-                .join(", ")
-        ),
-    };
-    format!(
-        "No member named `{name}` is kept.{near} If {name} was a member before, tell your user, and do not join as {name}. If the name is new, call `join` again with `new: true`."
-    )
 }
 
 impl From<NameInUse> for RefusedJoin {

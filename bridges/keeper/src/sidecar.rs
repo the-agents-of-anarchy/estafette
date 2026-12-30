@@ -3,27 +3,26 @@ use std::fs::{File, TryLockError, remove_file};
 use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use crate::card::{HANDLE_FIELD, PUBLIC_KEY_FIELD};
-use crate::clock::{MonotonicTime, paused_for};
-use crate::crypto::KEY_LEN;
-use crate::handle::Handle;
-use crate::keys::{HEX_CHARS_PER_KEY, parse_secret_key, render_public_key, render_secret_key};
+use estafette::clock::MonotonicTime;
+use estafette::crypto::KEY_LEN;
+use estafette::handle::Handle;
+use estafette::keys::{HEX_CHARS_PER_KEY, parse_secret_key, render_public_key, render_secret_key};
+use estafette::session_keys::lock_within_the_retry_window;
 use estafette_private_entry::{
     OWNER_ONLY_FILE_MODE, PERMISSION_BITS_MASK, remove_file_if_present, same_entry, shell_word,
     with_cleanup_outcome, write_new_file_atomically,
 };
 use iroh::{PublicKey, SecretKey};
 
-pub(crate) const CARD_FILE_MODE: u32 = 0o644;
+use crate::card::{HANDLE_FIELD, PUBLIC_KEY_FIELD};
+
+pub const CARD_FILE_MODE: u32 = 0o644;
 pub const SEED_BYTES: usize = KEY_LEN;
 const PUBLIC_KEY_BYTES: usize = KEY_LEN;
-const LOCK_RETRY_WINDOW: Duration = Duration::from_millis(200);
-const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
 const LINE_TERMINATOR: &str = "\n";
 /// How much of a sidecar is read, far more than a key takes, so that a key among other bytes is told from none.
-pub(crate) const SIDECAR_READ_LIMIT_BYTES: usize = 4096;
+pub const SIDECAR_READ_LIMIT_BYTES: usize = 4096;
 /// What mends a sidecar that holds more than its key.
 const LEAVE_THE_KEY_ALONE: &str = "leave in it the 64 characters of its key and nothing else, with at most one newline after them";
 
@@ -77,7 +76,7 @@ impl fmt::Display for SidecarError {
 
 impl SidecarError {
     /// What is wrong with the key file at the path, with the act that ends it where one does and the fault does not say it.
-    pub(crate) fn with_its_act(&self, key_file: &Path) -> String {
+    pub fn with_its_act(&self, key_file: &Path) -> String {
         match self {
             Self::Invalid(InvalidSidecar::PermissionsNotOwnerReadWrite { .. }) => format!(
                 "{self}: run `chmod {OWNER_ONLY_FILE_MODE:o} {}`",
@@ -185,7 +184,7 @@ pub async fn claim(
 
 /// Whether another holder keeps the sidecar lock, by trying it and releasing at once, for a test to look.
 #[cfg(test)]
-pub(crate) fn is_held(sidecar_path: &Path) -> Result<bool, SidecarError> {
+pub fn is_held(sidecar_path: &Path) -> Result<bool, SidecarError> {
     match open_regular_sidecar(sidecar_path)?.try_lock() {
         Ok(()) => Ok(false),
         Err(TryLockError::WouldBlock) => Ok(true),
@@ -282,7 +281,7 @@ fn key_to_keep_at(sidecar_path: &Path) -> Result<Option<SecretKey>, SidecarError
 ///
 /// # Errors
 /// What a creation of the card would refuse the file for.
-pub(crate) fn require_a_card_can_complete(sidecar_path: &Path) -> Result<(), SidecarError> {
+pub fn require_a_card_can_complete(sidecar_path: &Path) -> Result<(), SidecarError> {
     key_without_a_card(&mut open_regular_sidecar(sidecar_path)?).map(drop)
 }
 
@@ -467,47 +466,40 @@ fn require_public_key_matches(
     }
 }
 
-/// Locks the file, pausing between tries on the clock until the retry window ends.
-///
-/// # Errors
-/// `WouldBlock` when another holder keeps the lock past the window, `Error` when a try fails.
-pub(crate) async fn lock_within_the_retry_window(
-    file: &File,
-    clock: &dyn MonotonicTime,
-) -> Result<(), TryLockError> {
-    let mut waited = Duration::ZERO;
-    loop {
-        match file.try_lock() {
-            Err(TryLockError::WouldBlock) if waited < LOCK_RETRY_WINDOW => {
-                paused_for(clock, LOCK_RETRY_INTERVAL).await;
-                waited = waited.saturating_add(LOCK_RETRY_INTERVAL);
-            }
-            settled => return settled,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clock::later_by;
-    use crate::dirs::scratch::{self, ScratchDirectory, names_in, scratch_directory};
-    use crate::seeded_draws::Draws;
-    use crate::test_clocks::{CLAIM_PAUSE_WAITER, StandingClock};
-    use crate::test_waits::{
-        BUILT_LOCK_RETRY_INTERVAL, FIFO_WORK_ENDS_WITHIN, FifoWithNoWriter,
-        ended_on_a_thread_within, kept_apart_from_child_spawns,
+    use crate::child_spawns::kept_apart_from_child_spawns;
+    use crate::fifo_with_no_writer::{
+        FIFO_WORK_ENDS_WITHIN, FifoWithNoWriter, ended_on_a_thread_within,
     };
+    use crate::rerun_under_umask;
+    use crate::scratch_directory::{ScratchDirectory, scratch_directory};
+    use crate::seeded_draws::Draws;
+    use crate::standing_clock::BUILT_LOCK_RETRY_INTERVAL;
+    use crate::standing_clock::{CLAIM_PAUSE_WAITER, StandingClock};
     use data_encoding::HEXLOWER;
+    use estafette::clock::later_by;
     use std::cell::RefCell;
     use std::ffi::OsString;
     use std::future::Future;
     use std::num::NonZeroU64;
+    use std::time::Duration;
 
     const CLAIM_SETTLED_WITHIN: Duration = Duration::from_secs(10);
 
     fn unmoved_clock() -> StandingClock {
         StandingClock::standing_now()
+    }
+
+    fn names_in(directory: &Path) -> Vec<OsString> {
+        let mut names: Vec<_> = directory
+            .read_dir()
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
     }
 
     fn fresh_directory(test_name: &str) -> ScratchDirectory {
@@ -892,7 +884,7 @@ mod tests {
 
     #[test]
     fn a_created_sidecar_is_0600_under_a_umask_that_clears_the_owners_read_bit_spec_3_5() {
-        if let Some(directory) = scratch::directory_handed_by_parent() {
+        if let Some(directory) = rerun_under_umask::directory_handed_by_parent() {
             create_card(
                 &directory.join("w.yaml"),
                 &directory.join("w.key"),
@@ -904,9 +896,9 @@ mod tests {
         }
         let directory = fresh_directory("create_under_umask");
 
-        scratch::rerun_under_umask(
+        rerun_under_umask::rerun_under_umask(
             a_created_sidecar_is_0600_under_a_umask_that_clears_the_owners_read_bit_spec_3_5,
-            scratch::OWNER_READ_CLEARING_UMASK,
+            rerun_under_umask::OWNER_READ_CLEARING_UMASK,
             &directory,
         );
 

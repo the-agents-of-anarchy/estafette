@@ -241,13 +241,12 @@ fn session_whose_port_is_taken(home: Home) -> (Home, Session, UdpSocket) {
     let taken = UdpSocket::bind("0.0.0.0:0").unwrap();
     let port = taken.local_addr().unwrap().port().to_string();
     home.type_to_the_keeper(&["network", "create", LOCAL_NETWORK]);
-    let mut network = NetworkConfig::load(
+    let mut network = crate::network_in_file::network_in_file(
         &home
             .of_the_keeper()
             .join(NETWORKS_FROM_HOME)
             .join("local.toml"),
-    )
-    .unwrap();
+    );
     network.hosts.push(host_nobody_runs());
     let home = home.with_network(&network);
     let anna = home.session("anna", &[NO_DEBUG, "--udp-port", &port]);

@@ -1,65 +1,45 @@
+//! What the environment hands a machine that may hold neither the owner key's file nor the network's, beside the files that stand there.
+
 use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
 
-pub use estafette_trace::OWNER_KEY_VARIABLE;
+use estafette::cli::handed_invitation::{
+    HandedInvitation, handed_text, invitation_from_a_file, secret_from_a_file,
+    show_invitation_command,
+};
+use estafette::config::NetworkConfig;
+use estafette::event::ExitStatus;
+use estafette::handle::Handle;
+use estafette::invite::digits_in_line;
+use estafette::keys::{parse_secret_key, render_key_bytes};
+use estafette::program::{create_network_command, join_network_command, network_command};
 use estafette_trace::Variable;
-pub(super) use estafette_trace::{INVITATION_VARIABLE, OWNER_LINE_PREFIX};
 use iroh::SecretKey;
 
-use super::network::{
-    Failure, GUIDE_ADDRESS, HandedInvitation, InvitationRefused, NameGiven, NetworkFilesystem,
-    load_configured_network, owner_key,
-};
-use crate::config::NetworkConfig;
-use crate::dirs::Directories;
-use crate::event::ExitStatus;
-use crate::handle::Handle;
-use crate::invite::digits_in_line;
-use crate::keys::{parse_secret_key, render_key_bytes};
-use crate::program::{create_network_command, join_network_command, network_command};
+use crate::invited::{InvitationNotTaken, InvitedHere, NameGiven};
+use crate::kept_directories::KeptDirectories;
+use crate::network_commands::{Failure, NetworkFilesystem, load_configured_network, owner_key};
+
+pub use estafette_trace::OWNER_KEY_VARIABLE;
+pub use estafette_trace::{INVITATION_VARIABLE, OWNER_LINE_PREFIX};
 
 /// The guide's section that brings the owner key to a machine that lacks it.
 const GUIDE_SECTION_ON_ANOTHER_MACHINES_HOST: &str = "#prepare-a-host-on-another-machine";
-/// The guide's section that brings the invitation to a machine that lacks it.
-const GUIDE_SECTION_ON_A_SECOND_MACHINE: &str = "#add-a-second-machine";
-
 /// How a refusal that wants the owner key ends: with what hands it over unseen.
 fn owner_key_from_a_file() -> String {
     secret_from_a_file(OWNER_KEY_VARIABLE, GUIDE_SECTION_ON_ANOTHER_MACHINES_HOST)
 }
 
-/// How a refusal that wants an invitation ends: with what hands it over unseen.
-pub(super) fn invitation_from_a_file() -> String {
-    secret_from_a_file(INVITATION_VARIABLE, GUIDE_SECTION_ON_A_SECOND_MACHINE)
-}
-
-/// What sets the variable for one command with the secret in no command line, and where the guide shows how the file comes to stand.
-fn secret_from_a_file(variable: Variable, guide_section: &str) -> String {
-    format!(
-        ". `{variable}=\"$(cat <file>)\"` before the command puts it there from a file that only you can read; {GUIDE_ADDRESS}{guide_section} shows how to bring one here"
-    )
-}
-
-/// The text the environment hands over in the variable, none where that is unset or holds blanks alone.
-pub fn handed_text(
-    environment: impl Fn(Variable) -> Option<OsString>,
-    variable: Variable,
-) -> Option<String> {
-    environment(variable)
-        .map(|text| text.to_string_lossy().into_owned())
-        .filter(|text| !text.chars().all(char::is_whitespace))
-}
-
 /// What the environment hands a machine that may hold neither the owner key's file nor the network's.
-pub(super) struct HandedValues {
-    pub(super) owner_key: Option<String>,
-    pub(super) invitation: Option<HandedInvitation>,
+pub struct HandedValues {
+    pub owner_key: Option<String>,
+    pub invitation: Option<HandedInvitation>,
 }
 
 impl HandedValues {
     /// What the environment hands over.
-    pub(super) fn in_environment(environment: impl Fn(Variable) -> Option<OsString>) -> Self {
+    pub fn in_environment(environment: impl Fn(Variable) -> Option<OsString>) -> Self {
         Self {
             owner_key: handed_text(&environment, OWNER_KEY_VARIABLE),
             invitation: HandedInvitation::in_environment(&environment),
@@ -68,18 +48,18 @@ impl HandedValues {
 }
 
 /// What a network command works with beside its own words: the files of this machine and what the environment hands it.
-pub(super) struct NetworkSources<'machine> {
-    pub(super) directories: &'machine Directories,
-    pub(super) handed: HandedValues,
+pub struct NetworkSources<'machine> {
+    pub directories: &'machine KeptDirectories,
+    pub handed: HandedValues,
 }
 
 /// Why a new host cannot be prepared from the files of this machine and what the environment hands it.
 #[derive(Debug)]
-pub(super) enum HandedRefused {
+pub enum HandedRefused {
     NoOwnerKey { network: Handle },
     NoNetwork { network: Handle },
     NotAnOwnerLine { network: Handle },
-    Invitation(InvitationRefused),
+    Invitation(InvitationNotTaken),
     OwnerKeyDiffers { path: PathBuf },
 }
 
@@ -120,7 +100,7 @@ impl fmt::Display for HandedRefused {
 
 impl HandedRefused {
     /// How a process ends that this stops: as a usage error when a value handed over is not what its variable takes.
-    pub(super) const fn exit_status(&self) -> ExitStatus {
+    pub const fn exit_status(&self) -> ExitStatus {
         match self {
             Self::NotAnOwnerLine { .. } => ExitStatus::UsageError,
             Self::Invitation(refusal) => refusal.exit_status(),
@@ -137,8 +117,8 @@ impl From<HandedRefused> for Failure {
     }
 }
 
-impl From<InvitationRefused> for Failure {
-    fn from(refusal: InvitationRefused) -> Self {
+impl From<InvitationNotTaken> for Failure {
+    fn from(refusal: InvitationNotTaken) -> Self {
         HandedRefused::Invitation(refusal).into()
     }
 }
@@ -148,13 +128,8 @@ fn show_owner_key_command(network: &Handle) -> String {
     network_command(&format!("show-owner-key {}", network.as_str()))
 }
 
-/// The command that prints the invitation of the network, as it is typed.
-pub(super) fn show_invitation_command(network: &str) -> String {
-    network_command(&format!("show-invitation {network}"))
-}
-
 /// The owner key as the one line it is handed in.
-pub(super) fn owner_line_of(key: &SecretKey) -> String {
+pub fn owner_line_of(key: &SecretKey) -> String {
     format!("{OWNER_LINE_PREFIX}{}", render_key_bytes(&key.to_bytes()))
 }
 
@@ -166,9 +141,9 @@ fn owner_key_in_line(value: &str) -> Option<SecretKey> {
 }
 
 /// The owner key a new host is certified with, and the file or variable it was read from: the file where one stands, else the variable.
-pub(super) fn handed_owner_key(
+pub fn handed_owner_key(
     network: &Handle,
-    directories: &Directories,
+    directories: &KeptDirectories,
     filesystem: &impl NetworkFilesystem,
     handed: Option<&str>,
 ) -> Result<(SecretKey, String), Failure> {
@@ -196,21 +171,21 @@ pub(super) fn handed_owner_key(
 }
 
 /// The network a new host is prepared for, and whether a file of this machine holds it.
-pub(super) struct HandedNetwork {
-    pub(super) config_file: PathBuf,
-    pub(super) config: NetworkConfig,
-    pub(super) stands: bool,
+pub struct HandedNetwork {
+    pub config_file: PathBuf,
+    pub config: NetworkConfig,
+    pub stands: bool,
 }
 
 /// The network from its file where one stands, else from the invitation in the variable, writing nothing.
-pub(super) fn handed_network(
+pub fn handed_network(
     network: &Handle,
-    directories: &Directories,
+    directories: &KeptDirectories,
     filesystem: &impl NetworkFilesystem,
     handed: Option<&HandedInvitation>,
 ) -> Result<HandedNetwork, Failure> {
     let invited = handed
-        .map(|handed| handed.network(Some(network), NameGiven::AfterTheCommand))
+        .map(|handed| InvitedHere::by(handed, Some(network), NameGiven::AfterTheCommand))
         .transpose()?;
     match load_configured_network(network, directories, filesystem) {
         Ok((config_file, config)) => {
@@ -229,7 +204,7 @@ pub(super) fn handed_network(
             };
             Ok(HandedNetwork {
                 config_file: directories.network_config_file(&network),
-                config: invited.config,
+                config: invited.network.config,
                 stands: false,
             })
         }

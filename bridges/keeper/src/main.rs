@@ -13,15 +13,9 @@ use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser, Subcommand};
 use estafette::argument_shown::refusal_without_secrets;
 use estafette::cli::keeper::CommandOfAKeeper;
-use estafette::cli::network::{
-    MachineAtHand, NetworkCommand, NetworkCommandError, NetworkNamed, directories_of_typed,
-    run_typed,
-};
 use estafette::clock::RuntimeClock;
 use estafette::crypto::KEY_LEN;
-use estafette::dirs::{
-    CardsDirectoryOverride, Directories, DirectoryFilesystem, OperatingSystemFilesystem,
-};
+use estafette::dirs::{DirectoryFilesystem, OperatingSystemFilesystem};
 use estafette::event::ExitStatus;
 use estafette::handle::LOCAL_NETWORK;
 use estafette::keeper::{HELD_STATUS, REFUSED_STATUS};
@@ -37,31 +31,110 @@ use estafette_trace::{
 use iroh::SecretKey;
 use tokio::runtime::Builder;
 
+use crate::kept_directories::{KeeperFilesystem, KeptDirectories};
+use crate::kept_here::NetworkNamed;
+use crate::network_commands::{
+    MachineAtHand, NetworkCommand, NetworkCommandError, directories_of_typed, run_typed,
+};
 use crate::place::{Locking, WITHOUT_A_DATA_BASE, networks_alone_for};
 use crate::refusal::{Reader, Refusal, STREAM_BROKEN};
 use crate::run::{CommandTyped, NotRun, ProgramsHere, commands_of_a_keeper};
 use crate::verbs::{Answered, Errand, Machine, Verb, Work, answer};
 
 #[cfg(test)]
+use estafette::clock;
+
+mod card;
+mod card_files;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "it tries whether a card can be made by making one"
+)]
+mod card_trial;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "it reads the cards kept here and makes a member"
+)]
+mod cards;
+#[cfg(test)]
+#[path = "../../../core/tests/common/child_spawns.rs"]
+mod child_spawns;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "it looks at the mode of a key file"
+)]
+mod doctor;
+#[cfg(test)]
+#[path = "../../../core/tests/common/fifo_with_no_writer.rs"]
+mod fifo_with_no_writer;
+#[cfg(test)]
 #[path = "../../../core/tests/common/fresh_directory.rs"]
 mod fresh_directory;
 #[cfg(test)]
 #[path = "../../../core/tests/common/fresh_root_for_a_socket.rs"]
 mod fresh_root_for_a_socket;
+mod handed;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "it reads whether a directory stands in the way"
+)]
+mod in_the_way;
+mod invited;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "it makes a path whole by the directory where this process runs"
+)]
+mod kept_directories;
+mod kept_here;
+mod member_refused;
 mod members;
 mod met;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "it makes a network's files and lists the networks"
+)]
+mod network_commands;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "it writes a network's file under a lock on it, which it waits for"
+)]
+mod network_file;
 mod place;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "it writes a new host into a network's file"
+)]
+mod prepare_host;
 mod refusal;
 #[cfg(test)]
 #[path = "../../../core/tests/common/remove_scratch.rs"]
 mod remove_scratch;
+#[cfg(test)]
+mod rerun_under_umask;
 mod run;
+#[cfg(test)]
+#[path = "../../../core/tests/common/scratch_directory.rs"]
+mod scratch_directory;
+#[cfg(test)]
+#[path = "../../../core/src/scratch_environment.rs"]
+mod scratch_environment;
+#[cfg(test)]
+#[path = "../../../core/src/scratch_removal.rs"]
+mod scratch_removal;
 #[cfg(test)]
 #[path = "../../../core/src/secret_leak_forms.rs"]
 mod secret_leak_forms;
 #[cfg(test)]
 #[path = "../../../core/src/seeded_draws.rs"]
 mod seeded_draws;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "it makes, reads and locks the key beside a card"
+)]
+mod sidecar;
+#[cfg(test)]
+#[path = "../../../core/tests/common/standing_clock.rs"]
+mod standing_clock;
 #[cfg(test)]
 #[path = "../../../core/tests/common/this_process_directory.rs"]
 mod this_process_directory;
@@ -361,7 +434,9 @@ impl DirectoryFilesystem for MakingNoDirectory {
     fn user_id(&self) -> u32 {
         self.0.user_id()
     }
+}
 
+impl KeeperFilesystem for MakingNoDirectory {
     fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
         self.0.whole_path(path)
     }
@@ -398,10 +473,9 @@ fn this_machine(
         )]
         replace_whole: write_atomically,
         locking: locking_of_this_system(),
-        directories: Directories::establish_where_writable(
+        directories: KeptDirectories::establish_where_writable(
             environment,
             &MakingNoDirectory(filesystem),
-            CardsDirectoryOverride::Offered(None),
             WITHOUT_A_DATA_BASE,
         )?,
         named,

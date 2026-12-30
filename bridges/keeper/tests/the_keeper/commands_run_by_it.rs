@@ -455,7 +455,7 @@ fn print_a_new_network_that_the_keeper_keeps_and_every_reader_of_its_network_tak
     assert_eq!(maker.paths_with_modes(), []);
     let text = printed_by(&made);
     assert!(text != printed_by(&another), "one network was made twice");
-    let network = NetworkConfig::from_read(Path::new("made"), Ok(text.0.clone())).unwrap();
+    let network = NetworkConfig::of_text(Path::new("made"), &text.0).unwrap();
     assert_eq!(network.hosts, []);
 
     let home = Home::empty("make-network-kept");

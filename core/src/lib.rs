@@ -1,6 +1,7 @@
 pub mod argument_shown;
-mod card;
-pub mod card_files;
+#[cfg(test)]
+#[path = "../tests/common/child_spawns.rs"]
+mod child_spawns;
 pub mod cli;
 pub mod clock;
 pub mod config;
@@ -15,6 +16,9 @@ mod drawn_units;
 mod each_arm;
 mod errors;
 pub mod event;
+#[cfg(test)]
+#[path = "../tests/common/fifo_with_no_writer.rs"]
+mod fifo_with_no_writer;
 mod file_name;
 mod file_to_send;
 #[cfg(test)]
@@ -43,11 +47,15 @@ mod peers;
 #[path = "../tests/common/port_for_one_test.rs"]
 mod port_for_one_test;
 pub mod program;
+pub mod public_mapping;
 pub mod received_files;
 mod refused_join;
 #[cfg(test)]
 #[path = "../tests/common/remove_scratch.rs"]
 mod remove_scratch;
+#[cfg(test)]
+#[path = "../tests/common/scratch_directory.rs"]
+mod scratch_directory;
 #[cfg(test)]
 mod scratch_removal;
 #[cfg(test)]
@@ -57,7 +65,9 @@ mod seeded_draws;
 pub mod session_keys;
 pub mod session_start;
 pub mod shown_card;
-pub mod sidecar;
+#[cfg(test)]
+#[path = "../tests/common/standing_clock.rs"]
+mod standing_clock;
 pub mod stream_items;
 #[cfg(test)]
 mod test_clocks;

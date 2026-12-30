@@ -378,7 +378,7 @@ mod spec_3_15_test_27_forged_payloads_on_the_live_network {
         let _live_host = live_host_to_itself();
         let network = LiveNetwork::from_environment();
         let observer = LabMachine::fresh("u40-tail", &network);
-        network.join(&observer.scratch().directories());
+        network.join(&observer.scratch().kept_files());
         let mut tail_command = observer.scratch().keeper_command();
         tail_command.args(["run", "tail"]);
         let tail = Tail::start(observer.scratch(), tail_command);
@@ -659,7 +659,7 @@ mod spec_3_15_test_28_addresses_on_the_live_network {
     fn start_member_homed_on(network: &LiveNetwork, doomed: &KillableHost) -> HomedMember {
         let machine = LabMachine::fresh(MEMBER_CARD, network);
         network.join_through(
-            &machine.scratch().directories(),
+            &machine.scratch().kept_files(),
             std::slice::from_ref(doomed.address()),
         );
         let card = render_public_key(&machine.scratch().create_card(MEMBER_CARD).id);
@@ -667,7 +667,7 @@ mod spec_3_15_test_28_addresses_on_the_live_network {
         let member = machine.start_member(MEMBER_CARD);
         let observer = LabMachine::fresh(OBSERVER_TAG, network);
         network.join_through(
-            &observer.scratch().directories(),
+            &observer.scratch().kept_files(),
             &[member_reached_through_its_home_relay(&card, doomed)],
         );
         let mut tail_command = observer.scratch().keeper_command();
@@ -1080,7 +1080,7 @@ mod spec_3_15_two_members_through_the_live_host {
 
     /// The card's secret key, read from the sidecar the binary wrote beside it.
     fn card_key(network: &LiveNetwork, machine: &LabMachine, card: &Card) -> SecretKey {
-        let sidecar = machine.scratch().directories().card_sidecar_file(
+        let sidecar = machine.scratch().kept_files().card_sidecar_file(
             &network.name().parse().unwrap(),
             &card.name.parse().unwrap(),
         );

@@ -241,7 +241,7 @@ fn invitation_configuration(network: &LiveNetwork, handle: &str) -> String {
     fs::read_to_string(
         configured
             .scratch()
-            .directories()
+            .kept_files()
             .network_config_file(&network.name().parse().unwrap()),
     )
     .unwrap()

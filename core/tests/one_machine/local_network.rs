@@ -27,6 +27,7 @@ use crate::member::Member;
 use crate::payload_placeholders::UNSET_MAC;
 use crate::real_keeper::real_keeper;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, wait_with_output_within};
+use crate::scratch_machine::network_in_file::network_in_file;
 #[cfg(feature = "relay")]
 use crate::scratch_machine::printed_by;
 use crate::scratch_machine::{Card, KeptFilesPolicy, ScratchMachine, asking};
@@ -199,7 +200,7 @@ impl LocalNetwork {
     pub fn card_key(&self, card: &Card) -> SecretKey {
         let sidecar = self
             .machine
-            .directories()
+            .kept_files()
             .card_sidecar_file(&NETWORK.parse().unwrap(), &card.name.parse().unwrap());
         parse_secret_key(&fs::read_to_string(sidecar).unwrap()).unwrap()
     }
@@ -208,7 +209,7 @@ impl LocalNetwork {
     pub fn uppercase_public_key(&self, card: &Card) {
         let card_file = self
             .machine
-            .directories()
+            .kept_files()
             .card_file(&NETWORK.parse().unwrap(), &card.name.parse().unwrap());
         let lower = card.id.to_string();
         let text = fs::read_to_string(&card_file).unwrap();
@@ -342,9 +343,9 @@ impl LocalNetwork {
 /// What the file of the network holds on the machine.
 fn configuration_on(machine: &ScratchMachine) -> NetworkConfig {
     let config_file = machine
-        .directories()
+        .kept_files()
         .network_config_file(&NETWORK.parse().unwrap());
-    NetworkConfig::load(&config_file).unwrap()
+    network_in_file(&config_file)
 }
 
 /// The direct side of a scripted member holding a card under a handle: it accepts every Message and answers every Introduce with the handle.

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use estafette::cli::infra::RUN_INFRASTRUCTURE_COMMAND;
-use estafette::config::{Host, NetworkConfig};
+use estafette::config::Host;
 use iroh::EndpointId;
 
 use crate::events_lines::{is_accepted_payload_of, short_id_of_node};
@@ -18,6 +18,7 @@ use crate::local_network::{AMY, NETWORK};
 use crate::mcp_server::{JOIN_TOOL, call_succeeded, join_arguments};
 use crate::member::{LOOPBACK, wait_for_first_line_named};
 use crate::real_keeper::real_keeper;
+use crate::scratch_machine::network_in_file::network_in_file;
 use crate::scratch_machine::{KeptFilesPolicy, ScratchMachine, asking};
 use crate::way_out_through_a_web_proxy::RELAY_PROBED_EVENT;
 
@@ -41,9 +42,9 @@ impl CertifiedHost {
 
     /// The other hosts that the network's file names, which is the keeper's.
     fn kept_hosts(&self) -> Vec<Host> {
-        let directories = self.network.machine().directories();
-        let file = directories.network_config_file(&NETWORK.parse().unwrap());
-        NetworkConfig::load(&file).unwrap().hosts
+        let kept = self.network.machine().kept_files();
+        let file = kept.network_config_file(&NETWORK.parse().unwrap());
+        network_in_file(&file).hosts
     }
 
     /// Starts this host on the network that the words after its command name, its relay at the port.

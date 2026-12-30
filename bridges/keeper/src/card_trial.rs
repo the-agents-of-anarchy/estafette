@@ -1,15 +1,17 @@
 //! The trial that tells whether a card of a network can be made: one is written as every card is, under names no session reads, and taken away again.
 
+use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use estafette::dirs::{DirectoryFilesystem, OperatingSystemFilesystem};
+use estafette::handle::Handle;
+use estafette::keys::render_public_key;
 use estafette_private_entry::with_cleanup_outcome;
 use iroh::SecretKey;
 
-use crate::cli::cards::{CardFailure, CardPlace, write_new_card};
-use crate::dirs::{Directories, TrialFilesystem};
-use crate::handle::Handle;
-use crate::keys::render_public_key;
+use crate::cards::{CardFailure, CardPlace, write_new_card};
+use crate::kept_directories::KeptDirectories;
 use crate::sidecar::SEED_BYTES;
 
 /// How the name of the card file and of the directory a trial makes ends, which no card file's does.
@@ -19,13 +21,50 @@ const TRIAL_KEY_EXTENSION: &str = "key.trial";
 /// What had happened when a trial could not take away what it made.
 const CARD_MADE_ON_TRIAL: &str = "a card was made on trial";
 
+/// What the trial of a card does on a file system beside making directories, supplied by the composition root.
+pub trait TrialFilesystem: DirectoryFilesystem {
+    /// Tells whether nothing, not even a link, stands at a path that can be looked at.
+    fn nothing_stands_at(&self, path: &Path) -> bool;
+
+    /// Removes the file, counting one that is not there as removed.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file stands and cannot be removed.
+    fn remove_file_if_present(&self, path: &Path) -> io::Result<()>;
+
+    /// Removes the empty directory, counting one that is not there as removed.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the directory stands and holds an entry or cannot be removed.
+    fn remove_directory_if_present(&self, path: &Path) -> io::Result<()>;
+}
+
+impl TrialFilesystem for OperatingSystemFilesystem {
+    fn nothing_stands_at(&self, path: &Path) -> bool {
+        matches!(fs::symlink_metadata(path), Err(failure) if failure.kind() == io::ErrorKind::NotFound)
+    }
+
+    fn remove_file_if_present(&self, path: &Path) -> io::Result<()> {
+        estafette_private_entry::remove_file_if_present(path)
+    }
+
+    fn remove_directory_if_present(&self, path: &Path) -> io::Result<()> {
+        match fs::remove_dir(path) {
+            Err(failure) if failure.kind() == io::ErrorKind::NotFound => Ok(()),
+            removed => removed,
+        }
+    }
+}
+
 /// Tells whether a card of the network can be made, by making one of a fresh seed and taking it away with every directory made for it, none where the way to the cards holds a `..`, which is not tried.
 ///
 /// # Errors
 ///
 /// Fails as the making of a card would, or when what the trial made cannot be taken away.
 pub fn trial_of_a_card(
-    directories: &Directories,
+    directories: &KeptDirectories,
     filesystem: &(impl TrialFilesystem + ?Sized),
     network: &Handle,
     fill_seed: impl FnOnce(&mut [u8; SEED_BYTES]),
@@ -129,8 +168,10 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
-    use crate::dirs::scratch::{ScratchDirectory, scratch_directory, scratch_environment};
-    use crate::dirs::{CardsDirectoryOverride, DirectoryFilesystem, OperatingSystemFilesystem};
+    use crate::kept_directories::{EVERY_BASE_NEEDED, KeeperFilesystem};
+    use crate::scratch_directory::{ScratchDirectory, scratch_directory};
+    use crate::scratch_environment::scratch_environment;
+    use estafette::dirs::{DirectoryFilesystem, OperatingSystemFilesystem};
 
     const NETWORK: &str = "local";
     const SEED: u8 = 7;
@@ -172,7 +213,9 @@ mod tests {
         fn user_id(&self) -> u32 {
             self.filesystem.user_id()
         }
+    }
 
+    impl KeeperFilesystem for KeepsWhatIsPicked {
         fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
             self.filesystem.whole_path(path)
         }
@@ -203,10 +246,10 @@ mod tests {
             is_picked,
             kept: RefCell::new(Vec::new()),
         };
-        let directories = Directories::establish(
+        let directories = KeptDirectories::establish_where_writable(
             scratch_environment(&root),
             &filesystem,
-            CardsDirectoryOverride::Offered(None),
+            EVERY_BASE_NEEDED,
         )
         .unwrap();
         let cards = directories.cards_directory(&network);

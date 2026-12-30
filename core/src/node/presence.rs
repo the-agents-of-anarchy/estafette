@@ -34,7 +34,6 @@ use super::payload_records::{
 use super::peer_rows::PeerRows;
 use super::relay_loss::{RelayLooks, RelayLossWatch, RelayWord, home_relays};
 use super::taken_transfers::TakenTransfers;
-use crate::card::PublicMapping;
 use crate::clock::{MonotonicClock, MonotonicTime, WorldInstant, deadline_reached, later_by};
 use crate::config::NetworkConfig;
 use crate::crypto::NetworkKeys;
@@ -63,6 +62,7 @@ use crate::peers::{
     ContactSucceeded, Effect, FailedContactKind, MetMember, Operated, Peer, WordsTaken,
     announced_sender_handle,
 };
+use crate::public_mapping::PublicMapping;
 use crate::received_files::{KeptFile, ReceivedFiles};
 use crate::session_start::NetworkKeeping;
 use crate::shown_card::{CardRefused, LinkedCard};
@@ -570,7 +570,7 @@ impl NodeState {
         Self {
             own_card,
             own_name: identity.requested_handle.clone(),
-            own_public: Mutex::new(OwnPublic::of_card_file(identity.public.clone())),
+            own_public: Mutex::new(OwnPublic::of_the_start(identity.public.clone())),
             joined_ms: (effects.clock)(),
             card_linked: Notify::new(),
             own_handle: OnceLock::new(),
@@ -2045,7 +2045,7 @@ pub(super) mod tests {
     use crate::config::{Host, HostOrigin, NetworkConfig};
     use crate::crypto::{KEY_LEN, NetworkKeys, NetworkSecret};
     use crate::datagram_sender::came_from_one_of;
-    use crate::dirs::{CardsDirectoryOverride, Directories, OperatingSystemFilesystem};
+    use crate::dirs::{Directories, OperatingSystemFilesystem};
     use crate::event::{DirectEvent, Event};
     use crate::handle::AnnouncedHandle;
     use crate::inbox::socket::{InboxSocket, ProcessTable};
@@ -2291,7 +2291,6 @@ pub(super) mod tests {
         Directories::establish(
             environment,
             &OperatingSystemFilesystem::of_this_process().unwrap(),
-            CardsDirectoryOverride::Offered(None),
         )
         .unwrap()
     }
@@ -7904,12 +7903,14 @@ pub(super) mod tests {
             addr: second.endpoint.wire_addr(),
             mac: ZERO_MAC,
         };
-        let at_bound = public_nested(crate::card::PUBLIC_DEEPEST_NESTING);
+        let at_bound = public_nested(crate::public_mapping::PUBLIC_DEEPEST_NESTING);
 
         let one_deeper = introducing
             .introduce(
                 first.endpoint.id(),
-                introduction_carrying(public_nested(crate::card::PUBLIC_DEEPEST_NESTING + 1)),
+                introduction_carrying(public_nested(
+                    crate::public_mapping::PUBLIC_DEEPEST_NESTING + 1,
+                )),
             )
             .await;
         let deepest_allowed = introducing

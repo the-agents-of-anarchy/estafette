@@ -32,6 +32,9 @@ mod member_options;
 #[path = "common/name_in_use.rs"]
 mod name_in_use;
 #[cfg(test)]
+#[path = "common/network_in_file.rs"]
+mod network_in_file;
+#[cfg(test)]
 #[path = "common/no_key_handed.rs"]
 mod no_key_handed;
 #[cfg(test)]

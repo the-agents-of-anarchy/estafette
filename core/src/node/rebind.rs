@@ -831,7 +831,6 @@ pub(super) mod tests {
     use tokio::time::{Instant, timeout};
 
     use super::{EndedLook, MemberJoins, PresenceLoop, RebindSchedule};
-    use crate::card::PublicMapping;
     use crate::clock::{
         MILLIS_PER_SECOND, MonotonicClock, MonotonicTime, RuntimeClock, WorldInstant, later_by,
     };
@@ -891,6 +890,7 @@ pub(super) mod tests {
     use crate::payload::{OpenedPayload, ToldPublicFacts, ZERO_MAC, ZERO_SIGNATURE};
     use crate::peers::{Effect, Status, WordsTaken};
     use crate::port_for_one_test::port_for_one_test;
+    use crate::public_mapping::PublicMapping;
     use crate::seeded_draws::Draws;
     use crate::session_start::NetworkKeeping;
     use crate::test_clocks::{ShiftedClock, StandingClock};

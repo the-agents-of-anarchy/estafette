@@ -683,8 +683,8 @@ mod tests {
     use std::num::{NonZeroU64, NonZeroUsize};
 
     use super::*;
-    use crate::card::tests::SPEC_PUBLIC_CAP_BYTES;
     use crate::crypto::{KEY_LEN, MAC_LEN};
+    use crate::public_mapping::tests::SPEC_PUBLIC_CAP_BYTES;
     use crate::seeded_draws::Draws;
     use crate::shown_card::tests::largest_card_as_it_travels;
 

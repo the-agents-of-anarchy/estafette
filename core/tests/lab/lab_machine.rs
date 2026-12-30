@@ -13,6 +13,7 @@ use crate::live_network::LiveNetwork;
 use crate::mcp_server::{JOIN_TOOL, McpServer, call_succeeded, join_arguments};
 use crate::member_events::MemberEvents;
 use crate::real_keeper::real_keeper;
+use crate::scratch_machine::network_in_file::network_in_file;
 use crate::scratch_machine::{Card, ScratchMachine, asking};
 
 /// The trace directory of the server the machine started last.
@@ -71,7 +72,7 @@ impl LabMachine {
     /// A fresh machine named for the test, joined to the live network as its invitation describes.
     pub fn joined(test_tag: &str, network: &LiveNetwork) -> Self {
         let machine = Self::fresh(test_tag, network);
-        network.join(&machine.scratch().directories());
+        network.join(&machine.scratch().kept_files());
         machine
     }
 
@@ -96,7 +97,7 @@ impl LabMachine {
     /// Has the card show the text under the key of its public mapping, for a card that shows nothing yet.
     pub fn show_in_public(&self, card: &Card, key: &str, text: &str) {
         let scratch = self.scratch();
-        let card_file = scratch.directories().card_file(
+        let card_file = scratch.kept_files().card_file(
             &scratch.network().parse().unwrap(),
             &card.name.parse().unwrap(),
         );
@@ -130,7 +131,7 @@ impl LabMachine {
     pub fn hosts_once_named(&self, id: &str, within: Duration) -> Vec<Host> {
         let scratch = self.scratch();
         let config_file = scratch
-            .directories()
+            .kept_files()
             .network_config_file(&scratch.network().parse().unwrap());
         let mut watch = GrowthWatch::of_path(config_file.parent().unwrap())
             .unwrap_or_else(|failure| panic!("{failure}"));
@@ -140,7 +141,7 @@ impl LabMachine {
             Instant::now,
             || {},
             |_watch| {
-                let hosts = NetworkConfig::load(&config_file).unwrap().hosts;
+                let hosts = network_in_file(&config_file).hosts;
                 hosts
                     .iter()
                     .any(|host| HEXLOWER.encode(host.id.as_bytes()) == id)

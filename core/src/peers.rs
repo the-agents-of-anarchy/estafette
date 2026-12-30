@@ -4,10 +4,10 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use crate::card::is_card_public;
 use crate::handle::{AnnouncedHandle, LocalHandle};
 use crate::last_heard::LastHeard;
 use crate::payload::{PayloadDropRule, ToldPublicFacts};
+use crate::public_mapping::is_card_public;
 use crate::shown_card::{CardOfAMember, MOST_MEMBERS_REMEMBERED};
 use crate::transfer::{Envelope, TransferKind};
 use crate::wire::{Addr, Departure, Introduce, IntroduceAck, Presence, Unreachable, WirePublicKey};
@@ -1789,9 +1789,9 @@ impl Peer {
 mod tests {
     use super::*;
 
-    use crate::card::PublicMapping;
-    use crate::card::tests::{SPEC_PUBLIC_CAP_BYTES, public_mapping_of_bytes};
     use crate::payload::ZERO_MAC;
+    use crate::public_mapping::PublicMapping;
+    use crate::public_mapping::tests::{SPEC_PUBLIC_CAP_BYTES, public_mapping_of_bytes};
     use crate::seeded_draws::Draws;
     use crate::wire::{
         Departure, Introduce, IntroduceAck, Message, MessageId, Presence, SignatureBytes,

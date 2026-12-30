@@ -14,7 +14,7 @@ use estafette_trace::{KEY_VARIABLE, MEMBER_KEY_PREFIX, Variable};
 use iroh::{PublicKey, SecretKey};
 use tokio::task::JoinSet;
 
-use crate::cli::handed::handed_text;
+use crate::cli::handed_invitation::handed_text;
 use crate::clock::{MonotonicClock, MonotonicTime, paused_for};
 use crate::dirs::{Directories, RUNTIME_DIRECTORY_VARIABLE};
 use crate::errors::ErrorCode;
@@ -27,8 +27,10 @@ use crate::note::Note;
 use crate::program::{ESTAFETTE, KEEPER};
 use crate::refused_join::{KeyNotHad, NameInUse, RefusedJoin};
 use crate::session_start::MemberKeySource;
-use crate::sidecar::lock_within_the_retry_window;
 use crate::trace::Clock;
+
+const LOCK_RETRY_WINDOW: Duration = Duration::from_millis(200);
+const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
 
 /// How often a stopping process looks whether another one lives by its key.
 const CLAIM_LOOK_INTERVAL: Duration = Duration::from_millis(100);
@@ -598,6 +600,26 @@ fn is_locked_by_another(file: &File) -> io::Result<bool> {
     }
 }
 
+/// Locks the file, pausing between tries on the clock until the retry window ends.
+///
+/// # Errors
+/// `WouldBlock` when another holder keeps the lock past the window, `Error` when a try fails.
+pub async fn lock_within_the_retry_window(
+    file: &File,
+    clock: &dyn MonotonicTime,
+) -> Result<(), TryLockError> {
+    let mut waited = Duration::ZERO;
+    loop {
+        match file.try_lock() {
+            Err(TryLockError::WouldBlock) if waited < LOCK_RETRY_WINDOW => {
+                paused_for(clock, LOCK_RETRY_INTERVAL).await;
+                waited = waited.saturating_add(LOCK_RETRY_INTERVAL);
+            }
+            settled => return settled,
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -605,8 +627,8 @@ pub(crate) mod tests {
     use super::*;
     use crate::clock::later_by;
     use crate::crypto::KEY_LEN;
+    use crate::dirs::OperatingSystemFilesystem;
     use crate::dirs::scratch::{scratch_directory, scratch_environment};
-    use crate::dirs::{CardsDirectoryOverride, OperatingSystemFilesystem};
     use crate::test_clocks::{CLAIM_LOOK_WAITER, StandingClock, runtime_clock};
     use crate::test_waits::{
         BUILT_CLAIM_LOOK_INTERVAL, BUILT_LOOKS_THAT_TELL_A_CLAIM, OrFailTheTest, answered_within,
@@ -649,7 +671,6 @@ pub(crate) mod tests {
         Directories::establish(
             scratch_environment(root),
             &OperatingSystemFilesystem::of_this_process().unwrap(),
-            CardsDirectoryOverride::Offered(None),
         )
         .unwrap()
     }

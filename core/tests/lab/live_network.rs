@@ -6,13 +6,13 @@ use std::process::Command;
 use data_encoding::HEXLOWER;
 use estafette::config::{Host, HostOrigin, NetworkConfig};
 use estafette::crypto::NetworkKeys;
-use estafette::dirs::Directories;
 use estafette::invite::{parse_invitation, render_host_line};
 use estafette::keys::{render_network_secret, render_public_key};
 use estafette::wire::{self, HostAddr, Invitation, SignatureBytes, Version, WireRelayUrl};
 use iroh::{EndpointAddr, EndpointId, TransportAddr};
 use iroh_gossip::TopicId;
 
+use crate::scratch_machine::kept_files::KeptFiles;
 use crate::scratch_machine::recipe_run::recipe_failure;
 use crate::scratch_machine::{
     BINARY, INVITATION_VARIABLE, KeptFilesPolicy, KeptSecrets, write_network_file,
@@ -94,14 +94,14 @@ impl LiveNetwork {
         )
     }
 
-    /// Writes the network configuration the invitation describes on the machine of these directories, as joining the network does.
-    pub fn join(&self, directories: &Directories) {
-        self.join_through(directories, &self.invitation.hosts);
+    /// Writes the network configuration the invitation describes on the machine of these files, as joining the network does.
+    pub fn join(&self, kept: &KeptFiles) {
+        self.join_through(kept, &self.invitation.hosts);
     }
 
-    /// Writes the network configuration of the invitation on the machine of these directories, naming the hosts given in place of the invitation's.
-    pub fn join_through(&self, directories: &Directories, hosts: &[HostAddr]) {
-        let config_file = directories.network_config_file(&self.name().parse().unwrap());
+    /// Writes the network configuration of the invitation on the machine of these files, naming the hosts given in place of the invitation's.
+    pub fn join_through(&self, kept: &KeptFiles, hosts: &[HostAddr]) {
+        let config_file = kept.network_config_file(&self.name().parse().unwrap());
         fs::create_dir_all(config_file.parent().unwrap()).unwrap();
         write_network_file(&config_file, &self.configuration_through(hosts));
     }

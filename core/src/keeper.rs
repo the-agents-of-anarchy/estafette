@@ -809,8 +809,8 @@ fn public_keys_in(printed: &[u8]) -> Option<Vec<PublicKey>> {
 
 /// The network of the text, none where it is that of no network that a session can join.
 fn network_in(text: Vec<u8>) -> Option<NetworkTold> {
-    let read = Ok(String::from_utf8(text).ok()?);
-    let told = NetworkTold::from_read(Path::new(THE_KEEPERS_ANSWER), read).ok()?;
+    let text = String::from_utf8(text).ok()?;
+    let told = NetworkTold::of_text(Path::new(THE_KEEPERS_ANSWER), &text).ok()?;
     parse_public_key(&told.config.owner).ok()?;
     Some(told)
 }

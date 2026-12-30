@@ -5,35 +5,39 @@ use std::io;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-use estafette::cli::doctor::KeptCardsSeen;
-use estafette::cli::network::{
-    NetworkCommand, NetworkFound, NetworkToServeError, WorkedOn,
-    create_network_unless_another_session_does, network_of_this_machine,
-    write_first_file_of_network,
-};
-use estafette::config::{COMMAND_LOCK_WAIT, ConfigError};
 use estafette::dirs::{
-    Directories, DirectoriesError, DirectoryFilesystem, OperatingSystemFilesystem, UnwritableBase,
+    DirectoriesError, DirectoryFilesystem, OperatingSystemFilesystem, UnwritableBase,
     UnwritableBases,
 };
 use estafette::handle::Handle;
 use estafette::network_told::NetworkTold;
 use iroh::PublicKey;
 
+use crate::doctor::KeptCardsSeen;
+use crate::kept_directories::{KeptDirectories, UnwritableKeptBases};
+use crate::kept_here::{NetworkFound, WorkedOn};
 use crate::members::Members;
 use crate::met::MetMembers;
+use crate::network_commands::{
+    NetworkCommand, NetworkToServeError, create_network_unless_another_session_does,
+    network_of_this_machine, write_first_file_of_network,
+};
+use crate::network_file::{COMMAND_LOCK_WAIT, NetworkFileError, rewrite};
 use crate::refusal::Refusal;
 use crate::verbs::{Machine, lines_kept_in};
 
 /// What a disk that takes no configuration or no data does to the keeping of the members met: the directory that is needed tells of itself.
-const WITHOUT_ANY_BASE: UnwritableBases = UnwritableBases {
+const WITHOUT_ANY_BASE: UnwritableKeptBases = UnwritableKeptBases {
     config: UnwritableBase::IsDoneWithout,
-    data: UnwritableBase::IsDoneWithout,
-    runtime: UnwritableBase::EndsTheCommand,
+    shared: DATA_IS_DONE_WITHOUT,
 };
 /// What such a disk does to the keeping of a network's file.
-pub const WITHOUT_A_DATA_BASE: UnwritableBases = UnwritableBases {
+pub const WITHOUT_A_DATA_BASE: UnwritableKeptBases = UnwritableKeptBases {
     config: UnwritableBase::EndsTheCommand,
+    shared: DATA_IS_DONE_WITHOUT,
+};
+/// What a disk that takes no data does to the directories that the keeper shares with estafette.
+const DATA_IS_DONE_WITHOUT: UnwritableBases = UnwritableBases {
     data: UnwritableBase::IsDoneWithout,
     runtime: UnwritableBase::EndsTheCommand,
 };
@@ -193,13 +197,19 @@ pub fn keep_network(
         clippy::disallowed_methods,
         reason = "this is the one place where a network's file is written, by the files handed in"
     )]
-    let merged = handed
-        .config
-        .rewrite(&machine.filesystem, &file, now, COMMAND_LOCK_WAIT);
+    let merged = rewrite(
+        &handed.config,
+        &machine.filesystem,
+        &file,
+        now,
+        COMMAND_LOCK_WAIT,
+    );
     match merged {
         Ok(_merged) => Ok(()),
-        Err(ConfigError::FileOfAnotherNetwork { .. }) => Err(Refusal::OfAnotherNetwork(network)),
-        Err(ConfigError::FileGone { .. }) => Ok(write_first_file_of_network(
+        Err(NetworkFileError::FileOfAnotherNetwork { .. }) => {
+            Err(Refusal::OfAnotherNetwork(network))
+        }
+        Err(NetworkFileError::FileGone { .. }) => Ok(write_first_file_of_network(
             &network,
             &handed.config,
             &file,
@@ -257,7 +267,7 @@ pub fn cards_seen_alone<'found>(
 /// Waits until no keeper writes a network's file, for a command that writes one, and for none where the command writes none or needs a file whose directory does not stand.
 pub fn networks_alone_for(
     command: &NetworkCommand,
-    directories: &Directories,
+    directories: &KeptDirectories,
     filesystem: OperatingSystemFilesystem,
     locking: Locking,
 ) -> Result<Option<LockedDirectory>, Refusal> {
@@ -296,11 +306,12 @@ mod tests {
     use std::sync::Arc;
     use std::time::SystemTime;
 
-    use estafette::cli::network::{NetworkNamed, directories_of_typed};
+    use crate::kept_here::NetworkNamed;
+    use crate::network_commands::directories_of_typed;
+    use crate::sidecar::create_card;
     use estafette::clock::RuntimeClock;
     use estafette::crypto::KEY_LEN;
     use estafette::event::ExitStatus;
-    use estafette::sidecar::create_card;
     use estafette_private_entry::write_atomically;
     use estafette_trace::{HOME_VARIABLE, RUNTIME_DIRECTORY_VARIABLE, Variable};
     use tokio::runtime::Builder;
@@ -486,7 +497,7 @@ mod tests {
         scratch.machine.locking = LOCKS_OF_THE_SYSTEM;
         assert!(network_made(&scratch.machine).is_ok());
         let file = directories.network_config_file(&Handle::local_network());
-        let handed = NetworkTold::from_read(&file, std::fs::read_to_string(&file)).unwrap();
+        let handed = NetworkTold::of_text(&file, &std::fs::read_to_string(&file).unwrap()).unwrap();
         scratch.machine.locking = NO_LOCKS;
         let files_before = scratch.files();
 

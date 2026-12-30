@@ -3,12 +3,12 @@ use std::fmt;
 use iroh::{PublicKey, RelayUrl, SecretKey, Signature};
 use serde_json::{Map, Value};
 
-use crate::card::{JOINED_FACT, compact_json, is_card_public};
 use crate::config::host_relay_url;
 use crate::crypto::{
     CryptoError, MAC_LEN, Mac, NetworkKeys, SignedPayloadKind, sign_payload,
     verify_host_certificate, verify_payload_signature,
 };
+use crate::public_mapping::{JOINED_FACT, compact_json, is_card_public};
 use crate::wire::{
     self, CodecError, Departure, EncodeError, Infrastructure, IntroduceAck, MessageAck, Payload,
     Presence, PresenceRequest, ProbeAck, Request, Response, SignatureBytes, Unreachable, Wire,
@@ -684,11 +684,11 @@ pub fn open_response(keys: &NetworkKeys, bytes: &[u8]) -> Result<Response, OpenE
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::card::tests::{
+    use crate::crypto::{KEY_LEN, NetworkSecret, sign_host_certificate};
+    use crate::public_mapping::tests::{
         SPEC_OWN_PUBLIC_CAP_BYTES, SPEC_PUBLIC_CAP_BYTES, public_mapping_of_bytes,
     };
-    use crate::card::{DESCRIPTION_FIELD, PublicMapping};
-    use crate::crypto::{KEY_LEN, NetworkSecret, sign_host_certificate};
+    use crate::public_mapping::{DESCRIPTION_FIELD, PublicMapping};
     use crate::seeded_draws::Draws;
     use crate::shown_card::tests::largest_card_as_it_travels;
     use crate::test_waits::secret_key;

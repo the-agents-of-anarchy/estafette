@@ -20,19 +20,19 @@ use iroh_relay::server::{
 use tokio::time::Instant;
 
 use super::debug::DebugArgs;
+use super::handed_invitation::HandedInvitation;
 use super::host_setup::RUN_PREPARED_HOST_COMMAND;
 use super::keeper::{
     CommandOfAKeeper, HandedBy, KeeperArg, NetworkHandedOver, NoNetworkHandedOver, WHICH_NETWORK,
     network_handed_over,
 };
-use super::network::{HandedInvitation, NetworkFilesystem};
 use super::own_relay::OwnRelay;
 use crate::cli::lines::HOST_LINE_PLACEHOLDER;
 use crate::clock::{MILLIS_PER_SECOND, MonotonicClock, MonotonicTime, deadline_reached, later_by};
 use crate::crypto::{
     GateKey, HOST_CERTIFICATE_HEX_CHARS, KEY_LEN, parse_host_certificate, verify_host_certificate,
 };
-use crate::dirs::{Directories, OperatingSystemFilesystem};
+use crate::dirs::{Directories, DirectoryFilesystem, OperatingSystemFilesystem};
 use crate::event::{ExitStatus, ProcessEvent, RunRecord, TransportEvent};
 use crate::handle::Handle;
 use crate::invite::{InviteError, render_host_line};
@@ -60,7 +60,7 @@ use crate::wire::{
     self, Addr, HostAddr, Infrastructure, IntroduceAck, MAX_RELAY_URL_BYTES, Message, Payload,
     SignatureBytes, Version,
 };
-use estafette_private_entry::write_atomically;
+use estafette_private_entry::{OWNER_ONLY_FILE_MODE, write_atomically, write_new_file_atomically};
 use estafette_trace::Variable;
 
 /// The name the command line parses the infrastructure command by and its trace writes.
@@ -190,24 +190,27 @@ pub struct RelayDomain {
 
 impl RelayDomain {
     /// The domain name as it was read.
-    pub(super) fn name(&self) -> &str {
+    #[must_use]
+    pub fn name(&self) -> &str {
         &self.name
     }
 
     /// The relay URL the domain gives.
-    pub(super) const fn url(&self) -> &RelayUrl {
+    #[must_use]
+    pub const fn url(&self) -> &RelayUrl {
         &self.url
     }
 
     /// The relay URL the domain gives, as the wire carries it.
-    pub(super) const fn wire_url(&self) -> &wire::WireRelayUrl {
+    #[must_use]
+    pub const fn wire_url(&self) -> &wire::WireRelayUrl {
         &self.wire_url
     }
 }
 
 /// A domain name refused because it is not the whole host of its relay URL, one of its labels is too long for a name, or that URL is over the wire's limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct RelayDomainRefused;
+pub struct RelayDomainRefused;
 
 impl fmt::Display for RelayDomainRefused {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -271,8 +274,22 @@ pub struct InfrastructureEffects {
     pub report: RunRecord,
 }
 
-/// The file operations of the infrastructure command beyond those of the network commands, supplied by the composition root.
-pub trait InfrastructureFilesystem: NetworkFilesystem + Sync {
+/// The operations on a host's own files, supplied by the composition root.
+pub trait InfrastructureFilesystem: DirectoryFilesystem + Sync {
+    /// Returns the text of a file.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be read as UTF-8 text.
+    fn read_text(&self, path: &Path) -> io::Result<String>;
+
+    /// Writes the contents whole to a new file readable by its owner alone, through a temporary file beside it linked into place, refusing a path that exists.
+    ///
+    /// # Errors
+    ///
+    /// Fails with `AlreadyExists` when the path exists, with the operating system's error when the file cannot be written or linked, and with a `LeftBehind` error naming the temporary file when its removal fails too.
+    fn create_new_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()>;
+
     /// Writes the contents to a new file readable by its owner alone and renames it over the path.
     ///
     /// # Errors
@@ -289,6 +306,16 @@ pub trait InfrastructureFilesystem: NetworkFilesystem + Sync {
 }
 
 impl InfrastructureFilesystem for OperatingSystemFilesystem {
+    fn read_text(&self, path: &Path) -> io::Result<String> {
+        std::fs::read_to_string(path)
+    }
+
+    fn create_new_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()> {
+        write_new_file_atomically(path, contents, OWNER_ONLY_FILE_MODE, |temporary| {
+            std::fs::remove_file(temporary)
+        })
+    }
+
     fn replace_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()> {
         write_atomically(path, contents)
     }
@@ -651,7 +678,11 @@ async fn start_bootstrap_node(
 }
 
 /// Reads a domain name that is the whole host of its relay URL `https://<domain>/`, which fits the wire's relay URL limit.
-pub(super) fn parse_relay_domain(text: &str) -> Result<RelayDomain, RelayDomainRefused> {
+///
+/// # Errors
+///
+/// Returns [`RelayDomainRefused`] for any other text.
+pub fn parse_relay_domain(text: &str) -> Result<RelayDomain, RelayDomainRefused> {
     let written = format!("{RELAY_URL_SCHEME_PREFIX}{text}{RELAY_URL_ROOT_PATH}");
     let url: RelayUrl = written.parse().map_err(|_unparsed| RelayDomainRefused)?;
     if url.domain() != Some(text) || !has_labels_of_a_name(text) {
@@ -687,7 +718,7 @@ fn read_host_files(
     network: HostNetwork,
     relay: &wire::WireRelayUrl,
     directories: &Directories,
-    filesystem: &impl NetworkFilesystem,
+    filesystem: &impl InfrastructureFilesystem,
     fill_from_secure_source: FillFromSecureSource,
     result: &mut impl Write,
     report: &RunRecord,
@@ -729,7 +760,7 @@ fn read_host_files(
 /// The host key from its file, or a new one written there readable by its owner alone when the file is missing.
 fn host_key(
     path: &Path,
-    filesystem: &impl NetworkFilesystem,
+    filesystem: &impl InfrastructureFilesystem,
     fill_from_secure_source: FillFromSecureSource,
 ) -> Result<SecretKey, Failure> {
     match filesystem.read_text(path) {
@@ -747,7 +778,7 @@ fn host_key(
 /// Makes a host key from the secure source and writes it to a new file readable by its owner alone.
 fn create_host_key(
     path: &Path,
-    filesystem: &impl NetworkFilesystem,
+    filesystem: &impl InfrastructureFilesystem,
     fill_from_secure_source: FillFromSecureSource,
 ) -> Result<SecretKey, Failure> {
     if let Some(directory) = path.parent() {
@@ -792,7 +823,7 @@ enum CertificateFault {
 /// The certificate from its file, or the fault of one that is missing, malformed, or not the owner's signature of this host's node id.
 fn certifying_certificate(
     path: &Path,
-    filesystem: &impl NetworkFilesystem,
+    filesystem: &impl InfrastructureFilesystem,
     owner: &iroh::PublicKey,
     host: &iroh::PublicKey,
 ) -> Result<Result<Signature, CertificateFault>, Failure> {
@@ -821,7 +852,7 @@ struct LastRecord {
 
 impl LastRecord {
     /// Reads the counter from its file, refusing content that is not a decimal integer and one newline.
-    fn read(file: PathBuf, filesystem: &impl NetworkFilesystem) -> Result<Self, Failure> {
+    fn read(file: PathBuf, filesystem: &impl InfrastructureFilesystem) -> Result<Self, Failure> {
         let ts = match filesystem.read_text(&file) {
             Ok(text) => text
                 .strip_suffix(LINE_END)
@@ -1281,10 +1312,7 @@ mod tests {
         NetworkKeys, NetworkSecret, render_host_certificate, sign_host_certificate,
     };
     use crate::dirs::scratch::create_private_directory_of_this_process;
-    use crate::dirs::{
-        CONFIG_HOME_VARIABLE, CardsDirectoryOverride, DATA_HOME_VARIABLE,
-        OperatingSystemFilesystem, RUNTIME_DIRECTORY_VARIABLE,
-    };
+    use crate::dirs::{DATA_HOME_VARIABLE, OperatingSystemFilesystem, RUNTIME_DIRECTORY_VARIABLE};
     use crate::inbox::socket::{InboxSocket, ProcessTable};
     use crate::invite::render_host_line;
     use crate::keeper::REFUSED_STATUS;
@@ -1437,7 +1465,6 @@ mod tests {
             .unwrap();
             let base = root.clone();
             let environment = move |variable: Variable| match variable {
-                CONFIG_HOME_VARIABLE => Some(base.join("c").into_os_string()),
                 DATA_HOME_VARIABLE => Some(base.join("d").into_os_string()),
                 RUNTIME_DIRECTORY_VARIABLE => Some(base.join("r").into_os_string()),
                 _ => None::<OsString>,
@@ -1445,7 +1472,6 @@ mod tests {
             let directories = Directories::establish(
                 environment,
                 &OperatingSystemFilesystem::of_this_process().unwrap(),
-                CardsDirectoryOverride::Offered(None),
             )
             .unwrap();
             Self {
@@ -1485,7 +1511,7 @@ mod tests {
         fn kept_host(&self, host_seed: u8) -> Option<Host> {
             let kept = self.root.join("kept.toml");
             let id = crate::wire::WirePublicKey::from(secret_key(host_seed).public());
-            NetworkTold::from_read(&kept, fs::read_to_string(&kept))
+            NetworkTold::of_text(&kept, &fs::read_to_string(&kept).ok()?)
                 .ok()?
                 .config
                 .hosts
@@ -3914,7 +3940,7 @@ mod tests {
             Identity {
                 card_key: secret_key(MEMBER_SEED),
                 requested_handle: MEMBER_HANDLE.parse().unwrap(),
-                public: crate::card::PublicMapping::of(MEMBER_PUBLIC),
+                public: crate::public_mapping::PublicMapping::of(MEMBER_PUBLIC),
             },
             Network::new(config, NetworkKeeping::InThisProcessAlone).unwrap(),
             MembersHere::default(),

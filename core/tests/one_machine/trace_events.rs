@@ -29,14 +29,14 @@ const EVENTS_OF_A_MEMBER_WITH_NO_HANDSHAKE: [&str; 4] = [
     "process.exited",
 ];
 const COMMAND_FAILED_EVENT: &str = "process.command_failed";
-const NETWORK_CREATED_EVENT: &str = "process.network_created";
+const CARD_CLAIMED_EVENT: &str = "process.claimed";
 const EVENT_BOUND: Duration = Duration::from_secs(30);
 const EXHAUSTED_BOUND: Duration = Duration::from_millis(300);
 const FIRST_MEMBER: u32 = 0;
 const SECOND_MEMBER: u32 = 1;
 const UNKNOWN_HANDLE: &str = "bob";
 const BODY: &str = "hello";
-const NETWORK_CREATED_LINE: &str = "{\"v\":3,\"run\":\"6c935f82c118f7b3\",\"n\":0,\"mono_ms\":5,\"wall_ms\":1794524353720,\"event\":\"process.network_created\",\"network\":\"acme\"}\n";
+const CARD_CLAIMED_LINE: &str = "{\"v\":3,\"run\":\"6c935f82c118f7b3\",\"n\":0,\"mono_ms\":5,\"wall_ms\":1794524353720,\"event\":\"process.claimed\",\"card\":\"amy\"}\n";
 const COMMAND_FAILED_LINE: &str = "{\"v\":3,\"run\":\"6c935f82c118f7b3\",\"n\":1,\"mono_ms\":9,\"wall_ms\":1794524353724,\"event\":\"process.command_failed\",\"message\":\"stopped\"}\n";
 const HANDSHAKE_FAILED_LINE: &str = "{\"v\":3,\"run\":\"6c935f82c118f7b3\",\"n\":2,\"mono_ms\":12,\"wall_ms\":1794524353727,\"event\":\"tool.handshake_failed\"}\n";
 const EVENTS_FILE_NAME: &str = "20261112T225913Z-6c935f82c118f7b3-estafette.events.jsonl";
@@ -144,9 +144,7 @@ fn observability_decision_14_a_line_appended_while_the_wait_runs_to_an_events_fi
         .append(true)
         .open(traces.join(EVENTS_FILE_NAME))
         .unwrap();
-    events_file
-        .write_all(NETWORK_CREATED_LINE.as_bytes())
-        .unwrap();
+    events_file.write_all(CARD_CLAIMED_LINE.as_bytes()).unwrap();
     let member = MemberEvents::new("member 0", &traces);
 
     let line = member.wait_until_after(
@@ -171,7 +169,7 @@ fn observability_decision_14_a_wait_whose_bound_runs_out_fails_naming_the_event_
     let machine = network.machine();
     let traces = machine.traces_directory_of_member(FIRST_MEMBER);
     fs::create_dir_all(&traces).unwrap();
-    fs::write(traces.join(EVENTS_FILE_NAME), NETWORK_CREATED_LINE).unwrap();
+    fs::write(traces.join(EVENTS_FILE_NAME), CARD_CLAIMED_LINE).unwrap();
     let member = MemberEvents::new("member 0", &traces);
 
     let failure = failure_text_of(|| {
@@ -181,7 +179,7 @@ fn observability_decision_14_a_wait_whose_bound_runs_out_fails_naming_the_event_
     assert_eq!(
         failure,
         format!(
-            "member 0: no {COMMAND_FAILED_EVENT} within {EXHAUSTED_BOUND:?}; its timeline so far:\n         5 ms  #0    {NETWORK_CREATED_EVENT} network=\"acme\""
+            "member 0: no {COMMAND_FAILED_EVENT} within {EXHAUSTED_BOUND:?}; its timeline so far:\n         5 ms  #0    {CARD_CLAIMED_EVENT} card=\"amy\""
         )
     );
 }
@@ -198,9 +196,7 @@ fn observability_decision_14_a_wait_whose_bound_ran_out_before_a_notice_was_take
         .append(true)
         .open(traces.join(EVENTS_FILE_NAME))
         .unwrap();
-    events_file
-        .write_all(NETWORK_CREATED_LINE.as_bytes())
-        .unwrap();
+    events_file.write_all(CARD_CLAIMED_LINE.as_bytes()).unwrap();
     let member = MemberEvents::new("member 0", &traces);
     let observer = MemberEvents::new("observer of member 0", &traces);
 
@@ -232,7 +228,7 @@ fn observability_decision_14_a_wait_whose_bound_ran_out_before_a_notice_was_take
     assert_eq!(
         failure,
         format!(
-            "member 0: no {COMMAND_FAILED_EVENT} within {:?}; its timeline so far:\n         5 ms  #0    {NETWORK_CREATED_EVENT} network=\"acme\"\n         9 ms  #1    {COMMAND_FAILED_EVENT} message=\"stopped\"\n        12 ms  #2    {HANDSHAKE_FAILED_EVENT}",
+            "member 0: no {COMMAND_FAILED_EVENT} within {:?}; its timeline so far:\n         5 ms  #0    {CARD_CLAIMED_EVENT} card=\"amy\"\n         9 ms  #1    {COMMAND_FAILED_EVENT} message=\"stopped\"\n        12 ms  #2    {HANDSHAKE_FAILED_EVENT}",
             Duration::ZERO
         )
     );
@@ -250,9 +246,7 @@ fn observability_decision_14_a_line_a_look_finds_once_the_bound_ran_out_fails_th
         .append(true)
         .open(traces.join(EVENTS_FILE_NAME))
         .unwrap();
-    events_file
-        .write_all(NETWORK_CREATED_LINE.as_bytes())
-        .unwrap();
+    events_file.write_all(CARD_CLAIMED_LINE.as_bytes()).unwrap();
     let member = MemberEvents::new("member 0", &traces);
     let within = TICK
         .checked_mul(TICKS_UNTIL_THE_LOOK_AFTER_A_NOTICE_ENDS)
@@ -277,7 +271,7 @@ fn observability_decision_14_a_line_a_look_finds_once_the_bound_ran_out_fails_th
     assert_eq!(
         failure,
         format!(
-            "member 0: no {COMMAND_FAILED_EVENT} within {within:?}; its timeline so far:\n         5 ms  #0    {NETWORK_CREATED_EVENT} network=\"acme\"\n         9 ms  #1    {COMMAND_FAILED_EVENT} message=\"stopped\""
+            "member 0: no {COMMAND_FAILED_EVENT} within {within:?}; its timeline so far:\n         5 ms  #0    {CARD_CLAIMED_EVENT} card=\"amy\"\n         9 ms  #1    {COMMAND_FAILED_EVENT} message=\"stopped\""
         )
     );
     assert!(

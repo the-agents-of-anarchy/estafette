@@ -616,8 +616,8 @@ async fn wait_for_disconnect(reader: &mut BufReader<impl AsyncRead + Unpin>) {
 pub(super) mod tests {
     use super::*;
     use crate::clock::{MonotonicTime, RuntimeClock, WorldInstant};
+    use crate::dirs::OperatingSystemFilesystem;
     use crate::dirs::scratch::scratch_environment;
-    use crate::dirs::{CardsDirectoryOverride, OperatingSystemFilesystem};
     use crate::event::Event;
     use crate::inbox::buffer::INBOX_BUFFER_CAPACITY;
     use crate::inbox::buffer::tests::{RECEIVED_AT_BASE, SENT_AT_BASE, message_number};
@@ -651,7 +651,6 @@ pub(super) mod tests {
         Directories::establish(
             scratch_environment(&root),
             &OperatingSystemFilesystem::of_this_process().unwrap(),
-            CardsDirectoryOverride::Offered(None),
         )
         .unwrap()
     }
