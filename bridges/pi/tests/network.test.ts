@@ -446,6 +446,23 @@ test("a server that gives no connection from its start on is told as one that di
   assert.equal(scene.pi.lastReport.level, "warning");
 });
 
+test("a server that gives no connection from its start on makes /estafette a warning, though the session's own is well", async (t) => {
+  const scene = await benOfTeam(t);
+  const silent = await scene.startServerThePersonRegisteredThatJoinsNobody();
+  await silent.stopListening();
+  await scene.look();
+
+  await scene.pi.type("estafette");
+
+  const lines = scene.pi.lastReport.text.split("\n");
+  assert.deepEqual(lines.slice(1, 4), [
+    `server: runs as process ${scene.joinedBy.pid}`,
+    "messages: shown as they arrive",
+    `a server that did not say whose it is: runs as process ${silent.pid}, but its inbox gives no connection (connect ECONNREFUSED ${scene.socketDirectory}/${silent.pid}.sock)`,
+  ]);
+  assert.equal(scene.pi.lastReport.level, "warning");
+});
+
 test("the first request is told by a look of its own that the session is in no network, though a server of the person's has joined before", async (t) => {
   const scene = await Scene.of(t);
   await scene.startSession();
