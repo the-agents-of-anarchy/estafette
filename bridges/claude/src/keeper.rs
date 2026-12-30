@@ -9,7 +9,7 @@ use estafette_trace::{
     HOME_VARIABLE, INVITATION_VARIABLE, KEY_VARIABLE, Variable, non_empty_variable,
 };
 
-use crate::child_command::command_without_the_member_key;
+use crate::child_command::command_without_what_is_withheld;
 use crate::discover::BINARY_EXECUTABLE_NAME;
 
 /// The file name of the program that keeps the networks and the members' keys.
@@ -81,7 +81,7 @@ impl Programs for SystemPrograms {
     }
 
     fn version_line_of(&self, keeper: &Path) -> Option<String> {
-        let told = command_without_the_member_key(keeper)
+        let told = command_without_what_is_withheld(keeper)
             .arg(VERSION_FLAG)
             .stdin(Stdio::null())
             .output()
@@ -92,7 +92,7 @@ impl Programs for SystemPrograms {
     }
 
     fn run_doctor_of(&self, keeper: &Path) -> KeepersDoctorEnd {
-        let ended = command_without_the_member_key(keeper)
+        let ended = command_without_what_is_withheld(keeper)
             .arg(DOCTOR_SUBCOMMAND)
             .stdin(Stdio::null())
             .status();

@@ -16,7 +16,7 @@ use std::time::Duration;
 use estafette_private_entry::same_entry;
 
 #[cfg(target_os = "macos")]
-use crate::child_command::command_without_the_member_key;
+use crate::child_command::command_without_what_is_withheld;
 
 /// The pause `follow_binary_sockets` waits between two looks for the session's servers.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(2000);
@@ -235,7 +235,7 @@ fn lineages(
 /// Runs `ps` over the processes its words select, with the given output columns.
 #[cfg(target_os = "macos")]
 fn run_ps(selection: &[&str], columns: &str) -> Result<Output, ProcessTableError> {
-    command_without_the_member_key(PS_PROGRAM)
+    command_without_what_is_withheld(PS_PROGRAM)
         .args(selection)
         .args([PS_OUTPUT_FORMAT_FLAG, columns])
         .output()
@@ -800,7 +800,7 @@ fn runs_binary_in_mcp_mode(entry: &ProcessEntry) -> bool {
 mod tests {
     use super::*;
     use crate::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
-    use crate::child_command::command_without_the_member_key;
+    use crate::child_command::command_without_what_is_withheld;
     use crate::doctor::other_bridges_of;
     use crate::seeded::next_below;
     use std::cell::{Cell, RefCell};
@@ -2026,7 +2026,7 @@ mod tests {
 
     /// Copies an executable in a child process, so no process forked from this one inherits a descriptor writing the copy, which Linux would then refuse to run.
     fn copy_executable_in_a_child_process(executable: &Path, copy: &Path) {
-        let copied = command_without_the_member_key(COPY_PROGRAM)
+        let copied = command_without_what_is_withheld(COPY_PROGRAM)
             .args([executable, copy])
             .output_within(COMMAND_ENDS_WITHIN)
             .expect("run cp");
@@ -2054,7 +2054,7 @@ mod tests {
             )
             .expect("create fake binary directory");
             let fake_binary = directory.join(BINARY_EXECUTABLE_NAME);
-            let perl_path = command_without_the_member_key(WHICH_PROGRAM)
+            let perl_path = command_without_what_is_withheld(WHICH_PROGRAM)
                 .arg(PERL_PROGRAM)
                 .output_within(COMMAND_ENDS_WITHIN)
                 .expect("run which")
@@ -2075,7 +2075,7 @@ mod tests {
                 fake_binary_perl_program(SCRIPTS_DIRECTORY_NAME),
             )
             .expect("write a perl script named like the binary");
-            let mut harness = command_without_the_member_key(SHELL_PROGRAM)
+            let mut harness = command_without_what_is_withheld(SHELL_PROGRAM)
                 .args([SHELL_COMMAND_FLAG, fake_tree_script().as_str(), "_"])
                 .arg(&fake_binary)
                 .arg(perl_path.trim())
@@ -2130,7 +2130,7 @@ mod tests {
     impl Drop for FakeProcessTree {
         fn drop(&mut self) {
             for pid in &self.every_binary_pid {
-                if let Err(error) = command_without_the_member_key(KILL_PROGRAM)
+                if let Err(error) = command_without_what_is_withheld(KILL_PROGRAM)
                     .arg(pid.to_string())
                     .status()
                 {

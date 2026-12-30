@@ -877,7 +877,7 @@ fn a_key_is_handed_in_point_5_the_search_for_command_new_and_process_command_fin
             PathBuf::from(HOME_OF_THE_COMMAND),
             WRITINGS_IN_THE_HOME_OF_THE_COMMAND
         )]),
-        "start a process through `command_without_the_member_key` alone, so that none gets the member's key"
+        "start a process through `command_without_what_is_withheld` alone, so that none gets what was handed to the session"
     );
 }
 
@@ -3840,10 +3840,10 @@ fn the_program_keeps_no_identity_file_13_a_program_that_takes_no_keeper_is_not_s
     }
 }
 
-/// Answers as a keeper of the version given does, whose doctor prints one line, its own arguments and the member's key where it has one, and ends with the status given.
+/// Answers as a keeper of the version given does, whose doctor prints one line, its own arguments and the member's key and the session's mark where it has them, and ends with the status given.
 fn keeper_of(version: &str, status_of_its_doctor: i32) -> String {
     format!(
-        "#!/bin/sh\ncase \"$*\" in\n--version) echo 'estafette-keeper {version}' ;;\ndoctor) echo \"pass  the keeper's own $*${{ESTAFETTE_KEY:-}}\"; exit {status_of_its_doctor} ;;\nesac\n"
+        "#!/bin/sh\ncase \"$*\" in\n--version) echo 'estafette-keeper {version}' ;;\ndoctor) echo \"pass  the keeper's own $*${{ESTAFETTE_KEY:-}}${{ESTAFETTE_SESSION:-}}\"; exit {status_of_its_doctor} ;;\nesac\n"
     )
 }
 
@@ -3875,7 +3875,7 @@ fn told_by_the_doctor_of_the_keeper(
     Ok((of_the_keeper, after_the_report))
 }
 
-/// The doctor passes a keeper of its own version beside the first program that the plugin finds, in the home directory's place for installed programs and then along `PATH`, and goes on with that keeper's doctor, which gets no member's key.
+/// The doctor passes a keeper of its own version beside the first program that the plugin finds, in the home directory's place for installed programs and then along `PATH`, and goes on with that keeper's doctor, which gets no member's key and no session's mark.
 #[test]
 fn the_program_keeps_no_identity_file_10_the_doctor_passes_a_keeper_of_its_version_and_runs_its_doctor()
  {
@@ -3902,7 +3902,11 @@ fn the_program_keeps_no_identity_file_10_the_doctor_passes_a_keeper_of_its_versi
         let search_path = format!("{SYSTEM_PROGRAMS_PATH}:{}", on_the_search_path.display());
         let path = (Variable::SearchPath.name(), search_path.as_str());
 
-        for handed in [&[path][..], &[path, (Variable::MemberKey.name(), &key)]] {
+        let mark = (Variable::SessionMark.name(), "a-mark");
+        for handed in [
+            &[path][..],
+            &[path, (Variable::MemberKey.name(), &key), mark],
+        ] {
             assert_eq!(
                 told_by_the_doctor_of_the_keeper(&fixture, handed).unwrap(),
                 (
