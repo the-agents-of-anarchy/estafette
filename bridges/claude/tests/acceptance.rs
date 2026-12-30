@@ -39,6 +39,9 @@ use serde_json::{Value, json};
 use telling_ps::{CORE_LIMIT_TOLD_FILE, search_path_to_a_telling_ps};
 use variables_with_another_rule::VARIABLES_WITH_ANOTHER_RULE;
 
+#[cfg(test)]
+#[path = "common/as_whom_at_each_moment.rs"]
+mod as_whom_at_each_moment;
 #[path = "../../../core/tests/common/bounded_command.rs"]
 mod bounded_command;
 #[cfg(test)]

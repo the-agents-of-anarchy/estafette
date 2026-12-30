@@ -1,0 +1,940 @@
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use serde_json::{Value, json};
+
+use super::{
+    AN_INVITATION, ANOTHERS_NAME, BRIDGE_PROGRAM, Beside, CLEARED_SESSION, DIGEST_OF_AN_INVITATION,
+    DIGEST_OF_THE_MEMBER_KEY, ESTAFETTE_PROGRAM, ESTAFETTE_THAT_TELLS_ITS_NETWORK,
+    INVITATION_VARIABLE, JOIN_TOOL, NEW_SESSION, OTHER_SESSION, OWN_NAME, PluginMachine,
+    REFUSAL_OF_A_NAME, SAID_BY_A_WAITING_SERVER, SESSION, SESSION_START, SHIPPED_PLUGIN_HOOKS,
+    SHOWN_AND_ANSWERED, TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES, TOLD_THAT_THE_CONVERSATION_GOES_ON,
+    TOLD_WHAT_A_COMPACTION_LOST, TOOL_SUCCEEDED, Variable, fields_of_an_answered_join,
+    install_program, member_key, said_by_a_member, said_by_a_refused_server,
+    said_by_a_server_that_asks_for, shipped_hooks, told_by, told_of_a_conversation_of_another_key,
+    told_of_a_conversation_without_a_handed_key, told_that_the_server_is_anothers, told_to_join_as,
+};
+
+const TABLE: &str = include_str!("as-whom-at-each-moment.md");
+const ANY: &str = "any";
+const NONE: &str = "none";
+const CANNOT_BE: &str = "cannot be";
+const NOBODY: &str = "nobody";
+const NOTHING: &str = "nothing";
+const JOINED: &str = "joined";
+const STAYS: &str = "stays";
+
+const TEAM: &str = "team";
+const WORK: &str = "work";
+const ANOTHER_INVITATION: &str = "estafette-invitation-1:pxgyqmzkvj";
+/// The SHA-256 of `ANOTHER_INVITATION`, as another program than the plugin's made it.
+const DIGEST_OF_ANOTHER_INVITATION: &str =
+    "9bd4b9fd7259358d81bf027c360fbf7d9349bf2fa5e5a36ba3e3f94d20376ef0";
+/// The file in the home directory that holds what the server says, whichever process it is.
+const SAID_FILE: &str = "said-by-the-server";
+const BRIDGE_THAT_TELLS_WHAT_THE_SERVER_SAYS: &str =
+    "#!/bin/sh\n[ \"$1\" != whose ] || exec /bin/cat \"$HOME/said-by-the-server\"\n";
+
+/// A column of the table with every value that it takes, each by its name there.
+macro_rules! column {
+    ($(#[$meaning:meta])* $column:ident { $($value:ident = $name:literal,)+ }) => {
+        $(#[$meaning])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum $column {
+            $($value,)+
+        }
+
+        impl $column {
+            const ALL: &[Self] = &[$(Self::$value,)+];
+
+            const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$value => $name,)+
+                }
+            }
+        }
+    };
+}
+
+column! {
+    /// What is kept of the session as its moment comes.
+    Kept {
+        Nothing = "nothing",
+        NameAlone = "a name alone",
+        ByAnInvitation = "by X",
+        InTeam = "team",
+        InTeamByAnInvitation = "team by X",
+        InTeamByAnotherKey = "team by another key",
+        InTeamBeforeAKeyCame = "team before a key came",
+    }
+}
+
+column! {
+    /// What the environment of the person says of the network to serve.
+    Person {
+        SaysNothing = "nothing",
+        NamesTeam = "team",
+        NamesWork = "work",
+        Invites = "X",
+        InvitesElsewhere = "Y",
+    }
+}
+
+column! {
+    /// Whose the server is by what the plugin noted of it.
+    Server {
+        ItsOwn = "own",
+        Unnamed = "unnamed",
+        Annas = "anna's",
+        Bens = "ben's",
+    }
+}
+
+column! {
+    Says {
+        Mute = "mute",
+        Waits = "waits",
+        Asks = "asks",
+        Refused = "refused",
+        JoinedAsAnna = "anna",
+        JoinedAsBen = "ben",
+    }
+}
+
+column! {
+    /// Which network the server says it is in, beside the one that was kept.
+    Network {
+        Kept = "kept",
+        Another = "another",
+        Unsaid = "unsaid",
+    }
+}
+
+column! {
+    Moment {
+        Start = "start",
+        Switch = "switch",
+        Clear = "clear",
+        ClearUnnoted = "clear unnoted",
+        Compaction = "compaction",
+        Leave = "leave",
+        Join = "join",
+        Fork = "fork",
+        ForkUnnoted = "fork unnoted",
+    }
+}
+
+impl Kept {
+    /// The file that the plugin of the session's last Claude Code left of it.
+    fn record(self) -> Option<String> {
+        let anna = |key_mark, network, invitation_digest| {
+            Some(record_of(OWN_NAME, key_mark, network, invitation_digest))
+        };
+        match self {
+            Self::Nothing => None,
+            Self::NameAlone => anna(None, None, None),
+            Self::ByAnInvitation => anna(None, None, Some(DIGEST_OF_AN_INVITATION)),
+            Self::InTeam | Self::InTeamBeforeAKeyCame => anna(None, Some(TEAM), None),
+            Self::InTeamByAnInvitation => anna(None, Some(TEAM), Some(DIGEST_OF_AN_INVITATION)),
+            Self::InTeamByAnotherKey => anna(Some("of-another"), Some(TEAM), None),
+        }
+    }
+
+    /// The digest of the key that was handed to this Claude Code.
+    const fn digest_of_the_key_at_hand(self) -> Option<&'static str> {
+        match self {
+            Self::InTeamBeforeAKeyCame => Some(DIGEST_OF_THE_MEMBER_KEY),
+            Self::Nothing
+            | Self::NameAlone
+            | Self::ByAnInvitation
+            | Self::InTeam
+            | Self::InTeamByAnInvitation
+            | Self::InTeamByAnotherKey => None,
+        }
+    }
+
+    const fn names_the_network(self) -> bool {
+        match self {
+            Self::InTeam
+            | Self::InTeamByAnInvitation
+            | Self::InTeamByAnotherKey
+            | Self::InTeamBeforeAKeyCame => true,
+            Self::Nothing | Self::NameAlone | Self::ByAnInvitation => false,
+        }
+    }
+}
+
+impl Person {
+    const fn variable(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::SaysNothing => None,
+            Self::NamesTeam => Some((Variable::Network.name(), TEAM)),
+            Self::NamesWork => Some((Variable::Network.name(), WORK)),
+            Self::Invites => Some((INVITATION_VARIABLE, AN_INVITATION)),
+            Self::InvitesElsewhere => Some((INVITATION_VARIABLE, ANOTHER_INVITATION)),
+        }
+    }
+
+    const fn network_named(self) -> Option<&'static str> {
+        match self {
+            Self::NamesTeam => Some(TEAM),
+            Self::NamesWork => Some(WORK),
+            Self::SaysNothing | Self::Invites | Self::InvitesElsewhere => None,
+        }
+    }
+
+    const fn digest_of_the_invitation(self) -> Option<&'static str> {
+        match self {
+            Self::Invites => Some(DIGEST_OF_AN_INVITATION),
+            Self::InvitesElsewhere => Some(DIGEST_OF_ANOTHER_INVITATION),
+            Self::SaysNothing | Self::NamesTeam | Self::NamesWork => None,
+        }
+    }
+}
+
+impl Server {
+    /// The name that the server was given or took by a `join`, where one was noted of it.
+    fn name_noted(self, given: &str) -> Option<&'static str> {
+        match self {
+            Self::ItsOwn => (given != NOBODY).then_some(OWN_NAME),
+            Self::Unnamed => None,
+            Self::Annas => Some(OWN_NAME),
+            Self::Bens => Some(ANOTHERS_NAME),
+        }
+    }
+}
+
+/// What the plugin keeps of a member, a line for each thing.
+fn record_of(
+    name: &str,
+    key_mark: Option<&str>,
+    network: Option<&str>,
+    invitation_digest: Option<&str>,
+) -> String {
+    let line = |beginning: &str, held: Option<&str>| {
+        held.map_or_else(String::new, |held| format!("{beginning}{held}\n"))
+    };
+    format!("{name}\n")
+        + &line("key-", key_mark)
+        + &line("network-", network)
+        + &line("invitation-", invitation_digest)
+}
+
+/// The rows of every table of the page whose first column has that heading.
+fn rows_under<const COLUMNS: usize>(first_heading: &str) -> Vec<[&'static str; COLUMNS]> {
+    let mut rows = Vec::new();
+    let mut heading = None;
+    for line in TABLE.lines() {
+        let Some(row) = line.strip_prefix("| ") else {
+            if !line.starts_with('|') {
+                heading = None;
+            }
+            continue;
+        };
+        let values: Vec<&str> = row
+            .trim_end_matches('|')
+            .split('|')
+            .map(str::trim)
+            .collect();
+        if heading.is_none() {
+            heading = values.first().copied();
+        } else if heading == Some(first_heading) {
+            rows.push(values.try_into().unwrap());
+        }
+    }
+    rows
+}
+
+/// Whether a row takes the value by what stands in its column.
+fn takes(column: &str, value: &str) -> bool {
+    column == ANY || column.split(',').any(|taken| taken.trim() == value)
+}
+
+/// What the page says of a session by what is kept of it and what the person says.
+#[derive(Clone, Debug)]
+struct Standing {
+    name: &'static str,
+    given: &'static str,
+    network_unsaid: Option<&'static str>,
+    networks_of_its_own: Vec<Network>,
+    networks_of_anothers: Vec<Network>,
+}
+
+/// What makes each standing, by the names of what is kept and of what the person says.
+static STANDINGS: LazyLock<BTreeMap<(&'static str, &'static str), Standing>> =
+    LazyLock::new(|| {
+        let mut standings = BTreeMap::new();
+        for [kept, person, name, given, network_unsaid, own, anothers] in rows_under("kept") {
+            for kept in kept.split(", ") {
+                for person in person.split(", ") {
+                    let standing = Standing {
+                        name,
+                        given,
+                        network_unsaid: (network_unsaid != NONE).then_some(network_unsaid),
+                        networks_of_its_own: networks_in(own),
+                        networks_of_anothers: networks_in(anothers),
+                    };
+                    let earlier = standings.insert((kept, person), standing);
+                    assert!(earlier.is_none(), "{kept}, {person} stands twice");
+                }
+            }
+        }
+        standings
+    });
+
+/// The rows of what is told and written, in the order of the page.
+static ROWS: LazyLock<Vec<[&'static str; 7]>> = LazyLock::new(|| rows_under("standing"));
+
+fn networks_in(column: &str) -> Vec<Network> {
+    Network::ALL
+        .iter()
+        .copied()
+        .filter(|network| takes(column, network.name()))
+        .collect()
+}
+
+impl Standing {
+    fn of(kept: Kept, person: Person) -> &'static Self {
+        &STANDINGS[&(kept.name(), person.name())]
+    }
+
+    fn networks_of(&self, server: Server) -> &[Network] {
+        match server {
+            Server::ItsOwn => &self.networks_of_its_own,
+            Server::Unnamed | Server::Annas | Server::Bens => &self.networks_of_anothers,
+        }
+    }
+}
+
+/// One crossing of everything the table chooses by.
+#[derive(Clone, Copy, Debug)]
+struct Cell {
+    kept: Kept,
+    person: Person,
+    server: Server,
+    says: Says,
+    network: Network,
+    moment: Moment,
+}
+
+/// Every crossing of a session of which that is kept, those that cannot be among them.
+fn cells_of(kept: Kept) -> impl Iterator<Item = Cell> {
+    Person::ALL.iter().flat_map(move |&person| {
+        let standing = Standing::of(kept, person);
+        Server::ALL.iter().flat_map(move |&server| {
+            let networks = standing.networks_of(server).to_vec();
+            Says::ALL.iter().flat_map(move |&says| {
+                let said = match says {
+                    Says::Mute => vec![Network::Unsaid],
+                    Says::Waits
+                    | Says::Asks
+                    | Says::Refused
+                    | Says::JoinedAsAnna
+                    | Says::JoinedAsBen => networks.clone(),
+                };
+                said.into_iter().flat_map(move |network| {
+                    Moment::ALL.iter().map(move |&moment| Cell {
+                        kept,
+                        person,
+                        server,
+                        says,
+                        network,
+                        moment,
+                    })
+                })
+            })
+        })
+    })
+}
+
+impl Cell {
+    fn standing(self) -> &'static Standing {
+        Standing::of(self.kept, self.person)
+    }
+
+    /// The rows that the cell lies in, each by its place.
+    fn rows(self) -> Vec<usize> {
+        ROWS.iter()
+            .enumerate()
+            .filter(|(_, [standing, server, says, network, moment, ..])| {
+                self.name_on_the_page()
+                    .into_iter()
+                    .zip([standing, server, says, network, moment])
+                    .all(|(value, column)| takes(column, value))
+            })
+            .map(|(place, _)| place)
+            .collect()
+    }
+
+    /// The cell as the page chooses it, by a value of each column.
+    fn name_on_the_page(self) -> [&'static str; 5] {
+        [
+            self.standing().name,
+            self.server.name(),
+            self.says.name(),
+            self.network.name(),
+            self.moment.name(),
+        ]
+    }
+
+    /// What is told and written in the cell, or nothing where it cannot be.
+    fn told_and_written(self) -> Option<(&'static str, &'static str)> {
+        let [.., told, written] = ROWS[*self.rows().first()?];
+        (told != CANNOT_BE).then_some((told, written))
+    }
+
+    /// The network that the server says by its name.
+    fn network_said(self) -> Option<&'static str> {
+        match self.network {
+            Network::Kept => Some(TEAM),
+            Network::Another => Some(self.person.network_named().unwrap_or(WORK)),
+            Network::Unsaid => None,
+        }
+    }
+
+    fn name_noted_of_the_server(self) -> Option<&'static str> {
+        self.server.name_noted(self.standing().given)
+    }
+
+    /// The name that a `join` was answered under, on a mute server the one it has already.
+    fn name_joined(self) -> &'static str {
+        match self.says {
+            Says::JoinedAsBen => ANOTHERS_NAME,
+            Says::JoinedAsAnna => OWN_NAME,
+            Says::Mute | Says::Waits | Says::Asks | Says::Refused => {
+                self.name_noted_of_the_server().unwrap_or(OWN_NAME)
+            }
+        }
+    }
+
+    /// The name that the session learns of the server beside it: its word, the answer to a `join`, or for a fork the plugin's note.
+    fn name_beside(self) -> Option<&'static str> {
+        match (self.says, self.moment) {
+            (Says::JoinedAsAnna | Says::JoinedAsBen, _) | (Says::Mute, Moment::Join) => {
+                Some(self.name_joined())
+            }
+            (Says::Asks, _) | (Says::Mute, Moment::Fork | Moment::ForkUnnoted) => {
+                self.name_noted_of_the_server()
+            }
+            (Says::Mute | Says::Waits | Says::Refused, _) => None,
+        }
+    }
+
+    /// The lines in which the bridge tells what the server says.
+    fn said(self) -> String {
+        let in_its_network = |said: String| {
+            self.network_said().map_or_else(
+                || said.clone(),
+                |network| format!("{said}network {network}\n"),
+            )
+        };
+        match self.says {
+            Says::Mute => String::new(),
+            Says::Waits => in_its_network(SAID_BY_A_WAITING_SERVER.to_owned()),
+            Says::Asks => in_its_network(said_by_a_server_that_asks_for(
+                self.name_noted_of_the_server().unwrap_or(OWN_NAME),
+            )),
+            Says::Refused => in_its_network(said_by_a_refused_server(REFUSAL_OF_A_NAME)),
+            Says::JoinedAsAnna | Says::JoinedAsBen => {
+                in_its_network(said_by_a_member(self.name_joined()))
+            }
+        }
+    }
+
+    /// The same server as it still was when the session was entered beside it.
+    const fn as_it_was_noted(self) -> Self {
+        Self {
+            says: match self.server {
+                Server::ItsOwn => self.says,
+                Server::Unnamed => Says::Waits,
+                Server::Annas => Says::JoinedAsAnna,
+                Server::Bens => Says::JoinedAsBen,
+            },
+            ..self
+        }
+    }
+
+    fn told_to_reconnect(self) -> String {
+        let is_kept = !matches!(self.kept, Kept::Nothing)
+            && !matches!(self.moment, Moment::Fork | Moment::ForkUnnoted);
+        let whose_messages = self.name_beside().map_or_else(String::new, |name| {
+            let in_which_network = if is_kept && name == OWN_NAME {
+                format!(
+                    " in the network `{}`",
+                    self.network_said().unwrap_or_default()
+                )
+            } else {
+                String::new()
+            };
+            format!(": until a reconnect, messages shown and sent are `{name}`'s{in_which_network}")
+        });
+        told_that_the_server_is_anothers(&whose_messages)
+    }
+
+    /// How the person leads the member elsewhere, as far as the network's name is known to the session, and what it is to do, by the way back to the kept one.
+    fn told_where_the_person_leads(
+        self,
+        network: Option<&str>,
+        what_to_do: fn(&str) -> String,
+    ) -> String {
+        let (kept_in, is_or_may_be, way_back) = if self.kept.names_the_network() {
+            ("the network `team`", "is", "without that variable")
+        } else {
+            (
+                "the network of an earlier `ESTAFETTE_INVITATION`",
+                "may be",
+                "with that invitation again",
+            )
+        };
+        let leads_to = |variable: &str, network: &str| {
+            format!(
+                "`{variable}` leads this Claude Code to the network `{network}`, where `anna` {is_or_may_be} another member"
+            )
+        };
+        let led = match (self.person.variable(), self.person.network_named(), network) {
+            (Some((variable, _)), Some(network), _) | (Some((variable, _)), None, Some(network)) => {
+                leads_to(variable, network)
+            }
+            (Some(_), None, None) => "the shell of this Claude Code now holds an `ESTAFETTE_INVITATION` that this conversation did not last join by, in whose network `anna` may be another member".to_owned(),
+            (None, _, _) => "the shell of this Claude Code now holds none, so that `anna` may be another member here".to_owned(),
+        };
+        format!(
+            "This conversation was `anna` in {kept_in}, and {led}; {}",
+            what_to_do(way_back)
+        )
+    }
+
+    /// The sentences that the page calls so, as the session reads them.
+    fn sentence(self, name: &str) -> String {
+        let of_a_new_key =
+            |beside| told_of_a_conversation_without_a_handed_key(OWN_NAME, beside, None);
+        match name {
+            "reconnect" => self.told_to_reconnect(),
+            "join" => told_to_join_as(OWN_NAME),
+            "refusal" => REFUSAL_OF_A_NAME.to_owned(),
+            "goes on" => TOLD_THAT_THE_CONVERSATION_GOES_ON.to_owned(),
+            "answering" => SHOWN_AND_ANSWERED.join(" "),
+            "answering inbox" => TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES.to_owned(),
+            "reading again" => TOLD_WHAT_A_COMPACTION_LOST.to_owned(),
+            "elsewhere" => {
+                self.told_where_the_person_leads(self.network_said(), to_join_only_if_wanted)
+            }
+            "elsewhere unnamed" => self.told_where_the_person_leads(None, to_join_only_if_wanted),
+            "that one" => {
+                self.told_where_the_person_leads(self.network_said(), that_it_is_that_one)
+            }
+            "another key" => told_of_a_conversation_of_another_key(OWN_NAME),
+            "new key" => of_a_new_key(Beside::AServerThatMayJoin),
+            "reconnect before new key" => of_a_new_key(Beside::AnothersServer),
+            _ => panic!("the page tells nothing by the name {name:?}"),
+        }
+    }
+
+    /// The one line that the session reads where the page has it told so.
+    fn line(self, told: &str) -> String {
+        if told == NOTHING {
+            return String::new();
+        }
+        let sentences: Vec<String> = told
+            .split(" + ")
+            .map(|name| self.sentence(name).trim_end().to_owned())
+            .collect();
+        format!("{}\n", sentences.join(" "))
+    }
+
+    /// The session that the moment leaves: the one entered, or else the one it happened in.
+    const fn session_after(self) -> &'static str {
+        match self.moment {
+            Moment::Clear | Moment::ClearUnnoted | Moment::Fork | Moment::ForkUnnoted => {
+                CLEARED_SESSION
+            }
+            Moment::Start | Moment::Switch | Moment::Compaction | Moment::Leave | Moment::Join => {
+                SESSION
+            }
+        }
+    }
+
+    /// The record of that session where the page has it written so.
+    fn record_after(self, written: &str) -> Option<String> {
+        match (written, self.moment) {
+            (JOINED, _) => {
+                let name = self.name_joined();
+                let unsaid = self
+                    .standing()
+                    .network_unsaid
+                    .filter(|_| name == OWN_NAME || self.person.network_named().is_some());
+                Some(record_of(
+                    name,
+                    self.kept.digest_of_the_key_at_hand(),
+                    self.network_said().or(unsaid),
+                    self.person.digest_of_the_invitation(),
+                ))
+            }
+            (STAYS, Moment::ClearUnnoted | Moment::Fork | Moment::ForkUnnoted) => None,
+            (STAYS, _) => self.kept.record(),
+            _ => panic!("the page writes nothing by the name {written:?}"),
+        }
+    }
+}
+
+fn to_join_only_if_wanted(way_back: &str) -> String {
+    format!(
+        "call `join` or `send` here only if the user wants you to be that one; else ask the user to start Claude Code {way_back}; after a `join` here this conversation stays in the network it joins."
+    )
+}
+
+fn that_it_is_that_one(way_back: &str) -> String {
+    format!(
+        "you are that one here now; if the user wants the former one, ask the user to start Claude Code {way_back}."
+    )
+}
+
+/// Every file that the plugin keeps, with what it holds.
+type KeptFiles = Vec<(PathBuf, Vec<u8>)>;
+
+/// What the plugin keeps as a moment comes: before any session was entered, with the other session noted as left where the server is another's, and with the session entered beside it.
+struct Before {
+    any_entry: KeptFiles,
+    the_entry: KeptFiles,
+    the_moment: KeptFiles,
+}
+
+impl PluginMachine {
+    /// A machine of this system's own programs beside those of the plugin, on which that is kept of the session and the person says so.
+    fn of_the_table(kept: Kept, person: Person) -> io::Result<Self> {
+        let mut machine = Self::new()?;
+        for stand_in in ["cat", "ps", "sysctl"] {
+            machine.has_no(stand_in)?;
+        }
+        install_program(
+            &machine.fixture,
+            ESTAFETTE_PROGRAM,
+            ESTAFETTE_THAT_TELLS_ITS_NETWORK,
+        )?;
+        install_program(
+            &machine.fixture,
+            BRIDGE_PROGRAM,
+            BRIDGE_THAT_TELLS_WHAT_THE_SERVER_SAYS,
+        )?;
+        machine.persons_variables = person
+            .variable()
+            .into_iter()
+            .map(|(variable, value)| (variable, value.into()))
+            .chain(
+                kept.digest_of_the_key_at_hand()
+                    .map(|_| (Variable::MemberKey.name(), member_key().into())),
+            )
+            .collect();
+        if let Some(record) = kept.record() {
+            machine.keeps_as_the_name_of(SESSION, &record)?;
+        }
+        Ok(machine)
+    }
+
+    fn the_server_says(&self, said: &str) -> io::Result<()> {
+        fs::write(self.home().join(SAID_FILE), said)
+    }
+
+    fn files_kept(&self) -> io::Result<KeptFiles> {
+        self.kept()?
+            .into_iter()
+            .map(|(path, _)| path)
+            .filter(|path| path.is_file())
+            .map(|path| Ok((path.clone(), fs::read(path)?)))
+            .collect()
+    }
+
+    /// Puts what the plugin keeps back as it was.
+    fn keeps_again(&self, files: &KeptFiles) -> io::Result<()> {
+        fs::remove_dir_all(self.plugin_data())?;
+        for (path, held) in files {
+            fs::create_dir_all(path.parent().unwrap_or_else(|| Path::new("/")))?;
+            fs::write(path, held)?;
+        }
+        Ok(())
+    }
+
+    fn record_kept_of(&self, session: &str) -> Option<String> {
+        fs::read_to_string(self.plugin_data().join("names").join(session)).ok()
+    }
+
+    /// What those hooks tell the session on the event that do not run at a new session too, since these say the same in every cell.
+    fn told_by_its_state(
+        &self,
+        session: &str,
+        event: (&str, &str),
+        own_fields: &str,
+    ) -> io::Result<String> {
+        let at_a_new_session = shipped_hooks(SHIPPED_PLUGIN_HOOKS, SESSION_START, NEW_SESSION)?;
+        let hooks = self
+            .hooks_on(session, event, own_fields)?
+            .into_iter()
+            .zip(shipped_hooks(SHIPPED_PLUGIN_HOOKS, event.0, event.1)?)
+            .filter(|(_, shipped)| {
+                at_a_new_session
+                    .iter()
+                    .all(|hook| hook.line != shipped.line)
+            })
+            .map(|(hook, _)| hook)
+            .collect();
+        told_by(hooks)
+    }
+
+    fn told_as_it_starts(&self, session: &str, source: &str) -> io::Result<String> {
+        self.told_by_its_state(
+            session,
+            (SESSION_START, source),
+            &format!(r#""source":"{source}""#),
+        )
+    }
+
+    fn told_as_it_is_left(&self, session: &str, reason: &str) -> io::Result<String> {
+        self.told_by_its_state(
+            session,
+            ("SessionEnd", reason),
+            &format!(r#""reason":"{reason}""#),
+        )
+    }
+
+    /// What the session reads beside the answer of a `join` under the name, as the line it would read elsewhere.
+    fn told_as_a_join_is_answered(&self, session: &str, name: &str) -> io::Result<String> {
+        let told = self.told_by_its_state(
+            session,
+            (TOOL_SUCCEEDED, JOIN_TOOL),
+            &fields_of_an_answered_join(
+                &json!({"name": name}).to_string(),
+                &json!({"joined": name}).to_string(),
+            ),
+        )?;
+        if told.is_empty() {
+            return Ok(told);
+        }
+        let answered: Value = serde_json::from_str(&told)?;
+        answered
+            .pointer("/hookSpecificOutput/additionalContext")
+            .and_then(Value::as_str)
+            .map(|context| format!("{context}\n"))
+            .ok_or_else(|| io::Error::other(format!("no context beside a join: {told}")))
+    }
+
+    /// Brings the machine to where every moment beside the cell's server begins.
+    fn before_the_moments_of(&self, cell: Cell, started: &KeptFiles) -> io::Result<Before> {
+        self.keeps_again(started)?;
+        if matches!(cell.server, Server::ItsOwn) {
+            return Ok(Before {
+                any_entry: started.clone(),
+                the_entry: started.clone(),
+                the_moment: started.clone(),
+            });
+        }
+        let noted = cell.as_it_was_noted();
+        self.the_server_says(&noted.said())?;
+        if noted.name_noted_of_the_server().is_some() {
+            self.told_as_a_join_is_answered(OTHER_SESSION, noted.name_joined())?;
+        }
+        let any_entry = self.files_kept()?;
+        self.told_as_it_is_left(OTHER_SESSION, "resume")?;
+        let the_entry = self.files_kept()?;
+        self.told_as_it_starts(SESSION, "resume")?;
+        Ok(Before {
+            any_entry,
+            the_entry,
+            the_moment: self.files_kept()?,
+        })
+    }
+
+    /// Brings the moment about and gives what the session reads.
+    fn told_at_the_moment(&self, cell: Cell, before: &Before) -> io::Result<String> {
+        self.keeps_again(match cell.moment {
+            Moment::Start | Moment::ClearUnnoted | Moment::ForkUnnoted => &before.any_entry,
+            Moment::Switch => &before.the_entry,
+            Moment::Clear | Moment::Compaction | Moment::Leave | Moment::Join | Moment::Fork => {
+                &before.the_moment
+            }
+        })?;
+        self.the_server_says(&cell.said())?;
+        match cell.moment {
+            Moment::Start => self.told_as_it_starts(SESSION, "resume"),
+            Moment::Switch => {
+                if matches!(cell.server, Server::ItsOwn) {
+                    self.told_as_it_is_left(SESSION, "resume")?;
+                    self.told_as_it_starts(OTHER_SESSION, "resume")?;
+                    self.told_as_it_is_left(OTHER_SESSION, "resume")?;
+                }
+                self.told_as_it_starts(SESSION, "resume")
+            }
+            Moment::Clear => Ok(self.told_as_it_is_left(SESSION, "clear")?
+                + &self.told_as_it_starts(CLEARED_SESSION, "clear")?),
+            Moment::ClearUnnoted => self.told_as_it_starts(CLEARED_SESSION, "clear"),
+            Moment::Compaction => self.told_as_it_starts(SESSION, "compact"),
+            Moment::Leave => self.told_as_it_is_left(SESSION, "resume"),
+            Moment::Join => self.told_as_a_join_is_answered(SESSION, cell.name_joined()),
+            Moment::Fork => Ok(self.told_as_it_is_left(SESSION, "resume")?
+                + &self.told_as_it_starts(CLEARED_SESSION, "fork")?),
+            Moment::ForkUnnoted => self.told_as_it_starts(CLEARED_SESSION, "fork"),
+        }
+    }
+}
+
+/// The words of a server's start by which the page has it given a member, a network or nobody.
+fn start_of_a_server_given(given: &str, person: Person) -> String {
+    let (name, handed) = match given.split_once(" in ") {
+        Some((name, network)) => (name, Some(network)),
+        None => (given, None),
+    };
+    let named = if name == NOBODY {
+        String::new()
+    } else {
+        format!(" --name {name}")
+    };
+    let network = handed.or_else(|| person.network_named()).unwrap_or(NONE);
+    format!("mcp{named} in {network}\n")
+}
+
+/// Every cell of a session of that standing, each brought about by one of the crossings of what is kept and what the person says that make the standing, which take turns.
+fn cells_to_walk(standing: &str) -> Vec<Cell> {
+    let mut crossings_of_each_cell: BTreeMap<[&str; 5], Vec<Cell>> = BTreeMap::new();
+    for cell in Kept::ALL
+        .iter()
+        .copied()
+        .flat_map(cells_of)
+        .filter(|cell| cell.standing().name == standing)
+    {
+        crossings_of_each_cell
+            .entry(cell.name_on_the_page())
+            .or_default()
+            .push(cell);
+    }
+    crossings_of_each_cell
+        .into_values()
+        .enumerate()
+        .filter_map(|(turn, crossings)| crossings.into_iter().cycle().nth(turn))
+        .collect()
+}
+
+/// How the start of the session's own server departs from the page, where it does.
+fn departure_of_what_is_given(kept: Kept, person: Person) -> io::Result<Option<String>> {
+    let given = PluginMachine::of_the_table(kept, person)?.arguments_of_the_server_of(SESSION)?;
+    let by_the_page = start_of_a_server_given(Standing::of(kept, person).given, person);
+    Ok((given != by_the_page)
+        .then(|| format!("{kept:?} {person:?}: given {given:?} and not {by_the_page:?}")))
+}
+
+/// Each way in which the script departs from the page in the cells, which are of one crossing beside one server.
+fn departures_in(cells: &[Cell]) -> io::Result<Vec<String>> {
+    let mut departures = Vec::new();
+    let Some(first) = cells.first() else {
+        return Ok(departures);
+    };
+    let machine = PluginMachine::of_the_table(first.kept, first.person)?;
+    machine.start_of_the_server_of(match first.server {
+        Server::ItsOwn => SESSION,
+        Server::Unnamed | Server::Annas | Server::Bens => OTHER_SESSION,
+    })?;
+    let started = machine.files_kept()?;
+    let mut before_by_network = BTreeMap::new();
+    for &cell in cells {
+        let Some((told, written)) = cell.told_and_written() else {
+            continue;
+        };
+        let before = match before_by_network.entry(cell.network.name()) {
+            Entry::Occupied(before) => before.into_mut(),
+            Entry::Vacant(before) => before.insert(machine.before_the_moments_of(cell, &started)?),
+        };
+        let seen = (
+            machine.told_at_the_moment(cell, before)?,
+            machine.record_kept_of(cell.session_after()),
+        );
+        let by_the_page = (cell.line(told), cell.record_after(written));
+        if seen != by_the_page {
+            departures.push(format!("{cell:?}: {seen:?} and not {by_the_page:?}"));
+        }
+    }
+    Ok(departures)
+}
+
+/// Each way in which the script departs from the page for a session of that standing, by the cell.
+fn departures_of(standing: &str) -> io::Result<Vec<String>> {
+    let cells = cells_to_walk(standing);
+    let mut departures = Vec::new();
+    for &kept in Kept::ALL {
+        for &person in Person::ALL {
+            if Standing::of(kept, person).name != standing {
+                continue;
+            }
+            departures.extend(departure_of_what_is_given(kept, person)?);
+            for &server in Server::ALL {
+                let beside_the_server: Vec<Cell> = cells
+                    .iter()
+                    .copied()
+                    .filter(|cell| (cell.kept, cell.person, cell.server) == (kept, person, server))
+                    .collect();
+                departures.extend(departures_in(&beside_the_server)?);
+            }
+        }
+    }
+    Ok(departures)
+}
+
+/// Every cell that can be of a session of each standing is brought about through the plugin's hooks and its server, one test a standing, and each departure from the page is told by its cell.
+macro_rules! walks {
+    ($($walk:ident = $standing:literal,)+) => {
+        const STANDINGS_WALKED: &[&str] = &[$($standing,)+];
+
+        $(#[test]
+        fn $walk() {
+            assert_eq!(departures_of($standing).unwrap(), Vec::<String>::new());
+        })+
+    };
+}
+
+walks! {
+    the_server_says_as_whom_each_cell_of_nobody_is_as_the_table_has_it = "nobody",
+    the_server_says_as_whom_each_cell_at_home_by_name_is_as_the_table_has_it = "at home by name",
+    the_server_says_as_whom_each_cell_at_home_is_as_the_table_has_it = "at home",
+    the_server_says_as_whom_each_cell_at_home_by_the_person_is_as_the_table_has_it = "at home by the person",
+    the_server_says_as_whom_each_cell_led_from_team_is_as_the_table_has_it = "led from team",
+    the_server_says_as_whom_each_cell_led_from_an_invitation_is_as_the_table_has_it = "led from X",
+    the_server_says_as_whom_each_cell_of_another_key_is_as_the_table_has_it = "of another key",
+    the_server_says_as_whom_each_cell_of_a_new_key_is_as_the_table_has_it = "of a new key",
+    the_server_says_as_whom_each_cell_of_a_new_key_and_led_is_as_the_table_has_it = "of a new key and led",
+}
+
+#[test]
+fn the_server_says_as_whom_every_standing_of_the_table_is_walked() {
+    let on_the_page: BTreeSet<&str> = STANDINGS.values().map(|standing| standing.name).collect();
+
+    assert_eq!(
+        STANDINGS_WALKED.iter().copied().collect::<BTreeSet<_>>(),
+        on_the_page
+    );
+}
+
+/// Whatever is kept and whatever the person says, each cell lies in one row, and each row holds a cell.
+#[test]
+fn the_server_says_as_whom_each_cell_of_the_table_lies_in_one_row() {
+    let mut cells_in_a_row = vec![0_usize; ROWS.len()];
+    let mut in_none_or_several = Vec::new();
+    for cell in Kept::ALL.iter().copied().flat_map(cells_of) {
+        let places = cell.rows();
+        if places.len() != 1 {
+            in_none_or_several.push(format!("{cell:?} is in {} rows", places.len()));
+        }
+        for place in places {
+            cells_in_a_row[place] += 1;
+        }
+    }
+    let rows_of_no_cell: Vec<&[&str; 7]> = ROWS
+        .iter()
+        .zip(cells_in_a_row)
+        .filter(|(_, cells)| *cells == 0)
+        .map(|(row, _)| row)
+        .collect();
+
+    assert_eq!(in_none_or_several, Vec::<String>::new());
+    assert_eq!(rows_of_no_cell, Vec::<&[&str; 7]>::new());
+}
