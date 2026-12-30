@@ -24,7 +24,8 @@ use crate::in_the_way::tells_of_a_closed_directory;
 use crate::kept_directories::KeptDirectories;
 use crate::kept_here::{NetworkFound, NetworkNamed, WorkedOn};
 use crate::network_commands::{
-    Failure, NetworkFilesystem, configured_networks, names_of, names_owner, owner_key,
+    Failure, NetworkFilesystem, OwnerKeyOrigin, configured_networks, names_of, names_owner,
+    owner_key,
 };
 use crate::network_file::{NetworkFileError, network_read};
 use crate::refusal::Refusal;
@@ -361,11 +362,11 @@ fn owner_key_verdict(
                 filesystem,
             ) == Some(false) =>
         {
-            Verdict::Failed(format!(
-                "{} is not the owner key of the network `{}` here, so no session accepts a host that it certifies: move it to another place and keep it, since its own network gets no host without it",
-                path.display(),
-                network.as_str()
-            ))
+            let of_another = Failure::OwnerKeyOfAnotherNetwork {
+                network: network.clone(),
+                origin: OwnerKeyOrigin::File(path),
+            };
+            Verdict::Failed(of_another.to_string())
         }
         Ok(_the_networks) => kept_file_verdict(filesystem, &path, not_kept),
     }

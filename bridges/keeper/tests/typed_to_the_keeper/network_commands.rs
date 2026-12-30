@@ -48,7 +48,7 @@ const RESULT_UNWRITTEN: &str = "cannot write the result: Broken pipe (os error 3
 const SETUP_LINE_UNWRITTEN: &str = "cannot write the setup line: Broken pipe (os error 32); the host was not kept in the network's file, so run this again once its output can be written";
 const OWNER_KEY_ALONE: &str = "network local has no file here, only its owner key, which was left unchanged. Put local.toml back beside it in `<home>/.config/estafette/networks`, or move local.owner.key out of there and run this again. Keep the key: without it that network never gets another host";
 const NO_TOML: &str = "<home>/.config/estafette/networks/local.toml: not a valid network configuration at line 1, column 10: the text is not valid TOML";
-const OWNER_KEY_OF_ANOTHER: &str = "<home>/.config/estafette/networks/local.owner.key: this owner key is not the one network local names, so no session would accept a host it certifies, and nothing was written: prepare the host where the network was made";
+const OWNER_KEY_OF_ANOTHER: &str = "<home>/.config/estafette/networks/local.owner.key is not the owner key of the network `local` here, so no session accepts a host that it certifies: move it to another place and keep it, since its own network gets no host without it";
 const OWNER_KEY_IS_NONE: &str = "<home>/.config/estafette/networks/local.owner.key: the owner key is not usable: a key is exactly 64 hexadecimal characters, found 6";
 
 /// The refusal to make or join a network whose file stands here.
@@ -1064,6 +1064,7 @@ fn a_network_whose_owner_or_host_is_no_key_is_refused_by_every_command_that_read
     ] {
         for words in [
             &["show-invitation", "local"][..],
+            &["show-owner-key", "local"],
             &["add-host", "local", &host],
             &["prepare-host", "local", DOMAIN],
             &["certify", "local", &host],
@@ -1080,7 +1081,7 @@ fn a_network_whose_owner_or_host_is_no_key_is_refused_by_every_command_that_read
 }
 
 #[test]
-fn a_host_is_certified_by_no_owner_key_that_its_networks_file_does_not_name() {
+fn no_owner_key_that_its_networks_file_does_not_name_is_printed_or_certifies_a_host() {
     let host = host_line(3, "garden");
     for (standing, line) in [
         (
@@ -1089,13 +1090,18 @@ fn a_host_is_certified_by_no_owner_key_that_its_networks_file_does_not_name() {
         ),
         (Standing::LocalWithABrokenFile, NO_TOML),
     ] {
-        assert_refused(
-            &standing.home(),
-            &["certify", "local", &host],
-            NOT_DONE,
-            line,
-            NewDirectories::NoDirectory,
-        );
+        for words in [
+            &["certify", "local", &host][..],
+            &["show-owner-key", "local"],
+        ] {
+            assert_refused(
+                &standing.home(),
+                words,
+                NOT_DONE,
+                line,
+                NewDirectories::NoDirectory,
+            );
+        }
     }
 }
 

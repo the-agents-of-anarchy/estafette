@@ -86,10 +86,10 @@ Options:
 
 const SHOW_OWNER_KEY: &str = r"Print the owner key of a network as one line.
 
-Reads: the owner key file of the network.
+Reads: the owner key file of the network, and its configuration file where one stands.
 Produces: one line on stdout, `estafette-owner-1:` and 64 lowercase hexadecimal characters; on stderr what it is.
 Whoever reads the line can add a relay to the network, so it belongs where passwords are kept. `network prepare-host` takes it from ESTAFETTE_OWNER_KEY where no owner key file stands.
-Refuses: a network with no owner key file here.
+Refuses: a network with no owner key file here; an owner key that is not the network's.
 
 Usage: estafette-keeper network show-owner-key <NETWORK>
 

@@ -19,7 +19,9 @@ use iroh::SecretKey;
 
 use crate::invited::{InvitationNotTaken, InvitedHere, NameGiven};
 use crate::kept_directories::KeptDirectories;
-use crate::network_commands::{Failure, NetworkFilesystem, load_configured_network, owner_key};
+use crate::network_commands::{
+    Failure, NetworkFilesystem, OwnerKeyOrigin, load_configured_network, owner_key,
+};
 use crate::network_file::create_network_command;
 
 pub use estafette_trace::OWNER_KEY_VARIABLE;
@@ -141,13 +143,13 @@ fn owner_key_in_line(value: &str) -> Option<SecretKey> {
     (render_key_bytes(&key.to_bytes()) == digits).then_some(key)
 }
 
-/// The owner key a new host is certified with, and the file or variable it was read from: the file where one stands, else the variable.
+/// The owner key a new host is certified with, and where it was read: the file where one stands, else the variable.
 pub fn handed_owner_key(
     network: &Handle,
     directories: &KeptDirectories,
     filesystem: &impl NetworkFilesystem,
     handed: Option<&str>,
-) -> Result<(SecretKey, String), Failure> {
+) -> Result<(SecretKey, OwnerKeyOrigin), Failure> {
     let handed = handed
         .map(|value| {
             owner_key_in_line(value).ok_or_else(|| HandedRefused::NotAnOwnerLine {
@@ -160,10 +162,8 @@ pub fn handed_owner_key(
         (Ok(stored), Some(handed)) if stored.to_bytes() != handed.to_bytes() => {
             Err(HandedRefused::OwnerKeyDiffers { path }.into())
         }
-        (Ok(stored), _) => Ok((stored, path.display().to_string())),
-        (Err(Failure::NoOwnerKey { .. }), Some(handed)) => {
-            Ok((handed, OWNER_KEY_VARIABLE.to_string()))
-        }
+        (Ok(stored), _) => Ok((stored, OwnerKeyOrigin::File(path))),
+        (Err(Failure::NoOwnerKey { .. }), Some(handed)) => Ok((handed, OwnerKeyOrigin::Variable)),
         (Err(Failure::NoOwnerKey { network }), None) => {
             Err(HandedRefused::NoOwnerKey { network }.into())
         }

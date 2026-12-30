@@ -98,7 +98,7 @@ const SHOW_INVITATION_LONG_ABOUT: &str = "Print the invitation string of a netwo
 /// The long help of the show-owner-key command.
 fn show_owner_key_long_about() -> String {
     format!(
-        "Print the owner key of a network as one line.\n\nReads: the owner key file of the network.\nProduces: one line on stdout, `{OWNER_LINE_PREFIX}` and 64 lowercase hexadecimal characters; on stderr what it is.\nWhoever reads the line can add a relay to the network, so it belongs where passwords are kept. `network prepare-host` takes it from {OWNER_KEY_VARIABLE} where no owner key file stands.\nRefuses: a network with no owner key file here."
+        "Print the owner key of a network as one line.\n\nReads: the owner key file of the network, and its configuration file where one stands.\nProduces: one line on stdout, `{OWNER_LINE_PREFIX}` and 64 lowercase hexadecimal characters; on stderr what it is.\nWhoever reads the line can add a relay to the network, so it belongs where passwords are kept. `network prepare-host` takes it from {OWNER_KEY_VARIABLE} where no owner key file stands.\nRefuses: a network with no owner key file here; an owner key that is not the network's."
     )
 }
 
@@ -292,7 +292,7 @@ pub enum Failure {
     },
     OwnerKeyOfAnotherNetwork {
         network: Handle,
-        origin: String,
+        origin: OwnerKeyOrigin,
     },
     Handed(HandedRefused),
     OwnerKeyUnreadable {
@@ -305,6 +305,35 @@ pub enum Failure {
         source: io::Error,
         failed_write: Box<Self>,
     },
+}
+
+/// Where an owner key was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnerKeyOrigin {
+    File(PathBuf),
+    /// The variable that hands one over.
+    Variable,
+}
+
+impl OwnerKeyOrigin {
+    /// What a person does with an owner key from there that is not the network's.
+    const fn act(&self) -> &'static str {
+        match self {
+            Self::File(_) => {
+                "move it to another place and keep it, since its own network gets no host without it"
+            }
+            Self::Variable => "prepare the host where the network was made",
+        }
+    }
+}
+
+impl fmt::Display for OwnerKeyOrigin {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::File(path) => write!(formatter, "{}", path.display()),
+            Self::Variable => write!(formatter, "{OWNER_KEY_VARIABLE}"),
+        }
+    }
 }
 
 /// How the files of a network in the directory are moved away, which ends the network there.
@@ -402,9 +431,9 @@ impl fmt::Display for Failure {
             Self::Handed(refusal) => write!(formatter, "{refusal}"),
             Self::OwnerKeyOfAnotherNetwork { network, origin } => write!(
                 formatter,
-                "{}: this owner key is not the one network {} names, so no session would accept a host it certifies, and nothing was written: prepare the host where the network was made",
-                origin,
-                network.as_str()
+                "{origin} is not the owner key of the network `{}` here, so no session accepts a host that it certifies: {}",
+                network.as_str(),
+                origin.act()
             ),
             Self::OwnerKeyUnreadable { path, source } => {
                 write!(
@@ -918,7 +947,7 @@ pub fn require_owner_of(
     network: &Handle,
     config: &NetworkConfig,
     owner: &SecretKey,
-    origin: String,
+    origin: OwnerKeyOrigin,
 ) -> Result<(), Failure> {
     if is_owned_by(config, owner) {
         Ok(())
@@ -928,6 +957,24 @@ pub fn require_owner_of(
             origin,
         })
     }
+}
+
+/// The owner key kept here of the network, refused where the network's file stands and names another or cannot tell.
+fn owner_key_of_the_network(
+    network: &Handle,
+    directories: &KeptDirectories,
+    filesystem: &impl NetworkFilesystem,
+) -> Result<SecretKey, Failure> {
+    let owner = owner_key(network, directories, filesystem)?;
+    match load_configured_network(network, directories, filesystem) {
+        Ok((_config_file, config)) => {
+            let origin = OwnerKeyOrigin::File(directories.owner_key_file(network));
+            require_owner_of(network, &config, &owner, origin)?;
+        }
+        Err(Failure::NetworkNotConfigured { .. }) => {}
+        Err(refusal) => return Err(refusal),
+    }
+    Ok(owner)
 }
 
 /// Writes the configuration of a new network of the owner with a fresh secret and no host, whole, refusing a network that has one.
@@ -1244,7 +1291,7 @@ fn show_invitation(
     writeln!(result, "{line}").map_err(Failure::Output)
 }
 
-/// Writes the owner key's line to `result` and what it is to `record`.
+/// Writes the owner key's line to `result` and what it is to `record`, refusing a key that is not the network's where its file stands to tell.
 fn show_owner_key(
     network: &Handle,
     directories: &KeptDirectories,
@@ -1252,7 +1299,7 @@ fn show_owner_key(
     result: &mut impl Write,
     record: &mut impl Write,
 ) -> Result<(), Failure> {
-    let owner = owner_key(network, directories, filesystem)?;
+    let owner = owner_key_of_the_network(network, directories, filesystem)?;
     writeln!(result, "{}", owner_line_of(&owner)).map_err(Failure::Output)?;
     writeln!(
         record,
@@ -1358,15 +1405,7 @@ fn certify_host(
     filesystem: &impl NetworkFilesystem,
     result: &mut impl Write,
 ) -> Result<(), Failure> {
-    let owner = owner_key(network, directories, filesystem)?;
-    match load_configured_network(network, directories, filesystem) {
-        Ok((_config_file, config)) => {
-            let origin = directories.owner_key_file(network).display().to_string();
-            require_owner_of(network, &config, &owner, origin)?;
-        }
-        Err(Failure::NetworkNotConfigured { .. }) => {}
-        Err(refusal) => return Err(refusal),
-    }
+    let owner = owner_key_of_the_network(network, directories, filesystem)?;
     let host = host_public_key(host_line)?;
     let certificate = sign_host_certificate(&owner, &host);
     writeln!(result, "{}", render_host_certificate(&certificate)).map_err(Failure::Output)
