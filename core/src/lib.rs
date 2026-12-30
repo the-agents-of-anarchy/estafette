@@ -68,6 +68,9 @@ mod test_waits;
 #[cfg(test)]
 #[path = "../tests/common/this_process_directory.rs"]
 mod this_process_directory;
+#[cfg(test)]
+#[path = "../tests/common/tools_that_need_a_name.rs"]
+mod tools_that_need_a_name;
 pub mod trace;
 mod transfer;
 mod waited_reading;

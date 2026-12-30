@@ -404,7 +404,7 @@ fn does_not_join_by_anything_else_than_a_key_and_says_so_without_what_was_there(
             assert_eq!(as_a_new_one, as_a_member, "{context}");
             assert_eq!(
                 told_by_the_others,
-                [(); 5].map(|()| as_a_member.clone()),
+                calls_that_need_a_name().map(|_call| as_a_member.clone()),
                 "{context}"
             );
             assert_eq!(

@@ -6,9 +6,9 @@ use serde_json::{Value, json};
 pub fn calls_that_need_a_name() -> [(&'static str, Value); 5] {
     [
         ("peers", json!({})),
-        ("send", json!({"to": "ben", "message": "hello"})),
-        ("broadcast", json!({"to": ["ben"], "message": "hello"})),
-        ("send_file", json!({"to": "ben", "path": "/notes"})),
+        ("send", json!({"to": "bob", "message": "hi"})),
+        ("broadcast", json!({"to": ["bob"], "message": "hi"})),
+        ("send_file", json!({"to": "bob", "path": "/notes"})),
         ("inbox", json!({})),
     ]
 }

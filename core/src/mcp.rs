@@ -2211,6 +2211,7 @@ pub mod tests {
         found_within, next_dial_from, record_dropping_every_event, recorded_events, recorded_until,
         run_with_one_blocking_thread, secret_key, wall_clock_ms,
     };
+    use crate::tools_that_need_a_name::calls_that_need_a_name;
     use crate::trace::Clock;
     use crate::wire::{self, Payload, Request, Response, WIRE_LIMIT_BYTES};
 
@@ -4344,12 +4345,9 @@ pub mod tests {
             .await;
     }
 
-    /// The tools that need a name.
-    const TOOLS_THAT_NEED_A_NAME: [&str; 5] = ["peers", "send", "broadcast", "send_file", "inbox"];
-
-    /// Valid arguments of the tool.
+    /// Valid arguments of the tool, which needs a name.
     fn arguments_of(tool: &str) -> Value {
-        every_tool_call()
+        calls_that_need_a_name()
             .into_iter()
             .find_map(|(name, arguments)| (name == tool).then_some(arguments))
             .unwrap()
@@ -4358,10 +4356,22 @@ pub mod tests {
     /// What the tools that need a name answer, one after the other.
     async fn answers_of_the_tools_that_need_a_name(client: &mut Client) -> Vec<Value> {
         let mut answers = Vec::new();
-        for tool in TOOLS_THAT_NEED_A_NAME {
-            answers.push(client.answer(tool, arguments_of(tool)).await);
+        for (tool, arguments) in calls_that_need_a_name() {
+            answers.push(client.answer(tool, arguments).await);
         }
         answers
+    }
+
+    /// The answers of the tools that need a name where every one tells the same.
+    fn told_by_every_tool_that_needs_a_name(told: &Value) -> Vec<Value> {
+        calls_that_need_a_name().map(|_call| told.clone()).to_vec()
+    }
+
+    /// The answers of the tools that need a name after a start as amy that gave the name up, which the first of them alone tells.
+    fn told_once_that_the_start_gave_amy_up() -> Vec<Value> {
+        let mut told = told_by_every_tool_that_needs_a_name(&told_to_join_first());
+        told[0] = told_that_the_start_gave_amy_up();
+        told
     }
 
     /// What a session is told whose keeper gave no network in time.
@@ -4393,16 +4403,7 @@ pub mod tests {
         let answers = answers_of_the_tools_that_need_a_name(&mut client).await;
         drop(held);
 
-        assert_eq!(
-            answers,
-            [
-                told_that_the_start_gave_amy_up(),
-                told_to_join_first(),
-                told_to_join_first(),
-                told_to_join_first(),
-                told_to_join_first(),
-            ]
-        );
+        assert_eq!(answers, told_once_that_the_start_gave_amy_up());
         assert_eq!(
             lines.so_far(),
             [
@@ -4476,8 +4477,9 @@ pub mod tests {
 
         assert_eq!(
             answers,
-            TOOLS_THAT_NEED_A_NAME
-                .map(|_tool| json!({ "code": "keeper_failed", "message": TOLD_OF_A_LATE_NETWORK }))
+            told_by_every_tool_that_needs_a_name(
+                &json!({ "code": "keeper_failed", "message": TOLD_OF_A_LATE_NETWORK })
+            )
         );
         assert_eq!(asked_at_the_start, ASKS_BY_THE_30TH_SECOND);
         assert_eq!(
@@ -4493,7 +4495,7 @@ pub mod tests {
     #[tokio::test]
     async fn the_program_keeps_no_identity_file_point_3_every_call_made_while_a_late_keeper_is_asked_again_says_that_the_session_is_joining()
      {
-        for tool in TOOLS_THAT_NEED_A_NAME {
+        for (tool, arguments) in calls_that_need_a_name() {
             let machine = Machine::new(&format!("network-call-{tool}"));
             let clock = StandingClockTellingAsks::standing_now();
             let (mut start, effects) = start_of(
@@ -4509,7 +4511,7 @@ pub mod tests {
             client.initialize().await;
 
             let (told, ()) = tokio::join!(
-                client.answer(tool, arguments_of(tool)),
+                client.answer(tool, arguments),
                 clock
                     .standing
                     .moved_by_the_span_a_waiter_waits("a call's wait", SPEC_CALL_WAITS_FOR),
@@ -4627,7 +4629,7 @@ pub mod tests {
     #[tokio::test]
     async fn the_program_keeps_no_identity_file_point_3_a_call_beside_a_later_join_that_has_the_network_says_that_the_session_is_joining()
      {
-        for tool in TOOLS_THAT_NEED_A_NAME {
+        for (tool, _arguments) in calls_that_need_a_name() {
             let machine = Machine::new(&format!("network-got-{tool}"));
             machine.create_card("amy", AMY_SEED);
             let clock = StandingClockTellingAsks::standing_now();
@@ -4716,7 +4718,10 @@ pub mod tests {
                     "message": "Another running session has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name."
                 })
             );
-            assert_eq!(answers, [(); 5].map(|()| told_to_join_first()));
+            assert_eq!(
+                answers,
+                told_by_every_tool_that_needs_a_name(&told_to_join_first())
+            );
         }
     }
 
@@ -4766,7 +4771,7 @@ pub mod tests {
             refused,
             told_that_no_member_is_kept("ami", " Near it is: amy.")
         );
-        assert_eq!(answers, [(); 5].map(|()| refused.clone()));
+        assert_eq!(answers, told_by_every_tool_that_needs_a_name(&refused));
     }
 
     #[tokio::test]
@@ -5025,7 +5030,7 @@ pub mod tests {
             message.starts_with("This session was started to join as amy and did not: This session did not join the network acme: another process holds UDP port "),
             "{message}"
         );
-        assert_eq!(answers, [(); 5].map(|()| answers[0].clone()));
+        assert_eq!(answers, told_by_every_tool_that_needs_a_name(&answers[0]));
     }
 
     #[tokio::test]
@@ -5089,7 +5094,7 @@ pub mod tests {
                 let answers = answers_of_the_tools_that_need_a_name(&mut client).await;
 
                 assert_eq!(refused, told_that_no_member_is_kept(name, ""));
-                assert_eq!(answers, [(); 5].map(|()| refused.clone()));
+                assert_eq!(answers, told_by_every_tool_that_needs_a_name(&refused));
             }
         }
     }
@@ -5109,16 +5114,7 @@ pub mod tests {
         let answers = answers_of_the_tools_that_need_a_name(&mut client).await;
 
         assert_eq!(in_use["code"], json!("name_in_use"), "{in_use}");
-        assert_eq!(
-            answers,
-            [
-                told_that_the_start_gave_amy_up(),
-                told_to_join_first(),
-                told_to_join_first(),
-                told_to_join_first(),
-                told_to_join_first(),
-            ]
-        );
+        assert_eq!(answers, told_once_that_the_start_gave_amy_up());
     }
 
     #[tokio::test]
@@ -5161,7 +5157,10 @@ pub mod tests {
 
         let answers = answers_of_the_tools_that_need_a_name(&mut client).await;
 
-        assert_eq!(answers, [(); 5].map(|()| told_to_join_first()));
+        assert_eq!(
+            answers,
+            told_by_every_tool_that_needs_a_name(&told_to_join_first())
+        );
     }
 
     #[tokio::test]
@@ -5653,8 +5652,7 @@ pub mod tests {
             server_asking_for_amy(&machine, &clock, ServerPlan::alone(FIRST_PROCESS_ID)).await;
         clock.standing.moved_through_the_claim_pauses().await;
 
-        for tool in TOOLS_THAT_NEED_A_NAME {
-            let arguments = arguments_of(tool);
+        for (tool, arguments) in calls_that_need_a_name() {
             let (told, ()) = tokio::join!(
                 client.answer(tool, arguments),
                 clock
@@ -5784,7 +5782,10 @@ pub mod tests {
             ["name_in_use"; 2],
             "{refused:?}"
         );
-        assert_eq!(answers, [(); 5].map(|()| told_to_join_first()));
+        assert_eq!(
+            answers,
+            told_by_every_tool_that_needs_a_name(&told_to_join_first())
+        );
     }
 
     #[tokio::test]
@@ -8546,16 +8547,23 @@ pub mod tests {
         assert_eq!(after, before);
     }
 
-    fn every_tool_call() -> Vec<(&'static str, Value)> {
-        vec![
-            ("peers", json!({})),
-            ("send", json!({ "to": "bob", "message": "hi" })),
-            ("broadcast", json!({ "to": ["bob"], "message": "hi" })),
-            ("send_file", json!({ "to": "bob", "path": "notes" })),
-            ("inbox", json!({ "last": 1 })),
+    fn every_tool_call() -> impl Iterator<Item = (&'static str, Value)> {
+        calls_that_need_a_name().into_iter().chain([
             ("unknown_tool", json!({})),
             ("join", json!({ "name": "amy" })),
-        ]
+        ])
+    }
+
+    #[test]
+    fn every_tool_but_join_stands_among_the_calls_that_need_a_name() {
+        let named = calls_that_need_a_name().map(|(tool, _arguments)| tool);
+        let every_other_tool: Vec<&str> = ToolName::ALL
+            .iter()
+            .map(|tool| tool.name())
+            .filter(|name| *name != ToolName::Join.name())
+            .collect();
+
+        assert_eq!(named.to_vec(), every_other_tool);
     }
 
     #[tokio::test]
