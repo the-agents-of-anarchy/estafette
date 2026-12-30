@@ -395,17 +395,15 @@ keep_the_joined_member() {
   note_the_server_of_claude_code "$1" "$3" "$(process_in_note "$2")" "$as_the_kept_member" "$path_in_json_given"
 }
 
-the_name_is_of_a_cut_join_of_this_session() {
-  { [ "$1" = compaction ] || [ "$1" = leave ]; } && [ -z "$3" ] && [ "$4" != "$(name_in "$2")" ]
-}
-
 keep_the_member_the_server_says_it_is() {
-  name=$(said_of joined "$4") joined_session=$CLAUDE_CODE_SESSION_ID record=$(kept_record_of "$CLAUDE_CODE_SESSION_ID")
+  name=$(said_of joined "$4") joined_session=$CLAUDE_CODE_SESSION_ID
   [ -n "$name" ] || return 0
-  if ! the_server_runs_for "$3" "$CLAUDE_CODE_SESSION_ID" && ! the_name_is_of_a_cut_join_of_this_session "$2" "$3" "$record" "$name"; then
+  if ! the_server_runs_for "$3" "$CLAUDE_CODE_SESSION_ID"; then
     [ "$name" != "$(name_in "$3")" ] || return 0
-    case "$2" in compaction | leave | clear) [ "$name" != "$(name_in "$record")" ] || return 0 ;; esac
-    joined_session=$(rest_of_the_later_line_that_begins_with "$beginning_of_the_session_a_server_runs_for" "$3")
+    case "$2" in
+    compaction | leave | clear) [ -z "$(kept_record_of "$CLAUDE_CODE_SESSION_ID")" ] || return 0 ;;
+    *) joined_session=$(rest_of_the_later_line_that_begins_with "$beginning_of_the_session_a_server_runs_for" "$3") ;;
+    esac
   fi
   (
     CLAUDE_CODE_SESSION_ID=$joined_session
@@ -801,7 +799,7 @@ enter-a-session)
     note=$(text_of_a_note "$(name_in "$note")" "$(process_in_note "$note")" "$(outcome_for_the_kept_member "$record")" "$(card_path_in_json_in_note "$note")")
     keep_whole_or_not_at_all "$(server_file_of_claude_code "$2")" "$note"
   fi
-  keep_the_member_the_server_says_it_is "$2" "$moment" "$note" "$said"
+  keep_the_member_the_server_says_it_is "$2" "${left:+$moment}" "$note" "$said"
   what_a_session_is_told "$moment" "$(kept_record_of "$CLAUDE_CODE_SESSION_ID")" "$(note_of_the_server_of_claude_code "$2")" "$said" '' "$left"
   ;;
 tell-of-messages-before-a-compaction)

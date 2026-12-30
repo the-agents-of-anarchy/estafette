@@ -5728,9 +5728,9 @@ fn the_server_says_as_whom_13_a_name_that_landed_late_is_kept_though_a_session_o
     }
 }
 
-/// The name that a session is kept under is its own `join` where it lands while that session is in, so the session whose server it is does not become that member.
+/// A name that lands while a session with a name of its own is in was called there, so the session whose server it is does not become that member, whatever the name.
 #[test]
-fn the_server_says_as_whom_13_a_named_sessions_own_cut_join_is_kept_for_no_other_session() {
+fn the_server_says_as_whom_13_a_name_that_lands_while_a_named_session_is_in_is_kept_for_no_other() {
     type Moment = fn(&PluginMachine) -> io::Result<String>;
     let moments: [(&str, Moment); 3] = [
         ("compaction", |machine| {
@@ -5744,31 +5744,69 @@ fn the_server_says_as_whom_13_a_named_sessions_own_cut_join_is_kept_for_no_other
         }),
     ];
     for (moment, comes) in moments {
-        let machine = PluginMachine::new().unwrap();
-        machine
-            .keeps_as_the_name_of(SESSION, "anna\nnetwork-team\n")
-            .unwrap();
-        machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
-        machine.its_server_says(SAID_BY_A_WAITING_SERVER).unwrap();
-        machine
-            .told_as_the_person_switches(OTHER_SESSION, (SESSION, "resume"))
-            .unwrap();
-        machine
-            .its_server_says(&said_by_a_member_of(NETWORK_OF_THE_SESSION, ANNAS_NAME))
-            .unwrap();
+        for (servers_member, name) in [
+            (None, ANNAS_NAME),
+            (None, "carl"),
+            (Some(BENS_NAME), ANNAS_NAME),
+            (Some(BENS_NAME), "carl"),
+        ] {
+            let machine =
+                PluginMachine::with_anna_entered_beside_the_server_of(servers_member).unwrap();
+            machine
+                .its_server_says(&said_by_a_member_of(NETWORK_OF_THE_SESSION, name))
+                .unwrap();
 
-        comes(&machine).unwrap();
+            comes(&machine).unwrap();
 
-        assert_eq!(
-            [SESSION, OTHER_SESSION].map(|session| machine.record_of_the_session(session)),
-            [Some("anna\nnetwork-team\n".to_owned()), None],
-            "{moment}"
-        );
-        assert_eq!(
-            machine.arguments_of_the_server_of(OTHER_SESSION).unwrap(),
-            "mcp\n",
-            "{moment}"
-        );
+            assert_eq!(
+                machine.record_of_the_session(SESSION).as_deref(),
+                Some("anna\nnetwork-team\n"),
+                "{moment} {servers_member:?} {name}"
+            );
+            assert_eq!(
+                machine.record_and_next_server_of(OTHER_SESSION).unwrap(),
+                record_and_server_of(servers_member),
+                "{moment} {servers_member:?} {name}"
+            );
+        }
+    }
+}
+
+/// The record of a session that is the member of the team, or nobody, and the arguments of its next server.
+fn record_and_server_of(member: Option<&str>) -> (Option<String>, String) {
+    member.map_or_else(
+        || (None, "mcp\n".to_owned()),
+        |name| {
+            (
+                Some(format!("{name}\nnetwork-team\n")),
+                format!("mcp --name {name}\n"),
+            )
+        },
+    )
+}
+
+impl PluginMachine {
+    /// A machine on which the session, kept as anna, was entered beside the server of another one, which is that member or nobody.
+    fn with_anna_entered_beside_the_server_of(member: Option<&str>) -> io::Result<Self> {
+        let machine = Self::new()?;
+        machine.keeps_as_the_name_of(SESSION, "anna\nnetwork-team\n")?;
+        if let Some(name) = member {
+            machine.keeps_as_the_name_of(OTHER_SESSION, &format!("{name}\nnetwork-team\n"))?;
+        }
+        machine.arguments_of_the_server_of(OTHER_SESSION)?;
+        machine.its_server_says(&member.map_or_else(
+            || SAID_BY_A_WAITING_SERVER.to_owned(),
+            |name| said_by_a_member_of(NETWORK_OF_THE_SESSION, name),
+        ))?;
+        machine.told_as_the_person_switches(OTHER_SESSION, (SESSION, "resume"))?;
+        Ok(machine)
+    }
+
+    fn record_and_next_server_of(&self, session: &str) -> io::Result<(Option<String>, String)> {
+        Ok((
+            self.record_of_the_session(session),
+            self.arguments_of_the_server_of(session)?,
+        ))
     }
 }
 
@@ -5829,38 +5867,27 @@ fn the_server_says_as_whom_13_a_name_that_an_entry_hears_is_of_the_session_whose
     }
 }
 
-/// A name that lands while a session with a name of its own is in is kept for the session whose server it is by the hooks of the one that is in.
+/// A `join` of a session without a name that its `/clear` is the first to hear is of the session that goes on.
 #[test]
-fn the_server_says_as_whom_13_a_name_heard_as_a_named_session_is_in_is_of_the_session_whose_server_it_is()
- {
-    for event in [(SESSION_START, "compact"), ("SessionEnd", "resume")] {
-        let machine = PluginMachine::new().unwrap();
-        machine
-            .keeps_as_the_name_of(SESSION, "anna\nnetwork-team\n")
-            .unwrap();
-        machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
-        machine
-            .told_as_the_person_switches(OTHER_SESSION, (SESSION, "resume"))
-            .unwrap();
-        machine
-            .its_server_says(&said_by_a_member_of(NETWORK_OF_THE_SESSION, BENS_NAME))
-            .unwrap();
+fn the_server_says_as_whom_13_a_cut_join_that_a_clear_hears_first_is_of_the_session_that_goes_on() {
+    let machine = PluginMachine::new().unwrap();
+    machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
+    machine
+        .told_as_the_person_switches(OTHER_SESSION, (SESSION, "resume"))
+        .unwrap();
+    machine.told_at_the_end_of(SESSION, "clear").unwrap();
+    machine
+        .its_server_says(&said_by_a_member_of(NETWORK_OF_THE_SESSION, BENS_NAME))
+        .unwrap();
 
-        if event.0 == SESSION_START {
-            machine.told_at_the_start_of(SESSION, event.1).unwrap();
-        } else {
-            machine.told_at_the_end_of(SESSION, event.1).unwrap();
-        }
+    machine
+        .told_at_the_start_of(CLEARED_SESSION, "clear")
+        .unwrap();
 
-        assert_eq!(
-            [SESSION, OTHER_SESSION].map(|session| machine.record_of_the_session(session)),
-            [
-                Some("anna\nnetwork-team\n".to_owned()),
-                Some("ben\nnetwork-team\n".to_owned())
-            ],
-            "{event:?}"
-        );
-    }
+    assert_eq!(
+        [CLEARED_SESSION, OTHER_SESSION].map(|session| machine.record_of_the_session(session)),
+        [Some("ben\nnetwork-team\n".to_owned()), None]
+    );
 }
 
 impl PluginMachine {

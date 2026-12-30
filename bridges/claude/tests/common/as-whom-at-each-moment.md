@@ -66,7 +66,7 @@ The server is the session's own, or another session's: one with no name noted, a
 
 - `start`: resumed, with no session noted as left. `switch`: entered by `/resume` in a running Claude Code. `clear` and `fork`: the session it goes on as, or `unnoted` where no hook noted it as left. `leave`: left by `/resume`. `join`: an answered one.
 - Told, by the names of `bridges/claude/README.md`: `reconnect`, `join`, `goes on`, `answering`, `answering inbox`, `reading again`. `refusal` is the server's own sentence. `elsewhere` tells that the person leads to another network, `unnamed` where the server was not asked for its name, and `that one` tells so a session that is its member already. `another key` and `new key` tell that the key at hand is not the one kept, the second `reconnect before` it beside another member's server.
-- Written of the session, or of the one it goes on as: `joined`, the member that the server or the answer says, with the key and the invitation at hand. Else its record `stays`, and a fork has none. A name that the server took is kept for the session whose server it is, but at `clear`, `compaction` and `leave` not the one that the session itself is kept under, whose own `join` it is.
+- Written of the session, or of the one it goes on as: `joined`, the member that the server or the answer says, with the key and the invitation at hand. Else its record `stays`, and a fork has none. A name that no hook has kept yet, said by another session's server, is at `clear`, `compaction` and `leave` the session's own, or nobody's where it has a name; at every other entry it is of the session whose server it is.
 
 ## What cannot be
 
