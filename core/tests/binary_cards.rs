@@ -281,7 +281,7 @@ struct Place {
 const A_NETWORK: Place = Place {
     typed: &[NETWORK],
     told: NETWORK,
-    missing: "<network>",
+    missing: "'<network>'",
 };
 
 const A_HOST_LINE: Place = Place {
@@ -308,7 +308,7 @@ const TAKEN_BY_THE_KEEPER: [TakenByTheKeeper; 10] = [
             Place {
                 typed: &["anna"],
                 told: "anna",
-                missing: "<name>",
+                missing: "'<name>'",
             },
         ],
         works_with_cards: true,
@@ -681,7 +681,7 @@ const WORDS_FOR_A_SHELL: &[TypedBefore] = &[
     ),
     (
         &["test-send", "ben", "--cards-dir"],
-        "ESTAFETTE_CARDS_DIR=<directory> estafette-keeper run test-send '<name>' '<body>'",
+        "ESTAFETTE_CARDS_DIR='<directory>' estafette-keeper run test-send '<name>' '<body>'",
     ),
     #[cfg(feature = "relay")]
     (
@@ -721,15 +721,15 @@ fn binary_gives_a_word_of_an_old_line_again_as_a_shell_takes_it_of_the_program_k
 const WORDS_NEAR_A_SECRET: &[TypedBefore] = &[
     (
         &["create-card", "acme", "estafette-key-1:0011"],
-        "ESTAFETTE_NETWORK=acme estafette-keeper create <name>",
+        "ESTAFETTE_NETWORK=acme estafette-keeper create '<name>'",
     ),
     (
         &["mcp", "acme", "--cards-dir", "estafette-key-1:0011"],
-        "ESTAFETTE_NETWORK=acme ESTAFETTE_CARDS_DIR=<directory> estafette-keeper run mcp",
+        "ESTAFETTE_NETWORK=acme ESTAFETTE_CARDS_DIR='<directory>' estafette-keeper run mcp",
     ),
     (
         &["create-card", "acme", "0123456789ab"],
-        "ESTAFETTE_NETWORK=acme estafette-keeper create <name>",
+        "ESTAFETTE_NETWORK=acme estafette-keeper create '<name>'",
     ),
     (
         &["create-card", "acme", "0123456789a"],
@@ -741,7 +741,7 @@ const WORDS_NEAR_A_SECRET: &[TypedBefore] = &[
     ),
     (
         &["mcp", "acme", "--cards-dir", "/srv/0123456789ab/cards"],
-        "ESTAFETTE_NETWORK=acme ESTAFETTE_CARDS_DIR=<directory> estafette-keeper run mcp",
+        "ESTAFETTE_NETWORK=acme ESTAFETTE_CARDS_DIR='<directory>' estafette-keeper run mcp",
     ),
     (
         &["mcp", "acme", "--cards-dir", "/srv/0123456789a/cards"],

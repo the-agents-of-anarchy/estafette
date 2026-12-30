@@ -1,6 +1,6 @@
 """Refuse a source of core that names a file which says who somebody is, or that takes leave to open a file outside the modules of what estafette writes and is handed by a path, printing each as file, line and line text, then their count, on standard error.
 
-NAMES_BY_KIND is the list. It holds, for a network's file and its owner's key, for a card file and for the key beside a card, the places where these stand, their endings and their form, and the names of what reads and writes them today. WORDS_FREE_IN frees a few words of it in the files that say them of another thing. A leave is an expect or allow of the lint clippy::disallowed_methods or of a group that holds it, wherever it stands among other lints; the ways to a file at a path that a source gives, which that lint refuses where no leave stands, are those of core/clippy.toml.
+NAMES_BY_KIND is the list. It holds, for a network's file and its owner's key, for a card file and for the key beside a card, the places where these stand, their endings and their form, and the names of what reads and writes them today. WORDS_FREE_IN frees a few words of it in the files that say them of another thing. A leave is an expect, allow or warn of the lint clippy::disallowed_methods or of a group that holds it, wherever it stands among other lints; the ways to a file at a path that a source gives, which that lint refuses where no leave stands, are those of core/clippy.toml.
 
 Not held: a path put together from pieces, and a name made later.
 """

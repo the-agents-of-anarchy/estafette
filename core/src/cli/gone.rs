@@ -26,7 +26,7 @@ const CARDS_DIRECTORY: &str = "cards-dir";
 /// The flag that `estafette-keeper run` gives a command by itself.
 const KEEPER_NAMED: &str = "keeper";
 /// What stands for a network's name where none was typed.
-const A_NETWORK: &str = "<network>";
+const A_NETWORK: &str = "'<network>'";
 /// What stands for a line that a host prints where none was typed.
 const A_HOST_LINE: &str = "'<host address line>'";
 /// What a word of a shell command holds beside letters and digits without quotes around it.
@@ -53,7 +53,7 @@ const TAKEN_BY_THE_KEEPER: [CommandGone; 10] = [
     CommandGone {
         typed: "create-card",
         of_the_keeper: "create",
-        took: &[Taken::NetworkAndCards, Taken::Argument("<name>")],
+        took: &[Taken::NetworkAndCards, Taken::Argument("'<name>'")],
     },
     CommandGone {
         typed: "list-cards",
@@ -195,7 +195,7 @@ fn network_argument() -> Arg {
 
 /// The flag that named the directory of the cards.
 fn cards_flag() -> Arg {
-    argument(CARDS_DIRECTORY, "<directory>").long(CARDS_DIRECTORY)
+    argument(CARDS_DIRECTORY, "'<directory>'").long(CARDS_DIRECTORY)
 }
 
 /// The flag that asks for the help of a command.
