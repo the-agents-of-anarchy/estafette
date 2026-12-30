@@ -138,6 +138,7 @@ mod a_session_that_asks_its_keeper {
     const KEEPER_OPTION: &str = "--keeper";
     const NO_DEBUG: &str = "--no-debug";
     const KEY_VARIABLE: &str = Variable::MemberKey.name();
+    const SESSION_MARK_VARIABLE: &str = Variable::SessionMark.name();
     const INVITATION_VARIABLE: &str = Variable::Invitation.name();
     const NETWORK_VARIABLE: &str = Variable::Network.name();
     /// The network that the tests' invitation names.

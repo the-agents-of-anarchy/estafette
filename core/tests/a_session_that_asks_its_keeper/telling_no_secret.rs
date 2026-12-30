@@ -111,9 +111,10 @@ fn tells_its_key_and_its_networks_secret_in_no_answer_no_line_no_trace_and_no_pr
 }
 
 #[test]
-fn keeps_the_key_it_was_handed_out_of_what_its_keeper_inherits() {
+fn keeps_what_it_alone_was_handed_out_of_what_its_keeper_inherits() {
     let home = Home::empty("inherits")
-        .with_variable(KEY_VARIABLE, &handed_text_of(&SecretKey::generate()));
+        .with_variable(KEY_VARIABLE, &handed_text_of(&SecretKey::generate()))
+        .with_variable(SESSION_MARK_VARIABLE, "window-7f3a");
 
     let mut anna = home.session("anna", &[NO_DEBUG]);
     anna.join_as("anna");
@@ -123,10 +124,9 @@ fn keeps_the_key_it_was_handed_out_of_what_its_keeper_inherits() {
         environments.contains("XDG_RUNTIME_DIR="),
         "no environment was seen"
     );
-    assert!(
-        !environments.contains(KEY_VARIABLE),
-        "the key's variable was handed on"
-    );
+    for handed in [KEY_VARIABLE, SESSION_MARK_VARIABLE] {
+        assert!(!environments.contains(handed), "{handed} was handed on");
+    }
 }
 
 #[test]
