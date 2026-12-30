@@ -87,8 +87,8 @@ export class StandInServer {
   }
 
   /** Hands the server one message that comes to its inbox only as it ends. */
-  deliverAsItEnds(from: string, body: string): void {
-    this.#hand("deliverAsItEnds", from, body);
+  deliverAsItEnds(from: string, body: string, to?: string): void {
+    this.#hand("deliverAsItEnds", from, body, to);
   }
 
   #hand(order: string, from: string, body: string, to?: string): void {

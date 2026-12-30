@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { Scene } from "./scene.ts";
+import { StandInPi } from "./stand-in-pi.ts";
 
 const BENS_CARD = `${import.meta.dirname}/ben.card.md`;
 const LONGER_THAN_A_START_MS = 10_001;
@@ -62,6 +63,30 @@ test("a message that pi could not keep as its session was left goes on to the ne
   assert.deepEqual(scene.bodies(), ["one"]);
   assert.equal(scene.pi.requests.length, 1);
 });
+
+for (const [way, goOn] of [
+  ["loaded again", (scene: Scene) => scene.reload()],
+  ["opened again", (scene: Scene) => scene.replaceSession("resume", new StandInPi({ openedAgain: scene.pi, copiedFrom: scene.pi }))],
+] as const) {
+  for (const [whom, to] of [["to ben, where the session has not joined yet,", "ben"], ["that does not say whom it was sent to", undefined]] as const) {
+    for (const [whether, refusesTheNextMessage] of [["", false], [" and that pi could not keep", true]] as const) {
+      test(`a message ${whom} that comes as the session is ${way}${whether} stays there and wakes it`, async (t) => {
+        const scene = await Scene.of(t);
+        await scene.startSession();
+        const server = await scene.startServer();
+        await scene.look();
+        server.deliverAsItEnds("anna", "one", to);
+        scene.pi.refusesTheNextMessage = refusesTheNextMessage;
+
+        await goOn(scene);
+        await scene.look();
+
+        assert.deepEqual(scene.bodies(), ["one"]);
+        assert.equal(scene.pi.requests.length, 1);
+      });
+    }
+  }
+}
 
 test("a message left to a session, which pi could keep neither as it started nor at the first look, is shown at the next as one from before the start", async (t) => {
   const scene = await Scene.of(t);

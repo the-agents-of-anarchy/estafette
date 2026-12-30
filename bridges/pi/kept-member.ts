@@ -37,7 +37,7 @@ interface CardAsked {
 
 type SessionRecord = Pick<SessionManager, "getEntries" | "getSessionId" | "getSessionFile">;
 
-/** What a session leaves to the one that takes its place: whom it has joined as, if it has, and the messages to that member which its model has not answered, in their order. */
+/** What a session leaves to the one that takes its place, or to itself where it goes on: whom it has joined as, if it has, and the messages that go on and that its model has not answered, in their order. */
 export interface Left {
   readonly member: Member | undefined;
   readonly messages: readonly PeerMessage[];
@@ -102,12 +102,12 @@ export class KeptMember {
     return { ...this.#handed, name, network };
   }
 
-  /** Leaves the member of a session that ends, with the messages to that member that wait for its model, to the new one or the fork that takes its place, since pi saves no session without a message and loads the extension anew for the next, and to itself where a person loads or opens it again; a message goes on to another session once, and one that ends before it started leaves what was left to it. */
+  /** Leaves the member of a session that ends to the new one or the fork that takes its place, with the messages to that member that wait for its model, since pi saves no session without a message and loads the extension anew for the next, and to itself, with all that wait, where a person loads or opens it again; a message goes on to another session once, and one that ends before it started leaves what was left to it. */
   leave({ reason, targetSessionFile }: Pick<SessionShutdownEvent, "reason" | "targetSessionFile">, session: SessionRecord, messages: readonly PeerMessage[]): void {
     const own = session.getSessionFile();
     const goesOn = reason === "reload" || (reason === "resume" && targetSessionFile === own);
     if (reason !== "new" && reason !== "fork" && !goesOn) return;
-    const left = this.#leftTo(session) ?? { member: this.#memberOf(session), messages: notHandedOn(this.#toTheMemberOf(session, messages), session) };
+    const left = this.#leftTo(session) ?? { member: this.#memberOf(session), messages: notHandedOn(goesOn ? messages : this.#toTheMemberOf(session, messages), session) };
     this.#left.delete(own);
     this.#left.set(goesOn ? own : targetSessionFile, left);
     if (!goesOn) this.#noteHandedOn(left.messages);
