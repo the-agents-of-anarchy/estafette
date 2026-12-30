@@ -1,15 +1,13 @@
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 use std::fmt;
 use std::future::Future;
-use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use iroh::endpoint::{
     Closed, ClosedStream, Connection, ConnectionError, PathEvent, PathEventStream, ReadError,
-    ReadToEndError, RecvStream, SendStream, StoppedError, VarInt, WeakConnectionHandle, WriteError,
+    ReadToEndError, RecvStream, SendStream, VarInt, WeakConnectionHandle, WriteError,
 };
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use iroh::{EndpointId, TransportAddr};
@@ -96,11 +94,10 @@ pub trait DirectHost: Send + Sync + 'static {
     ) -> IntroduceAck;
 }
 
-/// Every connection the endpoint's gate let through and has not seen close, of any protocol, dialed or accepted, by the card at its other end, how many Introduce answers to each card its peer has yet to acknowledge, and the monotonic clock that times their silence, the gate timeout, the server's read timeout and each request.
+/// Every connection the endpoint's gate let through and has not seen close, of any protocol, dialed or accepted, by the card at its other end, and the monotonic clock that times their silence, the gate timeout, the server's read timeout and each request.
 #[derive(Clone)]
 pub struct HeldConnections {
     held: Arc<Mutex<HashMap<wire::WirePublicKey, CardConnections>>>,
-    introduce_answers_in_flight: IntroduceAnswersInFlight,
     monotonic: MonotonicClock,
     transport: TransportRecord,
 }
@@ -132,13 +129,6 @@ impl CardConnections {
             held_connection.read_hearing(now);
         }
     }
-
-    /// Whether one of the card's connections reports the path iroh selected to it, so iroh stands on no gone process's path.
-    fn report_a_selected_path(&self) -> bool {
-        self.connections
-            .iter()
-            .any(HeldConnection::reports_a_selected_path)
-    }
 }
 
 impl fmt::Debug for HeldConnections {
@@ -155,7 +145,6 @@ impl HeldConnections {
     pub fn new(monotonic: MonotonicClock, transport: TransportRecord) -> Self {
         Self {
             held: Arc::default(),
-            introduce_answers_in_flight: IntroduceAnswersInFlight::default(),
             monotonic,
             transport,
         }
@@ -191,17 +180,6 @@ impl HeldConnections {
     /// Closes every connection to or from the card whose process no longer runs, but the one an Introduce arrived on (spec 3.8, address lookup).
     fn close_silent_others_of(&self, card: wire::WirePublicKey, arrived_on: &Connection) {
         self.close_silent_of_sparing(card, Some(ConnectionId::of(arrived_on)));
-    }
-
-    /// Closes the card's connections, once its peer has acknowledged every Introduce answer to the card, when none of them reports the path iroh selected, since iroh keeps that path until the card's last connection closes.
-    async fn give_up_unanswered_path_of(&self, card: wire::WirePublicKey) {
-        self.introduce_answers_in_flight.settled(card).await;
-        let off_the_path = self
-            .held()
-            .get_mut(&card)
-            .map(take_connections_left_unselected)
-            .unwrap_or_default();
-        self.close_superseded(off_the_path);
     }
 
     /// Closes every connection to or from the card that has heard nothing from its peer, by what has reached it until now, for as long as a gone process is silent, but the spared one, and doubts each one kept that may have been silent as long.
@@ -548,82 +526,6 @@ impl HeldConnection {
     fn is_from_a_gone_process(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.last_heard) >= GONE_PROCESS_SILENCE
     }
-
-    /// Whether the connection is open and one of its paths is the one iroh selected to reach the card's endpoint.
-    fn reports_a_selected_path(&self) -> bool {
-        self.connection
-            .upgrade()
-            .is_some_and(|live| live.paths().iter().any(|path| path.is_selected()))
-    }
-}
-
-/// How many Introduce answers to each card its peer has yet to acknowledge, a card absent once none is.
-#[derive(Clone, Default)]
-struct IntroduceAnswersInFlight(watch::Sender<HashMap<wire::WirePublicKey, NonZeroUsize>>);
-
-impl IntroduceAnswersInFlight {
-    /// Counts an Introduce answer to the card in flight until the returned guard is dropped.
-    fn count(&self, card: wire::WirePublicKey) -> IntroduceAnswerInFlight {
-        self.0.send_modify(|in_flight| {
-            in_flight
-                .entry(card)
-                .and_modify(|answers| *answers = answers.saturating_add(1))
-                .or_insert(NonZeroUsize::MIN);
-        });
-        IntroduceAnswerInFlight {
-            in_flight: self.clone(),
-            card,
-        }
-    }
-
-    /// Waits until no Introduce answer to the card is in flight.
-    async fn settled(&self, card: wire::WirePublicKey) {
-        let mut in_flight = self.0.subscribe();
-        drop(
-            in_flight
-                .wait_for(|answers| !answers.contains_key(&card))
-                .await,
-        );
-    }
-
-    /// Takes one Introduce answer to the card out of flight, leaving the card absent once none is in flight.
-    fn take_one_out_of_flight(&self, card: wire::WirePublicKey) {
-        self.0.send_modify(|in_flight| {
-            if let Entry::Occupied(mut answers) = in_flight.entry(card) {
-                match NonZeroUsize::new(answers.get().get().saturating_sub(1)) {
-                    Some(left) => {
-                        answers.insert(left);
-                    }
-                    None => {
-                        answers.remove();
-                    }
-                }
-            }
-        });
-    }
-}
-
-/// An Introduce answer to the card counted in flight until this is dropped.
-struct IntroduceAnswerInFlight {
-    in_flight: IntroduceAnswersInFlight,
-    card: wire::WirePublicKey,
-}
-
-impl IntroduceAnswerInFlight {
-    /// Keeps the answer in flight until its stream reports every byte acknowledged by the peer, stopped, or lost with its connection.
-    async fn until_acknowledged(
-        self,
-        acknowledged: impl Future<Output = Result<Option<VarInt>, StoppedError>>,
-    ) {
-        drop(acknowledged.await);
-        drop(self);
-    }
-}
-
-impl Drop for IntroduceAnswerInFlight {
-    fn drop(&mut self) {
-        self.in_flight.take_one_out_of_flight(self.card);
-    }
 }
 
 /// Takes out the card's connections found to be from a gone process, telling the request under way on each.
@@ -635,17 +537,6 @@ fn take_superseded(
         .connections
         .extract_if(.., |held_connection| is_superseded(held_connection))
         .inspect(|held_connection| held_connection.process_end.tell())
-        .filter_map(|held_connection| held_connection.connection.upgrade())
-        .collect()
-}
-
-/// Takes out every connection of the card when none reports the path iroh selected.
-fn take_connections_left_unselected(of_card: &mut CardConnections) -> Vec<Connection> {
-    if of_card.report_a_selected_path() {
-        return Vec::new();
-    }
-    std::mem::take(&mut of_card.connections)
-        .into_iter()
         .filter_map(|held_connection| held_connection.connection.upgrade())
         .collect()
 }
@@ -1082,8 +973,6 @@ impl<H: DirectHost> ServerState<H> {
         let summary = RequestSummary::of_arrived(&request, |transfer| {
             self.host.has_arrived(sender, transfer)
         });
-        let introduce_answer = (summary == RequestSummary::Introduce)
-            .then(|| self.register.introduce_answers_in_flight.count(sender));
         let answered = async {
             let response = self.answer(sender, arrived_on, request).await?;
             let outcome = ServedOutcome::of(&response);
@@ -1094,11 +983,6 @@ impl<H: DirectHost> ServerState<H> {
             Ok::<_, StreamEnd>(outcome)
         }
         .await;
-        if answered.is_ok()
-            && let Some(in_flight) = introduce_answer
-        {
-            tokio::spawn(in_flight.until_acknowledged(send.stopped()));
-        }
         let outcome = answered.unwrap_or_else(ServedOutcome::Unanswered);
         Ok((summary, way, outcome))
     }
@@ -2023,7 +1907,7 @@ impl DirectClient {
         Ok(dialed)
     }
 
-    /// A new connection to the peer: a path iroh holds to its card that leaves the first flight unanswered is given up, so the dial goes on to every known address; in a network without a host the peer's session is looked for at the ports of its card, from then on or once the dial has failed; where a host is named, a dial that goes on is made again after each answer that is not the peer's session.
+    /// A new connection to the peer: in a network without a host its session is looked for at the ports of its card once the first flight has gone unanswered or the dial has failed; where a host is named, a dial that goes on is made again after each answer that is not the peer's session.
     async fn dialed(
         &self,
         to: EndpointId,
@@ -2051,9 +1935,6 @@ impl DirectClient {
                 None => session_here.await,
             },
             () = paused_for(&**clock, PATH_ANSWERED_WITHIN) => {
-                self.register
-                    .give_up_unanswered_path_of(wire::WirePublicKey::from(to))
-                    .await;
                 tokio::select! {
                     Some(connection) = dial => Some(connection),
                     Some(connection) = session_here => Some(connection),
@@ -5000,6 +4881,15 @@ pub(crate) mod tests {
                     reports_a_selected_path: held_connection.reports_a_selected_path(),
                 })
                 .collect()
+        }
+    }
+
+    impl HeldConnection {
+        /// Whether the connection is open and one of its paths is the one iroh selected to reach the card's endpoint.
+        fn reports_a_selected_path(&self) -> bool {
+            self.connection
+                .upgrade()
+                .is_some_and(|live| live.paths().iter().any(|path| path.is_selected()))
         }
     }
 
