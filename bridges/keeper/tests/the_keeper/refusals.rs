@@ -390,6 +390,20 @@ fn what_the_table_and_its_sentences_refuse_changes_nothing_on_the_disk() {
 }
 
 #[test]
+fn a_text_that_names_another_network_is_refused_by_the_link_to_nothing_in_the_place_of_the_file() {
+    let (handed, _invitation) = office_elsewhere();
+    let home = Home::empty("refusals-named").with_networks(&["local"]);
+    let home = with_a_link_to_nothing(home, LOCALS_FILE_FROM_HOME);
+
+    let refused = home.keep_network(naming(OFFICE, &handed).as_bytes());
+
+    assert_eq!(
+        home.without_its_path(&refusal_of(&refused)),
+        format!("{}\n", a_link_to_nothing_at(LOCALS_FILE_FROM_HOME))
+    );
+}
+
+#[test]
 fn what_no_verb_can_serve_is_refused_and_changes_nothing_on_the_disk() {
     let programs = KeeperBesideAScript::that_finds_no_fault();
     let (handed, _invitation) = office_elsewhere();
