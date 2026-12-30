@@ -181,11 +181,11 @@ impl LastRefusal {
     }
 }
 
-/// What a call is told of the join at the start that was refused.
+/// What a call is told of the join at the start that was refused, the refusal ended as a sentence, since a keeper may end its own without a full stop.
 fn told_of_a_start(name: &Handle, refusal: &RefusedJoin) -> ErrorCode {
     ErrorCode::NotJoinedAtStart {
         name: name.clone(),
-        reason: refusal.to_string(),
+        reason: format!("{}.", refusal.to_string().trim_end_matches('.')),
     }
 }
 
@@ -535,7 +535,8 @@ mod tests {
     use crate::session_keys::HandedKeyInvalid;
     use crate::session_start::EndedBy;
 
-    const TOLD: &str = "The key of anna lies in the other safe.";
+    /// What a keeper says that ends its sentence without a full stop.
+    const TOLD: &str = "there is no network team here: `network create team` makes it";
 
     fn anna() -> Handle {
         "anna".parse().unwrap()
@@ -612,11 +613,13 @@ mod tests {
             told_to_a_call(&standing).await;
             let past_a_later_one = standing.membership();
 
+            let refused = refusal.to_string();
+            let as_a_sentence = refused.strip_suffix('.').unwrap_or(&refused);
             assert_eq!(
                 first_told,
                 Membership::NotJoined {
                     not_joined: format!(
-                        "This session was started to join as anna and did not: {refusal} `join` is open to you."
+                        "This session was started to join as anna and did not: {as_a_sentence}. `join` is open to you."
                     )
                 }
             );
