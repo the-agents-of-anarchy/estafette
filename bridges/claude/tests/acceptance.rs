@@ -5608,27 +5608,13 @@ fn one_plugin_a_harness_18_a_session_started_with_claude_code_is_told_nothing_of
     machine.joined_as(OTHER_SESSION, "ben").unwrap();
     machine.joined_as(SESSION, "anna").unwrap();
 
-    assert_eq!(
-        machine
-            .told_at_the_start_of(OTHER_SESSION, "resume")
-            .unwrap(),
-        ""
-    );
-}
-
-/// A fork has no name, so a server that has one is another's, though no hook noted which session was left.
-#[test]
-fn one_plugin_a_harness_18_a_fork_beside_a_named_server_is_told_so_though_no_session_was_noted_as_left()
- {
-    let machine = PluginMachine::new().unwrap();
-    machine.joined_as(SESSION, "anna").unwrap();
-
-    assert_eq!(
-        machine
-            .told_at_the_start_of(FOURTH_SESSION, "fork")
-            .unwrap(),
-        told_of_a_server_that_speaks_as("anna")
-    );
+    for start in [(OTHER_SESSION, "resume"), (FOURTH_SESSION, "fork")] {
+        assert_eq!(
+            machine.told_at_the_start_of(start.0, start.1).unwrap(),
+            "",
+            "{start:?}"
+        );
+    }
 }
 
 /// A `join` that lands between two sessions is of the one that was left, so the one that is entered is told of another's server and keeps nothing.

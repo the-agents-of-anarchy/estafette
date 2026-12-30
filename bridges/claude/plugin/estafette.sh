@@ -654,7 +654,7 @@ what_a_session_is_told() {
   'fork never-joined') ! the_forked_conversation_may_be_of_a_member "$session_left" || print_as_one_line "$that_the_conversation_goes_on_in_a_new_session" ;;
   *" $kept_by_another_key") tell_of_a_conversation_kept_for_another_key "$moment" "$record" "$name_of_the_server" "$said" ;;
   *" $led_to_another_network") tell_a_session_that_it_is_led_to_another_network "$record" "$said" ;;
-  'start another') [ -n "$name_of_the_server" ] && [ "$outcome" != "$led_to_another_network" ] || tell_a_session_that_the_server_is_anothers "$record" "$name_of_the_server" "$said" ;;
+  'start another' | 'clear another' | 'fork another') [ -z "$session_left" ] && [ -n "$name_of_the_server" ] && [ "$outcome" != "$led_to_another_network" ] || tell_a_session_that_the_server_is_anothers "$record" "$name_of_the_server" "$said" ;;
   *' another') tell_a_session_that_the_server_is_anothers "$record" "$name_of_the_server" "$said" ;;
   'start not-joined') the_starting_bridge_tells_what_becomes_of_the_name "$note" "$record" || tell_a_named_session_that_it_is_in_no_network "$record" "$note" "$said" ;;
   *' not-joined') tell_a_named_session_that_it_is_in_no_network "$record" "$note" "$said" ;;
