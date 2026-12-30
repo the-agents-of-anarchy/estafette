@@ -3014,13 +3014,14 @@ pub(crate) mod tests {
 
     /// Dials the server under the card from a process of its own, answers one Message there, and ends that process without closing its connection, returning once every datagram it sent has reached the server.
     async fn connection_from_a_vanished_process_of(card: SecretKey, server: iroh::EndpointAddr) {
-        connections_from_a_vanished_process_of(card, server, 1).await;
+        connections_from_a_vanished_process_of(card, server, DIRECT_ALPN, 1).await;
     }
 
-    /// Dials the server under the card so many times from a process of its own, answers one Message on each connection, and ends that process without closing them, returning once every datagram it sent has reached the server.
+    /// Dials the server under the card and the protocol so many times from a process of its own, answers one Message on each connection, and ends that process without closing them, returning once every datagram it sent has reached the server.
     async fn connections_from_a_vanished_process_of(
         card: SecretKey,
         server: iroh::EndpointAddr,
+        alpn: &'static [u8],
         connections: usize,
     ) {
         let dialed = server.clone();
@@ -3039,11 +3040,7 @@ pub(crate) mod tests {
                 node.replace_address(dialed);
                 let mut left_open = Vec::new();
                 for _ in 0..connections {
-                    let connection = node
-                        .endpoint()
-                        .connect(server_id, DIRECT_ALPN)
-                        .await
-                        .unwrap();
+                    let connection = node.endpoint().connect(server_id, alpn).await.unwrap();
                     raw_exchange(&connection, &sealed_message_to_server(&keys()))
                         .await
                         .unwrap();
@@ -8790,6 +8787,21 @@ pub(crate) mod tests {
         tokio::net::UdpSocket::bind(socket).await.unwrap()
     }
 
+    /// A router on the member's node that answers each stream, under the direct protocol as the member and under gossip's by a script.
+    fn serving_each_protocol(node: &NodeEndpoint) -> StartedRouter {
+        node.endpoint().start_router(|protocols| {
+            protocols
+                .accept(
+                    DIRECT_ALPN,
+                    DirectServer::new(keys(), RecordingHost::with_card(card_of(SERVER_SEED)), node),
+                )
+                .accept(
+                    GOSSIP_ALPN,
+                    ScriptedServer::replying(Some(sealed_accepting_message_ack(MESSAGE_ID))),
+                )
+        })
+    }
+
     /// A member on a clock the test moves that holds the connections of a vanished process of the client's card.
     struct HoldingTheVanished {
         clock: StandingClock,
@@ -8799,16 +8811,17 @@ pub(crate) mod tests {
     }
 
     impl HoldingTheVanished {
-        /// The member with so many connections of the vanished process, set up afresh until iroh has them all on the selected path, failing by the setup's name after `RESTART_ATTEMPTS` attempts.
-        async fn connections(connections: usize) -> Self {
+        /// The member with so many connections of the vanished process under the protocol, set up afresh until iroh has them all on the selected path, failing by the setup's name after `RESTART_ATTEMPTS` attempts.
+        async fn connections(alpn: &'static [u8], connections: usize) -> Self {
             for _ in 0..RESTART_ATTEMPTS {
                 let clock = StandingClock::standing_now();
                 let register = HeldConnections::new(clock.monotonic(), dropping_transport());
                 let node = bind_node_holding(SERVER_SEED, register.clone()).await;
-                let serving = serving_the_direct_protocol(&node, SERVER_SEED);
+                let serving = serving_each_protocol(&node);
                 connections_from_a_vanished_process_of(
                     SecretKey::from_bytes(&[CLIENT_SEED; KEY_LEN]),
                     node.endpoint().addr(),
+                    alpn,
                     connections,
                 )
                 .await;
@@ -8852,7 +8865,7 @@ pub(crate) mod tests {
             Answering: Future<Output = Result<Answer, DirectError>> + Send + 'static,
         {
             Self::beside(
-                HoldingTheVanished::connections(1).await,
+                HoldingTheVanished::connections(DIRECT_ALPN, 1).await,
                 next_process,
                 request,
             )
@@ -8941,19 +8954,28 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn spec_3_10_a_message_or_a_file_whose_dial_went_to_a_killed_process_reaches_the_next_one_once_the_killed_ones_connection_closes()
      {
-        for transfer in [
+        for (transfer, of_the_killed) in [
             Transfer::from(message_to(card_of(CLIENT_SEED), BODY)),
             Transfer::File(file_to(card_of(CLIENT_SEED))),
-        ] {
-            let case = format!("{:?}", transfer.envelope().kind);
+        ]
+        .into_iter()
+        .flat_map(|transfer| [(transfer.clone(), DIRECT_ALPN), (transfer, GOSSIP_ALPN)])
+        {
+            let case = format!(
+                "{:?}, {}",
+                transfer.envelope().kind,
+                String::from_utf8_lossy(of_the_killed)
+            );
             let (server, next_process, _serving) =
                 next_process_of_the_card(vec![StreamScript::Reply(sealed_accepting_message_ack(
                     MESSAGE_ID,
                 ))])
                 .await;
-            let sent = DialedToAVanishedProcess::by(next_process, |client, card| async move {
-                client.send_transfer(card, transfer).await
-            })
+            let sent = DialedToAVanishedProcess::beside(
+                HoldingTheVanished::connections(of_the_killed, 1).await,
+                next_process,
+                |client, card| async move { client.send_transfer(card, transfer).await },
+            )
             .await;
 
             sent.told_of_the_next_process();
@@ -9022,7 +9044,7 @@ pub(crate) mod tests {
             sealed_accepting_message_ack(MESSAGE_ID),
         )])
         .await;
-        let holding = HoldingTheVanished::connections(1).await;
+        let holding = HoldingTheVanished::connections(DIRECT_ALPN, 1).await;
         connection_from_a_process_that_vanished(holding.node.endpoint().addr()).await;
         let mut sent =
             DialedToAVanishedProcess::beside(holding, next_process, |client, card| async move {
@@ -9080,7 +9102,7 @@ pub(crate) mod tests {
         )])
         .await;
         let sent = DialedToAVanishedProcess::beside(
-            HoldingTheVanished::connections(2).await,
+            HoldingTheVanished::connections(DIRECT_ALPN, 2).await,
             next_process,
             |client, card| async move {
                 client
