@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::fmt;
 use std::fs;
 use std::future::pending;
@@ -176,20 +177,23 @@ impl Shared {
         Some(server.whose())
     }
 
-    /// Whose the server is once that is something else than what a client that follows it was told; the server is not held meanwhile.
-    async fn whose_anew(&self, told: Option<&Whose>) -> Whose {
+    /// Whose the server is where that is something else than what a client that follows it was told, none at the server's end.
+    async fn whose_anew(&self, told: Option<&Whose>) -> Option<Whose> {
+        self.whose_now()
+            .await
+            .and_then(Whose::told_to_a_follower)
+            .filter(|whose| told != Some(whose))
+    }
+
+    /// Waits until there is something else to tell of whose the server is than what a client that follows it was told; the server is not held meanwhile.
+    async fn wait_for_whose_anew(&self, told: Option<&Whose>) {
         let server = self.server.wait().await;
         loop {
-            let Some((changed, whose)) = server
-                .upgrade()
-                .map(|server| (server.next_change(), server.whose().told_to_a_follower()))
-            else {
+            let Some(changed) = server.upgrade().map(|server| server.next_change()) else {
                 return pending().await;
             };
-            if let Some(whose) = whose
-                && told != Some(&whose)
-            {
-                return whose;
+            if self.whose_anew(told).await.is_some() {
+                return;
             }
             changed.await;
         }
@@ -545,7 +549,7 @@ async fn write_whose_now(
     }
 }
 
-/// Counts a client as attached and sends it the buffered frames after its seq and every frame published later, until it disconnects, and where it asks whose the server is that before them and anew at each change but the end, and in each frame whom its message was sent to.
+/// Counts a client as attached and sends it the buffered frames after its seq and every frame published later, until it disconnects, and where it asks whose the server is that before them and anew at each change but the end, ahead of every frame that waits with it, and in each frame whom its message was sent to.
 async fn stream_frames(
     (mut reader, mut writer): (BufReader<impl AsyncRead + Unpin>, impl AsyncWrite + Unpin),
     shared: Arc<Shared>,
@@ -555,32 +559,28 @@ async fn stream_frames(
 ) -> io::Result<()> {
     let _attachment = Attachment::begin(Arc::clone(&shared));
     let mut last_sent = since;
-    let mut told = if asks_whose {
-        let now = shared.whose_now().await;
-        now.and_then(Whose::told_to_a_follower)
-    } else {
-        None
-    };
-    if let Some(whose) = &told {
-        write_line(&mut writer, &shared.line_of(whose)).await?;
-    }
+    let mut told = None;
+    let mut waiting = VecDeque::new();
     loop {
-        let frames = locked(&shared.buffer).frames_since(last_sent);
-        for frame in &frames {
+        if waiting.is_empty() {
+            waiting = locked(&shared.buffer).frames_since(last_sent).into();
+        }
+        if asks_whose && let Some(whose) = shared.whose_anew(told.as_ref()).await {
+            write_line(&mut writer, &shared.line_of(&whose)).await?;
+            told = Some(whose);
+        } else if let Some(frame) = waiting.pop_front() {
             if asks_whose {
                 write_line(&mut writer, &frame.naming_its_recipient()).await?;
             } else {
-                write_line(&mut writer, frame).await?;
+                write_line(&mut writer, &frame).await?;
             }
             last_sent = frame.seq();
-        }
-        tokio::select! {
-            changed = newest_seq.changed() => if changed.is_err() { return Ok(()); },
-            whose = shared.whose_anew(told.as_ref()), if asks_whose => {
-                write_line(&mut writer, &shared.line_of(&whose)).await?;
-                told = Some(whose);
-            },
-            () = wait_for_disconnect(&mut reader) => return Ok(()),
+        } else {
+            tokio::select! {
+                changed = newest_seq.changed() => if changed.is_err() { return Ok(()); },
+                () = shared.wait_for_whose_anew(told.as_ref()), if asks_whose => {}
+                () = wait_for_disconnect(&mut reader) => return Ok(()),
+            }
         }
     }
 }
@@ -619,7 +619,10 @@ pub(super) mod tests {
     use crate::dirs::scratch::scratch_environment;
     use crate::dirs::{CardsDirectoryOverride, OperatingSystemFilesystem};
     use crate::event::Event;
+    use crate::inbox::buffer::INBOX_BUFFER_CAPACITY;
     use crate::inbox::buffer::tests::{RECEIVED_AT_BASE, SENT_AT_BASE, message_number};
+    use crate::inbox::whose::{Membership, NextChange};
+    use crate::next_change::next_change_of;
     use crate::test_waits::{
         OrFailTheTest, RecordedEvent, answered_within, next_recorded_of_any_name,
     };
@@ -742,6 +745,138 @@ pub(super) mod tests {
                 "sent_at": 1_007, "received_at": 2_007,
             })
         );
+    }
+
+    /// How often a line and a message are left to wait together: chosen, so that an order left to chance shows.
+    const TIMES_BOTH_WAIT: u64 = 32;
+    /// The length of a text that no system's socket holds unread: chosen, above the buffers of Linux and macOS.
+    const LONGER_THAN_A_SOCKET_HOLDS: usize = 1 << 20;
+
+    /// A server that has joined under the name the test gives it.
+    struct ServerNamedByTheTest(watch::Sender<String>);
+
+    impl TellsWhose for ServerNamedByTheTest {
+        fn whose(&self) -> Whose {
+            Whose {
+                mark: None,
+                membership: Membership::Joined {
+                    name: self.0.borrow().clone(),
+                    known_as: None,
+                },
+                network: None,
+            }
+        }
+
+        fn next_change(&self) -> NextChange {
+            Box::pin(next_change_of(&self.0))
+        }
+    }
+
+    /// An inbox socket whose server has joined as anna, that server, and a client that asks whose it is and has been told.
+    async fn followed_as_anna(
+        test_name: &str,
+    ) -> (
+        InboxSocket,
+        Arc<ServerNamedByTheTest>,
+        BufReader<UnixStream>,
+    ) {
+        let directories = scratch_directories(test_name);
+        let socket = started(&directories);
+        let server = Arc::new(ServerNamedByTheTest(watch::Sender::new("anna".to_owned())));
+        socket.tell_whose_by(&server);
+        let mut stream = UnixStream::connect(directories.inbox_socket_file(OWN_PROCESS_ID))
+            .await
+            .unwrap();
+        stream
+            .write_all(b"{\"since\":0,\"whose\":true}\n")
+            .await
+            .unwrap();
+        let mut client = BufReader::new(stream);
+        assert_eq!(
+            next_frame(&mut client).await,
+            serde_json::json!({ "name": "anna" })
+        );
+        (socket, server, client)
+    }
+
+    /// Publishes the first message, whose text the socket goes on writing until the client reads on.
+    fn publish_a_first_message_no_socket_holds(socket: &InboxSocket) {
+        let _attached = socket.publish(ReceivedMessage {
+            body: "x".repeat(LONGER_THAN_A_SOCKET_HOLDS),
+            ..message_number(1)
+        });
+    }
+
+    /// Waits until the client has some of the first message, reading none of it off.
+    async fn wait_for_the_first_message_to_begin(client: &mut BufReader<UnixStream>) {
+        answered_within(
+            READ_DEADLINE,
+            "beginning of the first message",
+            client.fill_buf(),
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn spec_3_11_a_client_slow_to_read_gets_each_message_that_waited_as_the_buffer_drops_it()
+    {
+        const ARRIVING_MEANWHILE: u64 = 5;
+        let directories = scratch_directories("slow-client");
+        let socket = started(&directories);
+        let kept = u64::try_from(INBOX_BUFFER_CAPACITY).unwrap();
+        publish_a_first_message_no_socket_holds(&socket);
+        for n in 2..=kept {
+            publish_message_number(&socket, n);
+        }
+        let mut client =
+            connect_with_since(&directories.inbox_socket_file(OWN_PROCESS_ID), 0).await;
+        wait_for_the_first_message_to_begin(&mut client).await;
+
+        for n in 1..=ARRIVING_MEANWHILE {
+            publish_message_number(&socket, kept + n);
+        }
+
+        for expected in 1..=kept + ARRIVING_MEANWHILE {
+            assert_eq!(next_seq(&mut client).await, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_server_says_point_2a_a_changed_line_comes_before_a_message_that_waits_with_it() {
+        let (socket, server, mut client) = followed_as_anna("line-first").await;
+
+        for time in 1..=TIMES_BOTH_WAIT {
+            let name = format!("ben-{time}");
+            publish_message_number(&socket, time);
+            server.0.send_replace(name.clone());
+
+            assert_eq!(
+                next_frame(&mut client).await,
+                serde_json::json!({ "name": name }),
+                "time {time}"
+            );
+            assert_eq!(next_seq(&mut client).await, time);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_server_says_point_2a_a_line_that_changes_while_a_message_is_written_comes_before_the_next_message()
+     {
+        let (socket, server, mut client) = followed_as_anna("line-between").await;
+        publish_a_first_message_no_socket_holds(&socket);
+        publish_message_number(&socket, 2);
+        wait_for_the_first_message_to_begin(&mut client).await;
+
+        server.0.send_replace("ben".to_owned());
+
+        assert_eq!(next_seq(&mut client).await, 1);
+        assert_eq!(
+            next_frame(&mut client).await,
+            serde_json::json!({ "name": "ben" })
+        );
+        assert_eq!(next_seq(&mut client).await, 2);
     }
 
     #[tokio::test]
