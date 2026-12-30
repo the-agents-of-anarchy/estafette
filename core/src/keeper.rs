@@ -37,6 +37,8 @@ use crate::shown_card::{LONGEST_KEPT_LINE_BYTES, MOST_MEMBERS_REMEMBERED};
 
 /// The option that names the keeper of a command.
 pub const KEEPER_FLAG: &str = "--keeper";
+/// What stands for the keeper's path where that is not to be repeated.
+const A_KEEPER_PATH: &str = "'<path>'";
 /// How long the keeper has to answer a verb, and to end once a key that it holds is let go.
 const ANSWERS_WITHIN: Duration = Duration::from_secs(5);
 /// How long the processes of a keeper that is ended may take to be gone: chosen, not measured, far above what a kill takes, and short, since this process waits as long for them at its end and an ended one that nobody reaps, as in a container without an init, is never gone.
@@ -335,7 +337,7 @@ impl Keeper {
         let path = if may_be_repeated(&self.program.to_string_lossy()) {
             shell_word(&self.program)
         } else {
-            "'<path>'".to_owned()
+            A_KEEPER_PATH.to_owned()
         };
         format!("{KEEPER_FLAG} {path}")
     }
