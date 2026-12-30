@@ -355,6 +355,10 @@ note_that_the_server_of_claude_code_was_passed_on() {
     keep_whole_or_not_at_all "$(server_file_of_claude_code "$1")" "$(note_of_the_server_of_claude_code "$1")$end_of_line$note_that_another_session_was_entered_since"
 }
 
+the_server_of_claude_code_was_given_no_name() {
+  [ -n "$(process_of_the_server_of_claude_code "$1")" ] && [ -z "$(name_of_the_server_of_claude_code "$1")" ]
+}
+
 keep_name_of_the_server_of_claude_code() {
   note_the_server_of_claude_code "$1" "$2" "$(process_of_the_server_of_claude_code "$1")"
 }
@@ -580,6 +584,7 @@ what_keeps_the_kept_name_out_of_the_server_of_claude_code() {
 tell_by_what_the_server_of_claude_code_says() {
   record=$(kept_record_of "$CLAUDE_CODE_SESSION_ID")
   column=$(column_by_what_the_server_says "$record" "$4" "$(network_to_know_the_server_by "$2" "$3")" "$3")
+  if [ "$1 $column" = 'entry unanswered' ] && the_server_of_claude_code_was_given_no_name "$2"; then column=not-joined; fi
   what_a_session_is_told "$1" "$column" "$(name_in_record "$record")" "$4" "$(said_of network "$3")" \
     "$(what_keeps_the_kept_name_out_of_the_server_of_claude_code "$record" "$2" "$3")" ''
 }
@@ -709,8 +714,9 @@ enter-a-session)
   fi
   name_of_the_server=$(name_the_server_goes_by "$said")
   if [ -z "$left" ] && [ -n "$name_of_the_server" ]; then exit 0; fi
-  if session_starts_by "$input_of_the_hook" fork && [ -z "$name_of_the_server" ] && { [ -n "$said" ] || [ -z "$(name_of_the_server_of_claude_code "$2")" ]; } && the_forked_conversation_may_be_of_a_member "$left"; then
-    moment=fork
+  if session_starts_by "$input_of_the_hook" fork; then
+    [ -n "$said" ] || name_of_the_server=$(name_of_the_server_of_claude_code "$2")
+    if [ -z "$name_of_the_server" ] && the_forked_conversation_may_be_of_a_member "$left"; then moment=fork; fi
   fi
   tell_by_what_the_server_of_claude_code_says "$moment" "$2" "$said" "$name_of_the_server"
   ;;

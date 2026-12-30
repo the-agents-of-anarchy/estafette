@@ -4958,11 +4958,10 @@ impl Situation {
         }
     }
 
-    /// The column of a fork, which has no name: its source's server is another's where that has one.
+    /// The column of a fork, which has no name: its source's server is another's where that has one or was given one.
     const fn column_of_a_fork(self) -> Column {
-        match (self.server.name_it_says(), self.name) {
+        match (self.name_beside(), self.name) {
             (Some(_), _) => Column::AnothersServer,
-            (None, _) if matches!(self.server, Server::Mute) => Column::NeverJoined,
             (None, KeptName::Kept) => Column::ConversationGoneOn,
             (
                 None,
@@ -5022,6 +5021,11 @@ impl Situation {
             }
             (KeptName::Kept, Server::Unnamed) => Column::NotJoined(None),
             (KeptName::Kept, Server::RefusedItsName) => Column::NotJoined(Some(REFUSAL_OF_A_NAME)),
+            (KeptName::Kept, Server::MuteAndGivenNoName)
+                if matches!(self.moment, Moment::Resumed) =>
+            {
+                Column::NotJoined(None)
+            }
             (
                 KeptName::Kept,
                 Server::AsksForItsName | Server::Mute | Server::MuteAndGivenNoName,
@@ -5029,11 +5033,20 @@ impl Situation {
         }
     }
 
+    /// The name of the server beside the session as far as the session is told of it, which a fork is told from the plugin's note where the server is mute.
+    const fn name_beside(self) -> Option<&'static str> {
+        if matches!((self.moment, self.server), (Moment::Forked, Server::Mute)) {
+            Some(OWN_NAME)
+        } else {
+            self.server.name_it_says()
+        }
+    }
+
     /// How the session is told of a server that serves another member, in which network too where the names are alike.
     fn told_of_the_server_of_another_member(self) -> String {
         let is_kept =
             !matches!(self.moment, Moment::Forked) && !matches!(self.name, KeptName::Unkept);
-        self.server.name_it_says().map_or_else(
+        self.name_beside().map_or_else(
             || told_that_the_server_is_anothers(""),
             |name| {
                 if is_kept && name == OWN_NAME {
@@ -8205,6 +8218,12 @@ fn the_server_says_as_whom_12_a_conversation_taken_up_anew_waits_for_nothing_and
             "joining anna\nattached yes\n",
             Socket::Given,
             String::new(),
+        ),
+        (
+            Some(FOURTH_SESSION),
+            "",
+            Socket::Given,
+            told_to_join_as("anna"),
         ),
         (Some(SESSION), "", Socket::Given, String::new()),
         (None, "", Socket::Given, String::new()),

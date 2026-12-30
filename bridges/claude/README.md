@@ -63,8 +63,8 @@ Where that name was kept without a handed key and one is at hand, as with a memb
 | moment | joined, messages taken up | joined, not taken up | not joined, a name kept | another session's server | no answer |
 |---|---|---|---|---|---|
 | a new session | nothing | nothing | nothing | cannot be: its server is its own | nothing |
-| a forked session | reconnect: a fork has no name, so its source's server is another's | reconnect | goes on | reconnect | nothing |
-| a resumed session | nothing | nothing | join | reconnect | nothing |
+| a forked session | reconnect: a fork has no name, so its source's server is another's | reconnect | goes on | reconnect | reconnect where the server was given a name, else goes on |
+| a resumed session | nothing | nothing | join | reconnect | nothing, or join where the server was given no name |
 | an answered `join` | answering, card | nothing appears, answering `inbox`, card | | reconnect | |
 | a refused `join` | nothing | nothing | nothing | nothing | nothing |
 | after `/clear` | answering | nothing appears, answering `inbox` | join | reconnect | answering `inbox` |
