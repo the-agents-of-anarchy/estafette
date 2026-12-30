@@ -2371,6 +2371,39 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn spec_3_9_standard_input_gives_each_byte_once_and_in_order_however_little_the_server_takes()
+     {
+        use tokio::io::AsyncReadExt;
+
+        for case in 0..PROPERTY_CASES {
+            let mut draws = Draws::seeded(case);
+            let (chunks_read, chunks) = mpsc::unbounded_channel();
+            let mut reading_thread = ChunksRead(chunks_read);
+            let mut standard_input = StandardInput {
+                chunks,
+                unread: VecDeque::new(),
+            };
+            let mut written = Vec::new();
+            for _chunk in 0..=draws.below(MAXIMUM_STEPS) {
+                let chunk = held_bytes(&mut draws);
+                reading_thread.write_all(&chunk).unwrap();
+                written.extend(chunk);
+            }
+            drop(reading_thread);
+
+            let mut taken = Vec::new();
+            let mut has_ended = false;
+            while !has_ended {
+                let at_most = draws.below(MAXIMUM_HELD_BYTES).saturating_add(1);
+                let mut little = (&mut standard_input).take(at_most);
+                has_ended = little.read_to_end(&mut taken).await.unwrap() == 0;
+            }
+
+            assert_eq!(taken, written, "case {case}");
+        }
+    }
+
     #[test]
     fn spec_3_13_a_command_ends_with_the_status_it_reached_or_failure_after_one_line_of_its_message()
      {
