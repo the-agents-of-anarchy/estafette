@@ -17,7 +17,7 @@ const HARNESS_DEFAULT_PRIORITY: &str = "next";
 const LONGEST_ENVELOPE_NAME_CHARACTERS: usize = 64;
 const ENVELOPE_NAME_FORBIDDEN_CHARACTERS: [char; 3] = ['"', '<', '>'];
 const TRUNCATED_NAME_MARK: char = '\u{2026}';
-/// The name in whose place estafette's own words stand, which is no member's.
+/// The name in whose place estafette's own words stand, a name no notice of a member is told apart by.
 const OWN_NAME: &str = "estafette";
 const OPENING_OF_OWN_WORDS: &str =
     "This is a word of estafette itself and of no member, so answer nobody: ";
