@@ -647,7 +647,7 @@ mod the_keeper {
 
     #[test]
     fn refuses_every_verb_where_several_networks_stand_and_tells_how_to_name_one() {
-        const SEVERAL: &str = "several networks are kept and none is named `local`: attic, office; start this server with ESTAFETTE_NETWORK set to the name of one of them";
+        const SEVERAL: &str = "There are several networks here and none is named `local`: attic, office. Set ESTAFETTE_NETWORK to the name of the one to work on. A server that is running already has to be started again for it.";
         let home = Home::empty("network-several").with_networks(&["attic", "office"]);
 
         assert_every_verb_of_no_member_refuses(

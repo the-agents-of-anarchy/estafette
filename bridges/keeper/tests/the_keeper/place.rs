@@ -416,7 +416,7 @@ fn speaks_at_the_verbs_of_cards_and_at_doctor_of_the_network_it_told_first_where
 
 /// What ends each refusal of an invitation in the variable.
 const FROM_A_FILE: &str = "`ESTAFETTE_INVITATION=\"$(cat <file>)\"` before the command puts it there from a file that only you can read; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine shows how to bring one here";
-const SEVERAL_NETWORKS: &str = "several networks are kept and none is named `local`: home, office; start this server with ESTAFETTE_NETWORK set to the name of one of them";
+const SEVERAL_NETWORKS: &str = "There are several networks here and none is named `local`: home, office. Set ESTAFETTE_NETWORK to the name of the one to work on. A server that is running already has to be started again for it.";
 const OF_ANOTHER_SECRET_OR_OWNER: &str = "network office already stands here with another secret or owner than the invitation in ESTAFETTE_INVITATION, so nothing was written. To use it as it is, unset ESTAFETTE_INVITATION and set ESTAFETTE_NETWORK to office. To put the invited one in its place, end its sessions, and its host if one runs here, and move office.toml, and office.owner.key if it is there, out of `<home>/.config/estafette/networks`. Keep the owner key: without it that network never gets another host";
 
 /// The refusal of the invitation to `office` where the variable names the other network.

@@ -125,7 +125,7 @@ mod typed_to_the_keeper {
     #[test]
     fn refuses_to_choose_among_several_networks_and_one_that_is_none_before_it_makes_anything() {
         let home = Home::empty("typed-choice").with_networks(&["attic", "office"]);
-        let several = "several networks are kept and none is named `local`: attic, office; start this server with ESTAFETTE_NETWORK set to the name of one of them\n";
+        let several = "There are several networks here and none is named `local`: attic, office. Set ESTAFETTE_NETWORK to the name of the one to work on. A server that is running already has to be started again for it.\n";
         let none = "invalid value '<an argument which may hold a secret, not shown>' for 'ESTAFETTE_NETWORK': ";
         let before = home.paths_with_modes();
 

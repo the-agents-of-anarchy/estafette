@@ -725,7 +725,7 @@ impl fmt::Display for NetworkToServeError {
         match self {
             Self::NameNeeded(networks) => write!(
                 formatter,
-                "several networks are kept and none is named `{LOCAL_NETWORK}`: {}; start this server with {} set to the name of one of them",
+                "There are several networks here and none is named `{LOCAL_NETWORK}`: {}. Set {} to the name of the one to work on. {A_RUNNING_SERVER_TOO}",
                 names_of(networks),
                 Variable::Network
             ),

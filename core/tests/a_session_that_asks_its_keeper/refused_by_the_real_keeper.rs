@@ -210,7 +210,7 @@ fn joins_once_a_person_started_it_with_the_name_of_one_of_the_keepers_several_ne
 
     assert_eq!(
         told,
-        "several networks are kept and none is named `local`: blue, red; start this server with ESTAFETTE_NETWORK set to the name of one of them"
+        "There are several networks here and none is named `local`: blue, red. Set ESTAFETTE_NETWORK to the name of the one to work on. A server that is running already has to be started again for it"
     );
     home.session("after", &[NO_DEBUG])
         .take_a_new_card_as("anna");

@@ -221,6 +221,12 @@ fn refusals_over_a_variable() -> Vec<OverAVariable> {
         },
         OverAVariable {
             variables: Vec::new(),
+            furnish: |home| home.with_networks(&["home", OFFICE]),
+            closed: None,
+            refused: with_a_typed_one(&["list"]),
+        },
+        OverAVariable {
+            variables: Vec::new(),
             furnish: |home| home,
             closed: None,
             refused: vec![
@@ -306,14 +312,6 @@ fn every_refusal_that_names_a_variable_to_set_or_to_unset_ends_with_the_start_th
             home.set_mode(path, PRIVATE_DIRECTORY_MODE);
         }
     }
-
-    let several = Home::empty("over-no-variable").with_networks(&["home", OFFICE]);
-    for words in ASKED_BY_A_SESSION {
-        let told = several.told_from_a_directory_that_is_gone(words);
-
-        assert!(told.contains("; start this server with ESTAFETTE_NETWORK set to "));
-        assert!(!told.contains(STARTED_AGAIN), "{words:?}");
-    }
 }
 
 #[test]
@@ -381,7 +379,7 @@ fn what_the_table_and_its_sentences_refuse_changes_nothing_on_the_disk() {
             refused: every_verb,
             ..empty(
                 "several networks stand and none is named",
-                "several networks are kept and none is named `local`: ",
+                "There are several networks here and none is named `local`: ",
             )
         },
     ] {
