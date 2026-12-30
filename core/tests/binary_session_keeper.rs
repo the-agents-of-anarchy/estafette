@@ -130,6 +130,7 @@ mod a_session_that_asks_its_keeper {
     mod meeting_by_the_kept_keys;
     mod refused_by_the_real_keeper;
     mod refused_or_failed;
+    mod remembering_its_own_network_alone;
     mod remembering_whom_it_met;
     mod showing_its_card;
     mod staying_in_its_network;

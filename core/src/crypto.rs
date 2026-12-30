@@ -11,6 +11,8 @@ const CERTIFICATE_LINE_END: char = '\n';
 const TOPIC_CONTEXT: &str = "messaging topic v1";
 const MAC_CONTEXT: &str = "messaging mac v1";
 const GATE_CONTEXT: &str = "messaging gate v1";
+const NETWORK_MARK_CONTEXT: &str = "messaging network mark v1";
+const NETWORK_MARK_LEN: usize = 16;
 
 /// Why a mac or a signature was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,6 +184,27 @@ impl GateKey {
     }
 }
 
+/// What tells a network from every other of its name, from which nobody gets the secret back.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NetworkMark([u8; NETWORK_MARK_LEN]);
+
+impl NetworkMark {
+    /// Derives the mark from the network secret.
+    fn derive(secret: &NetworkSecret) -> Self {
+        let mut mark = [0; NETWORK_MARK_LEN];
+        blake3::Hasher::new_derive_key(NETWORK_MARK_CONTEXT)
+            .update(&secret.0)
+            .finalize_xof()
+            .fill(&mut mark);
+        Self(mark)
+    }
+
+    /// The mark in lowercase hexadecimal digits.
+    pub(crate) fn text(self) -> String {
+        HEXLOWER.encode(&self.0)
+    }
+}
+
 /// The gossip topic of a network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TopicId([u8; KEY_LEN]);
@@ -223,24 +246,33 @@ macro_rules! debug_without_key_bytes {
     )*};
 }
 
-debug_without_key_bytes!(NetworkSecret, HostKeySeed, MacKey, GateKey, NetworkKeys);
+debug_without_key_bytes!(
+    NetworkSecret,
+    HostKeySeed,
+    MacKey,
+    GateKey,
+    NetworkMark,
+    NetworkKeys
+);
 
-/// The topic id, mac key and gate key derived from one network secret.
+/// The topic id, mac key, gate key and mark derived from one network secret.
 #[derive(Clone, PartialEq, Eq)]
 pub struct NetworkKeys {
     topic_id: TopicId,
     mac_key: MacKey,
     gate_key: GateKey,
+    mark: NetworkMark,
 }
 
 impl NetworkKeys {
-    /// Derives the topic id, mac key and gate key from the network secret (spec 3.4).
+    /// Derives the topic id, mac key and gate key of spec 3.4 and the mark from the network secret.
     #[must_use]
     pub fn derive(secret: &NetworkSecret) -> Self {
         Self {
             topic_id: TopicId(blake3::derive_key(TOPIC_CONTEXT, &secret.0)),
             mac_key: MacKey(blake3::derive_key(MAC_CONTEXT, &secret.0)),
             gate_key: GateKey(blake3::derive_key(GATE_CONTEXT, &secret.0)),
+            mark: NetworkMark::derive(secret),
         }
     }
 
@@ -272,6 +304,11 @@ impl NetworkKeys {
     #[must_use]
     pub const fn gate_key(&self) -> &GateKey {
         &self.gate_key
+    }
+
+    /// What tells the network from every other of its name.
+    pub(crate) const fn mark(&self) -> NetworkMark {
+        self.mark
     }
 
     /// The keyed hash of the encoding under the mac key.
@@ -312,6 +349,20 @@ mod tests {
         assert_ne!(keys.topic_id().as_bytes(), keys.gate_key().as_bytes());
         assert_ne!(keys.topic_id().as_bytes(), &keys.mac_key.0);
         assert_ne!(keys.gate_key().as_bytes(), &keys.mac_key.0);
+    }
+
+    const DERIVATION_CASES: u64 = 16;
+
+    #[test]
+    fn a_networks_mark_is_half_of_a_derivation_of_its_own_in_32_lowercase_hexadecimal_digits() {
+        for case in 0..DERIVATION_CASES {
+            let secret = drawn_bytes(&mut Draws::seeded(case));
+            let whole = blake3::derive_key("messaging network mark v1", &secret);
+
+            let mark = NetworkKeys::derive(&NetworkSecret::from_bytes(secret)).mark();
+
+            assert_eq!(mark.text(), HEXLOWER.encode(&whole[..16]));
+        }
     }
 
     const ENCODING: &[u8] = b"structure with its mac field set to zero";
@@ -520,5 +571,6 @@ mod tests {
         assert_eq!(format!("{SECRET:?}"), "NetworkSecret { .. }");
         assert_eq!(format!("{:?}", keys.gate_key()), "GateKey { .. }");
         assert_eq!(format!("{:?}", keys.mac_key), "MacKey { .. }");
+        assert_eq!(format!("{:?}", keys.mark()), "NetworkMark { .. }");
     }
 }

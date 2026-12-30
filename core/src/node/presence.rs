@@ -145,7 +145,7 @@ impl Network {
         })
     }
 
-    /// The topic id, mac key and gate key derived from the network secret.
+    /// The topic id, mac key, gate key and mark derived from the network secret.
     #[must_use]
     pub const fn keys(&self) -> &NetworkKeys {
         &self.keys
@@ -269,6 +269,7 @@ impl Node {
             let members = Arc::new(KeptMembers::unread(
                 Arc::clone(&state),
                 keeper,
+                network.keys.mark(),
                 Arc::clone(&effects.monotonic),
                 Arc::clone(&report),
             ));

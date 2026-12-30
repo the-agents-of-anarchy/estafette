@@ -77,7 +77,7 @@ fn take_a_network_without_a_join(session: &mut Session) {
 }
 
 /// Moves each file of the network from the one directory to the other.
-fn move_the_network(network: &str, from: &Path, to: &Path) {
+pub(super) fn move_the_network(network: &str, from: &Path, to: &Path) {
     for ending in ["toml", "owner.key"] {
         let file = format!("{network}.{ending}");
         fs::rename(from.join(&file), to.join(file)).unwrap();

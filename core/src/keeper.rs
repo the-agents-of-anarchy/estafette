@@ -26,6 +26,7 @@ use tokio::task::unconstrained;
 use crate::argument_shown::may_be_repeated;
 use crate::clock::{MonotonicClock, MonotonicTime, before_deadline, later_by};
 use crate::config::NetworkConfig;
+use crate::crypto::NetworkMark;
 use crate::event::{ProcessEvent, RunRecord};
 use crate::handle::Handle;
 use crate::keys::parse_public_key;
@@ -380,25 +381,27 @@ impl Keeper {
             .map(drop)
     }
 
-    /// The members met that it keeps, by whichever session, each line of its answer that tells of none being passed over.
+    /// The members met in the network of the mark that it keeps, by whichever session, each line of its answer that tells of none being passed over.
     pub(crate) async fn members_met(
         &self,
+        network: NetworkMark,
         clock: &dyn MonotonicTime,
     ) -> Result<Vec<LastHeard>, KeeperRefusal> {
         let verb = KeeperVerb::Cards;
         in_time(verb, clock, self.whole_answer(verb, ""))
             .await
-            .map(|printed| LastHeard::members_in(&printed))
+            .map(|printed| LastHeard::members_in(&printed, network))
     }
 
-    /// Has it keep the members met, each in place of a word of the same member from before.
+    /// Has it keep the members met in the network of the mark, each in place of a word of the same member from before.
     pub(crate) async fn keep_members_met(
         &self,
         members: &[LastHeard],
+        network: NetworkMark,
         clock: &dyn MonotonicTime,
     ) -> Result<(), KeeperRefusal> {
         let verb = KeeperVerb::KeepCards;
-        let lines: String = members.iter().map(LastHeard::line).collect();
+        let lines: String = members.iter().map(|member| member.line(network)).collect();
         in_time(verb, clock, self.whole_answer(verb, &lines))
             .await
             .map(drop)

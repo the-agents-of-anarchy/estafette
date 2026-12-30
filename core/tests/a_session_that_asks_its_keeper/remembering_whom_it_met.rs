@@ -25,7 +25,7 @@ const CARD_OF_BEN: &str = "# ben, steel\n\nAsk me about: \"rivets\", 鋼\n";
 const CARD_OF_CLEO: &str = "cleo, maps";
 
 /// All that the session's agent can be told of the members met that are away, by each way to ask.
-fn told_of_who_is_away(session: &mut Session, names: &[&str]) -> Vec<Value> {
+pub(super) fn told_of_who_is_away(session: &mut Session, names: &[&str]) -> Vec<Value> {
     session.call_until("peers", "count of everyone away", |listed| {
         listed["away"] == json!(names.len())
     });
@@ -263,6 +263,12 @@ impl Home {
         assert!(sent.unwrap().accepted);
     }
 
+    /// The mark of the network that the keeper of this home keeps, `local`, which it makes where none stands.
+    fn mark_of_its_network(&self) -> String {
+        self.type_to_the_keeper(&["network"]);
+        mark_of(&self.kept_network())
+    }
+
     /// This home, whose keeper prints the lines, and nothing else, when it is asked for the members met.
     fn with_lines_of_cards(self, lines: &[Value]) -> Self {
         let lines: Vec<String> = lines.iter().map(Value::to_string).collect();
@@ -271,9 +277,24 @@ impl Home {
     }
 }
 
-/// The line of a member that nobody runs, heard at the time as it showed the description.
-fn line_of(key: &str, name: &str, heard_at: u64, description: &str) -> Value {
-    json!({"key": key, "handle": name, "heard_at": heard_at, "description": description})
+/// The line of a member that nobody runs, met in the network of the mark and heard at the time as it showed the description.
+fn line_of(mark: &str, key: &str, name: &str, heard_at: u64, description: &str) -> Value {
+    json!({
+        "key": key,
+        "handle": name,
+        "heard_at": heard_at,
+        "network": mark,
+        "description": description,
+    })
+}
+
+/// The mark by which a line tells that its member was met in the network: 16 bytes derived from the network's secret alone, in lowercase hexadecimal digits.
+fn mark_of(network: &NetworkConfig) -> String {
+    const MARK_CONTEXT: &str = "messaging network mark v1";
+    const MARK_BYTES: usize = 16;
+    let secret = parse_network_secret(&network.secret).unwrap();
+    let derived = blake3::derive_key(MARK_CONTEXT, secret.as_bytes());
+    data_encoding::HEXLOWER.encode(&derived[..MARK_BYTES])
 }
 
 /// The public key of a member that nobody runs, as a line holds it.
@@ -496,12 +517,9 @@ fn hands_the_same_members_over_again_after_a_refusal_and_tells_no_word_of_their_
 
 #[test]
 fn tells_a_send_to_one_it_knows_from_its_keeper_alone_as_one_to_a_member_that_has_left() {
-    let home = Home::empty("kept-send").with_lines_of_cards(&[line_of(
-        &key_of_nobody(),
-        "cleo",
-        1,
-        "maps",
-    )]);
+    let home = Home::empty("kept-send");
+    let mark = home.mark_of_its_network();
+    let home = home.with_lines_of_cards(&[line_of(&mark, &key_of_nobody(), "cleo", 1, "maps")]);
     let mut anna = home.session("anna", &[NO_DEBUG]);
     anna.take_a_new_card_as("anna");
     told_of_who_is_away(&mut anna, &["cleo"]);
@@ -516,14 +534,15 @@ fn tells_a_send_to_one_it_knows_from_its_keeper_alone_as_one_to_a_member_that_ha
 
 #[test]
 fn takes_kept_lines_as_it_takes_the_words_of_the_network_and_none_against_who_is_here() {
+    let home = Home::empty("kept-lines");
+    let mark = home.mark_of_its_network();
     let mut lines = vec![
         json!("no member"),
-        line_of("anna", "gina", 1, "bears no key"),
-        line_of(&key_of_nobody(), "Not a name", 1, "bears no name"),
-        line_of(&key_of_nobody(), "gina", 1, &"long".repeat(1000)),
-        line_of(&key_of_nobody(), "cleo", 1, "maps"),
+        line_of(&mark, "anna", "gina", 1, "bears no key"),
+        line_of(&mark, &key_of_nobody(), "Not a name", 1, "bears no name"),
+        line_of(&mark, &key_of_nobody(), "gina", 1, &"long".repeat(1000)),
+        line_of(&mark, &key_of_nobody(), "cleo", 1, "maps"),
     ];
-    let home = Home::empty("kept-lines");
     let mut ben = home.session_past_the_stand_in("ben");
     ben.take_a_new_card_as("ben");
     let keys = home
@@ -532,7 +551,7 @@ fn takes_kept_lines_as_it_takes_the_words_of_the_network_and_none_against_who_is
         .output_within(COMMAND_ENDS_WITHIN)
         .unwrap();
     let ben_key = String::from_utf8(keys.stdout).unwrap();
-    lines.push(line_of(ben_key.trim_end(), "ben", LATEST_MS, "away"));
+    lines.push(line_of(&mark, ben_key.trim_end(), "ben", LATEST_MS, "away"));
     let home = home.with_lines_of_cards(&lines);
 
     let mut anna = home.session("anna", &["--debug"]);
@@ -559,16 +578,18 @@ fn takes_kept_lines_as_it_takes_the_words_of_the_network_and_none_against_who_is
 fn takes_every_one_of_two_hundred_members_in_the_longest_lines_that_a_keeper_keeps() {
     const MOST_MEMBERS: usize = 200;
     const LONGEST_LINE_BYTES: usize = 8 * 1024;
+    let home = Home::empty("two-hundred");
+    let mark = home.mark_of_its_network();
     let lines: Vec<Value> = (0..MOST_MEMBERS)
         .map(|member| {
-            let mut line = line_of(&key_of_nobody(), &format!("m{member}"), 1, "steel");
+            let mut line = line_of(&mark, &key_of_nobody(), &format!("m{member}"), 1, "steel");
             line["of-a-later-version"] = json!("");
             let room = LONGEST_LINE_BYTES.checked_sub(line.to_string().len());
             line["of-a-later-version"] = json!("x".repeat(room.unwrap()));
             line
         })
         .collect();
-    let home = Home::empty("two-hundred").with_lines_of_cards(&lines);
+    let home = home.with_lines_of_cards(&lines);
     let mut anna = home.session("anna", &[NO_DEBUG]);
     anna.take_a_new_card_as("anna");
 

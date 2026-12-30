@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use super::NodeState;
 use crate::clock::{MonotonicClock, later_by};
+use crate::crypto::NetworkMark;
 use crate::event::{GossipEvent, RunRecord};
 use crate::keeper::{Keeper, KeeperRefusal, KeeperVerb, answered};
 
@@ -16,22 +17,25 @@ const HANDED_OVER_EVERY: Duration = Duration::from_secs(60);
 pub(super) struct KeptMembers {
     state: Arc<NodeState>,
     keeper: Keeper,
+    network: NetworkMark,
     monotonic: MonotonicClock,
     report: RunRecord,
     told_not_kept: AtomicBool,
 }
 
 impl KeptMembers {
-    /// What a node that has not asked its keeper yet keeps members met by.
+    /// What a node that has not asked its keeper yet keeps the members met in its network by.
     pub(super) const fn unread(
         state: Arc<NodeState>,
         keeper: Keeper,
+        network: NetworkMark,
         monotonic: MonotonicClock,
         report: RunRecord,
     ) -> Self {
         Self {
             state,
             keeper,
+            network,
             monotonic,
             report,
             told_not_kept: AtomicBool::new(false),
@@ -51,7 +55,7 @@ impl KeptMembers {
 
     /// Takes the members kept into the table beside those met meanwhile, or records that they were not read.
     async fn read(&self) {
-        let asking = self.keeper.members_met(&*self.monotonic);
+        let asking = self.keeper.members_met(self.network, &*self.monotonic);
         let kept = answered(KeeperVerb::Cards, asking, |refusal| {
             (self.report)(GossipEvent::MembersMetUnread(refusal).into());
         })
@@ -90,7 +94,9 @@ impl KeptMembers {
         if heard.is_empty() {
             return;
         }
-        let asking = self.keeper.keep_members_met(&heard, &*self.monotonic);
+        let asking = self
+            .keeper
+            .keep_members_met(&heard, self.network, &*self.monotonic);
         if answered(KeeperVerb::KeepCards, asking, tell)
             .await
             .is_some()
@@ -216,6 +222,7 @@ mod tests {
             let members = Arc::new(KeptMembers::unread(
                 Arc::clone(&node.state),
                 Keeper::at(keeper.0.join("keeper")),
+                node.keys.mark(),
                 clock.monotonic(),
                 report,
             ));
