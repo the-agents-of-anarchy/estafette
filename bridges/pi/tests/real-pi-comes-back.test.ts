@@ -97,7 +97,7 @@ test("ben is known to the others under his name however pi starts his session ag
   });
 
   await t.test("and his name is in pi's file of his session, by an entry whose session id is in no request to the model", async () => {
-    const entry = /"type":"custom","customType":"estafette-name","data":\{"name":"ben","session":"([^"]+)"/;
+    const entry = /"type":"custom","customType":"estafette-name","data":\{"name":"ben",[^}]*"session":"([^"]+)"/;
     const [, id] = entry.exec(await readFile(file, "utf8")) ?? [];
     assert.ok(id !== undefined);
     assert.ok(!JSON.stringify(model.requests).includes(id));

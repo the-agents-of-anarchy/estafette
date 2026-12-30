@@ -95,7 +95,7 @@ test("ben's conversation by a handed key, taken up in a pi with that key, has hi
 test("a name that pi's extension of 0.4.0 kept, taken up without a handed key, comes back", async (t) => {
   const home = await RealHome.of(t);
   const file = await joinAs(home, "ben", { new: true });
-  const asOlderVersionsKeptIt = (await readFile(file, "utf8")).replace(',"network":"local"}', "}");
+  const asOlderVersionsKeptIt = (await readFile(file, "utf8")).replace(',"network":"local"', "");
   assert.match(asOlderVersionsKeptIt, /"type":"custom","customType":"estafette-name","data":{"name":"ben","session":"[^"]+"}/);
   await writeFile(file, asOlderVersionsKeptIt);
   const pi = home.startPi("--continue");

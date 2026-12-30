@@ -7,10 +7,11 @@ import type { Frame } from "./inbox.ts";
 import { Limits, LIMITS_IN_WORDS } from "./limits.ts";
 import type { KeptMember } from "./kept-member.ts";
 import type { Machine } from "./machine.ts";
+import type { Identity } from "./member.ts";
 import { peerMessage } from "./message.ts";
 import { faultOfReach, isServerRunning } from "./reach.ts";
 import { isSendToolOfAnotherServer, SEND_TOOL } from "./tools.ts";
-import { type Joined, ServerWatch, type WatchedSession } from "./watch.ts";
+import { ServerWatch, type WatchedSession } from "./watch.ts";
 
 const LOOK_EVERY_MS = 2_000;
 const LONGER_THAN_PI_LETS_A_SERVER_END_MS = 3_000;
@@ -36,7 +37,6 @@ export class Session {
   readonly #ending = new AbortController();
   readonly #closing = new AbortController();
   readonly #watch: ServerWatch;
-  readonly #keptMember: Pick<KeptMember, "hearJoined" | "identityOf">;
   #answeringTool = () => this.#nameOfAnsweringTool();
   #isAServerDue: boolean;
 
@@ -52,14 +52,13 @@ export class Session {
     this.#pi = pi;
     this.#context = context;
     this.#machine = machine;
-    this.#keptMember = keptMember;
     this.delivery = new Delivery(pi, context);
     this.#watch = new ServerWatch(
       machine,
       watched,
       {
         joined: (joined) => keptMember.hearJoined(joined, context.sessionManager),
-        frame: (frame, to) => this.#take(frame, to),
+        frame: (frame, joined) => this.#take(frame, joined && keptMember.identityOf(joined)),
         unreadable: () => this.#leaveOut("unreadable", leftOutUnreadable),
       },
       this.#closing.signal,
@@ -119,9 +118,8 @@ export class Session {
     this.#closing.abort();
   }
 
-  /** Takes a frame that a server had for whom it has joined as, to be shown if the limits admit it. */
-  #take(frame: Frame, joined: Joined | undefined): void {
-    const to = joined === undefined ? undefined : this.#keptMember.identityOf(joined);
+  /** Takes a frame that a server had for a member, to be shown if the limits admit it. */
+  #take(frame: Frame, to: Identity | undefined): void {
     if (this.#limits.admit(frame.from, frame.body, this.#machine.now())) this.delivery.arrive(peerMessage(frame, to, this.#answeringTool()));
     else this.#leaveOut("byLimits", leftOutByLimits(frame.from));
   }

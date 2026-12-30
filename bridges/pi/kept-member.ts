@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+
 import type {
   CustomEntry,
   ExtensionAPI,
@@ -87,7 +89,7 @@ export class KeptMember {
     return { ...this.#handed, name, network };
   }
 
-  /** Leaves the member of a session that ends, with the messages that wait for its model, to the new one or the fork that takes its place, since pi saves no session without a message and loads the extension anew for the next, and to itself where a person loads or opens it again; a message goes on to another session once, and one that ends before it started leaves what was left to it. A message to another member than the one the session goes on as stays where it is. */
+  /** Leaves the member of a session that ends, with the messages to that member that wait for its model, to the new one or the fork that takes its place, since pi saves no session without a message and loads the extension anew for the next, and to itself where a person loads or opens it again; a message goes on to another session once, and one that ends before it started leaves what was left to it. */
   leave({ reason, targetSessionFile }: Pick<SessionShutdownEvent, "reason" | "targetSessionFile">, session: SessionRecord, messages: readonly PeerMessage[]): void {
     const own = session.getSessionFile();
     const goesOn = reason === "reload" || (reason === "resume" && targetSessionFile === own);
@@ -135,7 +137,7 @@ export class KeptMember {
     const kept = this.#memberOf(session);
     const cardKept = kept !== undefined && isSameMember(kept, identity) ? kept.card : undefined;
     const member = { ...identity, card: card ?? cardKept };
-    if (kept === undefined || !isKeptAlike(kept, member)) this.#write(member, session);
+    if (kept === undefined || !isDeepStrictEqual(keptOf(kept), keptOf(member))) this.#write(member, session);
   }
 
   /** Gives the last member the session itself has joined as, which pi may not have written yet. */
@@ -164,10 +166,9 @@ export class KeptMember {
 
   /** Writes a member into pi's file of the session, or holds it until the next try where pi cannot, as on a full disk. */
   #write(member: Member, session: SessionRecord): void {
-    const { name, card, keyMark, network, invitationMark } = member;
     this.#notWritten = member;
     try {
-      this.#pi.appendEntry(ENTRY_TYPE, { name, card, keyMark, session: session.getSessionId(), network, invitationMark } satisfies MemberEntry["data"]);
+      this.#pi.appendEntry(ENTRY_TYPE, { ...keptOf(member), session: session.getSessionId() } satisfies MemberEntry["data"]);
       this.#notWritten = undefined;
     } catch {
       return;
@@ -187,9 +188,9 @@ function notHandedOn(messages: readonly PeerMessage[], session: SessionRecord): 
   return messages.filter(({ details }) => !handedOn.has(details.id));
 }
 
-/** Tells whether two entries of a member would say the same. */
-function isKeptAlike(one: Member, other: Member): boolean {
-  return one.name === other.name && one.card === other.card && one.keyMark === other.keyMark && one.network === other.network && one.invitationMark === other.invitationMark;
+/** Gives what pi's file keeps of a member, each field named though it holds nothing. */
+function keptOf({ name, card, keyMark, network, invitationMark }: Member): Required<Member> {
+  return { name, card, keyMark, network, invitationMark };
 }
 
 /** Tells what an answer of `join` says, or nothing where it is no answer of the server's, as of a call that was cut. */
