@@ -7994,6 +7994,7 @@ fn one_plugin_a_harness_18a_a_card_files_conversation_is_told_the_card_that_stan
             machine.joined_as(SESSION, BENS_NAME).unwrap(),
             beside_an_answered_join(&[&naming(Beside::AnothersServer)])
         );
+        machine.claude_code = ClaudeCode::AnotherProcess;
         assert_eq!(
             machine.told_at_the_start_of(SESSION, "resume").unwrap(),
             one_line(&[&naming(Beside::AServerThatMayJoin)]),

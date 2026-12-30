@@ -362,12 +362,18 @@ outcome_for_this_session() {
   fi
 }
 
+the_server_names_another_network() {
+  kept_network=$(network_in_record "$1") network=$(said_of network "$2")
+  [ -n "$kept_network" ] && [ -n "$network" ] && [ "$network" != "$kept_network" ]
+}
+
 the_server_goes_on_with_this_session() {
   if [ -n "$2" ]; then
     [ "$4" = clear ] && the_server_runs_for "$1" "$2"
   else
     noted_name=$(name_in "$1")
     case $(said_of joined "$5") in '' | "$noted_name") ;; *) return 1 ;; esac
+    ! the_server_names_another_network "$3" "$5" || return 1
     [ -z "$noted_name" ] || { [ "$noted_name" = "$(name_in "$3")" ] && [ "$(outcome_for_the_kept_member "$3")" = "$as_the_kept_member" ]; }
   fi
 }
@@ -564,7 +570,7 @@ column_by_whether_messages_are_shown() {
 }
 
 column_beside_the_server() {
-  name=$(name_in "$1") kept_network=$(network_in_record "$1") network=$(said_of network "$4")
+  name=$(name_in "$1")
   if [ "$2" = "$kept_by_another_key" ]; then
     printf '%s' "$kept_by_another_key"
   elif [ -z "$name$3" ]; then
@@ -573,7 +579,7 @@ column_beside_the_server() {
     printf 'another'
   elif [ "$2" = "$led_to_another_network" ] && ! the_server_names_the_kept_network "$1" "$4"; then
     printf '%s' "$led_to_another_network"
-  elif [ -n "$kept_network" ] && [ -n "$network" ] && [ "$network" != "$kept_network" ]; then
+  elif the_server_names_another_network "$1" "$4"; then
     printf 'another'
   elif [ -n "$(said_of joined "$4")" ]; then
     column_by_whether_messages_are_shown "$(said_of attached "$4")"
@@ -619,11 +625,11 @@ tell_a_cleared_session_beside_a_mute_server() {
 }
 
 the_starting_bridge_tells_what_becomes_of_the_name() {
-  [ -n "$(name_in "$1")" ] && [ "$(name_in "$1")" = "$(name_in "$2")" ] && session_has_a_messaging_socket_for_the_bridge
+  the_server_runs_for "$1" "$CLAUDE_CODE_SESSION_ID" && [ -n "$(name_in "$1")" ] && [ "$(name_in "$1")" = "$(name_in "$2")" ] && session_has_a_messaging_socket_for_the_bridge
 }
 
 nothing_the_server_says_is_told_at_a_start() {
-  [ "$(outcome_for_this_session "$1" "$2")" = "$kept_by_another_key" ] ||
+  { the_server_runs_for "$1" "$CLAUDE_CODE_SESSION_ID" && [ "$(outcome_for_this_session "$1" "$2")" = "$kept_by_another_key" ]; } ||
     { [ -n "$(network_in_record "$2")" ] && the_starting_bridge_tells_what_becomes_of_the_name "$1" "$2"; }
 }
 
@@ -662,7 +668,7 @@ what_a_session_is_told() {
   'fork never-joined') ! the_forked_conversation_may_be_of_a_member "$session_left" || print_as_one_line "$that_the_conversation_goes_on_in_a_new_session" ;;
   *" $kept_by_another_key") tell_of_a_conversation_kept_for_another_key "$moment" "$record" "$name_of_the_server" "$said" ;;
   *" $led_to_another_network") tell_a_session_that_it_is_led_to_another_network "$record" "$said" ;;
-  'start another' | 'clear another' | 'fork another') [ -z "$session_left" ] && [ -n "$(name_the_server_goes_by "$said")" ] && [ "$outcome" != "$led_to_another_network" ] || tell_a_session_that_the_server_is_anothers "$record" "$name_of_the_server" "$said" ;;
+  'start another') the_server_runs_for "$note" "$CLAUDE_CODE_SESSION_ID" || tell_a_session_that_the_server_is_anothers "$record" "$name_of_the_server" "$said" ;;
   *' another') tell_a_session_that_the_server_is_anothers "$record" "$name_of_the_server" "$said" ;;
   'start not-joined') the_starting_bridge_tells_what_becomes_of_the_name "$note" "$record" || tell_a_named_session_that_it_is_in_no_network "$record" "$note" "$said" ;;
   *' not-joined') tell_a_named_session_that_it_is_in_no_network "$record" "$note" "$said" ;;
