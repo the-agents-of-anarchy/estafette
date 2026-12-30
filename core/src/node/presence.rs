@@ -46,7 +46,7 @@ use crate::inbox::socket::{Attached, InboxSocket};
 use crate::keeper::Keeper;
 use crate::keys::{parse_network_secret, parse_public_key};
 use crate::net::direct::{
-    AckRefusal, ClientTimeouts, DirectClient, DirectError, DirectHost, DirectServer,
+    AckRefusal, ClientTimeouts, DirectClient, DirectError, DirectHost, DirectServer, EndedFor,
     HeldConnections,
 };
 use crate::net::endpoint::{
@@ -418,7 +418,7 @@ impl Node {
 
     /// Drops every direct connection the client holds, whether or not its card is in the table, waiting for no dial.
     pub(super) fn drop_held_connections(&self) {
-        self.client.drop_all_held_connections();
+        self.client.drop_all_held_connections(EndedFor::Stop);
     }
 
     /// Ends the presence loop, which would take the end of its topic for a failure, then closes the node's endpoint, so each peer learns that every connection of this process is over, giving the close up once the clock reads the bound past its reading now.
@@ -1473,7 +1473,8 @@ impl PresenceLoop {
             }
             Init::Done => {}
         }
-        self.client.drop_all_held_connections();
+        self.client
+            .drop_all_held_connections(EndedFor::LaterSession);
         self.close_endpoint().await;
     }
 

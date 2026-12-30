@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -172,36 +171,31 @@ impl HeldConnections {
         })
     }
 
-    /// Ends once iroh has left the path a dial of the card goes to now, the selected one, after the register found the process there gone: told by the end of the path events of every connection on it, one of them closed for that, after which iroh sends no dial there; never ends where each closed for another reason, since a dial that went there reaches a process that runs.
-    pub(super) fn path_left_by_a_gone_process_of(
+    /// Ends once iroh has left the path a dial of the card goes to now, the selected one, told by the end of the path events of every connection open on it, after which iroh sends no dial there; never ends where none is open on it, nor where each ended in a way after which a dial there is still answered or no longer wanted.
+    pub(super) fn path_left_of(
         &self,
         card: wire::WirePublicKey,
     ) -> impl Future<Output = ()> + Send + use<> {
-        let on_the_selected_path: Vec<(PathEventStream, ProcessEnd)> = self
+        let ends: Vec<_> = self
             .held()
             .get(&card)
             .into_iter()
             .flat_map(|of_card| &of_card.connections)
             .filter_map(|held_connection| {
                 let connection = held_connection.connection.upgrade()?;
-                let is_on_it = connection.paths().iter().any(|path| path.is_selected());
-                is_on_it.then(|| {
-                    (
+                let is_open_on_it = connection.close_reason().is_none()
+                    && connection.paths().iter().any(|path| path.is_selected());
+                is_open_on_it.then(|| {
+                    left_by(
                         connection.path_events(),
-                        held_connection.process_end.clone(),
+                        held_connection.connection.clone(),
+                        held_connection.end.clone(),
                     )
                 })
             })
             .collect();
         async move {
-            let closes =
-                on_the_selected_path
-                    .into_iter()
-                    .map(|(path_events, process_end)| async move {
-                        path_events.for_each(drop).await;
-                        process_end.is_told()
-                    });
-            if !join_all(closes).await.contains(&true) {
+            if !join_all(ends).await.contains(&true) {
                 std::future::pending::<()>().await;
             }
         }
@@ -419,8 +413,8 @@ impl HeldConnections {
         self.close_superseded(superseded);
     }
 
-    /// The flag the register raises when it closes this connection for a gone process, never raised for a connection it does not hold.
-    fn process_end_of(&self, connection: &Connection) -> ProcessEnd {
+    /// Where this side tells why it ends the connection, read by nobody for one the register does not hold.
+    fn end_of(&self, connection: &Connection) -> ToldEnd {
         self.held()
             .get(&wire::WirePublicKey::from(connection.remote_id()))
             .and_then(|of_card| {
@@ -429,8 +423,19 @@ impl HeldConnections {
                     .iter()
                     .find(|held_connection| held_connection.id == ConnectionId::of(connection))
             })
-            .map(|held_connection| held_connection.process_end.clone())
+            .map(|held_connection| held_connection.end.clone())
             .unwrap_or_default()
+    }
+
+    /// Tells why this side is about to end every connection.
+    fn tell_the_end_of_all(&self, why: EndedFor) {
+        for held_connection in self
+            .held()
+            .values()
+            .flat_map(|of_card| &of_card.connections)
+        {
+            held_connection.end.tell(why);
+        }
     }
 
     /// Forgets a connection to or from the card that has closed.
@@ -448,20 +453,66 @@ impl HeldConnections {
     }
 }
 
-/// Whether the register closed a connection because the process at its other end was gone, told to the request under way on it.
+/// Why this side ends a connection to a card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EndedFor {
+    /// The process at its other end is gone.
+    GoneProcess,
+    /// A request over it failed or was refused.
+    FailedRequest,
+    /// The Probe that alone used it has ended.
+    EndedProbe,
+    /// The card told of another address or of its leaving.
+    CardsWord,
+    /// A rebind closes the endpoint.
+    Rebind,
+    /// This session stops.
+    Stop,
+    /// This session leaves to a later one of its key.
+    LaterSession,
+}
+
+impl EndedFor {
+    /// Whether a dial that went to the connection's path may wait there for nobody, so that another is begun beside it: not at a card's word, which leaves a silent connection to the end for a gone process, nor where this side soon has no use for a dial.
+    const fn may_leave_a_dial_unanswered(self) -> bool {
+        match self {
+            Self::GoneProcess | Self::FailedRequest | Self::EndedProbe => true,
+            Self::CardsWord | Self::Rebind | Self::Stop | Self::LaterSession => false,
+        }
+    }
+}
+
+/// Why this side ends a connection, by its last word, and none as long as it has said nothing.
 #[derive(Debug, Clone, Default)]
-struct ProcessEnd(Arc<AtomicBool>);
+struct ToldEnd(Arc<Mutex<Option<EndedFor>>>);
 
-impl ProcessEnd {
-    /// Tells that the process is gone.
-    fn tell(&self) {
-        self.0.store(true, Ordering::Release);
+impl ToldEnd {
+    /// Tells why this side ends the connection.
+    fn tell(&self, why: EndedFor) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(why);
     }
 
-    /// Whether the process was told gone.
-    fn is_told(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+    /// Why this side ends the connection, as far as it said.
+    fn told(&self) -> Option<EndedFor> {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Waits until iroh has left the path of the connection, told by the end of its path events, and says whether a dial that went there may wait for nobody, as at every end but one that this side makes for a reason of its own.
+async fn left_by(
+    path_events: PathEventStream,
+    connection: WeakConnectionHandle,
+    this_sides_end: ToldEnd,
+) -> bool {
+    let closed = connection.closed();
+    path_events.for_each(drop).await;
+    let ended_by_this_side = closed
+        .await
+        .is_some_and(|closed| matches!(closed.reason, ConnectionError::LocallyClosed));
+    !ended_by_this_side
+        || this_sides_end
+            .told()
+            .is_none_or(EndedFor::may_leave_a_dial_unanswered)
 }
 
 /// Whether the process at the other end of a connection still runs, where its last datagram may have come before its end: undoubted, doubted from the next sample on, silent for some samples since the count one of them read, or found gone.
@@ -497,7 +548,7 @@ impl Doubt {
     }
 }
 
-/// A connection the gate let through, held weakly, with the count of datagrams it had received when that count last moved, when its last two samples were taken, when the count was seen to move and the sample its last datagram surely came after, how far its process is doubted, and whether that process was found gone.
+/// A connection the gate let through, held weakly, with the count of datagrams it had received when that count last moved, when its last two samples were taken, when the count was seen to move and the sample its last datagram surely came after, how far its process is doubted, and why this side ended it.
 #[derive(Debug)]
 struct HeldConnection {
     connection: WeakConnectionHandle,
@@ -508,7 +559,7 @@ struct HeldConnection {
     last_heard: Instant,
     heard_after: Instant,
     doubt: Doubt,
-    process_end: ProcessEnd,
+    end: ToldEnd,
 }
 
 impl HeldConnection {
@@ -523,7 +574,7 @@ impl HeldConnection {
             last_heard: now,
             heard_after: now,
             doubt: Doubt::None,
-            process_end: ProcessEnd::default(),
+            end: ToldEnd::default(),
         }
     }
 
@@ -571,7 +622,7 @@ fn take_superseded(
     of_card
         .connections
         .extract_if(.., |held_connection| is_superseded(held_connection))
-        .inspect(|held_connection| held_connection.process_end.tell())
+        .inspect(|held_connection| held_connection.end.tell(EndedFor::GoneProcess))
         .filter_map(|held_connection| held_connection.connection.upgrade())
         .collect()
 }
@@ -1403,6 +1454,7 @@ impl DirectClient {
             *held = ClientEndpoint::Closing(endpoint.clone());
             true
         });
+        self.register.tell_the_end_of_all(EndedFor::Rebind);
     }
 
     /// Ends every request's dial and its wait for another's or for a rebind's fresh endpoint, and keeps no connection dialed, from now on, for a node that is stopping or whose rebind bound none.
@@ -1564,9 +1616,11 @@ impl DirectClient {
                 },
             )
             .await;
-        self.slot_of(to)
+        let used_by_the_probe_alone = self
+            .slot_of(to)
             .held()
             .take_if(|held| held.stay == Stay::WithItsProbe);
+        self.let_go(used_by_the_probe_alone, EndedFor::EndedProbe);
         answered
     }
 
@@ -1733,7 +1787,7 @@ impl DirectClient {
         }: InHand,
         ack_due: Option<Instant>,
     ) -> CarriedRequest {
-        let process_end = self.register.process_end_of(&connection);
+        let end = self.register.end_of(&connection);
         let way_at_the_start = way_of(&connection);
         let response = self.round_trip(&connection, leaving, sealed, ack_due).await;
         let carried = CarriedRequest {
@@ -1741,7 +1795,7 @@ impl DirectClient {
             connection_id: ConnectionId::of(&connection),
             source,
             way: way_of(&connection).or(way_at_the_start),
-            closed_for_a_gone_process: process_end.is_told(),
+            closed_for_a_gone_process: end.told() == Some(EndedFor::GoneProcess),
             response,
         };
         if carried.response.is_err() || carried.was_refused() {
@@ -2003,22 +2057,32 @@ impl DirectClient {
         )
     }
 
-    /// Empties the peer's slot once no request dials the peer, so the next request to it dials afresh.
+    /// Empties the peer's slot at its card's word of another address or of its leaving, once no request dials the peer, so the next request to it dials afresh.
     pub(crate) async fn drop_connection_held_or_dialed(&self, to: EndpointId) {
-        *self.slot_of(to).lock_dialing().await.slot.held() = None;
+        let taken = self.slot_of(to).lock_dialing().await.slot.held().take();
+        self.let_go(taken, EndedFor::CardsWord);
     }
 
-    /// Empties every peer's slot at once, whatever dial is under way.
-    pub(crate) fn drop_all_held_connections(&self) {
+    /// Lets go of the connection taken from its slot, saying why.
+    fn let_go(&self, taken: Option<SlotConnection>, why: EndedFor) {
+        if let Some(held) = taken {
+            self.register.end_of(&held.connection).tell(why);
+        }
+    }
+
+    /// Empties every peer's slot at once, whatever dial is under way, and says why every connection is about to end.
+    pub(crate) fn drop_all_held_connections(&self, why: EndedFor) {
+        self.register.tell_the_end_of_all(why);
         for slot in self.every_slot() {
             *slot.held() = None;
         }
     }
 
-    /// Empties every peer's slot once no request dials that peer, so no dial keeps the endpoint it goes out from.
+    /// Empties every peer's slot for a rebind once no request dials that peer, so no dial keeps the endpoint it goes out from.
     async fn drop_all_connections_held_or_dialed(&self) {
         for slot in self.every_slot() {
-            *slot.lock_dialing().await.slot.held() = None;
+            let taken = slot.lock_dialing().await.slot.held().take();
+            self.let_go(taken, EndedFor::Rebind);
         }
     }
 
@@ -2035,9 +2099,11 @@ impl DirectClient {
     /// Empties the peer's slot at once when it still holds the failed connection, leaving a newer connection in place, whose id is another as long as the failed one's weak handle lives.
     fn forget_connection(&self, to: EndpointId, failed: &WeakConnectionHandle) {
         if let Some(failed) = failed.upgrade() {
-            self.slot_of(to)
+            let forgotten = self
+                .slot_of(to)
                 .held()
                 .take_if(|held| ConnectionId::of(&held.connection) == ConnectionId::of(&failed));
+            self.let_go(forgotten, EndedFor::FailedRequest);
         }
     }
 
@@ -3026,15 +3092,16 @@ pub(crate) mod tests {
 
     /// Dials the server under the card from a process of its own, answers one Message there, and ends that process without closing its connection, returning once every datagram it sent has reached the server.
     async fn connection_from_a_vanished_process_of(card: SecretKey, server: iroh::EndpointAddr) {
-        connections_from_a_vanished_process_of(card, server, DIRECT_ALPN, 1).await;
+        connections_from_a_vanished_process_of(card, server, DIRECT_ALPN, 1, None).await;
     }
 
-    /// Dials the server under the card and the protocol so many times from a process of its own, answers one Message on each connection, and ends that process without closing them, returning once every datagram it sent has reached the server.
+    /// Dials the server under the card and the protocol so many times from a process of its own, answers one Message on each connection, and ends that process without closing them, having asked for the silence that ends them or for the program's own, returning once every datagram it sent has reached the server.
     async fn connections_from_a_vanished_process_of(
         card: SecretKey,
         server: iroh::EndpointAddr,
         alpn: &'static [u8],
         connections: usize,
+        silence_ms: Option<VarInt>,
     ) {
         let dialed = server.clone();
         tokio::task::spawn_blocking(move || {
@@ -3043,11 +3110,19 @@ pub(crate) mod tests {
                 .build()
                 .unwrap();
             let vanished = runtime.block_on(async {
+                let port = port_for_one_test();
                 let on_a_port_of_this_test = EndpointPlacement::OnEveryAddress(ChosenPlacement {
-                    udp_port: Some(port_for_one_test()),
+                    udp_port: Some(port),
                     ..ChosenPlacement::default()
                 });
                 let node = bind_placed(card, Arc::new(RuntimeClock), on_a_port_of_this_test).await;
+                let node = match silence_ms {
+                    Some(silence_ms) => {
+                        node.bound_again_ending_a_silence_of(silence_ms, port.get())
+                            .await
+                    }
+                    None => node,
+                };
                 let server_id = dialed.id;
                 node.replace_address(dialed);
                 let mut left_open = Vec::new();
@@ -6268,6 +6343,11 @@ pub(crate) mod tests {
                 .clone()
         }
 
+        /// Answers each stream of the connection by the script until the connection ends.
+        async fn serving(self, connection: Connection) {
+            self.accept(connection).await.unwrap();
+        }
+
         fn connections(&self) -> usize {
             self.connections.load(Ordering::SeqCst)
         }
@@ -7153,7 +7233,7 @@ pub(crate) mod tests {
         assert!(answered_at_once(&mut dialing).await.is_none());
 
         link.client.wind_down();
-        link.client.drop_all_held_connections();
+        link.client.drop_all_held_connections(EndedFor::Stop);
         dialing.await.unwrap();
         drop(locked);
 
@@ -8828,6 +8908,9 @@ pub(crate) mod tests {
         })
     }
 
+    /// How long a connection may be silent before it ends where its peer asked for less than the program's 10 s, which an unanswered dial goes on for.
+    const SILENCE_THAT_ENDS_A_CONNECTION_MS: VarInt = VarInt::from_u32(1000);
+
     /// A member on a clock the test moves that holds the connections of a vanished process of the client's card.
     struct HoldingTheVanished {
         clock: StandingClock,
@@ -8837,8 +8920,23 @@ pub(crate) mod tests {
     }
 
     impl HoldingTheVanished {
+        /// The member with one connection of the vanished process, which soon ends of itself, since that process has asked for no longer a silence than `SILENCE_THAT_ENDS_A_CONNECTION_MS`.
+        async fn one_connection_that_times_out() -> Self {
+            Self::connections_ended_by(DIRECT_ALPN, 1, Some(SILENCE_THAT_ENDS_A_CONNECTION_MS))
+                .await
+        }
+
         /// The member with so many connections of the vanished process under the protocol, set up afresh until iroh has them all on the selected path, failing by the setup's name after `RESTART_ATTEMPTS` attempts.
         async fn connections(alpn: &'static [u8], connections: usize) -> Self {
+            Self::connections_ended_by(alpn, connections, None).await
+        }
+
+        /// The member set up as `connections` does, the vanished process having asked for the silence that ends a connection, or for the program's own.
+        async fn connections_ended_by(
+            alpn: &'static [u8],
+            connections: usize,
+            silence_ms: Option<VarInt>,
+        ) -> Self {
             for _ in 0..RESTART_ATTEMPTS {
                 let clock = StandingClock::standing_now();
                 let register = HeldConnections::new(clock.monotonic(), dropping_transport());
@@ -8849,6 +8947,7 @@ pub(crate) mod tests {
                     node.endpoint().addr(),
                     alpn,
                     connections,
+                    silence_ms,
                 )
                 .await;
                 wait_until_every_datagram_of_is_noted(&register, card_of(CLIENT_SEED), &clock)
@@ -9670,6 +9769,268 @@ pub(crate) mod tests {
             .await;
 
             assert_eq!(told, ORDERS_PAST_A_LEAVING_SESSION, "{asked:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_request_whose_dial_went_to_a_killed_process_reaches_the_next_one_once_the_killed_ones_connection_times_out()
+     {
+        for request in OneRequest::EVERY {
+            let (server, next_process, _serving) =
+                next_process_of_the_card(vec![request.answer()]).await;
+            let put = DialedToAVanishedProcess::beside(
+                HoldingTheVanished::one_connection_that_times_out().await,
+                next_process,
+                |client, card| async move { request.put_to(card, &client, false).await },
+            )
+            .await;
+
+            let answered = put.answered().await;
+
+            assert_eq!(answered, Ok(()), "{request:?}");
+            assert_eq!(server.streams_taken(), 1, "{request:?}");
+        }
+    }
+
+    /// A member's dial that waits at the card's one living session, on the path of a connection to that session that still stands.
+    struct DialOnThePathOfAConnection {
+        register: HeldConnections,
+        client: DirectClient,
+        member: NodeEndpoint,
+        session: NodeEndpoint,
+        earlier: Connection,
+        earlier_at_the_session: Connection,
+        begun_first: iroh::endpoint::Incoming,
+        dialing: tokio::task::JoinHandle<Result<Connection, iroh::endpoint::ConnectError>>,
+    }
+
+    impl DialOnThePathOfAConnection {
+        /// The dial, once its first flight has reached the session.
+        async fn begun() -> Self {
+            let register = unrecorded_register();
+            let member = bind_node_holding(SERVER_SEED, register.clone()).await;
+            let session = bind_node(CLIENT_SEED).await;
+            member.replace_address(session.endpoint().addr());
+            let (earlier, earlier_at_the_session) =
+                dialed_and_accepted(&member, &session, DIRECT_ALPN).await;
+            found_within(
+                REGISTER_FOLLOWS_WITHIN,
+                "the earlier connection on the selected path",
+                async || {
+                    held_on_a_selected_path(&register, card_of(CLIENT_SEED), &earlier).then_some(())
+                },
+            )
+            .await
+            .or_fail_the_test();
+            let client = DirectClient::new(
+                member.endpoint().clone(),
+                keys(),
+                ClientTimeouts::SPEC,
+                register.clone(),
+            );
+            let dialing = tokio::spawn({
+                let endpoint = member.endpoint().clone();
+                let card = session.endpoint().id();
+                async move { endpoint.connect(card, DIRECT_ALPN).await }
+            });
+            let begun_first = dial_reaching(&session, &member).await;
+            Self {
+                register,
+                client,
+                member,
+                session,
+                earlier,
+                earlier_at_the_session,
+                begun_first,
+                dialing,
+            }
+        }
+
+        /// Tells the register why this side is about to end the connection.
+        fn tells(&self, why: EndedFor) {
+            self.register.end_of(&self.earlier).tell(why);
+        }
+
+        /// Closes the connection at this side.
+        fn closes(&self) {
+            self.earlier.close(VarInt::from_u32(0), b"");
+        }
+
+        /// Closes the connection at the session.
+        fn closes_at_the_session(&self) {
+            self.earlier_at_the_session.close(VarInt::from_u32(0), b"");
+        }
+    }
+
+    /// How the connection on a dial's path ends.
+    type Ending = fn(&DialOnThePathOfAConnection);
+
+    #[tokio::test]
+    async fn spec_3_8_a_dial_is_begun_anew_at_every_end_of_the_connection_on_its_path_but_one_for_a_reason_of_this_sides_own()
+     {
+        let endings: [(&str, Ending); 6] = [
+            ("its peer", |under_way| under_way.closes_at_the_session()),
+            ("its peer after its card's word", |under_way| {
+                under_way.tells(EndedFor::CardsWord);
+                under_way.closes_at_the_session();
+            }),
+            ("this side without a word", |under_way| under_way.closes()),
+            ("a gone process", |under_way| {
+                under_way.tells(EndedFor::GoneProcess);
+                under_way.closes();
+            }),
+            ("a failed request", |under_way| {
+                under_way.tells(EndedFor::FailedRequest);
+                under_way.closes();
+            }),
+            ("an ended Probe", |under_way| {
+                under_way.tells(EndedFor::EndedProbe);
+                under_way.closes();
+            }),
+        ];
+        for (ended_by, end) in endings {
+            let under_way = DialOnThePathOfAConnection::begun().await;
+            end(&under_way);
+
+            let begun_anew = answered_within(
+                DIAL_ARRIVES_WITHIN,
+                &format!("dial begun anew at an end by {ended_by}"),
+                under_way
+                    .session
+                    .endpoint()
+                    .next_dial_from(&under_way.member.endpoint().sockets_dialed_from()),
+            )
+            .await
+            .or_fail_the_test();
+            assert!(begun_anew.is_some(), "{ended_by}");
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_dial_is_not_begun_anew_where_its_cards_word_a_rebind_a_stop_or_a_later_session_ends_the_connection_on_its_path()
+     {
+        let endings: [(&str, Ending); 4] = [
+            ("its card's word", |under_way| {
+                under_way.tells(EndedFor::CardsWord);
+                under_way.closes();
+            }),
+            ("a rebind", |under_way| {
+                under_way.client.begin_rebind();
+                under_way.closes();
+            }),
+            ("a stop", |under_way| {
+                under_way.client.drop_all_held_connections(EndedFor::Stop);
+                under_way.closes();
+            }),
+            ("a later session", |under_way| {
+                under_way
+                    .client
+                    .drop_all_held_connections(EndedFor::LaterSession);
+                under_way.closes();
+            }),
+        ];
+        for (ended_by, end) in endings {
+            let under_way = DialOnThePathOfAConnection::begun().await;
+            end(&under_way);
+            found_within(
+                REGISTER_FOLLOWS_WITHIN,
+                "register without the ended connection",
+                async || {
+                    connections_open_with(&under_way.register, card_of(CLIENT_SEED))
+                        .is_empty()
+                        .then_some(())
+                },
+            )
+            .await
+            .or_fail_the_test();
+
+            let _next_of_the_test = tokio::spawn({
+                let endpoint = under_way.member.endpoint().clone();
+                let card = under_way.session.endpoint().id();
+                async move { endpoint.connect(card, GOSSIP_ALPN).await }
+            });
+            let mut next = dial_reaching(&under_way.session, &under_way.member)
+                .await
+                .accept()
+                .unwrap();
+
+            assert_eq!(next.alpn().await.unwrap(), GOSSIP_ALPN, "{ended_by}");
+            assert!(!under_way.dialing.is_finished(), "{ended_by}");
+            drop(under_way.begun_first);
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_dial_is_begun_anew_where_one_connection_on_its_path_ended_for_a_reason_of_this_sides_own_and_another_did_not()
+     {
+        let (server, next_process, _serving) =
+            next_process_of_the_card(vec![OneRequest::Message.answer()]).await;
+        let sent = DialedToAVanishedProcess::beside(
+            HoldingTheVanished::connections(DIRECT_ALPN, 2).await,
+            next_process,
+            |client, card| async move { OneRequest::Message.put_to(card, &client, false).await },
+        )
+        .await;
+        let of_the_vanished = connections_open_with(&sent.register, card_of(CLIENT_SEED));
+        let [for_a_rebind, for_a_gone_process] = of_the_vanished.as_slice() else {
+            panic!("the member holds {of_the_vanished:?}");
+        };
+
+        close_for_a_gone_process(&sent.register, for_a_gone_process);
+        sent.register.end_of(for_a_rebind).tell(EndedFor::Rebind);
+        for_a_rebind.close(VarInt::from_u32(0), b"");
+        let answered = sent.answered().await;
+
+        assert_eq!(answered, Ok(()));
+        assert_eq!(server.streams_taken(), 1);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_the_register_is_told_why_the_client_lets_go_of_a_connection() {
+        let refusing = || StreamScript::Reset;
+        for (asked, script, why) in [
+            (Asked::Introduce, refusing(), EndedFor::FailedRequest),
+            (Asked::Probe, Asked::Probe.answer(), EndedFor::EndedProbe),
+            (
+                Asked::Introduce,
+                Asked::Introduce.answer(),
+                EndedFor::CardsWord,
+            ),
+        ] {
+            let register = unrecorded_register();
+            let member = bind_node_holding(SERVER_SEED, register.clone()).await;
+            let session = bind_node(CLIENT_SEED).await;
+            member.replace_address(session.endpoint().addr());
+            let card = session.endpoint().id();
+            let client = Arc::new(DirectClient::new(
+                member.endpoint().clone(),
+                keys(),
+                ClientTimeouts::SPEC,
+                register.clone(),
+            ));
+            let asking = tokio::spawn({
+                let client = client.clone();
+                async move { asked.put_to(card, &client, false).await }
+            });
+            let dialed = dial_reaching(&session, &member).await.await.unwrap();
+            let end = found_within(
+                REGISTER_FOLLOWS_WITHIN,
+                "the client's connection in the register",
+                async || {
+                    let held = connections_open_with(&register, card_of(CLIENT_SEED)).pop()?;
+                    Some(register.end_of(&held))
+                },
+            )
+            .await
+            .or_fail_the_test();
+            let _serving = tokio::spawn(ScriptedServer::following(vec![script]).serving(dialed));
+            drop(asking.await.unwrap());
+
+            if why == EndedFor::CardsWord {
+                client.drop_connection_held_or_dialed(card).await;
+            }
+
+            assert_eq!(end.told(), Some(why));
         }
     }
 }
