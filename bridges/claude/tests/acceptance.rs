@@ -4673,7 +4673,7 @@ fn one_plugin_a_harness_18_a_name_is_forgotten_only_once_claude_code_has_long_de
 }
 
 #[test]
-fn one_plugin_a_harness_18_a_directory_that_became_read_only_is_told_of_nowhere() {
+fn one_plugin_a_harness_18_a_clear_in_a_directory_that_became_read_only_asks_for_a_reconnect() {
     let machine = PluginMachine::new().unwrap();
     for (session, name) in [(OTHER_SESSION, "ben"), (SESSION, "anna")] {
         machine.joined_as(session, name).unwrap();
