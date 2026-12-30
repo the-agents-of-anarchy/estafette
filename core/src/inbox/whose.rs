@@ -114,13 +114,13 @@ pub(crate) struct Whose {
 }
 
 impl Whose {
-    /// Whether the server is ending.
-    pub(crate) const fn is_of_the_end(&self) -> bool {
+    /// This as a client that follows the server is told it, none at the server's end, which the closed connection tells.
+    pub(crate) fn told_to_a_follower(self) -> Option<Self> {
         match self.membership {
-            Membership::Ending { .. } => true,
+            Membership::Ending { .. } => None,
             Membership::Joined { .. }
             | Membership::Joining { .. }
-            | Membership::NotJoined { .. } => false,
+            | Membership::NotJoined { .. } => Some(self),
         }
     }
 }

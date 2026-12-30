@@ -176,17 +176,19 @@ impl Shared {
         Some(server.whose())
     }
 
-    /// Whose the server is once that is something else than what was told, never at its end, which the closed connection tells; the server is not held meanwhile.
+    /// Whose the server is once that is something else than what a client that follows it was told; the server is not held meanwhile.
     async fn whose_anew(&self, told: Option<&Whose>) -> Whose {
         let server = self.server.wait().await;
         loop {
             let Some((changed, whose)) = server
                 .upgrade()
-                .map(|server| (server.next_change(), server.whose()))
+                .map(|server| (server.next_change(), server.whose().told_to_a_follower()))
             else {
                 return pending().await;
             };
-            if !whose.is_of_the_end() && told != Some(&whose) {
+            if let Some(whose) = whose
+                && told != Some(&whose)
+            {
                 return whose;
             }
             changed.await;
@@ -555,7 +557,7 @@ async fn stream_frames(
     let mut last_sent = since;
     let mut told = if asks_whose {
         let now = shared.whose_now().await;
-        now.filter(|whose| !whose.is_of_the_end())
+        now.and_then(Whose::told_to_a_follower)
     } else {
         None
     };
