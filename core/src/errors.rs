@@ -157,6 +157,8 @@ pub enum ErrorCode {
     TooLarge,
     /// This session cannot send the file.
     FileNotSent(FileNotSent),
+    /// The member refused the file, as one older than version 0.6.0 does, which takes none.
+    FileRefused,
     /// The member could not write the file where it keeps what arrives.
     FileNotWritten,
     BadRequest {
@@ -258,6 +260,7 @@ impl ErrorCode {
             Self::Refused
             | Self::SessionEnding
             | Self::SendEndedByTheStop
+            | Self::FileRefused
             | Self::FileNotWritten
             | Self::AnswerUnreadable => "refused",
             Self::TooLarge
@@ -312,6 +315,7 @@ impl ErrorCode {
             | Self::SendEndedByTheStop
             | Self::TooLarge
             | Self::FileNotSent(_)
+            | Self::FileRefused
             | Self::FileNotWritten
             | Self::BadRequest { .. }
             | Self::AlreadyJoined { .. }
@@ -394,6 +398,9 @@ impl ErrorCode {
                 "The message is over the limit of {MESSAGE_BODY_LIMIT_BYTES} bytes, so nothing was sent. Send it in parts."
             )),
             Self::FileNotSent(refusal) => Cow::Owned(refusal.to_string()),
+            Self::FileRefused => Cow::Borrowed(
+                "That member refused the file, as it does while it stops or restarts, or where its estafette is older than 0.6.0 and takes no file. It does not have it, and nothing waits for it. Send it again shortly; if it is refused again, tell your user that the other side needs a newer estafette.",
+            ),
             Self::FileNotWritten => Cow::Borrowed(
                 "That member's estafette could not write the file on its machine, so it does not have it. Tell that member by `send`, and send the file again once that is mended.",
             ),

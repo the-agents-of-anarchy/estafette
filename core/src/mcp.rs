@@ -567,6 +567,7 @@ impl Server {
         let file = read_apart_from_the_loop(input.path, &*self.effects.node.monotonic).await?;
         let delivery = node.send_file(&to, file).await;
         self.told_ending(&node, to, delivery)
+            .map_err(told_of_a_file)
     }
 
     /// What the sender is told of how its one send to the name ended.
@@ -645,6 +646,7 @@ impl Server {
             | ErrorCode::SessionEnding
             | ErrorCode::SendEndedByTheStop
             | ErrorCode::FileNotSent(_)
+            | ErrorCode::FileRefused
             | ErrorCode::FileNotWritten
             | ErrorCode::BadRequest { .. }
             | ErrorCode::AlreadyJoined { .. }
@@ -1910,6 +1912,15 @@ fn known_under(node: &Node, name: &str) -> (Option<Peer>, Option<MetMember>) {
     (listed, met)
 }
 
+/// The cause of a send that did not arrive as the sender of a file is told it, whose member may take no file at all.
+fn told_of_a_file(cause: ErrorCode) -> ErrorCode {
+    if cause == ErrorCode::Refused {
+        ErrorCode::FileRefused
+    } else {
+        cause
+    }
+}
+
 /// Whether the member of the name has left, however long ago.
 fn has_left(node: &Node, name: &str) -> bool {
     let (listed, met) = known_under(node, name);
@@ -2305,6 +2316,8 @@ pub mod tests {
     const FIRST_PROCESS_ID: u32 = 41;
     const SECOND_PROCESS_ID: u32 = 42;
     const NOT_A_KEY: &str = "not a key";
+    /// The code of the wire by which a member resets the stream of a request that it does not answer.
+    const UNANSWERED_RESET_CODE: u32 = 3;
     const MILLISECONDS_A_SECOND: u64 = 1000;
     /// The zone every server of these tests is told is its machine's.
     const TEST_ZONE_OFFSET: &str = "+05:30";
@@ -8230,6 +8243,13 @@ cat \"$key\" && echo && exec cat > /dev/null",
             }
         }
 
+        /// Takes one request whole over amy's connection and refuses it unread, as a member refuses one that its version does not know or that comes as it stops.
+        async fn refuses_a_request(&self, connection: &iroh::endpoint::Connection) {
+            let (mut send, mut recv) = connection.accept_bi().await.unwrap();
+            let _unread = recv.read_to_end(WIRE_LIMIT_BYTES).await.unwrap();
+            send.reset(UNANSWERED_RESET_CODE.into()).unwrap();
+        }
+
         /// Acknowledges the Message on the stream, and returns once amy's side has taken the whole acknowledgement.
         async fn acknowledges(
             &self,
@@ -8516,6 +8536,48 @@ cat \"$key\" && echo && exec cat > /dev/null",
         assert_eq!(
             json_of(&sent),
             json!({ "unknown": "zed may or may not have it. Ask before you send it again." })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_goes_to_a_member_point_9_a_file_that_its_member_refuses_is_told_with_both_causes_and_a_text_as_before()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("file-refused");
+        let (mut amy, reachable_amy) = claimed_amy_reachable(&machine, Vec::new()).await;
+        let endpoint = played_endpoint().bind().await.unwrap();
+        let zed = PlayedMember::introduced_to(endpoint, reachable_amy).await;
+        let held = zed.answer(zed.dialed_by_amy().await).await;
+        amy.path_listed_as(json!("direct")).await;
+        let file = file_to_send(&machine);
+
+        let (file_refused, ()) = tokio::join!(
+            amy.call("send_file", json!({ "to": "zed", "path": file })),
+            zed.refuses_a_request(&held)
+        );
+        let (text_refused, _dialed_anew) = tokio::join!(
+            amy.call("send", json!({ "to": "zed", "message": MESSAGE_BODY })),
+            async {
+                let dialed_anew = zed.dialed_by_amy().await.await.unwrap();
+                zed.refuses_a_request(&dialed_anew).await;
+                dialed_anew
+            }
+        );
+
+        assert_eq!(file_refused["isError"], json!(true));
+        assert_eq!(
+            json_of(&file_refused),
+            json!({
+                "code": "refused",
+                "message": "That member refused the file, as it does while it stops or restarts, or where its estafette is older than 0.6.0 and takes no file. It does not have it, and nothing waits for it. Send it again shortly; if it is refused again, tell your user that the other side needs a newer estafette."
+            })
+        );
+        assert_eq!(
+            json_of(&text_refused),
+            json!({
+                "code": "refused",
+                "message": "That member refused what you sent, as it does while it stops or restarts, so it does not have it, and nothing waits for it. Send it again shortly."
+            })
         );
     }
 
