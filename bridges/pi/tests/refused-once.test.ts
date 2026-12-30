@@ -63,7 +63,7 @@ test("a message that pi could not keep as its session was left goes on to the ne
   assert.equal(scene.pi.requests.length, 1);
 });
 
-test("a message left to a session, which pi could not keep as it started, is shown at the next look as one from before the start", async (t) => {
+test("a message left to a session, which pi could keep neither as it started nor at the first look, is shown at the next as one from before the start", async (t) => {
   const scene = await Scene.of(t);
   const server = await scene.connected();
   await scene.pi.prompt("build it");
@@ -73,6 +73,9 @@ test("a message left to a session, which pi could not keep as it started, is sho
   await scene.replaceSessionWithoutStart("new");
   scene.pi.refusesTheNextMessage = true;
   await scene.pi.fire("session_start", { reason: "new" });
+  scene.pi.refusesTheNextMessage = true;
+  await scene.look();
+  assert.equal(scene.pi.refusals.length, 2);
   assert.deepEqual(scene.bodies(), []);
 
   await scene.lookTimes(MANY_LOOKS);
@@ -105,7 +108,8 @@ test("a name that pi could not keep at the join is kept with its card at the nex
   await scene.joins({ name: "ben", card: BENS_CARD });
 
   await scene.look();
-  await scene.reload();
+  await scene.pi.unload("quit");
+  await scene.startSession("resume");
 
   assert.deepEqual(startedAs(scene), ["--name", "ben", "--card", BENS_CARD]);
 });
