@@ -1669,7 +1669,7 @@ impl DirectClient {
         )
     }
 
-    /// Puts the question over the held or a freshly dialed connection and returns the valid response when it is due, and says which connection carried it, or why none was in hand; one that a leaving session refused is put once more where a later session is held, but not one whose connection this side closed for a gone process, whose failure tells of that process's end.
+    /// Puts the question over the held or a freshly dialed connection and returns the valid response when it is due, and says which connection carried it, or why none was in hand; one that was refused or lost its connection before its answer is put once more where a later session of the card is held.
     async fn put_over_a_connection(
         &self,
         to: EndpointId,
@@ -1688,8 +1688,7 @@ impl DirectClient {
         let first = self
             .carried(to, &self.sealed(question.request())?, connected, ack_due)
             .await;
-        let was_turned_away = first.was_refused()
-            || (first.lost_its_connection() && !first.closed_for_a_gone_process);
+        let was_turned_away = first.was_refused() || first.lost_its_connection();
         if !(was_turned_away && second_try.take()) {
             return Ok(first);
         }
@@ -8646,7 +8645,8 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_8_a_probe_whose_connection_is_closed_for_a_gone_process_is_not_sent_again() {
+    async fn spec_3_8_a_probe_whose_connection_is_closed_for_a_gone_process_is_not_sent_again_where_no_later_session_is_held()
+     {
         let under_way = under_way_to(vec![StreamScript::Silent], |client, peer| async move {
             client.probe(peer, PROBE_NONCE).await
         })
@@ -8667,7 +8667,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn doubled_key_decision_11_a_question_whose_connection_is_closed_for_a_gone_process_is_not_put_again_where_a_later_session_is_held()
+    async fn doubled_key_decision_11_a_question_whose_connection_is_closed_for_a_gone_process_is_put_once_more_where_a_later_session_is_held()
      {
         for asked in Asked::EVERY {
             let under_way = under_way_to(
@@ -8686,13 +8686,13 @@ pub(crate) mod tests {
             .or_fail_the_test()
             .unwrap();
 
-            assert_eq!(answered, Err(DirectError::AnswerLost), "{asked:?}");
-            assert_eq!(under_way.server.connections(), 1, "{asked:?}");
+            assert_eq!(answered, Ok(()), "{asked:?}");
+            assert_eq!(under_way.server.connections(), 2, "{asked:?}");
         }
     }
 
     #[tokio::test]
-    async fn doubled_key_decision_11_a_question_whose_doubted_link_the_last_silent_sample_closes_is_not_put_again_where_a_later_session_is_held()
+    async fn doubled_key_decision_11_a_question_whose_doubted_link_the_last_silent_sample_closes_is_put_once_more_where_a_later_session_is_held()
      {
         for asked in Asked::EVERY {
             let under_way = under_way_to(
@@ -8724,8 +8724,8 @@ pub(crate) mod tests {
             .unwrap();
 
             assert_eq!(closed_at_the_news, None, "{asked:?}");
-            assert_eq!(answered, Err(DirectError::AnswerLost), "{asked:?}");
-            assert_eq!(under_way.server.connections(), 1, "{asked:?}");
+            assert_eq!(answered, Ok(()), "{asked:?}");
+            assert_eq!(under_way.server.connections(), 2, "{asked:?}");
         }
     }
 
