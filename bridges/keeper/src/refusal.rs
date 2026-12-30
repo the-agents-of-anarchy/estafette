@@ -5,12 +5,14 @@ use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use estafette::argument_shown::typed_word_shown;
 use estafette::cli::checks::DoctorError;
 use estafette::config::ConfigError;
 use estafette::dirs::{DirectoriesError, ProcessUserUnknown};
-use estafette::event::{CLOCK_BEFORE_UNIX_EPOCH, ErrorCode};
+use estafette::event::{CLOCK_BEFORE_UNIX_EPOCH, ErrorCode, ExitStatus};
 use estafette::handle::Handle;
 use estafette::keeper::{HELD_STATUS, REFUSED_STATUS};
+use estafette::program::KEEPER;
 use estafette_trace::MisplacedSecretLine;
 
 use crate::card_files::RegistryFailure;
@@ -25,6 +27,8 @@ use crate::network_file::NetworkFileError;
 
 /// How the program ends where its input or its output breaks, after which a key may have been printed.
 pub const STREAM_BROKEN: u8 = 1;
+/// What stands for a member's name in a call where the typed one is not to be repeated.
+const NAME_TO_TYPE: &str = "'<name>'";
 
 /// Who reads why a verb is not answered.
 pub enum Reader {
@@ -45,6 +49,8 @@ pub enum Refusal {
     Member(MemberRefused),
     /// The command line gives as a member's name what no member can be named.
     MemberMisnamed(ErrorCode),
+    /// The command line gives a member further names after this one.
+    SeveralNamesOfAMember(Handle),
     NetworkNotSettled(NetworkToServeError),
     NetworkFile(NetworkFileError),
     MembersUnreadable(RegistryFailure),
@@ -88,6 +94,11 @@ impl fmt::Display for Refusal {
             Self::Directories(source) => source.fmt(formatter),
             Self::Member(source) => source.fmt(formatter),
             Self::MemberMisnamed(source) | Self::NetworkMisnamed(source) => source.fmt(formatter),
+            Self::SeveralNamesOfAMember(first) => write!(
+                formatter,
+                "a member has one name, so give it once: `{KEEPER} create {}`",
+                name_typed_again(first)
+            ),
             Self::NetworkNotSettled(source) => write!(formatter, "{source}"),
             Self::NetworkFile(source) => write!(formatter, "{source}"),
             Self::MembersUnreadable(source) => source.fmt(formatter),
@@ -165,6 +176,7 @@ impl Refusal {
             | Self::Directories(_)
             | Self::Member(_)
             | Self::MemberMisnamed(_)
+            | Self::SeveralNamesOfAMember(_)
             | Self::MembersUnreadable(_)
             | Self::MembersUnlisted(_)
             | Self::OfAnotherNetwork(_)
@@ -187,6 +199,7 @@ impl Refusal {
         ExitCode::from(match self {
             Self::Member(refused) if refused.is_of_a_held_key() => HELD_STATUS,
             Self::InputLost(_) | Self::OutputLost(_) | Self::ChecksUnprinted(_) => STREAM_BROKEN,
+            Self::SeveralNamesOfAMember(_) => ExitStatus::UsageError.into(),
             Self::MisplacedSecretLine(_)
             | Self::NetworkMisnamed(_)
             | Self::ProcessUser(_)
@@ -207,6 +220,16 @@ impl Refusal {
             | Self::ClockBeforeUnixEpoch
             | Self::RuntimeNotStarted(_) => REFUSED_STATUS,
         })
+    }
+}
+
+/// The name as a call repeats it, or what stands for it where it may be a part of a secret.
+fn name_typed_again(name: &Handle) -> &str {
+    let name = name.as_str();
+    if typed_word_shown(name) == name {
+        name
+    } else {
+        NAME_TO_TYPE
     }
 }
 

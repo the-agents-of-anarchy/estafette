@@ -1012,24 +1012,35 @@ Options:
 ";
 
     #[test]
-    fn create_takes_one_name_and_makes_nothing_where_it_is_given_two() {
-        for second in ["ben", "anna"] {
+    fn create_takes_one_name_and_where_it_is_given_more_shows_the_call_and_makes_nothing() {
+        const NAME_LIKE_A_PART_OF_A_KEY: &str = "deadbeefcafe";
+        for (names, call) in [
+            (&["anna", "ben"][..], "create anna"),
+            (&["anna", "anna"], "create anna"),
+            (&["anna", "ben", "clara"], "create anna"),
+            (&["anna", LINE_WITH_A_SECRET], "create anna"),
+            (&[NAME_LIKE_A_PART_OF_A_KEY, "ben"], "create '<name>'"),
+        ] {
             let home = Home::empty("create-two-names");
 
-            let refused = home.keeper(&["create", "anna", second]);
+            let refused = home.keeper(&[&["create"], names].concat());
 
             assert_eq!(
                 (refused.status.code(), refused.stdout.len(), told(&refused)),
                 (
                     Some(MISUSED),
                     0,
-                    format!(
-                        "error: unexpected argument '{second}' found\n\nUsage: estafette-keeper create <NAME>\n\nFor more information, try '--help'.\n"
-                    )
+                    format!("a member has one name, so give it once: `estafette-keeper {call}`\n")
                 )
             );
             assert_eq!(home.paths_with_modes(), []);
         }
+        let home = Home::empty("create-misnamed-twice");
+        assert_eq!(
+            refusal(&home.keeper(&["create", "An Anna", "ben"])),
+            refusal(&home.keeper(&["create", "An Anna"]))
+        );
+        assert_eq!(home.paths_with_modes(), []);
     }
 
     #[test]

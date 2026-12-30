@@ -66,6 +66,9 @@ pub enum Verb {
     Create {
         /// The new member's name
         name: String,
+        /// Further names, which are refused, since a member has one
+        #[arg(hide = true)]
+        further_names: Vec<String>,
     },
     /// Check every file kept of the network, whether or not its own stands: that one, each card and each key, the owner key and the members met, then, where a network is here, handed over or named in `ESTAFETTE_NETWORK`, the relays and the other members as `run doctor` does; print one line per check, and exit 3 when any check fails
     Doctor,
@@ -165,7 +168,16 @@ impl Verb {
                 Work::KeepCards(LinesRead::of(&lines))
             }
             Self::List => Work::List,
-            Self::Create { name } => Work::Create(member_named(name)?),
+            Self::Create {
+                name,
+                further_names,
+            } => {
+                let member = member_named(name)?;
+                if !further_names.is_empty() {
+                    return Err(Refusal::SeveralNamesOfAMember(member));
+                }
+                Work::Create(member)
+            }
         }))
     }
 }
