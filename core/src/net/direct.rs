@@ -172,7 +172,7 @@ impl HeldConnections {
         })
     }
 
-    /// Ends once iroh has left the path a dial of the card goes to now, the selected one, told by the end of the path events of every connection on it, after which iroh sends no dial there; never ends where the card has no selected path.
+    /// Ends once iroh has left the path a dial of the card goes to now, the selected one, told by the end of the path events of every connection open on it now, after which iroh sends no dial there; never ends where none is open.
     pub(super) fn path_left_of(
         &self,
         card: wire::WirePublicKey,
@@ -183,7 +183,10 @@ impl HeldConnections {
             .into_iter()
             .flat_map(|of_card| &of_card.connections)
             .filter_map(|held_connection| held_connection.connection.upgrade())
-            .filter(|connection| connection.paths().iter().any(|path| path.is_selected()))
+            .filter(|connection| {
+                connection.close_reason().is_none()
+                    && connection.paths().iter().any(|path| path.is_selected())
+            })
             .map(|connection| connection.path_events())
             .collect();
         async move {
