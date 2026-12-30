@@ -9368,6 +9368,7 @@ pub(crate) mod tests {
         SecondLetIn,
         SecondRefused,
         NextBegins,
+        NextBeginsAtOnce,
         NextLetIn,
         TimeOver,
         WoundDown,
@@ -9383,11 +9384,13 @@ pub(crate) mod tests {
     /// Each order of events with what the request is answered whose two dials meet it.
     async fn answered_after_each(
         request: OneRequest,
+        a_later_session_is_held: bool,
         orders: &[(Order, Answered)],
     ) -> Vec<(Order, Answered)> {
         let mut told = Vec::new();
         for (order, _expected) in orders {
-            let (dialed, [begun_first, begun_second]) = DialedTwice::by(request, false, None).await;
+            let (dialed, [begun_first, begun_second]) =
+                DialedTwice::by(request, a_later_session_is_held, None).await;
             let (mut begun_first, mut begun_second) = (Some(begun_first), Some(begun_second));
             let mut begun_next = None;
             for happens in *order {
@@ -9397,6 +9400,9 @@ pub(crate) mod tests {
                     Happens::SecondLetIn => dialed.let_in(begun_second.take().unwrap()),
                     Happens::SecondRefused => begun_second.take().unwrap().refuse(),
                     Happens::NextBegins => begun_next = Some(dialed.next_dial().await),
+                    Happens::NextBeginsAtOnce => {
+                        begun_next = Some(dial_reaching(&dialed.session, &dialed.member).await);
+                    }
                     Happens::NextLetIn => dialed.let_in(begun_next.take().unwrap()),
                     Happens::TimeOver => dialed.clock.move_late_past(later_by(
                         dialed.called_at,
@@ -9418,7 +9424,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn spec_3_8_a_question_with_two_dials_is_answered_by_the_first_that_connects_and_unreachable_once_both_have_ended_or_its_time_is_over()
      {
-        let orders: [(Order, Answered); 13] = [
+        let orders: [(Order, Answered); 15] = [
             (&[Happens::FirstLetIn], ANSWERED),
             (&[Happens::SecondLetIn], ANSWERED),
             (&[Happens::FirstRefused, Happens::SecondLetIn], ANSWERED),
@@ -9437,10 +9443,18 @@ pub(crate) mod tests {
             (&[Happens::FirstRefused, Happens::WoundDown], UNREACHABLE),
             (&[Happens::SecondRefused, Happens::WoundDown], UNREACHABLE),
             (&[Happens::WoundDown], UNREACHABLE),
+            (
+                &[Happens::FirstRefused, Happens::EndpointClosed],
+                UNREACHABLE,
+            ),
+            (
+                &[Happens::SecondRefused, Happens::EndpointClosed],
+                UNREACHABLE,
+            ),
             (&[Happens::EndpointClosed], UNREACHABLE),
         ];
         for asked in Asked::EVERY {
-            let told = answered_after_each(OneRequest::Question(asked), &orders).await;
+            let told = answered_after_each(OneRequest::Question(asked), false, &orders).await;
 
             assert_eq!(told, orders, "{asked:?}");
         }
@@ -9449,7 +9463,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn spec_3_10_a_message_or_a_file_with_two_dials_takes_the_first_that_connects_and_dials_again_past_a_refusal_beside_the_one_that_runs()
      {
-        let orders: [(Order, Answered); 17] = [
+        let orders: [(Order, Answered); 19] = [
             (&[Happens::FirstLetIn], ANSWERED),
             (&[Happens::SecondLetIn], ANSWERED),
             (&[Happens::FirstRefused, Happens::SecondLetIn], ANSWERED),
@@ -9511,30 +9525,151 @@ pub(crate) mod tests {
             (&[Happens::SecondRefused, Happens::WoundDown], UNREACHABLE),
             (&[Happens::WoundDown], UNREACHABLE),
             (
+                &[
+                    Happens::FirstRefused,
+                    Happens::EndpointClosed,
+                    Happens::PausePasses,
+                ],
+                UNREACHABLE,
+            ),
+            (
+                &[
+                    Happens::SecondRefused,
+                    Happens::EndpointClosed,
+                    Happens::PausePasses,
+                ],
+                UNREACHABLE,
+            ),
+            (
                 &[Happens::EndpointClosed, Happens::PausePasses],
                 UNREACHABLE,
             ),
         ];
         for request in [OneRequest::Message, OneRequest::File] {
-            let told = answered_after_each(request, &orders).await;
+            let told = answered_after_each(request, false, &orders).await;
 
             assert_eq!(told, orders, "{request:?}");
         }
     }
 
+    /// The orders in which a leaving session refuses one of a question's two dials while a later one is held, with what the question is answered.
+    const ORDERS_PAST_A_LEAVING_SESSION: [(Order, Answered); 12] = [
+        (
+            &[
+                Happens::FirstRefused,
+                Happens::NextBeginsAtOnce,
+                Happens::NextLetIn,
+            ],
+            ANSWERED,
+        ),
+        (
+            &[
+                Happens::FirstRefused,
+                Happens::NextBeginsAtOnce,
+                Happens::SecondLetIn,
+            ],
+            ANSWERED,
+        ),
+        (
+            &[
+                Happens::FirstRefused,
+                Happens::NextBeginsAtOnce,
+                Happens::SecondRefused,
+                Happens::NextBegins,
+                Happens::NextLetIn,
+            ],
+            ANSWERED,
+        ),
+        (
+            &[
+                Happens::FirstRefused,
+                Happens::NextBeginsAtOnce,
+                Happens::TimeOver,
+            ],
+            UNREACHABLE,
+        ),
+        (
+            &[
+                Happens::FirstRefused,
+                Happens::NextBeginsAtOnce,
+                Happens::WoundDown,
+            ],
+            UNREACHABLE,
+        ),
+        (
+            &[
+                Happens::FirstRefused,
+                Happens::NextBeginsAtOnce,
+                Happens::EndpointClosed,
+                Happens::PausePasses,
+            ],
+            UNREACHABLE,
+        ),
+        (
+            &[
+                Happens::SecondRefused,
+                Happens::NextBeginsAtOnce,
+                Happens::NextLetIn,
+            ],
+            ANSWERED,
+        ),
+        (
+            &[
+                Happens::SecondRefused,
+                Happens::NextBeginsAtOnce,
+                Happens::FirstLetIn,
+            ],
+            ANSWERED,
+        ),
+        (
+            &[
+                Happens::SecondRefused,
+                Happens::NextBeginsAtOnce,
+                Happens::FirstRefused,
+                Happens::NextBegins,
+                Happens::NextLetIn,
+            ],
+            ANSWERED,
+        ),
+        (
+            &[
+                Happens::SecondRefused,
+                Happens::NextBeginsAtOnce,
+                Happens::TimeOver,
+            ],
+            UNREACHABLE,
+        ),
+        (
+            &[
+                Happens::SecondRefused,
+                Happens::NextBeginsAtOnce,
+                Happens::WoundDown,
+            ],
+            UNREACHABLE,
+        ),
+        (
+            &[
+                Happens::SecondRefused,
+                Happens::NextBeginsAtOnce,
+                Happens::EndpointClosed,
+                Happens::PausePasses,
+            ],
+            UNREACHABLE,
+        ),
+    ];
+
     #[tokio::test]
-    async fn doubled_key_decision_11_a_question_whose_second_dial_a_leaving_session_refuses_goes_on_to_the_later_one_beside_its_first()
+    async fn doubled_key_decision_11_a_question_one_of_whose_dials_a_leaving_session_refuses_goes_on_to_the_later_one_beside_the_other()
      {
         for asked in Asked::EVERY {
-            let (dialed, [_begun_first, begun_second]) =
-                DialedTwice::by(OneRequest::Question(asked), true, None).await;
+            let told = answered_after_each(
+                OneRequest::Question(asked),
+                true,
+                &ORDERS_PAST_A_LEAVING_SESSION,
+            )
+            .await;
 
-            begun_second.refuse();
-            let begun_next = dial_reaching(&dialed.session, &dialed.member).await;
-            dialed.let_in(begun_next);
-            let answered = dialed.answered().await;
-
-            assert_eq!(answered, ANSWERED, "{asked:?}");
+            assert_eq!(told, ORDERS_PAST_A_LEAVING_SESSION, "{asked:?}");
         }
     }
 }
