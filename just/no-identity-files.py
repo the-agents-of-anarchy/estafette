@@ -32,7 +32,7 @@ THE_VARIABLES = re.compile(
 WORDS_FREE_IN = {
     'core/trace/src/environment.rs': THE_VARIABLES,
     'core/trace/src/lib.rs': THE_VARIABLES,
-    'core/src/cli/gone.rs': re.compile(r'"`?--cards-dir`?"|variable: Variable::CardsDirectory|\bCARDS_DIRECTORY\b'),
+    'core/src/cli/gone.rs': re.compile(r'"cards-dir"|`--cards-dir`|\(Variable::CardsDirectory, CARDS_DIRECTORY\)|\bCARDS_DIRECTORY\b'),
     'core/src/keeper.rs': re.compile(r'Self::Cards => "cards"'),
     'core/src/node/kept_members.rs': re.compile(r'\("cards"(?:\.to_owned\(\), vec!\[\]|, FAILS)\)|^ *"cards",$'),
     'core/src/main.rs': re.compile(r'let networks = scratch\.0\.join\("c/estafette/networks"\);'),

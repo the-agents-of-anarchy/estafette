@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use estafette::argument_shown::refusal_without_secrets;
 use estafette::cli::checks::DoctorError;
 use estafette::cli::debug::{DebugArgs, Tracing};
@@ -477,7 +477,11 @@ fn end_of_a_refused_command_line(refusal: &clap::Error, arguments: &[OsString]) 
         drop(refusal.print());
         return ExitStatus::Success;
     }
-    if let Some(gone) = Gone::argument_in(after_the_programs_name(arguments), refusal) {
+    if let Some(gone) = Gone::argument_in(
+        after_the_programs_name(arguments),
+        &EstafetteArguments::command(),
+        refusal,
+    ) {
         return end_of_what_went(gone);
     }
     match refusal_without_secrets(&refusal.render().to_string(), arguments) {
@@ -1858,7 +1862,6 @@ mod tests {
 
     use std::sync::atomic::AtomicBool;
 
-    use clap::CommandFactory;
     #[cfg(feature = "relay")]
     use estafette::crypto::KEY_LEN;
     use estafette::dirs::{TraceFileKind, trace_file_of};
