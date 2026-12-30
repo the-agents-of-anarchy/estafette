@@ -331,7 +331,7 @@ mod tests {
 
     const BODY: &str = "a body sent by the send tool";
     const NO_ONE: &str = "nobody";
-    const AN_HOUR_OUT_OF_REACH_MS: u64 = 3_600_000;
+    const AN_HOUR_AWAY_MS: u64 = 3_600_000;
     /// The longest a member takes to miss a neighbor whose endpoint has closed and to run out a probe of it.
     const GONE_NEIGHBOR_UNREACHABLE_WITHIN: Duration = Duration::from_secs(8);
     const FIRST_CONNECTION_WAIT: Duration = Duration::from_secs(3);
@@ -834,13 +834,63 @@ mod tests {
         .await
         .or_fail_the_test();
 
-        reading.fetch_add(AN_HOUR_OUT_OF_REACH_MS, std::sync::atomic::Ordering::SeqCst);
+        reading.fetch_add(AN_HOUR_AWAY_MS, std::sync::atomic::Ordering::SeqCst);
         let sent = first.node.send(WITNESS_HANDLE, BODY).await;
 
         assert_eq!(first.node.peers(), Vec::<Peer>::new());
         assert_eq!(first.node.members_away().len(), 1);
         assert!(
             matches!(sent, Err(Undelivered::BeforeMint(ErrorCode::Unreachable))),
+            "{sent:?}"
+        );
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_file_goes_to_a_member_point_4_a_file_to_one_that_left_over_an_hour_ago_is_refused_as_to_one_that_left()
+     {
+        let scratch = Scratch::new("file-long-gone").await;
+        let (reads_the_wall_clock, reading) = settable_clock(wall_clock_ms());
+        let (first, witness) = start_witnessed(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                .with_clock(reads_the_wall_clock),
+            Some(WITNESS_HANDLE),
+        )
+        .await;
+        listed_within(&first, WITNESS_SEED, SPEC_OBSERVER_WAIT)
+            .await
+            .or_fail_the_test();
+        witness
+            .broadcast_as(
+                WITNESS_SEED,
+                Payload::Departure(Departure {
+                    v: Version::CURRENT,
+                    card: card(WITNESS_SEED),
+                    seq: wall_clock_ms(),
+                    mac: ZERO_MAC,
+                    sig: ZERO_SIGNATURE,
+                }),
+            )
+            .await;
+        status_within(
+            &first,
+            WITNESS_SEED,
+            "witness that left listed as gone",
+            |status| matches!(status, Status::Gone { .. }),
+            PAYLOAD_WAIT,
+        )
+        .await
+        .or_fail_the_test();
+        let standing = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let file = FileToSend::at(standing).unwrap();
+
+        reading.fetch_add(AN_HOUR_AWAY_MS, std::sync::atomic::Ordering::SeqCst);
+        let sent = first.node.send_file(WITNESS_HANDLE, file).await;
+
+        assert_eq!(first.node.peers(), Vec::<Peer>::new());
+        assert!(
+            matches!(sent, Err(Undelivered::BeforeMint(ErrorCode::MemberLeft))),
             "{sent:?}"
         );
         drop(scratch);
