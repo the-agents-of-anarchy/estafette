@@ -5694,6 +5694,156 @@ fn one_plugin_a_harness_18_a_join_that_lands_as_its_session_is_left_is_not_of_th
     );
 }
 
+/// A name that landed once its session was left is still that session's after a third one, kept under the same name, was entered with no session noted as left.
+#[test]
+fn the_server_says_as_whom_13_a_name_that_landed_late_is_kept_though_a_session_of_that_name_is_entered()
+ {
+    let machine = PluginMachine::new().unwrap();
+    machine
+        .keeps_as_the_name_of(FOURTH_SESSION, "anna\nnetwork-team\n")
+        .unwrap();
+    machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
+    machine.told_at_the_end_of(OTHER_SESSION, "resume").unwrap();
+    machine
+        .its_server_says(&said_by_a_member_of(NETWORK_OF_THE_SESSION, ANNAS_NAME))
+        .unwrap();
+    machine.told_at_the_start_of(SESSION, "resume").unwrap();
+
+    machine
+        .told_at_the_start_of(FOURTH_SESSION, "resume")
+        .unwrap();
+    machine
+        .told_as_the_person_switches(FOURTH_SESSION, (OTHER_SESSION, "resume"))
+        .unwrap();
+
+    assert_eq!(
+        machine.record_of_the_session(OTHER_SESSION).as_deref(),
+        Some("anna\nnetwork-team\n")
+    );
+    assert_eq!(machine.record_of_the_session(SESSION), None);
+}
+
+/// A name that landed in the network that the person leads to, once its session was left, is that session's as it comes back with no session noted as left, and it is not asked to join there.
+#[test]
+fn the_server_says_as_whom_13_a_name_that_landed_late_elsewhere_is_kept_with_that_network() {
+    let mut machine = PluginMachine::new().unwrap();
+    machine
+        .keeps_as_the_name_of(OTHER_SESSION, "anna\nnetwork-team\n")
+        .unwrap();
+    machine.persons_variables = vec![(Variable::Network.name(), "work".into())];
+    machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
+    machine.told_at_the_end_of(OTHER_SESSION, "resume").unwrap();
+    machine
+        .its_server_says(&said_by_a_member_of("work", ANNAS_NAME))
+        .unwrap();
+    machine.told_at_the_start_of(SESSION, "resume").unwrap();
+
+    let told = machine
+        .told_at_the_start_of(OTHER_SESSION, "resume")
+        .unwrap();
+
+    assert_eq!(told, "");
+    assert_eq!(
+        machine.record_of_the_session(OTHER_SESSION).as_deref(),
+        Some("anna\nnetwork-work\n")
+    );
+}
+
+/// However a session without a name comes beside a server that has joined under one that is not noted, with no session noted as left, it never becomes that member, and the session whose server it is does.
+#[test]
+fn the_server_says_as_whom_13_a_name_that_an_entry_hears_is_of_the_session_whose_server_it_is() {
+    for noted in [None, Some(ANNAS_NAME)] {
+        for source in ["resume", "fork", "clear"] {
+            let machine = PluginMachine::new().unwrap();
+            machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
+            if let Some(name) = noted {
+                machine.joined_as(OTHER_SESSION, name).unwrap();
+            }
+            machine
+                .its_server_says(&said_by_a_member_of(NETWORK_OF_THE_SESSION, BENS_NAME))
+                .unwrap();
+            machine.told_at_the_start_of(SESSION, source).unwrap();
+
+            let told = machine.told_at_the_start_of(SESSION, "compact").unwrap();
+
+            assert_eq!(
+                told,
+                told_of_a_server_that_speaks_as(BENS_NAME),
+                "{noted:?} {source}"
+            );
+            assert_eq!(
+                [SESSION, OTHER_SESSION].map(|session| machine.record_of_the_session(session)),
+                [None, Some("ben\nnetwork-team\n".to_owned())],
+                "{noted:?} {source}"
+            );
+        }
+    }
+}
+
+/// A name that lands while a session with a name of its own is in is kept for the session whose server it is by the hooks of the one that is in.
+#[test]
+fn the_server_says_as_whom_13_a_name_heard_as_a_named_session_is_in_is_of_the_session_whose_server_it_is()
+ {
+    for event in [(SESSION_START, "compact"), ("SessionEnd", "resume")] {
+        let machine = PluginMachine::new().unwrap();
+        machine
+            .keeps_as_the_name_of(SESSION, "anna\nnetwork-team\n")
+            .unwrap();
+        machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
+        machine
+            .told_as_the_person_switches(OTHER_SESSION, (SESSION, "resume"))
+            .unwrap();
+        machine
+            .its_server_says(&said_by_a_member_of(NETWORK_OF_THE_SESSION, BENS_NAME))
+            .unwrap();
+
+        if event.0 == SESSION_START {
+            machine.told_at_the_start_of(SESSION, event.1).unwrap();
+        } else {
+            machine.told_at_the_end_of(SESSION, event.1).unwrap();
+        }
+
+        assert_eq!(
+            [SESSION, OTHER_SESSION].map(|session| machine.record_of_the_session(session)),
+            [
+                Some("anna\nnetwork-team\n".to_owned()),
+                Some("ben\nnetwork-team\n".to_owned())
+            ],
+            "{event:?}"
+        );
+    }
+}
+
+/// An entry that hears the name noted already writes nothing, so what a new server noted while the entry asked the one before it stands.
+#[test]
+fn the_server_says_as_whom_13_an_entry_leaves_the_note_of_a_server_that_started_as_it_asked() {
+    let machine = PluginMachine::new().unwrap();
+    machine.keeps_as_the_name_of(SESSION, "anna\n").unwrap();
+    machine.arguments_of_the_server_of(SESSION).unwrap();
+    let note = machine.server_file_of(machine.claude_code);
+    let new_note = fs::read_to_string(&note).unwrap();
+    fs::write(machine.home().join("new-note"), &new_note).unwrap();
+    machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
+    machine.joined_as(OTHER_SESSION, BENS_NAME).unwrap();
+    install_program(
+        &machine.fixture,
+        BRIDGE_PROGRAM,
+        &format!(
+            "#!/bin/sh\n[ \"$1\" != whose ] || {{ /bin/cat \"$HOME/new-note\" >'{}'; printf 'joined ben\\nattached yes\\n'; }}\n",
+            note.display()
+        ),
+    )
+    .unwrap();
+
+    machine.told_at_the_start_of(SESSION, "resume").unwrap();
+
+    assert_eq!(fs::read_to_string(note).unwrap(), new_note);
+    assert_eq!(
+        machine.record_of_the_session(SESSION).as_deref(),
+        Some("anna\n")
+    );
+}
+
 impl PluginMachine {
     /// The files the plugin keeps for one Claude Code each, and not for a session.
     fn files_of_claude_codes(&self) -> io::Result<Vec<PathBuf>> {
@@ -8318,6 +8468,10 @@ impl PluginMachine {
         let names = self.plugin_data().join("names");
         fs::create_dir_all(&names)?;
         fs::write(names.join(session), kept)
+    }
+
+    fn record_of_the_session(&self, session: &str) -> Option<String> {
+        fs::read_to_string(self.plugin_data().join("names").join(session)).ok()
     }
 }
 

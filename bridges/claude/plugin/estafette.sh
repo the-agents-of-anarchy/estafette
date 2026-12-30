@@ -396,21 +396,21 @@ keep_the_joined_member() {
   note_the_server_of_claude_code "$1" "$2" "$(process_in_note "$note")" "$as_the_kept_member" "$path_in_json_given"
 }
 
-note_the_name_the_server_joined_under() {
-  name=$(said_of joined "$3")
-  [ -z "$name" ] || keep_whole_or_not_at_all "$(server_file_of_claude_code "$1")" "$name${2#"$(name_in "$2")"}"
-}
-
 the_name_is_of_a_cut_join_of_this_session() {
   { [ "$1" = compaction ] || [ "$1" = leave ]; } && [ -z "$3" ] && [ "$4" != "$(name_in "$2")" ]
 }
 
 keep_the_member_the_server_says_it_is() {
-  name=$(said_of joined "$3") note=$(note_of_the_server_of_claude_code "$1")
+  name=$(said_of joined "$4") joined_session=$CLAUDE_CODE_SESSION_ID
   [ -n "$name" ] || return 0
-  if the_server_runs_for "$note" "$CLAUDE_CODE_SESSION_ID" || the_name_is_of_a_cut_join_of_this_session "$2" "$note" "$(kept_record_of "$CLAUDE_CODE_SESSION_ID")" "$name"; then
-    keep_the_joined_member "$1" "$name" "$3" ''
+  if ! the_server_runs_for "$3" "$CLAUDE_CODE_SESSION_ID" && ! the_name_is_of_a_cut_join_of_this_session "$2" "$3" "$(kept_record_of "$CLAUDE_CODE_SESSION_ID")" "$name"; then
+    [ "$name" != "$(name_in "$3")" ] || return 0
+    joined_session=$(rest_of_the_later_line_that_begins_with "$beginning_of_the_session_a_server_runs_for" "$3")
   fi
+  (
+    CLAUDE_CODE_SESSION_ID=$joined_session
+    keep_the_joined_member "$1" "$name" "$4" ''
+  )
 }
 
 a_file_stands_at_the_path_in_json() {
@@ -780,7 +780,8 @@ keep-the-name-of-a-join)
   ;;
 leave-a-session)
   keep_whole_or_not_at_all "$(session_left_file_of_claude_code "$2")" "$CLAUDE_CODE_SESSION_ID"
-  keep_the_member_the_server_says_it_is "$2" leave "$(what_the_server_says "$(note_of_the_server_of_claude_code "$2")")"
+  note=$(note_of_the_server_of_claude_code "$2")
+  keep_the_member_the_server_says_it_is "$2" leave "$note" "$(what_the_server_says "$note")"
   ;;
 enter-a-session)
   left=$(take_the_session_left_by_claude_code "$2")
@@ -796,22 +797,20 @@ enter-a-session)
   record=$(kept_record_of "$CLAUDE_CODE_SESSION_ID") note=$(note_of_the_server_of_claude_code "$2")
   said=
   { [ "$moment" = start ] && nothing_the_server_says_is_told_at_a_start "$note" "$record"; } || said=$(what_the_server_says "$note")
-  if [ -n "$(process_in_note "$note")" ] && ! the_server_runs_for "$note" "$CLAUDE_CODE_SESSION_ID"; then
-    if the_server_goes_on_with_this_session "$note" "$left" "$record" "$moment" "$said"; then
-      note_the_server_of_claude_code "$2" "$(name_in "$note")" "$(process_in_note "$note")" "$(outcome_for_the_kept_member "$record")" "$(card_path_in_json_in_note "$note")"
-    else
-      note_the_name_the_server_joined_under "$2" "$note" "$said"
-    fi
+  if [ -n "$(process_in_note "$note")" ] && ! the_server_runs_for "$note" "$CLAUDE_CODE_SESSION_ID" && the_server_goes_on_with_this_session "$note" "$left" "$record" "$moment" "$said"; then
+    note_the_server_of_claude_code "$2" "$(name_in "$note")" "$(process_in_note "$note")" "$(outcome_for_the_kept_member "$record")" "$(card_path_in_json_in_note "$note")"
+    note=$(note_of_the_server_of_claude_code "$2")
   fi
-  keep_the_member_the_server_says_it_is "$2" "$moment" "$said"
+  keep_the_member_the_server_says_it_is "$2" "$moment" "$note" "$said"
   what_a_session_is_told "$moment" "$(kept_record_of "$CLAUDE_CODE_SESSION_ID")" "$(note_of_the_server_of_claude_code "$2")" "$said" '' "$left"
   ;;
 tell-of-messages-before-a-compaction)
   if no_server_is_there_for_claude_code "$2"; then
     tell_why_no_server_starts
   else
-    said=$(what_the_server_says "$(note_of_the_server_of_claude_code "$2")")
-    keep_the_member_the_server_says_it_is "$2" compaction "$said"
+    note=$(note_of_the_server_of_claude_code "$2")
+    said=$(what_the_server_says "$note")
+    keep_the_member_the_server_says_it_is "$2" compaction "$note" "$said"
     what_a_session_is_told compaction "$(kept_record_of "$CLAUDE_CODE_SESSION_ID")" "$(note_of_the_server_of_claude_code "$2")" "$said" '' ''
   fi
   ;;

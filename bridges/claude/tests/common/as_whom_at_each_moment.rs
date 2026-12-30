@@ -719,10 +719,6 @@ impl PluginMachine {
         Ok(())
     }
 
-    fn record_kept_of(&self, session: &str) -> Option<String> {
-        fs::read_to_string(self.plugin_data().join("names").join(session)).ok()
-    }
-
     /// What those hooks tell the session on the event that do not run at a new session too, since these say the same in every cell.
     fn told_by_its_state(
         &self,
@@ -928,7 +924,7 @@ fn departures_in(
         };
         let seen = (
             machine.told_at_the_moment(cell, before)?,
-            machine.record_kept_of(cell.session_after()),
+            machine.record_of_the_session(cell.session_after()),
         );
         never_walked.remove(&cell.crossing_at_its_moment());
         let by_the_page = (cell.line(told), cell.record_after(written));
