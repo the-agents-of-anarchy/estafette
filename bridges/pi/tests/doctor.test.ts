@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { access, rename, writeFile } from "node:fs/promises";
 import { test } from "node:test";
 
-import { endOfProcess, undefinedAt, until, within } from "./bounded.ts";
+import { endOfProcess, makePipe, undefinedAt, until, within, writeIntoPipe } from "./bounded.ts";
 import { linesOfTheExtension, Scene } from "./scene.ts";
 import { EVENT_WITHIN_MS } from "./stand-in-pi.ts";
 
@@ -31,7 +31,7 @@ test("the eleventh message of a minute and a repeated body are left out, counted
     "anna 12",
     "ben 1",
   ]);
-  const [told, report, ...more] = scene.pi.notices;
+  const [told, report, ...more] = scene.pi.onScreen;
   assert.equal(
     told?.text,
     "estafette left out a message from anna: at most 10 a minute from one sender are shown, and no text twice within 30 seconds. The agent still finds it in its inbox, and /estafette counts what is left out.",
@@ -49,7 +49,7 @@ test("while all is well nothing is said unasked, and /estafette names program, s
 
   await scene.pi.type("estafette");
 
-  assert.deepEqual(scene.pi.notices, [
+  assert.deepEqual(scene.pi.onScreen, [
     {
       level: "info",
       text: [...linesOfTheExtension(scene, server), "cards: ok"].join("\n"),
@@ -57,13 +57,45 @@ test("while all is well nothing is said unasked, and /estafette names program, s
   ]);
 });
 
-const LINES_OF_THE_EXTENSION = 4;
+test("/estafette shows the extension's own lines while the keeper's doctor still looks, and the doctor's behind them once it has told them", async (t) => {
+  const scene = await Scene.of(t);
+  const pipe = `${scene.home}/doctor`;
+  await makePipe(EVENT_WITHIN_MS, pipe);
+  await scene.keeperDoes(`cat "${pipe}"`);
+  const server = await scene.connected();
 
-/** The lines of `/estafette` that the keeper's doctor gives, which stand behind those of the extension, and the level they are told at. */
+  const answered = scene.pi.type("estafette");
+  await scene.pi.until("the extension's own lines", () => scene.pi.notices.length === 1);
+  assert.deepEqual(scene.pi.onScreen, [{ level: "info", text: linesOfTheExtension(scene, server).join("\n") }]);
+  await writeIntoPipe(EVENT_WITHIN_MS, "the keeper's doctor reads its pipe", pipe, "cards: ok\n");
+  await within(EVENT_WITHIN_MS, "/estafette is over", () => answered);
+
+  assert.deepEqual(scene.pi.onScreen, [{ level: "info", text: [...linesOfTheExtension(scene, server), "cards: ok"].join("\n") }]);
+});
+
+test("a session that is left while the keeper's doctor still looks is told nothing of it", async (t) => {
+  const scene = await Scene.of(t);
+  const pipe = `${scene.home}/doctor`;
+  await makePipe(EVENT_WITHIN_MS, pipe);
+  await scene.keeperDoes(`cat "${pipe}"`);
+  await scene.connected();
+  const left = scene.pi;
+  const answered = left.type("estafette");
+  await left.until("the extension's own lines", () => left.notices.length === 1);
+
+  await scene.replaceSession("new");
+  await writeIntoPipe(EVENT_WITHIN_MS, "the keeper's doctor reads its pipe", pipe, "cards: ok\n");
+  await within(EVENT_WITHIN_MS, "/estafette is over", () => answered);
+
+  assert.equal(left.notices.length, 1);
+  assert.deepEqual(scene.pi.notices, []);
+});
+
+/** The lines that the keeper's doctor gives where it fails, which `/estafette` tells behind those of the extension, and the level they are told at. */
 async function keepersLines(scene: Scene): Promise<{ readonly lines: string[]; readonly level: string | undefined }> {
   await scene.pi.type("estafette");
   const { text, level } = scene.pi.notices.at(-1)!;
-  return { lines: text.split("\n").slice(LINES_OF_THE_EXTENSION), level };
+  return { lines: text.split("\n"), level };
 }
 
 test("what a failing doctor of the keeper printed and said is shown, and the whole is a warning", async (t) => {
@@ -157,8 +189,8 @@ test("a server that is gone is told once as a warning, again after it was back, 
   assert.equal(scene.warnings().length, 1);
   assert.match(scene.warnings()[0]!, gone);
   await scene.pi.type("estafette");
-  assert.match(scene.pi.notices.at(-1)!.text, /^server: does not run\nmessages: not shown\. `\/reload` starts a new server, which takes back the name this session had, unless you registered the server yourself without `--name`: then the agent has to join again\.$/m);
-  assert.equal(scene.pi.notices.at(-1)!.level, "warning");
+  assert.match(scene.pi.lastReport.text, /^server: does not run\nmessages: not shown\. `\/reload` starts a new server, which takes back the name this session had, unless you registered the server yourself without `--name`: then the agent has to join again\.$/m);
+  assert.equal(scene.pi.lastReport.level, "warning");
 
   const second = await scene.startServer();
   await scene.look();
@@ -237,7 +269,7 @@ test("a look that fails is no fault beside a standing connection, and is one onc
   await server.tells("clientLeft");
   await scene.look();
   await scene.pi.type("estafette");
-  assert.match(scene.pi.notices[1]!.text, /^server: it cannot be seen whether it runs /m);
+  assert.match(scene.pi.lastReport.text, /^server: it cannot be seen whether it runs /m);
 });
 
 test("a ps that gives no answer is given up, and told as such", async (t) => {
@@ -254,7 +286,7 @@ test("a ps that gives no answer is given up, and told as such", async (t) => {
   await looking;
   await scene.pi.type("estafette");
 
-  assert.match(scene.pi.notices[1]!.text, /^server: it cannot be seen whether it runs \(the system gave no answer within 5 seconds\)$/m);
+  assert.match(scene.pi.lastReport.text, /^server: it cannot be seen whether it runs \(the system gave no answer within 5 seconds\)$/m);
   await endOfProcess(EVENT_WITHIN_MS, ps);
 });
 
@@ -304,7 +336,7 @@ test("a line that cannot be read as a message is told and counted, and what foll
     scene.warnings()[0],
     "estafette left out a message that cannot be read by this version of the extension. `pi update --extensions` updates it, and /estafette counts what is left out.",
   );
-  assert.match(scene.pi.notices.at(-1)!.text, /^left out: 3 that this version cannot read; 0 by the limits /m);
+  assert.match(scene.pi.lastReport.text, /^left out: 3 that this version cannot read; 0 by the limits /m);
 });
 
 test("without the program a person is told how to install it, at the start and by /estafette, and no server is registered", async (t) => {

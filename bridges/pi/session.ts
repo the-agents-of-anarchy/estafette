@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 import { Alarm } from "./alarm.ts";
 import { Delivery } from "./delivery.ts";
-import { type Findings, report } from "./doctor.ts";
+import { type Findings, type Report, report } from "./doctor.ts";
 import type { Frame } from "./inbox.ts";
 import { Limits, LIMITS_IN_WORDS } from "./limits.ts";
 import type { KeptMember } from "./kept-member.ts";
@@ -91,10 +91,16 @@ export class Session {
     return this.#watch.look();
   }
 
-  /** Reports how the messages fare, with the program that was found, its version and what came of starting it. */
-  report({ start, program, version }: Pick<Findings, "start" | "program" | "version">): void {
+  /** Tells the person how the messages fare, with the program that was found, its version and what kept the extension from starting it, and gives what was told. */
+  report({ noStart, program, version }: Pick<Findings, "noStart" | "program" | "version">): Report {
     const isUnanswered = this.#context.isIdle() && this.delivery.isLastOnTheBranchUnanswered;
-    const { text, allIsWell } = report({ start, program, version, reach: this.#watch.reach(), isUnanswered, leftOut: this.#leftOut });
+    const own = report({ noStart, program, version, reach: this.#watch.reach(), isUnanswered, leftOut: this.#leftOut });
+    this.tell(own);
+    return own;
+  }
+
+  /** Tells the person what a doctor says. */
+  tell({ text, allIsWell }: Report): void {
     this.#context.ui.notify(text, allIsWell ? "info" : "warning");
   }
 

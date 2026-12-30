@@ -16,7 +16,7 @@ const NO_MESSAGE_APPEARS =
 /** What `/estafette` says of the messages, and the level it is told at. */
 async function saidOfTheMessages({ pi }: Scene): Promise<{ readonly messages: string | undefined; readonly level: string | undefined }> {
   await pi.type("estafette");
-  const { text, level } = pi.notices.at(-1)!;
+  const { text, level } = pi.lastReport;
   return { messages: /^messages: (.*)$/m.exec(text)?.[1], level };
 }
 

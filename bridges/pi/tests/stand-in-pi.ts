@@ -172,6 +172,16 @@ export class StandInPi {
     return last?.type === "message" && last.message.role === "assistant" ? last.message.content : undefined;
   }
 
+  /** The notices that stand on a person's screen, where pi puts an information in the place of one right before it. */
+  get onScreen(): readonly Notice[] {
+    return this.notices.filter(({ level }, place) => level !== "info" || this.notices[place + 1]?.level !== "info");
+  }
+
+  /** What `/estafette` last told of the extension itself. */
+  get lastReport(): Notice {
+    return this.notices.findLast(({ text }) => /^program: /m.test(text))!;
+  }
+
   /** Everything pi keeps of the session, on whatever branch. */
   get kept(): readonly object[] {
     return [...this.#entries];

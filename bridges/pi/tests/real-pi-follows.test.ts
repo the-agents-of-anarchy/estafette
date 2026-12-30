@@ -9,7 +9,8 @@ import { putScript } from "./scene.ts";
 import type { ModelRequest } from "./stand-in-model.ts";
 
 const JOIN = "mcp__estafette__join";
-/** Longer than a server asks for a name in use, and pi takes to start one. */
+const NO_MESSAGE_CAN_COME = "No message from other agents can come: ";
+/** Longer than a server asks for a name in use, and a fault lasts before it is told. */
 const NAME_GIVEN_UP_WITHIN_MS = 60_000;
 
 /** Tells whether a request holds a message of another agent with this body. */
@@ -65,13 +66,11 @@ test("a second window of ben's session, which is refused his name, is told so in
 
   const second = home.startPi("--session", await first.sessionFile());
   const told = second.mark();
-  const report = await until(NAME_GIVEN_UP_WITHIN_MS, "/estafette tells that the server is in no network", async () => {
-    const { message } = await second.askDoctor();
-    return /^messages: none can come: /m.test(message) ? message : undefined;
-  });
+  await until(NAME_GIVEN_UP_WITHIN_MS, "the window is told that no message can come", () => second.told.includes(NO_MESSAGE_CAN_COME) || undefined);
 
-  assert.match(report, /^messages: none can come: this session is in no network\. This session was started to join as ben and did not: /m);
-  const warning = await told("extension_ui_request", ({ method, message }) => method === "notify" && String(message).startsWith("No message "));
+  const { message } = await second.askDoctor();
+  assert.match(message, /^messages: none can come: this session is in no network\. This session was started to join as ben and did not: /m);
+  const warning = await told("extension_ui_request", ({ method, message }) => method === "notify" && String(message).startsWith(NO_MESSAGE_CAN_COME));
   assert.match(String(warning["message"]), /^No message from other agents can come: this session is in no network\. This session was started to join as ben and did not: /);
 });
 

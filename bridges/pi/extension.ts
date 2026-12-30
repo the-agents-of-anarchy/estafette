@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { askKeepersDoctor } from "./doctor.ts";
+import { askKeepersDoctor, behindOwnLines } from "./doctor.ts";
 import { Instructions } from "./instructions.ts";
 import { KeptMember } from "./kept-member.ts";
 import type { Machine } from "./machine.ts";
@@ -102,18 +102,18 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string, found: Keepe
     description: DOCTOR.description,
     handler: async (_, { ui }) => {
       if ("fault" in found && !session?.isAServerDue) return ui.notify(found.fault, "warning");
-      const [version, start] = await Promise.all([
-        runWithoutKey(program, ["--version"], machine.environment, machine.giveUpAfter(PROGRAM_ANSWERS_WITHIN_MS)).then(
-          (printed) => printed.trim(),
-          () => undefined,
-        ),
-        "fault" in found
-          ? { fault: found.fault, isHandedAKey: handedKey(machine.environment) !== undefined }
-          : found.keeper === undefined
-            ? { keepersDoctor: undefined }
-            : askKeepersDoctor(found.keeper, machine.environment, machine.giveUpAfter(KEEPERS_DOCTOR_WITHIN_MS)).then((keepersDoctor) => ({ keepersDoctor })),
-      ]);
-      session?.report({ start, program, version });
+      const asked = session;
+      const askedVersion = runWithoutKey(program, ["--version"], machine.environment, machine.giveUpAfter(PROGRAM_ANSWERS_WITHIN_MS));
+      const keepersDoctor =
+        "fault" in found || found.keeper === undefined
+          ? undefined
+          : askKeepersDoctor(found.keeper, machine.environment, machine.giveUpAfter(KEEPERS_DOCTOR_WITHIN_MS));
+      const version = await askedVersion.then((printed) => printed.trim(), () => undefined);
+      if (asked === undefined || session !== asked) return;
+      const noStart = "fault" in found ? { fault: found.fault, isHandedAKey: handedKey(machine.environment) !== undefined } : undefined;
+      const own = asked.report({ noStart, program, version });
+      const keepers = await keepersDoctor;
+      if (keepers !== undefined && session === asked) asked.tell(behindOwnLines(own, keepers));
     },
   });
 }

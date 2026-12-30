@@ -465,7 +465,7 @@ test("a wake that pi drops behind a prompt it refuses: the message is shown, and
   await arrive(m, "two");
   await m.scene.pi.finishAnswer();
   await m.scene.pi.type("estafette");
-  assert.match(m.scene.pi.notices[1]!.text, /^messages: shown as they arrive$/m);
+  assert.match(m.scene.pi.lastReport.text, /^messages: shown as they arrive$/m);
 
   await wantShown(m, ["one", "two"], 2, ["pi takes no prompt during a compaction"]);
 });
