@@ -9,8 +9,10 @@ const DOCTORS_ANSWER = /^program: /;
 const NAMED_SERVER = /^server: runs as process (\d+)$/m;
 const LEFT_OUT_BY_LIMITS = /^left out: .*?(\d+) by the limits /m;
 
-/** The file that stands in the home while the harness asks `/estafette` for itself, beside which the home's keeper gives its doctor's word at once. */
-export const HARNESS_ASKS = "harness-asks";
+/** The file that stands in a home while the harness asks `/estafette` for itself, beside which the home's keeper gives its doctor's word at once. */
+export function flagOfTheHarnessIn(home: string): string {
+  return `${home}/harness-asks`;
+}
 
 type Environment = Record<string, string>;
 
@@ -44,12 +46,13 @@ function firstLineOfBody(content: unknown): string | undefined {
 /** The real pi, driven over its RPC mode. */
 export class RealPi {
   readonly #pi: JsonLines;
-  readonly #home: string;
+  readonly #flagOfTheHarness: string;
   #asked = 0;
 
-  constructor(parameters: readonly string[], environment: Environment, directory: string) {
-    this.#home = directory;
-    this.#pi = new JsonLines(EVENT_WITHIN_MS, [PI, "--mode", "rpc", ...parameters], { env: environment, cwd: directory, errors: "ignore" });
+  /** Starts pi in a home, by parameters of its command line. */
+  constructor(parameters: readonly string[], environment: Environment, home: string) {
+    this.#flagOfTheHarness = flagOfTheHarnessIn(home);
+    this.#pi = new JsonLines(EVENT_WITHIN_MS, [PI, "--mode", "rpc", ...parameters], { env: environment, cwd: home, errors: "ignore" });
   }
 
   /** Installs a package with pi's own command. */
@@ -195,12 +198,11 @@ export class RealPi {
 
   /** Types `/estafette` for what the extension itself knows, without the seconds in which the keeper's doctor looks for other members. */
   async #askExtension(): Promise<DoctorsAnswer> {
-    const asks = `${this.#home}/${HARNESS_ASKS}`;
-    await writeFile(asks, "");
+    await writeFile(this.#flagOfTheHarness, "");
     try {
       return await this.askDoctor();
     } finally {
-      await rm(asks, { force: true });
+      await rm(this.#flagOfTheHarness, { force: true });
     }
   }
 
