@@ -9937,7 +9937,6 @@ fn the_server_says_as_whom_4a_a_session_led_elsewhere_beside_another_member_hear
         ),
     ] {
         for (moment, comes) in moments {
-            let is_silent = network == "team" && moment.starts_with("a start");
             let mut machine = PluginMachine::new().unwrap();
             machine
                 .keeps_as_the_name_of(SESSION, &format!("{OWN_NAME}\nnetwork-team\n"))
@@ -9952,7 +9951,7 @@ fn the_server_says_as_whom_4a_a_session_led_elsewhere_beside_another_member_hear
 
             assert_eq!(
                 comes(&machine).unwrap(),
-                if is_silent { "" } else { &told_at_a_moment },
+                told_at_a_moment,
                 "{variable} {network} at {moment}"
             );
             assert_eq!(
