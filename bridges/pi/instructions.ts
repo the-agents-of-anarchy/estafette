@@ -65,7 +65,7 @@ export class Instructions {
     this.#waited = true;
     const instructions = this.#ofServer();
     if (instructions === undefined) return undefined;
-    if (isFirst && session.ownReach.kind !== "shown") await session.look();
+    if (isFirst) await session.look();
     const ofAnotherKey = memberKeptForAnotherKey && toldOfAnotherKey(memberKeptForAnotherKey, this.#machine.isFile);
     return [instructions, howMessagesCome(session.ownReach, isInANetwork()), ofAnotherKey].filter((words) => words !== undefined).join("\n\n");
   }

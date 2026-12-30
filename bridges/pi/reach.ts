@@ -84,7 +84,7 @@ export function serverInWords(reach: Reach): string {
   }
 }
 
-/** Says how a server of the person's is and how its messages fare, as what follows its name. */
+/** Says how a server beside the session's own is and how its messages fare, as what follows its name. */
 export function otherServerInWords(reach: ReachOfAServer): string {
   const server = serverInWords(reach);
   switch (reach.kind) {

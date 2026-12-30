@@ -446,6 +446,16 @@ test("a server that gives no connection from its start on is told as one that di
   assert.equal(scene.pi.lastReport.level, "warning");
 });
 
+test("the first request is told by a look of its own that the session is in no network, though a server of the person's has joined before", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.startSession();
+  await scene.startServerThePersonRegistered();
+  await scene.look();
+  await scene.startServer();
+
+  assert.equal((await scene.pi.sectionsOfARun())["estafette"], "Words of the server.");
+});
+
 /** Anna's session, beside whose server one that the person registered has joined as ben. */
 async function annasBesideBenOfThePerson(t: TestContext): Promise<{ scene: Scene; persons: StandInServer }> {
   const scene = await Scene.of(t);
