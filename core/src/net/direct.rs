@@ -2574,6 +2574,30 @@ pub(crate) mod tests {
         assert_eq!(rig.host.received().len(), 0);
     }
 
+    #[tokio::test]
+    async fn spec_3_6_a_refused_message_is_answered_with_the_attached_state_too() {
+        let rig = rig().await;
+        rig.host.attached.store(true, Ordering::SeqCst);
+
+        let ack = rig
+            .link
+            .client
+            .send_transfer(
+                rig.link.server_node.endpoint().id(),
+                message_to(card_of(CLIENT_SEED), BODY),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            ack,
+            MessageAck {
+                attached: true,
+                ..refusal_ack(&ErrorCode::Refused)
+            }
+        );
+    }
+
     fn body_of_bytes(bytes: usize) -> String {
         "x".repeat(bytes)
     }
@@ -5705,6 +5729,44 @@ pub(crate) mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_file_goes_to_a_member_point_13_a_request_by_an_open_path_is_recorded_with_its_way_though_iroh_selected_none()
+     {
+        let (record, mut recorded) = recorded_events();
+
+        let served = verdict_of_a_restart_whose_dial_met_no_selected_path(
+            TransportRecord::new(record, test_salt()),
+            async |restart, _introduces_connections| {
+                let member = &restart.link.server_node;
+                drop(recorded_so_far(&mut recorded));
+                let probed = restart
+                    .link
+                    .client
+                    .probe(member.endpoint().id(), PROBE_NONCE)
+                    .await;
+                let served = next_recorded_meeting(
+                    &mut recorded,
+                    "direct.request_served",
+                    |fields| field(fields, "kind") == Some(&serde_json::Value::from("probe")),
+                    DIRECT_ANSWER_WAIT,
+                )
+                .await
+                .or_fail_the_test();
+                let selected = selected_path_reported_by_each_held_of(
+                    &member.held_connections(),
+                    card_of(CLIENT_SEED),
+                );
+                (probed.is_ok() && selected == [false]).then_some(served)
+            },
+        )
+        .await;
+
+        assert_eq!(
+            field(&served, "way"),
+            Some(&serde_json::Value::from("direct"))
+        );
+    }
+
     /// The member's probe of the restarted process, or failing by name when no answer comes within the wait.
     async fn members_probe_of_the_restarted(
         restart: &RestartedProcessIntroduced,
@@ -6520,6 +6582,27 @@ pub(crate) mod tests {
             .await;
 
         assert_eq!(outcome, Err(DirectError::MessageAckIdMismatch));
+    }
+
+    #[tokio::test]
+    async fn spec_3_6_an_answer_to_a_question_is_a_failed_send() {
+        let answers = [
+            sealed_probe_ack(PROBE_NONCE),
+            seal_response(&keys(), Response::IntroduceAck(own_introduction(false))).unwrap(),
+        ];
+        for answer in answers {
+            let link = link_to(ScriptedServer::replying(Some(answer)), ClientTimeouts::SPEC).await;
+
+            let outcome = link
+                .client
+                .send_transfer(
+                    link.server_node.endpoint().id(),
+                    message_to(card_of(SERVER_SEED), BODY),
+                )
+                .await;
+
+            assert_eq!(outcome, Err(DirectError::UnexpectedAck));
+        }
     }
 
     #[tokio::test]
@@ -7805,6 +7888,55 @@ pub(crate) mod tests {
         assert_eq!(answered, Err(DirectError::AnswerLost));
         assert_eq!(server.streams_taken(), 2);
         assert!(client.slot_of(peer).held().is_none());
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_that_never_left_once_sent_again_fails_as_the_one_that_may_have_been_taken()
+     {
+        let UnderWay {
+            client,
+            sending,
+            _nodes: [client_node, server_node],
+            _router,
+            ..
+        } = message_under_way_to(vec![StreamScript::Silent]).await;
+        let peer = server_node.endpoint().id();
+        let granting_no_stream = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .secret_key(SecretKey::from_bytes(&[SERVER_SEED; KEY_LEN]))
+            .alpns(vec![DIRECT_ALPN.to_vec()])
+            .transport_config(
+                iroh::endpoint::QuicTransportConfig::builder()
+                    .max_concurrent_bidi_streams(VarInt::from_u32(0))
+                    .build(),
+            )
+            .bind()
+            .await
+            .unwrap();
+        client_node.replace_address(granting_no_stream.addr());
+
+        client.begin_rebind();
+        closed_within_the_documented_latency(client_node.endpoint().close()).await;
+        let (_fresh, let_in) = tokio::join!(rebound(&client, client_node), async {
+            granting_no_stream.accept().await.unwrap().await.unwrap()
+        });
+        found_within(
+            DIRECT_ANSWER_WAIT,
+            "the connection the Message is sent again over",
+            async || client.slot_of(peer).held().is_some().then_some(()),
+        )
+        .await
+        .or_fail_the_test();
+        let_in.close(VarInt::from_u32(0), b"");
+        let answered = answered_within(
+            DIRECT_ANSWER_WAIT,
+            "the end of a Message whose repeat never left",
+            sending,
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap();
+
+        assert_eq!(answered, Err(DirectError::AnswerLost));
     }
 
     #[tokio::test]
