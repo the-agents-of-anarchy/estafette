@@ -50,6 +50,9 @@ mod real_keeper;
 #[path = "common/remove_scratch.rs"]
 mod remove_scratch;
 #[cfg(test)]
+#[path = "common/runtime_directory.rs"]
+mod runtime_directory;
+#[cfg(test)]
 #[path = "common/runtime_directory_without_locks.rs"]
 mod runtime_directory_without_locks;
 #[cfg(test)]

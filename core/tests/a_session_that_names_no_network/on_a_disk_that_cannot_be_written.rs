@@ -3,7 +3,7 @@
 use super::handed_an_invitation::{invitation, line_of};
 use super::*;
 use crate::judged_once_at_the_start::JUDGED_ONCE_AT_THE_START;
-use estafette_private_entry::process_user_id;
+use crate::runtime_directory::runtime_directory_beneath;
 
 /// The length of a directory name that no socket address holds the path beneath.
 const SOCKET_PATH_TOO_LONG: usize = 120;
@@ -76,13 +76,12 @@ impl Home {
     }
 }
 
-/// Refuses the commands that do without a trace where the disk cannot take one, as the bridge is refused, once the change made a directory of the trace unsafe.
+/// Refuses the commands that do without a trace where the disk cannot take one, as the bridge is refused, once the change made a directory of the trace unsafe, in the words told of that directory.
 #[track_caller]
 fn assert_refused_for_an_unsafe_trace_directory(
     unsafe_directory: &str,
     change: impl Fn(&Path),
-    found: &str,
-    act: impl Fn(&Path) -> String,
+    told_of: impl Fn(&Path) -> String,
 ) {
     let home = Home::empty("unsafe-trace");
     home.create_network_told_by_its_card(LOCAL);
@@ -92,9 +91,9 @@ fn assert_refused_for_an_unsafe_trace_directory(
     let refused_directory = refused_directory.components().collect::<PathBuf>();
 
     let refusal = format!(
-        "cannot create the trace directory {path}: {path} already exists and is {found}; it must be a directory of yours with no access for group or other{act}",
-        path = refused_directory.display(),
-        act = act(&refused_directory)
+        "cannot create the trace directory {}: {}",
+        refused_directory.display(),
+        told_of(&refused_directory)
     );
     assert_eq!(
         home.cause_told_at_a_join_beside_the_keeper(&[DEBUG], JUDGED_ONCE_AT_THE_START),
@@ -115,11 +114,18 @@ fn assert_refused_for_an_unsafe_trace_directory(
 
 #[test]
 fn is_refused_a_trace_directory_that_is_not_private_as_the_bridge_is_decision_3() {
-    let loose = "mode 0755, which grants access to group or other";
-    let close_it = |directory: &Path| format!(": run `chmod 700 '{}'`", directory.display());
-    let do_without = |_: &Path| "; run with --no-debug to write no trace".to_owned();
-    assert_refused_for_an_unsafe_trace_directory("traces", open_to_others, loose, close_it);
-    assert_refused_for_an_unsafe_trace_directory("", open_to_others, loose, close_it);
+    let told_to_do_without = |found: &'static str| {
+        move |path: &Path| {
+            told_of_no_private_directory(path, found, "; run with --no-debug to write no trace")
+        }
+    };
+    for unsafe_directory in ["traces", ""] {
+        assert_refused_for_an_unsafe_trace_directory(
+            unsafe_directory,
+            open_to_others,
+            told_of_one_open_to_others,
+        );
+    }
     assert_refused_for_an_unsafe_trace_directory(
         "traces",
         |directory| {
@@ -127,14 +133,12 @@ fn is_refused_a_trace_directory_that_is_not_private_as_the_bridge_is_decision_3(
             fs::create_dir(&elsewhere).unwrap();
             std::os::unix::fs::symlink(elsewhere, directory).unwrap();
         },
-        "a symbolic link",
-        do_without,
+        told_to_do_without("a symbolic link"),
     );
     assert_refused_for_an_unsafe_trace_directory(
         "traces",
         |path| fs::write(path, "").unwrap(),
-        "not a directory",
-        do_without,
+        told_to_do_without("not a directory"),
     );
 }
 
@@ -174,24 +178,26 @@ fn has_the_doctor_judge_the_rest_where_its_user_may_not_enter_the_home_decision_
     );
 }
 
-impl Home {
-    /// The runtime directory of the program beneath the base.
-    fn runtime_directory_beneath(base: &Path) -> PathBuf {
-        base.join(format!("estafette-{}", process_user_id().unwrap()))
-    }
-}
-
 /// Opens the directory, made where it is missing, to others than its owner.
 fn open_to_others(directory: &Path) {
     fs::create_dir_all(directory).unwrap();
     fs::set_permissions(directory, Permissions::from_mode(LOOSE_DIRECTORY_MODE)).unwrap();
 }
 
+/// What is told of what stands at the path and is no private directory of the user, with the act that ends it.
+fn told_of_no_private_directory(path: &Path, found: &str, act: &str) -> String {
+    format!(
+        "{} already exists and is {found}; it must be a directory of yours with no access for group or other{act}",
+        path.display()
+    )
+}
+
 /// What is told of the directory that is open to others, with the command that closes it.
 fn told_of_one_open_to_others(directory: &Path) -> String {
-    let directory = directory.display();
-    format!(
-        "{directory} already exists and is mode 0755, which grants access to group or other; it must be a directory of yours with no access for group or other: run `chmod 700 '{directory}'`"
+    told_of_no_private_directory(
+        directory,
+        "mode 0755, which grants access to group or other",
+        &format!(": run `chmod 700 '{}'`", directory.display()),
     )
 }
 
@@ -255,7 +261,7 @@ fn is_told_to_be_started_again_once_a_trace_directory_open_to_others_is_closed_d
 fn is_told_to_be_started_again_once_a_runtime_directory_open_to_others_is_closed_decision_3() {
     let home = Home::empty("loose-runtime");
     home.create_network_told_by_its_card(LOCAL);
-    let runtime = Home::runtime_directory_beneath(&home.root);
+    let runtime = runtime_directory_beneath(&home.root);
     open_to_others(&runtime);
 
     let cause = format!(
@@ -276,7 +282,7 @@ fn is_told_to_be_started_again_once_a_runtime_directory_can_be_made_decision_3()
 
     let cause = format!(
         "cannot create {}: Permission denied (os error 13); give the runtime directory another place through XDG_RUNTIME_DIR",
-        Home::runtime_directory_beneath(&unwritable).display()
+        runtime_directory_beneath(&unwritable).display()
     );
     assert_kept_out_until_a_server_is_started_anew(&home, &[], &cause, &unwritable);
 }

@@ -41,6 +41,9 @@ mod programs;
 #[path = "../../../core/tests/common/remove_scratch.rs"]
 mod remove_scratch;
 #[cfg(test)]
+#[path = "../../../core/tests/common/runtime_directory.rs"]
+mod runtime_directory;
+#[cfg(test)]
 #[path = "../../../core/tests/common/this_process_directory.rs"]
 mod this_process_directory;
 #[cfg(test)]

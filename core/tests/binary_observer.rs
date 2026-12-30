@@ -30,11 +30,12 @@ mod nobody_has_that_name;
 mod process_limits;
 #[path = "common/real_keeper.rs"]
 mod real_keeper;
+#[cfg(test)]
 #[path = "common/runtime_directory.rs"]
 mod runtime_directory;
 #[path = "common/telling_ps.rs"]
 mod telling_ps;
-use runtime_directory::runtime_directory_of;
+use runtime_directory::runtime_directory_beneath;
 #[cfg(test)]
 #[path = "support/file_growth.rs"]
 mod file_growth;
@@ -60,7 +61,8 @@ use estafette::keeper::KEEPER_FLAG;
 use estafette_private_entry::OPEN_FILES_ENOUGH_FOR_A_LONG_SESSION;
 use estafette_trace::Variable;
 use files_under_a_root::{
-    DATA_HOME, beside_the_keeper, binary, create_network, program_under, type_to_the_keeper,
+    DATA_HOME, RUNTIME_DIRECTORY, beside_the_keeper, binary, create_network, program_under,
+    type_to_the_keeper,
 };
 use judged_once_at_the_start::JUDGED_ONCE_AT_THE_START;
 use mcp_session::Session;
@@ -485,8 +487,8 @@ const INBOX_SOCKET_BOUND_WITHIN: Duration = Duration::from_secs(10);
 const UNCLAIMED_SERVER_ENDS_WITHIN: Duration = Duration::from_secs(10);
 
 /// The inbox socket of the process, `<runtime>/estafette-<user>/<pid>.sock`, under a scratch root the current user owns (spec 3.3).
-fn inbox_socket_of(root: &Path, process_id: u32) -> io::Result<PathBuf> {
-    Ok(runtime_directory_of(root)?.join(format!("{process_id}.sock")))
+fn inbox_socket_of(root: &Path, process_id: u32) -> PathBuf {
+    runtime_directory_beneath(&root.join(RUNTIME_DIRECTORY)).join(format!("{process_id}.sock"))
 }
 
 /// Connects to the socket as soon as it listens, the thread yielding between two tries and never sleeping, failing with the socket and the bound when it never does.
@@ -521,7 +523,7 @@ fn binary_mcp_inbox_socket_accepts_a_client_before_any_card_is_claimed_of_spec_3
         .spawn()
         .unwrap();
     let mut errors = BufReader::new(server.stderr.take().unwrap());
-    let socket = inbox_socket_of(root, server.id()).unwrap();
+    let socket = inbox_socket_of(root, server.id());
     let mut events_when_connected = Vec::new();
 
     ended_when_the_wait_fails(&mut server, || {
@@ -576,7 +578,7 @@ fn binary_mcp_starts_where_a_killed_session_left_its_socket_and_the_process_tabl
     let not_runnable = directory_holding_ps(root, "not-runnable", "", NOT_EXECUTABLE_MODE).unwrap();
     let ends_badly =
         directory_holding_ps(root, "ends-badly", PS_THAT_ENDS_BADLY, EXECUTABLE_MODE).unwrap();
-    let left_behind = inbox_socket_of(root, PROCESS_ID_NOBODY_HAS).unwrap();
+    let left_behind = inbox_socket_of(root, PROCESS_ID_NOBODY_HAS);
     std::fs::set_permissions(&unsearchable, Permissions::from_mode(UNSEARCHABLE_MODE)).unwrap();
 
     let starts = [
@@ -626,7 +628,7 @@ fn told_by_what_mcp_starts(
     drop(UnixListener::bind(inbox_socket_of(
         root,
         PROCESS_ID_NOBODY_HAS,
-    )?)?);
+    ))?);
     let mut session = binary(root);
     session
         .env("PATH", search_path)
@@ -763,7 +765,7 @@ fn binary_mcp_leaves_a_listening_socket_of_a_process_its_table_does_not_hold() {
     };
     let root = scratch.path.as_path();
     create_network(root, NETWORK);
-    let neighbor = inbox_socket_of(root, PROCESS_ID_NOBODY_HAS).unwrap();
+    let neighbor = inbox_socket_of(root, PROCESS_ID_NOBODY_HAS);
     let _listening = UnixListener::bind(&neighbor).unwrap();
 
     let served = binary(root)
@@ -788,7 +790,7 @@ fn binary_mcp_takes_no_place_of_a_session_listening_under_its_socket_name_and_te
         .args(["-c", RUN_AFTER_ONE_LINE, BINARY])
         .args(beside_the_keeper("mcp", &[NO_DEBUG]));
     let mut session = Session::start(&mut waiting, root.join("session.stderr"));
-    let name = inbox_socket_of(root, session.child.id()).unwrap();
+    let name = inbox_socket_of(root, session.child.id());
     let other = UnixListener::bind(&name).unwrap();
     writeln!(session.requests.as_mut().unwrap(), "go").unwrap();
 

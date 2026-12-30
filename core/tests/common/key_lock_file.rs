@@ -1,11 +1,8 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use estafette_private_entry::process_user_id;
+use crate::runtime_directory::runtime_directory_beneath;
 
 /// The file whose lock the one session of the public key holds on its machine, from the base of the runtime directory (spec/a-key-is-handed-in.md point 1a).
 pub fn key_lock_file(public_key: &str) -> PathBuf {
-    PathBuf::from(format!(
-        "estafette-{}/{public_key}.lock",
-        process_user_id().unwrap()
-    ))
+    runtime_directory_beneath(Path::new("")).join(format!("{public_key}.lock"))
 }

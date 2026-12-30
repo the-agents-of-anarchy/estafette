@@ -22,16 +22,17 @@ mod fresh_root_for_a_socket;
 mod real_keeper;
 #[path = "common/remove_scratch.rs"]
 mod remove_scratch;
+#[cfg(test)]
 #[path = "common/runtime_directory.rs"]
 mod runtime_directory;
 #[path = "common/words_near_a_secret.rs"]
 mod words_near_a_secret;
-use runtime_directory::runtime_directory_of;
+use runtime_directory::runtime_directory_beneath;
 
 use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
 use common::this_process_directory;
 use files_under_a_root::{
-    beside_the_keeper, binary, create_network, program_under, type_to_the_keeper,
+    RUNTIME_DIRECTORY, beside_the_keeper, binary, create_network, program_under, type_to_the_keeper,
 };
 use words_near_a_secret::{HOST_LINE, NOT_SHOWN, WORDS_NEAR_A_SECRET};
 
@@ -1383,7 +1384,7 @@ const GROUP_OTHER_READABLE_DIRECTORY_MODE: u32 = 0o755;
 fn binary_refuses_an_existing_runtime_directory_that_grants_access_to_group_and_other_runtime_directory_is_private_or_refused()
  {
     let root = common::scratch_root(SCRATCH_PREFIX, "runtime_directory_0755").unwrap();
-    let runtime = runtime_directory_of(&root).unwrap();
+    let runtime = runtime_directory_beneath(&root.join(RUNTIME_DIRECTORY));
     std::fs::create_dir_all(&runtime).unwrap();
     std::fs::set_permissions(
         &runtime,
@@ -1412,7 +1413,7 @@ fn binary_refuses_an_existing_runtime_directory_that_grants_access_to_group_and_
 fn binary_refuses_a_symbolic_link_in_place_of_the_runtime_directory_runtime_directory_is_private_or_refused()
  {
     let root = common::scratch_root(SCRATCH_PREFIX, "runtime_directory_link").unwrap();
-    let runtime = runtime_directory_of(&root).unwrap();
+    let runtime = runtime_directory_beneath(&root.join(RUNTIME_DIRECTORY));
     let target = root.join("elsewhere");
     std::fs::create_dir_all(&target).unwrap();
     std::fs::set_permissions(&target, Permissions::from_mode(PRIVATE_DIRECTORY_MODE)).unwrap();

@@ -1,7 +1,9 @@
 use std::fs::{self, Permissions};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
+
+use crate::runtime_directory::runtime_directory_beneath;
 
 /// A process id past every one that macOS and Linux give out.
 const ID_OF_NO_PROCESS: u32 = 4_194_305;
@@ -10,8 +12,7 @@ const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
 
 /// Leaves the inbox socket of a process that no longer runs in the user's directory of sockets beneath the runtime directory, so that the next session asks the process table of it.
 pub fn leave_a_dead_socket_in(runtime_directory: &Path) {
-    let user_id = fs::metadata(runtime_directory).unwrap().uid();
-    let sockets = runtime_directory.join(format!("estafette-{user_id}"));
+    let sockets = runtime_directory_beneath(runtime_directory);
     fs::DirBuilder::new()
         .recursive(true)
         .mode(PRIVATE_DIRECTORY_MODE)
