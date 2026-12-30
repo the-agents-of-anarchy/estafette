@@ -54,7 +54,7 @@ fn already_here(network: &str) -> String {
 /// The refusal to prepare a host at a relay that the network has.
 fn relay_named_already(network: &str, relay: &str) -> String {
     format!(
-        "network {network} already names a host with the relay {relay}, and two hosts of one domain would take each other's members. That host starts from its setup line or, where it has run, from its own files, as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows. With neither line nor files, prepare a host of another domain"
+        "network {network} already names a host with the relay {relay}, and two hosts of one domain would take each other's members. That host starts from its setup line or, where it has run, from its own files, as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows. Those are its key and its certificate, so where the network has no file there, first join it with `estafette-keeper network join '<invitation>'`. With neither line nor files, prepare a host of another domain"
     )
 }
 
