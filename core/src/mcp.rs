@@ -3417,77 +3417,81 @@ pub mod tests {
         client.initialize().await;
         let too_long = "a".repeat(SPEC_LOCAL_HANDLE_MAX_CHARACTERS + 1);
 
-        for (tool, arguments, told) in [
-            (
-                "send",
-                json!({ "to": ["ben"], "message": "hi" }),
-                "Nothing was sent: `to` is a list; a name of at most 74 characters belongs there.",
-            ),
-            (
-                "send",
-                json!({ "to": too_long, "message": "hi" }),
-                "Nothing was sent: `to` is a text of 75 characters; a name of at most 74 characters belongs there.",
-            ),
-            (
-                "send",
-                json!({ "to": "ben" }),
-                "Nothing was sent: `message` is missing; a text belongs there.",
-            ),
-            (
-                "send",
-                json!({ "to": "ben", "message": "hi", "urgent": true }),
-                "Nothing was sent: `send` takes no `urgent`; it takes `to` and `message`.",
-            ),
-            (
-                "broadcast",
-                json!({ "to": "ben", "message": "hi" }),
-                "Nothing was sent: `to` is a text; a list of names of at most 74 characters belongs there.",
-            ),
-            (
-                "broadcast",
-                json!({ "to": ["ben", { "name": "cleo" }], "message": "hi" }),
-                "Nothing was sent: an item of `to` is an object; a name of at most 74 characters belongs there.",
-            ),
-            (
-                "send_file",
-                json!({ "to": "ben" }),
-                "Nothing was sent: `path` is missing; a text belongs there.",
-            ),
-            (
-                "inbox",
-                json!({ "last": 0 }),
-                "`last` is 0; a whole number from 1 up belongs there.",
-            ),
-            (
-                "inbox",
-                json!({ "last": 1.5 }),
-                "`last` is 1.5; a whole number from 1 up belongs there.",
-            ),
-            (
-                "join",
-                json!({ "name": "amy", "new": "yes" }),
-                "`new` is a text; `true` or `false` belongs there.",
-            ),
-            (
-                "join",
-                json!({ "name": null }),
-                "`name` is null; a text belongs there.",
-            ),
-            (
-                "join",
-                json!({ "card": "amy" }),
-                "`name` is missing; a text belongs there.",
-            ),
-            (
-                "peers",
-                json!({ "0123456789abcdef": true }),
-                "`peers` takes no `<an argument which may hold a secret, not shown>`; it takes `name` and `away`.",
-            ),
-        ] {
-            assert_eq!(
-                client.answer(tool, arguments).await,
-                json!({ "code": "bad_request", "message": told })
-            );
+        for tool in ToolName::ALL {
+            let samples = match tool {
+                ToolName::Join => vec![
+                    (
+                        json!({ "name": "amy", "new": "yes" }),
+                        "`new` is a text; `true` or `false` belongs there.",
+                    ),
+                    (
+                        json!({ "name": null }),
+                        "`name` is null; a text belongs there.",
+                    ),
+                    (
+                        json!({ "card": "amy" }),
+                        "`name` is missing; a text belongs there.",
+                    ),
+                ],
+                ToolName::Peers => vec![(
+                    json!({ "0123456789abcdef": true }),
+                    "`peers` takes no `<an argument which may hold a secret, not shown>`; it takes `name` and `away`.",
+                )],
+                ToolName::Send => vec![
+                    (
+                        json!({ "to": ["ben"], "message": "hi" }),
+                        "Nothing was sent: `to` is a list; a name of at most 74 characters belongs there.",
+                    ),
+                    (
+                        json!({ "to": too_long, "message": "hi" }),
+                        "Nothing was sent: `to` is a text of 75 characters; a name of at most 74 characters belongs there.",
+                    ),
+                    (
+                        json!({ "to": "ben" }),
+                        "Nothing was sent: `message` is missing; a text belongs there.",
+                    ),
+                    (
+                        json!({ "to": "ben", "message": "hi", "urgent": true }),
+                        "Nothing was sent: `send` takes no `urgent`; it takes `to` and `message`.",
+                    ),
+                ],
+                ToolName::Broadcast => vec![
+                    (
+                        json!({ "to": "ben", "message": "hi" }),
+                        "Nothing was sent: `to` is a text; a list of names of at most 74 characters belongs there.",
+                    ),
+                    (
+                        json!({ "to": ["ben", { "name": "cleo" }], "message": "hi" }),
+                        "Nothing was sent: an item of `to` is an object; a name of at most 74 characters belongs there.",
+                    ),
+                ],
+                ToolName::SendFile => vec![
+                    (
+                        json!({ "to": "ben" }),
+                        "Nothing was sent: `path` is missing; a text belongs there.",
+                    ),
+                    (
+                        json!({ "to": "ben", "path": "/etc/hosts", "message": "hi" }),
+                        "Nothing was sent: `send_file` takes no `message`; it takes `to` and `path`.",
+                    ),
+                ],
+                ToolName::Inbox => vec![
+                    (
+                        json!({ "last": 0 }),
+                        "`last` is 0; a whole number from 1 up belongs there.",
+                    ),
+                    (
+                        json!({ "last": 1.5 }),
+                        "`last` is 1.5; a whole number from 1 up belongs there.",
+                    ),
+                ],
+            };
+            for (arguments, told) in samples {
+                assert_eq!(
+                    client.answer(tool.name(), arguments).await,
+                    json!({ "code": "bad_request", "message": told })
+                );
+            }
         }
     }
 
@@ -8163,73 +8167,71 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn observability_decision_9_each_send_of_a_send_or_broadcast_is_recorded_with_its_to_handle_and_the_message_id_it_was_delivered_under_or_its_code()
+    async fn observability_decision_9_each_send_of_every_tool_that_sends_is_recorded_with_its_to_handle_and_the_message_id_it_was_delivered_under_or_its_code()
      {
         const NOT_A_HANDLE: &str = "Bob!";
+        const RECIPIENTS: [&str; 3] = [NOT_A_HANDLE, "nobody", "bob"];
         let _slot = node_slot().await;
         let machine = Machine::new("send-answered");
+        let file = file_to_send(&machine);
         let (record, mut recorded) = recording_events_named("tool.send_answered");
         let (mut amy, _bob) = claimed_pair_with_amy_recording_to(&machine, record).await;
+        let mut ids_told = BTreeSet::new();
 
-        let sent = amy
-            .answer("send", json!({ "to": "bob", "message": MESSAGE_BODY }))
-            .await;
-        amy.answer(
-            "send",
-            json!({ "to": NOT_A_HANDLE, "message": MESSAGE_BODY }),
-        )
-        .await;
-        let broadcast = amy
-            .answer(
-                "broadcast",
-                json!({ "to": ["nobody", "bob"], "message": MESSAGE_BODY }),
-            )
-            .await;
+        for tool in ToolName::ALL {
+            let (calls, told_of_bob) = match tool {
+                ToolName::Join | ToolName::Peers | ToolName::Inbox => continue,
+                ToolName::Send => (
+                    RECIPIENTS
+                        .map(|to| json!({ "to": to, "message": MESSAGE_BODY }))
+                        .to_vec(),
+                    json!(true),
+                ),
+                ToolName::Broadcast => (
+                    vec![json!({ "to": RECIPIENTS, "message": MESSAGE_BODY })],
+                    json!(["bob"]),
+                ),
+                ToolName::SendFile => (
+                    RECIPIENTS
+                        .map(|to| json!({ "to": to, "path": file }))
+                        .to_vec(),
+                    json!(true),
+                ),
+            };
+            let mut last_answer = Value::Null;
+            for arguments in calls {
+                last_answer = amy.answer(tool.name(), arguments).await;
+            }
 
-        assert!(call_succeeded(&sent), "{sent}");
-        assert_eq!(broadcast["delivered"], json!(["bob"]), "{broadcast}");
-        let recorded = recorded_so_far(&mut recorded);
-        let [sent_id, broadcast_id] = message_ids_of(&recorded)[..] else {
-            panic!("two deliveries: {recorded:?}");
-        };
-        assert_ne!(sent_id, broadcast_id);
-        assert_eq!(
-            recorded,
-            vec![
-                (
-                    "tool.send_answered",
-                    vec![
-                        ("to", json!("bob")),
-                        ("outcome", json!("ok")),
-                        ("message", json!(sent_id))
-                    ]
-                ),
-                (
-                    "tool.send_answered",
-                    vec![
-                        ("to", Value::Null),
-                        ("outcome", json!("error")),
-                        ("code", json!("name_unknown"))
-                    ]
-                ),
-                (
-                    "tool.send_answered",
-                    vec![
-                        ("to", json!("nobody")),
-                        ("outcome", json!("error")),
-                        ("code", json!("name_unknown"))
-                    ]
-                ),
-                (
-                    "tool.send_answered",
-                    vec![
-                        ("to", json!("bob")),
-                        ("outcome", json!("ok")),
-                        ("message", json!(broadcast_id))
-                    ]
-                ),
-            ]
-        );
+            assert_eq!(last_answer["delivered"], told_of_bob, "{tool:?}");
+            let recorded = recorded_so_far(&mut recorded);
+            let [id] = message_ids_of(&recorded)[..] else {
+                panic!("one delivery by {tool:?}: {recorded:?}");
+            };
+            assert!(ids_told.insert(id.to_owned()), "{tool:?}: {id}");
+            let not_delivered = |to| {
+                vec![
+                    ("to", to),
+                    ("outcome", json!("error")),
+                    ("code", json!("name_unknown")),
+                ]
+            };
+            let delivered = vec![
+                ("to", json!("bob")),
+                ("outcome", json!("ok")),
+                ("message", json!(id)),
+            ];
+            assert_eq!(
+                recorded,
+                [
+                    not_delivered(Value::Null),
+                    not_delivered(json!("nobody")),
+                    delivered
+                ]
+                .map(|fields| ("tool.send_answered", fields)),
+                "{tool:?}"
+            );
+        }
     }
 
     /// Binds no endpoint: the address it asks for is a UDP socket already taken.
