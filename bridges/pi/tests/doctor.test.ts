@@ -318,7 +318,7 @@ test("a server whose inbox refuses is told with the cause", async (t) => {
   await scene.lookFor(LONGER_THAN_A_START_MS);
 
   assert.equal(scene.warnings().length, 1);
-  assert.match(scene.warnings()[0]!, new RegExp(`runs as process ${server.pid}, but its inbox gives no connection \\(connect E`));
+  assert.match(scene.warnings()[0]!, new RegExp(`runs as process ${server.pid}, but its inbox gives no connection \\(connect ECONNREFUSED `));
 });
 
 test("a line that cannot be read as a message is told and counted, and what follows it is not lost", async (t) => {

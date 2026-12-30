@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { chmod, lstat, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, rename, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
 import { test } from "node:test";
 
-import { nextEvent, until, within } from "./bounded.ts";
+import { leaveDeadSocket, nextEvent, until, within } from "./bounded.ts";
 import { HELP_OF_AN_OLDER_PROGRAM, linesOfTheExtension, Scene, type StandInServer } from "./scene.ts";
 import { EVENT_WITHIN_MS } from "./stand-in-pi.ts";
 import { noKeeper, OLDER_THAN_THE_EXTENSION } from "./told-of-a-program.ts";
@@ -250,7 +250,7 @@ test("a look asks ps for this session's own server alone, one process at a time,
   const scene = await Scene.of(t, { processTree: undefined });
   const server = await scene.connected();
   await scene.startServerOfAnotherSession();
-  for (const pid of [FIRST_PROCESS, NO_PROCESS_HAS_THIS_ID]) await writeFile(`${scene.socketDirectory}/${pid}.sock`, "");
+  for (const pid of [FIRST_PROCESS, NO_PROCESS_HAS_THIS_ID]) await leaveDeadSocket(EVENT_WITHIN_MS, `${scene.socketDirectory}/${pid}.sock`);
   await scene.look();
   const asked = `${scene.home}/asked-of-ps`;
   await scene.psDoes(`echo "$*" >> "${asked}"; ${TRUE_PS}`);

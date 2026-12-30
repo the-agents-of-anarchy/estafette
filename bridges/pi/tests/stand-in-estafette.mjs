@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-import { accessSync, constants, mkdirSync, writeFileSync } from "node:fs";
+import { accessSync, constants, mkdirSync } from "node:fs";
 import net from "node:net";
 import { isAbsolute } from "node:path";
 import readline from "node:readline";
 import { parseArgs } from "node:util";
+import { leaveDeadSocket } from "./bounded.ts";
 
 if (process.argv[2] === "--version") {
   console.log("estafette 0.2.1");
@@ -103,9 +104,9 @@ const orders = {
   closeClients() {
     for (const client of clients) client.end();
   },
-  stopListening() {
-    inbox.close(() => {
-      writeFileSync(socket, "");
+  stopListening(milliseconds) {
+    inbox.close(async () => {
+      await leaveDeadSocket(milliseconds, socket);
       tell({ stoppedListening: true });
     });
     for (const client of clients) client.end();

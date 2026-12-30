@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, execFile, type ExecFileOptions } from "node:child_process";
 import { type EventEmitter, once } from "node:events";
+import { rename } from "node:fs/promises";
+import { createServer } from "node:net";
 import { setImmediate as nextTurnOfTheLoop } from "node:timers/promises";
 import { promisify } from "node:util";
 
@@ -114,6 +116,19 @@ export async function run(
 /** Makes a named pipe. */
 export async function makePipe(milliseconds: number, pipe: string): Promise<void> {
   await run(milliseconds, `the pipe ${pipe} is made`, ["mkfifo", pipe]);
+}
+
+/** Leaves at a path what a killed server leaves there, a socket that nobody listens at, which is bound beside it since closing a listener removes the file it was bound to. */
+export async function leaveDeadSocket(milliseconds: number, path: string): Promise<void> {
+  const listener = createServer();
+  const beside = `${path}.beside`;
+  const listening = nextEvent(milliseconds, `a socket is bound at ${beside}`, listener, "listening");
+  listener.listen(beside);
+  await listening;
+  await rename(beside, path);
+  const closed = nextEvent(milliseconds, `the listener for ${path} is closed`, listener, "close");
+  listener.close();
+  await closed;
 }
 
 /** Writes a whole text into a named pipe, by a program of node's since some a system brings end well at a full pipe, and fails naming the wait where nothing reads it in time. */

@@ -113,9 +113,9 @@ export class StandInServer {
     this.#order("closeClients");
   }
 
-  /** Closes each connection and refuses new ones, the process and the socket's file staying. */
+  /** Closes each connection and refuses new ones, the process staying and a socket at its path. */
   async stopListening(): Promise<void> {
-    this.#order("stopListening");
+    this.#order("stopListening", EVENT_WITHIN_MS);
     await this.tells("stoppedListening");
   }
 
