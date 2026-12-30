@@ -5694,33 +5694,38 @@ fn one_plugin_a_harness_18_a_join_that_lands_as_its_session_is_left_is_not_of_th
     );
 }
 
-/// A name that landed once its session was left is still that session's after a third one, kept under the same name, was entered with no session noted as left.
+/// A name that landed once its session was left is still that session's after one kept under the same name was entered with no session noted as left, whether one without a name or that very one had been entered before.
 #[test]
 fn the_server_says_as_whom_13_a_name_that_landed_late_is_kept_though_a_session_of_that_name_is_entered()
  {
-    let machine = PluginMachine::new().unwrap();
-    machine
-        .keeps_as_the_name_of(FOURTH_SESSION, "anna\nnetwork-team\n")
-        .unwrap();
-    machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
-    machine.told_at_the_end_of(OTHER_SESSION, "resume").unwrap();
-    machine
-        .its_server_says(&said_by_a_member_of(NETWORK_OF_THE_SESSION, ANNAS_NAME))
-        .unwrap();
-    machine.told_at_the_start_of(SESSION, "resume").unwrap();
+    for entered_first in [SESSION, FOURTH_SESSION] {
+        let machine = PluginMachine::new().unwrap();
+        machine
+            .keeps_as_the_name_of(FOURTH_SESSION, "anna\nnetwork-team\n")
+            .unwrap();
+        machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
+        machine.told_at_the_end_of(OTHER_SESSION, "resume").unwrap();
+        machine
+            .its_server_says(&said_by_a_member_of(NETWORK_OF_THE_SESSION, ANNAS_NAME))
+            .unwrap();
+        machine
+            .told_at_the_start_of(entered_first, "resume")
+            .unwrap();
 
-    machine
-        .told_at_the_start_of(FOURTH_SESSION, "resume")
-        .unwrap();
-    machine
-        .told_as_the_person_switches(FOURTH_SESSION, (OTHER_SESSION, "resume"))
-        .unwrap();
+        machine
+            .told_at_the_start_of(FOURTH_SESSION, "resume")
+            .unwrap();
+        machine
+            .told_as_the_person_switches(FOURTH_SESSION, (OTHER_SESSION, "resume"))
+            .unwrap();
 
-    assert_eq!(
-        machine.record_of_the_session(OTHER_SESSION).as_deref(),
-        Some("anna\nnetwork-team\n")
-    );
-    assert_eq!(machine.record_of_the_session(SESSION), None);
+        assert_eq!(
+            machine.record_of_the_session(OTHER_SESSION).as_deref(),
+            Some("anna\nnetwork-team\n"),
+            "{entered_first}"
+        );
+        assert_eq!(machine.record_of_the_session(SESSION), None);
+    }
 }
 
 /// A name that landed in the network that the person leads to, once its session was left, is that session's as it comes back with no session noted as left, and it is not asked to join there.
