@@ -644,10 +644,7 @@ fn is_hidden_by_broadcast_which_shows_every_recipient_that_is_a_handle_decision_
         .collect();
     let (shown_handles, shown_texts) = shown.split_at(handles.len());
     assert_eq!(shown_handles, handles);
-    assert_eq!(
-        shown_texts,
-        ["<an argument which may hold a secret, not shown>"; 3]
-    );
+    assert_eq!(shown_texts, [NOT_SHOWN; 3]);
 }
 
 #[test]
@@ -664,7 +661,7 @@ fn given_to_join_as_a_name_is_refused_by_the_argument_and_the_rule_decision_6() 
             refused,
             json!({
                 "code": "bad_request",
-                "message": "invalid value '<an argument which may hold a secret, not shown>' for 'name': a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters"
+                "message": format!("invalid value '{NOT_SHOWN}' for 'name': a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters")
             })
         );
     }

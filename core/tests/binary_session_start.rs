@@ -108,6 +108,8 @@ mod a_session_that_names_no_network {
     const FAILURE_CODE: i32 = 1;
     const USAGE_ERROR_CODE: i32 = 2;
     const LOCAL: &str = "local";
+    /// What stands in a sentence in place of a word that may hold a secret.
+    const NOT_SHOWN: &str = "<an argument which may hold a secret, not shown>";
     /// The variable that names to the keeper the network it works on.
     const NETWORK_VARIABLE: &str = estafette_trace::Variable::Network.name();
     /// An address of the documentation range, which nothing answers at.

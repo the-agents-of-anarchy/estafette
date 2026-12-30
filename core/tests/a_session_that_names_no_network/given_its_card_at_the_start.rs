@@ -4,9 +4,6 @@ use super::*;
 
 pub const CARD_TEXT: &str = "ana, tests\n\nAsk me about: grammars\n";
 
-/// What stands in a sentence in place of a word that may hold a secret.
-const NOT_SHOWN: &str = "<an argument which may hold a secret, not shown>";
-
 impl Home {
     /// Writes the text to a file of that name in this home and gives its whole path.
     pub fn write_card_text(&self, file_name: &str, text: &str) -> String {
