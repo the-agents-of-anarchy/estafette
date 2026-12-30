@@ -71,3 +71,40 @@ impl TakenTransfers {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use iroh::SecretKey;
+
+    use super::*;
+
+    /// The longest a sender keeps a transfer under way: the 5 s of a dial and the 10 s of an acknowledgement (spec 3.14).
+    const SPEC_UNDER_WAY_MS: u64 = 15_000;
+    /// The first arrival, long after a member's spans began at no time.
+    const FIRST_ARRIVAL_MS: u64 = 1_700_000_000_000;
+
+    #[test]
+    fn a_file_goes_to_a_member_point_9_a_span_of_transfers_ends_a_millisecond_after_a_sender_may_send_its_first_again()
+     {
+        let taken = TakenTransfers::default();
+        let sender = WirePublicKey::from(SecretKey::from_bytes(&[1; 32]).public());
+        let arrives = |transfer: u8, after_ms: u64| {
+            drop(taken.taking_of(sender, [transfer; 16], FIRST_ARRIVAL_MS + after_ms));
+        };
+
+        arrives(1, 0);
+        arrives(2, SPEC_UNDER_WAY_MS);
+        arrives(3, 2 * SPEC_UNDER_WAY_MS);
+        let held_in_the_span_before = taken.has(sender, [1; 16]);
+        arrives(4, 3 * SPEC_UNDER_WAY_MS + 1);
+
+        assert!(
+            held_in_the_span_before,
+            "the first span ended at its last millisecond"
+        );
+        assert!(
+            !taken.has(sender, [1; 16]),
+            "the second span outlasted its last millisecond"
+        );
+    }
+}
