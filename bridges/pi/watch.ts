@@ -16,17 +16,18 @@ export interface WatchedSession {
   readonly isStartedUnderAName: boolean;
 }
 
-/** What following the servers gives, with whom the session's own has joined as. */
+/** What following the servers gives: whom the session's own has joined as, and each message, with whom it was sent to where the session's own took it. */
 export interface ServerEvents {
   readonly joined: (joined: Joined) => void;
-  readonly frame: (frame: Frame) => void;
+  readonly frame: (frame: Frame, to: Joined | undefined) => void;
   readonly unreadable: () => void;
 }
 
-/** One server of this session, or one that did not say whose it is: the number of the last message taken from it, and what it said last or why it is not connected. */
+/** One server of this session, or one that did not say whose it is: the number of the last message taken from it, what it said last or why it is not connected, and as whom it has joined where it is the session's own. */
 interface Followed {
   lastSeq: number;
   link: { readonly whose: Whose } | { readonly brokenBy: string };
+  joined: Joined | undefined;
   readonly ended: AbortController;
 }
 
@@ -126,7 +127,7 @@ export class ServerWatch {
     );
     this.#letGo(pid);
     if ("whose" in link && !this.#isOfThisSession(link.whose)) return file === undefined ? [] : [[pid, file]];
-    const followed: Followed = { lastSeq: before?.lastSeq ?? 0, link, ended: new AbortController() };
+    const followed: Followed = { lastSeq: before?.lastSeq ?? 0, link, joined: before?.joined, ended: new AbortController() };
     this.#followed.set(pid, followed);
     if ("whose" in link) await this.#follow(socket, followed, patience);
     return [];
@@ -143,7 +144,7 @@ export class ServerWatch {
       whose: (whose: Whose) => this.#hear(followed, whose),
       frame: (frame: Frame) => {
         followed.lastSeq = frame.seq;
-        this.#events.frame(frame);
+        this.#events.frame(frame, followed.joined);
       },
       unreadable: this.#events.unreadable,
       closed: (cause: string) => {
@@ -159,7 +160,9 @@ export class ServerWatch {
     followed.link = { whose };
     if (whose.membership.kind !== "joined") return;
     this.#marksWithAName.add(whose.sessionMark);
-    if (whose.sessionMark !== undefined) this.#events.joined(whose.membership);
+    if (whose.sessionMark === undefined) return;
+    followed.joined = whose.membership;
+    this.#events.joined(whose.membership);
   }
 
   /** Ends the connection to a server, if there is one, and forgets the server. */

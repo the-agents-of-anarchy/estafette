@@ -3,8 +3,17 @@ import { createHash } from "node:crypto";
 import type { Machine } from "./machine.ts";
 import { handedKey } from "./run-without-key.ts";
 
-/** By what a member is told from every other: its name, and the mark of the key it joined by, if it was handed one. */
-export interface Identity {
+const NETWORK_VARIABLE = "ESTAFETTE_NETWORK";
+const INVITATION_VARIABLE = "ESTAFETTE_INVITATION";
+
+/** By what a network is known again: the name this machine knows it by, and the mark of the invitation that a session was handed to it, each where there is one. */
+export interface KnownNetwork {
+  readonly network?: string | undefined;
+  readonly invitationMark?: string | undefined;
+}
+
+/** By what a member is told from every other: its name, its network, which older versions did not keep, and the mark of the key it joined by, if it was handed one. */
+export interface Identity extends KnownNetwork {
   readonly name: string;
   readonly keyMark: string | undefined;
 }
@@ -15,16 +24,47 @@ export interface Member extends Identity {
 }
 
 /** What a person's environment says of a session's member before it has joined. */
-export type Handed = Pick<Identity, "keyMark">;
+export type Handed = KnownNetwork & Pick<Identity, "keyMark">;
 
 /** Reads what an environment hands over, less the secrets themselves. */
 export function handedBy(environment: Machine["environment"]): Handed {
-  return { keyMark: markOf(handedKey(environment)) };
+  return {
+    network: environment[NETWORK_VARIABLE] || undefined,
+    invitationMark: markOf(handedInvitation(environment)),
+    keyMark: markOf(handedKey(environment)),
+  };
+}
+
+/** Gives the invitation that an environment hands over, without blanks, or nothing where the variable is unset or holds blanks alone. */
+export function handedInvitation({ [INVITATION_VARIABLE]: text = "" }: Machine["environment"]): string | undefined {
+  return text.replace(/\s/g, "") || undefined;
 }
 
 /** Tells whether two stand for one member. */
 export function isSameMember(one: Identity, other: Identity): boolean {
-  return one.name === other.name && one.keyMark === other.keyMark;
+  return one.name === other.name && one.keyMark === other.keyMark && isSameNetwork(one, other);
+}
+
+/** Tells whether a session that is started with what the person hands over is to go on as a member: by the key it joined by, and in its network, which the person's word names or which can be handed on by its name. */
+export function goesOnUnder(handed: Handed, member: Member): boolean {
+  if (member.keyMark !== handed.keyMark) return false;
+  return isKnown(handed) ? isSameNetwork(member, handed) : member.network !== undefined || !isKnown(member);
+}
+
+/** Gives the variables that lead a member's server back into its network, of which there are none where the person's own word does. */
+export function variablesInto({ network }: Member, handed: Handed): Record<string, string> {
+  return network === undefined || isKnown(handed) ? {} : { [NETWORK_VARIABLE]: network };
+}
+
+/** Tells whether two are one network, which one that an older version left unnamed is taken for. */
+function isSameNetwork(one: KnownNetwork, other: KnownNetwork): boolean {
+  if (!isKnown(one) || !isKnown(other)) return true;
+  const isOneName = one.network !== undefined && one.network === other.network;
+  return isOneName || (one.invitationMark !== undefined && one.invitationMark === other.invitationMark);
+}
+
+function isKnown({ network, invitationMark }: KnownNetwork): boolean {
+  return network !== undefined || invitationMark !== undefined;
 }
 
 /** Gives the mark by which a secret is known again and not found out. */

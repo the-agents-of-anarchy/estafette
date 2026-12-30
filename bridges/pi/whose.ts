@@ -1,6 +1,6 @@
-/** Whether a server is in a network, and as whom. */
+/** Whether a server is in a network, as whom, and by which name this machine knows that network, if it knows it by one. */
 export type Membership =
-  | { readonly kind: "joined"; readonly name: string }
+  | { readonly kind: "joined"; readonly name: string; readonly network: string | undefined }
   | { readonly kind: "joining"; readonly name: string }
   | { readonly kind: "not joined"; readonly refusal: string };
 
@@ -12,9 +12,13 @@ export interface Whose {
 
 /** Reads what a server says of whose it is, giving nothing for a line that says none of it. */
 export function whoseOf(line: unknown): Whose | undefined {
-  const { mark, name, joining, not_joined: refusal } = (line ?? {}) as Readonly<Record<string, unknown>>;
-  const sessionMark = typeof mark === "string" ? mark : undefined;
-  if (typeof name === "string") return { sessionMark, membership: { kind: "joined", name } };
+  const { mark, network, name, joining, not_joined: refusal } = (line ?? {}) as Readonly<Record<string, unknown>>;
+  const sessionMark = textOrNothing(mark);
+  if (typeof name === "string") return { sessionMark, membership: { kind: "joined", name, network: textOrNothing(network) } };
   if (typeof joining === "string") return { sessionMark, membership: { kind: "joining", name: joining } };
   return typeof refusal === "string" ? { sessionMark, membership: { kind: "not joined", refusal } } : undefined;
+}
+
+function textOrNothing(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
 }

@@ -2,12 +2,12 @@ import { accessSync, constants, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import type { Machine } from "./machine.ts";
+import { handedInvitation } from "./member.ts";
 import { handedKey, KEY_VARIABLE, runWithoutKey } from "./run-without-key.ts";
 
 const PROGRAM_NAME = "estafette";
 const KEEPER_NAME = "estafette-keeper";
 const KEEPER_OPTION_IN_HELP = "--keeper <";
-const INVITATION_VARIABLE = "ESTAFETTE_INVITATION";
 const INSTALLED_UNDER_HOME = ".local/bin";
 
 /** How a person installs the program, as a sentence that follows what says it is missing. */
@@ -49,7 +49,7 @@ export async function keeperOrFault(program: string, environment: Machine["envir
 
 /** Tells whether an environment hands over all that a session cannot start without; blanks alone hand over nothing. */
 function isHandedKeyAndNetwork(environment: Machine["environment"]): boolean {
-  return handedKey(environment) !== undefined && (environment[INVITATION_VARIABLE] ?? "").trim() !== "";
+  return handedKey(environment) !== undefined && handedInvitation(environment) !== undefined;
 }
 
 /** Says by the program's help of `mcp` that it is older than this extension, or nothing where it is not. A help that fails forbids nothing but the handing of a key, which goes to no program that is not known to take one. */

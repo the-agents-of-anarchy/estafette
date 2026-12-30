@@ -216,7 +216,12 @@ export class Scene {
 
   /** pi is started from here on with this member's key in its environment, or with none. */
   handsKey(key: string | undefined): void {
-    this.machine = { ...this.machine, environment: { ...this.machine.environment, ESTAFETTE_KEY: key } };
+    this.hands({ ESTAFETTE_KEY: key });
+  }
+
+  /** pi is started from here on with these variables in its environment, or without those that are nothing. */
+  hands(variables: Machine["environment"]): void {
+    this.machine = { ...this.machine, environment: { ...this.machine.environment, ...variables } };
   }
 
   /** Loads the extension and starts a session, as pi does. */
@@ -466,6 +471,12 @@ export class Scene {
     await this.taken(this.#joinedBy);
     await this.pi.answerCall(JOIN_TOOL, input, answer, { isError });
     return { answer, isError };
+  }
+
+  /** Gives the server that the session's agent has joined by. */
+  get joinedBy(): StandInServer {
+    assert.ok(this.#joinedBy !== undefined, "no agent has joined in this session");
+    return this.#joinedBy;
   }
 
   /** Waits until the extension took every message handed to the server, and gives the number it goes on from. */

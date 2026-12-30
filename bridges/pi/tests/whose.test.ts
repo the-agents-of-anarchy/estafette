@@ -196,6 +196,48 @@ test("once the server is gone the model is told that no message appears by itsel
   assert.match((await scene.pi.sectionsOfARun())["estafette"]!, NO_MESSAGE_APPEARS);
 });
 
+/** Has a message come to ben in a run that Escape breaks off, and reloads the session, whose new server has joined as nobody. */
+async function unansweredByBen(t: TestContext): Promise<Scene> {
+  const scene = await Scene.of(t);
+  await scene.startSession();
+  await scene.joins({ name: "ben" });
+  await scene.pi.prompt("build it");
+  const server = scene.joinedBy;
+  server.deliver("anna", "for ben");
+  await scene.taken(server);
+  await scene.pi.escape();
+  await scene.reload();
+  return scene;
+}
+
+test("a message to ben stays in the session that goes on as carol, where she joined on another branch than the message stands on", async (t) => {
+  const scene = await unansweredByBen(t);
+  scene.pi.goBackBeforeTheLastPrompt();
+  await scene.pi.prompt("join as carol");
+  await scene.joins({ name: "carol" });
+  await scene.pi.finishAnswer();
+  scene.pi.goOnFrom("for ben");
+  const left = scene.pi;
+
+  await scene.replaceSession("new");
+
+  assert.deepEqual(scene.bodies(), []);
+  assert.ok(scene.pi.mcpServers.get("estafette") !== undefined);
+  assert.ok(!left.kept.some((entry) => "customType" in entry && entry.customType === "estafette-messages-handed-on"));
+});
+
+test("a message to ben is answered by the turn in which the session joins as carol behind it, and does not go on", async (t) => {
+  const scene = await unansweredByBen(t);
+  await scene.pi.prompt("join as carol");
+  await scene.joins({ name: "carol" });
+  await scene.pi.finishTools();
+  await scene.pi.escape();
+
+  await scene.replaceSession("new");
+
+  assert.deepEqual(scene.bodies(), []);
+});
+
 test("a join that is cut keeps the name that the server then says, with the card it named", async (t) => {
   const scene = await Scene.of(t);
   const card = `${import.meta.dirname}/ben.card.md`;

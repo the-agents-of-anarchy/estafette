@@ -68,7 +68,7 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string, found: Keepe
     if ("keeper" in found) {
       const keeper = found.keeper === undefined ? [] : ["--keeper", found.keeper];
       const args = ["mcp", ...keeper, ...optionsOf(member)];
-      const env = { [SESSION_MARK_VARIABLE]: mark };
+      const env = { [SESSION_MARK_VARIABLE]: mark, ...keptMember.variablesInto(member) };
       pi.registerMcpServer(SERVER_NAME, { command: program, args, env, exposure: "direct" });
     }
     session = new Session(pi, context, machine, keptMember, { mark, isStartedUnderAName: member !== undefined }, "keeper" in found);
@@ -91,7 +91,7 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string, found: Keepe
     if (session === undefined) return;
     const section = await instructions.section(keptMember.memberKeptForAnotherKey(sessionManager), session);
     if (section !== undefined) run.systemPromptOptions.sections[SECTION_NAME] = section;
-    session.delivery.joinRunsStart();
+    session?.delivery.joinRunsStart();
   });
   pi.on("turn_end", ({ outcome, toolResults }) => {
     if (outcome !== "error") session?.delivery.joinTurnsEnd(toolResults.length > 0);

@@ -372,6 +372,11 @@ export class StandInPi {
     this.#leaf = prompt?.parentId ?? null;
   }
 
+  /** Goes on from an entry of the tree that a person picks, on whatever branch it stands. */
+  goOnFrom(text: string): void {
+    this.#leaf = this.#entries.find((entry) => isMessage(entry) && textOf(entry).includes(text))!.id;
+  }
+
   /** Gives the sections the extension adds to the system prompt of a run. */
   async sectionsOfARun(): Promise<Record<string, string>> {
     const sections: Record<string, string> = {};

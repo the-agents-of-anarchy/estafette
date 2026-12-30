@@ -9,7 +9,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 
 import type { Machine } from "./machine.ts";
-import { type Handed, handedBy, type Identity, isSameMember, type Member } from "./member.ts";
+import { goesOnUnder, type Handed, handedBy, type Identity, isSameMember, type Member, variablesInto } from "./member.ts";
 import type { PeerMessage } from "./message.ts";
 import type { Joined } from "./watch.ts";
 
@@ -29,7 +29,7 @@ interface HandedOnEntry extends CustomEntry {
 
 type SessionRecord = Pick<SessionManager, "getEntries" | "getSessionId" | "getSessionFile">;
 
-/** What a session leaves to the one that takes its place: whom it has joined as, if it has, and the messages that its model has not answered, in their order. */
+/** What a session leaves to the one that takes its place: whom it has joined as, if it has, and the messages to that member which its model has not answered, in their order. */
 export interface Left {
   readonly member: Member | undefined;
   readonly messages: readonly PeerMessage[];
@@ -53,14 +53,14 @@ export class KeptMember {
     this.#handed = handedBy(environment);
   }
 
-  /** Gives what a session starts with: the messages left to it, and as its member its own, or else the one left to it, which is its own from then on, and none where that one joined by another key than the one at hand. */
+  /** Gives what a session starts with: the messages left to it, and as its member its own, or else the one left to it, which is its own from then on, and none where the person's environment has another key or another network than that one joined by. */
   take(session: SessionRecord): Left {
     const left = this.#leftTo(session);
     this.#left.delete(session.getSessionFile());
     const own = memberOf(session);
     if (own === undefined && left?.member !== undefined) this.#append(left.member, session);
     const member = own ?? left?.member;
-    return { member: member?.keyMark === this.#handed.keyMark ? member : undefined, messages: left?.messages ?? [] };
+    return { member: member !== undefined && goesOnUnder(this.#handed, member) ? member : undefined, messages: left?.messages ?? [] };
   }
 
   /** Gives the session's member where it joined by another key than the one at hand. */
@@ -69,12 +69,22 @@ export class KeptMember {
     return member?.keyMark === this.#handed.keyMark ? undefined : member;
   }
 
-  /** Leaves the member of a session that ends, with the messages that wait for its model, to the new one or the fork that takes its place, since pi saves no session without a message and loads the extension anew for the next, and to itself where a person loads or opens it again; a message goes on to another session once, and one that ends before it started leaves what was left to it. */
+  /** Gives the variables that lead a member's server back into the network it joined in, where the person's environment names none. */
+  variablesInto(member: Member | undefined): Record<string, string> {
+    return member === undefined ? {} : variablesInto(member, this.#handed);
+  }
+
+  /** Gives by what the member is known again that the session's own server says it has joined as. */
+  identityOf({ name, network }: Joined): Identity {
+    return { ...this.#handed, name, network };
+  }
+
+  /** Leaves the member of a session that ends, with the messages that wait for its model, to the new one or the fork that takes its place, since pi saves no session without a message and loads the extension anew for the next, and to itself where a person loads or opens it again; a message goes on to another session once, and one that ends before it started leaves what was left to it. A message to another member than the one the session goes on as stays where it is. */
   leave({ reason, targetSessionFile }: Pick<SessionShutdownEvent, "reason" | "targetSessionFile">, session: SessionRecord, messages: readonly PeerMessage[]): void {
     const own = session.getSessionFile();
     const goesOn = reason === "reload" || (reason === "resume" && targetSessionFile === own);
     if (reason !== "new" && reason !== "fork" && !goesOn) return;
-    const left = this.#leftTo(session) ?? { member: memberOf(session), messages: notHandedOn(messages, session) };
+    const left = this.#leftTo(session) ?? { member: memberOf(session), messages: notHandedOn(this.#toTheMemberOf(session, messages), session) };
     this.#left.delete(own);
     if (!goesOn) this.#noteHandedOn(left.messages);
     this.#left.set(goesOn ? own : targetSessionFile, left);
@@ -93,9 +103,9 @@ export class KeptMember {
   }
 
   /** Keeps whom the session's own server says it has joined as, and at its first such word the card that the call which made it join has named. */
-  hearJoined({ name }: Joined, session: SessionRecord): void {
+  hearJoined(joined: Joined, session: SessionRecord): void {
     const isNews = this.#joinedAs === undefined;
-    this.#joinedAs = { ...this.#handed, name };
+    this.#joinedAs = this.identityOf(joined);
     if (isNews) this.#keepWithTheCardAsked(this.#joinedAs, session);
     else this.#keep(this.#joinedAs, undefined, session);
   }
@@ -121,6 +131,13 @@ export class KeptMember {
     return left !== undefined && "name" in left ? { member: left, messages: [] } : left;
   }
 
+  /** Gives those of the messages that go where the session's member goes, which is nowhere while the person's environment keeps the session from being that member. */
+  #toTheMemberOf(session: SessionRecord, messages: readonly PeerMessage[]): PeerMessage[] {
+    const member = memberOf(session);
+    const isItsOwn = (to: Identity) => member !== undefined && goesOnUnder(this.#handed, member) && isSameMember(to, member);
+    return messages.filter(({ details: { to } }) => to === undefined || isItsOwn(to));
+  }
+
   /** Notes in the session that is left which messages went on. */
   #noteHandedOn(messages: readonly PeerMessage[]): void {
     if (messages.length === 0) return;
@@ -128,8 +145,8 @@ export class KeptMember {
   }
 
   /** Writes the member into pi's file of the session. */
-  #append({ name, card, keyMark }: Member, session: SessionRecord): void {
-    this.#pi.appendEntry(ENTRY_TYPE, { name, card, keyMark, session: session.getSessionId() } satisfies MemberEntry["data"]);
+  #append({ name, card, keyMark, network, invitationMark }: Member, session: SessionRecord): void {
+    this.#pi.appendEntry(ENTRY_TYPE, { name, card, keyMark, session: session.getSessionId(), network, invitationMark } satisfies MemberEntry["data"]);
   }
 }
 
@@ -147,7 +164,7 @@ function notHandedOn(messages: readonly PeerMessage[], session: SessionRecord): 
 
 /** Tells whether two entries of a member would say the same. */
 function isKeptAlike(one: Member, other: Member): boolean {
-  return one.name === other.name && one.card === other.card && one.keyMark === other.keyMark;
+  return one.name === other.name && one.card === other.card && one.keyMark === other.keyMark && one.network === other.network && one.invitationMark === other.invitationMark;
 }
 
 /** Tells what an answer of `join` says, or nothing where it is no answer of the server's, as of a call that was cut. */

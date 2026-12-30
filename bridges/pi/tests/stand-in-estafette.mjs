@@ -39,9 +39,12 @@ function refusalOf(card) {
   }
 }
 
+/** The name of the network this server serves, which it has by none where it was handed an invitation alone. */
+const network = process.env.ESTAFETTE_NETWORK || (process.env.ESTAFETTE_INVITATION ? undefined : (process.env.STAND_IN_ONLY_NETWORK ?? "local"));
+
 /** The line that says whose this server is. */
 function whoseLine() {
-  return lineOf({ mark: process.env.ESTAFETTE_SESSION || undefined, network: "local", ...membership });
+  return lineOf({ mark: process.env.ESTAFETTE_SESSION || undefined, network, ...membership });
 }
 
 /** Tells every client that asked whose this server is, which all do, what it is from now on. */
