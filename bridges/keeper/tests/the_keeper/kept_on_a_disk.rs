@@ -1,7 +1,5 @@
 //! What the keeper says and does where the disk keeps it from a file, or where a file holds what it cannot use, points 5 and 6 of spec/the-program-keeps-no-identity-file.md: each cause and each act in the words that an agent or a person reads, and what works once the act is done.
 
-use std::collections::BTreeMap;
-
 use estafette::keys::render_public_key;
 use iroh::PublicKey;
 
@@ -12,7 +10,7 @@ use crate::programs::KeeperBesideAScript;
 /// The mode of a directory whose owner may list it and reach nothing in it.
 const UNENTERABLE_DIRECTORY_MODE: u32 = 0o600;
 /// The mode of a directory whose owner may reach what is in it and not list it.
-const UNLISTABLE_DIRECTORY_MODE: u32 = 0o300;
+pub(super) const UNLISTABLE_DIRECTORY_MODE: u32 = 0o300;
 /// The mode of a file that everybody reads and its owner alone writes.
 const OPEN_FILE_MODE: u32 = 0o644;
 const CARDS_OF_EVERY_NETWORK_FROM_HOME: &str = ".local/share/estafette/cards";
@@ -48,14 +46,14 @@ impl Checked {
 
 impl Home {
     /// This home with the directory at the path from it made anew at the mode, and every one above it that is missing.
-    fn with_directory(self, from_home: &str, mode: u32) -> Self {
+    pub(super) fn with_directory(self, from_home: &str, mode: u32) -> Self {
         drop(self.held_directory(from_home));
         self.set_mode(from_home, mode);
         self
     }
 
     /// Gives the file or directory at the path from the home the mode.
-    fn set_mode(&self, from_home: &str, mode: u32) {
+    pub(super) fn set_mode(&self, from_home: &str, mode: u32) {
         fs::set_permissions(self.root.join(from_home), Permissions::from_mode(mode)).unwrap();
     }
 
@@ -81,7 +79,7 @@ impl Home {
     }
 
     /// The file of the network `local` among the cards.
-    fn among_the_cards(&self, file_name: &str) -> PathBuf {
+    pub(super) fn among_the_cards(&self, file_name: &str) -> PathBuf {
         self.root.join(CARDS_OF_LOCAL_FROM_HOME).join(file_name)
     }
 
@@ -721,12 +719,16 @@ fn a_member_whose_key_cannot_be_written_leaves_no_file_and_is_made_once_it_can()
     }
 }
 
-/// Requires that the keeper asked for the network, for a new member and for its doctor refuses each with the cause, that whoever asks for a key is told the act too, and that no network's file came.
+/// Requires that the keeper asked for the network and for its doctor refuses each with the cause, and that whoever makes a member or asks for a key is told the act too.
 #[track_caller]
 fn assert_no_network_can_be_told(home: &Home, cause: &str, act: &str) {
-    for words in [&["network"][..], &["create", "ben"], &["doctor"]] {
-        assert_eq!(home.refused(words), format!("{cause}\n"), "{words:?}");
+    for words in ["network", "doctor"] {
+        assert_eq!(home.refused(&[words]), format!("{cause}\n"), "{words}");
     }
+    assert_eq!(
+        home.refused(&["create", "ben"]),
+        format!("{cause}; {act}\n")
+    );
     assert_eq!(
         home.refused(&["key", "anna"]),
         told_of_no_member("anna", &format!("{cause}; {act}"))
@@ -754,48 +756,6 @@ fn networks_that_cannot_be_listed_are_told_of_and_never_taken_for_none() {
     }
 }
 
-#[test]
-fn a_directory_that_takes_no_network_is_named_and_none_is_made() {
-    for (directory, mode, told) in [
-        (
-            NETWORKS_FROM_HOME,
-            UNWRITABLE_DIRECTORY_MODE,
-            format!(
-                "<home>/{NETWORKS_FROM_HOME}/local.owner.key: Permission denied (os error 13)\n"
-            ),
-        ),
-        (
-            NETWORKS_FROM_HOME,
-            OPEN_DIRECTORY_MODE,
-            format!(
-                "cannot create <home>/{NETWORKS_FROM_HOME}: <home>/{NETWORKS_FROM_HOME} already exists and is mode 0755, which grants access to group or other; it must be a directory of yours with no access for group or other: run `chmod 700 '<home>/{NETWORKS_FROM_HOME}'`\n"
-            ),
-        ),
-        (
-            CONFIGURATION_FROM_HOME,
-            UNWRITABLE_DIRECTORY_MODE,
-            "cannot create <home>/.config/estafette: Permission denied (os error 13)\n".to_owned(),
-        ),
-    ] {
-        let home = Home::empty("networks-untaken").with_directory(directory, mode);
-
-        for makes_the_network in [&["network"][..], &["create", "anna"]] {
-            assert_eq!(
-                home.refused(makes_the_network),
-                told,
-                "{directory} at {mode:04o}"
-            );
-        }
-
-        assert_eq!(home.files(), BTreeMap::new());
-        home.set_mode(directory, PRIVATE_DIRECTORY_MODE);
-        assert_eq!(
-            printed_by(&home.keeper(&["network"])),
-            home.told_network("local")
-        );
-    }
-}
-
 /// What the doctor says of the network where none is here and the first cannot be made.
 fn no_first_network(cause_and_act: &str) -> String {
     format!("config\tfail\tno network is here yet, and none can be made: {cause_and_act}")
@@ -809,12 +769,13 @@ fn a_disk_that_takes_no_network_fails_the_doctor_as_it_refuses_each_verb_and_not
     let elsewhere = Home::empty("network-to-hand").with_networks(&["local"]);
     let handed = elsewhere.network_text("local").0;
     let invitation = elsewhere.invitation_to("local");
-    let written_first = format!("<home>/{NETWORKS_FROM_HOME}/local.owner.key");
     for (directory, mode, cause, act) in [
         (
             NETWORKS_FROM_HOME,
             UNWRITABLE_DIRECTORY_MODE,
-            format!("{written_first}: Permission denied (os error 13)"),
+            format!(
+                "cannot write a network in <home>/{NETWORKS_FROM_HOME}: Permission denied (os error 13)"
+            ),
             format!("; let the user of this session write in <home>/{NETWORKS_FROM_HOME}"),
         ),
         (
@@ -843,31 +804,29 @@ fn a_disk_that_takes_no_network_fails_the_doctor_as_it_refuses_each_verb_and_not
             no_first_network(&format!("{cause}{act}")),
             "{case}"
         );
-        for makes_the_network in [&["network"][..], &["create", "anna"]] {
-            assert_eq!(
-                home.refused(makes_the_network),
-                format!("{cause}\n"),
-                "{case}"
-            );
-        }
+        assert_eq!(home.refused(&["network"]), format!("{cause}\n"), "{case}");
+        assert_eq!(
+            home.refused(&["create", "anna"]),
+            format!("{cause}{act}\n"),
+            "{case}"
+        );
         assert_eq!(
             home.refused(&["new-key", "anna"]),
             told_of_no_member("anna", &format!("{cause}{act}")),
             "{case}"
         );
-        let of_its_file = cause.replace("local.owner.key", "local.toml");
         assert_eq!(
             home.without_its_path(&refusal_of(&home.keep_network(handed.as_bytes()))),
-            format!("{of_its_file}\n"),
+            format!("{cause}\n"),
             "{case}"
         );
-        for (typed, told) in [
-            (&["network", "create", "local"][..], &cause),
-            (&["network", "join", &invitation], &of_its_file),
+        for typed in [
+            ["network", "create", "local"],
+            ["network", "join", &invitation],
         ] {
             assert_eq!(
-                home.without_its_path(&line_told_at(1, &home.keeper(typed))),
-                format!("{told}\n"),
+                home.without_its_path(&line_told_at(1, &home.keeper(&typed))),
+                format!("{cause}\n"),
                 "{case}"
             );
         }

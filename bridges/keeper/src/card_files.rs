@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use estafette::clock::MonotonicTime;
-use estafette::dirs::OperatingSystemFilesystem;
+use estafette::dirs::{DirectoryFilesystem, OperatingSystemFilesystem};
 use estafette::handle::Handle;
 use iroh::PublicKey;
 
@@ -13,10 +13,8 @@ use crate::card::Card;
 use crate::card_trial::trial_of_a_card;
 use crate::cards::{
     CardFailure, CardRegistryReader, Listing, SeedSource, card_files_of, card_name_of,
-    create_card_in_registry, listing, make_cards_directory,
-    require_card_can_be_created_in_registry,
+    create_card_in_registry, listing, make_cards_directory, require_name_is_free,
 };
-use crate::disk_look::LookingAlone;
 use crate::in_the_way::{FileTextReader, tells_of_a_closed_directory};
 use crate::kept_directories::KeptDirectories;
 use crate::member_refused::{
@@ -103,18 +101,18 @@ impl CardFiles {
         .map_err(|refusal| self.why_no_member_is_made(name, &refusal))
     }
 
-    /// Refuses the member of the name as `make_card` would, and makes nothing.
+    /// The directory of these cards, whether or not it stands.
+    pub fn cards_directory(&self) -> PathBuf {
+        self.directories.cards_directory(&self.network)
+    }
+
+    /// Refuses the files that stand under the name as `make_card` would, and makes nothing.
     ///
     /// # Errors
-    /// What `make_card` answers of the same disk, but for a key file whose lock another holder keeps.
-    pub fn require_card_can_be_made(&self, name: &Handle) -> Result<(), MemberRefused> {
-        require_card_can_be_created_in_registry(
-            &self.directories,
-            LookingAlone(self.filesystem),
-            &self.network,
-            name,
-        )
-        .map_err(|refusal| self.why_no_member_is_made(name, &refusal))
+    /// What `make_card` answers of the same files.
+    pub fn require_name_is_free(&self, name: &Handle) -> Result<(), MemberRefused> {
+        require_name_is_free(&self.directories, &self.network, name)
+            .map_err(|refusal| self.why_no_member_is_made(name, &refusal))
     }
 
     /// The refusal of a member that was not made: for one that is kept already, for a key that its holder lets go by itself, and for what a person has to end.
@@ -133,13 +131,26 @@ impl CardFiles {
         }
     }
 
-    /// Makes the directory of these cards where it is missing, for the member of the name, and returns it.
+    /// Has the filesystem make the directory of these cards where it is missing, for the member of the name.
     ///
     /// # Errors
     /// `NotMade`, as `make_card` answers where no directory for the card can be made.
-    pub fn directory_made(&self, name: &Handle) -> Result<PathBuf, MemberRefused> {
-        make_cards_directory(&self.directories, &self.filesystem, &self.network)
+    pub fn make_directory(
+        &self,
+        name: &Handle,
+        filesystem: &impl DirectoryFilesystem,
+    ) -> Result<(), MemberRefused> {
+        make_cards_directory(&self.directories, filesystem, &self.network)
             .map_err(|refusal| self.not_made(name, &refusal))
+    }
+
+    /// The refusal of the member of the name that the directory of these cards does not take, for what the system says of it.
+    pub fn untaken(&self, name: &Handle, source: io::Error) -> MemberRefused {
+        let refusal = CardFailure::CardUnwritable {
+            directory: self.cards_directory(),
+            source,
+        };
+        self.not_made(name, &refusal)
     }
 
     /// The refusal of a member that the disk does not take, with the act that ends that.

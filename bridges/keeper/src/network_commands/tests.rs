@@ -164,6 +164,10 @@ impl NetworkFilesystem for ReplacesOnce {
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.filesystem.remove_file(path)
     }
+
+    fn is_a_link(&self, path: &Path) -> bool {
+        self.filesystem.is_a_link(path)
+    }
 }
 
 const RESULT_REFUSAL: &str = "the result is refused";
@@ -267,6 +271,10 @@ impl NetworkFilesystem for OwnerKeyNameTakenAndTemporaryUnremovable {
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.filesystem.remove_file(path)
+    }
+
+    fn is_a_link(&self, path: &Path) -> bool {
+        self.filesystem.is_a_link(path)
     }
 }
 
@@ -383,6 +391,10 @@ impl NetworkFilesystem for ConfigWriteBlockedAfterOwnerKey {
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.filesystem.remove_file(path)
     }
+
+    fn is_a_link(&self, path: &Path) -> bool {
+        self.filesystem.is_a_link(path)
+    }
 }
 
 /// The environment that names the directories of the machine.
@@ -405,16 +417,15 @@ fn run_in(
     clock_reads_seconds: u64,
     result: &mut impl Write,
 ) -> Result<(), NetworkCommandError> {
+    let directories = directories_of_typed(environment_of(machine), filesystem)?;
     run_typed(
-        command,
+        JudgedCommand::of(command, &directories, filesystem)?,
         environment_of(machine),
         MachineAtHand {
-            directories: &directories_of_typed(environment_of(machine), filesystem)?,
+            directories: &directories,
             filesystem,
             fill_from_secure_source: |bytes: &mut [u8; KEY_LEN]| bytes.fill(random_byte),
-            now: UNIX_EPOCH
-                .checked_add(Duration::from_secs(clock_reads_seconds))
-                .unwrap(),
+            now_unix_seconds: clock_reads_seconds,
         },
         result,
         &mut Vec::new(),
@@ -505,6 +516,10 @@ impl NetworkFilesystem for ExistenceTestMissesTheFile {
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.filesystem.remove_file(path)
+    }
+
+    fn is_a_link(&self, path: &Path) -> bool {
+        self.filesystem.is_a_link(path)
     }
 }
 
@@ -757,6 +772,10 @@ impl NetworkFilesystem for SessionStartsOnceTheOwnerKeyIsWritten<'_> {
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.filesystem.remove_file(path)
     }
+
+    fn is_a_link(&self, path: &Path) -> bool {
+        self.filesystem.is_a_link(path)
+    }
 }
 
 #[test]
@@ -947,6 +966,10 @@ impl NetworkFilesystem for TurnTaking<'_> {
             .map(drop)
             .ok_or_else(|| io::ErrorKind::NotFound.into())
     }
+
+    fn is_a_link(&self, _path: &Path) -> bool {
+        false
+    }
 }
 
 /// What one of the two actors does with its view of the files.
@@ -1100,32 +1123,15 @@ fn network_on_one_machine_decision_9_a_session_that_cannot_write_the_networks_fi
 }
 
 #[test]
-fn spec_3_13_a_network_command_is_refused_on_a_clock_before_the_unix_epoch_and_writes_nothing() {
-    let machine = Machine::fresh("clock-before-the-epoch");
-    let environment = |variable: Variable| {
-        matches!(variable.name(), "HOME" | "XDG_RUNTIME_DIR").then(|| machine.root.clone().into())
-    };
-
-    let filesystem = &OperatingSystemFilesystem::of_this_process().unwrap();
-    let refusal = run_typed(
-        &NetworkCommand::Create {
-            network: NETWORK.parse().unwrap(),
-        },
-        environment,
-        MachineAtHand {
-            directories: &directories_of_typed(environment, filesystem).unwrap(),
-            filesystem,
-            fill_from_secure_source: |bytes: &mut [u8; KEY_LEN]| bytes.fill(RANDOM_BYTE),
-            now: UNIX_EPOCH - Duration::from_secs(1),
-        },
-        &mut Vec::new(),
-        &mut Vec::new(),
-    )
-    .unwrap_err();
+fn spec_3_13_a_network_command_is_dated_by_no_clock_before_the_unix_epoch() {
+    let refusal = unix_seconds_at(UNIX_EPOCH - Duration::from_secs(1)).unwrap_err();
 
     assert!(refusal.to_string().starts_with("the system clock reads"));
     assert_eq!(u8::from(refusal.exit_status()), 1);
-    assert!(!machine.root.join(".config/estafette/networks").exists());
+    assert_eq!(
+        unix_seconds_at(UNIX_EPOCH + Duration::from_secs(1)).unwrap(),
+        1
+    );
 }
 
 /// Runs one network command as a person does.
@@ -1354,6 +1360,10 @@ impl NetworkFilesystem for WatchedDisk<'_> {
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.filesystem.remove_file(path)
+    }
+
+    fn is_a_link(&self, path: &Path) -> bool {
+        self.filesystem.is_a_link(path)
     }
 }
 

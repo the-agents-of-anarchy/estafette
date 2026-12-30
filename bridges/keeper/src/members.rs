@@ -1,19 +1,20 @@
 //! The members kept in one network, whose refusals are of a member alone.
 
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use estafette::clock::RuntimeClock;
-use estafette::dirs::OperatingSystemFilesystem;
+use estafette::dirs::{DirectoryFilesystem, OperatingSystemFilesystem};
 use estafette::handle::Handle;
 use iroh::PublicKey;
 use tokio::runtime::Runtime;
 
 use crate::card_files::{CardFiles, MembersUnread};
 use crate::cards::{Listing, SeedSource};
+use crate::free_directory::LockedDirectory;
 use crate::kept_directories::KeptDirectories;
 use crate::member_refused::MemberRefused;
-use crate::place::LockedDirectory;
 use crate::sidecar::HeldSidecar;
 
 /// The members kept in a network, whether or not its file stands.
@@ -35,14 +36,28 @@ impl Members {
         ))
     }
 
-    /// Refuses the member of the name that could not be made here, and makes nothing.
-    pub fn require_can_be_made(&self, name: &Handle) -> Result<(), MemberRefused> {
-        self.0.require_card_can_be_made(name)
+    /// The directory of the members, whether or not it stands.
+    pub fn directory(&self) -> PathBuf {
+        self.0.cards_directory()
     }
 
-    /// Makes the directory of the members where it is missing, for the member of the name, and returns it.
-    pub fn directory_made(&self, name: &Handle) -> Result<PathBuf, MemberRefused> {
-        self.0.directory_made(name)
+    /// Refuses a name that a member has or whose key cannot be completed, and makes nothing.
+    pub fn require_name_is_free(&self, name: &Handle) -> Result<(), MemberRefused> {
+        self.0.require_name_is_free(name)
+    }
+
+    /// Has the filesystem make the directory of the members where it is missing, for the member of the name.
+    pub fn make_directory(
+        &self,
+        name: &Handle,
+        filesystem: &impl DirectoryFilesystem,
+    ) -> Result<(), MemberRefused> {
+        self.0.make_directory(name, filesystem)
+    }
+
+    /// The refusal of the member of the name that this directory does not take, for what the system says of it.
+    pub fn untaken(&self, name: &Handle, source: io::Error) -> MemberRefused {
+        self.0.untaken(name, source)
     }
 
     /// Makes the member of the name while the lock on that directory is held, and tells its public key.

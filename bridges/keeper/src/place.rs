@@ -1,28 +1,27 @@
 //! Where the keeper writes: how keepers that share a disk stay out of each other's way, each waiting for the lock on the one directory it writes in.
 
-use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use estafette::dirs::{
-    DirectoriesError, DirectoryFilesystem, OperatingSystemFilesystem, UnwritableBase,
-    UnwritableBases,
+    DirectoryFilesystem, OperatingSystemFilesystem, UnwritableBase, UnwritableBases,
 };
 use estafette::handle::Handle;
 use estafette::network_told::NetworkTold;
 use iroh::PublicKey;
 
-use crate::disk_look::LookingAlone;
 use crate::doctor::KeptCardsSeen;
+use crate::free_directory::{
+    DirectoryWanted, FreeDirectory, LockedDirectory, Locking, make_private_directory,
+};
 use crate::kept_directories::{EVERY_BASE_NEEDED, KeptDirectories, UnwritableKeptBases};
 use crate::kept_here::{NetworkFound, WorkedOn};
 use crate::members::Members;
 use crate::met::MetMembers;
 use crate::network_commands::{
-    Failure, NetworkCommand, NetworkToServeError, create_network_unless_another_session_does,
-    network_of_this_machine, network_to_join, owner_key, refuse_standing_network,
-    write_first_file_of_network,
+    Failure, JudgedCommand, NetworkToServeError, create_network_unless_another_session_does,
+    network_of_this_machine, owner_key, write_first_file_of_network,
 };
 use crate::network_file::{COMMAND_LOCK_WAIT, NetworkFileError, rewrite};
 use crate::refusal::Refusal;
@@ -44,115 +43,89 @@ const DATA_IS_DONE_WITHOUT: UnwritableBases = UnwritableBases {
     runtime: UnwritableBase::EndsTheCommand,
 };
 
-/// How a directory is locked, made at the edge of the program.
-#[derive(Clone, Copy)]
-pub struct Locking {
-    pub open: fn(&Path) -> io::Result<File>,
-    /// Waits until nobody else holds the lock, or tells that the file system gives none.
-    pub lock: fn(&File) -> io::Result<()>,
-}
-
-/// A directory that no other keeper writes in while the value lives.
-pub struct LockedDirectory {
-    _locked: File,
-}
-
-impl LockedDirectory {
-    /// Waits for the lock on the directory, which stands.
-    fn of(directory: &Path, locking: Locking) -> Result<Self, Refusal> {
-        Self::once_opened(directory, (locking.open)(directory), locking)
-    }
-
-    /// Waits for the lock on the directory, none where it does not stand, and makes nothing.
-    fn if_it_stands(directory: &Path, locking: Locking) -> Result<Option<Self>, Refusal> {
-        match (locking.open)(directory) {
-            Err(absent) if absent.kind() == io::ErrorKind::NotFound => Ok(None),
-            opened => Self::once_opened(directory, opened, locking).map(Some),
-        }
-    }
-
-    /// Waits for the lock on the directory that was opened, or says why it was not.
-    fn once_opened(
-        directory: &Path,
-        opened: io::Result<File>,
-        locking: Locking,
-    ) -> Result<Self, Refusal> {
-        let path = directory.to_owned();
-        let opened = match opened {
-            Ok(opened) => opened,
-            Err(source) => return Err(Refusal::DirectoryUnopened { path, source }),
-        };
-        match (locking.lock)(&opened) {
-            Ok(()) => Ok(Self { _locked: opened }),
-            Err(source) => Err(Refusal::DirectoryUnlocked { path, source }),
-        }
-    }
-}
-
-/// A directory in which the keeper is about to write a file, with the bases that are made before it.
-struct PlaceForAFile<'machine> {
-    file: PathBuf,
-    /// How the file is refused that the directory does not take.
-    file_untaken: fn(PathBuf, io::Error) -> Refusal,
-    directory: PathBuf,
+/// The networks' directory, in which a network of a new name gets its files.
+struct NetworksDirectory<'machine> {
+    path: PathBuf,
     directories: &'machine KeptDirectories,
-    filesystem: OperatingSystemFilesystem,
+    /// What a base that the disk does not take does to the making.
     unwritable: UnwritableKeptBases,
 }
 
-impl<'machine> PlaceForAFile<'machine> {
-    /// The place among the networks for the file that is the first to be written of one.
-    fn among_the_networks(
-        file: PathBuf,
-        directories: &'machine KeptDirectories,
-        filesystem: OperatingSystemFilesystem,
-        unwritable: UnwritableKeptBases,
-    ) -> Self {
+impl<'machine> NetworksDirectory<'machine> {
+    /// That of the directories, each base before it made or done without as is said.
+    fn of(directories: &'machine KeptDirectories, unwritable: UnwritableKeptBases) -> Self {
         Self {
-            file,
-            file_untaken: |path, source| Failure::Io { path, source }.into(),
-            directory: directories.networks_directory(),
+            path: directories.networks_directory(),
             directories,
-            filesystem,
             unwritable,
         }
     }
+}
 
-    /// Refuses the directories and the file that the disk does not take, and makes nothing.
-    fn require_can_be_made(&self) -> Result<(), Refusal> {
-        let looking = LookingAlone(self.filesystem);
-        self.make_directories(&looking)?;
-        looking
-            .require_file_is_taken(&self.file)
-            .map_err(|source| (self.file_untaken)(self.file.clone(), source))
+impl DirectoryWanted for NetworksDirectory<'_> {
+    fn path(&self) -> &Path {
+        &self.path
     }
 
-    /// Makes the directories that are missing, once a look found that the disk takes them all and the file, and waits for the lock on the last.
-    fn made(&self, locking: Locking) -> Result<LockedDirectory, Refusal> {
-        self.require_can_be_made()?;
-        self.make_directories(&self.filesystem)?;
-        LockedDirectory::of(&self.directory, locking)
-    }
-
-    /// Has the filesystem make the bases and the directory, each private to the user.
-    fn make_directories(&self, filesystem: &impl DirectoryFilesystem) -> Result<(), Refusal> {
+    fn make(&self, filesystem: &impl DirectoryFilesystem) -> Result<(), Refusal> {
         self.directories
             .make_bases_where_writable(filesystem, self.unwritable)?;
-        make_private_directory(&self.directory, filesystem)
+        make_private_directory(&self.path, filesystem)
+    }
+
+    fn takes_no_file(&self, source: io::Error) -> Refusal {
+        Refusal::NetworksUnwritable {
+            directory: self.path.clone(),
+            source,
+        }
     }
 }
 
-/// Has the filesystem make the directory private to the user where it is missing, or refuse one that is not.
-fn make_private_directory(
-    directory: &Path,
-    filesystem: &impl DirectoryFilesystem,
-) -> Result<(), Refusal> {
-    Ok(filesystem
-        .create_private_directory(directory)
-        .map_err(|source| DirectoriesError::CreationFailed {
-            path: directory.to_owned(),
+/// The directory of a network's members, in which the one of the name gets its card and its key.
+struct CardsDirectory<'member> {
+    path: PathBuf,
+    members: &'member Members,
+    name: &'member Handle,
+}
+
+impl DirectoryWanted for CardsDirectory<'_> {
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn make(&self, filesystem: &impl DirectoryFilesystem) -> Result<(), Refusal> {
+        Ok(self.members.make_directory(self.name, filesystem)?)
+    }
+
+    fn takes_no_file(&self, source: io::Error) -> Refusal {
+        self.members.untaken(self.name, source).into()
+    }
+}
+
+/// The directory of the members met, in which those of a network have one file.
+struct MetDirectory<'machine> {
+    path: PathBuf,
+    file: &'machine Path,
+    directories: &'machine KeptDirectories,
+}
+
+impl DirectoryWanted for MetDirectory<'_> {
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn make(&self, filesystem: &impl DirectoryFilesystem) -> Result<(), Refusal> {
+        self.directories
+            .make_bases_where_writable(filesystem, WITHOUT_ANY_BASE)?;
+        make_private_directory(&self.path, filesystem)
+    }
+
+    fn takes_no_file(&self, source: io::Error) -> Refusal {
+        Refusal::CardsUnwritten {
+            path: self.file.to_owned(),
             source,
-        })?)
+        }
+    }
 }
 
 /// The one place where the member of a name is made: the cards of a settled network, in whose directory no other keeper writes meanwhile.
@@ -163,25 +136,31 @@ pub struct PlaceForAMember<'name> {
 }
 
 impl<'name> PlaceForAMember<'name> {
-    /// Refuses first what the disk does not take, so that nothing is left of a member that is not made, then makes the cards' directory and the network where none is here, and waits for the lock last.
+    /// Looks for all that the member and, where none is here, the network need of the disk, and then alone makes the network and the cards' directory; where another network came meanwhile, the member is made in that one.
     pub fn on(
-        worked_on: WorkedOn,
+        worked_on: &WorkedOn,
         name: &'name Handle,
         machine: &Machine,
     ) -> Result<Self, Refusal> {
         let members = members_of(worked_on.network(), machine);
-        members.require_can_be_made(name)?;
+        let cards = FreeDirectory::looked_for(
+            CardsDirectory {
+                path: members.directory(),
+                members: &members,
+                name,
+            },
+            machine.filesystem,
+            machine.locking,
+            || Ok(members.require_name_is_free(name)?),
+        )?;
         if matches!(worked_on, WorkedOn::NoneYet) {
-            require_first_network_can_be_made(machine)?;
+            let network = FirstNetwork::looked_for(machine, machine.locking)?.made()?;
+            if network != worked_on.network() {
+                drop(cards);
+                return Self::on(&WorkedOn::Standing(network), name, machine);
+            }
         }
-        members.directory_made(name)?;
-        let network = match worked_on {
-            WorkedOn::Standing(network) => network,
-            WorkedOn::InvitedOnly(invited) => invited.network,
-            WorkedOn::NoneYet => network_made(machine)?,
-        };
-        let members = members_of(network, machine);
-        let alone = LockedDirectory::of(&members.directory_made(name)?, machine.locking)?;
+        let alone = cards.made()?;
         Ok(Self {
             name,
             members,
@@ -206,27 +185,45 @@ pub fn members_of(network: Handle, machine: &Machine) -> Members {
     )
 }
 
-/// The network `local`, made here, or the one that came before the lock did.
-pub fn network_made(machine: &Machine) -> Result<Handle, Refusal> {
-    require_first_network_can_be_made(machine)?;
-    let _alone = place_for_the_first_network(machine).made(machine.locking)?;
-    if let Some(came) = network_of_this_machine(&machine.directories, &machine.filesystem)? {
-        return Ok(came);
-    }
-    let network = Handle::local_network();
-    create_network_unless_another_session_does(
-        &network,
-        &machine.directories,
-        &machine.filesystem,
-        |seed| (machine.fill_seed)(seed),
-    )
-    .map_err(NetworkToServeError::from)?;
-    Ok(network)
+/// The network `local` of a machine that has none, which a look found that it can have.
+pub struct FirstNetwork<'machine> {
+    networks: FreeDirectory<NetworksDirectory<'machine>>,
+    machine: &'machine Machine,
 }
 
-/// Refuses the network `local` where the disk takes none or an owner key left alone here is none, and makes nothing.
-pub fn require_first_network_can_be_made(machine: &Machine) -> Result<(), Refusal> {
-    place_for_the_first_network(machine).require_can_be_made()?;
+impl<'machine> FirstNetwork<'machine> {
+    /// Refuses the network where the disk takes none or an owner key left alone here is none, and makes nothing.
+    pub fn looked_for(machine: &'machine Machine, locking: Locking) -> Result<Self, Refusal> {
+        let networks = FreeDirectory::looked_for(
+            NetworksDirectory::of(&machine.directories, WITHOUT_A_DATA_BASE),
+            machine.filesystem,
+            locking,
+            || require_a_lone_owner_key_is_one(machine),
+        )?;
+        Ok(Self { networks, machine })
+    }
+
+    /// Makes the network, or tells of the one that came before the lock did.
+    pub fn made(self) -> Result<Handle, Refusal> {
+        let Self { networks, machine } = self;
+        let _alone = networks.made()?;
+        if let Some(came) = network_of_this_machine(&machine.directories, &machine.filesystem)? {
+            return Ok(came);
+        }
+        let network = Handle::local_network();
+        create_network_unless_another_session_does(
+            &network,
+            &machine.directories,
+            &machine.filesystem,
+            |seed| (machine.fill_seed)(seed),
+        )
+        .map_err(NetworkToServeError::from)?;
+        Ok(network)
+    }
+}
+
+/// Refuses what stands as the owner key of the network `local` and is none.
+fn require_a_lone_owner_key_is_one(machine: &Machine) -> Result<(), Refusal> {
     match owner_key(
         &Handle::local_network(),
         &machine.directories,
@@ -237,42 +234,35 @@ pub fn require_first_network_can_be_made(machine: &Machine) -> Result<(), Refusa
     }
 }
 
-/// The place for the network `local`, whose owner key is written first.
-fn place_for_the_first_network(machine: &Machine) -> PlaceForAFile<'_> {
-    let directories = &machine.directories;
-    PlaceForAFile::among_the_networks(
-        directories.owner_key_file(&Handle::local_network()),
-        directories,
-        machine.filesystem,
-        WITHOUT_A_DATA_BASE,
-    )
-}
-
 /// Merges the handed network with the file of the one worked on, or of one that came before the lock did, writes `local` where none is here, whatever name the text has for it, and refuses a text of another network than one that stands.
 pub fn keep_network(
     worked_on: WorkedOn,
     handed: &NetworkTold,
     machine: &Machine,
 ) -> Result<(), Refusal> {
+    let now = (machine.wall_clock)()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_before| Refusal::ClockBeforeUnixEpoch)?
+        .as_secs();
     let directories = &machine.directories;
     let (standing, _alone) = match worked_on {
-        WorkedOn::Standing(network) => {
-            let networks = directories.networks_directory();
-            make_private_directory(&networks, &machine.filesystem)?;
-            (
-                Some(network),
-                LockedDirectory::of(&networks, machine.locking)?,
-            )
-        }
+        WorkedOn::Standing(network) => (
+            Some(network),
+            LockedDirectory::of_a_private_one(
+                &directories.networks_directory(),
+                machine.filesystem,
+                machine.locking,
+            )?,
+        ),
         WorkedOn::InvitedOnly(invited) => return Err(Refusal::InvitedAndNotHere(invited)),
         WorkedOn::NoneYet => {
-            let alone = PlaceForAFile::among_the_networks(
-                directories.network_config_file(&Handle::local_network()),
-                directories,
+            let alone = FreeDirectory::looked_for(
+                NetworksDirectory::of(directories, WITHOUT_A_DATA_BASE),
                 machine.filesystem,
-                WITHOUT_A_DATA_BASE,
-            )
-            .made(machine.locking)?;
+                machine.locking,
+                || Ok(()),
+            )?
+            .made()?;
             (
                 network_of_this_machine(directories, &machine.filesystem)?,
                 alone,
@@ -287,10 +277,6 @@ pub fn keep_network(
         None => Handle::local_network(),
     };
     let file = directories.network_config_file(&network);
-    let now = (machine.wall_clock)()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_before| Refusal::ClockBeforeUnixEpoch)?
-        .as_secs();
     #[expect(
         clippy::disallowed_methods,
         reason = "this is the one place where a network's file is written, by the files handed in"
@@ -321,15 +307,17 @@ pub fn keep_network(
 /// Lays the handed members beside those met on the network, in a file that takes the place of the one before whole.
 pub fn keep_cards(network: &Handle, handed: &MetMembers, machine: &Machine) -> Result<(), Refusal> {
     let file = machine.directories.met_members_file(network);
-    let _alone = PlaceForAFile {
-        file: file.clone(),
-        file_untaken: |path, source| Refusal::CardsUnwritten { path, source },
-        directory: machine.directories.met_directory(),
-        directories: &machine.directories,
-        filesystem: machine.filesystem,
-        unwritable: WITHOUT_ANY_BASE,
-    }
-    .made(machine.locking)?;
+    let _alone = FreeDirectory::looked_for(
+        MetDirectory {
+            path: machine.directories.met_directory(),
+            file: &file,
+            directories: &machine.directories,
+        },
+        machine.filesystem,
+        machine.locking,
+        || lines_kept_in(&file, machine.open).map(drop),
+    )?
+    .made()?;
     let members = lines_kept_in(&file, machine.open)?.members.with(handed);
     (machine.replace_whole)(&file, &members.text())
         .map_err(|source| Refusal::CardsUnwritten { path: file, source })
@@ -363,43 +351,41 @@ pub fn cards_seen_alone<'found>(
     }
 }
 
-/// Waits until no keeper writes a network's file, for a command that writes one, and for none where the command writes none or needs a file whose directory does not stand; a network that cannot be made or joined is refused before any directory is made for it.
+/// Waits until no keeper writes a network's file, for a command that writes one, the directory being made for a network that is new here, and for none where the command writes none or needs a file whose directory does not stand.
 pub fn networks_alone_for(
-    command: &NetworkCommand,
+    command: &JudgedCommand<'_>,
     directories: &KeptDirectories,
     filesystem: OperatingSystemFilesystem,
     locking: Locking,
 ) -> Result<Option<LockedDirectory>, Refusal> {
-    let first_written = match command {
-        NetworkCommand::Create { network } => {
-            refuse_standing_network(network, directories, &filesystem)?;
-            directories.owner_key_file(network)
+    match command {
+        JudgedCommand::Create(_) | JudgedCommand::Join(_) => FreeDirectory::looked_for(
+            NetworksDirectory::of(directories, EVERY_BASE_NEEDED),
+            filesystem,
+            locking,
+            || Ok(()),
+        )?
+        .made()
+        .map(Some),
+        JudgedCommand::AddHost { .. } | JudgedCommand::PrepareHost { .. } => {
+            LockedDirectory::if_it_stands(&directories.networks_directory(), locking)
         }
-        NetworkCommand::Join { invitation } => {
-            network_to_join(invitation, directories, &filesystem)?.config_file
-        }
-        NetworkCommand::AddHost { .. } | NetworkCommand::PrepareHost { .. } => {
-            return LockedDirectory::if_it_stands(&directories.networks_directory(), locking);
-        }
-        NetworkCommand::ShowInvitation { .. }
-        | NetworkCommand::ShowOwnerKey { .. }
-        | NetworkCommand::Certify { .. } => return Ok(None),
-    };
-    PlaceForAFile::among_the_networks(first_written, directories, filesystem, EVERY_BASE_NEEDED)
-        .made(locking)
-        .map(Some)
+        JudgedCommand::ShowInvitation { .. }
+        | JudgedCommand::ShowOwnerKey { .. }
+        | JudgedCommand::Certify { .. } => Ok(None),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
     use std::ffi::OsString;
-    use std::fs::TryLockError;
+    use std::fs::{File, TryLockError};
     use std::sync::Arc;
-    use std::time::SystemTime;
+    use std::time::{Duration, SystemTime};
 
     use crate::kept_here::NetworkNamed;
-    use crate::network_commands::directories_of_typed;
+    use crate::network_commands::{NetworkCommand, directories_of_typed};
     use crate::sidecar::create_card;
     use estafette::clock::RuntimeClock;
     use estafette::crypto::KEY_LEN;
@@ -587,7 +573,8 @@ mod tests {
         }));
         assert_eq!(scratch.files(), Vec::<PathBuf>::new());
         scratch.machine.locking = LOCKS_OF_THE_SYSTEM;
-        assert!(network_made(&scratch.machine).is_ok());
+        let first = FirstNetwork::looked_for(&scratch.machine, LOCKS_OF_THE_SYSTEM);
+        assert!(first.and_then(FirstNetwork::made).is_ok());
         let file = directories.network_config_file(&Handle::local_network());
         let handed = NetworkTold::of_text(&file, &std::fs::read_to_string(&file).unwrap()).unwrap();
         scratch.machine.locking = NO_LOCKS;
@@ -613,6 +600,21 @@ mod tests {
     }
 
     #[test]
+    fn a_text_is_kept_by_no_clock_before_the_unix_epoch_and_no_directory_is_made_for_it() {
+        let elsewhere = ScratchMachine::empty("ek-clock-from");
+        let (made, told) = elsewhere.answered(&Errand::Work(Work::Network));
+        assert!(made.is_ok());
+        let handed = NetworkTold::of_text(Path::new("a test's network"), &told).unwrap();
+        let mut scratch = ScratchMachine::empty("ek-clock");
+        scratch.machine.wall_clock = || UNIX_EPOCH - Duration::from_secs(1);
+
+        let (kept, _printed) = scratch.answered(&Errand::Work(Work::KeepNetwork(handed)));
+
+        assert!(kept.is_err_and(|refusal| matches!(refusal, Refusal::ClockBeforeUnixEpoch)));
+        assert!(!scratch.machine.directories.networks_directory().exists());
+    }
+
+    #[test]
     fn a_first_network_is_typed_under_the_lock_though_the_directory_of_the_networks_is_missing() {
         let home = fresh_root_for_a_socket("ek-first").unwrap();
         let filesystem = OperatingSystemFilesystem::of_this_process().unwrap();
@@ -621,7 +623,9 @@ mod tests {
             network: Handle::local_network(),
         };
 
-        let alone = networks_alone_for(&create, &directories, filesystem, LOCKS_OF_THE_SYSTEM);
+        let judged = JudgedCommand::of(&create, &directories, &filesystem).unwrap();
+
+        let alone = networks_alone_for(&judged, &directories, filesystem, LOCKS_OF_THE_SYSTEM);
 
         assert!(alone.is_ok_and(|alone| {
             let beside = File::open(directories.networks_directory()).unwrap();

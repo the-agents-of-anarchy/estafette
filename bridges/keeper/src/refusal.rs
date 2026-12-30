@@ -19,7 +19,7 @@ use estafette_trace::MisplacedSecretLine;
 use crate::card_files::MembersUnread;
 use crate::in_the_way::{FileTextReader, told_with_its_act};
 use crate::invited::InvitationNotTaken;
-use crate::kept_directories::KeptDirectoriesError;
+use crate::kept_directories::{KeptDirectoriesError, network_config_file_name};
 use crate::kept_here::InvitedAndNotHere;
 use crate::member_refused::{MemberRefused, kept_from_a_member_message};
 use crate::network_commands::{Failure, NetworkToServeError};
@@ -34,7 +34,9 @@ const NAME_TO_TYPE: &str = "'<name>'";
 pub enum Reader {
     /// The agent whose session asked for the key of the member, which can end nothing of what stands in the way and tells its person.
     AgentOf(Handle),
-    /// A person who typed the verb, or the program that asked it.
+    /// A person who makes a member, or their script: told the cause with what ends it, as the doctor tells it.
+    WhoeverMakesAMember,
+    /// A person who typed another verb, or the program that asked it.
     WhoeverAsked,
 }
 
@@ -54,6 +56,11 @@ pub enum Refusal {
     NetworkNotSettled(NetworkToServeError),
     NetworkFile(NetworkFileError),
     MembersUnreadable(MembersUnread),
+    /// The networks' directory takes no file of a new network.
+    NetworksUnwritable {
+        directory: PathBuf,
+        source: io::Error,
+    },
     /// The text handed to be kept is of another network than the one here.
     OfAnotherNetwork(Handle),
     /// An invitation names the network, and the verb needs its file, which is not here.
@@ -100,6 +107,11 @@ impl fmt::Display for Refusal {
             Self::NetworkNotSettled(source) => write!(formatter, "{source}"),
             Self::NetworkFile(source) => write!(formatter, "{source}"),
             Self::MembersUnreadable(source) => source.fmt(formatter),
+            Self::NetworksUnwritable { directory, source } => write!(
+                formatter,
+                "cannot write a network in {}: {source}",
+                directory.display()
+            ),
             Self::OfAnotherNetwork(network) => write!(
                 formatter,
                 "The text on the standard input is of another network than `{}` here, so it was not kept.",
@@ -148,8 +160,11 @@ impl Refusal {
         match reader {
             Reader::AgentOf(member) if !self.is_told_as_it_stands() => kept_from_a_member_message(
                 member,
-                &disk.map_or_else(|| self.to_string(), |disk| self.with_its_act(disk)),
+                &disk.map_or_else(|| self.to_string(), |disk| self.told_to_an_agent(disk)),
             ),
+            Reader::WhoeverMakesAMember => {
+                disk.map_or_else(|| self.to_string(), |disk| self.with_its_act(disk))
+            }
             Reader::AgentOf(_) | Reader::WhoeverAsked => self.to_string(),
         }
     }
@@ -162,6 +177,15 @@ impl Refusal {
         )
     }
 
+    /// The cause in an agent's words, which name what is given to its server and not to a verb.
+    fn told_to_an_agent(&self, disk: &impl FileTextReader) -> String {
+        if let Self::NetworkNotSettled(source) = self {
+            source.told_to_an_agent(disk)
+        } else {
+            self.with_its_act(disk)
+        }
+    }
+
     /// What stands in the way, with what a person does to end it.
     pub fn with_its_act(&self, disk: &impl FileTextReader) -> String {
         match self {
@@ -171,6 +195,10 @@ impl Refusal {
                 path,
                 source,
             })) if !is_unsafe_directory(source) => told_with_its_act(self, path, source, disk),
+            Self::NetworksUnwritable { directory, source } => {
+                let to_be_made = directory.join(network_config_file_name(&Handle::local_network()));
+                told_with_its_act(self, &to_be_made, source, disk)
+            }
             Self::MisplacedSecretLine(_)
             | Self::NetworkMisnamed(_)
             | Self::ProcessUser(_)
@@ -209,6 +237,7 @@ impl Refusal {
             | Self::NetworkNotSettled(_)
             | Self::NetworkFile(_)
             | Self::MembersUnreadable(_)
+            | Self::NetworksUnwritable { .. }
             | Self::OfAnotherNetwork(_)
             | Self::InvitedAndNotHere(_)
             | Self::DirectoryUnopened { .. }

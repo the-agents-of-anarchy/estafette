@@ -17,7 +17,6 @@ use estafette_private_entry::{
 use iroh::PublicKey;
 
 use crate::card::{Card, CardInvalid, CardUnusable};
-use crate::disk_look::LookingAlone;
 use crate::in_the_way::FileTextReader;
 use crate::kept_directories::{CARD_EXTENSION, KeptDirectories};
 use crate::member_refused::CardsKeptAway;
@@ -236,21 +235,18 @@ pub fn create_card_in_registry(
     write_new_card(&place, filesystem, name, seed)
 }
 
-/// Refuses what `create_card_in_registry` would refuse of the directories and of the files that stand in them, and makes nothing.
+/// Refuses what `create_card_in_registry` would refuse of the files that stand under the name, and makes nothing.
 ///
 /// # Errors
 ///
 /// Fails as the creation of the card would.
-pub fn require_card_can_be_created_in_registry(
+pub fn require_name_is_free(
     directories: &KeptDirectories,
-    looking: LookingAlone,
     network: &Handle,
     name: &Handle,
 ) -> Result<(), CardFailure> {
     let place = CardPlace::of_the_name(directories, network, name);
-    place.directories.make(&looking)?;
     require_a_card_can_be_created(&place.card_file, &place.key_file)
-        .and_then(|()| Ok(looking.require_file_is_taken(&place.key_file)?))
         .map_err(|failure| place.failure_of(failure))
 }
 
@@ -311,7 +307,7 @@ impl CardDirectories {
     }
 }
 
-/// Makes the cards directory of the network as the making of a card does, and returns it.
+/// Makes the cards directory of the network as the making of a card does.
 ///
 /// # Errors
 ///
@@ -320,10 +316,8 @@ pub fn make_cards_directory(
     directories: &KeptDirectories,
     filesystem: &(impl DirectoryFilesystem + ?Sized),
     network: &Handle,
-) -> Result<PathBuf, CardFailure> {
-    let needed = CardDirectories::of(directories, network, Path::to_path_buf);
-    needed.make(filesystem)?;
-    Ok(needed.cards.named)
+) -> Result<(), CardFailure> {
+    CardDirectories::of(directories, network, Path::to_path_buf).make(filesystem)
 }
 
 /// Where a new card is written: the directories it needs, and its two files in the cards directory.

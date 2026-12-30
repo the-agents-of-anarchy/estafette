@@ -15,7 +15,7 @@ use crate::name_in_use::NAME_IN_USE;
 use crate::programs::KeeperBesideAScript;
 
 /// The network of every row that has a name of its own; beside it stands `local`, which no such row may touch.
-const OFFICE: &str = "office";
+pub(super) const OFFICE: &str = "office";
 /// What stands for the name of the network in the paths of a row.
 const NETWORK_WORKED_ON: &str = "<network>";
 const NETWORKS_FILE: &str = ".config/estafette/networks/<network>.toml";
@@ -28,7 +28,7 @@ const LEARNED_HOST_SEED: u8 = 9;
 
 /// What a verb does in one column of the table.
 #[derive(Debug, Clone, Copy)]
-enum Does {
+pub(super) enum Does {
     /// It answers for the network, and these files alone come or change.
     Changing(&'static [&'static str]),
     /// It refuses, and nothing changes.
@@ -47,15 +47,15 @@ enum Column {
 }
 
 /// One verb with what it does in each column of the table but the last, in which every verb refuses.
-struct Row {
-    words: &'static [&'static str],
+pub(super) struct Row {
+    pub(super) words: &'static [&'static str],
     standing: Does,
-    invited_only: Does,
+    pub(super) invited_only: Does,
     none_yet: Does,
 }
 
 /// The table of point 6.
-const TABLE: [Row; 10] = [
+pub(super) const TABLE: [Row; 10] = [
     Row {
         words: &["network"],
         standing: Does::Changing(&[]),
@@ -201,7 +201,7 @@ impl Home {
     }
 
     /// The output of the keeper asked the words, a verb that keeps a text being handed one of its kind.
-    fn asked(&self, words: &[&str], network_text: &[u8]) -> Output {
+    pub(super) fn asked(&self, words: &[&str], network_text: &[u8]) -> Output {
         match words {
             ["keep-network"] => self.keep_network(network_text),
             ["keep-cards"] => self.keep_cards(card_line(3, 3).as_bytes()),
@@ -321,40 +321,6 @@ fn each_verb_does_in_each_column_of_the_table_what_the_table_says_and_changes_no
                     assert!(told.contains(network), "{case}: {told}");
                 }
             }
-        }
-    }
-}
-
-#[test]
-fn a_verb_that_the_table_refuses_leaves_an_empty_disk_empty() {
-    let programs = KeeperBesideAScript::that_finds_no_fault();
-    let networks = TwoNetworks::furnished();
-    let handed = networks.home.network_text(OFFICE).0;
-    let invited = (INVITATION_VARIABLE, networks.invitation);
-    let named = (NETWORK_VARIABLE, OFFICE.to_owned());
-    for (variables, is_invited) in [
-        (vec![invited.clone()], true),
-        (vec![invited, named.clone()], true),
-        (vec![named], false),
-    ] {
-        for row in &TABLE {
-            if is_invited && matches!(row.invited_only, Does::Changing(_)) {
-                continue;
-            }
-            let mut home = Home::empty("refused-on-nothing");
-            home.variables.clone_from(&variables);
-
-            let ended = if row.words == ["doctor"] {
-                home.command(&programs.keeper, row.words)
-                    .output_within(COMMAND_ENDS_WITHIN)
-                    .unwrap()
-            } else {
-                home.asked(row.words, handed.as_bytes())
-            };
-
-            let case = format!("{:?}, invited: {is_invited}", row.words);
-            assert_eq!(ended.status.code(), Some(REFUSED), "{case}");
-            assert_eq!(home.paths_with_modes(), [], "{case}");
         }
     }
 }
@@ -900,7 +866,7 @@ fn each_verb_waits_for_the_lock_on_the_directory_it_writes_in_and_for_no_other()
 }
 
 #[test]
-fn a_first_member_holds_no_lock_on_the_networks_while_it_waits_for_the_one_on_the_cards() {
+fn a_first_member_waits_for_the_lock_on_the_cards_before_anything_of_its_network_is_made() {
     for makes_a_member in MAKING_A_MEMBER {
         let home = Home::empty("locks-in-turn");
         let cards = home.held_directory(CARDS_OF_LOCAL_FROM_HOME);
@@ -908,8 +874,7 @@ fn a_first_member_holds_no_lock_on_the_networks_while_it_waits_for_the_one_on_th
         drop(making.stdin.take());
         wait_until_it_waits_for_the_lock(&mut making, CARDS_OF_LOCAL_FROM_HOME);
 
-        let networks = File::open(home.root.join(NETWORKS_FROM_HOME)).unwrap();
-        networks.try_lock().unwrap();
+        assert!(!home.root.join(CONFIGURATION_FROM_HOME).exists());
 
         drop(cards);
         printed_by(&wait_with_output_within(making, COMMAND_ENDS_WITHIN).unwrap());

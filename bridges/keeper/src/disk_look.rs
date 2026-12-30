@@ -31,17 +31,16 @@ impl DirectoryFilesystem for LookingAlone {
 }
 
 impl LookingAlone {
-    /// Refuses a file that its standing directory does not take, one whose directory is missing being told of by the look at that.
+    /// Refuses a standing directory that takes no entry, a missing one being told of by the look at its making.
     ///
     /// # Errors
     ///
     /// Fails with what the system says of a directory in which the user may make no entry.
-    pub fn require_file_is_taken(self, file: &Path) -> io::Result<()> {
-        match file.parent() {
-            Some(directory) if !self.0.nothing_stands_at(directory) => {
-                require_takes_an_entry(directory)
-            }
-            Some(_) | None => Ok(()),
+    pub fn require_an_entry_is_taken_in(self, directory: &Path) -> io::Result<()> {
+        if self.0.nothing_stands_at(directory) {
+            Ok(())
+        } else {
+            require_takes_an_entry(directory)
         }
     }
 }

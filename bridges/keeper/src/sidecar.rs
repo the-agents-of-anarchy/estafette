@@ -225,7 +225,7 @@ fn create_card_removing_files_with(
 ) -> Result<PublicKey, CreationError> {
     require_directory_of(card_path)?;
     let sidecar_directory = require_directory_of(sidecar_path)?;
-    refuse_existing_card(card_path)?;
+    refuse_taken_name(card_path)?;
     let standing_key =
         key_to_keep_at(sidecar_path).map_err(|refusal| CreationError::StandingKeyUnusable {
             path: sidecar_path.to_path_buf(),
@@ -280,19 +280,27 @@ fn key_to_keep_at(sidecar_path: &Path) -> Result<Option<SecretKey>, SidecarError
 /// Refuses what a creation of the card would refuse of the files that stand at its two paths, changing nothing.
 ///
 /// # Errors
-/// `AlreadyExists` for a card that exists; `StandingKeyUnusable` for a key file without its card that a creation would leave as it is.
+/// `AlreadyExists` for a name that is taken, by a link to nothing too; `StandingKeyUnusable` for a key file without its card that a creation would leave as it is, one that holds no key while another holder keeps its lock among them.
 pub fn require_a_card_can_be_created(
     card_path: &Path,
     sidecar_path: &Path,
 ) -> Result<(), CreationError> {
-    refuse_existing_card(card_path)?;
-    match require_a_card_can_complete(sidecar_path) {
-        Ok(()) | Err(SidecarError::Invalid(InvalidSidecar::Missing)) => Ok(()),
-        Err(refusal) => Err(CreationError::StandingKeyUnusable {
+    refuse_taken_name(card_path)?;
+    let standing_key = match open_regular_sidecar(sidecar_path) {
+        Err(SidecarError::Invalid(InvalidSidecar::Missing)) => {
+            return refuse_taken_name(sidecar_path);
+        }
+        opened => opened,
+    };
+    standing_key
+        .and_then(|mut file| match key_without_a_card(&mut file)? {
+            Some(_kept) => Ok(()),
+            None => Ok(file.try_lock()?),
+        })
+        .map_err(|refusal| CreationError::StandingKeyUnusable {
             path: sidecar_path.to_path_buf(),
             refusal,
-        }),
-    }
+        })
 }
 
 /// Judges the file of a key whose card does not exist, changing nothing: a card can be made for it where it holds its key alone, or no key at all.
@@ -348,14 +356,14 @@ fn failed_creation(
     }
 }
 
-/// Refuses a card path that already holds an entry.
-fn refuse_existing_card(card_path: &Path) -> Result<(), CreationError> {
-    if card_path.try_exists()? {
-        Err(CreationError::AlreadyExists {
-            path: card_path.to_path_buf(),
-        })
-    } else {
-        Ok(())
+/// Refuses a path that already holds an entry, a link to nothing among them.
+fn refuse_taken_name(path: &Path) -> Result<(), CreationError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Err(CreationError::AlreadyExists {
+            path: path.to_path_buf(),
+        }),
+        Err(absent) if absent.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(failure) => Err(failure.into()),
     }
 }
 

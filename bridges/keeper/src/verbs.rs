@@ -21,6 +21,7 @@ use tokio::runtime::Runtime;
 
 use crate::cards::SeedSource;
 use crate::doctor::run_on_what_the_keeper_keeps;
+use crate::free_directory::Locking;
 use crate::in_the_way::FileTextReader;
 use crate::kept_directories::KeptDirectories;
 use crate::kept_here::{NetworkFound, NetworkNamed, WorkedOn, network_found};
@@ -31,8 +32,7 @@ use crate::network_file::{
     LEARNED_HOST_EXPIRY_DAYS, NetworkFileError, network_in_text, require_keys_are_keys,
 };
 use crate::place::{
-    Locking, PlaceForAMember, cards_seen_alone, keep_cards, keep_network, members_of, network_made,
-    require_first_network_can_be_made,
+    FirstNetwork, PlaceForAMember, cards_seen_alone, keep_cards, keep_network, members_of,
 };
 use crate::refusal::{Reader, Refusal};
 
@@ -138,8 +138,8 @@ impl Verb {
             | Self::Cards
             | Self::KeepCards
             | Self::List
-            | Self::Create { .. }
             | Self::Doctor => Reader::WhoeverAsked,
+            Self::Create { .. } => Reader::WhoeverMakesAMember,
         }
     }
 
@@ -255,7 +255,7 @@ fn do_work(
             hand_out(name, &members, machine, input, output)
         }
         Work::NewKey(name) => {
-            let (_public_key, members) = PlaceForAMember::on(worked_on, name, machine)?.made()?;
+            let (_public_key, members) = PlaceForAMember::on(&worked_on, name, machine)?.made()?;
             hand_out(name, &members, machine, input, output)
         }
         Work::Network => print(&network_text(worked_on, machine)?, output),
@@ -285,7 +285,7 @@ fn do_work(
             Ok(())
         }
         Work::Create(name) => {
-            let (public_key, _members) = PlaceForAMember::on(worked_on, name, machine)?.made()?;
+            let (public_key, _members) = PlaceForAMember::on(&worked_on, name, machine)?.made()?;
             print(&public_key_line(&public_key), output)
         }
     }
@@ -300,7 +300,7 @@ fn checked(
     let checking = run_on_what_the_keeper_keeps(
         &machine.named,
         cards_seen_alone(found, machine),
-        || require_first_network_can_be_made(machine),
+        || FirstNetwork::looked_for(machine, machine.locking.waiting_for_nobody()).map(drop),
         &machine.directories,
         &machine.filesystem,
         &machine.clock,
@@ -404,7 +404,7 @@ fn network_text(worked_on: WorkedOn, machine: &Machine) -> Result<String, Refusa
     let network = match worked_on {
         WorkedOn::Standing(network) => network,
         WorkedOn::InvitedOnly(invited) => return Err(Refusal::InvitedAndNotHere(invited)),
-        WorkedOn::NoneYet => network_made(machine)?,
+        WorkedOn::NoneYet => FirstNetwork::looked_for(machine, machine.locking)?.made()?,
     };
     let file = machine.directories.network_config_file(&network);
     let text = machine

@@ -31,12 +31,14 @@ use estafette_trace::{
 use iroh::SecretKey;
 use tokio::runtime::Builder;
 
+use crate::free_directory::Locking;
 use crate::kept_directories::{KeeperFilesystem, KeptDirectories};
 use crate::kept_here::NetworkNamed;
 use crate::network_commands::{
-    MachineAtHand, NetworkCommand, NetworkCommandError, directories_of_typed, run_typed,
+    JudgedCommand, MachineAtHand, NetworkCommand, NetworkCommandError, directories_of_typed,
+    run_typed, unix_seconds_at,
 };
-use crate::place::{Locking, WITHOUT_A_DATA_BASE, networks_alone_for};
+use crate::place::{WITHOUT_A_DATA_BASE, networks_alone_for};
 use crate::refusal::{Reader, Refusal, STREAM_BROKEN};
 use crate::run::{CommandTyped, NotRun, ProgramsHere, commands_of_a_keeper};
 use crate::verbs::{Answered, Errand, Machine, Verb, Work, answer};
@@ -68,6 +70,7 @@ mod doctor;
 #[cfg(test)]
 #[path = "../../../core/tests/common/fifo_with_no_writer.rs"]
 mod fifo_with_no_writer;
+mod free_directory;
 #[cfg(test)]
 #[path = "../../../core/tests/common/fresh_directory.rs"]
 mod fresh_directory;
@@ -360,20 +363,22 @@ fn run_typed_network_command(
     let refused = |refusal: NetworkCommandError| (refusal.to_string(), refusal.exit_status());
     let directories =
         directories_of_typed(environment, &MakingNoDirectory(filesystem)).map_err(refused)?;
-    let _alone = networks_alone_for(command, &directories, filesystem, locking_of_this_system())
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the clock is read here and its reading handed in"
+    )]
+    let now_unix_seconds = unix_seconds_at(SystemTime::now()).map_err(refused)?;
+    let judged = JudgedCommand::of(command, &directories, &filesystem).map_err(refused)?;
+    let _alone = networks_alone_for(&judged, &directories, filesystem, locking_of_this_system())
         .map_err(|refusal| (refusal.to_string(), ExitStatus::Failure))?;
     run_typed(
-        command,
+        judged,
         environment,
         MachineAtHand {
             directories: &directories,
             filesystem: &filesystem,
             fill_from_secure_source: fill_with_secure_random_bytes,
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "the clock is read here and its reading handed in"
-            )]
-            now: SystemTime::now(),
+            now_unix_seconds,
         },
         &mut io::stdout(),
         &mut io::stderr(),

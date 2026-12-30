@@ -192,6 +192,9 @@ pub trait NetworkFilesystem: DirectoryFilesystem + StandingNetworkFiles {
     ///
     /// Fails with the operating system's error when the file cannot be removed.
     fn remove_file(&self, path: &Path) -> io::Result<()>;
+
+    /// Whether a link stands at the path, which takes its name also where it leads to nothing.
+    fn is_a_link(&self, path: &Path) -> bool;
 }
 
 impl NetworkFilesystem for OperatingSystemFilesystem {
@@ -205,6 +208,11 @@ impl NetworkFilesystem for OperatingSystemFilesystem {
     /// Removes the file with `fs::remove_file`.
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         fs::remove_file(path)
+    }
+
+    /// Looks at the link itself with `Path::is_symlink`.
+    fn is_a_link(&self, path: &Path) -> bool {
+        path.is_symlink()
     }
 }
 
@@ -293,6 +301,10 @@ pub enum Failure {
     OwnerKeyOfAnotherNetwork {
         network: Handle,
         origin: OwnerKeyOrigin,
+    },
+    /// The name of the owner key file is that of a link whose file is not there.
+    OwnerKeyLinkedToNothing {
+        path: PathBuf,
     },
     Handed(HandedRefused),
     OwnerKeyUnreadable {
@@ -435,6 +447,11 @@ impl fmt::Display for Failure {
                 network.as_str(),
                 origin.act()
             ),
+            Self::OwnerKeyLinkedToNothing { path } => write!(
+                formatter,
+                "{} is a link to a file that is not there: put that file back, or move the link to another place",
+                path.display()
+            ),
             Self::OwnerKeyUnreadable { path, source } => {
                 write!(
                     formatter,
@@ -554,7 +571,73 @@ pub struct MachineAtHand<'machine, Filesystem, FillFromSecureSource> {
     pub directories: &'machine KeptDirectories,
     pub filesystem: &'machine Filesystem,
     pub fill_from_secure_source: FillFromSecureSource,
-    pub now: SystemTime,
+    pub now_unix_seconds: u64,
+}
+
+/// What the clock reads in seconds since the Unix epoch, which every command is dated by.
+///
+/// # Errors
+///
+/// Returns [`NetworkCommandError`] for a clock that reads a time before it.
+pub fn unix_seconds_at(now: SystemTime) -> Result<u64, NetworkCommandError> {
+    now.duration_since(UNIX_EPOCH)
+        .map(|since| since.as_secs())
+        .map_err(|_before_epoch| NetworkCommandError(Failure::ClockBeforeUnixEpoch))
+}
+
+/// A command whose new names a look found free, the only way to its running.
+pub enum JudgedCommand<'typed> {
+    Create(NetworkToCreate<'typed>),
+    Join(NetworkToJoin),
+    AddHost {
+        network: &'typed Handle,
+        host_line: &'typed HostAddr,
+    },
+    ShowInvitation {
+        network: &'typed Handle,
+    },
+    ShowOwnerKey {
+        network: &'typed Handle,
+    },
+    PrepareHost {
+        network: &'typed Handle,
+        domain: &'typed RelayDomain,
+    },
+    Certify {
+        network: &'typed Handle,
+        host_line: &'typed HostAddr,
+    },
+}
+
+impl<'typed> JudgedCommand<'typed> {
+    /// Refuses a network to create or to join whose name is taken here, and makes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NetworkCommandError`] naming what stands under the name.
+    pub fn of(
+        command: &'typed NetworkCommand,
+        directories: &KeptDirectories,
+        filesystem: &impl NetworkFilesystem,
+    ) -> Result<Self, NetworkCommandError> {
+        Ok(match command {
+            NetworkCommand::Create { network } => Self::Create(
+                NetworkToCreate::looked_for(network, directories, filesystem)
+                    .map_err(NetworkCommandError)?,
+            ),
+            NetworkCommand::Join { invitation } => Self::Join(
+                NetworkToJoin::looked_for(invitation, directories, filesystem)
+                    .map_err(NetworkCommandError)?,
+            ),
+            NetworkCommand::AddHost { network, host_line } => Self::AddHost { network, host_line },
+            NetworkCommand::ShowInvitation { network } => Self::ShowInvitation { network },
+            NetworkCommand::ShowOwnerKey { network } => Self::ShowOwnerKey { network },
+            NetworkCommand::PrepareHost { network, domain } => {
+                Self::PrepareHost { network, domain }
+            }
+            NetworkCommand::Certify { network, host_line } => Self::Certify { network, host_line },
+        })
+    }
 }
 
 /// The directories that a typed network command works in, as the environment names them and as the filesystem makes or judges them.
@@ -576,16 +659,12 @@ pub fn directories_of_typed(
 ///
 /// Returns [`NetworkCommandError`] naming what the operator must change.
 pub fn run_typed(
-    command: &NetworkCommand,
+    command: JudgedCommand<'_>,
     environment: impl Fn(Variable) -> Option<OsString>,
     machine: MachineAtHand<'_, impl NetworkFilesystem, impl FnMut(&mut [u8; KEY_LEN])>,
     result: &mut impl Write,
     record: &mut impl Write,
 ) -> Result<(), NetworkCommandError> {
-    let now = machine
-        .now
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_before_epoch| NetworkCommandError(Failure::ClockBeforeUnixEpoch))?;
     run_command(
         command,
         &NetworkSources {
@@ -594,7 +673,7 @@ pub fn run_typed(
         },
         machine.filesystem,
         machine.fill_from_secure_source,
-        now.as_secs(),
+        machine.now_unix_seconds,
         result,
         record,
     )
@@ -623,15 +702,23 @@ pub enum NetworkToServeError {
 impl NetworkToServeError {
     /// The refusal of the keeper to a session, with what a person does to end it.
     #[must_use]
-    pub fn with_its_act(&self, filesystem: &impl FileTextReader) -> String {
+    pub fn told_to_an_agent(&self, filesystem: &impl FileTextReader) -> String {
         match self {
             Self::NameNeeded(networks) => format!(
                 "several networks are kept and none is named `{LOCAL_NETWORK}`: {}; start this server with {} set to the name of one of them",
                 names_of(networks),
                 Variable::Network
             ),
+            Self::Failed(_) | Self::Invitation(_) => self.with_its_act(filesystem),
+        }
+    }
+
+    /// The refusal with what a person does to end it where a directory is in the way.
+    #[must_use]
+    pub fn with_its_act(&self, filesystem: &impl FileTextReader) -> String {
+        match self {
             Self::Failed(NetworkCommandError(failure)) => failure.with_its_act(filesystem),
-            Self::Invitation(_) => self.to_string(),
+            Self::NameNeeded(_) | Self::Invitation(_) => self.to_string(),
         }
     }
 }
@@ -808,7 +895,7 @@ fn network_configured_by(path: &Path, directories: &KeptDirectories) -> Option<H
 
 /// Runs one network command, writing its result to `result` and its run record to `record`.
 fn run_command(
-    command: &NetworkCommand,
+    command: JudgedCommand<'_>,
     sources: &NetworkSources<'_>,
     filesystem: &impl NetworkFilesystem,
     fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
@@ -818,11 +905,11 @@ fn run_command(
 ) -> Result<(), Failure> {
     let directories = sources.directories;
     match command {
-        NetworkCommand::Create { network } => {
-            create_network(network, directories, filesystem, fill_from_secure_source)?;
-            write_network_created_line(record, network)
+        JudgedCommand::Create(to_create) => {
+            create_network(&to_create, directories, filesystem, fill_from_secure_source)?;
+            write_network_created_line(record, to_create.network)
         }
-        NetworkCommand::AddHost { network, host_line } => add_host(
+        JudgedCommand::AddHost { network, host_line } => add_host(
             network,
             host_line,
             directories,
@@ -830,19 +917,17 @@ fn run_command(
             now_unix_seconds,
             record,
         ),
-        NetworkCommand::ShowInvitation { network } => {
+        JudgedCommand::ShowInvitation { network } => {
             show_invitation(network, directories, filesystem, result)
         }
-        NetworkCommand::ShowOwnerKey { network } => {
+        JudgedCommand::ShowOwnerKey { network } => {
             show_owner_key(network, directories, filesystem, result, record)
         }
-        NetworkCommand::Certify { network, host_line } => {
+        JudgedCommand::Certify { network, host_line } => {
             certify_host(network, host_line, directories, filesystem, result)
         }
-        NetworkCommand::Join { invitation } => {
-            join_network(invitation, sources, filesystem, record)
-        }
-        NetworkCommand::PrepareHost { network, domain } => {
+        JudgedCommand::Join(to_join) => join_network(&to_join, sources, filesystem, record),
+        JudgedCommand::PrepareHost { network, domain } => {
             let (setup, added) = add_prepared_host(
                 network,
                 domain,
@@ -858,16 +943,44 @@ fn run_command(
     }
 }
 
+/// A network whose name no file here has, neither its own nor its owner key.
+pub struct NetworkToCreate<'typed> {
+    network: &'typed Handle,
+}
+
+impl<'typed> NetworkToCreate<'typed> {
+    /// Refuses the name where the network's file stands, or its owner key alone, and makes nothing.
+    fn looked_for(
+        network: &'typed Handle,
+        directories: &KeptDirectories,
+        filesystem: &impl NetworkFilesystem,
+    ) -> Result<Self, Failure> {
+        refuse_existing_network(
+            filesystem,
+            network,
+            &directories.network_config_file(network),
+        )?;
+        let owner_key_file = directories.owner_key_file(network);
+        if filesystem
+            .path_exists(&owner_key_file)
+            .map_err(io_failure(&owner_key_file))?
+        {
+            return Err(owner_key_alone(network, owner_key_file));
+        }
+        refuse_a_link_to_no_owner_key(owner_key_file, filesystem)?;
+        Ok(Self { network })
+    }
+}
+
 /// Creates the owner key and the configuration of a new network, removing the owner key when the configuration cannot be written, unless a session completed the network with it.
 fn create_network(
-    network: &Handle,
+    NetworkToCreate { network }: &NetworkToCreate<'_>,
     directories: &KeptDirectories,
     filesystem: &impl NetworkFilesystem,
     mut fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
 ) -> Result<(), Failure> {
     let config_file = directories.network_config_file(network);
     let owner_key_file = directories.owner_key_file(network);
-    refuse_existing_network(filesystem, network, &config_file)?;
     create_parent_directory(filesystem, &config_file)?;
     let owner = generate_secret_key(&mut fill_from_secure_source);
     match write_owner_key(network, &owner, directories, filesystem)? {
@@ -1022,14 +1135,14 @@ fn remove_owner_key(
     }
 }
 
-/// Refuses a configuration file that exists, as a network that already exists.
+/// Refuses a name of a configuration file that is taken, by a link to nothing too, as a network that already exists.
 fn refuse_existing_network(
     filesystem: &impl NetworkFilesystem,
     network: &Handle,
     path: &Path,
 ) -> Result<(), Failure> {
     let exists = filesystem.path_exists(path).map_err(io_failure(path))?;
-    if exists {
+    if exists || filesystem.is_a_link(path) {
         Err(Failure::NetworkAlreadyExists {
             network: network.clone(),
             standing: StandingFile::Configuration(path.to_owned()),
@@ -1040,23 +1153,15 @@ fn refuse_existing_network(
     }
 }
 
-/// Refuses to make a network of which a file stands here, its own or its owner key alone.
-pub fn refuse_standing_network(
-    network: &Handle,
-    directories: &KeptDirectories,
+/// Refuses the name of an owner key file under which nothing is read, where a link has it.
+fn refuse_a_link_to_no_owner_key(
+    owner_key_file: PathBuf,
     filesystem: &impl NetworkFilesystem,
 ) -> Result<(), Failure> {
-    refuse_existing_network(
-        filesystem,
-        network,
-        &directories.network_config_file(network),
-    )?;
-    let owner_key_file = directories.owner_key_file(network);
-    let owner_key_stands = filesystem
-        .path_exists(&owner_key_file)
-        .map_err(io_failure(&owner_key_file))?;
-    if owner_key_stands {
-        Err(owner_key_alone(network, owner_key_file))
+    if filesystem.is_a_link(&owner_key_file) {
+        Err(Failure::OwnerKeyLinkedToNothing {
+            path: owner_key_file,
+        })
     } else {
         Ok(())
     }
@@ -1114,66 +1219,58 @@ pub fn io_failure(path: &Path) -> impl FnOnce(io::Error) -> Failure {
     }
 }
 
-/// The network that an invitation joins here, with the file it gets.
+/// The network that an invitation joins here, whose name no file here has.
 pub struct NetworkToJoin {
     network: Handle,
     config: NetworkConfig,
-    pub config_file: PathBuf,
+    /// Whether it is another than `local` and `local` is configured here, which a command for which nobody names a network then works on.
+    stands_beside_local: bool,
 }
 
-/// The network of the invitation, refused where one of its name already exists here and where nobody can join by the invitation.
-pub fn network_to_join(
-    invitation: &Invitation,
-    directories: &KeptDirectories,
-    filesystem: &impl NetworkFilesystem,
-) -> Result<NetworkToJoin, Failure> {
-    let network = invited_network(invitation)?;
-    let config_file = directories.network_config_file(&network);
-    refuse_existing_network(filesystem, &network, &config_file)?;
-    let config = configuration_of_invitation(invitation)?;
-    config.validate(Path::new(THE_INVITATION))?;
-    Ok(NetworkToJoin {
+impl NetworkToJoin {
+    /// The network of the invitation, refused where one of its name already exists here and where nobody can join by the invitation.
+    fn looked_for(
+        invitation: &Invitation,
+        directories: &KeptDirectories,
+        filesystem: &impl NetworkFilesystem,
+    ) -> Result<Self, Failure> {
+        let network = invited_network(invitation)?;
+        let config_file = directories.network_config_file(&network);
+        refuse_existing_network(filesystem, &network, &config_file)?;
+        let config = configuration_of_invitation(invitation)?;
+        config.validate(Path::new(THE_INVITATION))?;
+        let local = Handle::local_network();
+        let local_config_file = directories.network_config_file(&local);
+        let stands_beside_local = network != local
+            && filesystem
+                .path_exists(&local_config_file)
+                .map_err(io_failure(&local_config_file))?;
+        Ok(Self {
+            network,
+            config,
+            stands_beside_local,
+        })
+    }
+}
+
+/// Writes the configuration of the invitation's network and tells where a session for which nobody names a network goes on serving `local`.
+fn join_network(
+    NetworkToJoin {
         network,
         config,
-        config_file,
-    })
-}
-
-/// Writes the configuration of the invitation's network, refusing a network that already exists, and tells where a session for which nobody names a network goes on serving `local`.
-fn join_network(
-    invitation: &Invitation,
+        stands_beside_local,
+    }: &NetworkToJoin,
     sources: &NetworkSources<'_>,
     filesystem: &impl NetworkFilesystem,
     record: &mut impl Write,
 ) -> Result<(), Failure> {
-    let directories = sources.directories;
-    let NetworkToJoin {
-        network,
-        config,
-        config_file,
-    } = network_to_join(invitation, directories, filesystem)?;
-    let is_local_served_without_a_name = sources.handed.invitation.is_none()
-        && stands_beside_local(&network, directories, filesystem)?;
-    write_new_network_file(&network, &config, &config_file, filesystem)?;
-    if is_local_served_without_a_name {
-        write_joined_beside_local_line(record, &network)
+    let config_file = sources.directories.network_config_file(network);
+    write_new_network_file(network, config, &config_file, filesystem)?;
+    if *stands_beside_local && sources.handed.invitation.is_none() {
+        write_joined_beside_local_line(record, network)
     } else {
         Ok(())
     }
-}
-
-/// Whether the network is another than `local` and `local` is configured here, which a command for which nobody names a network then works on.
-fn stands_beside_local(
-    network: &Handle,
-    directories: &KeptDirectories,
-    filesystem: &impl NetworkFilesystem,
-) -> Result<bool, Failure> {
-    let local = Handle::local_network();
-    let local_config_file = directories.network_config_file(&local);
-    Ok(*network != local
-        && filesystem
-            .path_exists(&local_config_file)
-            .map_err(io_failure(&local_config_file))?)
 }
 
 /// Writes the line telling that a session for which nobody names a network does not serve the joined network and how to serve it.
@@ -1198,8 +1295,8 @@ fn write_new_network_file(
     config_file: &Path,
     filesystem: &impl NetworkFilesystem,
 ) -> Result<(), Failure> {
-    create_parent_directory(filesystem, config_file)?;
     let text = config.validated_text(config_file)?;
+    create_parent_directory(filesystem, config_file)?;
     write_new_owner_only_file(
         filesystem,
         network,
@@ -1411,22 +1508,23 @@ fn certify_host(
     writeln!(result, "{}", render_host_certificate(&certificate)).map_err(Failure::Output)
 }
 
-/// The network's owner key from its file, refusing a machine that holds none and a file that holds no key.
+/// The network's owner key from its file, refusing a machine that holds none, a link to nothing and a file that holds no key.
 pub fn owner_key(
     network: &Handle,
     directories: &KeptDirectories,
     filesystem: &impl NetworkFilesystem,
 ) -> Result<SecretKey, Failure> {
     let owner_key_file = directories.owner_key_file(network);
-    let owner_key_text =
-        filesystem
-            .read_text(&owner_key_file)
-            .map_err(|source| match source.kind() {
-                io::ErrorKind::NotFound => Failure::NoOwnerKey {
-                    network: network.clone(),
-                },
-                _ => io_failure(&owner_key_file)(source),
-            })?;
+    let owner_key_text = match filesystem.read_text(&owner_key_file) {
+        Ok(text) => text,
+        Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
+            refuse_a_link_to_no_owner_key(owner_key_file, filesystem)?;
+            return Err(Failure::NoOwnerKey {
+                network: network.clone(),
+            });
+        }
+        Err(source) => return Err(io_failure(&owner_key_file)(source)),
+    };
     parse_secret_key(&owner_key_text).map_err(|source| Failure::OwnerKeyUnreadable {
         path: owner_key_file,
         source,
