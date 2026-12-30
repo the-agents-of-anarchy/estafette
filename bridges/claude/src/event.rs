@@ -1,6 +1,5 @@
 use std::io;
 use std::num::NonZeroU64;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use estafette_bridge_claude::discover::{BinarySocket, Pid};
@@ -51,7 +50,6 @@ bridge_event_names! {
     UsageRefused => "process.usage_refused",
     AlreadyServed => "process.already_served",
     CommandFailed => "process.command_failed",
-    ConfigDirectoryNotMade => "process.config_directory_not_made",
     TraceNotStarted => "process.trace_not_started",
     TraceNotDrained => "process.trace_not_drained",
     TraceNotCut => "process.trace_not_cut",
@@ -109,8 +107,6 @@ pub enum BridgeEvent {
     AlreadyServed { bridge_pid: Pid, harness_pid: Pid },
     /// The command ended in failure, stated for whoever ran it.
     CommandFailed(CommandError),
-    /// The configuration directory could not be made, which the bridge goes on without.
-    ConfigDirectoryNotMade { path: PathBuf, source: io::Error },
     /// The debug trace could not start, which the bridge goes on without.
     TraceNotStarted(TraceRefused),
     /// The writer of the events file did not report within the drain bound at the stop that it took every queued line.
@@ -170,7 +166,6 @@ impl BridgeEvent {
             Self::UsageRefused => BridgeEventName::UsageRefused,
             Self::AlreadyServed { .. } => BridgeEventName::AlreadyServed,
             Self::CommandFailed(_) => BridgeEventName::CommandFailed,
-            Self::ConfigDirectoryNotMade { .. } => BridgeEventName::ConfigDirectoryNotMade,
             Self::TraceNotStarted(_) => BridgeEventName::TraceNotStarted,
             Self::TraceNotDrained { .. } => BridgeEventName::TraceNotDrained,
             Self::TraceNotCut(_) => BridgeEventName::TraceNotCut,
@@ -238,7 +233,6 @@ impl BridgeEvent {
             Self::UsageRefused
             | Self::Alive
             | Self::CommandFailed(_)
-            | Self::ConfigDirectoryNotMade { .. }
             | Self::TraceNotStarted(_)
             | Self::TraceNotDrained { .. }
             | Self::TraceNotCut(_)
@@ -266,10 +260,6 @@ impl BridgeEvent {
                 "bridge {bridge_pid} already serves process {harness_pid}"
             )),
             Self::CommandFailed(error) => Some(error.to_string()),
-            Self::ConfigDirectoryNotMade { path, source } => Some(format!(
-                "no configuration directory is made: cannot create {}: {source}; the bridge serves without it",
-                path.display()
-            )),
             Self::TraceNotStarted(refused) => Some(format!(
                 "no debug trace is written: {}; once that is put right, the next start writes one",
                 refused.cause()
@@ -327,13 +317,12 @@ mod tests {
 
     const SPEC_FORMAT_VERSION: u64 = 3;
     const SPEC_DROPPED_LINE_NAME: &str = "dropped";
-    const PINNED_EVENT_NAMES: [&str; 23] = [
+    const PINNED_EVENT_NAMES: [&str; 22] = [
         "process.started",
         "process.alive",
         "process.usage_refused",
         "process.already_served",
         "process.command_failed",
-        "process.config_directory_not_made",
         "process.trace_not_started",
         "process.trace_not_drained",
         "process.trace_not_cut",

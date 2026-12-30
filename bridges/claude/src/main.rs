@@ -35,17 +35,14 @@ use estafette_bridge_claude::owned_entry::{
 use estafette_bridge_claude::peer_process::PeerProcess;
 use estafette_bridge_claude::whose::Whose;
 
-use estafette_private_entry::{
-    EntryFacts, ProcessUserUnknown, forbid_core_dumps, is_unsafe_directory, process_user_id,
-};
+use estafette_private_entry::{EntryFacts, ProcessUserUnknown, forbid_core_dumps, process_user_id};
 use estafette_trace::{
     BaseDirectoryUnresolvable, BoundsInHelpUnits, CLAUDE_CONFIG_DIRECTORY_VARIABLE,
-    CONFIG_HOME_VARIABLE, DEBUG_FLAG_SUMMARY, HOME_VARIABLE, INSIDE_CLAUDE_CODE_VARIABLE,
-    MESSAGING_SOCKET_VARIABLE, MESSAGING_TOKEN_VARIABLE, MisplacedSecretLine, PRODUCT_NAME,
-    Program, ROLLED_OVER_TRACE_SUFFIX, RUN_ID_BYTES, RUNTIME_DIRECTORY_VARIABLE,
-    TEMPORARY_DIRECTORY_VARIABLE, TraceBounds, TraceClocks, TraceDirectory, TraceEffects,
-    TraceRefused, Tracing, Variable, events_trace_file_name, non_empty_variable, process_variable,
-    require_no_misplaced_secret_line, run_name_pattern, xdg_base_directory,
+    DEBUG_FLAG_SUMMARY, HOME_VARIABLE, INSIDE_CLAUDE_CODE_VARIABLE, MESSAGING_SOCKET_VARIABLE,
+    MESSAGING_TOKEN_VARIABLE, MisplacedSecretLine, Program, ROLLED_OVER_TRACE_SUFFIX, RUN_ID_BYTES,
+    RUNTIME_DIRECTORY_VARIABLE, TEMPORARY_DIRECTORY_VARIABLE, TraceBounds, TraceClocks,
+    TraceDirectory, TraceEffects, TraceRefused, Tracing, Variable, events_trace_file_name,
+    non_empty_variable, process_variable, require_no_misplaced_secret_line, run_name_pattern,
 };
 
 use crate::debug_trace::{DebugTrace, TraceInputs, judge_trace_directories};
@@ -82,7 +79,6 @@ const SECURE_RANDOM_DEVICE: &str = "/dev/urandom";
 const EXIT_FAILURE: u8 = 1;
 const EXIT_USAGE: u8 = 2;
 const EXIT_CHECK_FAILED: u8 = 3;
-const CONFIG_HOME_UNDER_HOME: &str = ".config";
 const SYSTEM_TEMPORARY_DIRECTORY: &str = "/tmp";
 const CLAUDE_DIRECTORY: &str = ".claude";
 const SETTINGS_FILE: &str = "settings.json";
@@ -183,7 +179,6 @@ struct Environment {
     messaging_token: Option<String>,
     inside_claude_code: bool,
     home: Option<PathBuf>,
-    xdg_config_home: Option<PathBuf>,
     claude_config_dir: Option<PathBuf>,
     xdg_runtime_dir: Option<PathBuf>,
     temporary_dir: PathBuf,
@@ -229,7 +224,6 @@ fn read_environment() -> Environment {
         inside_claude_code: non_empty_variable(&process_variable, INSIDE_CLAUDE_CODE_VARIABLE)
             .is_some(),
         home: non_empty_variable(&process_variable, HOME_VARIABLE),
-        xdg_config_home: non_empty_variable(&process_variable, CONFIG_HOME_VARIABLE),
         claude_config_dir: non_empty_variable(&process_variable, CLAUDE_CONFIG_DIRECTORY_VARIABLE),
         xdg_runtime_dir: non_empty_variable(&process_variable, RUNTIME_DIRECTORY_VARIABLE),
         temporary_dir: non_empty_variable(&process_variable, TEMPORARY_DIRECTORY_VARIABLE)
@@ -244,8 +238,6 @@ fn read_environment() -> Environment {
 enum CommandError {
     SecretLineMisplaced(MisplacedSecretLine),
     MissingVariable(Variable),
-    ConfigBaseUnresolvable(BaseDirectoryUnresolvable),
-    ConfigDirectoryCreationFailed { path: PathBuf, source: io::Error },
     ProcessUserUnknown(ProcessUserUnknown),
     WorkingDirectoryUnreadable(io::Error),
     ReportUnwritable(io::Error),
@@ -266,10 +258,6 @@ impl fmt::Display for CommandError {
         match self {
             Self::SecretLineMisplaced(refused) => refused.fmt(formatter),
             Self::MissingVariable(name) => write!(formatter, "{name} is not set"),
-            Self::ConfigBaseUnresolvable(source) => source.fmt(formatter),
-            Self::ConfigDirectoryCreationFailed { path, source } => {
-                write!(formatter, "cannot create {}: {source}", path.display())
-            }
             Self::ProcessUserUnknown(source) => source.fmt(formatter),
             Self::WorkingDirectoryUnreadable(source) => {
                 write!(formatter, "cannot read the working directory: {source}")
@@ -390,39 +378,6 @@ impl Files for OperatingSystemFiles {
     fn write_text_atomically(&self, path: &Path, text: &str) -> io::Result<()> {
         write_state_file(self.user_id, path, text)
     }
-}
-
-/// Names the config directory the way core resolves it, from the config base variable or else the home directory.
-fn core_config_directory(
-    xdg_config_home: Option<&Path>,
-    home: Option<&Path>,
-) -> Result<PathBuf, CommandError> {
-    xdg_base_directory(
-        &|variable| match variable {
-            CONFIG_HOME_VARIABLE => xdg_config_home.map(|path| path.as_os_str().to_owned()),
-            HOME_VARIABLE => home.map(|path| path.as_os_str().to_owned()),
-            _ => None,
-        },
-        CONFIG_HOME_VARIABLE,
-        CONFIG_HOME_UNDER_HOME,
-    )
-    .map(|base| base.join(PRODUCT_NAME))
-    .map_err(CommandError::ConfigBaseUnresolvable)
-}
-
-/// Hands the config directory to `prepare_private_directory`, which creates it for a bridge as core does, so one started before core's first run finds it, and only judges it for the doctor.
-fn prepare_config_directory(
-    xdg_config_home: Option<&Path>,
-    home: Option<&Path>,
-    prepare_private_directory: impl FnOnce(&Path) -> io::Result<()>,
-) -> Result<(), CommandError> {
-    let config_directory = core_config_directory(xdg_config_home, home)?;
-    prepare_private_directory(&config_directory).map_err(|source| {
-        CommandError::ConfigDirectoryCreationFailed {
-            path: config_directory,
-            source,
-        }
-    })
 }
 
 /// Names the runtime directory inputs, taking the user id from the user the process runs as.
@@ -699,18 +654,6 @@ fn bridge_effects<F: Files>(
     record: RunRecord,
 ) -> Result<ProductionBridgeEffects<F>, CommandError> {
     let (socket, session_token) = environment.session_access()?;
-    match prepare_config_directory(
-        environment.xdg_config_home.as_deref(),
-        environment.home.as_deref(),
-        |directory| files.create_private_directory(directory),
-    ) {
-        Err(CommandError::ConfigDirectoryCreationFailed { path, source })
-            if !is_unsafe_directory(&source) =>
-        {
-            record(BridgeEvent::ConfigDirectoryNotMade { path, source });
-        }
-        made => made?,
-    }
     let started = environment.started;
     Ok(BridgeEffects {
         own_pid: environment.own_pid,
@@ -1036,11 +979,6 @@ fn judge_directories_of_a_bridge(
     judge_trace_directories(tracing, read_variable, &|directory| {
         files.refuse_unsafe_directory(directory)
     })?;
-    prepare_config_directory(
-        environment.xdg_config_home.as_deref(),
-        environment.home.as_deref(),
-        |directory| files.refuse_unsafe_directory(directory),
-    )?;
     require_usable_runtime_directory(&environment.runtime_inputs(files.user_id()), |directory| {
         files.entry_facts(directory)
     })
@@ -1509,7 +1447,6 @@ mod tests {
             messaging_token: None,
             inside_claude_code: false,
             home: None,
-            xdg_config_home: None,
             claude_config_dir: None,
             xdg_runtime_dir: None,
             temporary_dir: PathBuf::from("/tmp"),
@@ -2071,91 +2008,14 @@ mod tests {
     }
 
     #[test]
-    fn spec_3_3_the_runtime_directory_user_id_is_the_user_the_process_runs_as_whatever_directory_core_resolves()
-     {
-        let with_config_base = Environment {
-            xdg_config_home: Some(PathBuf::from("/cfg")),
-            home: Some(PathBuf::from("/home/ana")),
-            ..bare_environment()
-        };
-        let under_home = Environment {
-            home: Some(PathBuf::from("/home/ana")),
-            ..bare_environment()
-        };
-        for environment in [with_config_base, under_home] {
-            assert_eq!(
-                runtime_user_id_for(environment),
-                Ok(USER_THE_PROCESS_RUNS_AS)
-            );
-        }
-    }
-
-    #[test]
-    fn spec_3_3_without_xdg_config_home_and_home_the_bridge_refuses_with_the_message_core_gives() {
+    fn spec_3_3_the_runtime_directory_user_id_is_the_user_the_process_runs_as() {
         assert_eq!(
             runtime_user_id_for(bare_environment()),
-            Err("XDG_CONFIG_HOME and HOME are both unset or empty: set one of them".to_owned())
+            Ok(USER_THE_PROCESS_RUNS_AS)
         );
     }
 
-    const CORE_PRIVATE_DIRECTORY_MODE: u32 = 0o700;
     const HARNESS_PID: Pid = Pid(100);
-
-    #[test]
-    fn spec_3_3_a_bridge_starting_before_core_creates_the_missing_config_directory_as_core_does() {
-        let scratch = scratch_directory("config-creation");
-        let config_directory = scratch.join("missing-base").join(PRODUCT_NAME);
-        let environment = Environment {
-            messaging_socket: Some(PathBuf::from("/tmp/session.sock")),
-            messaging_token: Some("token".to_owned()),
-            xdg_config_home: Some(scratch.join("missing-base")),
-            ..bare_environment()
-        };
-        let effects = bridge_effects(
-            &environment,
-            OperatingSystemFiles::of_this_process().unwrap(),
-            silent_record(),
-        )
-        .unwrap_or_else(|error| panic!("the bridge refused to start: {error}"));
-        let metadata = fs::metadata(&config_directory).expect("config directory created");
-        assert_eq!(
-            metadata.permissions().mode() & 0o777,
-            CORE_PRIVATE_DIRECTORY_MODE
-        );
-        assert_eq!(effects.runtime_inputs.user_id, metadata.uid());
-        crate::remove_scratch::remove_scratch(&scratch).expect("cleanup");
-    }
-
-    #[test]
-    fn session_from_what_it_is_handed_decision_3_a_config_directory_the_disk_cannot_take_is_told_once_and_gone_without()
-     {
-        let environment = Environment {
-            messaging_socket: Some(PathBuf::from("/tmp/session.sock")),
-            messaging_token: Some("token".to_owned()),
-            xdg_config_home: Some(PathBuf::from("/cfg")),
-            ..bare_environment()
-        };
-        let mut files = StandInFiles::default();
-        files.creation_failures.insert(
-            PathBuf::from("/cfg/estafette"),
-            io::ErrorKind::PermissionDenied,
-        );
-        let told: Arc<Mutex<Vec<String>>> = Arc::default();
-        let record: RunRecord = {
-            let told = Arc::clone(&told);
-            Arc::new(move |event| lock(&told).extend(event.run_record_line()))
-        };
-
-        let effects = bridge_effects(&environment, files, record).unwrap();
-
-        assert_eq!(effects.session_token, "token");
-        assert_eq!(
-            *lock(&told),
-            [
-                "no configuration directory is made: cannot create /cfg/estafette: permission denied; the bridge serves without it"
-            ]
-        );
-    }
 
     #[test]
     fn spec_3_12_a_bridge_with_the_socket_but_no_token_names_the_token_variable() {
@@ -3063,7 +2923,6 @@ mod tests {
         user: Option<u32>,
         entries: Arc<Mutex<BTreeMap<PathBuf, EntryFacts>>>,
         entry_failures: Mutex<BTreeMap<PathBuf, io::ErrorKind>>,
-        creation_failures: BTreeMap<PathBuf, io::ErrorKind>,
         created: Mutex<Vec<PathBuf>>,
         /// The pids that the sockets of the runtime directory are named for, or why it cannot be read, at each look and from the last one on.
         socket_listings: Mutex<VecDeque<Result<Vec<u32>, io::ErrorKind>>>,
@@ -3127,9 +2986,6 @@ mod tests {
         }
 
         fn create_private_directory(&self, path: &Path) -> io::Result<()> {
-            if let Some(kind) = self.creation_failures.get(path) {
-                return Err(io::Error::from(*kind));
-            }
             lock(&self.created).push(path.to_owned());
             Ok(())
         }
@@ -3312,7 +3168,6 @@ mod tests {
                 messaging_token: Some("token".to_owned()),
                 inside_claude_code: true,
                 home: self.home.clone(),
-                xdg_config_home: Some(self.root.join("config")),
                 xdg_runtime_dir: Some(self.root.join("run")),
                 ..bare_environment()
             }
@@ -3322,12 +3177,11 @@ mod tests {
             (variable.name() == DATA_HOME_VARIABLE).then(|| self.root.join("data").into_os_string())
         }
 
-        fn directories_a_bridge_checks(&self) -> [PathBuf; 4] {
+        fn directories_a_bridge_checks(&self) -> [PathBuf; 3] {
             let data = self.root.join("data/estafette");
             [
                 data.clone(),
                 data.join("traces"),
-                self.root.join("config/estafette"),
                 self.root
                     .join(format!("run/estafette-{}", self.files.user_id())),
             ]
@@ -3473,8 +3327,8 @@ mod tests {
     fn after_an_update_decision_3_of_two_directories_open_to_others_the_doctor_names_the_one_the_bridge_names()
      {
         let session = ScratchSession::new();
-        let [data, _, config, _] = session.directories_a_bridge_checks();
-        for directory in [&data, &config] {
+        let [data, _, runtime] = session.directories_a_bridge_checks();
+        for directory in [&data, &runtime] {
             fs::create_dir(directory.parent().unwrap()).unwrap();
             open_to_others(directory);
         }
@@ -3564,15 +3418,15 @@ mod tests {
      {
         let session = ScratchSession::new();
         session.wire(&[HOOK_WITHOUT_A_TRACE], &[]);
-        let [data, _, config, _] = session.directories_a_bridge_checks();
-        for directory in [&data, &config] {
+        let [data, _, runtime] = session.directories_a_bridge_checks();
+        for directory in [&data, &runtime] {
             fs::create_dir(directory.parent().unwrap()).unwrap();
             open_to_others(directory);
         }
 
         let told = session.doctor_on_the_missing_bridge();
 
-        assert!(told.contains(&config.display().to_string()), "{told}");
+        assert!(told.contains(&runtime.display().to_string()), "{told}");
         assert_eq!(told, session.last_words_of_a_bridge(Tracing::NoDebug));
     }
 

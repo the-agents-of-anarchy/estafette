@@ -639,7 +639,6 @@ fn spec_3_12_the_binary_runs_without_a_home_where_its_own_directories_are_named(
 
     assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
     assert_eq!(output.status.code(), Some(0));
-    assert!(fixture.root.join(common::CONFIG_HOME).exists());
 }
 
 /// The digits of a secret, as a line writes them.
@@ -2099,64 +2098,6 @@ fn symbolic_link_at(directory: &Path, fixture: &Fixture) -> io::Result<PathBuf> 
 }
 
 #[test]
-fn spec_3_3_the_bridge_refuses_an_existing_config_directory_that_grants_access_to_group_and_other_bridge_directories_are_private_or_refused()
- {
-    let fixture = Fixture::new().unwrap();
-    let config = config_directory_of(&fixture);
-    loose_directory_at(&config).unwrap();
-
-    let output = run_bridge(
-        &fixture,
-        &["run", &exited_harness_pid().unwrap(), "--no-debug"],
-    )
-    .unwrap();
-
-    assert_eq!(
-        output.status.code(),
-        Some(REFUSED_RUNTIME_DIRECTORY_EXIT_CODE)
-    );
-    assert_eq!(
-        String::from_utf8(output.stderr).unwrap(),
-        format!(
-            "cannot create {path}: {path} already exists and is {LOOSE_DIRECTORY_REFUSAL}; {REFUSAL_CONSEQUENCE}: run `chmod 700 '{path}'`\n",
-            path = config.display()
-        )
-    );
-    assert_eq!(
-        mode_of(&config).unwrap(),
-        GROUP_OTHER_READABLE_DIRECTORY_MODE
-    );
-}
-
-#[test]
-fn spec_3_3_the_bridge_refuses_a_symbolic_link_in_place_of_the_config_directory_bridge_directories_are_private_or_refused()
- {
-    let fixture = Fixture::new().unwrap();
-    let config = config_directory_of(&fixture);
-    fs::create_dir_all(config.parent().unwrap()).unwrap();
-    let target = symbolic_link_at(&config, &fixture).unwrap();
-
-    let output = run_bridge(
-        &fixture,
-        &["run", &exited_harness_pid().unwrap(), "--no-debug"],
-    )
-    .unwrap();
-
-    assert_eq!(
-        output.status.code(),
-        Some(REFUSED_RUNTIME_DIRECTORY_EXIT_CODE)
-    );
-    assert_eq!(
-        String::from_utf8(output.stderr).unwrap(),
-        format!(
-            "cannot create {path}: {path} already exists and is {SYMBOLIC_LINK_REFUSAL}; {REFUSAL_CONSEQUENCE}\n",
-            path = config.display()
-        )
-    );
-    assert_eq!(mode_of(&target).unwrap(), PRIVATE_DIRECTORY_MODE);
-}
-
-#[test]
 fn observability_decision_4_the_bridge_refuses_an_existing_trace_directory_that_grants_access_to_group_and_other_bridge_directories_are_private_or_refused()
  {
     let fixture = Fixture::new().unwrap();
@@ -2235,21 +2176,15 @@ fn bridge_under_umask(fixture: &Fixture, umask: &str) -> io::Result<Command> {
 
 fn start_bridge_under_umask(umask: &str) -> io::Result<StartUnderUmask> {
     let fixture = Fixture::new()?;
-    let config = config_directory_of(&fixture);
     let traces = fixture.traces_directory()?;
     let data_base = traces
         .parent()
         .ok_or_else(|| io::Error::other("the trace directory has no parent"))?
         .to_path_buf();
-    let config_base = config
-        .parent()
-        .ok_or_else(|| io::Error::other("the config directory has no parent"))?;
-    for parent in [config_base, fixture.data_home().as_path()] {
-        fs::create_dir_all(parent)?;
-    }
+    fs::create_dir_all(fixture.data_home())?;
     let output = bridge_under_umask(&fixture, umask)?.output_within(COMMAND_ENDS_WITHIN)?;
 
-    let created_modes = [config, data_base, traces]
+    let created_modes = [data_base, traces]
         .into_iter()
         .map(|created| mode_of(&created).map(|mode| (created, mode)))
         .collect::<io::Result<Vec<_>>>()?;
@@ -2330,18 +2265,11 @@ fn session_from_what_it_is_handed_decision_3_the_bridge_goes_on_where_its_umask_
     let told = String::from_utf8(output.stderr).unwrap();
     let traces_directory = fixture.traces_directory().unwrap();
     assert_eq!(
-        told.lines().take(2).collect::<Vec<_>>(),
-        [
-            format!(
-                "{NO_TRACE_WRITTEN}cannot create the trace directory {}: Permission denied (os error 13); once that is put right, the next start writes one",
-                traces_directory.parent().unwrap().display()
-            ),
-            format!(
-                "{NO_CONFIG_DIRECTORY}cannot create {}: Permission denied (os error 13); the bridge serves without it",
-                config_directory_of(&fixture).display()
-            )
-        ],
-        "{told}"
+        told,
+        format!(
+            "{NO_TRACE_WRITTEN}cannot create the trace directory {}: Permission denied (os error 13); once that is put right, the next start writes one\n",
+            traces_directory.parent().unwrap().display()
+        )
     );
 }
 
@@ -2349,26 +2277,32 @@ const SYSTEM_TEMPORARY_DIRECTORY: &str = "/tmp";
 const CONFIG_BASE_UNDER_HOME: &str = ".config";
 
 #[test]
-fn spec_3_3_the_bridge_creates_the_config_directory_under_the_home_when_no_config_base_is_set() {
+fn the_program_keeps_no_identity_file_2_the_bridge_makes_no_configuration_directory() {
     let fixture = Fixture::new().unwrap();
-    let home = fixture.root.join(common::HOME_DIRECTORY);
+    let harness_pid = exited_harness_pid().unwrap();
 
-    let output = fixture
-        .bridge()
-        .env_remove("XDG_CONFIG_HOME")
-        .args(["run", &exited_harness_pid().unwrap(), "--no-debug"])
-        .output_within(COMMAND_ENDS_WITHIN)
-        .unwrap();
+    for arguments in [&["run", &harness_pid][..], &["doctor"]] {
+        for is_named in [true, false] {
+            let mut bridge = fixture.bridge();
+            if !is_named {
+                bridge.env_remove("XDG_CONFIG_HOME");
+            }
+            bridge
+                .args(arguments)
+                .output_within(COMMAND_ENDS_WITHIN)
+                .unwrap();
+        }
+    }
 
-    let errors = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(output.status.code(), Some(0), "{errors}");
-    let config_directory = home.join(CONFIG_BASE_UNDER_HOME).join(PRODUCT_DIRECTORY);
-    assert_eq!(
-        mode_of(&config_directory).unwrap(),
-        PRIVATE_DIRECTORY_MODE,
-        "{}",
-        config_directory.display()
-    );
+    for base in [
+        fixture.root.join(common::CONFIG_HOME),
+        fixture
+            .root
+            .join(common::HOME_DIRECTORY)
+            .join(CONFIG_BASE_UNDER_HOME),
+    ] {
+        assert!(!base.exists(), "{}", base.display());
+    }
 }
 
 #[test]
@@ -7414,8 +7348,6 @@ const CLOSED_DIRECTORY_MODE: u32 = 0o000;
 const INBOX_CLIENT_CONNECTED_EVENT: &str = "inbox.client_connected";
 /// How the bridge says that it goes on without a trace.
 const NO_TRACE_WRITTEN: &str = "no debug trace is written: ";
-/// How the bridge says that it goes on without its configuration directory.
-const NO_CONFIG_DIRECTORY: &str = "no configuration directory is made: ";
 const OTHER_CARD: &str = "ben";
 const MEMBERS_MEET_WITHIN: Duration = Duration::from_secs(60);
 const DOMAIN_LEADING_NOWHERE: &str = "relay.estafette.invalid";
@@ -7472,6 +7404,78 @@ fn lines_starting_with<'text>(told: &'text str, prefix: &str) -> Vec<&'text str>
         .collect()
 }
 
+/// Has the sender send the session's member a message as soon as the two have met, and waits until the bridge has shown it.
+fn show_a_message_from(
+    sender: &mut Member,
+    fixture: &Fixture,
+    written: &mpsc::Receiver<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    const MESSAGE: &str = "a first message";
+    let started_sending = Instant::now();
+    while sender
+        .call("send", &json!({"to": CARD, "message": MESSAGE}))?
+        .pointer("/delivered")
+        != Some(&json!(true))
+    {
+        if started_sending.elapsed() >= MEMBERS_MEET_WITHIN {
+            return Err(format!("the members did not meet within {MEMBERS_MEET_WITHIN:?}").into());
+        }
+    }
+    loop {
+        match written.recv_timeout(BRIDGE_START_DEADLINE) {
+            Ok(line) if line.contains(MESSAGE) => return Ok(()),
+            Ok(_another) => {}
+            Err(ended) => {
+                return Err(format!(
+                    "no notice within {BRIDGE_START_DEADLINE:?}: {ended}; the bridge told: {}",
+                    told_by_the_bridge(fixture)?
+                )
+                .into());
+            }
+        }
+    }
+}
+
+/// The configuration directory is the keeper's alone, so what stands in its place stops neither a bridge nor its doctor.
+#[test]
+fn the_program_keeps_no_identity_file_2_a_bridge_beside_a_configuration_directory_open_to_others_shows_messages()
+ {
+    let mut fixture = Fixture::new().unwrap();
+    for arguments in [
+        &["network", "create", NETWORK][..],
+        &["create", CARD],
+        &["create", OTHER_CARD],
+    ] {
+        fixture.type_to_the_keeper(arguments).unwrap();
+    }
+    let written = lines_written_to(UnixListener::bind(&fixture.messaging_socket).unwrap());
+    let ana = fixture.spawn_claimed_member(CARD).unwrap();
+    assert!(call_succeeded(&ana.claimed), "{}", ana.claimed);
+    let mut ben = fixture.spawn_claimed_member(OTHER_CARD).unwrap();
+    assert!(call_succeeded(&ben.claimed), "{}", ben.claimed);
+    let configuration_of_the_bridge = fixture.root.join("configuration-of-the-bridge");
+    let open_to_others = configuration_of_the_bridge.join(PRODUCT_DIRECTORY);
+    loose_directory_at(&open_to_others).unwrap();
+    fixture.variables = vec![("XDG_CONFIG_HOME", configuration_of_the_bridge.into())];
+    let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
+
+    let before = run_bridge(&fixture, &["doctor"]).unwrap();
+    let _bridge = fixture.spawn_bridge().unwrap();
+    show_a_message_from(&mut ben, &fixture, &written).unwrap();
+
+    let report = String::from_utf8(before.stdout).unwrap();
+    assert!(
+        report.contains(
+            "FAIL  bridge process runs for this session: no bridge runs for this session: a bridge starts only with a session, so open a new one\n"
+        ),
+        "{report}"
+    );
+    assert_eq!(
+        mode_of(&open_to_others).unwrap(),
+        GROUP_OTHER_READABLE_DIRECTORY_MODE
+    );
+}
+
 #[test]
 fn session_from_what_it_is_handed_decision_3_a_session_whose_disk_cannot_be_written_gets_its_notice()
  {
@@ -7502,32 +7506,8 @@ fn session_from_what_it_is_handed_decision_3_a_session_whose_disk_cannot_be_writ
     let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let _bridge = fixture.spawn_bridge().unwrap();
 
-    let started_sending = Instant::now();
-    while ben
-        .call("send", &json!({"to": CARD, "message": "a first message"}))
-        .unwrap()
-        .pointer("/delivered")
-        != Some(&json!(true))
-    {
-        assert!(
-            started_sending.elapsed() < MEMBERS_MEET_WITHIN,
-            "the members did not meet within {MEMBERS_MEET_WITHIN:?}"
-        );
-    }
+    show_a_message_from(&mut ben, &fixture, &written).unwrap();
 
-    loop {
-        let line = written
-            .recv_timeout(BRIDGE_START_DEADLINE)
-            .unwrap_or_else(|ended| {
-                panic!(
-                    "no notice within {BRIDGE_START_DEADLINE:?}: {ended}; the bridge told: {}",
-                    told_by_the_bridge(&fixture).unwrap()
-                )
-            });
-        if line.contains("a first message") {
-            break;
-        }
-    }
     let told = told_by_the_bridge(&fixture).unwrap();
     assert_eq!(
         lines_starting_with(&told, NO_TRACE_WRITTEN),
@@ -7750,9 +7730,11 @@ fn session_from_what_it_is_handed_decision_3_an_invited_session_is_served_where_
             connected,
             "mode {mode:o}: no bridge connected to the inbox within {BRIDGE_START_DEADLINE:?}: {told}"
         );
-        for prefix in [NO_TRACE_WRITTEN, NO_CONFIG_DIRECTORY] {
-            assert_eq!(lines_starting_with(&told, prefix).len(), 1, "{told}");
-        }
+        assert_eq!(
+            lines_starting_with(&told, NO_TRACE_WRITTEN).len(),
+            1,
+            "{told}"
+        );
         let doctor = fixture
             .bridge()
             .arg("doctor")
