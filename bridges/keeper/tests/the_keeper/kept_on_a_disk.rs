@@ -162,19 +162,16 @@ fn a_directory_closed_on_the_way_to_the_cards_is_named_with_its_act_and_the_memb
                     "{case}"
                 );
             }
-            assert_eq!(
-                home.refused(&["list"]),
-                format!("cannot read {unread}: Permission denied (os error 13)\n"),
-                "{case}"
-            );
-            assert_eq!(
-                home.refused(&["members"]),
-                format!(
-                    "the card registry at {unread} could not be read: Permission denied (os error 13); {}\n",
-                    open(alone_where(CARDS_OF_LOCAL_FROM_HOME))
-                ),
-                "{case}"
-            );
+            for tells_of_every_member in ["list", "members"] {
+                assert_eq!(
+                    home.refused(&[tells_of_every_member]),
+                    format!(
+                        "the card registry at {unread} could not be read: Permission denied (os error 13); {}\n",
+                        open(alone_where(CARDS_OF_LOCAL_FROM_HOME))
+                    ),
+                    "{case}"
+                );
+            }
             let checked = home.checked();
             assert_eq!(checked.status, Some(A_CHECK_FAILED), "{case}");
             assert_eq!(

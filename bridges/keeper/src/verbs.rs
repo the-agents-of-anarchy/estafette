@@ -19,7 +19,7 @@ use estafette::shown_card::{LONGEST_KEPT_LINE_BYTES, MOST_MEMBERS_REMEMBERED};
 use iroh::PublicKey;
 use tokio::runtime::Runtime;
 
-use crate::cards::{Listing, SeedSource, listing};
+use crate::cards::SeedSource;
 use crate::doctor::run_on_what_the_keeper_keeps;
 use crate::in_the_way::FileTextReader;
 use crate::kept_directories::KeptDirectories;
@@ -277,7 +277,9 @@ fn do_work(
             Ok(())
         }
         Work::List => {
-            let listed = members_listed(&worked_on.network(), machine)?;
+            let listed = members_of(worked_on.network(), machine)
+                .listing()
+                .map_err(Refusal::MembersUnreadable)?;
             print(&listed.lines, output)?;
             drop(diagnostics.write_all(listed.passed_over.as_bytes()));
             Ok(())
@@ -317,11 +319,6 @@ fn checked(
             | NetworkFound::NamedAndMissing { .. } => true,
         },
     })
-}
-
-/// The members kept in the network, and what is wrong with each card that cannot be used.
-fn members_listed(network: &Handle, machine: &Machine) -> Result<Listing, Refusal> {
-    listing(&machine.filesystem, &machine.directories, network).map_err(Refusal::MembersUnlisted)
 }
 
 /// The name of a member as it stands on the command line.

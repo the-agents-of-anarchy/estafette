@@ -12,8 +12,9 @@ use iroh::PublicKey;
 use crate::card::Card;
 use crate::card_trial::trial_of_a_card;
 use crate::cards::{
-    CardFailure, CardRegistryReader, SeedSource, card_files_of, card_name_of,
-    create_card_in_registry, make_cards_directory, require_card_can_be_created_in_registry,
+    CardFailure, CardRegistryReader, Listing, SeedSource, card_files_of, card_name_of,
+    create_card_in_registry, listing, make_cards_directory,
+    require_card_can_be_created_in_registry,
 };
 use crate::disk_look::LookingAlone;
 use crate::in_the_way::{FileTextReader, tells_of_a_closed_directory};
@@ -60,13 +61,31 @@ impl CardFiles {
     /// # Errors
     /// `MembersUnread` when the cards directory exists and cannot be read, or nobody can tell whether it does.
     pub fn keys_of_every_member(&self) -> Result<Vec<PublicKey>, MembersUnread> {
-        registry_keys(&self.directories, &self.network, &self.filesystem).map_err(|unread| {
-            if unread.is_of_a_closed_directory() {
-                MembersUnread::KeptAway(self.kept_away_by(&unread))
-            } else {
-                MembersUnread::Unreadable(unread)
-            }
+        registry_keys(&self.directories, &self.network, &self.filesystem)
+            .map_err(|unread| self.members_unread(unread))
+    }
+
+    /// The name and the key of every member kept here, and what is wrong with each card that cannot be used.
+    ///
+    /// # Errors
+    /// `MembersUnread`, as `keys_of_every_member` answers.
+    pub fn listing(&self) -> Result<Listing, MembersUnread> {
+        listing(&self.filesystem, &self.directories, &self.network).map_err(|source| {
+            self.members_unread(RegistryFailure::of(
+                &self.directories,
+                &self.network,
+                source,
+            ))
         })
+    }
+
+    /// Why nobody can tell who is kept here, with what a person does about it where a directory is closed.
+    fn members_unread(&self, unread: RegistryFailure) -> MembersUnread {
+        if unread.is_of_a_closed_directory() {
+            MembersUnread::KeptAway(self.kept_away_by(&unread))
+        } else {
+            MembersUnread::Unreadable(unread)
+        }
     }
 
     /// Makes the name's card, with a fresh key unless its key file already stands, and returns its public key.

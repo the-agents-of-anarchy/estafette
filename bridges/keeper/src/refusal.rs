@@ -17,7 +17,6 @@ use estafette_private_entry::is_unsafe_directory;
 use estafette_trace::MisplacedSecretLine;
 
 use crate::card_files::MembersUnread;
-use crate::cards::CardCommandError;
 use crate::in_the_way::{FileTextReader, told_with_its_act};
 use crate::invited::InvitationNotTaken;
 use crate::kept_directories::KeptDirectoriesError;
@@ -55,8 +54,6 @@ pub enum Refusal {
     NetworkNotSettled(NetworkToServeError),
     NetworkFile(NetworkFileError),
     MembersUnreadable(MembersUnread),
-    /// A card's file is none, or the members cannot be read.
-    MembersUnlisted(CardCommandError),
     /// The text handed to be kept is of another network than the one here.
     OfAnotherNetwork(Handle),
     /// An invitation names the network, and the verb needs its file, which is not here.
@@ -103,7 +100,6 @@ impl fmt::Display for Refusal {
             Self::NetworkNotSettled(source) => write!(formatter, "{source}"),
             Self::NetworkFile(source) => write!(formatter, "{source}"),
             Self::MembersUnreadable(source) => source.fmt(formatter),
-            Self::MembersUnlisted(source) => write!(formatter, "{source}"),
             Self::OfAnotherNetwork(network) => write!(
                 formatter,
                 "The text on the standard input is of another network than `{}` here, so it was not kept.",
@@ -183,7 +179,6 @@ impl Refusal {
             | Self::MemberMisnamed(_)
             | Self::SeveralNamesOfAMember(_)
             | Self::MembersUnreadable(_)
-            | Self::MembersUnlisted(_)
             | Self::OfAnotherNetwork(_)
             | Self::InvitedAndNotHere(_)
             | Self::DirectoryUnopened { .. }
@@ -214,7 +209,6 @@ impl Refusal {
             | Self::NetworkNotSettled(_)
             | Self::NetworkFile(_)
             | Self::MembersUnreadable(_)
-            | Self::MembersUnlisted(_)
             | Self::OfAnotherNetwork(_)
             | Self::InvitedAndNotHere(_)
             | Self::DirectoryUnopened { .. }

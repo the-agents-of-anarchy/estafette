@@ -155,16 +155,6 @@ impl CardFailure {
     }
 }
 
-/// A card command that could not run, stated for whoever ran it.
-#[derive(Debug)]
-pub struct CardCommandError(CardFailure);
-
-impl fmt::Display for CardCommandError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}", self.0)
-    }
-}
-
 /// The reads the card registry listing performs, supplied by the composition root.
 pub trait CardRegistryReader: FileTextReader {
     /// Returns the paths of the entries of a directory.
@@ -417,14 +407,13 @@ pub struct Listing {
 ///
 /// # Errors
 ///
-/// Returns [`CardCommandError`] naming the directory that cannot be read.
+/// Fails with what the system says of the directory when it cannot be read.
 pub fn listing(
     filesystem: &impl CardRegistryReader,
     directories: &KeptDirectories,
     network: &Handle,
-) -> Result<Listing, CardCommandError> {
-    let mut described =
-        described_cards(filesystem, directories, network).map_err(CardCommandError)?;
+) -> io::Result<Listing> {
+    let mut described = described_cards(filesystem, directories, network)?;
     described.sort_by(|first, second| first.file.cmp(&second.file));
     let mut lines_by_card_name = BTreeMap::new();
     let mut passed_over = String::new();
@@ -492,14 +481,8 @@ fn described_cards(
     filesystem: &impl CardRegistryReader,
     directories: &KeptDirectories,
     network: &Handle,
-) -> Result<Vec<DescribedCard>, CardFailure> {
-    let card_files = card_files_of(filesystem, directories, network).map_err(|source| {
-        CardFailure::Unreadable {
-            path: directories.cards_directory(network),
-            source,
-        }
-    })?;
-    Ok(card_files
+) -> io::Result<Vec<DescribedCard>> {
+    Ok(card_files_of(filesystem, directories, network)?
         .into_iter()
         .map(|file| DescribedCard {
             description: describe_card_file(filesystem, &file, network),

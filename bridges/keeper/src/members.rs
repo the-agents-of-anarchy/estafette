@@ -10,7 +10,7 @@ use iroh::PublicKey;
 use tokio::runtime::Runtime;
 
 use crate::card_files::{CardFiles, MembersUnread};
-use crate::cards::SeedSource;
+use crate::cards::{Listing, SeedSource};
 use crate::kept_directories::KeptDirectories;
 use crate::member_refused::MemberRefused;
 use crate::place::LockedDirectory;
@@ -68,6 +68,11 @@ impl Members {
     ) -> Result<HeldSidecar, MemberRefused> {
         let public_key = self.0.kept_key(name)?;
         runtime.block_on(self.0.hold_key(name, &public_key, clock))
+    }
+
+    /// The name and the public key of each member, and what is wrong with each card that cannot be used.
+    pub fn listing(&self) -> Result<Listing, MembersUnread> {
+        self.0.listing()
     }
 
     /// The public key of each member.
