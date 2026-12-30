@@ -86,7 +86,7 @@ const LOOK_LASTS: Duration = ClientTimeouts::SPEC.connect;
 type Dial<'dials> = Pin<Box<dyn Future<Output = Result<Connection, ConnectError>> + Send + 'dials>>;
 
 /// The dials of one address under one ALPN that run beside each other, of which the end of one never ends another and the first that connects is used.
-pub(crate) struct Dials<'dials> {
+pub struct Dials<'dials> {
     endpoint: &'dials BoundEndpoint,
     target: EndpointAddr,
     alpn: &'dials [u8],
@@ -125,7 +125,7 @@ impl Dials<'_> {
     ///
     /// # Errors
     /// The iroh connect error the closure waits for no other dial after, or else that of the dial that ended last.
-    pub(crate) async fn one_more(
+    pub async fn one_more(
         &mut self,
         mut ends_the_wait: impl FnMut(&ConnectError) -> bool,
     ) -> Result<Connection, ConnectError> {
@@ -379,20 +379,9 @@ impl BoundEndpoint {
         )
     }
 
-    /// Dials the address under the ALPN, and once more beside that dial when iroh has left the path it went to for a gone process before it was answered; the first of the two that connects is returned, and the end of one never ends the other.
-    ///
-    /// # Errors
-    /// The iroh connect error of the dial that ended last.
-    pub async fn connect(
-        &self,
-        target: impl Into<EndpointAddr>,
-        alpn: &[u8],
-    ) -> Result<Connection, ConnectError> {
-        self.dials_of(target.into(), alpn).one_more(|_| false).await
-    }
-
     /// The dials of the address under the ALPN, none begun yet.
-    pub(crate) fn dials_of<'dials>(
+    #[must_use]
+    pub fn dials_of<'dials>(
         &'dials self,
         target: EndpointAddr,
         alpn: &'dials [u8],
@@ -1290,6 +1279,15 @@ pub(crate) mod tests {
     }
 
     impl BoundEndpoint {
+        /// Dials the address under the ALPN as the program does, with no dial beside it but the one a left path calls for.
+        pub(crate) async fn connect(
+            &self,
+            target: impl Into<EndpointAddr>,
+            alpn: &[u8],
+        ) -> Result<Connection, ConnectError> {
+            self.dials_of(target.into(), alpn).one_more(|_| false).await
+        }
+
         /// Whether the endpoint has been closed.
         pub(crate) fn is_closed(&self) -> bool {
             self.iroh.is_closed()

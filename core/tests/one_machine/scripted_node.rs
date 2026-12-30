@@ -72,7 +72,13 @@ impl Reach {
     /// Dials the id under the direct protocol's ALPN.
     async fn connect_directly(&self, to: EndpointId) -> Result<Connection, ConnectError> {
         match self {
-            Self::Gated(node_endpoint) => node_endpoint.endpoint().connect(to, DIRECT_ALPN).await,
+            Self::Gated(node_endpoint) => {
+                node_endpoint
+                    .endpoint()
+                    .dials_of(to.into(), DIRECT_ALPN)
+                    .one_more(|_| false)
+                    .await
+            }
             Self::Ungated { endpoint, .. } => endpoint.connect(to, DIRECT_ALPN).await,
         }
     }
