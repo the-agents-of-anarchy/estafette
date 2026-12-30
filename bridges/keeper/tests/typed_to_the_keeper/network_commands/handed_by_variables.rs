@@ -1,5 +1,7 @@
 //! What a person hands the commands after `network` by the variables: the invitation in place of the network's file, and the line of the owner key in place of its file.
 
+use std::os::unix::fs::symlink;
+
 use super::*;
 use crate::home::STARTED_AGAIN;
 
@@ -386,6 +388,21 @@ fn a_line_that_is_not_the_owner_key_is_refused_by_its_variable_and_not_repeated(
         &["prepare-host", "local", DOMAIN],
         NOT_DONE,
         "ESTAFETTE_OWNER_KEY holds another key than <home>/.config/estafette/networks/local.owner.key: unset ESTAFETTE_OWNER_KEY, since the file wins; nothing was written. A server that is running already has to be started again for it.",
+        NewDirectories::NoDirectory,
+    );
+}
+
+#[test]
+fn an_owner_key_file_that_is_a_link_to_nothing_is_refused_though_the_variable_holds_the_key() {
+    let office = Office::made_elsewhere();
+    let home = office.handed_to(office.joined());
+    symlink("nowhere", home.owner_key_file("office")).unwrap();
+
+    assert_refused(
+        &home,
+        &PREPARES_A_HOST,
+        NOT_DONE,
+        "<home>/.config/estafette/networks/office.owner.key is a link to a file that is not there: put that file back, or move the link to another place",
         NewDirectories::NoDirectory,
     );
 }
