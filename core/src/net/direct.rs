@@ -1644,7 +1644,7 @@ impl DirectClient {
         )
     }
 
-    /// Puts the question over the held or a freshly dialed connection and returns the valid response when it is due, and says which connection carried it, or why none was in hand; one that a leaving session refused is put once more where a later session is held, but not one whose connection this side closed for a gone process, since a dial right then would close the living process's connections too.
+    /// Puts the question over the held or a freshly dialed connection and returns the valid response when it is due, and says which connection carried it, or why none was in hand; one that a leaving session refused is put once more where a later session is held, but not one whose connection this side closed for a gone process, whose failure tells of that process's end.
     async fn put_over_a_connection(
         &self,
         to: EndpointId,
