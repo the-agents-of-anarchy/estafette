@@ -8576,7 +8576,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
             json_of(&file_refused),
             json!({
                 "code": "refused",
-                "message": "That member refused the file, as it does while it stops or restarts, or where its estafette is older than 0.6.0 and takes no file. It does not have it, and nothing waits for it. Send it again shortly; if it is refused again, tell your user that the other side needs a newer estafette."
+                "message": "That member refused the file, as it does while it stops or restarts, or where its estafette is older than 0.6.0 and takes no file. It does not have it, and nothing waits for it. Send it again shortly; if it is refused again, tell your user that the other side may need a newer estafette."
             })
         );
         assert_eq!(

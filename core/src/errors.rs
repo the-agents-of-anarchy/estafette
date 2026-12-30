@@ -340,7 +340,7 @@ impl ErrorCode {
             )),
             Self::FileNotSent(refusal) => Cow::Owned(refusal.to_string()),
             Self::FileRefused => Cow::Borrowed(
-                "That member refused the file, as it does while it stops or restarts, or where its estafette is older than 0.6.0 and takes no file. It does not have it, and nothing waits for it. Send it again shortly; if it is refused again, tell your user that the other side needs a newer estafette.",
+                "That member refused the file, as it does while it stops or restarts, or where its estafette is older than 0.6.0 and takes no file. It does not have it, and nothing waits for it. Send it again shortly; if it is refused again, tell your user that the other side may need a newer estafette.",
             ),
             Self::FileNotWritten => Cow::Borrowed(
                 "That member's estafette could not write the file on its machine, so it does not have it. Tell that member by `send`, and send the file again once that is mended.",
