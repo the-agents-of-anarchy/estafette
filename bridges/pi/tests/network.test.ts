@@ -134,16 +134,14 @@ for (const [what, variables] of [
   ["a network", { ESTAFETTE_NETWORK: "local" }],
   ["an invitation", { ESTAFETTE_INVITATION: INVITATION }],
 ] as const) {
-  test(`a name that an older version kept without a network does not go into ${what} that the person names, and the person is told once`, async (t) => {
+  test(`a name that an older version kept without a network comes back with its card though the person names ${what}, and is kept as of there`, async (t) => {
     const scene = await keptByAnOlderVersion(t, variables);
+    assert.deepEqual(startedWith(scene), { member: [...BEN, "--card", BENS_CARD], network: undefined });
+    await scene.connectServer();
+
+    await takeUpWith(scene, { ESTAFETTE_NETWORK: "elsewhere", ESTAFETTE_INVITATION: undefined });
+
     assert.deepEqual(startedWith(scene), { member: [], network: undefined });
-
-    await scene.startServer();
-    await scene.look();
-    await scene.lookFor(LONGER_THAN_A_START_MS);
-    await scene.lookFor(LONGER_THAN_A_START_MS);
-
-    assert.deepEqual(scene.warnings(), [IN_NO_NETWORK]);
   });
 }
 

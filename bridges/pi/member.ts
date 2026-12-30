@@ -45,10 +45,11 @@ export function isSameMember(one: Identity, other: Identity): boolean {
   return one.name === other.name && one.keyMark === other.keyMark && isSameNetwork(one, other);
 }
 
-/** Tells whether a session that is started with what the person hands over is to go on as a member: by the key it joined by, and in its network, which the person's word names or which can be handed on by its name. */
+/** Tells whether a session that is started with what the person hands over is to go on as a member: by the key it joined by, and in its network, which the person's word names or which can be handed on by its name, or in any where an older version kept none. */
 export function goesOnUnder(handed: Handed, member: Member): boolean {
   if (member.keyMark !== handed.keyMark) return false;
-  return isKnown(handed) ? isSameNetwork(member, handed) : member.network !== undefined || !isKnown(member);
+  if (!isKnown(member)) return true;
+  return isKnown(handed) ? isSameNetwork(member, handed) : member.network !== undefined;
 }
 
 /** Gives the variables that lead a member's server back into its network, of which there are none where the person's own word does. */
