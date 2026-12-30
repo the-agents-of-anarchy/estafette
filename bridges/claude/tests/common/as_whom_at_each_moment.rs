@@ -61,9 +61,8 @@ macro_rules! column {
 }
 
 column! {
-    /// What is kept of the session beside the key it joined by.
+    /// What is kept beside the key that a member joined by.
     Held {
-        Nothing = "nothing",
         Name = "a name",
         NameInTeam = "a name in team",
         NameByAnInvitation = "a name by X",
@@ -83,9 +82,9 @@ column! {
 
 /// What is kept of the session as its moment comes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Kept {
-    held: Held,
-    by: KeptBy,
+enum Kept {
+    Nothing,
+    AName { held: Held, by: KeptBy },
 }
 
 column! {
@@ -146,58 +145,66 @@ column! {
 }
 
 impl Kept {
-    /// Every kind of member that is kept, and nothing, which no key was kept with.
+    /// Every kind of member that is kept, and nothing.
     fn all() -> impl Iterator<Item = Self> {
-        Held::ALL.iter().flat_map(|&held| {
-            KeptBy::ALL
-                .iter()
-                .filter(move |by| held != Held::Nothing || matches!(by, KeptBy::NoKey))
-                .map(move |&by| Self { held, by })
-        })
+        let names = Held::ALL
+            .iter()
+            .flat_map(|&held| KeptBy::ALL.iter().map(move |&by| Self::AName { held, by }));
+        std::iter::once(Self::Nothing).chain(names)
     }
 
     fn name(self) -> String {
-        match self.held {
-            Held::Nothing => NOTHING.to_owned(),
-            Held::Name
-            | Held::NameInTeam
-            | Held::NameByAnInvitation
-            | Held::NameInTeamByAnInvitation => {
-                format!("{} {}", self.held.name(), self.by.name())
-            }
+        match self {
+            Self::Nothing => NOTHING.to_owned(),
+            Self::AName { held, by } => format!("{} {}", held.name(), by.name()),
         }
     }
 
     /// The file that the plugin of the session's last Claude Code left of it.
     fn record(self) -> Option<String> {
-        let key_mark = match self.by {
+        let Self::AName { held, by } = self else {
+            return None;
+        };
+        let key_mark = match by {
             KeptBy::NoKey | KeptBy::NoKeyBeforeOneCame => None,
             KeptBy::TheKeyAtHand => Some(DIGEST_OF_THE_MEMBER_KEY),
             KeptBy::AnotherKey => Some("of-another"),
         };
-        let invitation_digest = match self.held {
-            Held::NameByAnInvitation | Held::NameInTeamByAnInvitation => {
-                Some(DIGEST_OF_AN_INVITATION)
-            }
-            Held::Nothing | Held::Name | Held::NameInTeam => None,
+        let (network, invitation_digest) = match held {
+            Held::Name => (None, None),
+            Held::NameInTeam => (Some(TEAM), None),
+            Held::NameByAnInvitation => (None, Some(DIGEST_OF_AN_INVITATION)),
+            Held::NameInTeamByAnInvitation => (Some(TEAM), Some(DIGEST_OF_AN_INVITATION)),
         };
-        let network = self.names_the_network().then_some(TEAM);
-        (self.held != Held::Nothing)
-            .then(|| record_of(OWN_NAME, key_mark, network, invitation_digest))
+        Some(record_of(OWN_NAME, key_mark, network, invitation_digest))
     }
 
     /// The digest of the key that was handed to this Claude Code.
     const fn digest_of_the_key_at_hand(self) -> Option<&'static str> {
-        match self.by {
-            KeptBy::TheKeyAtHand | KeptBy::NoKeyBeforeOneCame => Some(DIGEST_OF_THE_MEMBER_KEY),
-            KeptBy::NoKey | KeptBy::AnotherKey => None,
+        match self {
+            Self::AName {
+                by: KeptBy::TheKeyAtHand | KeptBy::NoKeyBeforeOneCame,
+                ..
+            } => Some(DIGEST_OF_THE_MEMBER_KEY),
+            Self::Nothing
+            | Self::AName {
+                by: KeptBy::NoKey | KeptBy::AnotherKey,
+                ..
+            } => None,
         }
     }
 
     const fn names_the_network(self) -> bool {
-        match self.held {
-            Held::NameInTeam | Held::NameInTeamByAnInvitation => true,
-            Held::Nothing | Held::Name | Held::NameByAnInvitation => false,
+        match self {
+            Self::AName {
+                held: Held::NameInTeam | Held::NameInTeamByAnInvitation,
+                ..
+            } => true,
+            Self::Nothing
+            | Self::AName {
+                held: Held::Name | Held::NameByAnInvitation,
+                ..
+            } => false,
         }
     }
 }
@@ -512,7 +519,7 @@ impl Cell {
     }
 
     fn told_to_reconnect(self) -> String {
-        let is_kept = self.kept.held != Held::Nothing
+        let is_kept = self.kept != Kept::Nothing
             && !matches!(
                 self.moment,
                 Moment::Fork | Moment::ForkUnnoted | Moment::ClearUnnoted
