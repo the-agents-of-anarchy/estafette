@@ -9924,18 +9924,20 @@ pub(crate) mod tests {
         }
     }
 
+    /// Each reason for an end, and whether it stays whatever is said after it.
+    const EVERY_REASON_AND_WHETHER_IT_STAYS: [(EndedFor, bool); 7] = [
+        (EndedFor::GoneProcess, true),
+        (EndedFor::FailedRequest, false),
+        (EndedFor::EndedProbe, false),
+        (EndedFor::CardsWord, false),
+        (EndedFor::Rebind, true),
+        (EndedFor::Stop, true),
+        (EndedFor::LaterSession, true),
+    ];
+
     #[tokio::test]
     async fn spec_3_8_the_last_reason_said_of_an_end_counts_but_after_a_gone_process_or_the_whole_endpoint()
      {
-        const EVERY_REASON: [EndedFor; 7] = [
-            EndedFor::GoneProcess,
-            EndedFor::FailedRequest,
-            EndedFor::EndedProbe,
-            EndedFor::CardsWord,
-            EndedFor::Rebind,
-            EndedFor::Stop,
-            EndedFor::LaterSession,
-        ];
         let register = unrecorded_register();
         let member = bind_node_holding(SERVER_SEED, register.clone()).await;
         let session = bind_node(CLIENT_SEED).await;
@@ -9947,16 +9949,8 @@ pub(crate) mod tests {
                 register.say_the_end_of(connection, why);
             }
         };
-        for (first, stays) in [
-            (EndedFor::GoneProcess, true),
-            (EndedFor::FailedRequest, false),
-            (EndedFor::EndedProbe, false),
-            (EndedFor::CardsWord, false),
-            (EndedFor::Rebind, true),
-            (EndedFor::Stop, true),
-            (EndedFor::LaterSession, true),
-        ] {
-            for later in EVERY_REASON {
+        for (first, stays) in EVERY_REASON_AND_WHETHER_IT_STAYS {
+            for (later, _stays) in EVERY_REASON_AND_WHETHER_IT_STAYS {
                 let (connection, _at_the_session) =
                     dialed_and_accepted(&member, &session, DIRECT_ALPN).await;
                 let end = register.end_of(&connection);
@@ -10186,76 +10180,111 @@ pub(crate) mod tests {
         }
     }
 
+    /// How a session meets a request once the test tells it.
+    type OnceTold = fn(Arc<tokio::sync::Notify>) -> StreamScript;
+
+    fn refused(told: Arc<tokio::sync::Notify>) -> StreamScript {
+        StreamScript::ResetOnceTold(told)
+    }
+
+    /// The acknowledgement of a Message that the session does not take.
+    fn not_accepted(told: Arc<tokio::sync::Notify>) -> StreamScript {
+        let refusal = Response::MessageAck(refusal_ack(&ErrorCode::Refused));
+        StreamScript::ReplyOnceTold(told, seal_response(&keys(), refusal).unwrap())
+    }
+
+    fn introduced(told: Arc<tokio::sync::Notify>) -> StreamScript {
+        StreamScript::ReplyOnceTold(told, Asked::Introduce.sealed_answer())
+    }
+
+    fn probed(told: Arc<tokio::sync::Notify>) -> StreamScript {
+        StreamScript::ReplyOnceTold(told, Asked::Probe.sealed_answer())
+    }
+
+    /// Each request under way, how its session meets it, what this side says of its connections meanwhile, and why the register is told that the request's connection ends.
+    const WHY_EACH_CONNECTION_ENDS: [(OneRequest, OnceTold, Option<SaidOfEach>, Option<EndedFor>);
+        12] = [
+        (
+            OneRequest::Question(Asked::Introduce),
+            refused,
+            None,
+            Some(EndedFor::FailedRequest),
+        ),
+        (
+            OneRequest::Question(Asked::Introduce),
+            introduced,
+            None,
+            None,
+        ),
+        (
+            OneRequest::Question(Asked::Probe),
+            probed,
+            None,
+            Some(EndedFor::EndedProbe),
+        ),
+        (
+            OneRequest::Question(Asked::Introduce),
+            refused,
+            Some(SaidOfEach::CardsWord),
+            Some(EndedFor::FailedRequest),
+        ),
+        (
+            OneRequest::Message,
+            not_accepted,
+            Some(SaidOfEach::CardsWord),
+            Some(EndedFor::FailedRequest),
+        ),
+        (
+            OneRequest::Question(Asked::Introduce),
+            introduced,
+            Some(SaidOfEach::CardsWord),
+            Some(EndedFor::CardsWord),
+        ),
+        (
+            OneRequest::Question(Asked::Probe),
+            probed,
+            Some(SaidOfEach::CardsWord),
+            Some(EndedFor::CardsWord),
+        ),
+        (
+            OneRequest::Question(Asked::Introduce),
+            refused,
+            Some(SaidOfEach::Rebind),
+            Some(EndedFor::Rebind),
+        ),
+        (
+            OneRequest::Question(Asked::Probe),
+            probed,
+            Some(SaidOfEach::Rebind),
+            Some(EndedFor::Rebind),
+        ),
+        (
+            OneRequest::Question(Asked::Introduce),
+            refused,
+            Some(SaidOfEach::Stop),
+            Some(EndedFor::Stop),
+        ),
+        (
+            OneRequest::Question(Asked::Introduce),
+            introduced,
+            Some(SaidOfEach::Stop),
+            Some(EndedFor::Stop),
+        ),
+        (
+            OneRequest::Question(Asked::Introduce),
+            refused,
+            Some(SaidOfEach::LaterSession),
+            Some(EndedFor::LaterSession),
+        ),
+    ];
+
     #[tokio::test]
     async fn spec_3_8_the_register_is_told_why_the_client_lets_go_of_a_connection() {
-        let refused = |told| StreamScript::ResetOnceTold(told);
-        let introduced = |told| StreamScript::ReplyOnceTold(told, Asked::Introduce.sealed_answer());
-        let probed = |told| StreamScript::ReplyOnceTold(told, Asked::Probe.sealed_answer());
-        let requests: [(Asked, OnceTold, Option<SaidOfEach>, Option<EndedFor>); 11] = [
-            (
-                Asked::Introduce,
-                refused,
-                None,
-                Some(EndedFor::FailedRequest),
-            ),
-            (Asked::Introduce, introduced, None, None),
-            (Asked::Probe, probed, None, Some(EndedFor::EndedProbe)),
-            (
-                Asked::Introduce,
-                refused,
-                Some(SaidOfEach::CardsWord),
-                Some(EndedFor::FailedRequest),
-            ),
-            (
-                Asked::Introduce,
-                introduced,
-                Some(SaidOfEach::CardsWord),
-                Some(EndedFor::CardsWord),
-            ),
-            (
-                Asked::Probe,
-                probed,
-                Some(SaidOfEach::CardsWord),
-                Some(EndedFor::CardsWord),
-            ),
-            (
-                Asked::Introduce,
-                refused,
-                Some(SaidOfEach::Rebind),
-                Some(EndedFor::Rebind),
-            ),
-            (
-                Asked::Probe,
-                probed,
-                Some(SaidOfEach::Rebind),
-                Some(EndedFor::Rebind),
-            ),
-            (
-                Asked::Introduce,
-                refused,
-                Some(SaidOfEach::Stop),
-                Some(EndedFor::Stop),
-            ),
-            (
-                Asked::Introduce,
-                introduced,
-                Some(SaidOfEach::Stop),
-                Some(EndedFor::Stop),
-            ),
-            (
-                Asked::Introduce,
-                refused,
-                Some(SaidOfEach::LaterSession),
-                Some(EndedFor::LaterSession),
-            ),
-        ];
         let mut told = Vec::new();
-        for (asked, ends, meanwhile, _expected) in requests {
+        for (request, ends, meanwhile, _expected) in WHY_EACH_CONNECTION_ENDS {
             let one = MemberOfOneSession::bound().await;
             let ends_now = Arc::new(tokio::sync::Notify::new());
-            let under_way = one
-                .under_way(OneRequest::Question(asked), ends(Arc::clone(&ends_now)))
-                .await;
+            let under_way = one.under_way(request, ends(Arc::clone(&ends_now))).await;
             let end = one
                 .register
                 .end_of(&connection_held_of(&one.register, card_of(CLIENT_SEED)));
@@ -10265,7 +10294,7 @@ pub(crate) mod tests {
 
             ends_now.notify_one();
             drop(
-                answered_within(DIRECT_ANSWER_WAIT, "end of the question", under_way)
+                answered_within(DIRECT_ANSWER_WAIT, "end of the request", under_way)
                     .await
                     .or_fail_the_test()
                     .unwrap(),
@@ -10274,9 +10303,9 @@ pub(crate) mod tests {
             told.push(end.reason());
         }
 
-        assert_eq!(told, requests.map(|(_, _, _, expected)| expected));
+        assert_eq!(
+            told,
+            WHY_EACH_CONNECTION_ENDS.map(|(_, _, _, expected)| expected)
+        );
     }
-
-    /// How a session meets a question once the test tells it.
-    type OnceTold = fn(Arc<tokio::sync::Notify>) -> StreamScript;
 }
