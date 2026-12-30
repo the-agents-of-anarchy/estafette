@@ -17,6 +17,7 @@ use estafette_trace::{
 };
 
 use crate::card_trial::TrialFilesystem;
+use crate::refusal::A_RUNNING_SERVER_TOO;
 
 const CONFIG_HOME_UNDER_HOME: &str = ".config";
 pub const CARDS_SUBDIRECTORY: &str = "cards";
@@ -91,10 +92,16 @@ pub enum KeptDirectoriesError {
 impl fmt::Display for KeptDirectoriesError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Base(failure) => write!(formatter, "{failure}"),
+            Self::Base(
+                failure @ (DirectoriesError::BaseUnresolvable(_)
+                | DirectoriesError::RuntimeCreationFailed { .. }),
+            ) => write!(formatter, "{failure}. {A_RUNNING_SERVER_TOO}"),
+            Self::Base(failure @ DirectoriesError::CreationFailed { .. }) => {
+                write!(formatter, "{failure}")
+            }
             Self::CardsOfUnknownPlace { path, source } => write!(
                 formatter,
-                "cannot tell where the cards directory {} is: {source}; give its path from the root",
+                "cannot tell where the cards directory {} is: {source}; give its path from the root. {A_RUNNING_SERVER_TOO}",
                 path.display()
             ),
         }
@@ -440,7 +447,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             failure.to_string(),
-            "XDG_CONFIG_HOME and HOME are both unset or empty: set one of them"
+            "XDG_CONFIG_HOME and HOME are both unset or empty: set one of them. A server that is running already has to be started again for it."
         );
         assert!(filesystem.created.borrow().is_empty());
     }
@@ -521,7 +528,7 @@ mod tests {
 
         assert_eq!(
             refused.to_string(),
-            "cannot tell where the cards directory cards is: entity not found; give its path from the root"
+            "cannot tell where the cards directory cards is: entity not found; give its path from the root. A server that is running already has to be started again for it."
         );
     }
 

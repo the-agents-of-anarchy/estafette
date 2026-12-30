@@ -30,6 +30,10 @@ pub const STREAM_BROKEN: u8 = 1;
 /// What stands for a member's name in a call where the typed one is not to be repeated.
 const NAME_TO_TYPE: &str = "'<name>'";
 
+/// What ends each refusal that names a variable to set or to unset, true for whoever typed the verb and for a server that hands the refusal on, since that gave the keeper its own variables as it started.
+pub const A_RUNNING_SERVER_TOO: &str =
+    "A server that is running already has to be started again for it.";
+
 /// Who reads why a verb is not answered.
 pub enum Reader {
     /// The agent whose session asked for the key of the member, which can end nothing of what stands in the way and tells its person.
@@ -94,11 +98,16 @@ pub enum Refusal {
 impl fmt::Display for Refusal {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MisplacedSecretLine(source) => source.fmt(formatter),
+            Self::MisplacedSecretLine(source) => {
+                write!(formatter, "{source}. {A_RUNNING_SERVER_TOO}")
+            }
             Self::ProcessUser(source) => source.fmt(formatter),
             Self::Directories(source) => source.fmt(formatter),
             Self::Member(source) => source.fmt(formatter),
-            Self::MemberMisnamed(source) | Self::NetworkMisnamed(source) => source.fmt(formatter),
+            Self::MemberMisnamed(source) => source.fmt(formatter),
+            Self::NetworkMisnamed(source) => {
+                write!(formatter, "{source}. {A_RUNNING_SERVER_TOO}")
+            }
             Self::SeveralNamesOfAMember(first) => write!(
                 formatter,
                 "a member has one name, so give it once: `{KEEPER} create {}`",
@@ -160,7 +169,7 @@ impl Refusal {
         match reader {
             Reader::AgentOf(member) if !self.is_told_as_it_stands() => kept_from_a_member_message(
                 member,
-                &disk.map_or_else(|| self.to_string(), |disk| self.told_to_an_agent(disk)),
+                &disk.map_or_else(|| self.to_string(), |disk| self.with_its_act(disk)),
             ),
             Reader::WhoeverMakesAMember => {
                 disk.map_or_else(|| self.to_string(), |disk| self.with_its_act(disk))
@@ -175,15 +184,6 @@ impl Refusal {
             self,
             Self::Member(_) | Self::InputLost(_) | Self::OutputLost(_) | Self::ChecksUnprinted(_)
         )
-    }
-
-    /// The cause in an agent's words, which name what is given to its server and not to a verb.
-    fn told_to_an_agent(&self, disk: &impl FileTextReader) -> String {
-        if let Self::NetworkNotSettled(source) = self {
-            source.told_to_an_agent(disk)
-        } else {
-            self.with_its_act(disk)
-        }
     }
 
     /// What stands in the way, with what a person does to end it.

@@ -33,6 +33,8 @@ pub const DOMAIN: &str = "relay.example.com";
 pub const LENGTH_OF_A_CARELESS_COPY: usize = 60;
 /// A line that hands a secret over, put where another thing belongs.
 pub const LINE_WITH_A_SECRET: &str = "estafette-invite-1:00112233445566778899aabbccddeeff";
+/// What ends each refusal that names a variable to set or to unset.
+pub const STARTED_AGAIN: &str = "A server that is running already has to be started again for it.";
 /// What ends the prefix of an invitation and tells its version, whose number is the first byte of the data.
 const BEFORE_THE_DATA_OF_THIS_VERSION: &str = "-1:01";
 const BEFORE_THE_DATA_OF_ANOTHER_VERSION: &str = "-1:02";

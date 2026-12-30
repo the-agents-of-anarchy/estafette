@@ -37,7 +37,7 @@ const DIGITS_OF_ONE_RUN: usize = 10;
 const HEARD_BEFORE: u64 = 1_700_000_000;
 const HEARD_BY_A_FAST_CLOCK: u64 = 4_000_000_000;
 const NO_NETWORK_HERE: &str = "there is no network local here: `estafette-keeper network create local` makes it, `estafette-keeper network join '<invitation>'` joins one";
-const NO_OWNER_KEY_HERE: &str = "network local has no owner key here: run this where the network was made, or where a backup of local.owner.key stands beside the network's file. To make a new host without that file, `estafette-keeper network prepare-host local '<domain>'` also takes the owner key from ESTAFETTE_OWNER_KEY, and the network from its invitation in ESTAFETTE_INVITATION";
+const NO_OWNER_KEY_HERE: &str = "network local has no owner key here: run this where the network was made, or where a backup of local.owner.key stands beside the network's file. To make a new host without that file, `estafette-keeper network prepare-host local '<domain>'` also takes the owner key from ESTAFETTE_OWNER_KEY, and the network from its invitation in ESTAFETTE_INVITATION. A server that is running already has to be started again for it.";
 const OWNER_IS_NO_KEY: &str = "<home>/.config/estafette/networks/local.toml: the configuration's owner is not usable: the 32 bytes are not an Ed25519 public key; take the owner's line from a backup or join the network again by its invitation";
 const HOST_IS_NO_KEY: &str = "<home>/.config/estafette/networks/local.toml: the configuration's host id is not usable: the 32 bytes are not an Ed25519 public key";
 const NO_KEY_OF_A_HOST: &str = "the host's node id is not an Ed25519 public key";
@@ -75,14 +75,14 @@ fn prepared_a_host_of(network: &str) -> String {
 /// The refusal to prepare a host without the owner key.
 fn no_owner_key_file(network: &str) -> String {
     format!(
-        "network {network} has no owner key file here: put in ESTAFETTE_OWNER_KEY the line that `estafette-keeper network show-owner-key {network}` prints where the network was made, or wherever else that file is kept. `ESTAFETTE_OWNER_KEY=\"$(cat <file>)\"` before the command puts it there from a file that only you can read; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#prepare-a-host-on-another-machine shows how to bring one here"
+        "network {network} has no owner key file here: put in ESTAFETTE_OWNER_KEY the line that `estafette-keeper network show-owner-key {network}` prints where the network was made, or wherever else that file is kept. `ESTAFETTE_OWNER_KEY=\"$(cat <file>)\"` before the command puts it there from a file that only you can read; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#prepare-a-host-on-another-machine shows how to bring one here. A server that is running already has to be started again for it."
     )
 }
 
 /// The refusal to prepare a host without the network.
 fn no_configuration_file(network: &str) -> String {
     format!(
-        "network {network} has no configuration file here: put in ESTAFETTE_INVITATION the invitation that `estafette-keeper network show-invitation {network}` prints where the network is, or join it here with `estafette-keeper network join '<invitation>'`, or make a new one with `estafette-keeper network create {network}`. `ESTAFETTE_INVITATION=\"$(cat <file>)\"` before the command puts it there from a file that only you can read; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine shows how to bring one here"
+        "network {network} has no configuration file here: put in ESTAFETTE_INVITATION the invitation that `estafette-keeper network show-invitation {network}` prints where the network is, or join it here with `estafette-keeper network join '<invitation>'`, or make a new one with `estafette-keeper network create {network}`. `ESTAFETTE_INVITATION=\"$(cat <file>)\"` before the command puts it there from a file that only you can read; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine shows how to bring one here. A server that is running already has to be started again for it."
     )
 }
 

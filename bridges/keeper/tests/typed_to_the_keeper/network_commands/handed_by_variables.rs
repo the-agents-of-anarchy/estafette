@@ -1,13 +1,14 @@
 //! What a person hands the commands after `network` by the variables: the invitation in place of the network's file, and the line of the owner key in place of its file.
 
 use super::*;
+use crate::home::STARTED_AGAIN;
 
 const OWNER_KEY_VARIABLE: &str = "ESTAFETTE_OWNER_KEY";
 /// The words that prepare a host of the network `office`.
 const PREPARES_A_HOST: [&str; 3] = ["prepare-host", "office", DOMAIN];
 /// What ends each refusal of an invitation in the variable.
 const FROM_A_FILE: &str = "`ESTAFETTE_INVITATION=\"$(cat <file>)\"` before the command puts it there from a file that only you can read; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine shows how to bring one here";
-const NO_OWNER_KEY: &str = "ESTAFETTE_OWNER_KEY holds no owner key: copy the whole line again that `estafette-keeper network show-owner-key office` prints, `estafette-owner-1:` and 64 lowercase hexadecimal characters. `ESTAFETTE_OWNER_KEY=\"$(cat <file>)\"` before the command puts it there from a file that only you can read; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#prepare-a-host-on-another-machine shows how to bring one here";
+const NO_OWNER_KEY: &str = "ESTAFETTE_OWNER_KEY holds no owner key: copy the whole line again that `estafette-keeper network show-owner-key office` prints, `estafette-owner-1:` and 64 lowercase hexadecimal characters. `ESTAFETTE_OWNER_KEY=\"$(cat <file>)\"` before the command puts it there from a file that only you can read; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#prepare-a-host-on-another-machine shows how to bring one here. A server that is running already has to be started again for it.";
 const OWNER_KEY_OF_ANOTHER: &str = "ESTAFETTE_OWNER_KEY is not the owner key of the network `office` here, so no session accepts a host that it certifies: prepare the host where the network was made";
 const OF_ANOTHER_SECRET_OR_OWNER: &str = "network office already stands here with another secret or owner than the invitation in ESTAFETTE_INVITATION, so nothing was written. To use it as it is, unset ESTAFETTE_INVITATION and give the command the name office. To put the invited one in its place, end its sessions, and its host if one runs here, and move office.toml, and office.owner.key if it is there, out of `<home>/.config/estafette/networks`. Keep the owner key: without it that network never gets another host";
 /// What is told beside the line of a host that no file here names.
@@ -16,21 +17,21 @@ const RECORDED_NOWHERE: &str = ". Nothing here records this host, so the same co
 /// The refusal of what is no invitation, for the reason.
 fn no_invitation(reason: &str) -> String {
     format!(
-        "ESTAFETTE_INVITATION holds no invitation: {reason}; put the whole line there that `estafette-keeper network show-invitation <network>` prints where the network was made. {FROM_A_FILE}"
+        "ESTAFETTE_INVITATION holds no invitation: {reason}; put the whole line there that `estafette-keeper network show-invitation <network>` prints where the network was made. {FROM_A_FILE}. {STARTED_AGAIN}"
     )
 }
 
 /// The refusal of an invitation that no machine prints, for the reason.
 fn unusable_invitation(reason: &str) -> String {
     format!(
-        "ESTAFETTE_INVITATION: {reason}; hand over an invitation that `estafette-keeper network show-invitation <network>` prints where the network was made. {FROM_A_FILE}"
+        "ESTAFETTE_INVITATION: {reason}; hand over an invitation that `estafette-keeper network show-invitation <network>` prints where the network was made. {FROM_A_FILE}. {STARTED_AGAIN}"
     )
 }
 
 /// The refusal of an invitation to another network than the one that the command names.
 fn invited_to_another(named: &str, invited: &str) -> String {
     format!(
-        "the invitation in ESTAFETTE_INVITATION is of another network than {named}: give the command the name {invited}, or put into ESTAFETTE_INVITATION the one that `estafette-keeper network show-invitation {named}` prints, or unset ESTAFETTE_INVITATION. {FROM_A_FILE}"
+        "the invitation in ESTAFETTE_INVITATION is of another network than {named}: give the command the name {invited}, or put into ESTAFETTE_INVITATION the one that `estafette-keeper network show-invitation {named}` prints, or unset ESTAFETTE_INVITATION. {FROM_A_FILE}. {STARTED_AGAIN}"
     )
 }
 
@@ -187,7 +188,7 @@ fn unusable_texts_of(office: &Office) -> Vec<Unusable> {
         |text| Unusable {
             text,
             typed: (MISUSED, OF_ANOTHER_VERSION_WHERE_TYPED),
-            handed: format!("ESTAFETTE_INVITATION holds an invitation of another version of estafette: use the version that printed it, or an invitation that this one prints. {FROM_A_FILE}"),
+            handed: format!("ESTAFETTE_INVITATION holds an invitation of another version of estafette: use the version that printed it, or an invitation that this one prints. {FROM_A_FILE}. {STARTED_AGAIN}"),
         },
     );
     let printed_by_no_machine = [
@@ -226,7 +227,7 @@ fn unusable_texts_of(office: &Office) -> Vec<Unusable> {
         text: office.network.invitation("office", &[]),
         typed: (MISUSED, "an invitation names at least one host"),
         handed: format!(
-            "the invitation in ESTAFETTE_INVITATION names no host, and sessions that share no machine meet through a host alone: where the network was made, make one with `estafette-keeper network prepare-host <network> '<domain>'`, and hand over the invitation it has then. {FROM_A_FILE}"
+            "the invitation in ESTAFETTE_INVITATION names no host, and sessions that share no machine meet through a host alone: where the network was made, make one with `estafette-keeper network prepare-host <network> '<domain>'`, and hand over the invitation it has then. {FROM_A_FILE}. {STARTED_AGAIN}"
         ),
     };
     without_its_prefix
@@ -318,7 +319,7 @@ fn an_invitation_to_another_network_than_the_one_named_or_kept_prepares_no_host_
             &home,
             &PREPARES_A_HOST,
             NOT_DONE,
-            OF_ANOTHER_SECRET_OR_OWNER,
+            &format!("{OF_ANOTHER_SECRET_OR_OWNER}. {STARTED_AGAIN}"),
             NewDirectories::NoDirectory,
         );
     }
@@ -384,7 +385,7 @@ fn a_line_that_is_not_the_owner_key_is_refused_by_its_variable_and_not_repeated(
         &home,
         &["prepare-host", "local", DOMAIN],
         NOT_DONE,
-        "ESTAFETTE_OWNER_KEY holds another key than <home>/.config/estafette/networks/local.owner.key: unset ESTAFETTE_OWNER_KEY, since the file wins; nothing was written",
+        "ESTAFETTE_OWNER_KEY holds another key than <home>/.config/estafette/networks/local.owner.key: unset ESTAFETTE_OWNER_KEY, since the file wins; nothing was written. A server that is running already has to be started again for it.",
         NewDirectories::NoDirectory,
     );
 }
@@ -422,8 +423,8 @@ fn a_line_that_nobody_reads_leaves_nothing_on_a_machine_that_keeps_nothing() {
 
 #[test]
 fn a_variable_that_no_command_after_network_can_use_is_refused_and_one_for_the_verbs_passed_over() {
-    const NO_HOME: &str = "XDG_CONFIG_HOME and HOME are both unset or empty: set one of them";
-    const CARDS_AT_AN_INVITATION: &str = "ESTAFETTE_CARDS_DIR holds an invitation where a path belongs, so it is not shown and nothing was done; take it out, and hand it over through ESTAFETTE_INVITATION";
+    const NO_HOME: &str = "XDG_CONFIG_HOME and HOME are both unset or empty: set one of them. A server that is running already has to be started again for it.";
+    const CARDS_AT_AN_INVITATION: &str = "ESTAFETTE_CARDS_DIR holds an invitation where a path belongs, so it is not shown and nothing was done; take it out, and hand it over through ESTAFETTE_INVITATION. A server that is running already has to be started again for it.";
     for (variable, value, status, line) in [
         (
             CARDS_VARIABLE,

@@ -353,8 +353,10 @@ fn run_typed_network_command(
     command: &NetworkCommand,
     environment: fn(Variable) -> Option<OsString>,
 ) -> Result<(), (String, ExitStatus)> {
-    require_no_misplaced_secret_line(environment)
-        .map_err(|refused| (refused.to_string(), ExitStatus::UsageError))?;
+    require_no_misplaced_secret_line(environment).map_err(|refused| {
+        let refusal = Refusal::MisplacedSecretLine(refused);
+        (refusal.to_string(), ExitStatus::UsageError)
+    })?;
     #[expect(
         clippy::disallowed_methods,
         reason = "the means is made here and handed in"

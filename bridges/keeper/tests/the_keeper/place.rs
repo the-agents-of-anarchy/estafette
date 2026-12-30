@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use estafette::handle::LOCAL_NETWORK;
 
 use super::super::home::{
-    DOMAIN, INVITATION_VARIABLE, LENGTH_OF_A_CARELESS_COPY,
+    DOMAIN, INVITATION_VARIABLE, LENGTH_OF_A_CARELESS_COPY, STARTED_AGAIN,
     assert_names_commands_of_the_keeper_alone, host_line, of_another_version, public_key_in,
 };
 use super::*;
@@ -416,24 +416,22 @@ fn speaks_at_the_verbs_of_cards_and_at_doctor_of_the_network_it_told_first_where
 
 /// What ends each refusal of an invitation in the variable.
 const FROM_A_FILE: &str = "`ESTAFETTE_INVITATION=\"$(cat <file>)\"` before the command puts it there from a file that only you can read; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine shows how to bring one here";
-const SEVERAL_NETWORKS: &str = "There are several networks here and none is named `local`: home, office. Set ESTAFETTE_NETWORK to the name of the one to work on.";
-const SEVERAL_NETWORKS_TO_AN_AGENT: &str = "several networks are kept and none is named `local`: home, office; start this server with ESTAFETTE_NETWORK set to the name of one of them";
+const SEVERAL_NETWORKS: &str = "several networks are kept and none is named `local`: home, office; start this server with ESTAFETTE_NETWORK set to the name of one of them";
 const OF_ANOTHER_SECRET_OR_OWNER: &str = "network office already stands here with another secret or owner than the invitation in ESTAFETTE_INVITATION, so nothing was written. To use it as it is, unset ESTAFETTE_INVITATION and set ESTAFETTE_NETWORK to office. To put the invited one in its place, end its sessions, and its host if one runs here, and move office.toml, and office.owner.key if it is there, out of `<home>/.config/estafette/networks`. Keep the owner key: without it that network never gets another host";
 
 /// The refusal of the invitation to `office` where the variable names the other network.
 fn invited_to_office_and_named(named: &str) -> String {
     format!(
-        "the invitation in ESTAFETTE_INVITATION is of another network than {named}: set ESTAFETTE_NETWORK to office, or put into ESTAFETTE_INVITATION the one that `estafette-keeper network show-invitation {named}` prints, or unset ESTAFETTE_INVITATION. {FROM_A_FILE}"
+        "the invitation in ESTAFETTE_INVITATION is of another network than {named}: set ESTAFETTE_NETWORK to office, or put into ESTAFETTE_INVITATION the one that `estafette-keeper network show-invitation {named}` prints, or unset ESTAFETTE_INVITATION. {FROM_A_FILE}. {STARTED_AGAIN}"
     )
 }
 
-/// A network that no verb may settle on: the networks here, what the variable and the invitation name, and why it is refused, to whoever asks and, as the cause, to an agent.
+/// A network that no verb may settle on: the networks here, what the variable and the invitation name, and why it is refused, in one sentence for whoever asks and, as the cause, for an agent.
 struct Unsettled<'texts> {
     standing: &'static [&'static str],
     variable: &'static str,
     invitation: &'texts str,
     told: String,
-    told_to_an_agent: Option<&'static str>,
 }
 
 #[test]
@@ -444,56 +442,39 @@ fn every_verb_refuses_a_network_it_cannot_settle_in_one_sentence_and_writes_noth
     let (cut_short, _rest) = invitation.split_at(LENGTH_OF_A_CARELESS_COPY);
     let of_another_version = of_another_version(invitation);
     let cut = format!(
-        "ESTAFETTE_INVITATION holds no invitation: the text is cut short or damaged; put the whole line there that `estafette-keeper network show-invitation <network>` prints where the network was made. {FROM_A_FILE}"
+        "ESTAFETTE_INVITATION holds no invitation: the text is cut short or damaged; put the whole line there that `estafette-keeper network show-invitation <network>` prints where the network was made. {FROM_A_FILE}. {STARTED_AGAIN}"
     );
     let another_version = format!(
-        "ESTAFETTE_INVITATION holds an invitation of another version of estafette: use the version that printed it, or an invitation that this one prints. {FROM_A_FILE}"
+        "ESTAFETTE_INVITATION holds an invitation of another version of estafette: use the version that printed it, or an invitation that this one prints. {FROM_A_FILE}. {STARTED_AGAIN}"
     );
-    let another_secret = OF_ANOTHER_SECRET_OR_OWNER.to_owned();
+    let another_secret = format!("{OF_ANOTHER_SECRET_OR_OWNER}. {STARTED_AGAIN}");
     for unsettled in [
-        (&[][..], "", cut_short, cut.clone(), None),
-        (&[LOCAL_NETWORK], "", cut_short, cut, None),
-        (&[], "", &of_another_version, another_version, None),
-        (
-            &[],
-            "home",
-            invitation,
-            invited_to_office_and_named("home"),
-            None,
-        ),
+        (&[][..], "", cut_short, cut.clone()),
+        (&[LOCAL_NETWORK], "", cut_short, cut),
+        (&[], "", &of_another_version, another_version),
+        (&[], "home", invitation, invited_to_office_and_named("home")),
         (
             &[],
             LOCAL_NETWORK,
             invitation,
             invited_to_office_and_named("local"),
-            None,
         ),
         (
             &["home", OFFICE],
             "home",
             invitation,
             invited_to_office_and_named("home"),
-            None,
         ),
-        (&[OFFICE], "", invitation, another_secret.clone(), None),
-        (&[OFFICE], OFFICE, invitation, another_secret, None),
-        (
-            &["home", OFFICE],
-            "",
-            "",
-            SEVERAL_NETWORKS.to_owned(),
-            Some(SEVERAL_NETWORKS_TO_AN_AGENT),
-        ),
+        (&[OFFICE], "", invitation, another_secret.clone()),
+        (&[OFFICE], OFFICE, invitation, another_secret),
+        (&["home", OFFICE], "", "", SEVERAL_NETWORKS.to_owned()),
     ]
-    .map(
-        |(standing, variable, invitation, told, told_to_an_agent)| Unsettled {
-            standing,
-            variable,
-            invitation,
-            told,
-            told_to_an_agent,
-        },
-    ) {
+    .map(|(standing, variable, invitation, told)| Unsettled {
+        standing,
+        variable,
+        invitation,
+        told,
+    }) {
         let mut home = Home::empty("unsettled").with_networks(unsettled.standing);
         home.variables = vec![
             (INVITATION_VARIABLE, unsettled.invitation.to_owned()),
@@ -503,9 +484,8 @@ fn every_verb_refuses_a_network_it_cannot_settle_in_one_sentence_and_writes_noth
         for row in &TABLE {
             let refusal = refusal_of(&home.asked(row.words, a_networks_text.0.as_bytes()));
 
-            let cause = unsettled.told_to_an_agent.unwrap_or(&unsettled.told);
             let expected = match row.words {
-                ["key" | "new-key", member] => told_of_no_member(member, cause),
+                ["key" | "new-key", member] => told_of_no_member(member, &unsettled.told),
                 _ => format!("{}\n", unsettled.told),
             };
             assert_eq!(home.without_its_path(&refusal), expected, "{:?}", row.words);

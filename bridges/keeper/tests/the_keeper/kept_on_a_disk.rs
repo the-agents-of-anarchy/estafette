@@ -3,7 +3,7 @@
 use estafette::keys::render_public_key;
 use iroh::PublicKey;
 
-use super::super::home::{A_CHECK_FAILED, INVITATION_VARIABLE, public_key_in};
+use super::super::home::{A_CHECK_FAILED, INVITATION_VARIABLE, STARTED_AGAIN, public_key_in};
 use super::*;
 use crate::programs::KeeperBesideAScript;
 
@@ -17,7 +17,7 @@ const CARDS_OF_EVERY_NETWORK_FROM_HOME: &str = ".local/share/estafette/cards";
 const OWN_DATA_FROM_HOME: &str = ".local/share/estafette";
 const ABOVE_THE_OWN_DATA_FROM_HOME: &str = ".local/share";
 /// What ends each sentence on cards that the disk keeps away.
-const OR_ELSEWHERE: &str = "or give the cards another directory through ESTAFETTE_CARDS_DIR";
+const OR_ELSEWHERE: &str = "or give the cards another directory through ESTAFETTE_CARDS_DIR. A server that is running already has to be started again for it.";
 /// What is told of a member whose card or key cannot be used.
 const CANNOT_BE_USED: &str = "What is kept under that name cannot be used. Tell your user: `estafette-keeper doctor` names the fault.\n";
 /// The refusal of a key that nobody here has, where one could be made.
@@ -176,8 +176,7 @@ fn a_directory_closed_on_the_way_to_the_cards_is_named_with_its_act_and_the_memb
                 [checked.line("cards"), checked.line("sidecars")],
                 [
                     format!(
-                        "cards\tfail\tno card can be made here: {unwritten}; {}",
-                        OR_ELSEWHERE.strip_prefix("or ").unwrap()
+                        "cards\tfail\tno card can be made here: {unwritten}; give the cards another directory through ESTAFETTE_CARDS_DIR"
                     ),
                     "sidecars\tpass\tkey files matching: 0".to_owned(),
                 ],
@@ -710,7 +709,7 @@ fn a_member_whose_key_cannot_be_written_leaves_no_file_and_is_made_once_it_can()
             told_of_no_member(
                 "anna",
                 &format!(
-                    "cannot write a card in <home>/{CARDS_OF_LOCAL_FROM_HOME}: File too large (os error 27); give the cards another directory through ESTAFETTE_CARDS_DIR"
+                    "cannot write a card in <home>/{CARDS_OF_LOCAL_FROM_HOME}: File too large (os error 27); give the cards another directory through ESTAFETTE_CARDS_DIR. {STARTED_AGAIN}"
                 )
             )
         );
@@ -848,7 +847,7 @@ fn a_first_network_that_the_runtime_directory_keeps_away_is_told_of_with_the_var
     let home = home.with_variable("XDG_RUNTIME_DIR", &runtime);
     let stood = home.paths_with_modes();
     let cause = format!(
-        "cannot create <home>/runtime/estafette-{}: Permission denied (os error 13); give the runtime directory another place through XDG_RUNTIME_DIR",
+        "cannot create <home>/runtime/estafette-{}: Permission denied (os error 13); give the runtime directory another place through XDG_RUNTIME_DIR. {STARTED_AGAIN}",
         process_user_id().unwrap()
     );
 

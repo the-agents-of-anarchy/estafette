@@ -2,7 +2,9 @@
 
 use std::os::unix::fs::symlink;
 
-use super::super::home::{DOMAIN, host_line};
+use estafette_trace::OWNER_KEY_VARIABLE;
+
+use super::super::home::{DOMAIN, LINE_WITH_A_SECRET, STARTED_AGAIN, host_line};
 use super::kept_on_a_disk::{
     UNLISTABLE_DIRECTORY_MODE, with_a_host_of_no_key, with_an_owner_of_no_key,
 };
@@ -155,6 +157,165 @@ fn no_network(home: Home) -> Home {
     home.with_directory(NETWORKS_FROM_HOME, PRIVATE_DIRECTORY_MODE)
 }
 
+/// A refusal over a variable: what the variables hold, what stands and what is closed, and the words refused.
+struct OverAVariable {
+    variables: Vec<(&'static str, String)>,
+    furnish: fn(Home) -> Home,
+    closed: Option<(&'static str, u32)>,
+    refused: Vec<&'static [&'static str]>,
+}
+
+impl Home {
+    /// What the keeper tells of the words it refuses, asked from a directory that is gone.
+    fn told_from_a_directory_that_is_gone(&self, words: &[&str]) -> String {
+        const FROM_NOWHERE: &str = "rmdir \"$PWD\" && exec \"$0\" \"$@\"";
+        let gone = self.root.join("gone");
+        fs::create_dir(&gone).unwrap();
+        let keeper = self.keeper.to_str().unwrap();
+        let ended = self
+            .command(
+                Path::new("/bin/sh"),
+                &[&["-c", FROM_NOWHERE, keeper], words].concat(),
+            )
+            .current_dir(&gone)
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap();
+        assert!(!ended.status.success(), "{words:?}");
+        told_by(&ended)
+    }
+}
+
+/// What a session asks its keeper.
+const ASKED_BY_A_SESSION: [&[&str]; 2] = [&["network"], &["key", "anna"]];
+
+/// Every refusal over a variable.
+fn refusals_over_a_variable() -> Vec<OverAVariable> {
+    let (_handed, invitation) = office_elsewhere();
+    let invited = (INVITATION_VARIABLE, invitation);
+    let with_a_typed_one = |typed| [&ASKED_BY_A_SESSION[..], &[typed]].concat();
+    let creating: &[&str] = &["network", "create", "local"];
+    vec![
+        OverAVariable {
+            variables: vec![(INVITATION_VARIABLE, "no invitation".to_owned())],
+            furnish: |home| home,
+            closed: None,
+            refused: with_a_typed_one(&["network", "prepare-host", OFFICE, DOMAIN]),
+        },
+        OverAVariable {
+            variables: vec![invited.clone(), (NETWORK_VARIABLE, "home".to_owned())],
+            furnish: |home| home,
+            closed: None,
+            refused: with_a_typed_one(&["network", "prepare-host", "home", DOMAIN]),
+        },
+        OverAVariable {
+            variables: vec![invited],
+            furnish: |home| home.with_networks(&[OFFICE]),
+            closed: None,
+            refused: with_a_typed_one(&["network", "prepare-host", OFFICE, DOMAIN]),
+        },
+        OverAVariable {
+            variables: vec![(NETWORK_VARIABLE, "An Office".to_owned())],
+            furnish: |home| home,
+            closed: None,
+            refused: ASKED_BY_A_SESSION.to_vec(),
+        },
+        OverAVariable {
+            variables: Vec::new(),
+            furnish: |home| home,
+            closed: None,
+            refused: vec![
+                &["network", "prepare-host", OFFICE, DOMAIN],
+                &["network", "show-owner-key", OFFICE],
+            ],
+        },
+        OverAVariable {
+            variables: vec![(OWNER_KEY_VARIABLE.name(), "no key".to_owned())],
+            furnish: |home| home.with_networks(&[OFFICE]),
+            closed: None,
+            refused: vec![&["network", "prepare-host", OFFICE, DOMAIN]],
+        },
+        OverAVariable {
+            variables: vec![(CARDS_VARIABLE, LINE_WITH_A_SECRET.to_owned())],
+            furnish: |home| home,
+            closed: None,
+            refused: with_a_typed_one(creating),
+        },
+        OverAVariable {
+            variables: vec![("HOME", String::new())],
+            furnish: |home| home,
+            closed: None,
+            refused: with_a_typed_one(creating),
+        },
+        OverAVariable {
+            variables: vec![(CARDS_VARIABLE, "cards".to_owned())],
+            furnish: |home| home,
+            closed: None,
+            refused: with_a_typed_one(creating),
+        },
+        OverAVariable {
+            variables: vec![("XDG_RUNTIME_DIR", "<home>/runtime".to_owned())],
+            furnish: |home| home.with_directory("runtime", PRIVATE_DIRECTORY_MODE),
+            closed: Some(("runtime", UNWRITABLE_DIRECTORY_MODE)),
+            refused: vec![&["network"], creating],
+        },
+        OverAVariable {
+            variables: Vec::new(),
+            furnish: |home| home.with_members(&["anna"]),
+            closed: Some((CARDS_OF_LOCAL_FROM_HOME, UNREADABLE_FILE_MODE)),
+            refused: vec![
+                &["key", "anna"],
+                &["new-key", "ben"],
+                &["create", "ben"],
+                &["members"],
+                &["list"],
+            ],
+        },
+    ]
+}
+
+#[test]
+fn every_refusal_that_names_a_variable_to_set_or_to_unset_ends_with_the_start_that_a_running_server_needs()
+ {
+    for OverAVariable {
+        variables,
+        furnish,
+        closed,
+        refused,
+    } in refusals_over_a_variable()
+    {
+        let mut home = furnish(Home::empty("over-a-variable"));
+        let root = home.root.to_str().unwrap().to_owned();
+        home.variables = variables
+            .into_iter()
+            .map(|(name, value)| (name, value.replace("<home>", &root)))
+            .collect();
+        if let Some((path, mode)) = closed {
+            home.set_mode(path, mode);
+        }
+        for words in refused {
+            let told = home.told_from_a_directory_that_is_gone(words);
+
+            assert!(
+                told.ends_with(&format!(". {STARTED_AGAIN}\n")),
+                "{words:?}: {}",
+                shown_in_a_refusal(&told)
+            );
+            assert_eq!(told.matches(STARTED_AGAIN).count(), 1, "{words:?}");
+        }
+        if let Some((path, _mode)) = closed {
+            home.set_mode(path, PRIVATE_DIRECTORY_MODE);
+        }
+    }
+
+    let several = Home::empty("over-no-variable").with_networks(&["home", OFFICE]);
+    for words in ASKED_BY_A_SESSION {
+        let told = several.told_from_a_directory_that_is_gone(words);
+
+        assert!(told.contains("; start this server with ESTAFETTE_NETWORK set to "));
+        assert!(!told.contains(STARTED_AGAIN), "{words:?}");
+    }
+}
+
 #[test]
 fn what_the_table_and_its_sentences_refuse_changes_nothing_on_the_disk() {
     let programs = KeeperBesideAScript::that_finds_no_fault();
@@ -220,7 +381,7 @@ fn what_the_table_and_its_sentences_refuse_changes_nothing_on_the_disk() {
             refused: every_verb,
             ..empty(
                 "several networks stand and none is named",
-                " and none is named `local`: ",
+                "several networks are kept and none is named `local`: ",
             )
         },
     ] {

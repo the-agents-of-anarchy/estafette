@@ -17,6 +17,7 @@ use crate::in_the_way::is_out_of_reach;
 use crate::kept_directories::KeptDirectories;
 use crate::network_commands::{NetworkFilesystem, giving_a_network_up};
 use crate::network_file::{NetworkFileError, network_read};
+use crate::refusal::A_RUNNING_SERVER_TOO;
 
 /// Where a person gives the name of the network beside the invitation.
 #[derive(Debug, Clone, Copy)]
@@ -127,14 +128,14 @@ impl InvitationNotTaken {
 impl fmt::Display for InvitationNotTaken {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Refused(refusal) => write!(formatter, "{refusal}"),
+            Self::Refused(refusal) => write!(formatter, "{refusal}. {A_RUNNING_SERVER_TOO}"),
             Self::OfAnotherName {
                 named,
                 invited,
                 name_given,
             } => write!(
                 formatter,
-                "the invitation in {INVITATION_VARIABLE} is of another network than {named}: {}, or put into {INVITATION_VARIABLE} the one that {} prints, or unset {INVITATION_VARIABLE}{from_a_file}",
+                "the invitation in {INVITATION_VARIABLE} is of another network than {named}: {}, or put into {INVITATION_VARIABLE} the one that {} prints, or unset {INVITATION_VARIABLE}{from_a_file}. {A_RUNNING_SERVER_TOO}",
                 name_given.giving(invited),
                 show_invitation_command(named.as_str()),
                 named = named.as_str(),
@@ -146,7 +147,7 @@ impl fmt::Display for InvitationNotTaken {
                 name_given,
             } => write!(
                 formatter,
-                "network {network} already stands here with another secret or owner than the invitation in {INVITATION_VARIABLE}, so nothing was written. To use it as it is, unset {INVITATION_VARIABLE} and {}. To put the invited one in its place, {}",
+                "network {network} already stands here with another secret or owner than the invitation in {INVITATION_VARIABLE}, so nothing was written. To use it as it is, unset {INVITATION_VARIABLE} and {}. To put the invited one in its place, {}. {A_RUNNING_SERVER_TOO}",
                 name_given.giving(network),
                 giving_a_network_up(network, config_file.parent().unwrap_or(config_file)),
                 network = network.as_str()

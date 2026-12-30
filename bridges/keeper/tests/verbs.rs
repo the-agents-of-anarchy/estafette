@@ -593,6 +593,7 @@ mod the_keeper {
 
     /// The refusal of a member's key, which an agent reads, where a person has to end the cause.
     fn told_of_no_member(member: &str, cause_and_act: &str) -> String {
+        let cause_and_act = cause_and_act.strip_suffix('.').unwrap_or(cause_and_act);
         format!(
             "No member named {member} can be found or made until a person mends this: {cause_and_act}.\n"
         )
@@ -646,17 +647,15 @@ mod the_keeper {
 
     #[test]
     fn refuses_every_verb_where_several_networks_stand_and_tells_how_to_name_one() {
+        const SEVERAL: &str = "several networks are kept and none is named `local`: attic, office; start this server with ESTAFETTE_NETWORK set to the name of one of them";
         let home = Home::empty("network-several").with_networks(&["attic", "office"]);
 
         assert_every_verb_of_no_member_refuses(
             &home,
             home.network_text("office").0.as_bytes(),
-            "There are several networks here and none is named `local`: attic, office. Set ESTAFETTE_NETWORK to the name of the one to work on.\n",
+            &format!("{SEVERAL}\n"),
         );
-        assert_a_session_is_told_of_what_a_person_mends(
-            &home,
-            "several networks are kept and none is named `local`: attic, office; start this server with ESTAFETTE_NETWORK set to the name of one of them",
-        );
+        assert_a_session_is_told_of_what_a_person_mends(&home, SEVERAL);
     }
 
     #[test]
@@ -695,17 +694,17 @@ mod the_keeper {
             (
                 NETWORK_VARIABLE,
                 "An Office",
-                "invalid value 'An Office' for 'ESTAFETTE_NETWORK': a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters",
+                "invalid value 'An Office' for 'ESTAFETTE_NETWORK': a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters. A server that is running already has to be started again for it.",
             ),
             (
                 NETWORK_VARIABLE,
                 LINE_WITH_A_SECRET,
-                "invalid value '<an argument which may hold a secret, not shown>' for 'ESTAFETTE_NETWORK': a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters",
+                "invalid value '<an argument which may hold a secret, not shown>' for 'ESTAFETTE_NETWORK': a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters. A server that is running already has to be started again for it.",
             ),
             (
                 CARDS_VARIABLE,
                 LINE_WITH_A_SECRET,
-                "ESTAFETTE_CARDS_DIR holds an invitation where a path belongs, so it is not shown and nothing was done; take it out, and hand it over through ESTAFETTE_INVITATION",
+                "ESTAFETTE_CARDS_DIR holds an invitation where a path belongs, so it is not shown and nothing was done; take it out, and hand it over through ESTAFETTE_INVITATION. A server that is running already has to be started again for it.",
             ),
         ] {
             let home = Home::empty("words-of-the-variables").with_variable(variable, value);
@@ -766,7 +765,7 @@ mod the_keeper {
             refusal_of(&refused),
             told_of_no_member(
                 "anna",
-                "XDG_CONFIG_HOME and HOME are both unset or empty: set one of them"
+                "XDG_CONFIG_HOME and HOME are both unset or empty: set one of them. A server that is running already has to be started again for it."
             )
         );
         assert_mended(&home);
@@ -794,7 +793,7 @@ mod the_keeper {
             refusal_of(&refused),
             told_of_no_member(
                 "anna",
-                "cannot tell where the cards directory cards is: No such file or directory (os error 2); give its path from the root"
+                "cannot tell where the cards directory cards is: No such file or directory (os error 2); give its path from the root. A server that is running already has to be started again for it."
             )
         );
         printed_by(&home.keeper(&["new-key", "anna"]));

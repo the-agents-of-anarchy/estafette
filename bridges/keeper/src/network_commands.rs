@@ -56,7 +56,7 @@ use crate::prepare_host::{
     KeptHost, add_prepared_host, left_to_do_for, parse_new_host_domain, prepare_host_long_about,
     record_prepared_host, write_setup_line,
 };
-use crate::refusal::Refusal;
+use crate::refusal::{A_RUNNING_SERVER_TOO, Refusal};
 
 const CREATE_ABOUT: &str = "Create a network on this machine";
 const JOIN_ABOUT: &str = "Join a network from an invitation";
@@ -415,7 +415,7 @@ impl fmt::Display for Failure {
             Self::InvitationUnusable(refusal) => write!(formatter, "{refusal}"),
             Self::NoOwnerKey { network } => write!(
                 formatter,
-                "network {network} has no owner key here: run this where the network was made, or where a backup of {owner_key_file} stands beside the network's file. To make a new host without that file, {prepare_it} also takes the owner key from {OWNER_KEY_VARIABLE}, and the network from its invitation in {INVITATION_VARIABLE}",
+                "network {network} has no owner key here: run this where the network was made, or where a backup of {owner_key_file} stands beside the network's file. To make a new host without that file, {prepare_it} also takes the owner key from {OWNER_KEY_VARIABLE}, and the network from its invitation in {INVITATION_VARIABLE}. {A_RUNNING_SERVER_TOO}",
                 network = network.as_str(),
                 owner_key_file = owner_key_file_name(network),
                 prepare_it = prepare_host_command(network.as_str())
@@ -710,19 +710,6 @@ pub enum NetworkToServeError {
 }
 
 impl NetworkToServeError {
-    /// The refusal of the keeper to a session, with what a person does to end it.
-    #[must_use]
-    pub fn told_to_an_agent(&self, filesystem: &impl FileTextReader) -> String {
-        match self {
-            Self::NameNeeded(networks) => format!(
-                "several networks are kept and none is named `{LOCAL_NETWORK}`: {}; start this server with {} set to the name of one of them",
-                names_of(networks),
-                Variable::Network
-            ),
-            Self::Failed(_) | Self::Invitation(_) => self.with_its_act(filesystem),
-        }
-    }
-
     /// The refusal with what a person does to end it where a directory is in the way.
     #[must_use]
     pub fn with_its_act(&self, filesystem: &impl FileTextReader) -> String {
@@ -738,7 +725,7 @@ impl fmt::Display for NetworkToServeError {
         match self {
             Self::NameNeeded(networks) => write!(
                 formatter,
-                "There are several networks here and none is named `{LOCAL_NETWORK}`: {}. Set {} to the name of the one to work on.",
+                "several networks are kept and none is named `{LOCAL_NETWORK}`: {}; start this server with {} set to the name of one of them",
                 names_of(networks),
                 Variable::Network
             ),

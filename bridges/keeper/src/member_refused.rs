@@ -11,6 +11,7 @@ use estafette::session_keys::KeySource;
 
 use crate::in_the_way::{FileTextReader, InTheWay, LinkToNothing};
 use crate::kept_directories::KeptDirectories;
+use crate::refusal::A_RUNNING_SERVER_TOO;
 
 /// Why no key is handed out under a name, or no member made of it.
 #[derive(Debug)]
@@ -133,18 +134,23 @@ impl fmt::Display for CardsKeptAway {
             elsewhere,
         } = self;
         let Some(in_the_way) = in_the_way else {
-            return write!(formatter, "{reason}; {elsewhere}");
+            return write!(formatter, "{reason}; {elsewhere}. {A_RUNNING_SERVER_TOO}");
         };
         let joined_by = match in_the_way {
             InTheWay::OnReadOnlyDisk(_) => ", so ",
             InTheWay::Closed(_) | InTheWay::Unwritable(_) | InTheWay::ClosedItself(_) => "; or ",
         };
-        write!(formatter, "{reason}; {in_the_way}{joined_by}{elsewhere}")
+        write!(
+            formatter,
+            "{reason}; {in_the_way}{joined_by}{elsewhere}. {A_RUNNING_SERVER_TOO}"
+        )
     }
 }
 
 /// What is told of a name whose member nobody can find or make before a person has ended the cause.
 pub fn kept_from_a_member_message(name: &Handle, cause: &impl fmt::Display) -> String {
+    let cause = cause.to_string();
+    let cause = cause.strip_suffix('.').unwrap_or(&cause);
     format!(
         "No member named {} can be found or made until a person mends this: {cause}.",
         name.as_str()
@@ -189,7 +195,7 @@ mod tests {
 
         assert_eq!(
             out_of_reach.to_string(),
-            "No member named sara can be found or made until a person mends this: the reason; open /cards to the user of this session alone; or go elsewhere."
+            "No member named sara can be found or made until a person mends this: the reason; open /cards to the user of this session alone; or go elsewhere. A server that is running already has to be started again for it."
         );
     }
 
@@ -225,7 +231,7 @@ mod tests {
             assert_eq!(
                 kept_away.to_string(),
                 format!(
-                    "the reason; {} is on a disk that is mounted read-only, so go elsewhere",
+                    "the reason; {} is on a disk that is mounted read-only, so go elsewhere. A server that is running already has to be started again for it.",
                     standing.display()
                 )
             );
