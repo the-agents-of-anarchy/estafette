@@ -63,7 +63,7 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string, found: Keepe
   if ("fault" in found) tellAtEachStart(pi, found.fault);
   pi.on("session_start", (_, context) => {
     if (session !== undefined) return;
-    const { member, messages } = keptMember.take(context.sessionManager);
+    const { member, hadAName, messages } = keptMember.take(context.sessionManager);
     const mark = machine.newSessionMark();
     if ("keeper" in found) {
       const keeper = found.keeper === undefined ? [] : ["--keeper", found.keeper];
@@ -71,7 +71,7 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string, found: Keepe
       const env = { [SESSION_MARK_VARIABLE]: mark, ...keptMember.variablesInto(member) };
       pi.registerMcpServer(SERVER_NAME, { command: program, args, env, exposure: "direct" });
     }
-    session = new Session(pi, context, machine, keptMember, { mark, isStartedUnderAName: member !== undefined }, "keeper" in found);
+    session = new Session(pi, context, machine, keptMember, { mark, hadAName }, "keeper" in found);
     session.delivery.takeOver(messages);
   });
   pi.on("tool_call", (call) => {

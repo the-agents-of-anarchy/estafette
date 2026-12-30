@@ -107,11 +107,101 @@ test("a message to ben of one network does not go on with a ben who has joined i
   assert.deepEqual(startedWith(scene), { member: BEN, network: undefined });
 });
 
-test("a name kept by an older version of the extension, which kept no network, comes back whatever the person names", async (t) => {
-  const scene = await Scene.of(t, { variables: { ESTAFETTE_NETWORK: "local" } });
-  scene.pi.api.appendEntry("estafette-name", { name: "ben", session: scene.pi.id });
+const JOIN_FIRST = "Join first, with the name you were given.";
+const IN_NO_NETWORK = `No message from other agents can come: this session is in no network. ${JOIN_FIRST}`;
+const LONGER_THAN_A_START_MS = 10_001;
+const BENS_CARD = `${import.meta.dirname}/ben.card.md`;
 
+/** A session whose member an older version of the extension kept, which kept no network. */
+async function keptByAnOlderVersion(t: TestContext, variables: Machine["environment"]): Promise<Scene> {
+  const scene = await Scene.of(t, { variables });
+  scene.pi.api.appendEntry("estafette-name", { name: "ben", card: BENS_CARD, session: scene.pi.id });
   await scene.startSession();
+  return scene;
+}
+
+test("a name that an older version kept without a network comes back with its card where the person names none, and keeps the card with the network that the server says", async (t) => {
+  const scene = await keptByAnOlderVersion(t, { STAND_IN_ONLY_NETWORK: "team" });
+  assert.deepEqual(startedWith(scene), { member: [...BEN, "--card", BENS_CARD], network: undefined });
+  await scene.connectServer();
+
+  await scene.reload();
+
+  assert.deepEqual(startedWith(scene), { member: [...BEN, "--card", BENS_CARD], network: "team" });
+});
+
+for (const [what, variables] of [
+  ["a network", { ESTAFETTE_NETWORK: "local" }],
+  ["an invitation", { ESTAFETTE_INVITATION: INVITATION }],
+] as const) {
+  test(`a name that an older version kept without a network does not go into ${what} that the person names, and the person is told once`, async (t) => {
+    const scene = await keptByAnOlderVersion(t, variables);
+    assert.deepEqual(startedWith(scene), { member: [], network: undefined });
+
+    await scene.startServer();
+    await scene.look();
+    await scene.lookFor(LONGER_THAN_A_START_MS);
+    await scene.lookFor(LONGER_THAN_A_START_MS);
+
+    assert.deepEqual(scene.warnings(), [IN_NO_NETWORK]);
+  });
+}
+
+test("a network by another name is another one though the same invitation stands beside both", async (t) => {
+  const scene = await benOfTeam(t, { ESTAFETTE_NETWORK: "team", ESTAFETTE_INVITATION: INVITATION });
+
+  await takeUpWith(scene, { ESTAFETTE_NETWORK: "local" });
+
+  assert.deepEqual(startedWith(scene), { member: [], network: undefined });
+});
+
+test("the card of a ben of one network does not go on with a ben of another", async (t) => {
+  const scene = await Scene.of(t, { variables: { STAND_IN_ONLY_NETWORK: "team" } });
+  await scene.startSession();
+  await scene.joins({ name: "ben", card: BENS_CARD });
+  await takeUpWith(scene, { ESTAFETTE_NETWORK: "local" });
+  await scene.joins({ name: "ben" });
+
+  await scene.reload();
 
   assert.deepEqual(startedWith(scene), { member: BEN, network: undefined });
+});
+
+test("ben of `team`, taken up in a shell that names `local` beside a server of the person's that is ben of `local`, is told that he is in no network", async (t) => {
+  const scene = await benOfTeam(t);
+  await takeUpWith(scene, { ESTAFETTE_NETWORK: "local" });
+  await scene.startServerThePersonRegistered();
+  await scene.startServer();
+  await scene.look();
+  await scene.lookFor(LONGER_THAN_A_START_MS);
+  await scene.lookFor(LONGER_THAN_A_START_MS);
+
+  await scene.pi.type("estafette");
+
+  assert.equal(scene.warnings()[0], IN_NO_NETWORK);
+  assert.match(scene.pi.lastReport.text, /^messages: none can come: this session is in no network\. /m);
+  assert.equal(scene.pi.lastReport.level, "warning");
+});
+
+test("the session's own server that is gone is told of though a server of the person's is a ben too", async (t) => {
+  const scene = await benOfTeam(t);
+  await scene.startServerThePersonRegistered();
+  await scene.look();
+  assert.match((await scene.pi.sectionsOfARun())["estafette"]!, /messages appear by themselves/);
+  await scene.joinedBy.end();
+  await scene.look();
+
+  await scene.lookFor(LONGER_THAN_A_START_MS);
+
+  assert.match(scene.warnings()[0] ?? "", /: the estafette server does not run\. /);
+  assert.match((await scene.pi.sectionsOfARun())["estafette"]!, /no message appears by itself/);
+});
+
+test("the session's own server that takes no connection leaves the model told so though a server of the person's is connected", async (t) => {
+  const scene = await benOfTeam(t);
+  await scene.startServerThePersonRegistered();
+  await scene.joinedBy.stopListening();
+  await scene.look();
+
+  assert.match((await scene.pi.sectionsOfARun())["estafette"]!, /no message appears by itself/);
 });

@@ -56,11 +56,10 @@ export function variablesInto({ network }: Member, handed: Handed): Record<strin
   return network === undefined || isKnown(handed) ? {} : { [NETWORK_VARIABLE]: network };
 }
 
-/** Tells whether two are one network, which one that an older version left unnamed is taken for. */
+/** Tells whether two are one network: by their names where both have one, else by the invitation, and two of which nothing is known, as older versions left it, are taken for one. */
 function isSameNetwork(one: KnownNetwork, other: KnownNetwork): boolean {
-  if (!isKnown(one) || !isKnown(other)) return true;
-  const isOneName = one.network !== undefined && one.network === other.network;
-  return isOneName || (one.invitationMark !== undefined && one.invitationMark === other.invitationMark);
+  if (one.network !== undefined && other.network !== undefined) return one.network === other.network;
+  return one.invitationMark === other.invitationMark && isKnown(one) === isKnown(other);
 }
 
 function isKnown({ network, invitationMark }: KnownNetwork): boolean {

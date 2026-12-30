@@ -35,6 +35,11 @@ export interface Left {
   readonly messages: readonly PeerMessage[];
 }
 
+/** What a session starts with: what was left to it, with the member it goes on as, and whether it had a name, which it may not go on under here. */
+export interface Start extends Left {
+  readonly hadAName: boolean;
+}
+
 /** What sessions that a running pi replaces have left, each under the file of the session that takes its place, or under none where pi keeps no files; 0.5.0 and older left the member alone. */
 export type LeftBySessions = Map<string | undefined, Left | Member>;
 
@@ -43,7 +48,7 @@ export class KeptMember {
   readonly #pi: Pick<ExtensionAPI, "appendEntry">;
   readonly #left: LeftBySessions;
   readonly #handed: Handed;
-  /** The card that a call of `join` has named and that is not known to be linked or refused. */
+  /** The card that the server was started with or a call of `join` has named, and that is not known to be linked or refused. */
   #cardAsked: string | undefined;
   #joinedAs: Identity | undefined;
 
@@ -54,13 +59,15 @@ export class KeptMember {
   }
 
   /** Gives what a session starts with: the messages left to it, and as its member its own, or else the one left to it, which is its own from then on, and none where the person's environment has another key or another network than that one joined by. */
-  take(session: SessionRecord): Left {
+  take(session: SessionRecord): Start {
     const left = this.#leftTo(session);
     this.#left.delete(session.getSessionFile());
     const own = memberOf(session);
     if (own === undefined && left?.member !== undefined) this.#append(left.member, session);
-    const member = own ?? left?.member;
-    return { member: member !== undefined && goesOnUnder(this.#handed, member) ? member : undefined, messages: left?.messages ?? [] };
+    const kept = own ?? left?.member;
+    const member = kept !== undefined && goesOnUnder(this.#handed, kept) ? kept : undefined;
+    this.#cardAsked = member?.card;
+    return { member, hadAName: kept !== undefined, messages: left?.messages ?? [] };
   }
 
   /** Gives the session's member where it joined by another key than the one at hand. */
