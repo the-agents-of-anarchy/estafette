@@ -23,13 +23,13 @@ mod rust_sources;
 #[path = "../../../core/tests/common/this_process_directory.rs"]
 mod this_process_directory;
 
-/// What a person or a script types to the keeper, points 8 and 10 of spec/the-program-keeps-no-identity-file.md, through the shipped program and beside the real estafette.
+/// What a person or a script types to the keeper, points 8 and 10 of spec/the-program-keeps-no-identity-file.md, through the shipped program.
 #[cfg(test)]
 mod typed_to_the_keeper {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::fmt::Write;
     use std::fs;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
     use std::process::Output;
 
@@ -38,15 +38,17 @@ mod typed_to_the_keeper {
     use super::home::{
         A_CHECK_FAILED, CARDS_VARIABLE, DOMAIN, HELD_BY_A_LIVING_SESSION, Home,
         INVITATION_VARIABLE, KEEPER, LENGTH_OF_A_CARELESS_COPY, LINE_WITH_A_SECRET, LINES_OF_FILES,
-        NETWORK_VARIABLE, assert_names_commands_of_the_keeper_alone, commands_taken, host_line,
-        of_another_version,
+        NETWORK_VARIABLE, PERMISSION_BITS, Unshown, assert_names_commands_of_the_keeper_alone,
+        commands_taken, host_line, of_another_version,
     };
     use super::programs::KeeperBesideAScript;
     use super::rust_sources::rust_sources_beneath;
     use estafette::crypto::KEY_LEN;
-    use estafette::invite::parse_invitation;
-    use estafette::wire::{self, Invitation, WirePublicKey};
     use estafette_trace::INVITATION_PREFIX;
+
+    mod network_commands;
+
+    use network_commands::{Office, line_printed};
 
     const REFUSED: i32 = 3;
     /// How a command after `network` ends where an argument or a variable holds what does not belong there.
@@ -55,274 +57,19 @@ mod typed_to_the_keeper {
     const CLOSED_TO_ALL: u32 = 0o000;
     /// The mode of a directory that nobody but its owner enters.
     const OPEN_TO_ITS_OWNER_ALONE: u32 = 0o700;
+    /// The mode of a file that nobody but its owner reads.
+    const OPEN_TO_ITS_READING_OWNER_ALONE: u32 = 0o600;
     /// The mode of a file that everybody reads and its owner alone writes.
     const OPEN_TO_EVERY_READER: u32 = 0o644;
-    /// How many lines the doctor of the keeper prints of what that of estafette does not check.
+    /// How many lines of the doctor follow of the keys alone, the owner key, the members met and the other networks.
     const LINES_OF_THE_KEEPER_ALONE: usize = 4;
     const NO_KEY_ALONE: &str = "lone-keys\tpass\tkey files without a card: 0";
-    const OWNER_KEY_VARIABLE: &str = "ESTAFETTE_OWNER_KEY";
-    /// How many hexadecimal digits in a row are taken for a key, a secret or a time, which two runs do not share.
-    const DIGITS_OF_ONE_RUN: usize = 10;
-    /// The bytes of no public key.
-    const NO_PUBLIC_KEY: [u8; KEY_LEN] = {
-        let mut bytes = [0; KEY_LEN];
-        bytes[0] = 2;
-        bytes
-    };
-    /// What estafette says of what it alone can do, and of the word that it alone needs after `network`, beside what the keeper says there.
-    const SAID_OTHERWISE_BY_THE_KEEPER: [(&str, &str); 5] = [
-        (
-            "Usage: estafette network <COMMAND>",
-            "Usage: estafette-keeper network [COMMAND]",
-        ),
-        (
-            "wherever `estafette run-prepared-host <bind IP>` is to run",
-            "where the host is to start, as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows",
-        ),
-        (
-            "also starts from its own files, with run-infrastructure.",
-            "also starts from its own files.",
-        ),
-        (
-            "from its own files: `estafette run-infrastructure local <bind IP> relay.example.com`, with `--behind-proxy <port>` if it had that.",
-            "from its own files, as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows.",
-        ),
-        (
-            "Where you start the server yourself, name it, as in `estafette mcp office`",
-            "Where you start the server yourself, name it",
-        ),
-    ];
-
-    /// What stands in a home before a command is typed there.
-    #[derive(Debug, Clone, Copy)]
-    enum Standing {
-        Nothing,
-        Local,
-        LocalWithAHost,
-        LocalWithAPreparedHost,
-        LocalWithoutItsOwnerKey,
-        LocalsOwnerKeyAlone,
-        LocalWithABrokenFile,
-    }
-
-    impl Standing {
-        /// A home in which this stands.
-        fn home(self) -> Home {
-            let home = Home::empty("typed");
-            let local = |home: Home| home.with_networks(&["local"]);
-            match self {
-                Self::Nothing => home,
-                Self::Local => local(home),
-                Self::LocalWithAHost => {
-                    let home = local(home);
-                    line_printed(&home.keeper(&[
-                        "network",
-                        "add-host",
-                        "local",
-                        &host_line(1, "cellar"),
-                    ]));
-                    home
-                }
-                Self::LocalWithAPreparedHost => {
-                    let home = local(home);
-                    let prepared = home.keeper(&["network", "prepare-host", "local", DOMAIN]);
-                    assert!(prepared.status.success());
-                    home
-                }
-                Self::LocalWithoutItsOwnerKey => {
-                    let home = local(home);
-                    fs::remove_file(home.owner_key_file("local")).unwrap();
-                    home
-                }
-                Self::LocalsOwnerKeyAlone => {
-                    let home = local(home);
-                    fs::remove_file(home.network_file("local")).unwrap();
-                    home
-                }
-                Self::LocalWithABrokenFile => {
-                    let home = local(home);
-                    let file = home.network_file("local");
-                    let broken = fs::read_to_string(&file)
-                        .unwrap()
-                        .replace("secret = \"", "secret = ");
-                    fs::write(&file, broken).unwrap();
-                    home
-                }
-            }
-        }
-    }
 
     impl Home {
-        /// This home with one more variable set for every program from here on.
-        fn and_variable(mut self, name: &'static str, value: &str) -> Self {
-            self.variables.push((name, value.to_owned()));
-            self
-        }
-
         /// The text without the path of this home.
         fn without_its_path(&self, text: &str) -> String {
             text.replace(self.root.to_str().unwrap(), "<home>")
         }
-
-        /// The keys, secrets and times that stand in the files here or are handed over by the arguments or a variable.
-        fn numbers_known(&self, arguments: &[&str]) -> String {
-            self.files()
-                .into_values()
-                .map(|text| text.0)
-                .chain(arguments.iter().map(|&argument| argument.to_owned()))
-                .chain(self.variables.iter().map(|(_name, value)| value.clone()))
-                .collect::<Vec<_>>()
-                .join("\n")
-        }
-
-        /// The files of the networks here, each with its entries in form but for the known numbers, sorted since a new host's random key gives it its place.
-        fn networks_in_form(&self, known: &str) -> Vec<(PathBuf, Vec<String>)> {
-            let mut files: Vec<_> = fs::read_dir(self.root.join(NETWORKS_FROM_HOME))
-                .into_iter()
-                .flatten()
-                .map(|entry| {
-                    let path = entry.unwrap().path();
-                    let text = in_form_but_for(&fs::read_to_string(&path).unwrap(), known);
-                    let mut entries: Vec<_> = text.split("\n\n").map(str::to_owned).collect();
-                    entries.sort();
-                    (path.strip_prefix(&self.root).unwrap().to_owned(), entries)
-                })
-                .collect();
-            files.sort();
-            files
-        }
-    }
-
-    /// The text with each key, secret and time in it replaced by the count of its digits.
-    fn in_form(text: &str) -> String {
-        in_form_but_for(text, "")
-    }
-
-    /// The text with each key, secret and time in it that the known text does not hold replaced by the count of its digits.
-    fn in_form_but_for(text: &str, known: &str) -> String {
-        let mut form = String::new();
-        let mut digits = String::new();
-        for character in text.chars().chain(['\n']) {
-            if character.is_ascii_hexdigit() {
-                digits.push(character);
-                continue;
-            }
-            if digits.len() >= DIGITS_OF_ONE_RUN && !known.contains(&digits) {
-                write!(form, "<{} digits>", digits.len()).unwrap();
-            } else {
-                form.push_str(&digits);
-            }
-            digits.clear();
-            form.push(character);
-        }
-        form
-    }
-
-    /// The one line that a run of estafette which succeeded printed, or nothing, whatever it told beside it.
-    fn line_printed(ended: &Output) -> String {
-        assert!(ended.status.success(), "{:?}", ended.status);
-        String::from_utf8(ended.stdout.clone())
-            .unwrap()
-            .trim_end()
-            .to_owned()
-    }
-
-    /// The network `office` elsewhere, which names a host, as the lines that hand it over.
-    struct Office {
-        invitation: String,
-        owner_key: String,
-    }
-
-    impl Office {
-        /// The lines that the machine prints which made the network.
-        fn made_elsewhere() -> Self {
-            let elsewhere = Home::empty("typed-office").with_networks(&["office"]);
-            line_printed(&elsewhere.keeper(&[
-                "network",
-                "add-host",
-                "office",
-                &host_line(2, "attic"),
-            ]));
-            Self {
-                invitation: line_printed(&elsewhere.keeper(&[
-                    "network",
-                    "show-invitation",
-                    "office",
-                ])),
-                owner_key: line_printed(&elsewhere.keeper(&[
-                    "network",
-                    "show-owner-key",
-                    "office",
-                ])),
-            }
-        }
-
-        /// The invitation as far as a careless copy took it.
-        fn invitation_cut_short(&self) -> &str {
-            self.invitation.split_at(LENGTH_OF_A_CARELESS_COPY).0
-        }
-
-        /// The line of the invitation after the change, which no machine prints.
-        fn invitation_changed(&self, change: impl FnOnce(&mut Invitation)) -> String {
-            let mut invitation = parse_invitation(&self.invitation).unwrap();
-            change(&mut invitation);
-            let mut line = INVITATION_PREFIX.to_owned();
-            for byte in wire::encode(&invitation).unwrap() {
-                write!(line, "{byte:02x}").unwrap();
-            }
-            line
-        }
-    }
-
-    /// What the keeper must say where estafette says the text, with the sentences noted in which the two differ by more than the program's name.
-    fn as_the_keeper_says_it(text: &str, met: &mut BTreeSet<&'static str>) -> String {
-        let mut said = text.to_owned();
-        for (by_estafette, by_the_keeper) in SAID_OTHERWISE_BY_THE_KEEPER {
-            if said.contains(by_estafette) {
-                met.insert(by_estafette);
-                said = said.replace(by_estafette, by_the_keeper);
-            }
-        }
-        said.replace("estafette network", "estafette-keeper network")
-    }
-
-    /// Requires that the keeper does in a twin of the home what estafette does in it, and says so in the same words.
-    fn assert_both_do_the_same(home: &Home, arguments: &[&str], met: &mut BTreeSet<&'static str>) {
-        let twin = home.twin();
-        let typed: Vec<&str> = std::iter::once("network")
-            .chain(arguments.iter().copied())
-            .collect();
-        let shown = in_form(&format!("{typed:?}"));
-        let known = home.numbers_known(arguments);
-
-        let by_estafette = home.estafette(&typed);
-        let by_the_keeper = twin.keeper(&typed);
-
-        assert_eq!(by_the_keeper.status, by_estafette.status, "{shown}");
-        let mut in_both = |of: fn(&Output) -> &[u8]| {
-            let text = |ended| String::from_utf8(of(ended).to_vec()).unwrap();
-            (
-                as_the_keeper_says_it(&home.without_its_path(&text(&by_estafette)), met),
-                twin.without_its_path(&text(&by_the_keeper)),
-            )
-        };
-        let (expected, answered) = in_both(|ended| &ended.stdout);
-        assert_eq!(in_form(&answered), in_form(&expected), "{shown}");
-        let makes_a_key = matches!(arguments, ["prepare-host", ..]);
-        assert!(makes_a_key || answered == expected, "{shown}");
-        let (expected, told) = in_both(|ended| &ended.stderr);
-        assert_eq!(in_form(&told), in_form(&expected), "{shown}");
-        assert!(told == expected, "{shown}");
-        assert_eq!(
-            twin.networks_in_form(""),
-            home.networks_in_form(""),
-            "{shown}"
-        );
-        assert!(
-            twin.networks_in_form(&known) == home.networks_in_form(&known),
-            "{shown}: a key, a secret or a time that stood here or was handed over is another now"
-        );
-        assert_eq!(twin.paths_with_modes(), home.paths_with_modes(), "{shown}");
     }
 
     /// What a run that succeeded printed, its standard error being empty.
@@ -346,14 +93,14 @@ mod typed_to_the_keeper {
     }
 
     #[test]
-    fn list_prints_the_name_and_the_public_key_of_each_member_as_list_cards_does() {
-        let home = Home::empty("list")
-            .with_members(&["ben", "anna"])
-            .with_networks(&["office"]);
-        let listed_by_estafette = printed(&home.estafette(&["list-cards", "local"]));
+    fn list_prints_the_name_and_the_public_key_of_each_member_by_name_on_a_line_of_its_own() {
+        let home = Home::empty("list").with_networks(&["local", "office"]);
+        let [ben, anna] = ["ben", "anna"].map(|member| printed(&home.keeper(&["create", member])));
 
-        assert_eq!(printed(&home.keeper(&["list"])), listed_by_estafette);
-        assert_eq!(listed_by_estafette.lines().count(), 2);
+        assert_eq!(
+            printed(&home.keeper(&["list"])),
+            format!("anna\t{anna}ben\t{ben}")
+        );
         let home = home.with_variable(NETWORK_VARIABLE, "office");
         let made = home.keeper(&["create", "clara"]);
         assert_eq!(
@@ -543,276 +290,6 @@ mod typed_to_the_keeper {
     }
 
     #[test]
-    fn a_network_command_does_what_it_does_in_estafette_and_says_so_in_the_same_words() {
-        use Standing::{
-            Local, LocalWithABrokenFile, LocalWithAHost, LocalWithAPreparedHost,
-            LocalWithoutItsOwnerKey, LocalsOwnerKeyAlone, Nothing,
-        };
-        let office = Office::made_elsewhere();
-        let host = host_line(3, "garden");
-        let the_same_host_moved = host_line(1, "shed");
-        let of_another_version = of_another_version(&office.invitation);
-        let cut_short = office.invitation_cut_short();
-        let mut met = BTreeSet::new();
-        for (standing, arguments) in [
-            (Nothing, &["create", "local"][..]),
-            (Nothing, &["create", "office"]),
-            (Local, &["create", "local"]),
-            (LocalsOwnerKeyAlone, &["create", "local"]),
-            (Nothing, &["create"]),
-            (Nothing, &["create", "An Office"]),
-            (Nothing, &["create", "local", "office"]),
-            (Nothing, &["create", LINE_WITH_A_SECRET]),
-            (Nothing, &["join", &office.invitation]),
-            (Local, &["join", &office.invitation]),
-            (Nothing, &["join", "no invitation"]),
-            (Nothing, &["join", cut_short]),
-            (Nothing, &["join", &of_another_version]),
-            (Nothing, &["join"]),
-            (Local, &["add-host", "local", &host]),
-            (LocalWithAHost, &["add-host", "local", &host]),
-            (LocalWithAHost, &["add-host", "local", &the_same_host_moved]),
-            (Nothing, &["add-host", "local", &host]),
-            (Local, &["add-host", "local", "no line"]),
-            (LocalWithAHost, &["show-invitation", "local"]),
-            (Local, &["show-invitation", "local"]),
-            (Nothing, &["show-invitation", "local"]),
-            (LocalWithABrokenFile, &["show-invitation", "local"]),
-            (Local, &["show-owner-key", "local"]),
-            (Nothing, &["show-owner-key", "local"]),
-            (LocalWithoutItsOwnerKey, &["show-owner-key", "local"]),
-            (Local, &["prepare-host", "local", DOMAIN]),
-            (LocalWithAHost, &["prepare-host", "local", DOMAIN]),
-            (LocalWithAPreparedHost, &["prepare-host", "local", DOMAIN]),
-            (LocalWithoutItsOwnerKey, &["prepare-host", "local", DOMAIN]),
-            (Nothing, &["prepare-host", "local", DOMAIN]),
-            (Local, &["prepare-host", "local", "relay.example.com."]),
-            (Local, &["certify", "local", &host]),
-            (LocalWithoutItsOwnerKey, &["certify", "local", &host]),
-            (Local, &["certify", "local"]),
-            (Nothing, &["found"]),
-            (Nothing, &["create", "--help"]),
-            (Nothing, &["join", "--help"]),
-            (Nothing, &["add-host", "--help"]),
-            (Nothing, &["show-invitation", "--help"]),
-            (Nothing, &["show-owner-key", "--help"]),
-            (Nothing, &["prepare-host", "--help"]),
-            (Nothing, &["certify", "--help"]),
-            (Nothing, &["prepare-host", "-h"]),
-            (Nothing, &["help", "join"]),
-        ] {
-            assert_both_do_the_same(&standing.home(), arguments, &mut met);
-        }
-        assert_eq!(
-            met,
-            BTreeSet::from(SAID_OTHERWISE_BY_THE_KEEPER.map(|(by_estafette, _)| by_estafette)),
-            "each sentence that the keeper says otherwise is met"
-        );
-    }
-
-    #[test]
-    fn a_network_command_takes_from_the_environment_what_estafette_takes_and_refuses_what_it_refuses()
-     {
-        let office = Office::made_elsewhere();
-        let cut_short = office.invitation_cut_short();
-        let without_a_host = office.invitation_changed(|invited| invited.hosts.clear());
-        let of_no_name = office.invitation_changed(|invited| invited.network = "An Office".into());
-        let of_no_owner = office.invitation_changed(|invited| {
-            invited.owner = WirePublicKey::from_bytes(NO_PUBLIC_KEY);
-        });
-        let prepares_a_host_of_office = &["prepare-host", "office", DOMAIN][..];
-        for (variables, arguments) in [
-            (
-                &[
-                    (INVITATION_VARIABLE, office.invitation.as_str()),
-                    (OWNER_KEY_VARIABLE, &office.owner_key),
-                ][..],
-                prepares_a_host_of_office,
-            ),
-            (
-                &[(INVITATION_VARIABLE, &office.invitation)],
-                prepares_a_host_of_office,
-            ),
-            (
-                &[(INVITATION_VARIABLE, &office.invitation)],
-                &["prepare-host", "local", DOMAIN],
-            ),
-            (
-                &[(INVITATION_VARIABLE, cut_short)],
-                prepares_a_host_of_office,
-            ),
-            (
-                &[(INVITATION_VARIABLE, "no invitation")],
-                prepares_a_host_of_office,
-            ),
-            (
-                &[(INVITATION_VARIABLE, &without_a_host)],
-                prepares_a_host_of_office,
-            ),
-            (
-                &[(INVITATION_VARIABLE, &of_no_name)],
-                prepares_a_host_of_office,
-            ),
-            (
-                &[(INVITATION_VARIABLE, &of_no_owner)],
-                prepares_a_host_of_office,
-            ),
-            (
-                &[
-                    (INVITATION_VARIABLE, &office.invitation),
-                    (OWNER_KEY_VARIABLE, "no key"),
-                ],
-                prepares_a_host_of_office,
-            ),
-            (
-                &[(CARDS_VARIABLE, LINE_WITH_A_SECRET)],
-                &["create", "local"],
-            ),
-            (&[(NETWORK_VARIABLE, "An Office")], &["create", "local"]),
-            (&[("HOME", "")], &["create", "local"]),
-        ] {
-            let home = variables
-                .iter()
-                .fold(Home::empty("typed"), |home, (name, value)| {
-                    home.and_variable(name, value)
-                });
-            assert_both_do_the_same(&home, arguments, &mut BTreeSet::new());
-        }
-    }
-
-    /// The line with the blanks around it that come along where a person copies it.
-    fn pasted(line: &str) -> String {
-        format!(" \t{line}\r\n")
-    }
-
-    #[test]
-    fn a_line_pasted_with_blanks_around_it_does_what_the_line_alone_does() {
-        let office = Office::made_elsewhere();
-        let host = host_line(3, "garden");
-        for (standing, words, line) in [
-            (
-                Standing::Nothing,
-                &["network", "join"][..],
-                &office.invitation,
-            ),
-            (Standing::Local, &["network", "add-host", "local"], &host),
-            (Standing::Local, &["network", "certify", "local"], &host),
-        ] {
-            let home = standing.home();
-            let twin = home.twin();
-            let known = home.numbers_known(&[line.as_str()]);
-
-            let by_the_line = home.keeper(&[words, &[line.as_str()]].concat());
-            let by_the_pasted = twin.keeper(&[words, &[pasted(line).as_str()]].concat());
-
-            assert!(by_the_line.status.success(), "{words:?}");
-            assert!(by_the_pasted.status.success(), "{words:?}");
-            assert!(by_the_pasted.stdout == by_the_line.stdout, "{words:?}");
-            assert_eq!(
-                twin.networks_in_form(""),
-                home.networks_in_form(""),
-                "{words:?}"
-            );
-            assert!(
-                twin.networks_in_form(&known) == home.networks_in_form(&known),
-                "{words:?}: a key or a secret that stood here or was handed over is another now"
-            );
-        }
-
-        let prepared = Home::empty("pasted")
-            .and_variable(INVITATION_VARIABLE, &pasted(&office.invitation))
-            .and_variable(OWNER_KEY_VARIABLE, &pasted(&office.owner_key))
-            .keeper(&["network", "prepare-host", "office", DOMAIN]);
-
-        assert!(prepared.status.success(), "{:?}", prepared.status);
-    }
-
-    /// Requires that the keeper refuses the command in the home and leaves every file there as it stood, byte for byte.
-    fn assert_refused_with_every_file_as_it_stood(standing: Standing, arguments: &[&str]) {
-        let home = standing.home();
-        let stood = (home.files(), home.paths_with_modes());
-
-        let refused = home.keeper(arguments);
-
-        let case = format!("{arguments:?} beside {standing:?}");
-        assert!(!refused.status.success(), "{case}");
-        assert_eq!((home.files(), home.paths_with_modes()), stood, "{case}");
-    }
-
-    #[test]
-    fn a_refused_create_leaves_the_owner_key_and_the_network_that_stood() {
-        for standing in [Standing::Local, Standing::LocalsOwnerKeyAlone] {
-            assert_refused_with_every_file_as_it_stood(standing, &["network", "create", "local"]);
-        }
-    }
-
-    #[test]
-    fn a_refused_prepare_host_leaves_the_networks_file_as_it_stood() {
-        for (standing, domain) in [
-            (Standing::LocalWithAPreparedHost, DOMAIN),
-            (Standing::LocalWithoutItsOwnerKey, DOMAIN),
-            (Standing::Local, "relay.example.com."),
-        ] {
-            assert_refused_with_every_file_as_it_stood(
-                standing,
-                &["network", "prepare-host", "local", domain],
-            );
-        }
-    }
-
-    #[test]
-    fn the_line_of_a_prepared_host_hands_on_every_key_and_secret_of_the_networks_file() {
-        let home = Standing::LocalWithAHost.home();
-        let stood = fs::read_to_string(home.network_file("local")).unwrap();
-        let numbers: Vec<&str> = stood
-            .split(|character: char| !character.is_ascii_hexdigit())
-            .filter(|digits| digits.len() >= DIGITS_OF_ONE_RUN)
-            .collect();
-
-        let line = line_printed(&home.keeper(&["network", "prepare-host", "local", DOMAIN]));
-
-        let [secret, owner, other_host] = numbers[..] else {
-            panic!("the file holds {} keys and secrets", numbers.len());
-        };
-        assert!(line.contains(secret));
-        assert!(line.contains(owner));
-        assert!(line.contains(other_host));
-    }
-
-    #[test]
-    fn an_invitation_of_another_version_is_refused_with_what_to_use_in_its_place() {
-        let of_another_version = of_another_version(&Office::made_elsewhere().invitation);
-        let typed = Home::empty("typed-version");
-        let handed =
-            Home::empty("handed-version").with_variable(INVITATION_VARIABLE, &of_another_version);
-        for (home, arguments, cause) in [
-            (
-                typed,
-                &["network", "join", of_another_version.as_str()][..],
-                "for '<INVITATION>': the text is of another version of estafette",
-            ),
-            (
-                handed,
-                &["network", "prepare-host", "office", DOMAIN],
-                "ESTAFETTE_INVITATION holds an invitation of another version of estafette",
-            ),
-        ] {
-            let refused = home.keeper(arguments);
-
-            assert_eq!(
-                (refused.status.code(), refused.stdout.len()),
-                (Some(MISUSED), 0)
-            );
-            let told = told(&refused);
-            assert!(
-                told.contains(&format!("{cause}: use the version that printed it, or an invitation that this one prints")),
-                "{told}"
-            );
-            assert!(home.files().is_empty());
-        }
-    }
-
-    #[test]
     fn create_makes_the_member_that_new_key_makes_prints_its_public_key_alone_and_holds_nothing() {
         let home = Home::empty("create");
         let made_by_new_key = Home::empty("create-new-key");
@@ -895,6 +372,13 @@ mod typed_to_the_keeper {
             fs::write(card, text).unwrap();
         }
 
+        /// Puts the text before the key in the key file of anna.
+        fn put_before_the_key_of_anna(&self, text: &str) {
+            let file = self.card_or_key("anna.key");
+            let key = fs::read_to_string(&file).unwrap();
+            fs::write(file, format!("{text}{key}")).unwrap();
+        }
+
         /// Hands the keeper the line of a member met, to be kept.
         fn keep_a_member_met(&self) {
             let line = self.root.join("line");
@@ -923,29 +407,19 @@ mod typed_to_the_keeper {
             )
         }
 
-        /// What the keeper's doctor prints beside the lines of the doctor of estafette, how it ends, and those lines.
+        /// How the keeper's doctor ends, what it prints of the network's file, the cards and the keys beside them, and each line that follows, without the path of this home.
         fn keepers_doctor_in_two(&self) -> (Option<i32>, String, Vec<String>) {
             let (status, lines) = self.keepers_doctor();
             let mut shared: Vec<String> = lines.split_inclusive('\n').map(str::to_owned).collect();
             let of_the_keeper = shared.split_off(LINES_OF_FILES);
             (
                 status,
-                shared.concat(),
+                self.without_its_path(&shared.concat()),
                 of_the_keeper
                     .iter()
                     .map(|line| self.without_its_path(line.trim_end()))
                     .collect(),
             )
-        }
-
-        /// What the doctor of estafette prints of the files of the network.
-        fn lines_of_estafettes_doctor(&self, network: &str) -> String {
-            let ended = self.estafette(&["doctor", network, "--no-debug"]);
-            String::from_utf8(ended.stdout)
-                .unwrap()
-                .split_inclusive('\n')
-                .take(LINES_OF_FILES)
-                .collect()
         }
     }
 
@@ -957,94 +431,196 @@ mod typed_to_the_keeper {
         fs::set_permissions(file, fs::Permissions::from_mode(OPEN_TO_EVERY_READER)).unwrap();
     }
 
+    /// The line of the file of the network `local`, which nobody else can read.
+    const CONFIG_KEPT: &str =
+        "config\tpass\t<home>/.config/estafette/networks/local.toml has permissions 0600\n";
+
     #[test]
-    fn doctor_prints_the_lines_of_the_files_that_the_doctor_of_estafette_prints_and_no_other_check()
-    {
+    fn doctor_passes_each_file_in_a_line_of_its_own_and_says_the_same_again() {
         let home = Home::empty("doctor").with_members(&["anna", "ben"]);
         line_printed(&home.keeper(&["network", "add-host", "local", &host_line(1, "cellar")]));
-
-        let (status, shared, of_the_keeper) = home.keepers_doctor_in_two();
-
-        assert_eq!(status, Some(0));
-        assert_eq!(shared, home.lines_of_estafettes_doctor("local"));
-        assert!(shared.contains("cards\tpass\tcards valid: 2\n"), "{shared}");
-        assert_eq!(
-            home.keepers_doctor_in_two(),
-            (status, shared, of_the_keeper)
+        let sound = (
+            Some(0),
+            CONFIG_KEPT.to_owned() + &cards_beside_their_keys(2),
+            [
+                NO_KEY_ALONE,
+                OWNER_KEY_KEPT,
+                NO_MEMBER_MET,
+                NO_OTHER_NETWORK,
+            ]
+            .map(str::to_owned)
+            .to_vec(),
         );
+
+        assert_eq!(home.keepers_doctor_in_two(), sound);
+        assert_eq!(home.keepers_doctor_in_two(), sound);
+    }
+
+    /// The advice that ends the line of a key that is lost.
+    fn restored_or_made_anew(moved: &str) -> String {
+        format!(
+            "restore it from your backup, or move {moved} to another place and make the card anew with `estafette-keeper create anna`, which the others then see as a new member"
+        )
     }
 
     #[test]
-    fn doctor_fails_each_file_at_fault_in_the_words_of_the_doctor_of_estafette() {
-        let ways_to_spoil = [
-            |home: &Home| open_to_all(home.network_file("local")),
-            |home: &Home| open_to_all(home.card_or_key("anna.key")),
-            |home: &Home| fs::remove_file(home.card_or_key("anna.key")).unwrap(),
-            |home: &Home| fs::write(home.card_or_key("anna.key"), "no key").unwrap(),
-            |home: &Home| fs::write(home.card_or_key("anna.yaml"), "no card").unwrap(),
-            |home: &Home| {
-                fs::copy(home.card_or_key("ben.key"), home.card_or_key("anna.key")).unwrap();
-            },
+    fn doctor_fails_each_file_at_fault_with_its_cause_and_its_act_in_one_line() {
+        const CONFIG_OPEN: &str = "config\tfail\t<home>/.config/estafette/networks/local.toml has permissions 0644, so others can read it: run `chmod 600 '<home>/.config/estafette/networks/local.toml'`\n";
+        const LEAVE_THE_KEY: &str = "leave in it the 64 characters of its key and nothing else, with at most one newline after them";
+        let cards = "<home>/.local/share/estafette/cards/local";
+        let both = format!("`{cards}/anna.yaml` and `{cards}/anna.key`");
+        let faults: [(Spoiling, String); 9] = [
+            (
+                |home| open_to_all(home.network_file("local")),
+                CONFIG_OPEN.to_owned() + &cards_beside_their_keys(2),
+            ),
+            (
+                |home| fs::write(home.card_or_key("anna.yaml"), "no card").unwrap(),
+                format!(
+                    "{CONFIG_KEPT}cards\tfail\t{cards}/anna.yaml is not a valid card: card must be exactly one YAML document holding a mapping\nsidecars\tpass\tkey files matching: 1\n"
+                ),
+            ),
+            (
+                |home| open_to_all(home.card_or_key("anna.key")),
+                of_annas_key(&format!(
+                    "has permissions 0644; only 0600 is accepted: run `chmod 600 '{cards}/anna.key'`"
+                )),
+            ),
+            (
+                |home| fs::remove_file(home.card_or_key("anna.key")).unwrap(),
+                of_annas_key(&format!(
+                    "is missing: {}",
+                    restored_or_made_anew(&format!("`{cards}/anna.yaml`"))
+                )),
+            ),
+            (
+                |home| fs::write(home.card_or_key("anna.key"), "no key").unwrap(),
+                of_annas_key(&format!(
+                    "holds no key, which is 64 hexadecimal characters: {}",
+                    restored_or_made_anew(&both)
+                )),
+            ),
+            (
+                |home| {
+                    fs::copy(home.card_or_key("ben.key"), home.card_or_key("anna.key")).unwrap();
+                },
+                of_annas_key(&format!(
+                    "holds the key of another card: {}",
+                    restored_or_made_anew(&both)
+                )),
+            ),
+            (
+                |home| home.put_before_the_key_of_anna("the key: "),
+                of_annas_key(&format!(
+                    "holds 64 or more hexadecimal characters, but not a key's 64 alone: {LEAVE_THE_KEY}"
+                )),
+            ),
+            (
+                |home| home.put_before_the_key_of_anna(&"\n".repeat(TOO_LONG_FOR_A_KEY)),
+                of_annas_key(&format!(
+                    "is 4096 bytes long or longer, too long to be a key: {LEAVE_THE_KEY}"
+                )),
+            ),
+            (
+                |home| home.append_to_the_card_of_anna("network: garden\n"),
+                format!(
+                    "{CONFIG_KEPT}cards\tfail\t{cards}/anna.yaml is not usable here: names network garden, not this one\nsidecars\tpass\tkey files matching: 1\n"
+                ),
+            ),
         ];
-        std::thread::scope(|scope| {
-            for spoil in ways_to_spoil {
-                scope.spawn(move || assert_one_check_fails_in_the_same_words(spoil));
-            }
-        });
+        for (spoil, lines) in faults {
+            let home = Home::empty("doctor-fault").with_members(&["anna", "ben"]);
+            spoil(&home);
+
+            let (status, shared, of_the_keeper) = home.keepers_doctor_in_two();
+
+            assert_eq!(shared, lines);
+            assert_eq!(status, Some(A_CHECK_FAILED), "{shared}");
+            assert!(
+                of_the_keeper.iter().all(|line| line.contains("\tpass\t")),
+                "{of_the_keeper:?}"
+            );
+        }
     }
 
-    /// Requires that one check of the doctor fails once the home is spoiled so, and that every line is the one of the doctor of estafette.
-    fn assert_one_check_fails_in_the_same_words(spoil: fn(&Home)) {
-        let home = Home::empty("doctor-fault").with_members(&["anna", "ben"]);
-        spoil(&home);
+    /// The lines of the doctor where the key of anna alone is at fault, beside the member ben.
+    fn of_annas_key(fault: &str) -> String {
+        format!(
+            "{CONFIG_KEPT}cards\tpass\tcards valid: 2\nsidecars\tfail\t<home>/.local/share/estafette/cards/local/anna.key: the card's key file {fault}\n"
+        )
+    }
 
-        let (status, shared, of_the_keeper) = home.keepers_doctor_in_two();
+    const TOO_LONG_FOR_A_KEY: usize = 4096;
 
-        assert_eq!(status, Some(A_CHECK_FAILED), "{shared}");
+    #[test]
+    fn doctor_passes_a_networks_file_once_the_command_that_it_names_is_run() {
+        let home = Home::empty("doctor of ann's").with_members(&["anna"]);
+        open_to_all(home.network_file("local"));
+        let (_status, failed) = home.keepers_doctor();
+        let command = failed.split('`').nth(1).unwrap();
+
+        let closed = home
+            .command(Path::new("/bin/sh"), &["-c", command])
+            .env("PATH", "/usr/bin:/bin")
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap();
+
         assert_eq!(
-            shared,
-            home.lines_of_estafettes_doctor("local").replace(
-                "estafette create-card local anna",
-                "estafette-keeper create anna"
+            closed.status.code(),
+            Some(0),
+            "{command}: {}",
+            told(&closed)
+        );
+        let (status, shared, _of_the_keeper) = home.keepers_doctor_in_two();
+        assert_eq!(
+            (status, shared),
+            (
+                Some(0),
+                CONFIG_KEPT.to_owned() + &cards_beside_their_keys(1)
             )
         );
-        assert_eq!(shared.matches("\tfail\t").count(), 1, "{shared}");
-        assert!(
-            of_the_keeper.iter().all(|line| line.contains("\tpass\t")),
-            "{of_the_keeper:?}"
-        );
     }
 
     #[test]
-    fn doctor_fails_a_networks_file_that_holds_no_network_in_the_words_of_show_invitation() {
-        let edits: [fn(&str) -> String; 4] = [
-            |_text| LINE_WITH_A_SECRET.to_owned(),
-            |_text| String::new(),
-            |text| text.replace("secret = \"", "secret = "),
-            |text| text.replace("secret = \"", "secret = \"00"),
+    fn doctor_fails_a_networks_file_that_holds_no_network_with_the_place_of_the_fault() {
+        type Edited = fn(&str) -> String;
+        let faults: [(Edited, &str); 4] = [
+            (
+                |_text| LINE_WITH_A_SECRET.to_owned(),
+                "<home>/.config/estafette/networks/local.toml: not a valid network configuration at line 1, column 52: the text is not valid TOML",
+            ),
+            (
+                |_text| String::new(),
+                "<home>/.config/estafette/networks/local.toml: not a valid network configuration at line 1, column 1: the field `secret` is missing",
+            ),
+            (
+                |text| text.replace("secret = \"", "secret = ?"),
+                "<home>/.config/estafette/networks/local.toml: not a valid network configuration at line 1, column 10: the text is not valid TOML",
+            ),
+            (
+                |text| text.replace("secret = \"", "secret = \"00"),
+                "<home>/.config/estafette/networks/local.toml: secret must be 64 lowercase hexadecimal characters",
+            ),
         ];
-        for edit in edits {
+        for (edited, fault) in faults {
             let home = Home::empty("doctor-no-network").with_members(&["anna"]);
             let file = home.network_file("local");
             let kept = fs::read_to_string(&file).unwrap();
-            fs::write(&file, edit(&kept)).unwrap();
-            let said = told(&home.keeper(&["network", "show-invitation", "local"]));
+            fs::write(&file, edited(&kept)).unwrap();
 
             let (status, shared, _of_the_keeper) = home.keepers_doctor_in_two();
-            assert_eq!(status, Some(A_CHECK_FAILED), "{shared}");
-            assert_eq!(
-                shared,
-                format!("config\tfail\t{said}{}", cards_beside_their_keys(1))
-            );
+            open_to_all(file);
+            let (_status, shared_once_open, _of_the_keeper) = home.keepers_doctor_in_two();
 
-            open_to_all(file.clone());
-            let (_status, shared, _of_the_keeper) = home.keepers_doctor_in_two();
-            assert!(
-                shared.starts_with(&format!(
-                    "config\tfail\t{file} has permissions 0644, so others can read it: run `chmod 600 '{file}'`; {said}",
-                    file = file.display()
-                )),
-                "{shared}"
+            assert_eq!(status, Some(A_CHECK_FAILED), "{shared}");
+            let named = "<home>/.config/estafette/networks/local.toml";
+            let beside = cards_beside_their_keys(1);
+            assert_eq!(shared, format!("config\tfail\t{fault}\n{beside}"));
+            assert_eq!(
+                shared_once_open,
+                format!(
+                    "config\tfail\t{named} has permissions 0644, so others can read it: run `chmod 600 '{named}'`; {fault}\n{beside}"
+                )
             );
         }
     }
@@ -1150,9 +726,10 @@ mod typed_to_the_keeper {
         assert_eq!(status, Some(A_CHECK_FAILED));
         assert_eq!(
             shared,
-            home.lines_of_estafettes_doctor("office")
-                .replace("estafette network", "estafette-keeper network")
-                .replace("networks here: local\n", "networks here: local; until it is here every other verb is refused, `create` too where a line below names it\n")
+            format!(
+                "config\tfail\tthere is no network office here: `estafette-keeper network create office` makes it, `estafette-keeper network join '<invitation>'` joins one; networks here: local; until it is here every other verb is refused, `create` too where a line below names it\n{}",
+                cards_beside_their_keys(0)
+            )
         );
         assert_eq!(
             of_the_keeper.last().unwrap(),
@@ -1227,10 +804,7 @@ mod typed_to_the_keeper {
         ];
         for (home, shared, of_the_keeper) in states {
             let told = home.keepers_doctor_in_two();
-            assert_eq!(
-                (told.0, home.without_its_path(&told.1), told.2),
-                (Some(0), shared, of_the_keeper)
-            );
+            assert_eq!(told, (Some(0), shared, of_the_keeper));
         }
     }
 
@@ -1463,6 +1037,52 @@ mod typed_to_the_keeper {
         );
     }
 
+    const HELP_OF_LIST: &str = "List the members kept here, one a line: the name and the public key, separated by a tab; a card that cannot be used is passed over, and standard error tells what is wrong with it and what to do
+
+Usage: estafette-keeper list
+
+Options:
+  -h, --help  Print help
+";
+    const HELP_OF_CREATE: &str = "Make a new member and print its public key alone, holding nothing; a key kept without its card gets its card
+
+Usage: estafette-keeper create <NAME>
+
+Arguments:
+  <NAME>  The new member's name
+
+Options:
+  -h, --help  Print help
+";
+    const HELP_OF_DOCTOR: &str = "Check every file kept of the network, whether or not its own stands: that one, each card and each key, the owner key and the members met, then, where a network is here, handed over or named in `ESTAFETTE_NETWORK`, the relays and the other members as `run doctor` does; print one line per check, and exit 3 when any check fails
+
+Usage: estafette-keeper doctor
+
+Options:
+  -h, --help  Print help
+";
+
+    #[test]
+    fn create_takes_one_name_and_makes_nothing_where_it_is_given_two() {
+        for second in ["ben", "anna"] {
+            let home = Home::empty("create-two-names");
+
+            let refused = home.keeper(&["create", "anna", second]);
+
+            assert_eq!(
+                (refused.status.code(), refused.stdout.len(), told(&refused)),
+                (
+                    Some(MISUSED),
+                    0,
+                    format!(
+                        "error: unexpected argument '{second}' found\n\nUsage: estafette-keeper create <NAME>\n\nFor more information, try '--help'.\n"
+                    )
+                )
+            );
+            assert_eq!(home.paths_with_modes(), []);
+        }
+    }
+
     #[test]
     fn the_help_tells_what_a_person_types_from_what_a_program_asks_for() {
         let home = Home::empty("typed-help");
@@ -1484,8 +1104,12 @@ mod typed_to_the_keeper {
             help_of_network.contains("Without a command it prints a line `name = \"<network>\"`, which stands in no file, and then the text of the network's file, for a program that asks: that text holds the network's secret. Every command is for a person, who names the network as its argument."),
             "{help_of_network}"
         );
-        for command in ["list", "create", "doctor"] {
-            printed(&home.keeper(&[command, "--help"]));
+        for (command, text) in [
+            ("list", HELP_OF_LIST),
+            ("create", HELP_OF_CREATE),
+            ("doctor", HELP_OF_DOCTOR),
+        ] {
+            assert_eq!(printed(&home.keeper(&[command, "--help"])), text);
         }
         assert_eq!(home.paths_with_modes(), []);
     }

@@ -116,13 +116,6 @@ impl Home {
         ended
     }
 
-    /// The output of the real estafette run to its end, its standard input closed.
-    pub fn estafette(&self, arguments: &[&str]) -> Output {
-        self.command(&estafette_program(), arguments)
-            .output_within(COMMAND_ENDS_WITHIN)
-            .unwrap()
-    }
-
     /// This home with the variable, and no other, set for every program from here on.
     pub fn with_variable(mut self, name: &'static str, value: &str) -> Self {
         self.variables = vec![(name, value.to_owned())];

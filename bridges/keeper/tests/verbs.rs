@@ -113,6 +113,13 @@ mod the_keeper {
     const KEEPERS_TOGETHER: usize = 4;
 
     impl Home {
+        /// The output of the real estafette run to its end, its standard input closed.
+        fn estafette(&self, arguments: &[&str]) -> Output {
+            self.command(&estafette_program(), arguments)
+                .output_within(COMMAND_ENDS_WITHIN)
+                .unwrap()
+        }
+
         /// The outputs of keepers that were asked the same at the same moment, their standard input closed.
         fn keepers_together(&self, arguments: &[&str]) -> [Output; KEEPERS_TOGETHER] {
             [(); KEEPERS_TOGETHER]
