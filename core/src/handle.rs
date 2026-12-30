@@ -3,7 +3,7 @@ use std::fmt;
 use std::str::FromStr;
 
 const MAX_HANDLE_LENGTH: usize = 32;
-/// The name of the network a session serves when it names none, made when the machine has none.
+/// The name of the network that a keeper makes where it keeps none.
 pub const LOCAL_NETWORK: &str = "local";
 const SUFFIX_DIGITS_AFTER_FULL_LENGTH_BASE: usize = 20;
 const FIRST_ASSIGNED_SUFFIX: u64 = 2;
@@ -63,7 +63,7 @@ impl FromStr for Handle {
 }
 
 impl Handle {
-    /// The handle of the network a session serves when it names none.
+    /// The handle of that network.
     #[must_use]
     pub fn local_network() -> Self {
         Self(LOCAL_NETWORK.to_owned())
