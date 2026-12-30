@@ -108,12 +108,17 @@ struct CardConnections {
 }
 
 impl CardConnections {
+    /// The card's connection of the id, none once it has closed or was closed for a gone process.
+    fn held_as(&mut self, connection_id: ConnectionId) -> Option<&mut HeldConnection> {
+        self.connections
+            .iter_mut()
+            .find(|held_connection| held_connection.id == connection_id)
+    }
+
     /// Samples at `now` what one of the card's connections has heard, and takes it out when that settles a doubt against it.
     fn sample_hearing(&mut self, connection_id: ConnectionId, now: Instant) -> Vec<Connection> {
         let is_found_gone = self
-            .connections
-            .iter_mut()
-            .find(|held_connection| held_connection.id == connection_id)
+            .held_as(connection_id)
             .is_some_and(|held_connection| held_connection.sample_finds_it_gone(now));
         if is_found_gone {
             take_superseded(self, |held_connection| held_connection.id == connection_id)
@@ -413,28 +418,34 @@ impl HeldConnections {
         self.close_superseded(superseded);
     }
 
-    /// Where this side tells why it ends the connection, read by nobody for one the register does not hold.
+    /// Why this side ends the connection, as it says from now on, and nothing for one the register does not hold.
     fn end_of(&self, connection: &Connection) -> ToldEnd {
         self.held()
-            .get(&wire::WirePublicKey::from(connection.remote_id()))
-            .and_then(|of_card| {
-                of_card
-                    .connections
-                    .iter()
-                    .find(|held_connection| held_connection.id == ConnectionId::of(connection))
-            })
+            .get_mut(&wire::WirePublicKey::from(connection.remote_id()))
+            .and_then(|of_card| of_card.held_as(ConnectionId::of(connection)))
             .map(|held_connection| held_connection.end.clone())
             .unwrap_or_default()
     }
 
-    /// Tells why this side is about to end every connection.
-    fn tell_the_end_of_all(&self, why: EndedFor) {
+    /// Says why this side ends the connection, unless the register holds it no more.
+    fn say_the_end_of(&self, connection: &Connection, why: EndedFor) {
+        if let Some(held_connection) = self
+            .held()
+            .get_mut(&wire::WirePublicKey::from(connection.remote_id()))
+            .and_then(|of_card| of_card.held_as(ConnectionId::of(connection)))
+        {
+            held_connection.say_its_end(why);
+        }
+    }
+
+    /// Says why this side is about to end every connection.
+    fn say_the_end_of_all(&self, why: EndedFor) {
         for held_connection in self
             .held()
             .values()
             .flat_map(|of_card| &of_card.connections)
         {
-            held_connection.end.tell(why);
+            held_connection.say_its_end(why);
         }
     }
 
@@ -462,7 +473,7 @@ pub(crate) enum EndedFor {
     FailedRequest,
     /// The Probe that alone used it has ended.
     EndedProbe,
-    /// The card told of another address or of its leaving.
+    /// The card spoke, by a Presence or an Introduce that was taken, its address the same or not, or it left, and the connection's slot was emptied.
     CardsWord,
     /// A rebind closes the endpoint.
     Rebind,
@@ -473,28 +484,36 @@ pub(crate) enum EndedFor {
 }
 
 impl EndedFor {
-    /// Whether a dial that went to the connection's path may wait there for nobody, so that another is begun beside it: not at a card's word, which leaves a silent connection to the end for a gone process, nor where this side soon has no use for a dial.
+    /// Whether a dial that went to the connection's path may wait there for nobody, so that another is begun beside it: not at a card's word, whose connection closes only once every request on it was answered, nor where this side soon has no use for a dial.
     const fn may_leave_a_dial_unanswered(self) -> bool {
         match self {
             Self::GoneProcess | Self::FailedRequest | Self::EndedProbe => true,
             Self::CardsWord | Self::Rebind | Self::Stop | Self::LaterSession => false,
         }
     }
+
+    /// Whether it ends every connection of the endpoint, so that whatever a request over one ends with meanwhile is no other reason.
+    const fn is_the_whole_endpoints(self) -> bool {
+        match self {
+            Self::Rebind | Self::Stop | Self::LaterSession => true,
+            Self::GoneProcess | Self::FailedRequest | Self::EndedProbe | Self::CardsWord => false,
+        }
+    }
 }
 
-/// Why this side ends a connection, by its last word, and none as long as it has said nothing.
+/// Why this side ends a connection, as its register says, and none as long as it has said nothing.
 #[derive(Debug, Clone, Default)]
 struct ToldEnd(Arc<Mutex<Option<EndedFor>>>);
 
 impl ToldEnd {
-    /// Tells why this side ends the connection.
-    fn tell(&self, why: EndedFor) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(why);
-    }
-
     /// Why this side ends the connection, as far as it said.
     fn told(&self) -> Option<EndedFor> {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        *self.reason()
+    }
+
+    /// The reason, locked for one reading or one change.
+    fn reason(&self) -> MutexGuard<'_, Option<EndedFor>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -578,6 +597,14 @@ impl HeldConnection {
         }
     }
 
+    /// Says why this side ends the connection, the last reason said counting but after one of the whole endpoint; the one place that says it, which nobody reaches but under the register's lock.
+    fn say_its_end(&self, why: EndedFor) {
+        let mut reason = self.end.reason();
+        if !reason.is_some_and(EndedFor::is_the_whole_endpoints) {
+            *reason = Some(why);
+        }
+    }
+
     /// Reads the connection's count of received datagrams, and when it moved since it was last read takes `now` as the last time the peer was heard, and the sample before the last as the one its datagram surely came after, since a sample right after a pause can come before what arrived in it is counted.
     fn read_hearing(&mut self, now: Instant) {
         let Some(live) = self.connection.upgrade() else {
@@ -622,7 +649,7 @@ fn take_superseded(
     of_card
         .connections
         .extract_if(.., |held_connection| is_superseded(held_connection))
-        .inspect(|held_connection| held_connection.end.tell(EndedFor::GoneProcess))
+        .inspect(|held_connection| held_connection.say_its_end(EndedFor::GoneProcess))
         .filter_map(|held_connection| held_connection.connection.upgrade())
         .collect()
 }
@@ -1454,7 +1481,7 @@ impl DirectClient {
             *held = ClientEndpoint::Closing(endpoint.clone());
             true
         });
-        self.register.tell_the_end_of_all(EndedFor::Rebind);
+        self.register.say_the_end_of_all(EndedFor::Rebind);
     }
 
     /// Ends every request's dial and its wait for another's or for a rebind's fresh endpoint, and keeps no connection dialed, from now on, for a node that is stopping or whose rebind bound none.
@@ -2057,7 +2084,7 @@ impl DirectClient {
         )
     }
 
-    /// Empties the peer's slot at its card's word of another address or of its leaving, once no request dials the peer, so the next request to it dials afresh.
+    /// Empties the peer's slot at each word of its card that was taken and at its leaving, once no request dials the peer, so the next request to it dials the address told last.
     pub(crate) async fn drop_connection_held_or_dialed(&self, to: EndpointId) {
         let taken = self.slot_of(to).lock_dialing().await.slot.held().take();
         self.let_go(taken, EndedFor::CardsWord);
@@ -2066,13 +2093,13 @@ impl DirectClient {
     /// Lets go of the connection taken from its slot, saying why.
     fn let_go(&self, taken: Option<SlotConnection>, why: EndedFor) {
         if let Some(held) = taken {
-            self.register.end_of(&held.connection).tell(why);
+            self.register.say_the_end_of(&held.connection, why);
         }
     }
 
     /// Empties every peer's slot at once, whatever dial is under way, and says why every connection is about to end.
     pub(crate) fn drop_all_held_connections(&self, why: EndedFor) {
-        self.register.tell_the_end_of_all(why);
+        self.register.say_the_end_of_all(why);
         for slot in self.every_slot() {
             *slot.held() = None;
         }
@@ -2096,14 +2123,15 @@ impl DirectClient {
             .collect()
     }
 
-    /// Empties the peer's slot at once when it still holds the failed connection, leaving a newer connection in place, whose id is another as long as the failed one's weak handle lives.
+    /// Says that a request over the connection failed, whether or not a slot still holds it, and empties the peer's slot at once when it does, leaving a newer connection in place, whose id is another as long as the failed one's weak handle lives.
     fn forget_connection(&self, to: EndpointId, failed: &WeakConnectionHandle) {
         if let Some(failed) = failed.upgrade() {
-            let forgotten = self
+            self.register
+                .say_the_end_of(&failed, EndedFor::FailedRequest);
+            let _forgotten = self
                 .slot_of(to)
                 .held()
                 .take_if(|held| ConnectionId::of(&held.connection) == ConnectionId::of(&failed));
-            self.let_go(forgotten, EndedFor::FailedRequest);
         }
     }
 
@@ -6161,12 +6189,17 @@ pub(crate) mod tests {
 
         /// The answer of a session that is there.
         fn answer(self) -> StreamScript {
-            StreamScript::Reply(match self {
+            StreamScript::Reply(self.sealed_answer())
+        }
+
+        /// The bytes of that answer.
+        fn sealed_answer(self) -> Vec<u8> {
+            match self {
                 Self::Probe => sealed_probe_ack(PROBE_NONCE),
                 Self::Introduce => {
                     seal_response(&keys(), Response::IntroduceAck(own_introduction(false))).unwrap()
                 }
-            })
+            }
         }
 
         /// Puts the question to the peer for a client that holds a later session of its card or does not.
@@ -6290,6 +6323,7 @@ pub(crate) mod tests {
         Reply(Vec<u8>),
         Reset,
         ResetOnceTold(Arc<tokio::sync::Notify>),
+        ReplyOnceTold(Arc<tokio::sync::Notify>, Vec<u8>),
         ConnectionClosed,
     }
 
@@ -6378,6 +6412,11 @@ pub(crate) mod tests {
                             told.notified().await;
                             send.reset(VarInt::from_u32(UNANSWERED_RESET_CODE_ON_THE_WIRE))
                                 .unwrap();
+                        }
+                        StreamScript::ReplyOnceTold(told, bytes) => {
+                            told.notified().await;
+                            send.write_all(&bytes).await.unwrap();
+                            send.finish().unwrap();
                         }
                         StreamScript::ConnectionClosed => {
                             arrived_on.close(VarInt::from_u32(0), b"");
@@ -9846,9 +9885,9 @@ pub(crate) mod tests {
             }
         }
 
-        /// Tells the register why this side is about to end the connection.
+        /// Tells why this side is about to end the connection.
         fn tells(&self, why: EndedFor) {
-            self.register.end_of(&self.earlier).tell(why);
+            self.register.say_the_end_of(&self.earlier, why);
         }
 
         /// Closes the connection at this side.
@@ -9862,39 +9901,76 @@ pub(crate) mod tests {
         }
     }
 
+    /// What this side can have said of a connection that still stands.
+    const SAID_OF_ONE_THAT_STANDS: [Option<EndedFor>; 7] = [
+        None,
+        Some(EndedFor::FailedRequest),
+        Some(EndedFor::EndedProbe),
+        Some(EndedFor::CardsWord),
+        Some(EndedFor::Rebind),
+        Some(EndedFor::Stop),
+        Some(EndedFor::LaterSession),
+    ];
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_is_dialed_anew_once_the_connection_on_its_path_times_out_whatever_this_side_said_of_it()
+     {
+        for said in SAID_OF_ONE_THAT_STANDS {
+            let (server, next_process, _serving) =
+                next_process_of_the_card(vec![OneRequest::Message.answer()]).await;
+            let put = DialedToAVanishedProcess::beside(
+                HoldingTheVanished::one_connection_that_times_out().await,
+                next_process,
+                |client, card| async move {
+                    OneRequest::Message.put_to(card, &client, false).await
+                },
+            )
+            .await;
+            if let Some(why) = said {
+                put.register.say_the_end_of(
+                    &connection_held_of(&put.register, card_of(CLIENT_SEED)),
+                    why,
+                );
+            }
+
+            let answered = put.answered().await;
+
+            assert_eq!(answered, Ok(()), "{said:?}");
+            assert_eq!(server.streams_taken(), 1, "{said:?}");
+        }
+    }
+
     /// How the connection on a dial's path ends.
     type Ending = fn(&DialOnThePathOfAConnection);
 
     #[tokio::test]
     async fn spec_3_8_a_dial_is_begun_anew_at_every_end_of_the_connection_on_its_path_but_one_for_a_reason_of_this_sides_own()
      {
-        let endings: [(&str, Ending); 6] = [
-            ("its peer", |under_way| under_way.closes_at_the_session()),
-            ("its peer after its card's word", |under_way| {
-                under_way.tells(EndedFor::CardsWord);
-                under_way.closes_at_the_session();
-            }),
-            ("this side without a word", |under_way| under_way.closes()),
-            ("a gone process", |under_way| {
-                under_way.tells(EndedFor::GoneProcess);
-                under_way.closes();
-            }),
-            ("a failed request", |under_way| {
-                under_way.tells(EndedFor::FailedRequest);
-                under_way.closes();
-            }),
-            ("an ended Probe", |under_way| {
-                under_way.tells(EndedFor::EndedProbe);
-                under_way.closes();
-            }),
-        ];
-        for (ended_by, end) in endings {
+        let by_the_peer = SAID_OF_ONE_THAT_STANDS.map(|said| {
+            let ending: Ending = DialOnThePathOfAConnection::closes_at_the_session;
+            ("its peer", said, ending)
+        });
+        let by_this_side = [
+            None,
+            Some(EndedFor::GoneProcess),
+            Some(EndedFor::FailedRequest),
+            Some(EndedFor::EndedProbe),
+        ]
+        .map(|said| {
+            let ending: Ending = DialOnThePathOfAConnection::closes;
+            ("this side", said, ending)
+        });
+        for (ended_by, said, end) in by_the_peer.into_iter().chain(by_this_side) {
             let under_way = DialOnThePathOfAConnection::begun().await;
+            if let Some(why) = said {
+                under_way.tells(why);
+            }
+
             end(&under_way);
 
             let begun_anew = answered_within(
                 DIAL_ARRIVES_WITHIN,
-                &format!("dial begun anew at an end by {ended_by}"),
+                &format!("dial begun anew at an end by {ended_by}, {said:?} said"),
                 under_way
                     .session
                     .endpoint()
@@ -9902,7 +9978,53 @@ pub(crate) mod tests {
             )
             .await
             .or_fail_the_test();
-            assert!(begun_anew.is_some(), "{ended_by}");
+            assert!(begun_anew.is_some(), "{ended_by}, {said:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_the_last_reason_said_of_an_end_counts_but_after_a_gone_process_or_the_whole_endpoint()
+     {
+        const EVERY_REASON: [EndedFor; 7] = [
+            EndedFor::GoneProcess,
+            EndedFor::FailedRequest,
+            EndedFor::EndedProbe,
+            EndedFor::CardsWord,
+            EndedFor::Rebind,
+            EndedFor::Stop,
+            EndedFor::LaterSession,
+        ];
+        let register = unrecorded_register();
+        let member = bind_node_holding(SERVER_SEED, register.clone()).await;
+        let session = bind_node(CLIENT_SEED).await;
+        member.replace_address(session.endpoint().addr());
+        let says = |connection: &Connection, why| {
+            if why == EndedFor::GoneProcess {
+                close_for_a_gone_process(&register, connection);
+            } else {
+                register.say_the_end_of(connection, why);
+            }
+        };
+        for (first, stays) in [
+            (EndedFor::GoneProcess, true),
+            (EndedFor::FailedRequest, false),
+            (EndedFor::EndedProbe, false),
+            (EndedFor::CardsWord, false),
+            (EndedFor::Rebind, true),
+            (EndedFor::Stop, true),
+            (EndedFor::LaterSession, true),
+        ] {
+            for later in EVERY_REASON {
+                let (connection, _at_the_session) =
+                    dialed_and_accepted(&member, &session, DIRECT_ALPN).await;
+                let end = register.end_of(&connection);
+
+                says(&connection, first);
+                says(&connection, later);
+
+                let expected = if stays { first } else { later };
+                assert_eq!(end.told(), Some(expected), "{first:?}, then {later:?}");
+            }
         }
     }
 
@@ -9977,7 +10099,7 @@ pub(crate) mod tests {
         };
 
         close_for_a_gone_process(&sent.register, for_a_gone_process);
-        sent.register.end_of(for_a_rebind).tell(EndedFor::Rebind);
+        sent.register.say_the_end_of(for_a_rebind, EndedFor::Rebind);
         for_a_rebind.close(VarInt::from_u32(0), b"");
         let answered = sent.answered().await;
 
@@ -9985,52 +10107,234 @@ pub(crate) mod tests {
         assert_eq!(server.streams_taken(), 1);
     }
 
-    #[tokio::test]
-    async fn spec_3_8_the_register_is_told_why_the_client_lets_go_of_a_connection() {
-        let refusing = || StreamScript::Reset;
-        for (asked, script, why) in [
-            (Asked::Introduce, refusing(), EndedFor::FailedRequest),
-            (Asked::Probe, Asked::Probe.answer(), EndedFor::EndedProbe),
-            (
-                Asked::Introduce,
-                Asked::Introduce.answer(),
-                EndedFor::CardsWord,
-            ),
-        ] {
-            let register = unrecorded_register();
+    /// A member on a clock the test moves, whose client reaches the client card's one living session.
+    struct MemberOfOneSession {
+        clock: StandingClock,
+        register: HeldConnections,
+        client: Arc<DirectClient>,
+        member: NodeEndpoint,
+        session: NodeEndpoint,
+    }
+
+    impl MemberOfOneSession {
+        async fn bound() -> Self {
+            let clock = StandingClock::standing_now();
+            let register = HeldConnections::new(clock.monotonic(), dropping_transport());
             let member = bind_node_holding(SERVER_SEED, register.clone()).await;
             let session = bind_node(CLIENT_SEED).await;
             member.replace_address(session.endpoint().addr());
-            let card = session.endpoint().id();
             let client = Arc::new(DirectClient::new(
                 member.endpoint().clone(),
                 keys(),
                 ClientTimeouts::SPEC,
                 register.clone(),
             ));
-            let asking = tokio::spawn({
-                let client = client.clone();
-                async move { asked.put_to(card, &client, false).await }
-            });
-            let dialed = dial_reaching(&session, &member).await.await.unwrap();
-            let end = found_within(
+            Self {
+                clock,
+                register,
+                client,
+                member,
+                session,
+            }
+        }
+
+        /// The member's request to the session, begun now.
+        fn put(&self, request: OneRequest) -> tokio::task::JoinHandle<Result<(), DirectError>> {
+            let client = self.client.clone();
+            let card = self.session.endpoint().id();
+            tokio::spawn(async move { request.put_to(card, &client, false).await })
+        }
+
+        /// A request under way over the one connection of the member, once the session has taken its stream, which it meets as scripted.
+        async fn under_way(
+            &self,
+            request: OneRequest,
+            script: StreamScript,
+        ) -> tokio::task::JoinHandle<Result<(), DirectError>> {
+            let server = ScriptedServer::following(vec![script]);
+            let under_way = self.put(request);
+            let dialed = dial_reaching(&self.session, &self.member)
+                .await
+                .await
+                .unwrap();
+            tokio::spawn(server.clone().serving(dialed));
+            streams_taken_by(&server, 1).await;
+            found_within(
                 REGISTER_FOLLOWS_WITHIN,
-                "the client's connection in the register",
+                "the request's connection on the selected path",
                 async || {
-                    let held = connections_open_with(&register, card_of(CLIENT_SEED)).pop()?;
-                    Some(register.end_of(&held))
+                    let held = connections_open_with(&self.register, card_of(CLIENT_SEED)).pop()?;
+                    held_on_a_selected_path(&self.register, card_of(CLIENT_SEED), &held)
+                        .then_some(())
                 },
             )
             .await
             .or_fail_the_test();
-            let _serving = tokio::spawn(ScriptedServer::following(vec![script]).serving(dialed));
-            drop(asking.await.unwrap());
+            under_way
+        }
 
-            if why == EndedFor::CardsWord {
-                client.drop_connection_held_or_dialed(card).await;
+        /// Has the client say, by the call the program makes, why every connection it holds is about to end.
+        async fn says(&self, why: SaidOfEach) {
+            match why {
+                SaidOfEach::CardsWord => {
+                    self.register.close_silent_of(card_of(CLIENT_SEED));
+                    self.client
+                        .drop_connection_held_or_dialed(self.session.endpoint().id())
+                        .await;
+                }
+                SaidOfEach::Rebind => self.client.begin_rebind(),
+                SaidOfEach::Stop => self.client.drop_all_held_connections(EndedFor::Stop),
+                SaidOfEach::LaterSession => self
+                    .client
+                    .drop_all_held_connections(EndedFor::LaterSession),
             }
-
-            assert_eq!(end.told(), Some(why));
         }
     }
+
+    /// What this side can say of its connections while requests over them are under way.
+    #[derive(Debug, Clone, Copy)]
+    enum SaidOfEach {
+        CardsWord,
+        Rebind,
+        Stop,
+        LaterSession,
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_request_dialed_beside_one_let_go_of_at_a_cards_word_is_dialed_anew_once_that_one_fails()
+     {
+        for request in OneRequest::EVERY {
+            let one = MemberOfOneSession::bound().await;
+            let unanswered = one
+                .under_way(OneRequest::Message, StreamScript::Silent)
+                .await;
+            let fails_at = later_by(one.clock.now(), SPEC_ACK_TIMEOUT);
+            one.says(SaidOfEach::CardsWord).await;
+            one.clock
+                .move_forward(SPEC_ACK_TIMEOUT.saturating_sub(REFUSED_BEFORE_DUE));
+            let called_at = one.clock.now();
+            let asking = one.put(request);
+            let _begun_first = dial_reaching(&one.session, &one.member).await;
+
+            one.clock.move_late_past(fails_at);
+            let unanswered = answered_within(
+                DIRECT_ANSWER_WAIT,
+                "end of the request let go of",
+                unanswered,
+            )
+            .await
+            .or_fail_the_test()
+            .unwrap();
+            let begun_second = dial_reaching(&one.session, &one.member).await;
+            let dialed = DialedTwice {
+                clock: one.clock,
+                called_at,
+                request,
+                asking,
+                client: one.client,
+                member: one.member,
+                session: one.session,
+                server: ScriptedServer::following(vec![request.answer()]),
+            };
+            dialed.let_in(begun_second);
+            let answered = dialed.answered().await;
+
+            assert_eq!(unanswered, Err(DirectError::Timeout), "{request:?}");
+            assert_eq!(answered, ANSWERED, "{request:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_the_register_is_told_why_the_client_lets_go_of_a_connection() {
+        let refused = |told| StreamScript::ResetOnceTold(told);
+        let introduced = |told| StreamScript::ReplyOnceTold(told, Asked::Introduce.sealed_answer());
+        let probed = |told| StreamScript::ReplyOnceTold(told, Asked::Probe.sealed_answer());
+        let requests: [(Asked, OnceTold, Option<SaidOfEach>, Option<EndedFor>); 11] = [
+            (
+                Asked::Introduce,
+                refused,
+                None,
+                Some(EndedFor::FailedRequest),
+            ),
+            (Asked::Introduce, introduced, None, None),
+            (Asked::Probe, probed, None, Some(EndedFor::EndedProbe)),
+            (
+                Asked::Introduce,
+                refused,
+                Some(SaidOfEach::CardsWord),
+                Some(EndedFor::FailedRequest),
+            ),
+            (
+                Asked::Introduce,
+                introduced,
+                Some(SaidOfEach::CardsWord),
+                Some(EndedFor::CardsWord),
+            ),
+            (
+                Asked::Probe,
+                probed,
+                Some(SaidOfEach::CardsWord),
+                Some(EndedFor::CardsWord),
+            ),
+            (
+                Asked::Introduce,
+                refused,
+                Some(SaidOfEach::Rebind),
+                Some(EndedFor::Rebind),
+            ),
+            (
+                Asked::Probe,
+                probed,
+                Some(SaidOfEach::Rebind),
+                Some(EndedFor::Rebind),
+            ),
+            (
+                Asked::Introduce,
+                refused,
+                Some(SaidOfEach::Stop),
+                Some(EndedFor::Stop),
+            ),
+            (
+                Asked::Introduce,
+                introduced,
+                Some(SaidOfEach::Stop),
+                Some(EndedFor::Stop),
+            ),
+            (
+                Asked::Introduce,
+                refused,
+                Some(SaidOfEach::LaterSession),
+                Some(EndedFor::LaterSession),
+            ),
+        ];
+        let mut told = Vec::new();
+        for (asked, ends, meanwhile, _expected) in requests {
+            let one = MemberOfOneSession::bound().await;
+            let ends_now = Arc::new(tokio::sync::Notify::new());
+            let under_way = one
+                .under_way(OneRequest::Question(asked), ends(Arc::clone(&ends_now)))
+                .await;
+            let end = one
+                .register
+                .end_of(&connection_held_of(&one.register, card_of(CLIENT_SEED)));
+            if let Some(why) = meanwhile {
+                one.says(why).await;
+            }
+
+            ends_now.notify_one();
+            drop(
+                answered_within(DIRECT_ANSWER_WAIT, "end of the question", under_way)
+                    .await
+                    .or_fail_the_test()
+                    .unwrap(),
+            );
+
+            told.push(end.told());
+        }
+
+        assert_eq!(told, requests.map(|(_, _, _, expected)| expected));
+    }
+
+    /// How a session meets a question once the test tells it.
+    type OnceTold = fn(Arc<tokio::sync::Notify>) -> StreamScript;
 }

@@ -121,7 +121,7 @@ impl Dials<'_> {
         }
     }
 
-    /// Dials the address beside the dials that run, and once more when iroh has left the path that dial went to before any was answered and nobody may answer there, since iroh repeats a dial's flights ever more rarely and sends a new one by another path at once; the first that connects is returned.
+    /// Dials the address beside the dials that run, and once more when iroh has left the path that dial went to before any was answered and perhaps nobody answers there, since iroh repeats a dial's flights ever more rarely and sends a new one by another path at once; the first that connects is returned.
     ///
     /// # Errors
     /// The iroh connect error the closure waits for no other dial after, or else that of the dial that ended last.
