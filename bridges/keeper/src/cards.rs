@@ -17,10 +17,14 @@ use estafette_private_entry::{
 use iroh::PublicKey;
 
 use crate::card::{Card, CardInvalid, CardUnusable};
+use crate::disk_look::LookingAlone;
 use crate::in_the_way::FileTextReader;
 use crate::kept_directories::{CARD_EXTENSION, KeptDirectories};
 use crate::member_refused::CardsKeptAway;
-use crate::sidecar::{CreationError, InvalidSidecar, SEED_BYTES, SidecarError, create_card};
+use crate::sidecar::{
+    CreationError, InvalidSidecar, SEED_BYTES, SidecarError, create_card,
+    require_a_card_can_be_created,
+};
 
 /// What the help says of the name of a network that is here.
 pub const NETWORK_HELP: &str = "The network's name, `local` unless you made or joined another";
@@ -237,15 +241,27 @@ pub fn create_card_in_registry(
     name: &Handle,
     fill_seed: impl FnOnce(&mut [u8; SEED_BYTES]),
 ) -> Result<PublicKey, CardFailure> {
-    let place = CardPlace::of(
-        directories,
-        network,
-        &directories.card_file(network, name),
-        &directories.card_sidecar_file(network, name),
-        Path::to_path_buf,
-    );
+    let place = CardPlace::of_the_name(directories, network, name);
     let seed = generate_secret_key(fill_seed).to_bytes();
     write_new_card(&place, filesystem, name, seed)
+}
+
+/// Refuses what `create_card_in_registry` would refuse of the directories and of the files that stand in them, and makes nothing.
+///
+/// # Errors
+///
+/// Fails as the creation of the card would.
+pub fn require_card_can_be_created_in_registry(
+    directories: &KeptDirectories,
+    looking: LookingAlone,
+    network: &Handle,
+    name: &Handle,
+) -> Result<(), CardFailure> {
+    let place = CardPlace::of_the_name(directories, network, name);
+    place.directories.make(&looking)?;
+    require_a_card_can_be_created(&place.card_file, &place.key_file)
+        .and_then(|()| Ok(looking.require_file_is_taken(&place.key_file)?))
+        .map_err(|failure| place.failure_of(failure))
 }
 
 /// A directory a card needs, by the path a failure names, and where it is made, which is elsewhere in a trial alone.
@@ -328,6 +344,17 @@ pub struct CardPlace {
 }
 
 impl CardPlace {
+    /// The place of the name's card in the cards directory of the network.
+    fn of_the_name(directories: &KeptDirectories, network: &Handle, name: &Handle) -> Self {
+        Self::of(
+            directories,
+            network,
+            &directories.card_file(network, name),
+            &directories.card_sidecar_file(network, name),
+            Path::to_path_buf,
+        )
+    }
+
     /// The place of the two files in the cards directory of the network, each path made where the function says.
     pub fn of(
         directories: &KeptDirectories,
@@ -347,6 +374,19 @@ impl CardPlace {
     pub const fn cards(&self) -> &NeededDirectory {
         &self.directories.cards
     }
+
+    /// The failure to create the card here, one of the disk naming the cards directory.
+    fn failure_of(&self, failure: CreationError) -> CardFailure {
+        match failure {
+            CreationError::Io(source) => CardFailure::CardUnwritable {
+                directory: self.cards().named.clone(),
+                source,
+            },
+            CreationError::AlreadyExists { .. } | CreationError::StandingKeyUnusable { .. } => {
+                CardFailure::Sidecar(failure)
+            }
+        }
+    }
 }
 
 /// Makes the directories of the place and writes the card there.
@@ -361,15 +401,8 @@ pub fn write_new_card(
     seed: [u8; SEED_BYTES],
 ) -> Result<PublicKey, CardFailure> {
     place.directories.make(filesystem)?;
-    create_card(&place.card_file, &place.key_file, name, seed).map_err(|failure| match failure {
-        CreationError::Io(source) => CardFailure::CardUnwritable {
-            directory: place.cards().named.clone(),
-            source,
-        },
-        CreationError::AlreadyExists { .. } | CreationError::StandingKeyUnusable { .. } => {
-            CardFailure::Sidecar(failure)
-        }
-    })
+    create_card(&place.card_file, &place.key_file, name, seed)
+        .map_err(|failure| place.failure_of(failure))
 }
 
 /// The cards of a network: the lines of those that can be used, and a sentence on each that cannot.

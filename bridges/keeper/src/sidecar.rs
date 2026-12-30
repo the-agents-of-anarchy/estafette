@@ -277,6 +277,24 @@ fn key_to_keep_at(sidecar_path: &Path) -> Result<Option<SecretKey>, SidecarError
     Ok(standing_key)
 }
 
+/// Refuses what a creation of the card would refuse of the files that stand at its two paths, changing nothing.
+///
+/// # Errors
+/// `AlreadyExists` for a card that exists; `StandingKeyUnusable` for a key file without its card that a creation would leave as it is.
+pub fn require_a_card_can_be_created(
+    card_path: &Path,
+    sidecar_path: &Path,
+) -> Result<(), CreationError> {
+    refuse_existing_card(card_path)?;
+    match require_a_card_can_complete(sidecar_path) {
+        Ok(()) | Err(SidecarError::Invalid(InvalidSidecar::Missing)) => Ok(()),
+        Err(refusal) => Err(CreationError::StandingKeyUnusable {
+            path: sidecar_path.to_path_buf(),
+            refusal,
+        }),
+    }
+}
+
 /// Judges the file of a key whose card does not exist, changing nothing: a card can be made for it where it holds its key alone, or no key at all.
 ///
 /// # Errors

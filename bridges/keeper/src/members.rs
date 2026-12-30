@@ -35,6 +35,11 @@ impl Members {
         ))
     }
 
+    /// Refuses the member of the name that could not be made here, and makes nothing.
+    pub fn require_can_be_made(&self, name: &Handle) -> Result<(), MemberRefused> {
+        self.0.require_card_can_be_made(name)
+    }
+
     /// Makes the directory of the members where it is missing, for the member of the name, and returns it.
     pub fn directory_made(&self, name: &Handle) -> Result<PathBuf, MemberRefused> {
         self.0.directory_made(name)

@@ -13,8 +13,9 @@ use crate::card::Card;
 use crate::card_trial::trial_of_a_card;
 use crate::cards::{
     CardFailure, CardRegistryReader, SeedSource, card_files_of, card_name_of,
-    create_card_in_registry, make_cards_directory,
+    create_card_in_registry, make_cards_directory, require_card_can_be_created_in_registry,
 };
+use crate::disk_look::LookingAlone;
 use crate::in_the_way::{FileTextReader, tells_of_a_closed_directory};
 use crate::kept_directories::KeptDirectories;
 use crate::member_refused::{
@@ -79,6 +80,20 @@ impl CardFiles {
             &self.network,
             name,
             |seed| (self.fill_seed)(seed),
+        )
+        .map_err(|refusal| self.why_no_member_is_made(name, &refusal))
+    }
+
+    /// Refuses the member of the name as `make_card` would, and makes nothing.
+    ///
+    /// # Errors
+    /// What `make_card` answers of the same disk, but for a key file whose lock another holder keeps.
+    pub fn require_card_can_be_made(&self, name: &Handle) -> Result<(), MemberRefused> {
+        require_card_can_be_created_in_registry(
+            &self.directories,
+            LookingAlone(self.filesystem),
+            &self.network,
+            name,
         )
         .map_err(|refusal| self.why_no_member_is_made(name, &refusal))
     }

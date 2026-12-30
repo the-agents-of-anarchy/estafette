@@ -326,6 +326,40 @@ fn each_verb_does_in_each_column_of_the_table_what_the_table_says_and_changes_no
 }
 
 #[test]
+fn a_verb_that_the_table_refuses_leaves_an_empty_disk_empty() {
+    let programs = KeeperBesideAScript::that_finds_no_fault();
+    let networks = TwoNetworks::furnished();
+    let handed = networks.home.network_text(OFFICE).0;
+    let invited = (INVITATION_VARIABLE, networks.invitation);
+    let named = (NETWORK_VARIABLE, OFFICE.to_owned());
+    for (variables, is_invited) in [
+        (vec![invited.clone()], true),
+        (vec![invited, named.clone()], true),
+        (vec![named], false),
+    ] {
+        for row in &TABLE {
+            if is_invited && matches!(row.invited_only, Does::Changing(_)) {
+                continue;
+            }
+            let mut home = Home::empty("refused-on-nothing");
+            home.variables.clone_from(&variables);
+
+            let ended = if row.words == ["doctor"] {
+                home.command(&programs.keeper, row.words)
+                    .output_within(COMMAND_ENDS_WITHIN)
+                    .unwrap()
+            } else {
+                home.asked(row.words, handed.as_bytes())
+            };
+
+            let case = format!("{:?}, invited: {is_invited}", row.words);
+            assert_eq!(ended.status.code(), Some(REFUSED), "{case}");
+            assert_eq!(home.paths_with_modes(), [], "{case}");
+        }
+    }
+}
+
+#[test]
 fn keep_network_compares_the_name_of_a_text_with_a_network_that_stands_and_with_nothing_else() {
     let networks = TwoNetworks::furnished();
     let learned = host(LEARNED_HOST_SEED, "learned", 1);

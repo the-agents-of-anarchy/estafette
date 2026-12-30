@@ -1354,10 +1354,12 @@ mod the_keeper {
     }
 
     #[test]
-    fn refuses_a_text_that_is_none_of_the_network_and_leaves_the_file_as_it_was() {
+    fn refuses_a_text_that_is_none_of_the_network_and_leaves_the_disk_as_it_was() {
         let home = Home::empty("keep-refused").with_networks(&["local"]);
         let other = Home::empty("keep-other").with_networks(&["local"]);
+        fs::remove_dir_all(home.root.join(".local")).unwrap();
         let kept = home.network_text("local");
+        let stood = home.paths_with_modes();
         let of_another_owner = NetworkConfig {
             owner: other.local_network().owner,
             ..home.local_network()
@@ -1381,6 +1383,7 @@ mod the_keeper {
             assert!(refusal.starts_with(told), "{refusal}");
             assert_no_long_digits_in(&refusal);
             assert_eq!(home.network_text("local"), kept);
+            assert_eq!(home.paths_with_modes(), stood);
         }
     }
 

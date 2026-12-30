@@ -13,16 +13,17 @@ use estafette::event::{CLOCK_BEFORE_UNIX_EPOCH, ErrorCode, ExitStatus};
 use estafette::handle::Handle;
 use estafette::keeper::{HELD_STATUS, REFUSED_STATUS};
 use estafette::program::KEEPER;
+use estafette_private_entry::is_unsafe_directory;
 use estafette_trace::MisplacedSecretLine;
 
 use crate::card_files::MembersUnread;
 use crate::cards::CardCommandError;
-use crate::in_the_way::FileTextReader;
+use crate::in_the_way::{FileTextReader, told_with_its_act};
 use crate::invited::InvitationNotTaken;
 use crate::kept_directories::KeptDirectoriesError;
 use crate::kept_here::InvitedAndNotHere;
 use crate::member_refused::{MemberRefused, kept_from_a_member_message};
-use crate::network_commands::NetworkToServeError;
+use crate::network_commands::{Failure, NetworkToServeError};
 use crate::network_file::NetworkFileError;
 
 /// How the program ends where its input or its output breaks, after which a key may have been printed.
@@ -165,11 +166,15 @@ impl Refusal {
         )
     }
 
-    /// What keeps every member from being found, with what a person does to end it.
+    /// What stands in the way, with what a person does to end it.
     fn with_its_act(&self, disk: &impl FileTextReader) -> String {
         match self {
             Self::NetworkNotSettled(source) => source.with_its_act(disk),
             Self::NetworkFile(source) => source.with_its_act(disk),
+            Self::Directories(KeptDirectoriesError::Base(DirectoriesError::CreationFailed {
+                path,
+                source,
+            })) if !is_unsafe_directory(source) => told_with_its_act(self, path, source, disk),
             Self::MisplacedSecretLine(_)
             | Self::NetworkMisnamed(_)
             | Self::ProcessUser(_)
@@ -254,6 +259,12 @@ impl From<DirectoriesError> for Refusal {
 impl From<NetworkToServeError> for Refusal {
     fn from(source: NetworkToServeError) -> Self {
         Self::NetworkNotSettled(source)
+    }
+}
+
+impl From<Failure> for Refusal {
+    fn from(source: Failure) -> Self {
+        Self::NetworkNotSettled(source.into())
     }
 }
 

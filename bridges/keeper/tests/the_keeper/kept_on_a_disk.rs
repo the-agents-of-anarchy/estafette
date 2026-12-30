@@ -799,6 +799,119 @@ fn a_directory_that_takes_no_network_is_named_and_none_is_made() {
 }
 
 #[test]
+fn a_disk_that_takes_no_network_is_told_of_by_each_verb_that_makes_one_and_nothing_is_left() {
+    let elsewhere = Home::empty("network-to-hand").with_networks(&["local"]);
+    let handed = elsewhere.network_text("local").0;
+    let invitation = elsewhere.invitation_to("local");
+    let written_first = format!("<home>/{NETWORKS_FROM_HOME}/local.owner.key");
+    for (directory, mode, cause, act) in [
+        (
+            NETWORKS_FROM_HOME,
+            UNWRITABLE_DIRECTORY_MODE,
+            format!("{written_first}: Permission denied (os error 13)"),
+            format!("; let the user of this session write in <home>/{NETWORKS_FROM_HOME}"),
+        ),
+        (
+            NETWORKS_FROM_HOME,
+            OPEN_DIRECTORY_MODE,
+            format!(
+                "cannot create <home>/{NETWORKS_FROM_HOME}: <home>/{NETWORKS_FROM_HOME} already exists and is mode 0755, which grants access to group or other; it must be a directory of yours with no access for group or other: run `chmod 700 '<home>/{NETWORKS_FROM_HOME}'`"
+            ),
+            String::new(),
+        ),
+        (
+            CONFIGURATION_FROM_HOME,
+            UNWRITABLE_DIRECTORY_MODE,
+            "cannot create <home>/.config/estafette: Permission denied (os error 13)".to_owned(),
+            format!("; let the user of this session write in <home>/{CONFIGURATION_FROM_HOME}"),
+        ),
+    ] {
+        let home = Home::empty("network-untaken").with_directory(directory, mode);
+        let stood = home.paths_with_modes();
+        let case = format!("{directory} at {mode:04o}");
+
+        for makes_the_network in [&["network"][..], &["create", "anna"]] {
+            assert_eq!(
+                home.refused(makes_the_network),
+                format!("{cause}\n"),
+                "{case}"
+            );
+        }
+        assert_eq!(
+            home.refused(&["new-key", "anna"]),
+            told_of_no_member("anna", &format!("{cause}{act}")),
+            "{case}"
+        );
+        let of_its_file = cause.replace("local.owner.key", "local.toml");
+        assert_eq!(
+            home.without_its_path(&refusal_of(&home.keep_network(handed.as_bytes()))),
+            format!("{of_its_file}\n"),
+            "{case}"
+        );
+        for (typed, told) in [
+            (&["network", "create", "local"][..], &cause),
+            (&["network", "join", &invitation], &of_its_file),
+        ] {
+            assert_eq!(
+                home.without_its_path(&line_told_at(1, &home.keeper(typed))),
+                format!("{told}\n"),
+                "{case}"
+            );
+        }
+        assert_eq!(home.paths_with_modes(), stood, "{case}");
+
+        home.set_mode(directory, PRIVATE_DIRECTORY_MODE);
+        printed_by(&home.keeper(&["network"]));
+    }
+}
+
+/// What keeps a further member from being made beside anna, whose network has no file.
+type InTheWayOfAMember = fn(&Home);
+
+#[test]
+fn a_member_that_is_not_made_where_no_network_is_leaves_none_behind() {
+    let faults: [(&str, InTheWayOfAMember, &str, &str); 3] = [
+        (
+            "member-twice",
+            |_home| {},
+            "anna",
+            "A member named anna is kept already. ",
+        ),
+        (
+            "member-untaken",
+            |home| home.set_mode(CARDS_OF_LOCAL_FROM_HOME, UNWRITABLE_DIRECTORY_MODE),
+            "ben",
+            "No member named ben can be found or made until a person mends this: cannot write a card in <home>/.local/share/estafette/cards/local: Permission denied (os error 13); ",
+        ),
+        (
+            "member-lone-key",
+            |home| {
+                fs::remove_file(home.among_the_cards("anna.yaml")).unwrap();
+                let key = home.among_the_cards("anna.key");
+                fs::set_permissions(key, Permissions::from_mode(OPEN_FILE_MODE)).unwrap();
+            },
+            "anna",
+            "No member named anna can be found or made until a person mends this: cannot use the key file <home>/.local/share/estafette/cards/local/anna.key, which stands without its card: ",
+        ),
+    ];
+    for (root, put_in_the_way, member, told) in faults {
+        for makes_a_member in ["create", "new-key"] {
+            let home = Home::empty(&format!("{root}-{makes_a_member}"))
+                .with_members(&["anna"])
+                .without_the_network("local");
+            put_in_the_way(&home);
+            let stood = (home.files(), home.paths_with_modes());
+
+            let refusal = home.refused(&[makes_a_member, member]);
+
+            assert!(refusal.starts_with(told), "{refusal}");
+            assert_eq!((home.files(), home.paths_with_modes()), stood, "{told}");
+            home.set_mode(CARDS_OF_LOCAL_FROM_HOME, PRIVATE_DIRECTORY_MODE);
+        }
+    }
+}
+
+#[test]
 fn an_owner_key_that_stands_alone_gets_its_network_and_one_that_is_closed_is_named() {
     let home = Home::empty("owner-key-alone").with_networks(&["local"]);
     let owner = home.local_network().owner;
@@ -822,6 +935,21 @@ fn an_owner_key_that_stands_alone_gets_its_network_and_one_that_is_closed_is_nam
         format!("<home>/{NETWORKS_FROM_HOME}/local.owner.key: Permission denied (os error 13)\n")
     );
     assert!(!closed.network_file("local").exists());
+}
+
+#[test]
+fn an_owner_key_left_alone_that_is_none_keeps_the_first_network_away_and_nothing_is_left() {
+    let home = Home::empty("owner-key-none").with_networks(&["local"]);
+    fs::remove_file(home.network_file("local")).unwrap();
+    fs::remove_dir_all(home.root.join(".local")).unwrap();
+    fs::write(home.owner_key_file("local"), "no key").unwrap();
+    let stood = home.paths_with_modes();
+    let cause = "<home>/.config/estafette/networks/local.owner.key: the owner key is not usable: a key is exactly 64 hexadecimal characters, found 6";
+
+    for makes_the_network in [&["network"][..], &["create", "anna"]] {
+        assert_eq!(home.refused(makes_the_network), format!("{cause}\n"));
+    }
+    assert_eq!(home.paths_with_modes(), stood);
 }
 
 /// The refusal of a network whose owner is no key.

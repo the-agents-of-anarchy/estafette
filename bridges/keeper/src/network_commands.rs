@@ -530,7 +530,7 @@ pub struct MachineAtHand<'machine, Filesystem, FillFromSecureSource> {
     pub now: SystemTime,
 }
 
-/// The directories that a typed network command works in, as the environment names them, made where they are missing.
+/// The directories that a typed network command works in, as the environment names them and as the filesystem makes or judges them.
 ///
 /// # Errors
 ///
@@ -845,13 +845,7 @@ fn create_network(
     let owner = generate_secret_key(&mut fill_from_secure_source);
     match write_owner_key(network, &owner, directories, filesystem)? {
         OwnerKeyWrite::Written => {}
-        OwnerKeyWrite::AlreadyThere => {
-            return Err(Failure::NetworkAlreadyExists {
-                network: network.clone(),
-                standing: StandingFile::OwnerKeyAlone(owner_key_file),
-                left_behind: None,
-            });
-        }
+        OwnerKeyWrite::AlreadyThere => return Err(owner_key_alone(network, owner_key_file)),
     }
     write_new_network_config(
         network,
@@ -1001,6 +995,37 @@ fn refuse_existing_network(
     }
 }
 
+/// Refuses to make a network of which a file stands here, its own or its owner key alone.
+pub fn refuse_standing_network(
+    network: &Handle,
+    directories: &KeptDirectories,
+    filesystem: &impl NetworkFilesystem,
+) -> Result<(), Failure> {
+    refuse_existing_network(
+        filesystem,
+        network,
+        &directories.network_config_file(network),
+    )?;
+    let owner_key_file = directories.owner_key_file(network);
+    let owner_key_stands = filesystem
+        .path_exists(&owner_key_file)
+        .map_err(io_failure(&owner_key_file))?;
+    if owner_key_stands {
+        Err(owner_key_alone(network, owner_key_file))
+    } else {
+        Ok(())
+    }
+}
+
+/// The refusal of a network that has no file here, only its owner key.
+fn owner_key_alone(network: &Handle, owner_key_file: PathBuf) -> Failure {
+    Failure::NetworkAlreadyExists {
+        network: network.clone(),
+        standing: StandingFile::OwnerKeyAlone(owner_key_file),
+        left_behind: None,
+    }
+}
+
 /// Creates the private directory that holds the file, none for a file with no parent.
 pub fn create_parent_directory(
     filesystem: &impl NetworkFilesystem,
@@ -1044,6 +1069,31 @@ pub fn io_failure(path: &Path) -> impl FnOnce(io::Error) -> Failure {
     }
 }
 
+/// The network that an invitation joins here, with the file it gets.
+pub struct NetworkToJoin {
+    network: Handle,
+    config: NetworkConfig,
+    pub config_file: PathBuf,
+}
+
+/// The network of the invitation, refused where one of its name already exists here and where nobody can join by the invitation.
+pub fn network_to_join(
+    invitation: &Invitation,
+    directories: &KeptDirectories,
+    filesystem: &impl NetworkFilesystem,
+) -> Result<NetworkToJoin, Failure> {
+    let network = invited_network(invitation)?;
+    let config_file = directories.network_config_file(&network);
+    refuse_existing_network(filesystem, &network, &config_file)?;
+    let config = configuration_of_invitation(invitation)?;
+    config.validate(Path::new(THE_INVITATION))?;
+    Ok(NetworkToJoin {
+        network,
+        config,
+        config_file,
+    })
+}
+
 /// Writes the configuration of the invitation's network, refusing a network that already exists, and tells where a session for which nobody names a network goes on serving `local`.
 fn join_network(
     invitation: &Invitation,
@@ -1052,14 +1102,14 @@ fn join_network(
     record: &mut impl Write,
 ) -> Result<(), Failure> {
     let directories = sources.directories;
-    let network = invited_network(invitation)?;
-    let config_file = directories.network_config_file(&network);
-    refuse_existing_network(filesystem, &network, &config_file)?;
-    let invited = configuration_of_invitation(invitation)?;
-    invited.validate(Path::new(THE_INVITATION))?;
+    let NetworkToJoin {
+        network,
+        config,
+        config_file,
+    } = network_to_join(invitation, directories, filesystem)?;
     let is_local_served_without_a_name = sources.handed.invitation.is_none()
         && stands_beside_local(&network, directories, filesystem)?;
-    write_new_network_file(&network, &invited, &config_file, filesystem)?;
+    write_new_network_file(&network, &config, &config_file, filesystem)?;
     if is_local_served_without_a_name {
         write_joined_beside_local_line(record, &network)
     } else {

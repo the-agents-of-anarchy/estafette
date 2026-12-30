@@ -59,6 +59,7 @@ mod cards;
 #[cfg(test)]
 #[path = "../../../core/tests/common/child_spawns.rs"]
 mod child_spawns;
+mod disk_look;
 #[expect(
     clippy::disallowed_methods,
     reason = "it looks at the mode of a key file"
@@ -357,7 +358,8 @@ fn run_typed_network_command(
     let filesystem = OperatingSystemFilesystem::of_this_process()
         .map_err(|unknown| (unknown.to_string(), ExitStatus::Failure))?;
     let refused = |refusal: NetworkCommandError| (refusal.to_string(), refusal.exit_status());
-    let directories = directories_of_typed(environment, &filesystem).map_err(refused)?;
+    let directories =
+        directories_of_typed(environment, &MakingNoDirectory(filesystem)).map_err(refused)?;
     let _alone = networks_alone_for(command, &directories, filesystem, locking_of_this_system())
         .map_err(|refusal| (refusal.to_string(), ExitStatus::Failure))?;
     run_typed(
