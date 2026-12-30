@@ -372,6 +372,7 @@ test("of a message to ben and one to carol, whom one server was one after the ot
   await server.join({ name: "carol" });
   await scene.taken(server);
   await scene.pi.prompt("go on");
+  server.deliver("anna", "late for ben", "ben");
   server.deliver("anna", "for carol");
   await scene.taken(server);
   await scene.pi.escape();
@@ -395,6 +396,24 @@ test("a message that does not say whom it was sent to goes on with the window", 
   await scene.replaceSession("new");
 
   assert.deepEqual(scene.bodies(), ["for somebody"]);
+});
+
+test("a new server of the session is its own though the one before still runs and gives no connection", async (t) => {
+  const scene = await benOfTeam(t);
+  const earlier = scene.joinedBy;
+  await earlier.stopListening();
+  const server = await scene.startServer();
+  await scene.look();
+  await scene.look();
+  await server.join({ name: "carol" });
+  await scene.taken(server);
+
+  await scene.pi.type("estafette");
+  assert.match(scene.pi.lastReport.text, new RegExp(`^server: runs as process ${server.pid}\nmessages: shown as they arrive\nleft out: `, "m"));
+  assert.match((await scene.pi.sectionsOfARun())["estafette"]!, /messages appear by themselves/);
+  await earlier.end();
+  await scene.reload();
+  assert.deepEqual(startedWith(scene).member, ["--name", "carol"]);
 });
 
 /** Anna's session, beside whose server one that the person registered has joined as ben. */

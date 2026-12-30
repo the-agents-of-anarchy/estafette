@@ -39,7 +39,7 @@ export class ServerWatch {
   readonly #closing: AbortSignal;
   readonly #followed = new Map<number, Followed>();
   #hadAName: boolean;
-  /** The server found last to be the session's own by its mark, gone or not. */
+  /** The server that said last that it is the session's own, by its mark, gone or not. */
   #own: Followed | undefined;
   #ofStrangers: SeenBefore["ofStrangers"] = new Map();
   #looks = 0;
@@ -90,19 +90,13 @@ export class ServerWatch {
     return this.#followed.size === 1;
   }
 
-  /** Tells how the last look left the session's own server and each other one. */
+  /** Tells how the last look left the session's own server and those of the person's, but no earlier one of the session's; until the own one was seen, each may be it that has not said whose it is, and any where pi has a server under the extension's name, which may be one of the person's in its place. */
   reaches(): Reaches {
-    const isOwn = this.#tellsTheOwn();
-    const followed = [...this.#followed].map(([pid, server]) => ({ isOwn: isOwn(server), reach: this.#reachOf(pid, server) }));
-    const reachesOf = (own: boolean) => followed.filter((server) => server.isOwn === own).map(({ reach }) => reach);
-    return { own: this.#reachOfTheOwn(reachesOf(true)), others: reachesOf(false) };
-  }
-
-  /** Gives what tells the session's own server from the others: its mark once that was seen, till then that none has said whose it is, and where pi has a server under the extension's name, which may be one of the person's in its place, nothing. */
-  #tellsTheOwn(): (server: Followed) => boolean {
-    if (this.#own !== undefined) return ({ isOwn }) => isOwn === true;
-    const isServed = this.#session.isServed();
-    return ({ isOwn }) => isServed || isOwn === undefined;
+    const followed = [...this.#followed];
+    const reachesOf = (is: (server: Followed) => boolean) => followed.filter(([, server]) => is(server)).map(([pid, server]) => this.#reachOf(pid, server));
+    if (this.#own !== undefined) return { own: this.#reachOfTheOwn(reachesOf((server) => server === this.#own)), others: reachesOf(({ isOwn }) => isOwn !== true) };
+    if (this.#session.isServed()) return { own: this.#reachOfTheOwn(reachesOf(() => true)), others: [] };
+    return { own: this.#reachOfTheOwn(reachesOf(({ isOwn }) => isOwn === undefined)), others: reachesOf(({ isOwn }) => isOwn === false) };
   }
 
   /** Tells how the servers are reached of which each may be the session's own: what the last look could not see where not all are connected, else one that is not connected, one that is out of the network it was in or was to join, one that is in a network, or any other, the first there is. */
@@ -140,7 +134,7 @@ export class ServerWatch {
     const isOwn = "whose" in link ? link.whose.sessionMark === this.#session.mark : before?.isOwn;
     const followed: Followed = { lastSeq: before?.lastSeq ?? 0, link, hasJoined: before?.hasJoined ?? false, isOwn, ended: new AbortController() };
     this.#followed.set(pid, followed);
-    if (isOwn) this.#own = followed;
+    if (isOwn && ("whose" in link || before === this.#own)) this.#own = followed;
     if ("whose" in link) await this.#follow(socket, followed, patience);
     return [];
   }
