@@ -21,6 +21,7 @@ use estafette_bridge_claude::doctor::{
     tracing_common_to_hooked_bridges,
 };
 use estafette_bridge_claude::dropped_frames::DroppedFrames;
+use estafette_bridge_claude::held_names::HeldNames;
 use estafette_bridge_claude::inbox_client::{
     InboxClientError, InboxConnection, InboxFrame, InboxNotReached, PathSocketConnector,
     UnixStreamConnector, connect_to_inbox_of, follow_inbox,
@@ -32,6 +33,7 @@ use estafette_bridge_claude::owned_entry::{
     refuse_unsafe_standing_directory, write_state_file,
 };
 use estafette_bridge_claude::peer_process::PeerProcess;
+use estafette_bridge_claude::whose::Whose;
 
 use estafette_private_entry::{
     EntryFacts, ProcessUserUnknown, forbid_core_dumps, is_unsafe_directory, process_user_id,
@@ -91,6 +93,8 @@ const MANAGED_SETTINGS_FILE: &str = "managed-settings.json";
 const MANAGED_DROP_IN_DIRECTORY: &str = "managed-settings.d";
 const SETTINGS_EXTENSION: &str = "json";
 const HIDDEN_FILE_PREFIX: char = '.';
+/// The digits of a moment that the id of a word of estafette's own has room for.
+const LATEST_MOMENT_IN_AN_ID: u128 = 0xffff_ffff_ffff;
 /// The pause after a failed reading of the process table while a bridge decides whether it stays.
 const SHORT_PAUSE_WHILE_DECIDING: Duration = Duration::from_millis(250);
 /// How often a serving bridge writes its alive line, on its own clock: `spec/observability.md` decision 13 has a live process write its events file at least this often.
@@ -126,7 +130,7 @@ fn run_help() -> String {
     let events = events_trace_file_name(&run_name_pattern(Program::Bridge));
     let bounds = BoundsInHelpUnits::SPEC;
     format!(
-        "usage: {BRIDGE_EXECUTABLE_NAME} {RUN_FORM}\n\nServes the Claude Code session whose process is <session-pid> until that process exits, or, while the process table cannot be read, until the session's messaging socket is gone: follows the inbox socket of every estafette mcp process under it and writes one notice per frame into the session's messaging socket. Reads {MESSAGING_SOCKET_VARIABLE} and {MESSAGING_TOKEN_VARIABLE} from the environment and refuses to start without them. When another bridge serves the session, exits 0 after {one_poll} or {two_polls} seconds; of bridges that start together, the one with the lowest process id stays.\n\n{DEBUG_FLAG}     {DEBUG_FLAG_SUMMARY}. Writes one file per run, readable by you alone, in {directory}: {events}, the run's typed events, which is safe to post: it holds no message body, token or socket path. The first line on standard error names the file. Bounds: the file rolls over once at {rollover_mib} MiB into a {ROLLED_OVER_TRACE_SUFFIX} file that replaces any earlier one, so a run keeps at most {run_file_mib} MiB; at each start the oldest runs of the bridge and of estafette are removed, every file of a run together, until the directory holds at most {directory_mib} MiB, keeping every run whose events file was written in the last {freshness_minutes} minutes. Where the file cannot be written, the run serves without one and says so on standard error; a trace directory that others can read or write refuses the run.\n{NO_DEBUG_FLAG}  Write no debug trace for this run: create no trace file and start no trace writer.",
+        "usage: {BRIDGE_EXECUTABLE_NAME} {RUN_FORM}\n\nServes the Claude Code session whose process is <session-pid> until that process exits, or, while the process table cannot be read, until the session's messaging socket is gone: follows the inbox socket of every estafette mcp process under it and writes one notice per frame into the session's messaging socket, and once, in that server's words, that a server which had a name is in no network. Reads {MESSAGING_SOCKET_VARIABLE} and {MESSAGING_TOKEN_VARIABLE} from the environment and refuses to start without them. When another bridge serves the session, exits 0 after {one_poll} or {two_polls} seconds; of bridges that start together, the one with the lowest process id stays.\n\n{DEBUG_FLAG}     {DEBUG_FLAG_SUMMARY}. Writes one file per run, readable by you alone, in {directory}: {events}, the run's typed events, which is safe to post: it holds no message body, token or socket path. The first line on standard error names the file. Bounds: the file rolls over once at {rollover_mib} MiB into a {ROLLED_OVER_TRACE_SUFFIX} file that replaces any earlier one, so a run keeps at most {run_file_mib} MiB; at each start the oldest runs of the bridge and of estafette are removed, every file of a run together, until the directory holds at most {directory_mib} MiB, keeping every run whose events file was written in the last {freshness_minutes} minutes. Where the file cannot be written, the run serves without one and says so on standard error; a trace directory that others can read or write refuses the run.\n{NO_DEBUG_FLAG}  Write no debug trace for this run: create no trace file and start no trace writer.",
         one_poll = POLL_INTERVAL.as_secs(),
         two_polls = POLL_INTERVAL.saturating_mul(2).as_secs(),
         directory = TraceDirectory::described(),
@@ -451,6 +455,7 @@ struct BridgeSession<S: UnixStreamConnector, F: Files> {
     followed_sockets: Mutex<BTreeSet<PathBuf>>,
     handled_seqs: Mutex<BTreeMap<PathBuf, u64>>,
     foreign_sockets_told_of: Mutex<BTreeSet<PathBuf>>,
+    held_names: Mutex<HeldNames>,
     dropped_frames_file: PathBuf,
     files: F,
     elapsed: Elapsed,
@@ -500,6 +505,24 @@ impl<S: UnixStreamConnector, F: Files> BridgeSession<S, F> {
         };
         lock(&self.handled_seqs).retain(|socket_path, _| still_runs(socket_path));
         lock(&self.foreign_sockets_told_of).retain(still_runs);
+        lock(&self.held_names).forget_except(running_sockets);
+    }
+
+    /// Hears whose a server is, and tells the session once where it had a name by it and is in no network any more.
+    fn hear_whose(&self, socket: &BinarySocket, whose: &Whose) {
+        let mut held_names = lock(&self.held_names);
+        let sentence = held_names.sentence_of_a_loss(socket, &whose.membership);
+        drop(held_names);
+        let Some(sentence) = sentence else {
+            return;
+        };
+        let binary_pid = socket.pid();
+        let id = id_of_an_own_word(binary_pid, (self.elapsed)());
+        let told = lock(&self.notifier).tell(&id, sentence);
+        (self.record)(match told {
+            Ok(()) => BridgeEvent::LossOfNameTold { binary_pid },
+            Err(error) => BridgeEvent::LossOfNameNotTold { binary_pid, error },
+        });
     }
 
     /// Records why the following of a socket ended, telling once for each found process that another one listens on its socket.
@@ -533,6 +556,15 @@ impl<S: UnixStreamConnector, F: Files> BridgeSession<S, F> {
         (self.wait)(pause_ends.saturating_sub((self.elapsed)()));
         next_alive_line_due
     }
+}
+
+/// The id of a word of estafette's own, of the form of a message's, by the server that it is about and the moment on the bridge's clock.
+fn id_of_an_own_word(binary_pid: Pid, moment: Duration) -> String {
+    format!(
+        "{:08x}-0000-8000-8000-{:012x}",
+        binary_pid.0,
+        moment.as_millis().min(LATEST_MOMENT_IN_AN_ID)
+    )
 }
 
 /// What a look at the process table gives when the table cannot be read and the session is gone.
@@ -784,6 +816,7 @@ where
             followed_sockets: Mutex::default(),
             handled_seqs: Mutex::default(),
             foreign_sockets_told_of: Mutex::default(),
+            held_names: Mutex::default(),
             dropped_frames_file,
             files: effects.files,
             elapsed: effects.elapsed,
@@ -863,6 +896,7 @@ where
                         InboxConnection::Closed => BridgeEvent::InboxClosed { binary_pid },
                     });
                 },
+                &mut |whose| session.hear_whose(&socket, whose),
                 &mut |frame| {
                     session.deliver_from_socket(&socket, frame);
                 },
@@ -2535,7 +2569,12 @@ mod tests {
             .map(|entries| {
                 Ok(entries
                     .iter()
-                    .filter(|entry| entry.arguments == [BINARY_MODE])
+                    .filter(|entry| {
+                        entry
+                            .arguments
+                            .first()
+                            .is_some_and(|mode| mode == BINARY_MODE)
+                    })
                     .map(|entry| entry.pid.0)
                     .collect())
             })
@@ -2632,7 +2671,13 @@ mod tests {
                 Vec::new(),
             ],
         );
-        assert_eq!(run.since_lines, ["{\"since\":0}\n", "{\"since\":4}\n"]);
+        assert_eq!(
+            run.since_lines,
+            [
+                "{\"since\":0,\"whose\":true}\n",
+                "{\"since\":4,\"whose\":true}\n"
+            ]
+        );
         assert_eq!(run.injection_attempts, Some(3));
     }
 
@@ -2664,7 +2709,13 @@ mod tests {
                 Vec::new(),
             ],
         );
-        assert_eq!(run.since_lines, ["{\"since\":0}\n", "{\"since\":0}\n"]);
+        assert_eq!(
+            run.since_lines,
+            [
+                "{\"since\":0,\"whose\":true}\n",
+                "{\"since\":0,\"whose\":true}\n"
+            ]
+        );
         assert_eq!(run.injection_attempts, Some(2));
     }
 
@@ -5037,6 +5088,184 @@ mod tests {
         }
     }
 
+    /// How a server says that its join at the start was refused, and that it waits for one.
+    const REFUSED_BENS_NAME: &str = "This session was started to join as ben and did not: Another running session has that name.";
+    const JOIN_FIRST: &str = "Join first, with the name you were given.";
+    const LEFT_FOR_A_LATER_SESSION: &str = "A later session of this key has taken its place.";
+
+    /// A server of the process id that was started to join as ben.
+    fn mcp_binary_started_as_ben(pid: u32) -> ProcessEntry {
+        let mut server = mcp_binary(pid);
+        server.arguments.extend(arguments(&["--name", "ben"]));
+        server
+    }
+
+    /// A connection to the server's own socket, on which it says the lines and which then closes, or fails where another server is to be followed after it.
+    fn connection_saying(
+        server: u32,
+        lines: &[serde_json::Value],
+        fails_after_replies: bool,
+    ) -> ScriptedInboxConnection {
+        ScriptedInboxConnection {
+            listener: Some(server),
+            replies: lines
+                .iter()
+                .flat_map(|line| [line.to_string(), "\n".to_owned()])
+                .collect(),
+            fails_after_replies,
+        }
+    }
+
+    /// What the bridge's lines give the model to read, one text a message.
+    fn read_by_the_model(shown: &str) -> Vec<String> {
+        shown
+            .lines()
+            .filter_map(|line| {
+                serde_json::from_str::<serde_json::Value>(line)
+                    .expect("a JSON line")
+                    .pointer("/message/content")?
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .collect()
+    }
+
+    /// How a sentence of the server stands before the model, as from no member.
+    fn as_a_word_of_estafette(sentence: &str) -> String {
+        format!(
+            "<cross-session-message from-name=\"estafette\" from-mode=\"prompting\">\nThis is a word of estafette itself and of no member, so answer nobody: {sentence}\n</cross-session-message>"
+        )
+    }
+
+    /// Point 12 of the page on what the server says: a session that had a name and is in no network is told so once, in its server's words, and no other session is.
+    #[test]
+    fn the_server_says_as_whom_12_a_session_is_told_once_that_it_lost_the_name_it_had() {
+        use serde_json::json;
+        let nameless = || mcp_binary(FOUND_BINARY_PID);
+        let named = || mcp_binary_started_as_ben(FOUND_BINARY_PID);
+        let refused = json!({"not_joined": REFUSED_BENS_NAME, "network": "local"});
+        let waits = json!({"not_joined": JOIN_FIRST, "network": "local"});
+        let superseded = json!({"not_joined": LEFT_FOR_A_LATER_SESSION, "network": "local"});
+        let joined = json!({"name": "ben", "network": "local"});
+        for (case, server, connections, told) in [
+            (
+                "asked for its name in vain while the bridge listened",
+                named(),
+                vec![vec![
+                    json!({"joining": "ben"}),
+                    refused.clone(),
+                    waits.clone(),
+                ]],
+                vec![REFUSED_BENS_NAME],
+            ),
+            (
+                "was refused before the bridge came, which connects twice",
+                named(),
+                vec![vec![refused.clone()], vec![refused.clone()]],
+                vec![REFUSED_BENS_NAME],
+            ),
+            (
+                "joined by its agent and gave way to a later session of its key",
+                nameless(),
+                vec![vec![waits.clone(), joined.clone(), superseded.clone()]],
+                vec![LEFT_FOR_A_LATER_SESSION],
+            ),
+            (
+                "came back after a refusal and lost its name again",
+                named(),
+                vec![vec![refused, joined.clone(), superseded]],
+                vec![REFUSED_BENS_NAME, LEFT_FOR_A_LATER_SESSION],
+            ),
+            (
+                "never had a name",
+                nameless(),
+                vec![vec![waits.clone()], vec![waits.clone()]],
+                Vec::new(),
+            ),
+            (
+                "was given another name by its agent while it asked for its own",
+                named(),
+                vec![vec![
+                    json!({"joining": "ben"}),
+                    waits,
+                    json!({"name": "anna"}),
+                ]],
+                Vec::new(),
+            ),
+            ("is joined", named(), vec![vec![joined]], Vec::new()),
+        ] {
+            let connections = connections
+                .iter()
+                .map(|lines| connection_saying(FOUND_BINARY_PID, lines, false))
+                .collect();
+            let beside_the_harness = vec![harness_entry(), server];
+
+            let run = run_over_connections(
+                connections,
+                vec![
+                    beside_the_harness.clone(),
+                    beside_the_harness.clone(),
+                    beside_the_harness,
+                    Vec::new(),
+                ],
+            );
+
+            assert_eq!(
+                read_by_the_model(&run.shown),
+                told.into_iter()
+                    .map(as_a_word_of_estafette)
+                    .collect::<Vec<String>>(),
+                "{case}"
+            );
+        }
+    }
+
+    /// Point 12: a session whose other server is in a network is not told of the one that is in none.
+    #[test]
+    fn the_server_says_as_whom_12_a_session_in_a_network_by_another_server_is_told_nothing() {
+        use serde_json::json;
+        let both = vec![
+            harness_entry(),
+            mcp_binary(FOUND_BINARY_PID),
+            mcp_binary_started_as_ben(SECOND_FOUND_BINARY_PID),
+        ];
+
+        let run = run_over_connections(
+            vec![
+                connection_saying(FOUND_BINARY_PID, &[json!({"name": "ben"})], true),
+                connection_saying(
+                    SECOND_FOUND_BINARY_PID,
+                    &[json!({"not_joined": REFUSED_BENS_NAME})],
+                    true,
+                ),
+            ],
+            vec![both.clone(), both, Vec::new()],
+        );
+
+        assert_eq!(run.asked, [FIRST_LINE_OF_THE_BRIDGE; 2]);
+        assert_eq!(read_by_the_model(&run.shown), Vec::<String>::new());
+    }
+
+    const FIRST_LINE_OF_THE_BRIDGE: &str = "{\"since\":0,\"whose\":true}\n";
+
+    /// Point 12: a word that Claude Code's socket does not take is told of on standard error.
+    #[test]
+    fn the_server_says_as_whom_12_a_word_that_cannot_be_written_is_told_of() {
+        let server = || vec![harness_entry(), mcp_binary_started_as_ben(FOUND_BINARY_PID)];
+
+        let run = run_bridge_over_scripted_sockets(
+            vec![connection_saying(
+                FOUND_BINARY_PID,
+                &[serde_json::json!({"not_joined": REFUSED_BENS_NAME})],
+                true,
+            )],
+            vec![server(), server(), Vec::new()],
+        );
+
+        assert_eq!(run.injection_attempts, Some(1));
+        assert_eq!(messaging_socket_connect_errors(&run).len(), 1);
+    }
+
     #[test]
     fn spec_3_12_step_3_a_socket_another_process_listens_on_shows_nothing_once_the_found_process_is_gone()
      {
@@ -5101,7 +5330,7 @@ mod tests {
             vec![both_binaries.clone(), both_binaries, Vec::new()],
         );
 
-        assert_eq!(run.asked, ["{\"since\":0}\n"]);
+        assert_eq!(run.asked, ["{\"since\":0,\"whose\":true}\n"]);
         assert!(
             run.shown.contains("a message of this session"),
             "{}",
@@ -5407,7 +5636,13 @@ mod tests {
             ),
             "dropped frames: 2 (rate limit 0, sender name refused 0, notice not written 2)"
         );
-        assert_eq!(run.since_lines, ["{\"since\":0}\n", "{\"since\":2}\n"]);
+        assert_eq!(
+            run.since_lines,
+            [
+                "{\"since\":0,\"whose\":true}\n",
+                "{\"since\":2,\"whose\":true}\n"
+            ]
+        );
         assert_eq!(run.connection_attempts, 2);
     }
 

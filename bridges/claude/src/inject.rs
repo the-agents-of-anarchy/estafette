@@ -17,6 +17,10 @@ const HARNESS_DEFAULT_PRIORITY: &str = "next";
 const LONGEST_ENVELOPE_NAME_CHARACTERS: usize = 64;
 const ENVELOPE_NAME_FORBIDDEN_CHARACTERS: [char; 3] = ['"', '<', '>'];
 const TRUNCATED_NAME_MARK: char = '\u{2026}';
+/// The name in whose place estafette's own words stand, which is no member's.
+const OWN_NAME: &str = "estafette";
+const OPENING_OF_OWN_WORDS: &str =
+    "This is a word of estafette itself and of no member, so answer nobody: ";
 
 #[derive(Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -181,13 +185,20 @@ impl<C: UnixStreamConnector> SessionNotifier<C> {
         match self.rate_limit.admit(&frame.from, &frame.body, now) {
             Admission::Dropped => Ok(NoticeOutcome::DroppedByRateLimit),
             Admission::Admitted => self
-                .write_peer_line(frame, &name)
+                .write_peer_line(&frame.id, &name, &frame.body)
                 .inspect_err(|_| self.unwritten_notices = self.unwritten_notices.saturating_add(1))
                 .map(|()| NoticeOutcome::Written),
         }
     }
 
-    fn write_peer_line(&mut self, frame: &InboxFrame, name: &str) -> Result<(), InjectError> {
+    /// Tells the session a sentence of estafette's own, whatever the rate limit, under the id given.
+    /// # Errors
+    /// Returns the `InjectError` of the failed connection or write.
+    pub fn tell(&mut self, id: &str, sentence: &str) -> Result<(), InjectError> {
+        self.write_peer_line(id, OWN_NAME, &format!("{OPENING_OF_OWN_WORDS}{sentence}"))
+    }
+
+    fn write_peer_line(&mut self, id: &str, name: &str, body: &str) -> Result<(), InjectError> {
         let mut stream = self
             .connector
             .connect()
@@ -198,11 +209,11 @@ impl<C: UnixStreamConnector> SessionNotifier<C> {
         };
         let peer_line = PeerLine {
             message_version: HARNESS_MESSAGE_VERSION,
-            msg_id: &frame.id,
+            msg_id: id,
             line_type: LineType::User,
             message: UserMessage {
                 role: Role::User,
-                content: envelope_content(name, &frame.body),
+                content: envelope_content(name, body),
             },
             priority: HARNESS_DEFAULT_PRIORITY,
         };

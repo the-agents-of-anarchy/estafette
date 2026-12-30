@@ -67,6 +67,8 @@ bridge_event_names! {
     NoticeConnectFailed => "notice.connect_failed",
     NoticeWriteFailed => "notice.write_failed",
     DroppedFramesNotWritten => "dropped_frames.not_written",
+    LossOfNameTold => "membership.loss_told",
+    LossOfNameNotTold => "membership.loss_not_told",
 }
 
 /// What names one inbox frame in the events file: its message id and its number on its socket, never its sender or body.
@@ -141,6 +143,10 @@ pub enum BridgeEvent {
     NoticeNotWritten { frame: FrameIds, error: InjectError },
     /// The count of dropped frames could not be written where the doctor reads it.
     DroppedFramesNotWritten(io::Error),
+    /// The session was told that it is in no network any more, in the words of the server of the binary process named.
+    LossOfNameTold { binary_pid: Pid },
+    /// That word could not be written into the session.
+    LossOfNameNotTold { binary_pid: Pid, error: InjectError },
 }
 
 impl BridgeEvent {
@@ -191,6 +197,8 @@ impl BridgeEvent {
                 ..
             } => BridgeEventName::NoticeWriteFailed,
             Self::DroppedFramesNotWritten(_) => BridgeEventName::DroppedFramesNotWritten,
+            Self::LossOfNameTold { .. } => BridgeEventName::LossOfNameTold,
+            Self::LossOfNameNotTold { .. } => BridgeEventName::LossOfNameNotTold,
         }
     }
 
@@ -208,7 +216,10 @@ impl BridgeEvent {
                 (BRIDGE_PID_FIELD, Value::from(bridge_pid.0)),
                 (HARNESS_PID_FIELD, Value::from(harness_pid.0)),
             ],
-            Self::InboxConnected { binary_pid } | Self::InboxClosed { binary_pid } => {
+            Self::InboxConnected { binary_pid }
+            | Self::InboxClosed { binary_pid }
+            | Self::LossOfNameTold { binary_pid }
+            | Self::LossOfNameNotTold { binary_pid, .. } => {
                 vec![binary_pid_field(*binary_pid)]
             }
             Self::InboxLost { socket, error } => vec![
@@ -245,7 +256,8 @@ impl BridgeEvent {
             | Self::InboxClosed { .. }
             | Self::FrameReceived { .. }
             | Self::FrameDroppedByRateLimit { .. }
-            | Self::NoticeWritten { .. } => None,
+            | Self::NoticeWritten { .. }
+            | Self::LossOfNameTold { .. } => None,
             Self::UsageRefused => Some(usage()),
             Self::AlreadyServed {
                 bridge_pid,
@@ -276,7 +288,9 @@ impl BridgeEvent {
                 Some(format!("{}: {error}", socket.path().display()))
             }
             Self::FrameDroppedSenderNameRefused { sender, .. } => Some(sender.to_string()),
-            Self::NoticeNotWritten { error, .. } => Some(error.to_string()),
+            Self::NoticeNotWritten { error, .. } | Self::LossOfNameNotTold { error, .. } => {
+                Some(error.to_string())
+            }
             Self::DroppedFramesNotWritten(error) => {
                 Some(format!("cannot write the dropped-frame count: {error}"))
             }
@@ -298,7 +312,7 @@ const fn inbox_loss_reason(error: &InboxClientError) -> &'static str {
             "process_out_of_sight_listens"
         }
         InboxClientError::ForeignListener(ForeignListener::Untold(_)) => "listener_untold",
-        InboxClientError::ResumeRequestFailed(_) => "resume_request_failed",
+        InboxClientError::FirstLineFailed(_) => "resume_request_failed",
         InboxClientError::ReadFailed(_) => "read_failed",
         InboxClientError::MalformedFrame(_) => "malformed_frame",
         InboxClientError::FrameLineTooLong => "frame_line_too_long",
@@ -313,7 +327,7 @@ mod tests {
 
     const SPEC_FORMAT_VERSION: u64 = 3;
     const SPEC_DROPPED_LINE_NAME: &str = "dropped";
-    const PINNED_EVENT_NAMES: [&str; 21] = [
+    const PINNED_EVENT_NAMES: [&str; 23] = [
         "process.started",
         "process.alive",
         "process.usage_refused",
@@ -335,6 +349,8 @@ mod tests {
         "notice.connect_failed",
         "notice.write_failed",
         "dropped_frames.not_written",
+        "membership.loss_told",
+        "membership.loss_not_told",
     ];
 
     #[test]

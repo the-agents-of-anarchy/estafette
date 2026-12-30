@@ -5,10 +5,12 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::discover::Pid;
 use crate::peer_process::{ForeignListener, InboxStream, PeerProcess};
+use crate::whose::Whose;
 
 const RECONNECT_PAUSE: Duration = Duration::from_millis(500);
 const FRAME_LINE_TERMINATOR_BYTE: u8 = b'\n';
@@ -36,9 +38,18 @@ pub enum InboxConnection {
     Closed,
 }
 
+/// The first line of a client, which asks for the frames after `since`, and whose the server is.
 #[derive(Serialize)]
-struct ResumeRequest {
+struct FirstLine {
     since: u64,
+    whose: bool,
+}
+
+impl FirstLine {
+    /// Asks for the frames after the seq, and whose the server is before them and at each change.
+    const fn following_from(since: u64) -> Self {
+        Self { since, whose: true }
+    }
 }
 
 /// Why an inbox socket gave no connection to the process it was found by.
@@ -57,11 +68,17 @@ impl From<InboxNotReached> for InboxClientError {
     }
 }
 
+/// One line that an inbox socket writes.
+enum InboxLine {
+    Whose(Whose),
+    Frame(InboxFrame),
+}
+
 #[derive(Debug)]
 pub enum InboxClientError {
     ConnectFailed(io::Error),
     ForeignListener(ForeignListener),
-    ResumeRequestFailed(io::Error),
+    FirstLineFailed(io::Error),
     ReadFailed(io::Error),
     MalformedFrame(MalformedFrameFault),
     FrameLineTooLong,
@@ -74,9 +91,9 @@ impl fmt::Display for InboxClientError {
                 write!(formatter, "cannot connect to the inbox socket: {source}")
             }
             Self::ForeignListener(listener) => listener.fmt(formatter),
-            Self::ResumeRequestFailed(source) => write!(
+            Self::FirstLineFailed(source) => write!(
                 formatter,
-                "cannot send the since line to the inbox socket: {source}"
+                "cannot write the first line to the inbox socket: {source}"
             ),
             Self::ReadFailed(source) => write!(formatter, "cannot read the inbox socket: {source}"),
             Self::MalformedFrame(fault) => write!(
@@ -134,7 +151,7 @@ impl std::error::Error for InboxClientError {
         match self {
             Self::ConnectFailed(source)
             | Self::ForeignListener(ForeignListener::Untold(source))
-            | Self::ResumeRequestFailed(source)
+            | Self::FirstLineFailed(source)
             | Self::ReadFailed(source) => Some(source),
             Self::ForeignListener(ForeignListener::Process(_) | ForeignListener::OutOfSight)
             | Self::MalformedFrame(_)
@@ -187,7 +204,7 @@ pub fn connect_to_inbox_of<C: UnixStreamConnector<Stream: PeerProcess>>(
         .map_err(InboxNotReached::ForeignListener)
 }
 
-/// Delivers each inbox frame of the found process above `since` once, in order, reconnecting with the last seq seen whenever the socket closes, and reports each connection opened and closed.
+/// Delivers each inbox frame of the found process above `since` once, in order, and whose the server says it is, across reconnections, each of which it reports as opened and closed.
 /// # Errors
 /// Returns the `InboxClientError` that ended the following; a closed socket alone never ends it.
 pub fn follow_inbox<C: UnixStreamConnector<Stream: PeerProcess>>(
@@ -196,40 +213,49 @@ pub fn follow_inbox<C: UnixStreamConnector<Stream: PeerProcess>>(
     since: u64,
     wait_before_reconnect: &mut impl FnMut(Duration),
     report_connection: &mut impl FnMut(InboxConnection),
+    hear_whose: &mut impl FnMut(&Whose),
     deliver_frame: &mut impl FnMut(&InboxFrame),
 ) -> Result<Infallible, InboxClientError> {
     let mut last_seq = since;
     loop {
         let stream = connect_to_inbox_of(found_process, connector)?;
         report_connection(InboxConnection::Opened);
-        last_seq = deliver_until_close(stream, last_seq, deliver_frame)?;
+        last_seq = deliver_until_close(stream, last_seq, hear_whose, deliver_frame)?;
         report_connection(InboxConnection::Closed);
         wait_before_reconnect(RECONNECT_PAUSE);
     }
 }
 
-/// Sends the resume request and delivers each frame newer than `since` until the stream closes, giving the last seq seen.
+/// Asks for the frames after `since` and hands on each newer one, and whose the server is, until the stream closes, giving the last seq seen.
 fn deliver_until_close(
     mut stream: InboxStream<impl Read + Write>,
     since: u64,
+    hear_whose: &mut impl FnMut(&Whose),
     deliver_frame: &mut impl FnMut(&InboxFrame),
 ) -> Result<u64, InboxClientError> {
-    send_resume_request(&mut stream, since).map_err(InboxClientError::ResumeRequestFailed)?;
+    write_first_line(&mut stream, &FirstLine::following_from(since))
+        .map_err(InboxClientError::FirstLineFailed)?;
     let mut reader = BufReader::new(stream);
     let mut last_seq = since;
     while let Some(line) = read_complete_line(&mut reader)? {
-        let frame = parse_frame(&line)?;
-        if frame.seq > last_seq {
-            last_seq = frame.seq;
-            deliver_frame(&frame);
+        match parse_line(&line)? {
+            InboxLine::Whose(whose) => hear_whose(&whose),
+            InboxLine::Frame(frame) if frame.seq > last_seq => {
+                last_seq = frame.seq;
+                deliver_frame(&frame);
+            }
+            InboxLine::Frame(_replayed) => {}
         }
     }
     Ok(last_seq)
 }
 
-/// Writes the request to resume after the frame `since` as one terminated line.
-fn send_resume_request(stream: &mut InboxStream<impl Write>, since: u64) -> io::Result<()> {
-    let mut request = serde_json::to_string(&ResumeRequest { since })?;
+/// Writes what the client asks for as one terminated line.
+fn write_first_line(
+    stream: &mut InboxStream<impl Write>,
+    first_line: &FirstLine,
+) -> io::Result<()> {
+    let mut request = serde_json::to_string(first_line)?;
     request.push(char::from(FRAME_LINE_TERMINATOR_BYTE));
     stream.write_all(request.as_bytes())?;
     stream.flush()
@@ -258,8 +284,16 @@ fn read_complete_line(
     })
 }
 
-/// Parses one line into an inbox frame, refusing it without echoing any of its text.
-fn parse_frame(line: &str) -> Result<InboxFrame, InboxClientError> {
+/// Parses one line of a followed socket, which is a frame unless it says whose the server is.
+fn parse_line(line: &str) -> Result<InboxLine, InboxClientError> {
+    serde_json::from_str(line).map_or_else(
+        |_no_word_of_the_server| parse_unechoed(line).map(InboxLine::Frame),
+        |whose| Ok(InboxLine::Whose(whose)),
+    )
+}
+
+/// Parses one line, refusing it without echoing any of its text.
+fn parse_unechoed<Told: DeserializeOwned>(line: &str) -> Result<Told, InboxClientError> {
     serde_json::from_str(line)
         .map_err(|error| InboxClientError::MalformedFrame(MalformedFrameFault::of(&error)))
 }
@@ -403,6 +437,7 @@ mod tests {
             NO_FRAME_HANDLED_YET,
             &mut |pause| pauses.push(pause),
             &mut |_| {},
+            &mut |_| {},
             &mut |received| delivered.push(received.clone()),
         )
         .expect_err("a followed inbox never returns Ok");
@@ -459,7 +494,7 @@ mod tests {
     fn spec_3_11_first_connection_asks_since_zero_and_delivers_replayed_frames_in_order() {
         let (requests, followed) =
             follow_scripted(&[format!("{}{}", frame_line(7), frame_line(9))]);
-        assert_eq!(requests[0], "{\"since\":0}\n");
+        assert_eq!(requests[0], "{\"since\":0,\"whose\":true}\n");
         assert_eq!(followed.delivered, vec![frame(7), frame(9)]);
     }
 
@@ -472,7 +507,11 @@ mod tests {
         ]);
         assert_eq!(
             requests,
-            vec!["{\"since\":0}\n", "{\"since\":4}\n", "{\"since\":8}\n"]
+            vec![
+                "{\"since\":0,\"whose\":true}\n",
+                "{\"since\":4,\"whose\":true}\n",
+                "{\"since\":8,\"whose\":true}\n"
+            ]
         );
         assert_eq!(followed.delivered, vec![frame(3), frame(4), frame(8)]);
     }
@@ -492,7 +531,7 @@ mod tests {
             format!("{}{{\"seq\":4,\"id\":\"id-4\",\"fr", frame_line(3)),
             frame_line(4),
         ]);
-        assert_eq!(requests[1], "{\"since\":3}\n");
+        assert_eq!(requests[1], "{\"since\":3,\"whose\":true}\n");
         assert_eq!(followed.delivered, vec![frame(3), frame(4)]);
     }
 
@@ -710,12 +749,12 @@ mod tests {
         let cause = || io::Error::from(io::ErrorKind::BrokenPipe);
         for error in [
             InboxClientError::ConnectFailed(cause()),
-            InboxClientError::ResumeRequestFailed(cause()),
+            InboxClientError::FirstLineFailed(cause()),
             InboxClientError::ReadFailed(cause()),
         ] {
             assert!(error.source().is_some(), "{error}");
         }
-        let malformed = parse_frame("x").expect_err("not a frame");
+        let malformed = parse_unechoed::<InboxFrame>("x").expect_err("not a frame");
         assert!(malformed.source().is_none(), "{malformed}");
         assert!(InboxClientError::FrameLineTooLong.source().is_none());
     }
@@ -773,7 +812,7 @@ mod tests {
         let followed = follow_broken(frame_line(1), BrokenOperation::Write);
         assert!(matches!(
             followed.ended_with,
-            InboxClientError::ResumeRequestFailed(_)
+            InboxClientError::FirstLineFailed(_)
         ));
         assert_eq!(followed.delivered, Vec::<InboxFrame>::new());
         assert_eq!(followed.pauses, Vec::<Duration>::new());
@@ -820,13 +859,20 @@ mod tests {
             NO_FRAME_HANDLED_YET,
             &mut |_| {},
             &mut |_| {},
+            &mut |_| {},
             &mut |received| {
                 delivered.push(received.clone());
             },
         )
         .expect_err("a followed inbox never returns Ok");
         let since_lines = server.join().expect("server thread");
-        assert_eq!(since_lines, vec!["{\"since\":0}\n", "{\"since\":6}\n"]);
+        assert_eq!(
+            since_lines,
+            vec![
+                "{\"since\":0,\"whose\":true}\n",
+                "{\"since\":6,\"whose\":true}\n"
+            ]
+        );
         assert_eq!(delivered, vec![frame(5), frame(6), frame(11)]);
         assert!(matches!(ended_with, InboxClientError::ConnectFailed(_)));
         crate::remove_scratch::remove_scratch(&socket_directory)

@@ -12,6 +12,7 @@ mod fresh_directory;
 #[cfg(test)]
 #[path = "../../../core/tests/common/fresh_root_for_a_socket.rs"]
 mod fresh_root_for_a_socket;
+pub mod held_names;
 pub mod inbox_client;
 pub mod inject;
 pub mod keeper;
@@ -29,3 +30,4 @@ mod seeded;
 #[cfg(test)]
 #[path = "../../../core/tests/common/this_process_directory.rs"]
 mod this_process_directory;
+pub mod whose;

@@ -23,6 +23,9 @@ pub const POLL_INTERVAL: Duration = Duration::from_millis(2000);
 /// How many looks go by for each one that asks for every process, so that a server that one look took for a stranger, or whose socket is not in the runtime directory, is found within a minute.
 const LOOKS_FOR_EACH_WHOLE_ONE: u32 = 30;
 pub(crate) const BINARY_EXECUTABLE_NAME: &str = "estafette";
+/// The option of the binary that names the member to join as at its start.
+const NAME_OPTION: &str = "--name";
+const OPTION_VALUE_SEPARATOR: char = '=';
 const MCP_MODE_ARGUMENT: &str = "mcp";
 const RUNTIME_DIRECTORY_PREFIX: &str = "estafette-";
 const SOCKET_FILE_SUFFIX: &str = ".sock";
@@ -569,11 +572,12 @@ pub struct RuntimeDirectoryInputs {
     pub user_id: u32,
 }
 
-/// The inbox socket of one MCP-mode process of the binary: the process's pid and the socket path it serves.
+/// The inbox socket of one MCP-mode process of the binary: the process's pid, the socket path it serves, and whether it was started to join under a name.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BinarySocket {
     pid: Pid,
     path: PathBuf,
+    was_started_with_a_name: bool,
 }
 
 /// Finds the entry of a process among those listed.
@@ -592,6 +596,12 @@ impl BinarySocket {
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Whether the process was started to join under a name.
+    #[must_use]
+    pub const fn was_started_with_a_name(&self) -> bool {
+        self.was_started_with_a_name
     }
 }
 
@@ -734,13 +744,18 @@ pub(crate) fn binary_sockets_under(
     entries: &[ProcessEntry],
 ) -> Vec<BinarySocket> {
     let runtime_dir = runtime_directory(runtime_inputs);
-    binary_pids_under(harness_pid, entries)
-        .into_iter()
-        .map(|pid| BinarySocket {
-            pid,
-            path: socket_path(&runtime_dir, pid),
+    let descendants = descendant_pids(harness_pid, entries);
+    let mut sockets: Vec<BinarySocket> = entries
+        .iter()
+        .filter(|entry| descendants.contains(&entry.pid) && runs_binary_in_mcp_mode(entry))
+        .map(|entry| BinarySocket {
+            pid: entry.pid,
+            path: socket_path(&runtime_dir, entry.pid),
+            was_started_with_a_name: is_told_a_name(entry),
         })
-        .collect()
+        .collect();
+    sockets.sort_by_key(BinarySocket::pid);
+    sockets
 }
 
 /// Names the directory of the inbox sockets, the one place every socket path is derived from.
@@ -761,16 +776,6 @@ fn socket_path(runtime_dir: &Path, pid: Pid) -> PathBuf {
 /// Tells whether a process with the pid is listed.
 fn is_running(pid: Pid, entries: &[ProcessEntry]) -> bool {
     entry_of(pid, entries).is_some()
-}
-
-/// Collects the pids of the harness's descendants that run the binary in MCP mode.
-fn binary_pids_under(harness_pid: Pid, entries: &[ProcessEntry]) -> BTreeSet<Pid> {
-    let descendants = descendant_pids(harness_pid, entries);
-    entries
-        .iter()
-        .filter(|entry| descendants.contains(&entry.pid) && runs_binary_in_mcp_mode(entry))
-        .map(|entry| entry.pid)
-        .collect()
 }
 
 /// Collects every child, grandchild and further descendant of a process.
@@ -794,6 +799,15 @@ fn descendant_pids(harness_pid: Pid, entries: &[ProcessEntry]) -> BTreeSet<Pid> 
 fn runs_binary_in_mcp_mode(entry: &ProcessEntry) -> bool {
     entry.executable_path().is_some_and(is_binary_path)
         && entry.arguments.first().map(String::as_str) == Some(MCP_MODE_ARGUMENT)
+}
+
+/// Tells whether a process of the binary was started with the option that names the member to join as.
+fn is_told_a_name(entry: &ProcessEntry) -> bool {
+    entry.arguments.iter().any(|argument| {
+        argument
+            .strip_prefix(NAME_OPTION)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(OPTION_VALUE_SEPARATOR))
+    })
 }
 
 #[cfg(test)]
@@ -1285,6 +1299,7 @@ mod tests {
         BinarySocket {
             pid: Pid(pid),
             path: PathBuf::from(format!("{runtime_dir}/{pid}.sock")),
+            was_started_with_a_name: false,
         }
     }
 
