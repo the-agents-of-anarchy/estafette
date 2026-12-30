@@ -107,7 +107,7 @@ fn show_owner_key_long_about() -> String {
 /// The long help of the certify command.
 fn certify_long_about() -> String {
     format!(
-        "Sign a host's node id with the owner key of a network.\n\nReads: the owner key file of the network and the host address line argument.\nProduces: the host certificate, {HOST_CERTIFICATE_HEX_CHARS} lowercase hexadecimal characters, on stdout.\nRefuses: a network with no owner key file on this machine; a line that does not start with `{HOST_LINE_PREFIX}` followed by lowercase hexadecimal; a node id that is not an Ed25519 public key."
+        "Sign a host's node id with the owner key of a network.\n\nReads: the owner key file of the network, its configuration file where one stands, and the host address line argument.\nProduces: the host certificate, {HOST_CERTIFICATE_HEX_CHARS} lowercase hexadecimal characters, on stdout.\nRefuses: a network with no owner key file on this machine; an owner key that is not the network's; a line that does not start with `{HOST_LINE_PREFIX}` followed by lowercase hexadecimal; a node id that is not an Ed25519 public key."
     )
 }
 
@@ -913,7 +913,29 @@ pub fn names_owner(
 ) -> Option<bool> {
     read_network_config(filesystem, config_file)
         .ok()
-        .map(|config| config.owner == render_public_key(&owner.public()))
+        .map(|config| is_owned_by(&config, owner))
+}
+
+/// Whether the network names this owner.
+fn is_owned_by(config: &NetworkConfig, owner: &SecretKey) -> bool {
+    config.owner == render_public_key(&owner.public())
+}
+
+/// Refuses an owner key, by the file or the variable it was read from, that is not the one the network names.
+pub fn require_owner_of(
+    network: &Handle,
+    config: &NetworkConfig,
+    owner: &SecretKey,
+    origin: String,
+) -> Result<(), Failure> {
+    if is_owned_by(config, owner) {
+        Ok(())
+    } else {
+        Err(Failure::OwnerKeyOfAnotherNetwork {
+            network: network.clone(),
+            origin,
+        })
+    }
 }
 
 /// Writes the configuration of a new network of the owner with a fresh secret and no host, whole, refusing a network that has one.
@@ -1280,7 +1302,7 @@ fn host_address_of(
     })
 }
 
-/// Writes the certificate the owner key makes for the host to `result`.
+/// Writes the certificate the owner key makes for the host to `result`, refusing a key that is not the network's where its file stands to tell.
 fn certify_host(
     network: &Handle,
     host_line: &HostAddr,
@@ -1289,6 +1311,14 @@ fn certify_host(
     result: &mut impl Write,
 ) -> Result<(), Failure> {
     let owner = owner_key(network, directories, filesystem)?;
+    match load_configured_network(network, directories, filesystem) {
+        Ok((_config_file, config)) => {
+            let origin = directories.owner_key_file(network).display().to_string();
+            require_owner_of(network, &config, &owner, origin)?;
+        }
+        Err(Failure::NetworkNotConfigured { .. }) => {}
+        Err(refusal) => return Err(refusal),
+    }
     let host = host_public_key(host_line)?;
     let certificate = sign_host_certificate(&owner, &host);
     writeln!(result, "{}", render_host_certificate(&certificate)).map_err(Failure::Output)

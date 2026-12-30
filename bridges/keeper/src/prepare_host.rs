@@ -21,7 +21,8 @@ use iroh::RelayUrl;
 
 use crate::handed::{HandedNetwork, NetworkSources, handed_network, handed_owner_key};
 use crate::network_commands::{
-    Failure, NetworkFilesystem, invitation_naming_every_host, told_of_the_first_host,
+    Failure, NetworkFilesystem, invitation_naming_every_host, require_owner_of,
+    told_of_the_first_host,
 };
 use crate::network_file::{COMMAND_LOCK_WAIT, NetworkFileError, NetworkIdentity, rewrite};
 
@@ -238,12 +239,7 @@ pub fn add_prepared_host(
         sources.handed.owner_key.as_deref(),
     )?;
     let mut others = invitation_naming_every_host(network, &config, &config_file)?;
-    if WirePublicKey::from(owner.public()) != others.owner {
-        return Err(Failure::OwnerKeyOfAnotherNetwork {
-            network: network.clone(),
-            origin,
-        });
-    }
+    require_owner_of(network, &config, &owner, origin)?;
     let key = generate_secret_key(fill_from_secure_source);
     let added = if stands {
         let id = WirePublicKey::from(key.public());

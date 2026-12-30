@@ -44,6 +44,8 @@ const NO_HTTPS_RELAY: &str =
 const NO_NAME_OF_A_NETWORK: &str = "the invitation's network name is not usable: a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters";
 const RESULT_UNWRITTEN: &str = "cannot write the result: Broken pipe (os error 32)";
 const SETUP_LINE_UNWRITTEN: &str = "cannot write the setup line: Broken pipe (os error 32); the host was not kept in the network's file, so run this again once its output can be written";
+const NO_TOML: &str = "<home>/.config/estafette/networks/local.toml: not a valid network configuration at line 1, column 10: the text is not valid TOML";
+const OWNER_KEY_OF_ANOTHER: &str = "<home>/.config/estafette/networks/local.owner.key: this owner key is not the one network local names, so no session would accept a host it certifies, and nothing was written: prepare the host where the network was made";
 const OWNER_KEY_IS_NONE: &str = "<home>/.config/estafette/networks/local.owner.key: the owner key is not usable: a key is exactly 64 hexadecimal characters, found 6";
 
 /// The refusal to make or join a network whose file stands here.
@@ -986,8 +988,6 @@ fn a_command_that_is_refused_says_why_and_leaves_every_file_as_it_stood() {
     };
     const NO_HOST: &str = "network local names no host here, so it has no invitation. If a host of this same network runs already, add it with `estafette-keeper network add-host local '<host address line>'`, the line that host printed at its start. If your host belongs to another network of this name, as one made on another machine does, join that one with `estafette-keeper network join '<invitation>'`. Else set one up: it begins with `estafette-keeper network prepare-host local '<domain>'`, as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows";
     const OWNER_KEY_ALONE: &str = "network local has no file here, only its owner key, which was left unchanged. Put local.toml back beside it in `<home>/.config/estafette/networks`, or move local.owner.key out of there and run this again. Keep the key: without it that network never gets another host";
-    const NO_TOML: &str = "<home>/.config/estafette/networks/local.toml: not a valid network configuration at line 1, column 10: the text is not valid TOML";
-    const OWNER_KEY_OF_ANOTHER: &str = "<home>/.config/estafette/networks/local.owner.key: this owner key is not the one network local names, so no session would accept a host it certifies, and nothing was written: prepare the host where the network was made";
     let host = host_line(3, "garden");
     let of_no_key = host.replace(&HostKept::of(3, "garden").id, &hexadecimal(&NO_PUBLIC_KEY));
     let already = already_here("local");
@@ -1080,6 +1080,43 @@ fn a_network_whose_owner_is_no_key_is_refused_by_every_command_that_reads_its_fi
             NewDirectories::NoDirectory,
         );
     }
+}
+
+#[test]
+fn a_host_is_certified_by_no_owner_key_that_its_networks_file_does_not_name() {
+    let host = host_line(3, "garden");
+    for (standing, line) in [
+        (
+            Standing::LocalWithTheOwnerKeyOfAnother,
+            OWNER_KEY_OF_ANOTHER,
+        ),
+        (Standing::LocalWithABrokenFile, NO_TOML),
+    ] {
+        assert_refused(
+            &standing.home(),
+            &["certify", "local", &host],
+            NOT_DONE,
+            line,
+            NewDirectories::NoDirectory,
+        );
+    }
+}
+
+#[test]
+fn a_certificate_is_signed_by_an_owner_key_beside_which_no_file_names_another() {
+    let home = Standing::LocalsOwnerKeyAlone.home();
+    let id = SecretKey::from_bytes(&[3; KEY_LEN]).public();
+    let certificate = secret_key_of(&home.owner_key("local"))
+        .sign(&[BEFORE_A_SIGNED_HOST, id.as_bytes()].concat());
+
+    assert_done(
+        &home,
+        &["certify", "local", &host_line(3, "garden")],
+        &format!("{}\n", hexadecimal(&certificate.to_bytes())),
+        "",
+        NewDirectories::NoDirectory,
+        &[],
+    );
 }
 
 #[test]

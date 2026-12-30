@@ -125,9 +125,9 @@ Options:
 
 const CERTIFY: &str = r"Sign a host's node id with the owner key of a network.
 
-Reads: the owner key file of the network and the host address line argument.
+Reads: the owner key file of the network, its configuration file where one stands, and the host address line argument.
 Produces: the host certificate, 128 lowercase hexadecimal characters, on stdout.
-Refuses: a network with no owner key file on this machine; a line that does not start with `estafette-host-1:` followed by lowercase hexadecimal; a node id that is not an Ed25519 public key.
+Refuses: a network with no owner key file on this machine; an owner key that is not the network's; a line that does not start with `estafette-host-1:` followed by lowercase hexadecimal; a node id that is not an Ed25519 public key.
 
 Usage: estafette-keeper network certify <NETWORK> <HOST_LINE>
 
