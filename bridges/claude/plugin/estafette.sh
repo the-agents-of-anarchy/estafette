@@ -366,7 +366,9 @@ the_server_goes_on_with_this_session() {
   if [ -n "$2" ]; then
     [ "$4" = clear ] && the_server_runs_for "$1" "$2"
   else
-    the_server_was_given_no_name "$1" || [ "$(name_in "$1")" = "$(name_in "$3")" ]
+    noted_name=$(name_in "$1")
+    case $(said_of joined "$5") in '' | "$noted_name") ;; *) return 1 ;; esac
+    [ -z "$noted_name" ] || { [ "$noted_name" = "$(name_in "$3")" ] && [ "$(outcome_for_the_kept_member "$3")" = "$as_the_kept_member" ]; }
   fi
 }
 
@@ -781,12 +783,11 @@ enter-a-session)
     exit 0
   fi
   record=$(kept_record_of "$CLAUDE_CODE_SESSION_ID") note=$(note_of_the_server_of_claude_code "$2")
-  if [ -n "$(process_in_note "$note")" ] && ! the_server_runs_for "$note" "$CLAUDE_CODE_SESSION_ID" && the_server_goes_on_with_this_session "$note" "$left" "$record" "$moment"; then
-    note_the_server_of_claude_code "$2" "$(name_in "$note")" "$(process_in_note "$note")" "$(outcome_for_the_kept_member "$record")" "$(card_path_in_json_in_note "$note")"
-    note=$(note_of_the_server_of_claude_code "$2")
-  fi
   said=
   { [ "$moment" = start ] && nothing_the_server_says_is_told_at_a_start "$note" "$record"; } || said=$(what_the_server_says "$note")
+  if [ -n "$(process_in_note "$note")" ] && ! the_server_runs_for "$note" "$CLAUDE_CODE_SESSION_ID" && the_server_goes_on_with_this_session "$note" "$left" "$record" "$moment" "$said"; then
+    note_the_server_of_claude_code "$2" "$(name_in "$note")" "$(process_in_note "$note")" "$(outcome_for_the_kept_member "$record")" "$(card_path_in_json_in_note "$note")"
+  fi
   keep_the_member_the_server_says_it_is "$2" "$moment" "$said"
   what_a_session_is_told "$moment" "$(kept_record_of "$CLAUDE_CODE_SESSION_ID")" "$(note_of_the_server_of_claude_code "$2")" "$said" '' "$left"
   ;;
