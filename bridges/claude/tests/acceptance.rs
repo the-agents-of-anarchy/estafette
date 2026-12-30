@@ -896,10 +896,9 @@ const COMMENT_SIGN: char = '#';
 const ANY_OTHER_WAY: &str = "*";
 const SERVER_WAY: &str = "server";
 /// The programs the plugin's script calls, each of which a stand-in takes the place of.
-const PROGRAMS_OF_THE_PLUGIN_SCRIPT: [&str; 16] = [
+const PROGRAMS_OF_THE_PLUGIN_SCRIPT: [&str; 15] = [
     "awk",
     "cat",
-    CLOCK_PROGRAM,
     ESTAFETTE_PROGRAM,
     BRIDGE_PROGRAM,
     "find",
@@ -919,38 +918,11 @@ const PROCESS_LIST_PROGRAM: &str = "ps";
 const CAT_WHERE_NO_PROCESS_HAS_A_STATUS_FILE: &str =
     "#!/bin/sh\ncase \"$1\" in /proc/*/stat) exit 1 ;; esac\nexec /bin/cat \"$@\"\n";
 const STAND_IN_FOR_CAT: &str = "cat-of-a-stand-in";
-const STAND_IN_FOR_A_PAUSE: &str = "pause-of-a-stand-in";
-const NOTES_TO_COME: &str = "notes-to-come";
-/// Puts the server's note that was taken away back in its place.
-const BRINGS_THE_SERVERS_NOTE_BACK: &str =
-    "#!/bin/sh\nexec /bin/mv \"$HOME\"/notes-to-come/* \"$CLAUDE_PLUGIN_DATA/servers/\"\n";
-const INPUT_OF_A_RESUME: &str = r#"{"source":"resume"}"#;
 /// The program that tells on a Mac by which mark its present start is known.
 const BOOT_MARK_PROGRAM: &str = "sysctl";
 /// Tells a made-up mark of the machine's start, whatever it is asked, since a system may have no such program where programs are looked for.
 const TELLS_A_BOOT_MARK: &str = "#!/bin/sh\necho 6f1c0a52-1d3b-4f7e-9c04-2b8a5d9e7f10\n";
 const STAND_IN_FOR_A_BOOT_MARK: &str = "boot-mark-of-a-stand-in";
-/// The constant of the plugin's script that names the program it pauses with between two looks.
-const PAUSING_PROGRAM_CONSTANT: &str = "program_that_pauses_between_two_looks";
-
-/// The program that the plugin's script pauses with, as its own constant names it.
-fn pausing_program() -> &'static str {
-    SHIPPED_PLUGIN_SCRIPT
-        .lines()
-        .find_map(|line| {
-            line.strip_prefix(PAUSING_PROGRAM_CONSTANT)?
-                .strip_prefix('=')
-        })
-        .unwrap_or_default()
-}
-
-/// Every program the plugin's script calls, the one it pauses with among them.
-fn programs_of_the_plugin_script() -> impl Iterator<Item = &'static str> {
-    PROGRAMS_OF_THE_PLUGIN_SCRIPT
-        .into_iter()
-        .chain([pausing_program()])
-}
-
 /// Those of them that make the digest of an invitation, the second started only where the first is absent.
 const PROGRAMS_THAT_MAKE_A_DIGEST: [&str; 2] = ["sha256sum", "shasum"];
 const STAND_IN_FOR_A_DIGEST: &str = "digest-of-a-stand-in";
@@ -974,7 +946,7 @@ const WAYS_OF_THE_PLUGIN_SCRIPT: [(&str, &str, &str); 9] = [
         r#"{"tool_input":{"name":"anna","card":"/cards/anna.card.md"},"tool_response":[{"type":"text","text":"{\"joined\":\"anna\"}"}]}"#,
     ),
     (SERVER_WAY, SESSION, ""),
-    ("enter-a-session", SESSION, INPUT_OF_A_RESUME),
+    ("enter-a-session", SESSION, r#"{"source":"resume"}"#),
     ("tell-of-messages-before-a-compaction", SESSION, ""),
     ("note-the-session-left", SESSION, ""),
     (
@@ -984,23 +956,10 @@ const WAYS_OF_THE_PLUGIN_SCRIPT: [(&str, &str, &str); 9] = [
     ),
 ];
 
-/// Moves what the plugin noted of its server to where the stand-in of the pause brings it back from.
-fn take_the_servers_note_away(fixture: &Fixture) -> io::Result<()> {
-    let away = fixture
-        .root
-        .join(common::HOME_DIRECTORY)
-        .join(NOTES_TO_COME);
-    fs::create_dir_all(&away)?;
-    for note in fs::read_dir(fixture.root.join("plugin-data/servers"))? {
-        let note = note?;
-        fs::rename(note.path(), away.join(note.file_name()))?;
-    }
-    Ok(())
-}
-
 /// The programs of the plugin's script on a machine that has, of those that make a digest, the one given alone.
 fn programs_of_the_plugin_script_beside(digest: &str) -> impl Iterator<Item = &'static str> {
-    programs_of_the_plugin_script()
+    PROGRAMS_OF_THE_PLUGIN_SCRIPT
+        .into_iter()
         .filter(move |program| *program == digest || !PROGRAMS_THAT_MAKE_A_DIGEST.contains(program))
 }
 
@@ -1063,10 +1022,6 @@ fn search_path_of_stand_ins(
                     CAT_WHERE_NO_PROCESS_HAS_A_STATUS_FILE,
                 )?;
                 directory.join(STAND_IN_FOR_CAT)
-            }
-            pausing if pausing == pausing_program() => {
-                install_program(fixture, STAND_IN_FOR_A_PAUSE, BRINGS_THE_SERVERS_NOTE_BACK)?;
-                directory.join(STAND_IN_FOR_A_PAUSE)
             }
             BOOT_MARK_PROGRAM => {
                 install_program(fixture, STAND_IN_FOR_A_BOOT_MARK, TELLS_A_BOOT_MARK)?;
@@ -1226,9 +1181,6 @@ fn a_key_is_handed_in_point_5_of_all_that_the_plugins_script_starts_the_server_a
 
         for (way, session, handed_in) in WAYS_OF_THE_PLUGIN_SCRIPT {
             fs::write(&input, handed_in).unwrap();
-            if handed_in == INPUT_OF_A_RESUME {
-                take_the_servers_note_away(&fixture).unwrap();
-            }
             let mut command = command_of_the_way(&fixture, way).unwrap();
             command
                 .env("PATH", &search_path)
@@ -1367,12 +1319,11 @@ fn a_key_is_handed_in_point_5_each_list_of_programs_is_what_its_script_calls() {
     let settings: Value = serde_json::from_str(SHIPPED_HOOK_BY_HAND).unwrap();
     let hook_by_hand = lines_of_the_hooks(&settings).collect::<Vec<_>>().join("\n");
     let link_card = fs::read_to_string(LINK_CARD).unwrap();
-    let plugin_script = SHIPPED_PLUGIN_SCRIPT.replace(
-        &format!("\"${PAUSING_PROGRAM_CONSTANT}\""),
-        pausing_program(),
-    );
     let scripts: [(&str, Vec<&str>); 3] = [
-        (&plugin_script, programs_of_the_plugin_script().collect()),
+        (
+            SHIPPED_PLUGIN_SCRIPT,
+            PROGRAMS_OF_THE_PLUGIN_SCRIPT.to_vec(),
+        ),
         (&hook_by_hand, PROGRAMS_OF_THE_HOOK_BY_HAND.to_vec()),
         (&link_card, PROGRAMS_OF_LINK_CARD.to_vec()),
     ];
@@ -2543,10 +2494,21 @@ const AN_OLDER_PROGRAM_IS_TOLD_OF: &str = "estafette is installed but older than
 /// Fails, saying so, since the program alone asks a keeper and no stand-in for the program does.
 const KEEPER_THAT_TELLS_IT_WAS_ASKED: &str =
     "#!/bin/sh\necho 'the plugin asked the keeper itself' >&2\nexit 1\n";
+/// A stand-in for the bridge that says of a server what stands in a file of the home directory named for its process id, and does what is given where it is started for anything else.
+macro_rules! bridge_that {
+    ($does:literal) => {
+        concat!(
+            "#!/bin/sh\n[ \"$1\" != whose ] || exec /bin/cat \"$HOME/said-by-$2\"\n",
+            $does
+        )
+    };
+}
+/// What the name of the file begins with from which a stand-in for the bridge reads what a server says.
+const SAID_BY: &str = "said-by-";
 /// Writes the arguments it was started with into the home directory, whole at once.
-const BRIDGE_THAT_TELLS_ITS_ARGUMENTS: &str = r#"#!/bin/sh
-printf '%s' "$*" >"$HOME/arguments-being-written" && mv "$HOME/arguments-being-written" "$HOME/bridge-arguments"
-"#;
+const BRIDGE_THAT_TELLS_ITS_ARGUMENTS: &str = bridge_that!(
+    "printf '%s' \"$*\" >\"$HOME/arguments-being-written\" && mv \"$HOME/arguments-being-written\" \"$HOME/bridge-arguments\"\n"
+);
 
 fn install_program(fixture: &Fixture, name: &str, script: &str) -> io::Result<()> {
     install_program_in(&installed_programs_of(fixture)?, name, script)
@@ -3305,7 +3267,7 @@ const A_MISSING_BRIDGE_IS_TOLD_OF: &str = "estafette is not installed (missing: 
 
 /// Writes the arguments it was started with among the words of the hook that started it.
 const BRIDGE_THAT_WRITES_AMONG_THE_HOOKS_WORDS: &str =
-    "#!/bin/sh\necho \"bridge started: $*\" >&3\n";
+    bridge_that!("echo \"bridge started: $*\" >&3\n");
 
 #[test]
 fn one_plugin_a_harness_16_a_session_without_a_messaging_socket_or_its_token_is_told_once_why_no_message_appears_and_gets_no_bridge()
@@ -3461,6 +3423,8 @@ enum ClaudeCode {
     AnotherProcess,
     /// One of this process's id on another machine that shares the plugin's data directory.
     OnAnotherMachine,
+    /// One of the process id given, which stands in the place of the process that runs the hook.
+    OfProcess(u32),
     /// One of this process's id that started at another moment of the machine's present start: a container beside or after another, or an id used again.
     StartedApartWithTheSameId,
 }
@@ -3468,16 +3432,20 @@ enum ClaudeCode {
 impl ClaudeCode {
     const fn boot_mark(self) -> &'static str {
         match self {
-            Self::ThisProcess | Self::AnotherProcess | Self::StartedApartWithTheSameId => {
-                "6f1c0a52-1d3b-4f7e-9c04-2b8a5d9e7f10"
-            }
+            Self::ThisProcess
+            | Self::AnotherProcess
+            | Self::OfProcess(_)
+            | Self::StartedApartWithTheSameId => "6f1c0a52-1d3b-4f7e-9c04-2b8a5d9e7f10",
             Self::OnAnotherMachine => "b7a94e31-58c2-4a6d-8f15-0c3e9d2b6a47",
         }
     }
 
     const fn process_start(self) -> &'static str {
         match self {
-            Self::ThisProcess | Self::AnotherProcess | Self::OnAnotherMachine => "4811",
+            Self::ThisProcess
+            | Self::AnotherProcess
+            | Self::OfProcess(_)
+            | Self::OnAnotherMachine => "4811",
             Self::StartedApartWithTheSameId => "90277",
         }
     }
@@ -3499,18 +3467,48 @@ esac
     /// Tells when a process started as `ps` does, in words around the moment that the machine has for it.
     const TELL_THE_START_TO_PS: &str = "#!/bin/sh\n[ \"$1 $2 $3\" = '-o lstart= -p' ] && printf 'Mon Dec 29 %s 2026\\n' \"$PROCESS_START\"\n";
 
+    /// The process id by which the plugin tells this Claude Code from others.
+    fn process_id(self) -> u32 {
+        match self {
+            Self::OfProcess(process_id) => process_id,
+            Self::ThisProcess
+            | Self::AnotherProcess
+            | Self::OnAnotherMachine
+            | Self::StartedApartWithTheSameId => std::process::id(),
+        }
+    }
+
+    /// The word of a hook's command with this Claude Code's process id where the shell would have put the one that runs it.
+    fn told_its_process_id(self, word: &OsStr) -> OsString {
+        match self {
+            Self::OfProcess(process_id) => word
+                .to_string_lossy()
+                .replace("$PPID", &process_id.to_string())
+                .into(),
+            Self::ThisProcess
+            | Self::AnotherProcess
+            | Self::OnAnotherMachine
+            | Self::StartedApartWithTheSameId => word.to_owned(),
+        }
+    }
+
     /// The command as this Claude Code runs it.
     fn running(self, command: &Command) -> Command {
         let mut run = Command::new(SHELL);
         match self {
-            Self::ThisProcess | Self::OnAnotherMachine | Self::StartedApartWithTheSameId => {
-                run.args(["-c", r#"exec "$@""#])
-            }
+            Self::ThisProcess
+            | Self::OfProcess(_)
+            | Self::OnAnotherMachine
+            | Self::StartedApartWithTheSameId => run.args(["-c", r#"exec "$@""#]),
             Self::AnotherProcess => run.args(["-c", r#""$@"; exit $?"#]),
         };
         run.arg(SHELL)
             .arg(command.get_program())
-            .args(command.get_args())
+            .args(
+                command
+                    .get_args()
+                    .map(|word| self.told_its_process_id(word)),
+            )
             .env_clear()
             .envs(
                 command
@@ -3541,6 +3539,25 @@ enum StartsToldBy {
 }
 
 const STARTS_STAND_IN_A_STATUS_FILE: &str = "STARTS_STAND_IN_A_STATUS_FILE";
+
+/// What the bridge says of a server that has joined under the name and whose messages are taken up.
+fn said_by_a_member(name: &str) -> String {
+    format!("joined {name}\nattached yes\n")
+}
+
+/// What the bridge says of a server that has joined under the name and whose messages nobody takes up.
+fn said_by_a_member_nobody_takes_messages_up_for(name: &str) -> String {
+    format!("joined {name}\nattached no\n")
+}
+
+/// What the bridge says of a server that something keeps out of its network, in the server's sentence.
+fn said_by_a_refused_server(sentence: &str) -> String {
+    format!("kept-out {sentence}\nattached yes\n")
+}
+
+/// What the bridge says of a server that waits for its agent to call `join`.
+const SAID_BY_A_WAITING_SERVER: &str =
+    "waiting Join first, with the name you were given.\nattached yes\n";
 
 /// A machine whose Claude Code has the plugin, with an `estafette` that tells its arguments.
 struct PluginMachine {
@@ -3576,7 +3593,6 @@ impl PluginMachine {
             PROCESS_LIST_PROGRAM,
             ClaudeCode::TELL_THE_START_TO_PS,
         )?;
-        install_program(&fixture, pausing_program(), MOVES_THE_CLOCK)?;
         fs::create_dir(Self::working_directory_under(&fixture.root))?;
         Ok(Self {
             data_directory_told: Some(Self::plugin_data_under(&fixture.root)),
@@ -3664,13 +3680,48 @@ impl PluginMachine {
         told_by(hooks)
     }
 
-    /// Tells the plugin that the tool `join` answered the session's agent, both as JSON texts.
+    /// Tells the plugin that the tool `join` answered the session's agent, both as JSON texts, on the server that this Claude Code runs, started for the session where it runs none, which says from then on as whom it joined.
     fn joined(&self, session: &str, asked: &str, answer: &str) -> io::Result<String> {
-        self.told_on(
+        if self.notes_its_servers_for(session) && self.noted_server().is_none() {
+            self.start_of_the_server_of(session)?;
+        }
+        let told = self.told_on(
             session,
             (TOOL_SUCCEEDED, JOIN_TOOL),
             &fields_of_an_answered_join(asked, answer),
-        )
+        )?;
+        if let Some((name, _)) = self.noted_server()
+            && !told.is_empty()
+        {
+            self.its_server_says(&said_by_a_member(&name))?;
+        }
+        Ok(told)
+    }
+
+    /// Whether the plugin notes the servers of the session where a later hook of this Claude Code finds them.
+    fn notes_its_servers_for(&self, session: &str) -> bool {
+        let keeps_files = self
+            .data_directory_told
+            .as_ref()
+            .is_some_and(|directory| !directory.as_os_str().is_empty());
+        keeps_files
+            && !session.is_empty()
+            && !matches!(self.claude_code, ClaudeCode::AnotherProcess)
+    }
+
+    /// The name and the process id that the plugin noted of the server of this Claude Code, none where it noted none that runs.
+    fn noted_server(&self) -> Option<(String, String)> {
+        let note = fs::read_to_string(self.server_file_of(self.claude_code)).ok()?;
+        let (name, process_id) = note.split_once('\n')?;
+        let process_id = process_id.trim_end();
+        (!process_id.is_empty()).then(|| (name.to_owned(), process_id.to_owned()))
+    }
+
+    /// Has the stand-in for the bridge say this of the server that the plugin noted, where it noted one.
+    fn its_server_says(&self, said: &str) -> io::Result<()> {
+        self.noted_server().map_or(Ok(()), |(_, process_id)| {
+            fs::write(self.home().join(format!("{SAID_BY}{process_id}")), said)
+        })
     }
 
     /// Tells the plugin that the session joined under the name it asked for, with nothing unusual about it.
@@ -3697,10 +3748,17 @@ impl PluginMachine {
             .running(&server)
             .current_dir(Self::working_directory_under(&self.fixture.root))
             .output_within(COMMAND_ENDS_WITHIN)?;
-        let given = fs::read_to_string(arguments)?
+        let given: String = fs::read_to_string(arguments)?
             .split_inclusive('\n')
             .filter(|run| *run != "help mcp\n")
             .collect();
+        let name = given
+            .split([' ', '\0', '\n'])
+            .skip_while(|word| *word != "--name")
+            .nth(1);
+        self.its_server_says(
+            &name.map_or_else(|| SAID_BY_A_WAITING_SERVER.to_owned(), said_by_a_member),
+        )?;
         Ok((ended, given))
     }
 
@@ -3727,8 +3785,8 @@ impl PluginMachine {
             .ok_or_else(|| io::Error::other(format!("the server was told of no keeper: {given:?}")))
     }
 
-    /// Where the keeper stands beside the program, by the home directory that the person's environment names.
-    fn keeper(&self) -> PathBuf {
+    /// The home directory, by what the person's environment names.
+    fn home(&self) -> PathBuf {
         self.persons_variables
             .iter()
             .find(|(variable, _)| *variable == HOME)
@@ -3736,6 +3794,11 @@ impl PluginMachine {
                 || self.fixture.root.join(common::HOME_DIRECTORY),
                 |(_, home)| home.into(),
             )
+    }
+
+    /// Where the keeper stands beside the program.
+    fn keeper(&self) -> PathBuf {
+        self.home()
             .join(INSTALLED_PROGRAMS_UNDER_HOME)
             .join(KEEPER_PROGRAM)
     }
@@ -4447,7 +4510,7 @@ impl PluginMachine {
         self.plugin_data().join("servers").join(format!(
             "{}-{start}-{}",
             claude_code.boot_mark(),
-            std::process::id()
+            claude_code.process_id()
         ))
     }
 
@@ -4633,6 +4696,7 @@ const TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES: &str = "What `inbox` gives came over 
 const TOLD_WHAT_A_COMPACTION_LOST: &str = "Messages from other agents may have come that you no longer remember after this compaction. The estafette tool `inbox` with `last: 20` gives up to twenty that came since this session's server started; an empty answer may mean that the server was started again, not that none came.";
 const TOLD_WHY_NONE_APPEARS: &str = "Messages from other agents will not appear by themselves in this session: Claude Code gives it no messaging socket that estafette can use, which needs Claude Code 2.1.228 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched. If this Claude Code is older, tell the user to update it and to open a new session; if it is not, tell the user to type `/status`, which gives the reason under `Peer address`. Meanwhile, call the estafette tool `inbox` to see what came.";
 const TOLD_THAT_THE_CONVERSATION_GOES_ON: &str = "This conversation goes on in a new session of Claude Code, whose estafette has not joined; if you were a member, call `join` with that name; it is refused as long as the first session still runs.";
+const TOLD_THAT_NO_MESSAGE_APPEARS: &str = "No message appears here by itself; read `inbox` whenever you pause, and tell your user that `! ~/.local/bin/estafette-bridge-claude doctor` says what is missing.";
 const SHOWN_AND_ANSWERED: [&str; 2] = [TOLD_THAT_MESSAGES_APPEAR, TOLD_HOW_TO_ANSWER];
 
 /// The moments of the list, one a row.
@@ -4682,15 +4746,28 @@ const INSTALLATIONS: [Programs; 6] = [
     Programs::Absent,
 ];
 
-/// Whose name the server beside the session has, before the moment.
+/// Whose the server beside the session says it is, before the moment.
 #[derive(Clone, Copy, Debug)]
 enum Server {
     ItsOwn,
     Anothers,
     Unnamed,
+    ItsOwnWhoseMessagesNobodyTakesUp,
+    RefusedItsName,
+    Mute,
 }
 
 const SERVERS: [Server; 3] = [Server::ItsOwn, Server::Anothers, Server::Unnamed];
+/// Those that say something else than the first three do, or nothing.
+const FURTHER_SERVERS: [Server; 3] = [
+    Server::ItsOwnWhoseMessagesNobodyTakesUp,
+    Server::RefusedItsName,
+    Server::Mute,
+];
+
+/// What a server says of itself whose join at its start was refused.
+const REFUSAL_OF_A_NAME: &str =
+    "This session was started to join as anna and did not: another running session has that name.";
 
 /// Whether Claude Code gave the session a messaging socket.
 #[derive(Clone, Copy, Debug)]
@@ -4727,10 +4804,16 @@ struct Situation {
     name: KeptName,
 }
 
+/// The servers to be looked at beside the programs: each where all programs are there, and the first three where what is missing is told of whatever a server says.
+fn servers_beside(programs: Programs) -> impl Iterator<Item = Server> {
+    let further = matches!(programs, Programs::OfThisPlugin).then_some(FURTHER_SERVERS);
+    SERVERS.into_iter().chain(further.into_iter().flatten())
+}
+
 /// Every combination at the moment, those that cannot happen among them.
 fn situations_at(moment: Moment) -> impl Iterator<Item = Situation> {
     INSTALLATIONS.into_iter().flat_map(move |programs| {
-        SERVERS.into_iter().flat_map(move |server| {
+        servers_beside(programs).flat_map(move |server| {
             SOCKETS.into_iter().flat_map(move |socket| {
                 KEPT_NAMES.into_iter().map(move |name| Situation {
                     moment,
@@ -4752,9 +4835,12 @@ impl Situation {
     /// Why Claude Code and the plugin never meet in this combination, where they never do.
     const fn why_it_cannot_happen(self) -> Option<&'static str> {
         match (self.moment, self.programs, self.server, self.name) {
-            (_, _, Server::ItsOwn, KeptName::Unkept) => {
-                Some("a named server beside an unnamed session is another's")
-            }
+            (
+                _,
+                _,
+                Server::ItsOwn | Server::ItsOwnWhoseMessagesNobodyTakesUp | Server::RefusedItsName,
+                KeptName::Unkept,
+            ) => Some("a named server beside an unnamed session is another's"),
             (
                 Moment::StartsNew,
                 _,
@@ -4804,21 +4890,23 @@ impl Situation {
         }
     }
 
-    /// What the one column that holds has the session read at the moment.
-    fn told_by_its_column(self) -> String {
-        let (server, name, spoken_as) = match (self.moment, self.server, self.name) {
+    /// The one column that holds at the moment.
+    const fn column(self) -> Column {
+        let (server, name) = match (self.moment, self.server, self.name) {
             (
                 Moment::Forked,
-                Server::ItsOwn,
+                Server::ItsOwn | Server::ItsOwnWhoseMessagesNobodyTakesUp,
                 KeptName::Kept
                 | KeptName::KeptByAnotherKey
                 | KeptName::KeptByACardFileAndAKeyAtHand,
-            ) => (Server::Anothers, KeptName::Unkept, OWN_NAME),
-            (Moment::Forked, server, _) => (server, KeptName::Unkept, ANOTHERS_NAME),
-            (_, server, name) => (server, name, ANOTHERS_NAME),
+            ) => (Server::Anothers, KeptName::Unkept),
+            (Moment::Forked, server, _) => (server, KeptName::Unkept),
+            (_, server, name) => (server, name),
         };
-        let column = match (self.moment, server, name, self.socket) {
-            (Moment::Forked, Server::Unnamed, _, _) if matches!(self.name, KeptName::Kept) => {
+        match (self.moment, server, name, self.socket) {
+            (Moment::Forked, Server::Unnamed | Server::RefusedItsName, _, _)
+                if matches!(self.name, KeptName::Kept) =>
+            {
                 Column::ConversationGoneOn
             }
             (Moment::JoinAnswered, Server::Anothers, KeptName::KeptByAnotherKey, _)
@@ -4838,20 +4926,46 @@ impl Situation {
                 _,
             ) => Column::ConversationOfACardFileAndAKeyAtHand,
             (_, Server::Anothers, _, _) => Column::AnothersServer,
-            (Moment::JoinAnswered, _, _, Socket::Withheld) => Column::NoSocket,
-            (Moment::JoinAnswered, _, _, Socket::Given) => Column::OwnServer,
-            (_, Server::Unnamed, KeptName::Kept, _) => Column::ServerWithoutAName,
-            (_, _, _, Socket::Withheld) => Column::NoSocket,
-            (_, _, _, Socket::Given) => Column::OwnServer,
+            (_, Server::ItsOwnWhoseMessagesNobodyTakesUp, _, _)
+            | (Moment::JoinAnswered, _, _, Socket::Withheld) => Column::JoinedAndNotAttached,
+            (Moment::JoinAnswered, _, _, Socket::Given) => Column::JoinedAndAttached,
+            (_, _, KeptName::Unkept, _) => Column::NeverJoined,
+            (_, Server::Unnamed, _, _) => Column::NotJoined(None),
+            (_, Server::RefusedItsName, _, _) => Column::NotJoined(Some(REFUSAL_OF_A_NAME)),
+            (_, Server::Mute, _, _) => Column::NoAnswer,
+            (_, Server::ItsOwn, _, Socket::Withheld) => Column::JoinedAndNotAttached,
+            (_, Server::ItsOwn, _, Socket::Given) => Column::JoinedAndAttached,
+        }
+    }
+
+    /// What the one column that holds has the session read at the moment.
+    fn told_by_its_column(self) -> String {
+        let another = told_of_a_server_that_speaks_as(match self.server {
+            Server::Anothers => ANOTHERS_NAME,
+            Server::ItsOwn
+            | Server::Unnamed
+            | Server::ItsOwnWhoseMessagesNobodyTakesUp
+            | Server::RefusedItsName
+            | Server::Mute => OWN_NAME,
+        });
+        let none_appears = match self.socket {
+            Socket::Given => TOLD_THAT_NO_MESSAGE_APPEARS,
+            Socket::Withheld => TOLD_WHY_NONE_APPEARS,
         };
-        let joined = !matches!(name, KeptName::Unkept);
-        let another = told_of_a_server_that_speaks_as(spoken_as);
         let lost = [
             TOLD_WHAT_A_COMPACTION_LOST,
             TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES,
         ];
-        match (self.moment, column) {
-            (Moment::JoinRefused, _) => String::new(),
+        match (self.moment, self.column()) {
+            (Moment::JoinRefused, _)
+            | (Moment::Compacted, Column::NeverJoined)
+            | (
+                Moment::StartsNew | Moment::Resumed | Moment::Forked,
+                Column::JoinedAndAttached
+                | Column::JoinedAndNotAttached
+                | Column::NoAnswer
+                | Column::NeverJoined,
+            ) => String::new(),
             (Moment::JoinAnswered, Column::ConversationOfAnotherKey) => {
                 beside_an_answered_join(&[&told_of_a_conversation_of_another_key(OWN_NAME)])
             }
@@ -4866,9 +4980,10 @@ impl Situation {
                 )])
             }
             (_, Column::ConversationOfACardFileAndAKeyAtHand) => {
-                let beside = match server {
-                    Server::Anothers => Beside::AnothersServer,
-                    Server::ItsOwn | Server::Unnamed => Beside::AServerThatMayJoin,
+                let beside = if matches!(self.server, Server::Anothers) {
+                    Beside::AnothersServer
+                } else {
+                    Beside::AServerThatMayJoin
                 };
                 one_line(&[&told_of_a_conversation_without_a_handed_key(
                     OWN_NAME, beside, None,
@@ -4877,30 +4992,35 @@ impl Situation {
             (Moment::JoinAnswered, Column::AnothersServer) => {
                 beside_an_answered_join(&[another.trim_end()])
             }
-            (Moment::JoinAnswered, Column::NoSocket) => {
-                beside_an_answered_join(&[TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES])
+            (Moment::JoinAnswered, Column::JoinedAndNotAttached) => {
+                beside_an_answered_join(&[none_appears, TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES])
             }
             (Moment::JoinAnswered, _) => beside_an_answered_join(&SHOWN_AND_ANSWERED),
             (_, Column::AnothersServer) => another,
             (_, Column::ConversationGoneOn) => one_line(&[TOLD_THAT_THE_CONVERSATION_GOES_ON]),
-            (_, Column::ServerWithoutAName) => told_to_join_as(OWN_NAME),
-            (Moment::Cleared, Column::NoSocket) if joined => {
-                one_line(&[TOLD_WHY_NONE_APPEARS, TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES])
+            (_, Column::NotJoined(None)) => told_to_join_as(OWN_NAME),
+            (_, Column::NotJoined(Some(refusal))) => one_line(&[refusal]),
+            (Moment::Cleared, Column::JoinedAndAttached) => one_line(&SHOWN_AND_ANSWERED),
+            (Moment::Cleared, Column::JoinedAndNotAttached) => {
+                one_line(&[none_appears, TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES])
             }
-            (Moment::Cleared, Column::NoSocket) => one_line(&[TOLD_WHY_NONE_APPEARS]),
-            (Moment::Cleared, Column::OwnServer) if joined => one_line(&SHOWN_AND_ANSWERED),
-            (Moment::Compacted, Column::NoSocket) if joined => one_line(&lost),
-            (Moment::Compacted, Column::OwnServer) if joined => {
+            (Moment::Cleared, Column::NoAnswer) => match self.socket {
+                Socket::Given => one_line(&[TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES]),
+                Socket::Withheld => {
+                    one_line(&[TOLD_WHY_NONE_APPEARS, TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES])
+                }
+            },
+            (Moment::Cleared, Column::NeverJoined) => match self.socket {
+                Socket::Given => String::new(),
+                Socket::Withheld => one_line(&[TOLD_WHY_NONE_APPEARS]),
+            },
+            (Moment::Compacted, Column::JoinedAndAttached) => {
                 one_line(&[lost, SHOWN_AND_ANSWERED].concat())
             }
-            (
-                Moment::StartsNew
-                | Moment::Resumed
-                | Moment::Forked
-                | Moment::Cleared
-                | Moment::Compacted,
-                Column::NoSocket | Column::OwnServer,
-            ) => String::new(),
+            (Moment::Compacted, Column::JoinedAndNotAttached) => {
+                one_line(&[&lost[..], &[none_appears]].concat())
+            }
+            (Moment::Compacted, Column::NoAnswer) => one_line(&lost),
         }
     }
 }
@@ -4912,9 +5032,12 @@ enum Column {
     ConversationOfACardFileAndAKeyAtHand,
     ConversationGoneOn,
     AnothersServer,
-    ServerWithoutAName,
-    NoSocket,
-    OwnServer,
+    NeverJoined,
+    /// With the server's own sentence where it was refused the name it was started with.
+    NotJoined(Option<&'static str>),
+    NoAnswer,
+    JoinedAndNotAttached,
+    JoinedAndAttached,
 }
 
 impl PluginMachine {
@@ -4987,6 +5110,19 @@ impl PluginMachine {
             Server::Unnamed => {
                 machine.arguments_of_the_server_of(FOURTH_SESSION)?;
             }
+            Server::ItsOwnWhoseMessagesNobodyTakesUp => {
+                machine
+                    .its_server_says(&said_by_a_member_nobody_takes_messages_up_for(OWN_NAME))?;
+            }
+            Server::RefusedItsName => {
+                machine.its_server_says(&said_by_a_refused_server(REFUSAL_OF_A_NAME))?;
+            }
+            Server::Mute => {
+                if machine.noted_server().is_none() {
+                    machine.arguments_of_the_server_of(FOURTH_SESSION)?;
+                }
+                machine.its_server_says("")?;
+            }
         }
         if matches!(situation.name, KeptName::KeptByACardFileAndAKeyAtHand) {
             machine.hands_the_key(Some(&member_key()));
@@ -5008,9 +5144,21 @@ impl PluginMachine {
             Moment::JoinAnswered => {
                 let name = match situation.server {
                     Server::Anothers => ANOTHERS_NAME,
-                    Server::ItsOwn | Server::Unnamed => OWN_NAME,
+                    Server::ItsOwn
+                    | Server::Unnamed
+                    | Server::ItsOwnWhoseMessagesNobodyTakesUp
+                    | Server::RefusedItsName
+                    | Server::Mute => OWN_NAME,
                 };
-                self.joined_as(SESSION, name)
+                if matches!(situation.server, Server::ItsOwnWhoseMessagesNobodyTakesUp) {
+                    self.joined(
+                        SESSION,
+                        &json!({"name": name}).to_string(),
+                        &json!({"joined": name, "attached": false}).to_string(),
+                    )
+                } else {
+                    self.joined_as(SESSION, name)
+                }
             }
             Moment::JoinRefused => {
                 self.joined(SESSION, r#"{"name":"eva"}"#, &answer_of_a_name_in_use())
@@ -5748,9 +5896,8 @@ const REPEATS_OF_AN_INVITATION_LONGER_THAN_A_PIPE: usize = 10_000;
 
 /// The programs that the script starts as the system has them, of those that make a digest the one given.
 fn system_programs_of_the_plugin_script(digest: &str) -> impl Iterator<Item = &'static str> {
-    programs_of_the_plugin_script_beside(digest).filter(|program| {
-        !PROGRAMS_A_MACHINE_STANDS_IN_FOR.contains(program) && *program != pausing_program()
-    })
+    programs_of_the_plugin_script_beside(digest)
+        .filter(|program| !PROGRAMS_A_MACHINE_STANDS_IN_FOR.contains(program))
 }
 
 impl PluginMachine {
@@ -5767,7 +5914,6 @@ impl PluginMachine {
         for (program, stand_in) in [
             (BOOT_MARK_PROGRAM, ClaudeCode::TELL_THE_BOOT_MARK),
             (PROCESS_LIST_PROGRAM, ClaudeCode::TELL_THE_START_TO_PS),
-            (pausing_program(), MOVES_THE_CLOCK),
         ] {
             let answering =
                 stand_in.replace("#!/bin/sh\n", TELLS_WHAT_IT_AND_THOSE_BESIDE_IT_WERE_GIVEN);
@@ -5895,12 +6041,13 @@ fn a_key_is_handed_in_point_1_a_session_handed_its_key_comes_back_with_the_card_
         .unwrap();
     machine.all_arguments_of_the_server_of(SESSION).unwrap();
 
+    let before_and_after_the_join = [String::new(), format!(" --name {CARD} --card {card}")];
     assert_eq!(
         lines_taken_from(&machine.fixture, PROGRAMS_GIVEN_THE_KEY_NOTE).unwrap(),
-        [format!(
-            "estafette mcp --keeper {} --name {CARD} --card {card}: same",
+        before_and_after_the_join.map(|kept| format!(
+            "estafette mcp --keeper {}{kept}: same",
             machine.keeper().display()
-        )],
+        )),
         "{linked}"
     );
     let kept = machine
@@ -6102,10 +6249,11 @@ fn a_member_shows_a_card_1_a_program_without_the_card_option_is_told_of_as_one_o
     assert_eq!(at_each_start, [AN_OLDER_PROGRAM_IS_TOLD_OF; 3]);
 }
 
-/// Without a messaging socket an answered `join` says nothing of the card.
+/// Without a messaging socket an answered `join` says that the kept card is not shown too.
 #[test]
-fn a_member_shows_a_card_1_a_session_without_a_messaging_socket_is_told_nothing_of_its_card() {
-    let (mut machine, _) =
+fn a_member_shows_a_card_1_a_session_without_a_messaging_socket_is_told_that_its_card_is_not_shown()
+{
+    let (mut machine, annas) =
         PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD_PATH).unwrap();
     machine.has_a_messaging_socket = false;
 
@@ -6113,7 +6261,11 @@ fn a_member_shows_a_card_1_a_session_without_a_messaging_socket_is_told_nothing_
 
     assert_eq!(
         told,
-        beside_an_answered_join(&[TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES])
+        beside_an_answered_join(&[
+            TOLD_WHY_NONE_APPEARS,
+            TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES,
+            &told_that_the_card_is_not_shown(&annas),
+        ])
     );
 }
 
@@ -6993,6 +7145,11 @@ fn program_that_tells_its_words(program: &Path) -> String {
     )
 }
 
+/// The built bridge where it is asked whose a server is, and nothing where it is started to follow a session.
+fn bridge_that_asks_but_follows_nobody() -> String {
+    format!("#!/bin/sh\n[ \"$1\" != whose ] || exec '{BRIDGE}' \"$@\"\n")
+}
+
 /// What a session is told whose conversation joined by a key that Claude Code was not started with.
 fn told_of_a_conversation_of_another_key(name: &str) -> String {
     format!(
@@ -7008,6 +7165,11 @@ impl PluginMachine {
             &machine.fixture,
             ESTAFETTE_PROGRAM,
             &program_that_tells_its_words(&Fixture::binary_path()),
+        )?;
+        install_program(
+            &machine.fixture,
+            BRIDGE_PROGRAM,
+            &bridge_that_asks_but_follows_nobody(),
         )?;
         install_built_program(&machine.fixture, KEEPER_PROGRAM)?;
         machine
@@ -7053,7 +7215,8 @@ impl PluginMachine {
 
     /// Has the session's agent call `join` of a server of its own and tells the plugin the answer.
     fn joins(&self, session: &str, asked: &Value) -> Result<String, Box<dyn std::error::Error>> {
-        let answer = self.server_of(session)?.call("join", asked)?;
+        let mut server = self.server_of(session)?;
+        let answer = server.call("join", asked)?;
         if !call_succeeded(&answer) {
             return Err(answer.to_string().into());
         }
@@ -7868,93 +8031,55 @@ fn one_plugin_a_harness_21_a_moved_conversation_is_told_of_a_join_only_where_a_n
     }
 }
 
-const CLOCK_PROGRAM: &str = "date";
-/// The clock of a test: the whole seconds in the tenths that its pauses have moved it on by.
-const CLOCK_OF_A_TEST: &str = r#"#!/bin/sh
-tenths=$(cat "$HOME/tenths-passed" 2>/dev/null)
-echo $((${tenths:-0} / 10))
-"#;
-/// Moves the test's clock on by a tenth of a second where it is asked to pause so long, and has the server's note appear at the pause told of.
-const MOVES_THE_CLOCK: &str = r#"#!/bin/sh
-[ "$*" = 0.1 ] || exit 1
-tenths=$(cat "$HOME/tenths-passed" 2>/dev/null)
-tenths=$((${tenths:-0} + 1))
-echo "$tenths" >"$HOME/tenths-passed"
-[ "$tenths" != "${SERVER_STARTS_AT_PAUSE:-}" ] || mv "$HOME/note-to-come" "$NOTE_OF_THE_SERVER"
-"#;
-const TENTHS_PASSED_FILE: &str = "tenths-passed";
-const NOTE_TO_COME_FILE: &str = "note-to-come";
-const SERVER_STARTS_AT_PAUSE: &str = "SERVER_STARTS_AT_PAUSE";
-const NOTE_OF_THE_SERVER: &str = "NOTE_OF_THE_SERVER";
-/// The pauses of a tenth of a second that make up the five seconds a session waits for its server.
-const PAUSES_UNTIL_A_WAIT_IS_GIVEN_UP: usize = 50;
-
-/// When the server of a resumed conversation that another Claude Code joined in starts.
-#[derive(Clone, Copy, Debug)]
-enum ServerStarts {
-    BeforeTheHook,
-    AtPause(usize),
-    Never,
-}
-
-/// What a resumed session is told, and how often it paused, beside a server that was started with the id Claude Code began with.
-fn told_and_pauses_of_a_resume(starts: ServerStarts) -> io::Result<(String, usize)> {
-    let mut machine = PluginMachine::new()?;
-    machine.claude_code = ClaudeCode::AnotherProcess;
-    machine.joined_as(SESSION, "anna")?;
-    machine.claude_code = ClaudeCode::ThisProcess;
-    if !matches!(starts, ServerStarts::Never) {
-        machine.arguments_of_the_server_of(FOURTH_SESSION)?;
-    }
-    told_and_pauses_as_the_session_is_resumed(&mut machine, starts)
-}
-
-/// What the session resumed on the machine is told, and how often it pauses, where the server of its own Claude Code, noted already, is to be seen so.
-fn told_and_pauses_as_the_session_is_resumed(
-    machine: &mut PluginMachine,
-    starts: ServerStarts,
-) -> io::Result<(String, usize)> {
-    install_program(&machine.fixture, CLOCK_PROGRAM, CLOCK_OF_A_TEST)?;
-    let home = machine.fixture.root.join(common::HOME_DIRECTORY);
-    let note = machine.server_file_of(machine.claude_code);
-    if let ServerStarts::AtPause(pause) = starts {
-        fs::rename(&note, home.join(NOTE_TO_COME_FILE))?;
-        machine.persons_variables = vec![
-            (SERVER_STARTS_AT_PAUSE, pause.to_string().into()),
-            (NOTE_OF_THE_SERVER, note.into()),
-        ];
-    }
-    let told = machine.told_at_the_start_of(SESSION, "resume")?;
-    let pauses = fs::read_to_string(home.join(TENTHS_PASSED_FILE))
-        .ok()
-        .and_then(|tenths| tenths.trim().parse().ok())
-        .unwrap_or(0);
-    Ok((told, pauses))
-}
-
-/// A name kept under the session's own id that its server was not given is told of at the start, once that server has started.
+/// A conversation that another Claude Code joined in is taken up beside a server of its own: one that was given no name is told of at once, one that was given it is left to the bridge, and to nobody but the hook where no bridge can be.
 #[test]
-fn one_plugin_a_harness_21_a_resume_beside_a_server_that_was_given_no_name_is_told_to_join() {
-    for (starts, told, pauses) in [
-        (ServerStarts::BeforeTheHook, told_to_join_as("anna"), 0),
-        (ServerStarts::AtPause(3), told_to_join_as("anna"), 3),
+fn the_server_says_as_whom_12_a_conversation_taken_up_anew_waits_for_nothing_and_is_told_once_of_a_server_in_no_network()
+ {
+    let refused = said_by_a_refused_server(REFUSAL_OF_A_NAME);
+    for (server_of, said, socket, told) in [
         (
-            ServerStarts::Never,
-            String::new(),
-            PAUSES_UNTIL_A_WAIT_IS_GIVEN_UP,
+            Some(FOURTH_SESSION),
+            SAID_BY_A_WAITING_SERVER,
+            Socket::Given,
+            told_to_join_as("anna"),
         ),
+        (Some(SESSION), &refused, Socket::Given, String::new()),
+        (
+            Some(SESSION),
+            &refused,
+            Socket::Withheld,
+            one_line(&[TOLD_WHY_NONE_APPEARS]) + &one_line(&[REFUSAL_OF_A_NAME]),
+        ),
+        (
+            Some(SESSION),
+            "joining anna\nattached yes\n",
+            Socket::Given,
+            String::new(),
+        ),
+        (Some(SESSION), "", Socket::Given, String::new()),
+        (None, "", Socket::Given, String::new()),
     ] {
+        let mut machine = PluginMachine::new().unwrap();
+        machine.claude_code = ClaudeCode::AnotherProcess;
+        machine.joined_as(SESSION, "anna").unwrap();
+        machine.claude_code = ClaudeCode::ThisProcess;
+        machine.has_a_messaging_socket = matches!(socket, Socket::Given);
+        if let Some(session) = server_of {
+            machine.arguments_of_the_server_of(session).unwrap();
+            machine.its_server_says(said).unwrap();
+        }
+
         assert_eq!(
-            told_and_pauses_of_a_resume(starts).unwrap(),
-            (told, pauses),
-            "{starts:?}"
+            machine.told_at_the_start_of(SESSION, "resume").unwrap(),
+            told,
+            "{server_of:?} {said:?} {socket:?}"
         );
     }
 }
 
-/// Where no server starts, a resumed member's session is told why at once and nothing else, whether the plugin has noted yet that none runs or not.
+/// Where no server starts, a resumed member's session is told why and nothing else, whether the plugin has noted yet that none runs or not.
 #[test]
-fn one_plugin_a_harness_21_a_resume_waits_for_no_server_where_none_starts() {
+fn one_plugin_a_harness_21_a_resume_is_told_why_no_server_starts_and_nothing_else() {
     for programs in [Programs::WithoutTheCard, Programs::WithoutTheKeeper] {
         for is_noted in [false, true] {
             let mut machine = PluginMachine::new().unwrap();
@@ -7966,15 +8091,10 @@ fn one_plugin_a_harness_21_a_resume_waits_for_no_server_where_none_starts() {
             if is_noted {
                 machine.why_no_server_starts_for(SESSION).unwrap();
             }
-            let why = machine.told_why_no_server_starts_beside(programs);
 
             assert_eq!(
-                told_and_pauses_as_the_session_is_resumed(
-                    &mut machine,
-                    ServerStarts::BeforeTheHook
-                )
-                .unwrap(),
-                (why, 0),
+                machine.told_at_the_start_of(SESSION, "resume").unwrap(),
+                machine.told_why_no_server_starts_beside(programs),
                 "{programs:?}, noted: {is_noted}"
             );
         }
@@ -8033,6 +8153,7 @@ fn one_plugin_a_harness_21_once_the_programs_came_a_session_is_told_nothing_unti
                     Socket::Withheld => one_line(&[
                         TOLD_WHAT_A_COMPACTION_LOST,
                         TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES,
+                        TOLD_WHY_NONE_APPEARS,
                     ]),
                 },
                 "{lacking:?} {socket:?}"
@@ -8062,6 +8183,7 @@ fn one_plugin_a_harness_21_a_running_server_goes_before_programs_that_would_star
                     one_line(&[
                         TOLD_WHAT_A_COMPACTION_LOST,
                         TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES,
+                        TOLD_WHY_NONE_APPEARS,
                     ]),
                     one_line(&[TOLD_WHY_NONE_APPEARS, TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES]),
                 ),
@@ -8106,24 +8228,6 @@ fn one_plugin_a_harness_21_a_join_on_a_running_server_is_told_as_before_whatever
             "{lacking:?}"
         );
     }
-}
-
-#[test]
-fn one_plugin_a_harness_21_a_resume_of_a_session_with_no_kept_name_waits_for_no_server() {
-    let machine = PluginMachine::new().unwrap();
-    install_program(&machine.fixture, CLOCK_PROGRAM, CLOCK_OF_A_TEST).unwrap();
-
-    let told = machine.told_at_the_start_of(SESSION, "resume").unwrap();
-
-    assert_eq!(told, "");
-    assert!(
-        !machine
-            .fixture
-            .root
-            .join(common::HOME_DIRECTORY)
-            .join(TENTHS_PASSED_FILE)
-            .exists()
-    );
 }
 
 /// Each moment that comes without a server, whichever ran before and with a socket or none, of a conversation that is handed a key beside a program of 0.4.0.
@@ -8261,7 +8365,7 @@ fn one_plugin_a_harness_21_a_fork_is_told_it_has_not_joined_though_an_earlier_cl
 
 /// The note of an earlier Claude Code of the same id, whose server was given no name, is not taken for the one that is still to come.
 #[test]
-fn one_plugin_a_harness_21_a_resume_waits_for_its_own_server_beside_the_note_of_an_earlier_claude_code()
+fn one_plugin_a_harness_21_a_resume_is_told_nothing_of_the_server_of_an_earlier_claude_code_of_the_same_id()
  {
     for starts_told_by in [StartsToldBy::AStatusFile, StartsToldBy::Ps] {
         let mut machine = PluginMachine::new().unwrap();
@@ -8271,12 +8375,10 @@ fn one_plugin_a_harness_21_a_resume_waits_for_its_own_server_beside_the_note_of_
         machine.claude_code = ClaudeCode::ThisProcess;
         machine.arguments_of_the_server_of(FOURTH_SESSION).unwrap();
         machine.claude_code = ClaudeCode::StartedApartWithTheSameId;
-        machine.arguments_of_the_server_of(SESSION).unwrap();
 
         assert_eq!(
-            told_and_pauses_as_the_session_is_resumed(&mut machine, ServerStarts::AtPause(3))
-                .unwrap(),
-            (String::new(), 3),
+            machine.told_at_the_start_of(SESSION, "resume").unwrap(),
+            "",
             "{starts_told_by:?}"
         );
     }
@@ -8416,4 +8518,217 @@ fn the_server_says_as_whom_10_a_server_that_does_not_say_whose_it_is_is_no_answe
         assert_eq!((status, printed.as_str()), (Some(1), ""), "{said}");
         assert!(said.contains(why), "{said}");
     }
+}
+
+impl PluginMachine {
+    /// A machine as `with_the_built_program` gives it, on which ben has a card of the network `local`.
+    fn with_a_card_of_ben() -> io::Result<Self> {
+        let machine = Self::with_the_built_program()?;
+        machine.fixture.type_to_the_keeper(&["create", BENS_NAME])?;
+        Ok(machine)
+    }
+
+    /// Has the agent of the session call `join` as ben on the server and tells the plugin the answer.
+    fn told_as_ben_joins_on(
+        &self,
+        session: &str,
+        server: &mut Member,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let asked = json!({"name": BENS_NAME});
+        let answer = server.call("join", &asked)?;
+        if !call_succeeded(&answer) {
+            return Err(answer.to_string().into());
+        }
+        Ok(self.joined(session, &asked.to_string(), &answer.to_string())?)
+    }
+}
+
+/// Shown before it ships: a server that no bridge follows is told of at the `join`, never with the word that messages appear, and so again after a bridge has ended, at a clear and at a compaction.
+#[test]
+fn the_server_says_as_whom_shown_1_a_joined_session_without_a_bridge_is_told_that_no_message_appears()
+ {
+    let machine = PluginMachine::with_a_card_of_ben().unwrap();
+    let none_appears = [
+        TOLD_THAT_NO_MESSAGE_APPEARS,
+        TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES,
+    ];
+    let traces = machine.fixture.traces_directory().unwrap();
+    let _messaging_socket = UnixListener::bind(&machine.fixture.messaging_socket).unwrap();
+    let mut server = machine.server_of(SESSION).unwrap();
+
+    let at_the_join = machine.told_as_ben_joins_on(SESSION, &mut server).unwrap();
+    let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let bridge = machine.fixture.spawn_bridge().unwrap();
+    assert!(is_recorded_by_a_member(
+        INBOX_CLIENT_CONNECTED_EVENT,
+        &traces
+    ));
+    let beside_a_bridge = machine
+        .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
+        .unwrap();
+    drop(bridge);
+    assert!(is_recorded_by_a_member("inbox.client_gone", &traces));
+    let at_a_clear = machine
+        .switched((CLEARED_SESSION, "clear"), (OTHER_SESSION, "clear"))
+        .unwrap();
+    let at_a_compaction = machine
+        .told_at_the_start_of(OTHER_SESSION, "compact")
+        .unwrap();
+
+    assert_eq!(at_the_join, beside_an_answered_join(&none_appears));
+    assert_eq!(beside_a_bridge, one_line(&SHOWN_AND_ANSWERED));
+    assert_eq!(at_a_clear, one_line(&none_appears));
+    assert_eq!(
+        at_a_compaction,
+        one_line(&[
+            TOLD_WHAT_A_COMPACTION_LOST,
+            TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES,
+            TOLD_THAT_NO_MESSAGE_APPEARS,
+        ])
+    );
+}
+
+/// Longer than the 30 seconds for which a server asks at its start for a name in use.
+const A_REFUSED_START_IS_TOLD_WITHIN: Duration = Duration::from_secs(90);
+
+/// The texts among the lines written to a messaging socket that the model reads.
+fn read_by_the_model_in(line: &str) -> Option<String> {
+    serde_json::from_str::<Value>(line)
+        .ok()?
+        .pointer("/message/content")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// Shown before it ships: a second window of one conversation is told once, when its server has asked for the name in vain, and a clear says the same.
+#[test]
+fn the_server_says_as_whom_shown_2_a_second_window_of_a_conversation_is_told_once_whose_name_it_lacks()
+ {
+    let mut machine = PluginMachine::with_a_card_of_ben().unwrap();
+    let written = lines_written_to(UnixListener::bind(&machine.fixture.messaging_socket).unwrap());
+    let mut first_window = machine.server_of(SESSION).unwrap();
+    machine
+        .told_as_ben_joins_on(SESSION, &mut first_window)
+        .unwrap();
+    machine.claude_code = ClaudeCode::AnotherProcess;
+    let second_window = machine.server_of(SESSION).unwrap();
+    let second_claude_code = second_window.process_id();
+    machine.claude_code = ClaudeCode::OfProcess(second_claude_code);
+    let at_the_start = machine.told_at_the_start_of(SESSION, "resume").unwrap();
+    let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let _bridge = machine
+        .fixture
+        .bridge()
+        .args(["run", &second_claude_code.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(common::Spawned)
+        .unwrap();
+
+    let told = loop {
+        let line = written
+            .recv_timeout(A_REFUSED_START_IS_TOLD_WITHIN)
+            .unwrap();
+        if let Some(text) = read_by_the_model_in(&line) {
+            break text;
+        }
+    };
+    let at_a_clear = machine
+        .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
+        .unwrap();
+
+    assert_eq!(at_the_start, "");
+    assert!(
+        at_a_clear.starts_with("This session was started to join as ben and did not: "),
+        "{at_a_clear}"
+    );
+    assert_eq!(at_a_clear.lines().count(), 1, "{at_a_clear}");
+    assert!(
+        told.contains(at_a_clear.trim_end()),
+        "by the bridge: {told}; at the clear: {at_a_clear}"
+    );
+    assert_eq!(
+        written
+            .try_iter()
+            .filter_map(|line| read_by_the_model_in(&line))
+            .collect::<Vec<String>>(),
+        Vec::<String>::new()
+    );
+}
+
+/// Shown before it ships: the second anna is asked for as anna at her next start, and known as `anna-2` again.
+#[test]
+fn the_server_says_as_whom_shown_3_the_second_anna_comes_back_as_anna_known_as_anna_2() {
+    const ANNA_OF_THE_OTHER_DIRECTORY: &str = "anna-elsewhere";
+    let mut machine = PluginMachine::with_the_built_program().unwrap();
+    let [cards, other_cards] = ["cards", "other-cards"].map(|name| machine.fixture.root.join(name));
+    let card_of =
+        |cards: &Path, name: &str| cards.join(LOCAL_NETWORK).join(name).with_extension("yaml");
+    machine.fixture.variables = vec![(CARDS_DIRECTORY, cards.clone().into())];
+    machine
+        .fixture
+        .type_to_the_keeper(&["create", ANNAS_NAME])
+        .unwrap();
+    let _first = machine.fixture.spawn_claimed_member(ANNAS_NAME).unwrap();
+    machine.fixture.variables = vec![(CARDS_DIRECTORY, other_cards.clone().into())];
+    machine
+        .fixture
+        .type_to_the_keeper(&["create", ANNAS_NAME])
+        .unwrap();
+    fs::copy(
+        card_of(&cards, ANNAS_NAME),
+        card_of(&other_cards, ANNA_OF_THE_OTHER_DIRECTORY),
+    )
+    .unwrap();
+    machine
+        .persons_variables
+        .push((CARDS_DIRECTORY, other_cards.into()));
+    let asked = json!({"name": ANNAS_NAME});
+    let mut second = machine.server_of(SESSION).unwrap();
+    let answer = second.call("join", &asked).unwrap();
+    machine
+        .joined(SESSION, &asked.to_string(), &answer.to_string())
+        .unwrap();
+    drop(second);
+
+    let seen = machine.taken_up(SESSION).unwrap();
+
+    assert_eq!(answer["joined"], "anna-2", "{answer}");
+    assert_eq!(seen.words, server_words(ANNAS_NAME, None));
+    assert_eq!(seen.who_is_here["you"], "anna-2", "{}", seen.who_is_here);
+}
+
+/// Shown before it ships: the bridge's looks count as no client, so none of them makes a joined session announce itself.
+#[test]
+fn the_server_says_as_whom_shown_4_a_hundred_looks_of_the_bridge_attach_nobody_to_a_joined_session()
+{
+    let machine = PluginMachine::with_a_card_of_ben().unwrap();
+    let mut server = machine.server_of(SESSION).unwrap();
+    machine.told_as_ben_joins_on(SESSION, &mut server).unwrap();
+    let (_, process_id) = machine.noted_server().unwrap();
+    let process_id = process_id.parse().unwrap();
+
+    for look in 1..=100 {
+        assert_eq!(
+            told_whose_is(process_id, &machine.fixture).unwrap(),
+            (
+                Some(0),
+                "joined ben\nnetwork local\nattached no\n".to_owned(),
+                String::new()
+            ),
+            "look {look}"
+        );
+    }
+    drop(server);
+
+    let attached = events_lines_of(
+        Program::Estafette,
+        &machine.fixture.traces_directory().unwrap(),
+    )
+    .unwrap()
+    .iter()
+    .filter(|line| line.event == INBOX_CLIENT_CONNECTED_EVENT)
+    .count();
+    assert_eq!(attached, 0);
 }

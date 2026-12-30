@@ -12,19 +12,18 @@ servers_directory=${CLAUDE_PLUGIN_DATA:-}/servers
 card_paths_in_json_given_to_servers_directory=${CLAUDE_PLUGIN_DATA:-}/servers-with-a-card
 sessions_left_directory=${CLAUDE_PLUGIN_DATA:-}/sessions-left
 days_before_what_is_kept_is_looked_at=30
-seconds_a_resumed_session_waits_for_its_server=5
-seconds_between_two_looks_for_its_server=0.1
-program_that_pauses_between_two_looks=sleep
 option_that_names_a_keeper=--keeper
 option_that_names_a_session=--name
 option_that_links_a_card=--card
 variable_that_hands_a_key=ESTAFETTE_KEY
 note_that_no_server_runs='(no server runs)'
+beginning_of_a_key_mark=key-
 end_of_line='
 '
 that_messages_appear_by_themselves='Messages appear here by themselves.'
 how_a_message_is_answered="Answer a message the way it came: \`from\` absent, \`mcp__plugin_estafette_estafette__send\` to \`from-name\`; \`from\` present, \`SendMessage\`."
 how_a_shown_message_comes_and_is_answered="$that_messages_appear_by_themselves $how_a_message_is_answered"
+that_no_message_appears_by_itself='No message appears here by itself; read `inbox` whenever you pause, and tell your user that `! ~/.local/bin/estafette-bridge-claude doctor` says what is missing.'
 that_the_conversation_goes_on_in_a_new_session='This conversation goes on in a new session of Claude Code, whose estafette has not joined; if you were a member, call `join` with that name; it is refused as long as the first session still runs.'
 how_the_tools_come_back_after_a_failed_start='If the new session has no estafette tools, ask the user to type `/mcp reconnect plugin:estafette:estafette`, since Claude Code leaves a server alone for 15 minutes after it failed.'
 how_a_message_inbox_gives_is_answered="What \`inbox\` gives came over estafette: answer it with \`mcp__plugin_estafette_estafette__send\`, to the name in \`from\`."
@@ -120,8 +119,26 @@ kept_record_of() {
   cat "$names_directory/$1" 2>/dev/null
 }
 
-name_in_record() {
+first_line_of() {
   printf '%s' "${1%%"$end_of_line"*}"
+}
+
+rest_of_the_later_line_that_begins_with() {
+  case "$2" in
+  *"$end_of_line$1"*)
+    from_the_rest=${2#*"$end_of_line$1"}
+    first_line_of "$from_the_rest"
+    ;;
+  esac
+}
+
+name_in_record() {
+  first_line_of "$1"
+}
+
+key_mark_in_record() {
+  digest=$(rest_of_the_later_line_that_begins_with "$beginning_of_a_key_mark" "$1")
+  printf '%s' "${digest:+$beginning_of_a_key_mark$digest}"
 }
 
 kept_name_of() {
@@ -139,7 +156,7 @@ keep_record_of_this_session() {
 }
 
 keep_name_of_this_session() {
-  keep_record_of_this_session "$(record_of_the_name_by_the_key_at_hand "$1")"
+  keep_record_of_this_session "$(record_by_the_key_at_hand "$1")"
 }
 
 sha256_of_standard_input() {
@@ -158,15 +175,15 @@ mark_of_the_invitation_of_this_session() {
 }
 
 mark_of_the_key_at_hand() {
-  mark_of_a_secret key "$member_key_for_the_server"
+  mark_of_a_secret "${beginning_of_a_key_mark%-}" "$member_key_for_the_server"
 }
 
-record_of_the_name_by_the_key_at_hand() {
+record_by_the_key_at_hand() {
   key_mark=$(mark_of_the_key_at_hand) && printf '%s' "$1${key_mark:+$end_of_line$key_mark}"
 }
 
 the_record_is_of_the_key_at_hand() {
-  [ "$(record_of_the_name_by_the_key_at_hand "$(name_in_record "$1")")" = "$1" ]
+  key_mark=$(mark_of_the_key_at_hand) && [ "$(key_mark_in_record "$1")" = "$key_mark" ]
 }
 
 name_kept_for_the_key_at_hand() {
@@ -264,8 +281,34 @@ take_the_session_left_by_claude_code() {
   id=$(cat "$left") && rm -f "$left" && printf '%s' "$id"
 } 2>/dev/null
 
-name_of_the_server_of_claude_code() {
+note_of_the_server_of_claude_code() {
   cat "$(server_file_of_claude_code "$1")" 2>/dev/null
+}
+
+name_of_the_server_of_claude_code() {
+  first_line_of "$(note_of_the_server_of_claude_code "$1")"
+}
+
+process_of_the_server_of_claude_code() {
+  rest_of_the_later_line_that_begins_with '' "$(note_of_the_server_of_claude_code "$1")"
+}
+
+what_the_server_of_claude_code_says() {
+  process=$(process_of_the_server_of_claude_code "$1")
+  [ -z "$process" ] || printf '%s' "$end_of_line$(estafette-bridge-claude whose "$process" 2>/dev/null)"
+}
+
+said_of() {
+  rest_of_the_later_line_that_begins_with "$1 " "$2"
+}
+
+name_the_server_goes_by() {
+  goes_by=$(said_of joined "$1")
+  printf '%s' "${goes_by:-$(said_of joining "$1")}"
+}
+
+name_the_server_goes_by_or_where_it_is_mute_was_noted_under() {
+  if [ -n "$2" ]; then name_the_server_goes_by "$2"; else name_of_the_server_of_claude_code "$1"; fi
 }
 
 keep_or_forget() {
@@ -273,15 +316,19 @@ keep_or_forget() {
 }
 
 no_server_is_there_for_claude_code() {
-  if [ -n "${CLAUDE_PLUGIN_DATA:-}" ] && noted=$(name_of_the_server_of_claude_code "$1"); then
+  if [ -n "${CLAUDE_PLUGIN_DATA:-}" ] && noted=$(note_of_the_server_of_claude_code "$1"); then
     [ "$noted" = "$note_that_no_server_runs" ]
   else
     [ -n "$(why_no_server_starts)" ]
   fi
 }
 
+note_the_server_of_claude_code() {
+  keep_whole_or_not_at_all "$(server_file_of_claude_code "$1")" "$2${3:+$end_of_line$3}"
+}
+
 keep_name_of_the_server_of_claude_code() {
-  keep_whole_or_not_at_all "$(server_file_of_claude_code "$1")" "$2"
+  note_the_server_of_claude_code "$1" "$2" "$(process_of_the_server_of_claude_code "$1")"
 }
 
 member_and_card_path_in_json() {
@@ -335,6 +382,13 @@ name_of_a_successful_join() {
   esac
 }
 
+whether_a_successful_join_says_that_messages_are_taken_up() {
+  case "${1#*'"tool_response":'}" in
+  *'\"attached\":false'*) printf 'no' ;;
+  *) printf 'yes' ;;
+  esac
+}
+
 tell_a_session_under_whose_name_it_speaks() {
   printf '%s %s\n' \
     "From this switch on, estafette here serves another session: until a reconnect, messages shown and sent are \`$1\`'s." \
@@ -367,7 +421,7 @@ tell_a_session_to_join_only_with_a_key_known_to_be_its_members() {
 
 tell_of_a_conversation_kept_for_another_key() {
   record=$(kept_record_of "$CLAUDE_CODE_SESSION_ID")
-  if [ "$record" = "$(name_in_record "$record")" ]; then
+  if [ -z "$(key_mark_in_record "$record")" ]; then
     tell_a_session_to_join_only_with_a_key_known_to_be_its_members "$@"
   else
     tell_a_session_that_its_conversation_is_of_another_key "$2"
@@ -389,35 +443,35 @@ tell_a_session_once_that_its_card_is_not_shown() {
   [ ! -e "$told_file_of_this_session" ] || printf ' Your card %s is not shown yet; call `join` again with `card` to show it.' "$1"
 }
 
-a_join_was_answered_on_the_sessions_own_server() {
-  [ "$1" = join ] && [ "$2" = "$3" ]
+column_by_whether_messages_are_shown() {
+  if [ "$1" != no ] && session_has_a_messaging_socket_for_the_bridge; then printf 'shown'; else printf 'unshown'; fi
 }
 
-state_beside_the_session() {
-  if ! a_join_was_answered_on_the_sessions_own_server "$3" "$1" "$2" && [ -n "$(name_kept_for_another_key "$CLAUDE_CODE_SESSION_ID")" ]; then
+column_at_an_answered_join() {
+  if [ "$1" = "$2" ]; then
+    column_by_whether_messages_are_shown "$3"
+  elif [ -n "$(name_kept_for_another_key "$CLAUDE_CODE_SESSION_ID")" ]; then
     printf 'of-another-key'
-  elif [ -n "$2" ] && [ "$1" != "$2" ]; then
-    printf 'another'
-  elif [ -n "$1" ] && [ -z "$2" ]; then
-    printf 'nameless'
-  elif ! session_has_a_messaging_socket_for_the_bridge; then
-    printf 'no-socket%s' "${1:+-joined}"
   else
-    printf '%s' "${1:+own}"
+    printf 'another'
   fi
 }
 
-the_server_of_claude_code_starts_in_time() {
-  server_file=$(server_file_of_claude_code "$1")
-  last_second_of_the_wait=$(($(date +%s) + seconds_a_resumed_session_waits_for_its_server))
-  until [ -e "$server_file" ]; do
-    [ "$(date +%s)" -lt "$last_second_of_the_wait" ] || return 1
-    "$program_that_pauses_between_two_looks" "$seconds_between_two_looks_for_its_server"
-  done
-}
-
-the_server_of_a_resumed_session_was_given_no_name() {
-  [ -n "$(name_for_the_server)" ] && the_server_of_claude_code_starts_in_time "$1" && [ -z "$(name_of_the_server_of_claude_code "$1")" ]
+column_by_what_the_server_says() {
+  goes_by=$(name_the_server_goes_by "$2")
+  if [ -n "$(name_kept_for_another_key "$CLAUDE_CODE_SESSION_ID")" ]; then
+    printf 'of-another-key'
+  elif [ -n "$goes_by" ] && [ "$goes_by" != "$1" ]; then
+    printf 'another'
+  elif [ -z "$1" ]; then
+    printf 'never-joined'
+  elif [ -n "$(said_of joined "$2")" ]; then
+    column_by_whether_messages_are_shown "$(said_of attached "$2")"
+  elif [ -n "$(said_of kept-out "$2")$(said_of waiting "$2")" ]; then
+    printf 'not-joined'
+  else
+    printf 'unanswered'
+  fi
 }
 
 a_name_is_kept_for_the_key_at_hand() {
@@ -425,6 +479,7 @@ a_name_is_kept_for_the_key_at_hand() {
   for record_file in "$names_directory"/*; do
     [ -f "$record_file" ] || continue
     { read -r name_line; read -r key_mark_line || key_mark_line=; } <"$record_file"
+    case "$key_mark_line" in "$beginning_of_a_key_mark"*) ;; *) key_mark_line= ;; esac
     [ "$key_mark_line" != "$key_mark" ] || return 0
   done
   return 1
@@ -438,26 +493,67 @@ the_forked_conversation_may_be_of_a_member() {
   fi
 }
 
+why_no_message_appears_where_the_cause_is_known() {
+  session_has_a_messaging_socket_for_the_bridge || printf '%s' "$why_no_message_appears_by_itself"
+}
+
+that_or_why_no_message_appears() {
+  known_cause=$(why_no_message_appears_where_the_cause_is_known)
+  printf '%s' "${known_cause:-$that_no_message_appears_by_itself}"
+}
+
+tell_a_cleared_session_beside_a_mute_server() {
+  known_cause=$(why_no_message_appears_where_the_cause_is_known)
+  print_as_one_line "${known_cause:+$known_cause }$how_a_message_inbox_gives_is_answered"
+}
+
+tell_a_cleared_session_that_never_joined() {
+  known_cause=$(why_no_message_appears_where_the_cause_is_known)
+  [ -z "$known_cause" ] || print_as_one_line "$known_cause"
+}
+
+tell_a_named_session_that_it_is_in_no_network() {
+  if [ -n "$2" ]; then print_as_one_line "$2"; else tell_a_named_session_to_join_as "$1"; fi
+}
+
 what_a_session_is_told() {
+  moment_and_column="$1 $2" name=$3 name_of_the_server=$4 what_keeps_it_out=$5 card_path_in_json_not_shown=$6
   [ -z "$(missing_programs)" ] || return 0
-  case "$1 $(state_beside_the_session "$2" "$3" "$1")" in
-  'clear no-socket') print_as_one_line "$why_no_message_appears_by_itself" ;;
-  'clear no-socket-joined') print_as_one_line "$why_no_message_appears_by_itself" "$how_a_message_inbox_gives_is_answered" ;;
-  'join no-socket-joined') print_as_one_line "$how_a_message_inbox_gives_is_answered" ;;
-  'compaction no-socket-joined') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" ;;
-  'join own') print_as_one_line "$how_a_shown_message_comes_and_is_answered$(tell_a_session_once_that_its_card_is_not_shown "$4")" ;;
-  'clear own') print_as_one_line "$how_a_shown_message_comes_and_is_answered" ;;
-  'compaction own') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" "$how_a_shown_message_comes_and_is_answered" ;;
-  *' of-another-key') tell_of_a_conversation_kept_for_another_key "$1" "$2" "$3" ;;
+  case "$moment_and_column" in
+  'join shown') print_as_one_line "$how_a_shown_message_comes_and_is_answered$(tell_a_session_once_that_its_card_is_not_shown "$card_path_in_json_not_shown")" ;;
+  'join unshown') print_as_one_line "$(that_or_why_no_message_appears)" "$how_a_message_inbox_gives_is_answered$(tell_a_session_once_that_its_card_is_not_shown "$card_path_in_json_not_shown")" ;;
+  'clear shown') print_as_one_line "$how_a_shown_message_comes_and_is_answered" ;;
+  'clear unshown') print_as_one_line "$(that_or_why_no_message_appears)" "$how_a_message_inbox_gives_is_answered" ;;
+  'clear unanswered') tell_a_cleared_session_beside_a_mute_server ;;
+  'clear never-joined') tell_a_cleared_session_that_never_joined ;;
+  'compaction shown') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" "$how_a_shown_message_comes_and_is_answered" ;;
+  'compaction unshown') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" "$(that_or_why_no_message_appears)" ;;
+  'compaction unanswered') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" ;;
+  *' of-another-key') tell_of_a_conversation_kept_for_another_key "${moment_and_column%% *}" "$name" "$name_of_the_server" ;;
   'fork '*) print_as_one_line "$that_the_conversation_goes_on_in_a_new_session" ;;
-  *' another') tell_a_session_under_whose_name_it_speaks "$3" ;;
-  *' nameless') tell_a_named_session_to_join_as "$2" ;;
+  *' another') tell_a_session_under_whose_name_it_speaks "$name_of_the_server" ;;
+  *' not-joined') tell_a_named_session_that_it_is_in_no_network "$name" "$what_keeps_it_out" ;;
   esac
 }
 
 tell_beside_an_answered_join() {
-  told=$(what_a_session_is_told join "$1" "$2" "$3")
+  told=$(what_a_session_is_told join "$(column_at_an_answered_join "$1" "$2" "$3")" "$1" "$2" '' "$4")
   [ -z "$told" ] || printf '{"hookSpecificOutput":{"additionalContext":"%s","hookEventName":"PostToolUse"}}\n' "$told"
+}
+
+what_keeps_the_name_out_by_the_server_of_claude_code() {
+  [ "$1" != "$(name_of_the_server_of_claude_code "$2")" ] || said_of kept-out "$3"
+}
+
+tell_by_what_the_server_of_claude_code_says() {
+  name_of_the_session=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
+  what_a_session_is_told "$1" "$(column_by_what_the_server_says "$name_of_the_session" "$3")" "$name_of_the_session" \
+    "$(name_the_server_goes_by "$3")" "$(what_keeps_the_name_out_by_the_server_of_claude_code "$name_of_the_session" "$2" "$3")" ''
+}
+
+the_starting_bridge_tells_what_becomes_of_the_name() {
+  name=$(name_for_the_server)
+  [ -n "$name" ] && [ "$name" = "$(name_of_the_server_of_claude_code "$1")" ] && session_has_a_messaging_socket_for_the_bridge
 }
 
 text_of_a_json_string_then_a_full_stop() {
@@ -495,7 +591,7 @@ start_the_server() {
 
 refuse_to_start_the_server() {
   if [ -n "${CLAUDE_PLUGIN_DATA:-}" ]; then
-    keep_name_of_the_server_of_claude_code "$PPID" "$note_that_no_server_runs"
+    note_the_server_of_claude_code "$PPID" "$note_that_no_server_runs" ''
     forget_claude_codes_that_are_gone
   fi
   print_as_one_line "$1" >&2
@@ -512,11 +608,11 @@ fi
 
 if [ -z "${CLAUDE_PLUGIN_DATA:-}" ]; then
   case "$1" in
-  server) start_the_server ;;
+  server) start_the_server '' '' ;;
   bridge | tell-why-no-bridge-starts | tell-why-no-server-starts) ;;
   keep-the-name-of-a-join)
     name=$(name_of_a_successful_join "$input_of_the_hook")
-    [ -z "$name" ] || tell_beside_an_answered_join "$name" "$name"
+    [ -z "$name" ] || tell_beside_an_answered_join "$name" "$name" "$(whether_a_successful_join_says_that_messages_are_taken_up "$input_of_the_hook")" ''
     exit 0
     ;;
   *) exit 0 ;;
@@ -527,7 +623,7 @@ case "$1" in
 server)
   name=$(name_for_the_server)
   card_path_in_json=$(kept_card_path_in_json_of_member "$name")
-  keep_name_of_the_server_of_claude_code "$PPID" "$name"
+  note_the_server_of_claude_code "$PPID" "$name" "$$"
   keep_member_and_card_path_in_json_given_to_the_server_of_claude_code "$PPID" "$name" "$card_path_in_json"
   forget_claude_codes_that_are_gone
   start_the_server "$name" "$card_path_in_json"
@@ -550,7 +646,8 @@ keep-the-name-of-a-join)
       keep_name_of_the_server_of_claude_code "$2" "$name"
       name_of_the_session=$name name_of_the_server=$name
     fi
-    tell_beside_an_answered_join "$name_of_the_session" "$name_of_the_server" "$card_path_in_json_not_shown"
+    tell_beside_an_answered_join "$name_of_the_session" "$name_of_the_server" \
+      "$(whether_a_successful_join_says_that_messages_are_taken_up "$input_of_the_hook")" "$card_path_in_json_not_shown"
   fi
   forget_sessions_claude_code_has_deleted "$input_of_the_hook" "$CLAUDE_CODE_SESSION_ID"
   ;;
@@ -559,7 +656,6 @@ note-the-session-left)
   ;;
 enter-a-session)
   left=$(take_the_session_left_by_claude_code "$2")
-  name_of_the_server=$(name_of_the_server_of_claude_code "$2")
   moment=entry
   if [ -n "$left" ] && session_starts_by "$input_of_the_hook" clear; then
     moment=clear
@@ -569,18 +665,24 @@ enter-a-session)
   if no_server_is_there_for_claude_code "$2"; then
     ! session_starts_by "$input_of_the_hook" clear || tell_why_no_server_starts
     exit 0
-  elif session_starts_by "$input_of_the_hook" fork && [ -z "$name_of_the_server" ] && the_forked_conversation_may_be_of_a_member "$left"; then
-    moment=fork
-  elif [ -z "$left$(name_kept_for_another_key "$CLAUDE_CODE_SESSION_ID")" ]; then
-    session_starts_by "$input_of_the_hook" resume && the_server_of_a_resumed_session_was_given_no_name "$2" || exit 0
   fi
-  what_a_session_is_told "$moment" "$(kept_name_of "$CLAUDE_CODE_SESSION_ID")" "${left:+$name_of_the_server}"
+  said=
+  if [ -n "$left" ] || [ -z "$(name_kept_for_another_key "$CLAUDE_CODE_SESSION_ID")" ]; then
+    said=$(what_the_server_of_claude_code_says "$2")
+  fi
+  if session_starts_by "$input_of_the_hook" fork && [ -z "$(name_the_server_goes_by_or_where_it_is_mute_was_noted_under "$2" "$said")" ] && the_forked_conversation_may_be_of_a_member "$left"; then
+    moment=fork
+  elif [ -z "$left" ] && { [ -n "$(name_the_server_goes_by "$said")" ] || the_starting_bridge_tells_what_becomes_of_the_name "$2"; }; then
+    exit 0
+  fi
+  tell_by_what_the_server_of_claude_code_says "$moment" "$2" "$said"
   ;;
 tell-of-messages-before-a-compaction)
   if no_server_is_there_for_claude_code "$2"; then
     tell_why_no_server_starts
   else
-    what_a_session_is_told compaction "$(kept_name_of "$CLAUDE_CODE_SESSION_ID")" "$(name_of_the_server_of_claude_code "$2")"
+    said=$(what_the_server_of_claude_code_says "$2")
+    tell_by_what_the_server_of_claude_code_says compaction "$2" "$said"
   fi
   ;;
 bridge)

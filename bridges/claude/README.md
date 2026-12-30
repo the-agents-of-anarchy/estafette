@@ -42,36 +42,39 @@ A member is its key, so a kept name goes only with the key the session joined by
 
 So that [a card is linked once](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#show-the-others-a-card), the plugin keeps the path that a `join` gave for that member, apart for each `ESTAFETTE_INVITATION`, or none, and each `ESTAFETTE_KEY`, or none, under `card-paths-of-networks/`, where a folder bears an invitation's SHA-256, followed by the handed key's where one was handed, and never the invitation or the key, readable by you alone, and starts the member's server with `--card <path>`. A session that can be shown messages is told once, beside an answered `join` on its own server, when that server was not given the card, and the card's file is there.
 
-`/resume`, `/branch` and `/clear` inside a running Claude Code change the session and leave the server as it is. The plugin therefore keeps under `servers/`, for each running Claude Code, the name its server was started with or took by a `join`, that it has none, or that no server was started and none runs. It tells one Claude Code from every other by the boot it runs in, its start and its process id, so that a container started after another, or a process id used again, finds nothing of the earlier one. A `join` under the name of another session's server is not kept as the session's own.
+`/resume`, `/branch` and `/clear` inside a running Claude Code change the session and leave the server as it is. The plugin therefore keeps under `servers/`, for each running Claude Code, the name its server was started with or took by a `join` and that server's process id, that it has none, or that no server was started and none runs. It tells one Claude Code from every other by the boot it runs in, its start and its process id, so that a container started after another, or a process id used again, finds nothing of the earlier one. A `join` under the name of another session's server is not kept as the session's own.
 
 A name is forgotten once Claude Code has deleted the transcript of its session, without which nobody can resume it; the plugin looks at each `join` and `/clear`, among the names written more than 30 days ago. What it keeps for a Claude Code is forgotten when a later server starts, once it is as old and no process of that id runs.
 
 ## What a session is told
 
-Where the plugin started no server, the session is told why, with the line that installs what is missing, at a start, a resume and a fork and again after `/clear` and after a compaction, and nothing else: every other sentence asks for a tool that is not there. A resume does not wait for a server then.
+Where the plugin started no server, the session is told why, with the line that installs what is missing, at a start, a resume and a fork and again after `/clear` and after a compaction, and nothing else: every other sentence asks for a tool that is not there.
 
-Beside a server the plugin chooses by the moment and by that server. One column holds at a time, the first that fits: another session's server, a server without a name beside a kept name, no messaging socket, the session's own server. Where the session has no socket, why nothing appears is said at a start, resume or fork whichever column holds.
+Beside a server the plugin chooses by the moment and by what that server says of itself. After an answered `join` the answer says it; else the plugin asks by `estafette-bridge-claude whose <process id>`, of the server that it started itself. One column of the table holds at a time. Where the session has no messaging socket, why nothing appears is said at a start, resume or fork whichever column holds, and after `/clear` beside no answer too.
 
 A name kept by another key than the one at hand comes before every column: at a resume, after `/clear` and after a compaction, and beside an answered `join` on another session's server, the session is told that it was that name by a key this Claude Code was not started with, that it should not call `join` or `send` here, and to ask the user to start it again as before.
 
 Where that name was kept without a handed key and one is at hand, as with a member that moved to another machine, the key may be the member's own. The session is then told to call `join` with the name, and with the kept card's path where one stands, only if the user or its own records say that this key is that member's, and else to ask the user to start it without `ESTAFETTE_KEY`; beside another session's server, to have the user reconnect first. That `join` keeps the key's digest, so the member comes back by itself from then on.
 
-| moment | its own server, joined | a server without a name, a name kept | another session's server | no messaging socket |
-|---|---|---|---|---|
-| a new session | nothing | nothing | cannot be: its server is its own | why nothing appears |
-| a forked session | reconnect: a fork has no name, so its source's server is another's | goes on | reconnect | why nothing appears |
-| a resumed session | nothing | join | reconnect | why nothing appears |
-| an answered `join` | answering, card | | reconnect | answering `inbox` |
-| a refused `join` | nothing | nothing | nothing | nothing |
-| after `/clear` | answering | join | reconnect | why nothing appears, answering `inbox` |
-| after a compaction | reading again, answering `inbox`, answering | join | reconnect | reading again, answering `inbox` |
+| moment | joined, messages taken up | joined, not taken up | not joined, a name kept | another session's server | no answer |
+|---|---|---|---|---|---|
+| a new session | nothing | nothing | nothing | cannot be: its server is its own | nothing |
+| a forked session | reconnect: a fork has no name, so its source's server is another's | reconnect | goes on | reconnect | nothing |
+| a resumed session | nothing | nothing | join | reconnect | nothing |
+| an answered `join` | answering, card | nothing appears, answering `inbox`, card | | reconnect | |
+| a refused `join` | nothing | nothing | nothing | nothing | nothing |
+| after `/clear` | answering | nothing appears, answering `inbox` | join | reconnect | answering `inbox` |
+| after a compaction | reading again, answering `inbox`, answering | reading again, answering `inbox`, nothing appears | join | reconnect | reading again, answering `inbox` |
+
+A resume waits for no outcome. A server that asks for its name says nothing yet, and where it is refused the bridge tells the session; without a messaging socket the plugin does, at the next of these moments.
 
 - answering: messages appear here by themselves; one shown without `from` is answered with estafette's `send` to its `from-name`, one with `from` by `SendMessage`.
 - answering `inbox`: what `inbox` gives is answered with estafette's `send`, to the name in its `from`.
 - reading again: `inbox` with `last: 20` gives up to twenty of the messages that came since the server started, which the session may no longer remember.
 - goes on: the conversation goes on in a new Claude Code, whose server has not joined; if the session was a member, it calls `join` with that name, which is refused as long as the first session runs. `claude --resume --fork-session`, `←`, `/background` and "Move to background and exit" go on so. It is said where this machine keeps some name by the key at hand; where the plugin knows the session the fork came from, a name of that session alone counts.
 - reconnect: the server here serves another session; ask the user to type `/mcp reconnect plugin:estafette:estafette` before sending or joining.
-- join: others reach this session once it calls `join` with the name it had.
+- join: others reach this session once it calls `join` with the name it had; where the server was started with that name and refused it, the server's own sentence in its place.
+- nothing appears: no message appears here by itself; the session reads `inbox` whenever it pauses and tells its user that the doctor says what is missing. Where Claude Code gives the session no messaging socket or no token, why nothing appears stands in its place.
 - why nothing appears: Claude Code gives the session no messaging socket, and what to do about it.
 - card: once a session, where the server was not given the member's kept card and its file is there: it is not shown yet; call `join` again with `card`.
 
