@@ -5772,6 +5772,59 @@ fn the_server_says_as_whom_13_a_name_that_lands_while_a_named_session_is_in_is_k
     }
 }
 
+/// A subagent's answered `join` is its session's, so no later hook takes its name for that of the session whose server it is.
+#[test]
+fn the_server_says_as_whom_13_a_subagents_answered_join_is_kept_for_its_session_alone() {
+    type Moment = fn(&PluginMachine) -> io::Result<String>;
+    let to_a_third: Moment =
+        |machine| machine.switched((SESSION, "resume"), (FOURTH_SESSION, "resume"));
+    let to_a_fork: Moment =
+        |machine| machine.switched((SESSION, "resume"), (FOURTH_SESSION, "fork"));
+    let compacted: Moment = |machine| machine.told_at_the_start_of(SESSION, "compact");
+    for (chain, servers_member, name, goes_on) in [
+        ("anna, to a third", None, ANNAS_NAME, to_a_third),
+        (
+            "anna beside ben, to a third",
+            Some(BENS_NAME),
+            ANNAS_NAME,
+            to_a_third,
+        ),
+        (
+            "anna beside ben, to a fork",
+            Some(BENS_NAME),
+            ANNAS_NAME,
+            to_a_fork,
+        ),
+        (
+            "carl beside ben, compacted",
+            Some(BENS_NAME),
+            "carl",
+            compacted,
+        ),
+    ] {
+        let machine =
+            PluginMachine::with_anna_entered_beside_the_server_of(servers_member).unwrap();
+        machine
+            .its_server_says(&said_by_a_member_of(NETWORK_OF_THE_SESSION, name))
+            .unwrap();
+
+        let told = machine.a_subagent_joined_as(SESSION, name).unwrap();
+        goes_on(&machine).unwrap();
+
+        assert_eq!(told, "", "{chain}");
+        assert_eq!(
+            machine.record_of_the_session(SESSION),
+            Some(format!("{name}\nnetwork-team\n")),
+            "{chain}"
+        );
+        assert_eq!(
+            machine.record_and_next_server_of(OTHER_SESSION).unwrap(),
+            record_and_server_of(servers_member),
+            "{chain}"
+        );
+    }
+}
+
 /// The record of a session that is the member of the team, or nobody, and the arguments of its next server.
 fn record_and_server_of(member: Option<&str>) -> (Option<String>, String) {
     member.map_or_else(
@@ -5800,6 +5853,18 @@ impl PluginMachine {
         ))?;
         machine.told_as_the_person_switches(OTHER_SESSION, (SESSION, "resume"))?;
         Ok(machine)
+    }
+
+    fn a_subagent_joined_as(&self, session: &str, name: &str) -> io::Result<String> {
+        let join = fields_of_an_answered_join(
+            &json!({"name": name}).to_string(),
+            &json!({"joined": name}).to_string(),
+        );
+        self.told_on(
+            session,
+            (TOOL_SUCCEEDED, JOIN_TOOL),
+            &format!("{FIELDS_OF_A_SUBAGENT},{join}"),
+        )
     }
 
     fn record_and_next_server_of(&self, session: &str) -> io::Result<(Option<String>, String)> {
@@ -7134,6 +7199,42 @@ fn a_member_shows_a_card_1_what_a_server_was_given_is_forgotten_once_its_claude_
 
 /// A session whose telling Claude Code did not take is told of its card at the next `join`.
 #[test]
+fn a_member_shows_a_card_1_a_subagents_join_does_not_count_its_session_as_told_of_its_card() {
+    let (machine, annas) =
+        PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD_PATH).unwrap();
+
+    let told = [
+        machine.a_subagent_joined_as(OTHER_SESSION, ANNAS_NAME),
+        machine.joined_as(OTHER_SESSION, ANNAS_NAME),
+    ]
+    .map(Result::unwrap);
+
+    assert_eq!(
+        told,
+        [String::new(), beside_a_join_whose_card_is_not_shown(&annas)]
+    );
+}
+
+#[test]
+fn one_plugin_a_harness_21_a_subagent_is_told_nothing_beside_its_join_where_nothing_can_be_kept() {
+    let machine = PluginMachine {
+        data_directory_told: None,
+        ..PluginMachine::new().unwrap()
+    };
+
+    let told = [
+        machine.a_subagent_joined_as(SESSION, ANNAS_NAME),
+        machine.joined_as(SESSION, ANNAS_NAME),
+    ]
+    .map(Result::unwrap);
+
+    assert_eq!(
+        told,
+        [String::new(), beside_an_answered_join(&SHOWN_AND_ANSWERED)]
+    );
+}
+
+#[test]
 fn a_member_shows_a_card_1_a_session_counts_as_told_of_its_card_once_the_telling_was_taken() {
     let (machine, annas) =
         PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD_PATH).unwrap();
@@ -8366,9 +8467,10 @@ impl PluginMachine {
     }
 }
 
-/// None of what the list has a session told, kept or started is done for a subagent of it.
+/// None of what the list has a session told, kept or started is done for a subagent of it, but that the member of its answered `join` is kept.
 #[test]
-fn one_plugin_a_harness_21_no_hook_says_keeps_or_starts_anything_for_a_subagent() {
+fn one_plugin_a_harness_21_no_hook_says_or_starts_anything_for_a_subagent_and_its_join_alone_is_kept()
+ {
     let bridge_started = format!(
         "bridge started: {}\n",
         arguments_of_a_bridge_for_this_process()
@@ -8425,7 +8527,7 @@ fn one_plugin_a_harness_21_no_hook_says_keeps_or_starts_anything_for_a_subagent(
             [fields, subagents_fields.as_str()].map(|fields| {
                 PluginMachine::done_beside_anna_on(session, event, fields).unwrap()
             }),
-            [for_the_session, done("", false, false)],
+            [for_the_session, done("", event.0 == TOOL_SUCCEEDED, false)],
             "{event:?}"
         );
     }

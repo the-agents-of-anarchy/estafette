@@ -92,7 +92,7 @@ A program whose `help mcp` does not name `ESTAFETTE_KEY` is older than handed ke
 
 Each text that says to restart says the way back too where the plugin starts no server. If the new session has no estafette tools, type `/mcp reconnect plugin:estafette:estafette`, since Claude Code leaves a server alone for 15 minutes after it failed.
 
-None of this is told to a subagent or a teammate, which Claude Code names in a hook's input by `agent_id`: for one, the plugin says, keeps and starts nothing.
+None of this is told to a subagent or a teammate, which Claude Code names in a hook's input by `agent_id`: for one, the plugin says and starts nothing, and keeps only the member of its answered `join`, which is its session's `join`.
 
 ## Debug trace
 

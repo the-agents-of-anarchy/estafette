@@ -731,7 +731,7 @@ if [ "$1" = server ]; then
   [ -z "$why_told" ] || refuse_to_start_the_server "$why_told"
 else
   input_of_the_hook=$(cat)
-  ! the_hook_runs_for_a_subagent "$input_of_the_hook" || exit 0
+  ! the_hook_runs_for_a_subagent "$input_of_the_hook" || { [ "$1" = keep-the-name-of-a-join ] && [ -n "${CLAUDE_PLUGIN_DATA:-}" ]; } || exit 0
 fi
 
 if [ -z "${CLAUDE_PLUGIN_DATA:-}" ]; then
@@ -772,7 +772,8 @@ keep-the-name-of-a-join)
       card_path_in_json_not_shown=$(card_path_in_json_to_tell_of_once "$(card_path_in_json_the_server_lacks "$(note_of_the_server_of_claude_code "$2")" "$(kept_record_of "$CLAUDE_CODE_SESSION_ID")")")
       record=$name note=$(text_of_a_note "$name" '' "$as_the_kept_member" '')
     fi
-    tell_beside_an_answered_join "$record" "$note" "$word" "$card_path_in_json_not_shown" && [ -n "$card_path_in_json_not_shown" ] && count_this_session_as_told_of_its_card
+    the_hook_runs_for_a_subagent "$input_of_the_hook" ||
+      { tell_beside_an_answered_join "$record" "$note" "$word" "$card_path_in_json_not_shown" && [ -n "$card_path_in_json_not_shown" ] && count_this_session_as_told_of_its_card; }
   fi
   forget_sessions_claude_code_has_deleted "$input_of_the_hook" "$CLAUDE_CODE_SESSION_ID"
   ;;
