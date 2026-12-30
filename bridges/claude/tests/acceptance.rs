@@ -9406,3 +9406,80 @@ fn the_server_says_as_whom_13_a_cut_join_is_kept_however_the_session_came_beside
         );
     }
 }
+
+/// Decision 4a: a name that an older version kept without a network is the session's own beside its server, and gets the network at the first moment that this server says it, and from no other session's server.
+#[test]
+fn the_server_says_as_whom_4a_a_name_kept_without_a_network_gets_the_one_its_own_server_says() {
+    type Moment = fn(&PluginMachine) -> io::Result<String>;
+    type Beside<'a> = &'a dyn Fn(&PluginMachine) -> io::Result<()>;
+    let own = |machine: &PluginMachine| machine.arguments_of_the_server_of(SESSION).map(|_| ());
+    let anothers = |machine: &PluginMachine| {
+        machine.joined_as(OTHER_SESSION, OWN_NAME)?;
+        machine
+            .told_as_the_person_switches(OTHER_SESSION, (SESSION, "resume"))
+            .map(|_| ())
+    };
+    let resumes: Moment = |machine| machine.told_at_the_start_of(SESSION, "resume");
+    let compacts: Moment = |machine| machine.told_at_the_start_of(SESSION, "compact");
+    let clears: Moment = |machine| machine.switched((SESSION, "clear"), (CLEARED_SESSION, "clear"));
+    let joins: Moment = |machine| machine.joined_as(SESSION, OWN_NAME);
+    let at_a_compaction = one_line(&TOLD_AT_A_COMPACTION_BESIDE_ITS_OWN_SERVER);
+    let cases: [(&str, Beside<'_>, Moment, &str, &str, &str); 5] = [
+        ("a resume", &own, resumes, SESSION, "", "team"),
+        (
+            "a compaction",
+            &own,
+            compacts,
+            SESSION,
+            &at_a_compaction,
+            "team",
+        ),
+        (
+            "a clear",
+            &own,
+            clears,
+            CLEARED_SESSION,
+            &one_line(&SHOWN_AND_ANSWERED),
+            "team",
+        ),
+        (
+            "an answered join",
+            &own,
+            joins,
+            SESSION,
+            &beside_an_answered_join(&SHOWN_AND_ANSWERED),
+            "team",
+        ),
+        (
+            "a compaction beside another session's server",
+            &anothers,
+            compacts,
+            SESSION,
+            &at_a_compaction,
+            "none",
+        ),
+    ];
+    for (moment, stands_beside, comes, goes_on_as, told, network) in cases {
+        let machine = PluginMachine::new().unwrap();
+        machine
+            .keeps_as_the_name_of(SESSION, &format!("{OWN_NAME}\n"))
+            .unwrap();
+        stands_beside(&machine).unwrap();
+        machine
+            .its_server_says(&said_by_a_member_of(NETWORK_OF_THE_SESSION, OWN_NAME))
+            .unwrap();
+
+        assert_eq!(comes(&machine).unwrap(), told, "{moment}");
+        install_program(
+            &machine.fixture,
+            ESTAFETTE_PROGRAM,
+            ESTAFETTE_THAT_TELLS_ITS_NETWORK,
+        )
+        .unwrap();
+        assert_eq!(
+            machine.arguments_of_the_server_of(goes_on_as).unwrap(),
+            format!("mcp --name anna in {network}\n"),
+            "{moment}"
+        );
+    }
+}

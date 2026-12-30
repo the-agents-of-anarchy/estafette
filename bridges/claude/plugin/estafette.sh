@@ -365,15 +365,25 @@ keep_name_of_the_server_of_claude_code() {
   note_the_server_of_claude_code "$1" "$2" "$(process_of_the_server_of_claude_code "$1")"
 }
 
+the_server_completes_the_member_it_was_noted_under() {
+  the_server_of_claude_code_runs_for "$1" "$CLAUDE_CODE_SESSION_ID" && [ -z "$(network_in_record "$2")" ] && the_session_was_kept_as "$2" "$3" "$4"
+}
+
 the_server_joined_by_a_join_of_this_session() {
   [ -n "$(said_of joined "$3")" ] && { [ -z "$2" ] || the_server_of_claude_code_runs_for "$1" "$CLAUDE_CODE_SESSION_ID"; }
 }
 
 keep_the_member_the_server_says_it_is() {
-  joined=$(said_of joined "$2")
-  [ "$joined" != "$(name_of_the_server_of_claude_code "$1")" ] && the_server_joined_by_a_join_of_this_session "$1" "$(kept_record_of "$CLAUDE_CODE_SESSION_ID")" "$2" || return 0
-  keep_membership_of_this_session "$joined" "$(said_of network "$2")"
-  keep_name_of_the_server_of_claude_code "$1" "$joined"
+  noted_name=$(name_of_the_server_of_claude_code "$1") record=$(kept_record_of "$CLAUDE_CODE_SESSION_ID")
+  name=$(name_the_server_goes_by "$2") network=$(said_of network "$2")
+  name=${name:-$noted_name}
+  if [ "$name" = "$noted_name" ]; then
+    [ -n "$noted_name" ] && [ -n "$network" ] && the_server_completes_the_member_it_was_noted_under "$1" "$record" "$noted_name" "$network" || return 0
+  else
+    the_server_joined_by_a_join_of_this_session "$1" "$record" "$2" || return 0
+  fi
+  keep_membership_of_this_session "$name" "$network"
+  keep_name_of_the_server_of_claude_code "$1" "$name"
 }
 
 member_and_card_path_in_json() {
@@ -630,6 +640,10 @@ the_starting_bridge_tells_what_becomes_of_the_name() {
   [ -n "$name" ] && the_session_was_kept_as "$(kept_record_of "$CLAUDE_CODE_SESSION_ID")" "$name" '' && session_has_a_messaging_socket_for_the_bridge
 }
 
+nothing_is_left_to_learn_of_the_network() {
+  [ -n "$(network_in_record "$1")" ] && ! holds_more_than_blanks "${ESTAFETTE_INVITATION:-}"
+}
+
 an_answered_join_is_of_this_sessions_member() {
   [ "$2" != "$(name_of_the_server_of_claude_code "$1")" ] || the_server_of_claude_code_runs_for "$1" "$CLAUDE_CODE_SESSION_ID" ||
     the_session_was_kept_as "$3" "$2" "$(said_of network "$4")" || the_person_leads_the_member_to_another_network "$3" "$2" "$4"
@@ -753,12 +767,13 @@ enter-a-session)
     exit 0
   fi
   record=$(kept_record_of "$CLAUDE_CODE_SESSION_ID")
-  if [ -z "$left" ] && the_starting_bridge_tells_what_becomes_of_the_name "$2" && ! holds_more_than_blanks "${ESTAFETTE_INVITATION:-}"; then exit 0; fi
+  if [ -z "$left" ] && the_starting_bridge_tells_what_becomes_of_the_name "$2" && nothing_is_left_to_learn_of_the_network "$record"; then exit 0; fi
   said=
   if [ -n "$left" ] || [ -z "$(name_kept_for_another_key "$CLAUDE_CODE_SESSION_ID")" ]; then
     said=$(what_the_server_of_claude_code_says "$2")
   fi
   name_of_the_server=$(name_the_server_goes_by "$said")
+  ! the_server_of_claude_code_runs_for "$2" "$CLAUDE_CODE_SESSION_ID" || keep_the_member_the_server_says_it_is "$2" "$said"
   if [ -z "$left" ] && ! the_person_leads_the_member_to_another_network "$record" "$name_of_the_server" "$said" &&
     { [ -n "$name_of_the_server" ] || the_starting_bridge_tells_what_becomes_of_the_name "$2"; }; then
     exit 0
