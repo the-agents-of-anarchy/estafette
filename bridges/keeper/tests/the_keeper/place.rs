@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use estafette::handle::LOCAL_NETWORK;
 
 use super::super::home::{
-    DOMAIN, INVITATION_VARIABLE, LENGTH_OF_A_CARELESS_COPY, STARTED_AGAIN,
+    DOMAIN, INVITATION_VARIABLE, LENGTH_OF_A_CARELESS_COPY,
     assert_names_commands_of_the_keeper_alone, host_line, of_another_version, public_key_in,
 };
 use super::*;
@@ -416,11 +416,18 @@ fn speaks_at_the_verbs_of_cards_and_at_doctor_of_the_network_it_told_first_where
 
 /// What ends each refusal of an invitation in the variable.
 const FROM_A_FILE: &str = "`ESTAFETTE_INVITATION=\"$(cat <file>)\"` before the command puts it there from a file that only you can read; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine shows how to bring one here";
-const SEVERAL_NETWORKS: &str = "There are several networks here and none is named `local`: home, office. Set ESTAFETTE_NETWORK to the name of the one to work on. A server that is running already has to be started again for it.";
-const OF_ANOTHER_SECRET_OR_OWNER: &str = "network office already stands here with another secret or owner than the invitation in ESTAFETTE_INVITATION, so nothing was written. To use it as it is, unset ESTAFETTE_INVITATION and set ESTAFETTE_NETWORK to office. To put the invited one in its place, end its sessions, and its host if one runs here, and move office.toml, and office.owner.key if it is there, out of `<home>/.config/estafette/networks`. Keep the owner key: without it that network never gets another host";
+pub(super) const SEVERAL_NETWORKS: &str = "There are several networks here and none is named `local`: home, office. Set ESTAFETTE_NETWORK to the name of the one to work on";
+pub(super) const OF_ANOTHER_SECRET_OR_OWNER: &str = "network office already stands here with another secret or owner than the invitation in ESTAFETTE_INVITATION, so nothing was written. To use it as it is, unset ESTAFETTE_INVITATION and set ESTAFETTE_NETWORK to office. To put the invited one in its place, end its sessions, and its host if one runs here, and move office.toml, and office.owner.key if it is there, out of `<home>/.config/estafette/networks`. Keep the owner key: without it that network never gets another host";
+
+/// The refusal of a text in the variable that is no invitation, for the reason.
+pub(super) fn no_invitation(reason: &str) -> String {
+    format!(
+        "ESTAFETTE_INVITATION holds no invitation: {reason}; put the whole line there that `estafette-keeper network show-invitation <network>` prints where the network was made. {FROM_A_FILE}. {STARTED_AGAIN}"
+    )
+}
 
 /// The refusal of the invitation to `office` where the variable names the other network.
-fn invited_to_office_and_named(named: &str) -> String {
+pub(super) fn invited_to_office_and_named(named: &str) -> String {
     format!(
         "the invitation in ESTAFETTE_INVITATION is of another network than {named}: set ESTAFETTE_NETWORK to office, or put into ESTAFETTE_INVITATION the one that `estafette-keeper network show-invitation {named}` prints, or unset ESTAFETTE_INVITATION. {FROM_A_FILE}. {STARTED_AGAIN}"
     )
@@ -441,9 +448,7 @@ fn every_verb_refuses_a_network_it_cannot_settle_in_one_sentence_and_writes_noth
     let a_networks_text = networks.home.network_text(OFFICE);
     let (cut_short, _rest) = invitation.split_at(LENGTH_OF_A_CARELESS_COPY);
     let of_another_version = of_another_version(invitation);
-    let cut = format!(
-        "ESTAFETTE_INVITATION holds no invitation: the text is cut short or damaged; put the whole line there that `estafette-keeper network show-invitation <network>` prints where the network was made. {FROM_A_FILE}. {STARTED_AGAIN}"
-    );
+    let cut = no_invitation("the text is cut short or damaged");
     let another_version = format!(
         "ESTAFETTE_INVITATION holds an invitation of another version of estafette: use the version that printed it, or an invitation that this one prints. {FROM_A_FILE}. {STARTED_AGAIN}"
     );
@@ -467,7 +472,12 @@ fn every_verb_refuses_a_network_it_cannot_settle_in_one_sentence_and_writes_noth
         ),
         (&[OFFICE], "", invitation, another_secret.clone()),
         (&[OFFICE], OFFICE, invitation, another_secret),
-        (&["home", OFFICE], "", "", SEVERAL_NETWORKS.to_owned()),
+        (
+            &["home", OFFICE],
+            "",
+            "",
+            format!("{SEVERAL_NETWORKS}. {STARTED_AGAIN}"),
+        ),
     ]
     .map(|(standing, variable, invitation, told)| Unsettled {
         standing,

@@ -3,7 +3,7 @@
 use estafette::keys::render_public_key;
 use iroh::PublicKey;
 
-use super::super::home::{A_CHECK_FAILED, INVITATION_VARIABLE, STARTED_AGAIN, public_key_in};
+use super::super::home::{A_CHECK_FAILED, INVITATION_VARIABLE, public_key_in};
 use super::*;
 use crate::programs::KeeperBesideAScript;
 
@@ -16,10 +16,11 @@ const OPEN_FILE_MODE: u32 = 0o644;
 const CARDS_OF_EVERY_NETWORK_FROM_HOME: &str = ".local/share/estafette/cards";
 const OWN_DATA_FROM_HOME: &str = ".local/share/estafette";
 const ABOVE_THE_OWN_DATA_FROM_HOME: &str = ".local/share";
-/// What ends each sentence on cards that the disk keeps away.
-const OR_ELSEWHERE: &str = "or give the cards another directory through ESTAFETTE_CARDS_DIR. A server that is running already has to be started again for it.";
+/// The last act of each sentence on cards that the disk keeps away.
+pub(super) const OR_ELSEWHERE: &str =
+    "or give the cards another directory through ESTAFETTE_CARDS_DIR";
 /// What is told of a member whose card or key cannot be used.
-const CANNOT_BE_USED: &str = "What is kept under that name cannot be used. Tell your user: `estafette-keeper doctor` names the fault.\n";
+pub(super) const CANNOT_BE_USED: &str = "What is kept under that name cannot be used. Tell your user: `estafette-keeper doctor` names the fault.\n";
 /// The refusal of a key that nobody here has, where one could be made.
 fn no_member_is_kept_as(name: &str) -> String {
     format!(
@@ -130,7 +131,9 @@ fn a_directory_closed_on_the_way_to_the_cards_is_named_with_its_act_and_the_memb
                 OWN_DATA_FROM_HOME
             };
             let open = |alone: &str| {
-                format!("open <home>/{closed} to the user of this session{alone}; {OR_ELSEWHERE}")
+                format!(
+                    "open <home>/{closed} to the user of this session{alone}; {OR_ELSEWHERE}. {STARTED_AGAIN}"
+                )
             };
             let alone_where = |named: &str| if named == closed { " alone" } else { "" };
             let unread = format!("<home>/{CARDS_OF_LOCAL_FROM_HOME}");
@@ -263,7 +266,7 @@ fn a_directory_that_takes_no_cards_is_named_with_its_act_after_which_the_member_
         let told = told_of_no_member(
             "zed",
             &format!(
-                "{cause}; let the user of this session write in <home>/{unwritable}; {OR_ELSEWHERE}"
+                "{cause}; let the user of this session write in <home>/{unwritable}; {OR_ELSEWHERE}. {STARTED_AGAIN}"
             ),
         );
 
@@ -378,7 +381,7 @@ fn a_member_that_stands_is_handed_out_where_no_other_can_be_made() {
             told_of_no_member(
                 "zed",
                 &format!(
-                    "cannot write a card in <home>/{CARDS_OF_LOCAL_FROM_HOME}: Permission denied (os error 13); open <home>/{CARDS_OF_LOCAL_FROM_HOME} to the user of this session alone; {OR_ELSEWHERE}"
+                    "cannot write a card in <home>/{CARDS_OF_LOCAL_FROM_HOME}: Permission denied (os error 13); open <home>/{CARDS_OF_LOCAL_FROM_HOME} to the user of this session alone; {OR_ELSEWHERE}. {STARTED_AGAIN}"
                 ),
             ),
             None,
@@ -947,9 +950,9 @@ fn an_owner_key_left_alone_that_is_none_keeps_the_first_network_away_and_nothing
 }
 
 /// The refusal of a network whose owner is no key, after the name of its text.
-const OWNER_IS_NO_KEY: &str = "the configuration's owner is not usable: the 32 bytes are not an Ed25519 public key; take the owner's line from a backup or join the network again by its invitation";
+pub(super) const OWNER_IS_NO_KEY: &str = "the configuration's owner is not usable: the 32 bytes are not an Ed25519 public key; take the owner's line from a backup or join the network again by its invitation";
 /// The refusal of a network one of whose hosts is no key, after the name of its text.
-const HOST_IS_NO_KEY: &str =
+pub(super) const HOST_IS_NO_KEY: &str =
     "the configuration's host id is not usable: the 32 bytes are not an Ed25519 public key";
 /// What a refusal of the text handed to `keep-network` names in place of a file.
 const THE_TEXT_HANDED: &str = "the text on the standard input";

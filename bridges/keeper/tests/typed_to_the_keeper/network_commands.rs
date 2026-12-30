@@ -82,7 +82,7 @@ fn no_owner_key_file(network: &str) -> String {
 /// The refusal to prepare a host without the network.
 fn no_configuration_file(network: &str) -> String {
     format!(
-        "network {network} has no configuration file here: put in ESTAFETTE_INVITATION the invitation that `estafette-keeper network show-invitation {network}` prints where the network is, or join it here with `estafette-keeper network join '<invitation>'`, or make a new one with `estafette-keeper network create {network}`. `ESTAFETTE_INVITATION=\"$(cat <file>)\"` before the command puts it there from a file that only you can read; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine shows how to bring one here. A server that is running already has to be started again for it."
+        "network {network} has no configuration file here: put in ESTAFETTE_INVITATION the invitation that `estafette-keeper network show-invitation {network}` prints where the network is, or join it here with `estafette-keeper network join '<invitation>'`, or make a new one with `estafette-keeper network create {network}`. `ESTAFETTE_INVITATION=\"$(cat <file>)\"` before the command puts it there from a file that only you can read; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine shows how to bring one here. {STARTED_AGAIN}"
     )
 }
 

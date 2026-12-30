@@ -3,7 +3,6 @@
 use std::os::unix::fs::symlink;
 
 use super::*;
-use crate::home::STARTED_AGAIN;
 
 const OWNER_KEY_VARIABLE: &str = "ESTAFETTE_OWNER_KEY";
 /// The words that prepare a host of the network `office`.
@@ -440,8 +439,8 @@ fn a_line_that_nobody_reads_leaves_nothing_on_a_machine_that_keeps_nothing() {
 
 #[test]
 fn a_variable_that_no_command_after_network_can_use_is_refused_and_one_for_the_verbs_passed_over() {
-    const NO_HOME: &str = "XDG_CONFIG_HOME and HOME are both unset or empty: set one of them. A server that is running already has to be started again for it.";
-    const CARDS_AT_AN_INVITATION: &str = "ESTAFETTE_CARDS_DIR holds an invitation where a path belongs, so it is not shown and nothing was done; take it out, and hand it over through ESTAFETTE_INVITATION. A server that is running already has to be started again for it.";
+    const NO_HOME: &str = "XDG_CONFIG_HOME and HOME are both unset or empty: set one of them";
+    const CARDS_AT_AN_INVITATION: &str = "ESTAFETTE_CARDS_DIR holds an invitation where a path belongs, so it is not shown and nothing was done; take it out, and hand it over through ESTAFETTE_INVITATION";
     for (variable, value, status, line) in [
         (
             CARDS_VARIABLE,
@@ -457,7 +456,7 @@ fn a_variable_that_no_command_after_network_can_use_is_refused_and_one_for_the_v
             &home,
             &["create", "local"],
             status,
-            line,
+            &format!("{line}. {STARTED_AGAIN}"),
             NewDirectories::NoDirectory,
         );
     }

@@ -70,7 +70,7 @@ mod the_keeper {
     use super::files_of_a_home::{CARDS_OF_LOCAL_FROM_HOME, NETWORKS_FROM_HOME};
     use super::home::{
         CARDS_VARIABLE, HELD_BY_A_LIVING_SESSION, Home, INVITATION_VARIABLE, KEEPER,
-        LINE_WITH_A_SECRET, NETWORK_VARIABLE, Unshown, estafette_program,
+        LINE_WITH_A_SECRET, NETWORK_VARIABLE, STARTED_AGAIN, Unshown, estafette_program,
     };
     use super::mcp_session::Session;
     use super::name_in_use::NAME_IN_USE;
@@ -647,15 +647,17 @@ mod the_keeper {
 
     #[test]
     fn refuses_every_verb_where_several_networks_stand_and_tells_how_to_name_one() {
-        const SEVERAL: &str = "There are several networks here and none is named `local`: attic, office. Set ESTAFETTE_NETWORK to the name of the one to work on. A server that is running already has to be started again for it.";
+        let several = format!(
+            "There are several networks here and none is named `local`: attic, office. Set ESTAFETTE_NETWORK to the name of the one to work on. {STARTED_AGAIN}"
+        );
         let home = Home::empty("network-several").with_networks(&["attic", "office"]);
 
         assert_every_verb_of_no_member_refuses(
             &home,
             home.network_text("office").0.as_bytes(),
-            &format!("{SEVERAL}\n"),
+            &format!("{several}\n"),
         );
-        assert_a_session_is_told_of_what_a_person_mends(&home, SEVERAL);
+        assert_a_session_is_told_of_what_a_person_mends(&home, &several);
     }
 
     #[test]
@@ -694,23 +696,24 @@ mod the_keeper {
             (
                 NETWORK_VARIABLE,
                 "An Office",
-                "invalid value 'An Office' for 'ESTAFETTE_NETWORK': a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters. A server that is running already has to be started again for it.",
+                "invalid value 'An Office' for 'ESTAFETTE_NETWORK': a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters",
             ),
             (
                 NETWORK_VARIABLE,
                 LINE_WITH_A_SECRET,
-                "invalid value '<an argument which may hold a secret, not shown>' for 'ESTAFETTE_NETWORK': a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters. A server that is running already has to be started again for it.",
+                "invalid value '<an argument which may hold a secret, not shown>' for 'ESTAFETTE_NETWORK': a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters",
             ),
             (
                 CARDS_VARIABLE,
                 LINE_WITH_A_SECRET,
-                "ESTAFETTE_CARDS_DIR holds an invitation where a path belongs, so it is not shown and nothing was done; take it out, and hand it over through ESTAFETTE_INVITATION. A server that is running already has to be started again for it.",
+                "ESTAFETTE_CARDS_DIR holds an invitation where a path belongs, so it is not shown and nothing was done; take it out, and hand it over through ESTAFETTE_INVITATION",
             ),
         ] {
             let home = Home::empty("words-of-the-variables").with_variable(variable, value);
+            let told = format!("{told}. {STARTED_AGAIN}");
 
-            assert_every_verb_of_no_member_refuses(&home, b"", told);
-            assert_a_session_is_told_of_what_a_person_mends(&home, told);
+            assert_every_verb_of_no_member_refuses(&home, b"", &told);
+            assert_a_session_is_told_of_what_a_person_mends(&home, &told);
             assert_eq!(home.paths_with_modes(), []);
             assert_mended(&home.with_variable(variable, ""));
         }
@@ -765,7 +768,9 @@ mod the_keeper {
             refusal_of(&refused),
             told_of_no_member(
                 "anna",
-                "XDG_CONFIG_HOME and HOME are both unset or empty: set one of them. A server that is running already has to be started again for it."
+                &format!(
+                    "XDG_CONFIG_HOME and HOME are both unset or empty: set one of them. {STARTED_AGAIN}"
+                )
             )
         );
         assert_mended(&home);
@@ -793,7 +798,9 @@ mod the_keeper {
             refusal_of(&refused),
             told_of_no_member(
                 "anna",
-                "cannot tell where the cards directory cards is: No such file or directory (os error 2); give its path from the root. A server that is running already has to be started again for it."
+                &format!(
+                    "cannot tell where the cards directory cards is: No such file or directory (os error 2); give its path from the root. {STARTED_AGAIN}"
+                )
             )
         );
         printed_by(&home.keeper(&["new-key", "anna"]));

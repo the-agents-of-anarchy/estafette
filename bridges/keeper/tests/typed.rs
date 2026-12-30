@@ -41,8 +41,8 @@ mod typed_to_the_keeper {
     use super::home::{
         A_CHECK_FAILED, CARDS_VARIABLE, DOMAIN, HELD_BY_A_LIVING_SESSION, Home,
         INVITATION_VARIABLE, KEEPER, LENGTH_OF_A_CARELESS_COPY, LINE_WITH_A_SECRET,
-        NETWORK_VARIABLE, Unshown, assert_names_commands_of_the_keeper_alone, commands_taken,
-        host_line, of_another_version,
+        NETWORK_VARIABLE, STARTED_AGAIN, Unshown, assert_names_commands_of_the_keeper_alone,
+        commands_taken, host_line, of_another_version,
     };
     use super::programs::KeeperBesideAScript;
     use super::rust_sources::rust_sources_beneath;
@@ -125,7 +125,9 @@ mod typed_to_the_keeper {
     #[test]
     fn refuses_to_choose_among_several_networks_and_one_that_is_none_before_it_makes_anything() {
         let home = Home::empty("typed-choice").with_networks(&["attic", "office"]);
-        let several = "There are several networks here and none is named `local`: attic, office. Set ESTAFETTE_NETWORK to the name of the one to work on. A server that is running already has to be started again for it.\n";
+        let several = format!(
+            "There are several networks here and none is named `local`: attic, office. Set ESTAFETTE_NETWORK to the name of the one to work on. {STARTED_AGAIN}\n"
+        );
         let none = "invalid value '<an argument which may hold a secret, not shown>' for 'ESTAFETTE_NETWORK': ";
         let before = home.paths_with_modes();
 
