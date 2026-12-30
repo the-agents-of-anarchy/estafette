@@ -4695,11 +4695,46 @@ fn one_plugin_a_harness_18_a_directory_that_became_read_only_is_told_of_nowhere(
     ]
     .map(Result::unwrap);
 
-    assert_eq!(told, [&beside_an_answered_join(&SHOWN_AND_ANSWERED), ""]);
+    assert_eq!(
+        told,
+        [
+            beside_an_answered_join(&SHOWN_AND_ANSWERED),
+            told_of_a_server_that_speaks_as("anna")
+        ]
+    );
     assert_eq!(
         machine.arguments_of_the_server_of(SESSION).unwrap(),
         "mcp --name anna\n"
     );
+}
+
+/// A person who goes to another session where the plugin can note nothing any more is told that the server is still that of the session left, whether the one entered has a name or not.
+#[test]
+fn one_plugin_a_harness_21_a_session_entered_where_nothing_can_be_noted_is_told_of_anothers_server()
+{
+    for kept in [None, Some("anna\nnetwork-team\n")] {
+        let machine = PluginMachine::new().unwrap();
+        machine.joined_as(OTHER_SESSION, BENS_NAME).unwrap();
+        if let Some(kept) = kept {
+            machine.keeps_as_the_name_of(SESSION, kept).unwrap();
+        }
+        fs::create_dir(machine.plugin_data().join("sessions-left")).unwrap();
+        let _read_only = KeptFromWriting::at_mode(
+            READ_SEARCH_ONLY_DIRECTORY_MODE,
+            ["names", "servers", "sessions-left"]
+                .map(|directory| machine.plugin_data().join(directory))
+                .to_vec(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            machine
+                .told_as_the_person_switches(OTHER_SESSION, (SESSION, "resume"))
+                .unwrap(),
+            told_of_a_server_that_speaks_as(BENS_NAME),
+            "{kept:?}"
+        );
+    }
 }
 
 impl PluginMachine {
@@ -5619,14 +5654,22 @@ fn one_plugin_a_harness_18_a_join_under_the_name_of_anothers_server_is_not_kept_
 #[test]
 fn one_plugin_a_harness_18_a_session_started_with_claude_code_is_told_nothing_of_an_earlier_claude_codes_server()
  {
-    let machine = PluginMachine::new().unwrap();
+    let mut machine = PluginMachine::new().unwrap();
+    machine.claude_code = ClaudeCode::AnotherProcess;
     machine.joined_as(OTHER_SESSION, "ben").unwrap();
     machine.joined_as(SESSION, "anna").unwrap();
+    machine.claude_code = ClaudeCode::ThisProcess;
 
-    for start in [(OTHER_SESSION, "resume"), (FOURTH_SESSION, "fork")] {
+    for (start, told) in [
+        ((OTHER_SESSION, "resume"), String::new()),
+        (
+            (FOURTH_SESSION, "fork"),
+            one_line(&[TOLD_THAT_THE_CONVERSATION_GOES_ON]),
+        ),
+    ] {
         assert_eq!(
             machine.told_at_the_start_of(start.0, start.1).unwrap(),
-            "",
+            told,
             "{start:?}"
         );
     }
@@ -6444,8 +6487,10 @@ fn a_member_shows_a_card_1_a_session_whose_server_has_the_card_is_not_told_that_
 #[test]
 fn a_member_shows_a_card_1_a_program_without_the_card_option_is_told_of_as_one_older_than_the_plugin()
  {
-    let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+    let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+    machine.claude_code = ClaudeCode::AnotherProcess;
     machine.joined_as(SESSION, "anna").unwrap();
+    machine.claude_code = ClaudeCode::ThisProcess;
     install_program(
         &machine.fixture,
         ESTAFETTE_PROGRAM,
@@ -8272,6 +8317,31 @@ impl PluginMachine {
         let names = self.plugin_data().join("names");
         fs::create_dir_all(&names)?;
         fs::write(names.join(session), kept)
+    }
+}
+
+/// A name kept without a network, or in the one that the person names, is asked for beside a mute server that was given none.
+#[test]
+fn the_server_says_as_whom_12_a_resume_beside_a_mute_unnamed_server_asks_for_a_join_where_no_other_network_was_kept()
+ {
+    for (kept, network_named) in [
+        ("anna\n", None),
+        ("anna\nnetwork-team\n", Some(NETWORK_OF_THE_SESSION)),
+    ] {
+        let mut machine = PluginMachine::new().unwrap();
+        machine.keeps_as_the_name_of(SESSION, kept).unwrap();
+        machine.persons_variables = network_named
+            .map(|network| (Variable::Network.name(), network.into()))
+            .into_iter()
+            .collect();
+        machine.arguments_of_the_server_of(FOURTH_SESSION).unwrap();
+        machine.its_server_says("").unwrap();
+
+        assert_eq!(
+            machine.told_at_the_start_of(SESSION, "resume").unwrap(),
+            told_to_join_as("anna"),
+            "{kept:?} {network_named:?}"
+        );
     }
 }
 

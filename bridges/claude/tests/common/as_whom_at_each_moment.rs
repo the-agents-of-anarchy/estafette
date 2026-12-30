@@ -61,16 +61,31 @@ macro_rules! column {
 }
 
 column! {
-    /// What is kept of the session as its moment comes.
-    Kept {
+    /// What is kept of the session beside the key it joined by.
+    Held {
         Nothing = "nothing",
-        NameAlone = "a name alone",
-        ByAnInvitation = "by X",
-        InTeam = "team",
-        InTeamByAnInvitation = "team by X",
-        InTeamByAnotherKey = "team by another key",
-        InTeamBeforeAKeyCame = "team before a key came",
+        Name = "a name",
+        NameInTeam = "a name in team",
+        NameByAnInvitation = "a name by X",
+        NameInTeamByAnInvitation = "a name in team by X",
     }
+}
+
+column! {
+    /// By which key it was kept, beside the one at hand.
+    KeptBy {
+        NoKey = "without a key",
+        TheKeyAtHand = "by the key at hand",
+        AnotherKey = "by another key",
+        NoKeyBeforeOneCame = "before a key came",
+    }
+}
+
+/// What is kept of the session as its moment comes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Kept {
+    held: Held,
+    by: KeptBy,
 }
 
 column! {
@@ -81,6 +96,7 @@ column! {
         NamesWork = "work",
         Invites = "X",
         InvitesElsewhere = "Y",
+        NamesTeamAndInvites = "team by Y",
     }
 }
 
@@ -91,6 +107,7 @@ column! {
         Unnamed = "unnamed",
         Annas = "anna's",
         Bens = "ben's",
+        JoinedBeforeTheEntry = "joined before the entry",
     }
 }
 
@@ -129,70 +146,94 @@ column! {
 }
 
 impl Kept {
+    /// Every kind of member that is kept, and nothing, which no key was kept with.
+    fn all() -> impl Iterator<Item = Self> {
+        Held::ALL.iter().flat_map(|&held| {
+            KeptBy::ALL
+                .iter()
+                .filter(move |by| held != Held::Nothing || matches!(by, KeptBy::NoKey))
+                .map(move |&by| Self { held, by })
+        })
+    }
+
+    fn name(self) -> String {
+        match self.held {
+            Held::Nothing => NOTHING.to_owned(),
+            Held::Name
+            | Held::NameInTeam
+            | Held::NameByAnInvitation
+            | Held::NameInTeamByAnInvitation => {
+                format!("{} {}", self.held.name(), self.by.name())
+            }
+        }
+    }
+
     /// The file that the plugin of the session's last Claude Code left of it.
     fn record(self) -> Option<String> {
-        let anna = |key_mark, network, invitation_digest| {
-            Some(record_of(OWN_NAME, key_mark, network, invitation_digest))
+        let key_mark = match self.by {
+            KeptBy::NoKey | KeptBy::NoKeyBeforeOneCame => None,
+            KeptBy::TheKeyAtHand => Some(DIGEST_OF_THE_MEMBER_KEY),
+            KeptBy::AnotherKey => Some("of-another"),
         };
-        match self {
-            Self::Nothing => None,
-            Self::NameAlone => anna(None, None, None),
-            Self::ByAnInvitation => anna(None, None, Some(DIGEST_OF_AN_INVITATION)),
-            Self::InTeam | Self::InTeamBeforeAKeyCame => anna(None, Some(TEAM), None),
-            Self::InTeamByAnInvitation => anna(None, Some(TEAM), Some(DIGEST_OF_AN_INVITATION)),
-            Self::InTeamByAnotherKey => anna(Some("of-another"), Some(TEAM), None),
-        }
+        let invitation_digest = match self.held {
+            Held::NameByAnInvitation | Held::NameInTeamByAnInvitation => {
+                Some(DIGEST_OF_AN_INVITATION)
+            }
+            Held::Nothing | Held::Name | Held::NameInTeam => None,
+        };
+        let network = self.names_the_network().then_some(TEAM);
+        (self.held != Held::Nothing)
+            .then(|| record_of(OWN_NAME, key_mark, network, invitation_digest))
     }
 
     /// The digest of the key that was handed to this Claude Code.
     const fn digest_of_the_key_at_hand(self) -> Option<&'static str> {
-        match self {
-            Self::InTeamBeforeAKeyCame => Some(DIGEST_OF_THE_MEMBER_KEY),
-            Self::Nothing
-            | Self::NameAlone
-            | Self::ByAnInvitation
-            | Self::InTeam
-            | Self::InTeamByAnInvitation
-            | Self::InTeamByAnotherKey => None,
+        match self.by {
+            KeptBy::TheKeyAtHand | KeptBy::NoKeyBeforeOneCame => Some(DIGEST_OF_THE_MEMBER_KEY),
+            KeptBy::NoKey | KeptBy::AnotherKey => None,
         }
     }
 
     const fn names_the_network(self) -> bool {
-        match self {
-            Self::InTeam
-            | Self::InTeamByAnInvitation
-            | Self::InTeamByAnotherKey
-            | Self::InTeamBeforeAKeyCame => true,
-            Self::Nothing | Self::NameAlone | Self::ByAnInvitation => false,
+        match self.held {
+            Held::NameInTeam | Held::NameInTeamByAnInvitation => true,
+            Held::Nothing | Held::Name | Held::NameByAnInvitation => false,
         }
     }
 }
 
 impl Person {
-    const fn variable(self) -> Option<(&'static str, &'static str)> {
-        match self {
-            Self::SaysNothing => None,
-            Self::NamesTeam => Some((Variable::Network.name(), TEAM)),
-            Self::NamesWork => Some((Variable::Network.name(), WORK)),
-            Self::Invites => Some((INVITATION_VARIABLE, AN_INVITATION)),
-            Self::InvitesElsewhere => Some((INVITATION_VARIABLE, ANOTHER_INVITATION)),
-        }
-    }
-
     const fn network_named(self) -> Option<&'static str> {
         match self {
-            Self::NamesTeam => Some(TEAM),
+            Self::NamesTeam | Self::NamesTeamAndInvites => Some(TEAM),
             Self::NamesWork => Some(WORK),
             Self::SaysNothing | Self::Invites | Self::InvitesElsewhere => None,
         }
     }
 
-    const fn digest_of_the_invitation(self) -> Option<&'static str> {
+    /// The invitation that the person's environment holds, with its digest.
+    const fn invitation(self) -> Option<(&'static str, &'static str)> {
         match self {
-            Self::Invites => Some(DIGEST_OF_AN_INVITATION),
-            Self::InvitesElsewhere => Some(DIGEST_OF_ANOTHER_INVITATION),
+            Self::Invites => Some((AN_INVITATION, DIGEST_OF_AN_INVITATION)),
+            Self::InvitesElsewhere | Self::NamesTeamAndInvites => {
+                Some((ANOTHER_INVITATION, DIGEST_OF_ANOTHER_INVITATION))
+            }
             Self::SaysNothing | Self::NamesTeam | Self::NamesWork => None,
         }
+    }
+
+    fn digest_of_the_invitation(self) -> Option<&'static str> {
+        self.invitation().map(|(_, digest)| digest)
+    }
+
+    fn variables(self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        let network = self
+            .network_named()
+            .map(|network| (Variable::Network.name(), network));
+        let invitation = self
+            .invitation()
+            .map(|(invitation, _)| (INVITATION_VARIABLE, invitation));
+        network.into_iter().chain(invitation)
     }
 }
 
@@ -201,7 +242,7 @@ impl Server {
     fn name_noted(self, given: &str) -> Option<&'static str> {
         match self {
             Self::ItsOwn => (given != NOBODY).then_some(OWN_NAME),
-            Self::Unnamed => None,
+            Self::Unnamed | Self::JoinedBeforeTheEntry => None,
             Self::Annas => Some(OWN_NAME),
             Self::Bens => Some(ANOTHERS_NAME),
         }
@@ -265,26 +306,25 @@ struct Standing {
 }
 
 /// What makes each standing, by the names of what is kept and of what the person says.
-static STANDINGS: LazyLock<BTreeMap<(&'static str, &'static str), Standing>> =
-    LazyLock::new(|| {
-        let mut standings = BTreeMap::new();
-        for [kept, person, name, given, network_unsaid, own, anothers] in rows_under("kept") {
-            for kept in kept.split(", ") {
-                for person in person.split(", ") {
-                    let standing = Standing {
-                        name,
-                        given,
-                        network_unsaid: (network_unsaid != NONE).then_some(network_unsaid),
-                        networks_of_its_own: networks_in(own),
-                        networks_of_anothers: networks_in(anothers),
-                    };
-                    let earlier = standings.insert((kept, person), standing);
-                    assert!(earlier.is_none(), "{kept}, {person} stands twice");
-                }
+static STANDINGS: LazyLock<BTreeMap<(String, &'static str), Standing>> = LazyLock::new(|| {
+    let mut standings = BTreeMap::new();
+    for [kept, person, name, given, network_unsaid, own, anothers] in rows_under("kept") {
+        for kept in kept.split(", ") {
+            for person in person.split(", ") {
+                let standing = Standing {
+                    name,
+                    given,
+                    network_unsaid: (network_unsaid != NONE).then_some(network_unsaid),
+                    networks_of_its_own: networks_in(own),
+                    networks_of_anothers: networks_in(anothers),
+                };
+                let earlier = standings.insert((kept.to_owned(), person), standing);
+                assert!(earlier.is_none(), "{kept}, {person} stands twice");
             }
         }
-        standings
-    });
+    }
+    standings
+});
 
 /// The rows of what is told and written, in the order of the page.
 static ROWS: LazyLock<Vec<[&'static str; 7]>> = LazyLock::new(|| rows_under("standing"));
@@ -305,7 +345,9 @@ impl Standing {
     fn networks_of(&self, server: Server) -> &[Network] {
         match server {
             Server::ItsOwn => &self.networks_of_its_own,
-            Server::Unnamed | Server::Annas | Server::Bens => &self.networks_of_anothers,
+            Server::Unnamed | Server::Annas | Server::Bens | Server::JoinedBeforeTheEntry => {
+                &self.networks_of_anothers
+            }
         }
     }
 }
@@ -321,34 +363,37 @@ struct Cell {
     moment: Moment,
 }
 
-/// Every crossing of a session of which that is kept, those that cannot be among them.
-fn cells_of(kept: Kept) -> impl Iterator<Item = Cell> {
-    Person::ALL.iter().flat_map(move |&person| {
-        let standing = Standing::of(kept, person);
-        Server::ALL.iter().flat_map(move |&server| {
-            let networks = standing.networks_of(server).to_vec();
-            Says::ALL.iter().flat_map(move |&says| {
-                let said = match says {
-                    Says::Mute => vec![Network::Unsaid],
-                    Says::Waits
-                    | Says::Asks
-                    | Says::Refused
-                    | Says::JoinedAsAnna
-                    | Says::JoinedAsBen => networks.clone(),
-                };
-                said.into_iter().flat_map(move |network| {
-                    Moment::ALL.iter().map(move |&moment| Cell {
-                        kept,
-                        person,
-                        server,
-                        says,
-                        network,
-                        moment,
-                    })
-                })
-            })
-        })
-    })
+/// Every cell, by every crossing that makes its standing, those that cannot be among them.
+fn all_cells() -> Vec<Cell> {
+    let mut cells = Vec::new();
+    for kept in Kept::all() {
+        for &person in Person::ALL {
+            let standing = Standing::of(kept, person);
+            for &server in Server::ALL {
+                for &says in Says::ALL {
+                    let networks = match says {
+                        Says::Mute => &[Network::Unsaid][..],
+                        Says::Waits
+                        | Says::Asks
+                        | Says::Refused
+                        | Says::JoinedAsAnna
+                        | Says::JoinedAsBen => standing.networks_of(server),
+                    };
+                    for &network in networks {
+                        cells.extend(Moment::ALL.iter().map(|&moment| Cell {
+                            kept,
+                            person,
+                            server,
+                            says,
+                            network,
+                            moment,
+                        }));
+                    }
+                }
+            }
+        }
+    }
+    cells
 }
 
 impl Cell {
@@ -379,6 +424,10 @@ impl Cell {
             self.network.name(),
             self.moment.name(),
         ]
+    }
+
+    fn crossing_at_its_moment(self) -> CrossingAtAMoment {
+        (self.kept.name(), self.person.name(), self.moment.name())
     }
 
     /// What is told and written in the cell, or nothing where it cannot be.
@@ -445,12 +494,12 @@ impl Cell {
         }
     }
 
-    /// The same server as it still was when the session was entered beside it.
+    /// The same server as it still was when the other session was left.
     const fn as_it_was_noted(self) -> Self {
         Self {
             says: match self.server {
                 Server::ItsOwn => self.says,
-                Server::Unnamed => Says::Waits,
+                Server::Unnamed | Server::JoinedBeforeTheEntry => Says::Waits,
                 Server::Annas => Says::JoinedAsAnna,
                 Server::Bens => Says::JoinedAsBen,
             },
@@ -459,8 +508,11 @@ impl Cell {
     }
 
     fn told_to_reconnect(self) -> String {
-        let is_kept = !matches!(self.kept, Kept::Nothing)
-            && !matches!(self.moment, Moment::Fork | Moment::ForkUnnoted);
+        let is_kept = self.kept.held != Held::Nothing
+            && !matches!(
+                self.moment,
+                Moment::Fork | Moment::ForkUnnoted | Moment::ClearUnnoted
+            );
         let whose_messages = self.name_beside().map_or_else(String::new, |name| {
             let in_which_network = if is_kept && name == OWN_NAME {
                 format!(
@@ -495,12 +547,11 @@ impl Cell {
                 "`{variable}` leads this Claude Code to the network `{network}`, where `anna` {is_or_may_be} another member"
             )
         };
-        let led = match (self.person.variable(), self.person.network_named(), network) {
-            (Some((variable, _)), Some(network), _) | (Some((variable, _)), None, Some(network)) => {
-                leads_to(variable, network)
-            }
-            (Some(_), None, None) => "the shell of this Claude Code now holds an `ESTAFETTE_INVITATION` that this conversation did not last join by, in whose network `anna` may be another member".to_owned(),
-            (None, _, _) => "the shell of this Claude Code now holds none, so that `anna` may be another member here".to_owned(),
+        let led = match (self.person.network_named(), self.person.invitation(), network) {
+            (Some(network), _, _) => leads_to(Variable::Network.name(), network),
+            (None, Some(_), Some(network)) => leads_to(INVITATION_VARIABLE, network),
+            (None, Some(_), None) => "the shell of this Claude Code now holds an `ESTAFETTE_INVITATION` that this conversation did not last join by, in whose network `anna` may be another member".to_owned(),
+            (None, None, _) => "the shell of this Claude Code now holds none, so that `anna` may be another member here".to_owned(),
         };
         format!(
             "This conversation was `anna` in {kept_in}, and {led}; {}",
@@ -621,8 +672,7 @@ impl PluginMachine {
             BRIDGE_THAT_TELLS_WHAT_THE_SERVER_SAYS,
         )?;
         machine.persons_variables = person
-            .variable()
-            .into_iter()
+            .variables()
             .map(|(variable, value)| (variable, value.into()))
             .chain(
                 kept.digest_of_the_key_at_hand()
@@ -721,7 +771,7 @@ impl PluginMachine {
             .ok_or_else(|| io::Error::other(format!("no context beside a join: {told}")))
     }
 
-    /// Brings the machine to where every moment beside the cell's server begins.
+    /// Brings the machine to where every moment begins beside a server that says so in the cell, and that still was as it was noted when the session was entered, unless it had joined before.
     fn before_the_moments_of(&self, cell: Cell, started: &KeptFiles) -> io::Result<Before> {
         self.keeps_again(started)?;
         if matches!(cell.server, Server::ItsOwn) {
@@ -739,6 +789,9 @@ impl PluginMachine {
         let any_entry = self.files_kept()?;
         self.told_as_it_is_left(OTHER_SESSION, "resume")?;
         let the_entry = self.files_kept()?;
+        if matches!(cell.server, Server::JoinedBeforeTheEntry) {
+            self.the_server_says(&cell.said())?;
+        }
         self.told_as_it_starts(SESSION, "resume")?;
         Ok(Before {
             any_entry,
@@ -795,24 +848,34 @@ fn start_of_a_server_given(given: &str, person: Person) -> String {
     format!("mcp{named} in {network}\n")
 }
 
-/// Every cell of a session of that standing, each brought about by one of the crossings of what is kept and what the person says that make the standing, which take turns.
-fn cells_to_walk(standing: &str) -> Vec<Cell> {
+/// A crossing of what is kept and what the person says at a moment.
+type CrossingAtAMoment = (String, &'static str, &'static str);
+
+/// Every cell that can be, each brought about by that one of the crossings that make its standing which was walked the least at its moment.
+fn cells_to_walk() -> Vec<Cell> {
     let mut crossings_of_each_cell: BTreeMap<[&str; 5], Vec<Cell>> = BTreeMap::new();
-    for cell in Kept::ALL
-        .iter()
-        .copied()
-        .flat_map(cells_of)
-        .filter(|cell| cell.standing().name == standing)
+    for cell in all_cells()
+        .into_iter()
+        .filter(|cell| cell.told_and_written().is_some())
     {
         crossings_of_each_cell
             .entry(cell.name_on_the_page())
             .or_default()
             .push(cell);
     }
+    let mut times_walked: BTreeMap<CrossingAtAMoment, usize> = BTreeMap::new();
     crossings_of_each_cell
         .into_values()
-        .enumerate()
-        .filter_map(|(turn, crossings)| crossings.into_iter().cycle().nth(turn))
+        .filter_map(|crossings| {
+            let next = crossings
+                .into_iter()
+                .min_by_key(|cell| times_walked.get(&cell.crossing_at_its_moment()).copied())?;
+            let times = times_walked
+                .entry(next.crossing_at_its_moment())
+                .or_default();
+            *times = times.saturating_add(1);
+            Some(next)
+        })
         .collect()
 }
 
@@ -833,15 +896,19 @@ fn departures_in(cells: &[Cell]) -> io::Result<Vec<String>> {
     let machine = PluginMachine::of_the_table(first.kept, first.person)?;
     machine.start_of_the_server_of(match first.server {
         Server::ItsOwn => SESSION,
-        Server::Unnamed | Server::Annas | Server::Bens => OTHER_SESSION,
+        Server::Unnamed | Server::Annas | Server::Bens | Server::JoinedBeforeTheEntry => {
+            OTHER_SESSION
+        }
     })?;
     let started = machine.files_kept()?;
-    let mut before_by_network = BTreeMap::new();
+    let mut before_by_entry = BTreeMap::new();
     for &cell in cells {
         let Some((told, written)) = cell.told_and_written() else {
             continue;
         };
-        let before = match before_by_network.entry(cell.network.name()) {
+        let said_at_the_entry =
+            matches!(cell.server, Server::JoinedBeforeTheEntry).then(|| cell.says.name());
+        let before = match before_by_entry.entry((cell.network.name(), said_at_the_entry)) {
             Entry::Occupied(before) => before.into_mut(),
             Entry::Vacant(before) => before.insert(machine.before_the_moments_of(cell, &started)?),
         };
@@ -859,9 +926,9 @@ fn departures_in(cells: &[Cell]) -> io::Result<Vec<String>> {
 
 /// Each way in which the script departs from the page for a session of that standing, by the cell.
 fn departures_of(standing: &str) -> io::Result<Vec<String>> {
-    let cells = cells_to_walk(standing);
+    let cells = cells_to_walk();
     let mut departures = Vec::new();
-    for &kept in Kept::ALL {
+    for kept in Kept::all() {
         for &person in Person::ALL {
             if Standing::of(kept, person).name != standing {
                 continue;
@@ -897,8 +964,7 @@ walks! {
     the_server_says_as_whom_each_cell_at_home_by_name_is_as_the_table_has_it = "at home by name",
     the_server_says_as_whom_each_cell_at_home_is_as_the_table_has_it = "at home",
     the_server_says_as_whom_each_cell_at_home_by_the_person_is_as_the_table_has_it = "at home by the person",
-    the_server_says_as_whom_each_cell_led_from_team_is_as_the_table_has_it = "led from team",
-    the_server_says_as_whom_each_cell_led_from_an_invitation_is_as_the_table_has_it = "led from X",
+    the_server_says_as_whom_each_cell_led_elsewhere_is_as_the_table_has_it = "led elsewhere",
     the_server_says_as_whom_each_cell_of_another_key_is_as_the_table_has_it = "of another key",
     the_server_says_as_whom_each_cell_of_a_new_key_is_as_the_table_has_it = "of a new key",
     the_server_says_as_whom_each_cell_of_a_new_key_and_led_is_as_the_table_has_it = "of a new key and led",
@@ -914,12 +980,32 @@ fn the_server_says_as_whom_every_standing_of_the_table_is_walked() {
     );
 }
 
+/// Each crossing of what is kept and what the person says is walked at each moment at which one of its cells can be.
+#[test]
+fn the_server_says_as_whom_every_crossing_of_the_table_is_walked_at_every_moment() {
+    let at_a_moment = |cells: Vec<Cell>| -> BTreeSet<CrossingAtAMoment> {
+        cells
+            .into_iter()
+            .filter(|cell| cell.told_and_written().is_some())
+            .map(Cell::crossing_at_its_moment)
+            .collect()
+    };
+    let walked = at_a_moment(cells_to_walk());
+
+    let never_walked: Vec<CrossingAtAMoment> = at_a_moment(all_cells())
+        .into_iter()
+        .filter(|crossing| !walked.contains(crossing))
+        .collect();
+
+    assert_eq!(never_walked, Vec::<CrossingAtAMoment>::new());
+}
+
 /// Whatever is kept and whatever the person says, each cell lies in one row, and each row holds a cell.
 #[test]
 fn the_server_says_as_whom_each_cell_of_the_table_lies_in_one_row() {
     let mut cells_in_a_row = vec![0_usize; ROWS.len()];
     let mut in_none_or_several = Vec::new();
-    for cell in Kept::ALL.iter().copied().flat_map(cells_of) {
+    for cell in all_cells() {
         let places = cell.rows();
         if places.len() != 1 {
             in_none_or_several.push(format!("{cell:?} is in {} rows", places.len()));
