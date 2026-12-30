@@ -11,6 +11,7 @@ use crate::seen_environments::{
     leave_a_dead_socket_in, search_path_of_a_process_table_that_adds_its_environment_to,
 };
 use estafette::session_keys::HandedKey;
+use estafette_trace::Variable;
 
 /// The variable that hands a session its mark.
 const SESSION_VARIABLE: &str = "ESTAFETTE_SESSION";
@@ -277,7 +278,11 @@ fn that_no_network_is_handed_to_says_to_join_and_after_a_join_what_keeps_it_out(
     let after = client.next_line();
     let mut named = home.start_session("named", &[NAME_OPTION, "garden"]);
     named.shake_hands();
-    let of_a_named_one = home.look_at(&named);
+    let looks_at_a_named_one = [(); 3].map(|()| {
+        let look = home.look_at(&named);
+        assert_eq!(named.call("peers", &json!({})), refused);
+        look
+    });
 
     assert_eq!(
         before,
@@ -289,9 +294,36 @@ fn that_no_network_is_handed_to_says_to_join_and_after_a_join_what_keeps_it_out(
         Some(json!({"mark": MARK, "not_joined": refused["message"]}))
     );
     assert_eq!(
-        of_a_named_one,
-        json!({"mark": MARK, "not_joined": refused["message"], "attached": false})
+        looks_at_a_named_one,
+        [(); 3]
+            .map(|()| json!({"mark": MARK, "not_joined": refused["message"], "attached": false}))
     );
+}
+
+#[test]
+fn that_was_handed_no_key_in_its_place_or_no_mark_says_so_past_every_telling() {
+    for (variable, no_such) in [
+        (Variable::MemberKey.name(), "no key"),
+        (SESSION_VARIABLE, "no mark"),
+    ] {
+        let mut home = Home::empty("whose-kept-from-the-start");
+        home.variables.push((variable, no_such.to_owned()));
+        let mut session = home.start_session("session", &[NAME_OPTION, "anna"]);
+        session.shake_hands();
+
+        let looks = [(); 3].map(|()| {
+            let look = home.look_at(&session);
+            let told = session.call("peers", &json!({}));
+            assert!(told["message"].to_string().contains(variable), "{told}");
+            assert_eq!(
+                look,
+                json!({"not_joined": told["message"], "attached": false})
+            );
+            look
+        });
+
+        assert_eq!(looks[0], looks[2]);
+    }
 }
 
 #[test]

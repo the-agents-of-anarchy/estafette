@@ -526,12 +526,14 @@ impl StandingBeforeAJoin {
 
 #[cfg(test)]
 mod tests {
+    use std::iter;
     use std::num::NonZeroU16;
 
     use super::*;
     use crate::clock::RuntimeClock;
+    use crate::errors::PortNotLetGo;
     use crate::errors::tests::doctor_of_the_default_cards;
-    use crate::errors::{NetworkServed, PortNotLetGo};
+    use crate::net::placement::HeldPort;
     use crate::refused_join::{NoMember, PortNotHad};
     use crate::session_keys::HandedKeyInvalid;
 
@@ -542,45 +544,67 @@ mod tests {
         "anna".parse().unwrap()
     }
 
-    /// A refusal of a join for each cause there is but a lock that could not be made and a port that another process holds, which are told as those beside them.
-    fn refusals() -> Vec<RefusedJoin> {
+    /// The cause that follows in a list of every one there is but the two that a disk makes, which a new one does not compile without.
+    fn next_cause(refusal: &RefusedJoin) -> Option<RefusedJoin> {
         let told = || TOLD.to_owned();
         let doctor = || doctor_of_the_default_cards(NETWORK);
-        vec![
-            NameInUse::Here(KeySource::NotHanded).into(),
-            NameInUse::Here(KeySource::Handed).into(),
-            NameInUse::WithoutAMember { name: anna() }.into(),
-            NameInUse::AtTheKeeper { told: told() }.into(),
-            KeptOut::KeyInvalid(HandedKeyInvalid).into(),
-            KeptOut::NoNetwork { cause: told() }.into(),
-            KeptOut::NetworkRefused { told: told() }.into(),
-            KeptOut::NetworkHeld { told: told() }.into(),
-            KeptOut::KeeperFailed(KeeperFailure::of_a_late_network()).into(),
-            KeptOut::CannotJoin { cause: told() }.into(),
-            KeyNotHad::KeeperFailed(KeeperFailure::of_a_late_network()).into(),
-            NoMember::NameUnknown {
-                name: anna(),
-                near: Vec::new(),
-            }
-            .into(),
-            NoMember::RefusedByTheKeeper { told: told() }.into(),
-            NoMember::CardInvalid { doctor: doctor() }.into(),
-            NoMember::NotMade { reason: told() }.into(),
-            NoMember::SidecarInvalid { doctor: doctor() }.into(),
-            Lack::Port(PortNotHad::NotLetGo {
-                network: NetworkServed::OfAKeeper,
-                port: PortNotLetGo(NonZeroU16::MAX),
-            })
-            .into(),
-            Lack::OpenNetwork { doctor: doctor() }.into(),
-        ]
-    }
-
-    /// What the refusal says a join lacked, none where it was refused for a name in use.
-    fn lack_of(refusal: &RefusedJoin) -> Option<Lack> {
+        let network = || doctor().network().clone();
         match refusal {
-            RefusedJoin::ForLackOf(lack) => Some(lack.clone()),
-            RefusedJoin::NameInUse(_) => None,
+            RefusedJoin::NameInUse(in_use) => Some(match in_use {
+                NameInUse::Here(KeySource::NotHanded) => NameInUse::Here(KeySource::Handed).into(),
+                NameInUse::Here(KeySource::Handed) => {
+                    NameInUse::WithoutAMember { name: anna() }.into()
+                }
+                NameInUse::WithoutAMember { .. } => NameInUse::AtTheKeeper { told: told() }.into(),
+                NameInUse::AtTheKeeper { .. } => KeptOut::KeyInvalid(HandedKeyInvalid).into(),
+            }),
+            RefusedJoin::ForLackOf(Lack::Network(cause)) => Some(match cause {
+                KeptOut::KeyInvalid(_) => KeptOut::NoNetwork { cause: told() }.into(),
+                KeptOut::NoNetwork { .. } => KeptOut::NetworkRefused { told: told() }.into(),
+                KeptOut::NetworkRefused { .. } => KeptOut::NetworkHeld { told: told() }.into(),
+                KeptOut::NetworkHeld { .. } => {
+                    KeptOut::KeeperFailed(KeeperFailure::of_a_late_network()).into()
+                }
+                KeptOut::KeeperFailed(_) => KeptOut::CannotJoin { cause: told() }.into(),
+                KeptOut::CannotJoin { .. } => {
+                    KeyNotHad::KeeperFailed(KeeperFailure::of_a_late_network()).into()
+                }
+            }),
+            RefusedJoin::ForLackOf(Lack::Key(not_had)) => Some(match not_had {
+                KeyNotHad::KeeperFailed(_) | KeyNotHad::LockNotMade(_) => NoMember::NameUnknown {
+                    name: anna(),
+                    near: Vec::new(),
+                }
+                .into(),
+            }),
+            RefusedJoin::ForLackOf(Lack::Member(none)) => Some(match none {
+                NoMember::NameUnknown { .. } => {
+                    NoMember::RefusedByTheKeeper { told: told() }.into()
+                }
+                NoMember::RefusedByTheKeeper { .. } => {
+                    NoMember::CardInvalid { doctor: doctor() }.into()
+                }
+                NoMember::CardInvalid { .. } => NoMember::NotMade { reason: told() }.into(),
+                NoMember::NotMade { .. } => NoMember::SidecarInvalid { doctor: doctor() }.into(),
+                NoMember::SidecarInvalid { .. } | NoMember::CardsOutOfReach { .. } => {
+                    Lack::Port(PortNotHad::HeldByAnother {
+                        network: network(),
+                        held: HeldPort(NonZeroU16::MAX),
+                    })
+                    .into()
+                }
+            }),
+            RefusedJoin::ForLackOf(Lack::Port(PortNotHad::HeldByAnother { .. })) => Some(
+                Lack::Port(PortNotHad::NotLetGo {
+                    network: network(),
+                    port: PortNotLetGo(NonZeroU16::MAX),
+                })
+                .into(),
+            ),
+            RefusedJoin::ForLackOf(Lack::Port(PortNotHad::NotLetGo { .. })) => {
+                Some(Lack::OpenNetwork { doctor: doctor() }.into())
+            }
+            RefusedJoin::ForLackOf(Lack::OpenNetwork { .. }) => None,
         }
     }
 
@@ -590,99 +614,27 @@ mod tests {
         Membership::refused_with(&told.err().unwrap_or(ErrorCode::NotJoined))
     }
 
+    /// Beside the standing itself, since no start of a server meets some of the causes: one that a call alone meets, as it makes a member (`WithoutAMember`, `NotMade`) or comes after a join that let its port go (`NotLetGo`), and one that keeps the process out before it has a standing (`KeyInvalid`, `NoNetwork`, `CannotJoin`); a lock that cannot be made and cards out of reach are met at the server alone, since a disk makes their cause.
     #[tokio::test]
-    async fn the_server_says_point_2_a_client_is_told_of_every_join_that_a_call_was_refused_as_the_next_call_is()
+    async fn the_server_says_point_11_a_start_refused_for_any_cause_is_told_to_a_client_as_the_first_call_is_whatever_later_ones_are()
      {
-        for refusal in refusals() {
-            let standing = StandingBeforeAJoin::under(None);
-            standing.a_call_was_refused(lack_of(&refusal));
-
-            for _call in 0..2 {
-                let told_to_a_client = standing.membership();
-
-                assert_eq!(
-                    told_to_a_client,
-                    told_to_a_call(&standing).await,
-                    "{refusal}"
-                );
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn the_server_says_point_11_a_client_is_told_of_every_join_at_the_start_that_was_refused_as_the_first_call_is_whatever_later_ones_are()
-     {
-        for refusal in refusals() {
+        let first: RefusedJoin = NameInUse::Here(KeySource::NotHanded).into();
+        for refusal in iter::successors(Some(first), next_cause) {
             let standing = StandingBeforeAJoin::under(Some(anna()));
             standing.refused(Some(refusal.clone()));
 
             let before_any_call = standing.membership();
             let first_told = told_to_a_call(&standing).await;
             let past_the_first = standing.membership();
-            let told_later = told_to_a_call(&standing).await;
+            told_to_a_call(&standing).await;
             let past_a_later_one = standing.membership();
 
+            assert_ne!(first_told, Membership::refused_with(&ErrorCode::NotJoined));
             assert_eq!(
                 [before_any_call, past_the_first, past_a_later_one],
                 [(); 3].map(|()| first_told.clone()),
                 "{refusal}"
             );
-            let is_told_once = matches!(refusal, RefusedJoin::NameInUse(_));
-            assert_eq!(told_later != first_told, is_told_once, "{refusal}");
         }
-    }
-
-    #[tokio::test]
-    async fn the_server_says_point_11_a_name_in_use_at_the_start_is_told_to_a_client_past_a_join_that_a_call_was_refused_only_while_the_agent_does_not_know_it()
-     {
-        for is_told in [false, true] {
-            let standing = StandingBeforeAJoin::under(Some(anna()));
-            standing.refused(Some(NameInUse::Here(KeySource::NotHanded).into()));
-            if is_told {
-                told_to_a_call(&standing).await;
-            }
-
-            standing.a_call_was_refused(None);
-
-            let told_to_a_client = standing.membership();
-            assert_eq!(
-                told_to_a_client,
-                told_to_a_call(&standing).await,
-                "{is_told}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_server_says_point_2_a_join_called_for_again_is_told_in_the_words_of_a_call_and_not_as_one_at_the_start()
-     {
-        let standing = StandingBeforeAJoin::under(None);
-        standing.a_call_was_refused(Some(Lack::Network(KeptOut::NetworkRefused {
-            told: TOLD.to_owned(),
-        })));
-
-        standing.a_call_has(Got::Network, &anna());
-
-        assert_eq!(
-            standing.membership(),
-            Membership::refused_with(&ErrorCode::JoiningAgain { name: anna() })
-        );
-    }
-
-    #[test]
-    fn the_server_says_point_2_a_join_at_the_start_is_told_as_joining_whatever_its_last_look_met() {
-        let standing = StandingBeforeAJoin::under(Some(anna()));
-        let before_any_look = standing.membership();
-
-        for met in refusals().iter().filter_map(MayPass::of) {
-            standing.look_met(met.clone());
-
-            assert_eq!(
-                standing.membership(),
-                Membership::joining(&anna()),
-                "{met:?}"
-            );
-        }
-        assert_eq!(before_any_look, Membership::joining(&anna()));
     }
 }

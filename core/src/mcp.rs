@@ -2385,6 +2385,11 @@ pub mod tests {
     const WAKE_ASKED_WITHIN: Duration = Duration::from_secs(10);
     const SPEC_CALL_WAITS_FOR: Duration = Duration::from_secs(10);
     const EXECUTABLE_MODE: u32 = 0o700;
+    /// The permission bits of a directory that its user may not enter, and of one that it may again.
+    const CLOSED_MODE: u32 = 0o000;
+    const OPEN_MODE: u32 = 0o700;
+    /// A status with which a keeper neither refuses nor says that a key is held.
+    const FAILED_STATUS: u8 = 7;
     const CLAIMED: &str = "process.claimed";
     const JOIN_AT_START_REFUSED: &str = "process.join_at_start_refused";
     /// A step of the clock that makes every later wake of a test its own.
@@ -4557,6 +4562,22 @@ pub mod tests {
         asked
     }
 
+    /// Moves the clock of a server that asks its keeper again and again, from its first pause until it asks no more.
+    async fn moved_to_the_end_of_the_asking_of_a_keeper(clock: &StandingClockTellingAsks) {
+        clock
+            .wake_asked_a_span_past_a_reading("the first pause", KEEPER_ASKED_AGAIN_AFTER)
+            .await;
+        clock
+            .standing
+            .move_forward(ASKS_FOR_A_NAME_FOR.saturating_sub(KEEPER_ASKED_AGAIN_AFTER));
+        clock
+            .moved_to_the_wake_asked_a_span_past_a_reading(
+                "the last pause",
+                KEEPER_ASKED_AGAIN_AFTER,
+            )
+            .await;
+    }
+
     #[tokio::test]
     async fn the_program_keeps_no_identity_file_point_3_a_network_late_for_30_seconds_is_asked_for_no_more_and_told_to_every_call_until_a_join_gets_it()
      {
@@ -4579,18 +4600,7 @@ pub mod tests {
         let mut client = start_server_from(start, effects);
         client.initialize().await;
 
-        clock
-            .wake_asked_a_span_past_a_reading("the first pause", KEEPER_ASKED_AGAIN_AFTER)
-            .await;
-        clock
-            .standing
-            .move_forward(ASKS_FOR_A_NAME_FOR.saturating_sub(KEEPER_ASKED_AGAIN_AFTER));
-        clock
-            .moved_to_the_wake_asked_a_span_past_a_reading(
-                "the last pause",
-                KEEPER_ASKED_AGAIN_AFTER,
-            )
-            .await;
+        moved_to_the_end_of_the_asking_of_a_keeper(&clock).await;
         let answers = answers_of_the_tools_that_need_a_name(&mut client).await;
         let asked_at_the_start = asked.load(Ordering::Relaxed);
         let (joined, ()) = tokio::join!(
@@ -4896,6 +4906,10 @@ pub mod tests {
             told_that_no_member_is_kept("ami", " Near it is: amy.")
         );
         assert_eq!(answers, told_by_every_tool_that_needs_a_name(&refused));
+        assert_eq!(
+            whose_at(&machine, FIRST_PROCESS_ID).await,
+            line_of(&refused)
+        );
     }
 
     #[tokio::test]
@@ -4986,9 +5000,11 @@ pub mod tests {
 
         moved_through_one_claim_pause(&clock).await;
         let told_before = client.answer("peers", json!({})).await;
+        let look_before = whose_at(machine, FIRST_PROCESS_ID).await;
         drop(held);
         moved_through_one_claim_pause(&clock).await;
         gate.asked().await;
+        let look_after = whose_at(machine, FIRST_PROCESS_ID).await;
         let told_after = told_by_a_call(
             &mut client,
             "peers",
@@ -4998,6 +5014,8 @@ pub mod tests {
 
         assert_eq!(told_before, refused);
         assert_eq!(told_after, told_that_it_is_joining_as("amy"));
+        assert_eq!(look_before, line_of(&refused));
+        assert_eq!(look_after, line_of(&told_after));
         refused
     }
 
@@ -5235,10 +5253,16 @@ pub mod tests {
             client.answer("join", json!({ "name": "amy" })),
             clock.standing.moved_through_the_claim_pauses(),
         );
+        let look_before = whose_at(&machine, FIRST_PROCESS_ID).await;
         let answers = answers_of_the_tools_that_need_a_name(&mut client).await;
+        let look_after = whose_at(&machine, FIRST_PROCESS_ID).await;
 
         assert_eq!(in_use["code"], json!("name_in_use"), "{in_use}");
         assert_eq!(answers, told_once_that_the_start_gave_amy_up());
+        assert_eq!(
+            [look_before, look_after],
+            [(); 2].map(|()| line_of(&told_that_the_start_gave_amy_up()))
+        );
     }
 
     #[tokio::test]
@@ -5280,11 +5304,13 @@ pub mod tests {
         gate.asked().await;
 
         let answers = answers_of_the_tools_that_need_a_name(&mut client).await;
+        let look = whose_at(&machine, FIRST_PROCESS_ID).await;
 
         assert_eq!(
             answers,
             told_by_every_tool_that_needs_a_name(&told_to_join_first())
         );
+        assert_eq!(look, line_of(&told_to_join_first()));
     }
 
     #[tokio::test]
@@ -5676,6 +5702,339 @@ pub mod tests {
         serde_json::from_str(&told).unwrap()
     }
 
+    /// The line of a client that looks at a server which the refusal keeps from joining.
+    fn line_of(refusal: &Value) -> Value {
+        json!({ "not_joined": refusal["message"], "network": NETWORK, "attached": false })
+    }
+
+    /// The line of a client that looks at the first server of the machine once its start asks for no name any longer.
+    async fn whose_once_refused(machine: &Machine) -> Value {
+        answered_within(RESPONSE_WAIT, "refusal of the join at the start", async {
+            loop {
+                let told = whose_at(machine, FIRST_PROCESS_ID).await;
+                if told.get("joining").is_none() {
+                    return told;
+                }
+            }
+        })
+        .await
+        .or_fail_the_test()
+    }
+
+    /// A start as amy that ends without the name.
+    struct RefusedStart {
+        tag: &'static str,
+        /// What the sentence of its cause holds.
+        told_by: &'static str,
+        /// Whether the start asks its keeper again for as long as it asks for a name in use.
+        is_asked_again: bool,
+        /// Whether the tools tell it once and then to join first.
+        is_told_once: bool,
+        start: fn(&Machine, ServerPlan) -> (SessionStart, ServerEffects),
+    }
+
+    /// A start of the plan at a keeper that ends so when it is asked for a key.
+    fn start_at_a_keeper_that_ends(
+        machine: &Machine,
+        plan: ServerPlan,
+        sentence: &str,
+        status: u8,
+    ) -> (SessionStart, ServerEffects) {
+        let (mut start, effects) = start_of(machine, plan);
+        start.keys =
+            machine.keys_at_a_keeper_that_does(&format!("echo '{sentence}' >&2\nexit {status}"));
+        (start, effects)
+    }
+
+    /// A start of the plan whose network the cause keeps from it at every asking.
+    fn start_kept_from_its_network(
+        machine: &Machine,
+        plan: ServerPlan,
+        cause: KeptOut,
+    ) -> (SessionStart, ServerEffects) {
+        let (mut start, effects) = start_of(machine, plan);
+        start.ask_for_the_network = Arc::new(move || Box::pin(ready(Err(cause.clone()))));
+        (start, effects)
+    }
+
+    /// A start of the plan as amy, who has a card here, whose first endpoint is not bound for the failure.
+    fn start_that_binds_nothing(
+        machine: &Machine,
+        plan: ServerPlan,
+        failure: EndpointNotBound,
+    ) -> (SessionStart, ServerEffects) {
+        machine.create_card("amy", AMY_SEED);
+        let bind_endpoint = bind_after_one_failure(failure, bind_alone());
+        start_of(
+            machine,
+            ServerPlan {
+                bind_endpoint,
+                ..plan
+            },
+        )
+    }
+
+    /// The cards directory of the machine's network.
+    fn cards_of(machine: &Machine) -> PathBuf {
+        machine
+            .directories()
+            .cards_directory(&NETWORK.parse().unwrap())
+    }
+
+    /// Every cause for which a start can end at once or at its keeper; a name in use here has a test of its own, and what no start meets stands at the test of every cause beside the standing itself.
+    const REFUSED_STARTS: [RefusedStart; 13] = [
+        RefusedStart {
+            tag: "row-held-at-the-keeper",
+            told_by: "did not: amy is held",
+            is_asked_again: true,
+            is_told_once: true,
+            start: |machine, plan| {
+                start_at_a_keeper_that_ends(
+                    machine,
+                    plan,
+                    "amy is held",
+                    crate::keeper::HELD_STATUS,
+                )
+            },
+        },
+        RefusedStart {
+            tag: "row-keeper-failed-at-the-key",
+            told_by: "failed at key",
+            is_asked_again: true,
+            is_told_once: false,
+            start: |machine, plan| start_at_a_keeper_that_ends(machine, plan, "", FAILED_STATUS),
+        },
+        RefusedStart {
+            tag: "row-refused-by-the-keeper",
+            told_by: "did not: amy is refused",
+            is_asked_again: false,
+            is_told_once: false,
+            start: |machine, plan| {
+                start_at_a_keeper_that_ends(
+                    machine,
+                    plan,
+                    "amy is refused",
+                    crate::keeper::REFUSED_STATUS,
+                )
+            },
+        },
+        RefusedStart {
+            tag: "row-network-failed",
+            told_by: TOLD_OF_A_LATE_NETWORK,
+            is_asked_again: true,
+            is_told_once: false,
+            start: |machine, plan| {
+                let late = KeptOut::KeeperFailed(KeeperFailure::of_a_late_network());
+                start_kept_from_its_network(machine, plan, late)
+            },
+        },
+        RefusedStart {
+            tag: "row-network-held",
+            told_by: "the network is held",
+            is_asked_again: true,
+            is_told_once: false,
+            start: |machine, plan| {
+                let told = "the network is held".to_owned();
+                start_kept_from_its_network(machine, plan, KeptOut::NetworkHeld { told })
+            },
+        },
+        RefusedStart {
+            tag: "row-network-refused",
+            told_by: "the network is refused",
+            is_asked_again: false,
+            is_told_once: false,
+            start: |machine, plan| {
+                let told = "the network is refused".to_owned();
+                start_kept_from_its_network(machine, plan, KeptOut::NetworkRefused { told })
+            },
+        },
+        RefusedStart {
+            tag: "row-name-unknown",
+            told_by: "No member named `amy` is kept.",
+            is_asked_again: false,
+            is_told_once: false,
+            start: start_of,
+        },
+        RefusedStart {
+            tag: "row-cards-closed",
+            told_by: "Permission denied",
+            is_asked_again: false,
+            is_told_once: false,
+            start: |machine, plan| {
+                machine.create_card("amy", AMY_SEED);
+                fs::set_permissions(cards_of(machine), fs::Permissions::from_mode(CLOSED_MODE))
+                    .unwrap();
+                start_of(machine, plan)
+            },
+        },
+        RefusedStart {
+            tag: "row-card-invalid",
+            told_by: "What is kept under that name cannot be used.",
+            is_asked_again: false,
+            is_told_once: false,
+            start: |machine, plan| {
+                machine.create_card("amy", AMY_SEED);
+                machine.write_card_text("amy", "no card");
+                start_of(machine, plan)
+            },
+        },
+        RefusedStart {
+            tag: "row-key-file-invalid",
+            told_by: "What is kept under that name cannot be used.",
+            is_asked_again: false,
+            is_told_once: false,
+            start: |machine, plan| {
+                machine.create_card("amy", AMY_SEED);
+                fs::write(machine.sidecar_path("amy"), "no key").unwrap();
+                start_of(machine, plan)
+            },
+        },
+        RefusedStart {
+            tag: "row-lock-not-made",
+            told_by: "This session did not join: cannot lock ",
+            is_asked_again: false,
+            is_told_once: false,
+            start: |machine, plan| {
+                machine.create_card("amy", AMY_SEED);
+                let locks = machine.directories();
+                fs::create_dir(locks.key_lock_file(&secret_key(AMY_SEED).public())).unwrap();
+                start_of(machine, plan)
+            },
+        },
+        RefusedStart {
+            tag: "row-port-held",
+            told_by: "another process holds UDP port ",
+            is_asked_again: false,
+            is_told_once: false,
+            start: |machine, plan| {
+                let held = EndpointNotBound::PortHeld(HeldPort(port_for_one_test()));
+                start_that_binds_nothing(machine, plan, held)
+            },
+        },
+        RefusedStart {
+            tag: "row-network-not-opened",
+            told_by: "This session could not join the network acme.",
+            is_asked_again: false,
+            is_told_once: false,
+            start: |machine, plan| start_that_binds_nothing(machine, plan, not_told_of_ipv6()),
+        },
+    ];
+
+    #[tokio::test]
+    async fn the_server_says_point_11_a_start_that_ended_without_the_name_is_told_to_every_look_past_what_its_tools_tell_whatever_it_met()
+     {
+        for refused in REFUSED_STARTS {
+            let tag = refused.tag;
+            let machine = Machine::new(tag);
+            let clock = StandingClockTellingAsks::standing_now();
+            let (start, effects) = (refused.start)(
+                &machine,
+                ServerPlan {
+                    name: Some("amy"),
+                    monotonic: clock.monotonic(),
+                    ..ServerPlan::alone(FIRST_PROCESS_ID)
+                },
+            );
+            let mut client = start_server_from(start, effects);
+            client.initialize().await;
+            if refused.is_asked_again {
+                clock
+                    .wake_asked_a_span_past_a_reading("the first pause", KEEPER_ASKED_AGAIN_AFTER)
+                    .await;
+                assert_eq!(
+                    whose_at(&machine, FIRST_PROCESS_ID).await,
+                    json!({ "joining": "amy", "network": NETWORK, "attached": false }),
+                    "{tag}"
+                );
+                moved_to_the_end_of_the_asking_of_a_keeper(&clock).await;
+            }
+
+            let before_any_tool = whose_once_refused(&machine).await;
+            let answers = answers_of_the_tools_that_need_a_name(&mut client).await;
+            let past_the_tools = whose_at(&machine, FIRST_PROCESS_ID).await;
+            let past_a_look = whose_at(&machine, FIRST_PROCESS_ID).await;
+            if cards_of(&machine).exists() {
+                fs::set_permissions(cards_of(&machine), fs::Permissions::from_mode(OPEN_MODE))
+                    .unwrap();
+            }
+
+            let mut told = told_by_every_tool_that_needs_a_name(&if refused.is_told_once {
+                told_to_join_first()
+            } else {
+                answers[0].clone()
+            });
+            told[0] = answers[0].clone();
+            assert!(
+                answers[0]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(refused.told_by),
+                "{tag}: {}",
+                answers[0]
+            );
+            assert_eq!(answers, told, "{tag}");
+            assert_eq!(
+                [before_any_tool, past_the_tools, past_a_look],
+                [(); 3].map(|()| line_of(&answers[0])),
+                "{tag}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_server_says_point_11_a_key_in_use_at_the_start_is_told_to_every_look_until_a_join_is_refused_for_it_too()
+     {
+        for (tag, keys, told_by) in [
+            (
+                "row-name-in-use",
+                PlannedKeys::CardFiles,
+                "Another running session has that name.",
+            ),
+            (
+                "row-handed-key-in-use",
+                PlannedKeys::Handed(AMY_SEED),
+                "Another running session here has the key that this one was handed",
+            ),
+        ] {
+            let machine = Machine::new(tag);
+            machine.create_card("amy", AMY_SEED);
+            let locks =
+                KeyLocks::in_runtime_directory(machine.directories(), Arc::new(wall_clock_ms));
+            let _held = locks.taken_here(AMY_SEED).await;
+            let clock = StandingClockTellingAsks::standing_now();
+            let mut client = start_server(
+                &machine,
+                ServerPlan {
+                    name: Some("amy"),
+                    keys,
+                    monotonic: clock.monotonic(),
+                    ..ServerPlan::alone(FIRST_PROCESS_ID)
+                },
+            );
+            client.initialize().await;
+            moved_to_the_end_of_the_asking(&clock).await;
+
+            let before_any_tool = whose_once_refused(&machine).await;
+            let told = client.answer("peers", json!({})).await;
+            let past_the_tools = whose_at(&machine, FIRST_PROCESS_ID).await;
+            let (in_use, ()) = tokio::join!(
+                client.answer("join", json!({ "name": "amy" })),
+                clock.standing.moved_through_the_claim_pauses(),
+            );
+            let past_the_join = whose_at(&machine, FIRST_PROCESS_ID).await;
+
+            let sentence = told["message"].as_str().unwrap();
+            assert!(sentence.contains(told_by), "{tag}: {told}");
+            assert_eq!(
+                [before_any_tool, past_the_tools],
+                [(); 2].map(|()| line_of(&told)),
+                "{tag}"
+            );
+            assert_eq!(in_use["code"], json!("name_in_use"), "{tag}: {in_use}");
+            assert_eq!(past_the_join, line_of(&told_to_join_first()), "{tag}");
+        }
+    }
+
     /// Without `serve`, which a server outlives only where its caller goes on past it.
     #[tokio::test]
     async fn the_server_says_point_2_a_client_that_follows_a_server_keeps_neither_it_nor_its_socket()
@@ -5717,6 +6076,34 @@ pub mod tests {
         assert_ne!(first, 0);
         assert_eq!(past_the_server, 0, "{told}");
         assert!(!socket.exists(), "{} stayed", socket.display());
+    }
+
+    #[tokio::test]
+    async fn the_server_says_point_2_a_first_join_refused_for_a_name_in_use_leaves_a_look_to_be_told_to_join_first()
+     {
+        let machine = Machine::new("row-first-in-use");
+        machine.create_card("amy", AMY_SEED);
+        let _held = machine.hold_card("amy", AMY_SEED).await;
+        let clock = StandingClockTellingAsks::standing_now();
+        let mut client = start_server(
+            &machine,
+            ServerPlan {
+                monotonic: clock.monotonic(),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        client.initialize().await;
+
+        let (in_use, ()) = tokio::join!(
+            client.answer("join", json!({ "name": "amy" })),
+            clock.standing.moved_through_the_claim_pauses(),
+        );
+
+        assert_eq!(in_use["code"], json!("name_in_use"), "{in_use}");
+        assert_eq!(
+            whose_at(&machine, FIRST_PROCESS_ID).await,
+            line_of(&told_to_join_first())
+        );
     }
 
     /// What a server with the keys, started under the name amy, tells by `peers`, then by `join`, and then a client that looks whose it is, where another member has that name.
@@ -5944,6 +6331,10 @@ pub mod tests {
         );
 
         assert_eq!(told, told_that_the_start_joins_as_amy());
+        assert_eq!(
+            whose_at(&machine, FIRST_PROCESS_ID).await,
+            json!({ "joining": "amy", "network": NETWORK, "attached": false })
+        );
     }
 
     #[tokio::test]
@@ -6739,19 +7130,26 @@ pub mod tests {
             .wake_asked_a_span_past_a_reading("the join's timeout", SPEC_JOIN_TIMEOUT)
             .await;
 
-        let (joined, ()) = tokio::join!(client.answer("join", json!({ "name": "bob" })), async {
+        let (joined, look) = tokio::join!(client.answer("join", json!({ "name": "bob" })), async {
+            const CLOSE: &str = "the close of the endpoint given up";
+            clock
+                .wake_asked_a_span_past_a_reading(CLOSE, CLOSE_WAIT_WITHOUT_A_CHOSEN_PORT)
+                .await;
+            let look = whose_at(&machine, FIRST_PROCESS_ID).await;
             clock
                 .moved_to_the_wake_asked_a_span_past_a_reading(
-                    "the close of the endpoint given up",
+                    CLOSE,
                     CLOSE_WAIT_WITHOUT_A_CHOSEN_PORT,
                 )
                 .await;
             for _join in 0..JOIN_TIMEOUTS_OF_THE_TWO_JOINS {
                 moved_through_the_join_timeout(&clock).await;
             }
+            look
         });
 
         assert_eq!(joined["joined"], json!("bob"), "{joined}");
+        assert_eq!(look, line_of(&told_to_join_first()));
     }
 
     #[tokio::test]
