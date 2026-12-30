@@ -40,8 +40,10 @@ function refusalOf(card) {
   }
 }
 
-/** The name of the network this server serves; one it was handed by an invitation alone has a name only where this machine keeps that network. */
-const network = process.env.ESTAFETTE_NETWORK || (process.env.ESTAFETTE_INVITATION ? process.env.STAND_IN_NETWORK_OF_THE_INVITATION : (process.env.STAND_IN_ONLY_NETWORK ?? "local"));
+/** The name of the network this server is handed for a join; one it is handed by an invitation alone has a name only where this machine keeps that network. */
+const handedNetwork = process.env.ESTAFETTE_NETWORK || (process.env.ESTAFETTE_INVITATION ? process.env.STAND_IN_NETWORK_OF_THE_INVITATION : (process.env.STAND_IN_ONLY_NETWORK ?? "local"));
+/** The network that the line names, which is none until a join was handed one, at the start under a name or at a call of `join`. */
+let network = handed.name === undefined ? undefined : handedNetwork;
 
 /** The line that says whose this server is. */
 function whoseLine() {
@@ -83,6 +85,7 @@ function end() {
 
 const orders = {
   join({ name, card, knownAs }) {
+    network = handedNetwork;
     const linked = card ?? handed.card;
     const message = linked === undefined ? undefined : refusalOf(linked);
     const answer = message === undefined ? { joined: knownAs ?? name } : { code: "card_refused", message };
