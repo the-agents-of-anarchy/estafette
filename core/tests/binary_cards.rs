@@ -679,10 +679,6 @@ const WORDS_FOR_A_SHELL: &[TypedBefore] = &[
         &["test-send", "acme", "ben", "turned \u{202e}around"],
         "ESTAFETTE_NETWORK=acme estafette-keeper run test-send ben '<body>'",
     ),
-    (
-        &["test-send", "ben", "--cards-dir"],
-        "ESTAFETTE_CARDS_DIR='<directory>' estafette-keeper run test-send '<name>' '<body>'",
-    ),
     #[cfg(feature = "relay")]
     (
         &["run-infrastructure", "acme", "0.0.0.0", "relay.example"],
@@ -715,6 +711,19 @@ fn binary_gives_a_word_of_an_old_line_again_as_a_shell_takes_it_of_the_program_k
             "{typed:?}"
         );
     }
+}
+
+#[test]
+fn binary_answers_the_flag_for_the_cards_without_a_directory_by_what_stands_for_each_word_of_the_program_keeps_no_identity_file_point_8()
+ {
+    let root = common::scratch_root(SCRATCH_PREFIX, "no_directory").unwrap();
+
+    let refused = run_binary(&root, &["test-send", "ben", "--cards-dir"]).unwrap();
+
+    assert_eq!(
+        sentence_of_the_refusal(&refused),
+        "no command of `estafette` takes `--cards-dir` any more, the keeper is told by a variable: `ESTAFETTE_CARDS_DIR='<directory>' estafette-keeper run test-send '<name>' '<body>'`\n"
+    );
 }
 
 /// Lines with a word that may be a key or a part of one, which is hidden, or that comes near to one, which is not.

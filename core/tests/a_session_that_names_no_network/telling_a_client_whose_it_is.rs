@@ -614,7 +614,7 @@ impl BenComesBack {
         }
     }
 
-    /// The next so many frames that the client is given, passing over what the session tells of its network meanwhile and failing in words that say so where the join as ben ends before what they tell of has come, as it may on a slow machine.
+    /// The next so many frames that the client is given, passing over every line that holds neither a message nor a name, and failing in words that say so where the join as ben ends before what they tell of has come, as it may on a slow machine.
     fn frames_before_the_join_ends<const COUNT: usize>(&mut self, awaited: &str) -> [Value; COUNT] {
         [(); COUNT].map(|()| {
             let told = told_in_time(
