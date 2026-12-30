@@ -43,7 +43,7 @@ pub const MESSAGE_FIELD: &str = "message";
 pub const FRAME_FIELD: &str = "frame";
 /// The key of a program's version on its `process.started` event, in the events file of the binary and of the bridge.
 pub const VERSION_FIELD: &str = "version";
-/// The unit the bounds of a trace are set and stated in.
+/// The unit the size bounds of a trace are set and stated in.
 const BYTES_PER_MEBIBYTE: u64 = 1_048_576;
 /// The size at which a trace file rolls over into its `.1` file.
 pub const TRACE_FILE_ROLLOVER_BYTES: u64 = 16 * BYTES_PER_MEBIBYTE;

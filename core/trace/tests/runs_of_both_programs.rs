@@ -51,6 +51,7 @@ mod observability {
     const FILLER_BYTES: usize = 65_536;
     const FILLER_FIELD: &str = "filler";
     const FILLER_LETTER: &str = "x";
+    const STOP_REPORTED_WITHIN: Duration = Duration::from_secs(10);
     const ONE_EVENT: &str = "process.clock_before_unix_epoch";
 
     /// A fresh scratch root for the test and the trace directory under its data home.
@@ -301,7 +302,10 @@ mod observability {
             &|path: &Path| fs::create_dir_all(path),
             RunId::from_random_bytes(RUN_BYTES),
             &TraceEffects::of_the_operating_system(frozen_clocks_at(NOW_MS)),
-            TraceBounds::SPEC,
+            TraceBounds {
+                drain: STOP_REPORTED_WITHIN,
+                ..TraceBounds::SPEC
+            },
         )
         .unwrap();
         let files = [run.open_events().unwrap(), run.open_raw().unwrap()];
