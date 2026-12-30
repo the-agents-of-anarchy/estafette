@@ -179,6 +179,10 @@ const FILE_NOT_WRITTEN_EVENT: &str = "inbox.file_not_written";
 const BYTES_FIELD: &str = "bytes";
 /// The field of an events line telling how many milliseconds a request took (point 13).
 const ELAPSED_FIELD: &str = "elapsed_ms";
+/// The field of an events line telling by which way a request went (point 13).
+const WAY_FIELD: &str = "way";
+/// The way of a request that no relay carried, as an events line names it.
+const DIRECT_WAY: &str = "direct";
 /// The field of an events line telling that a request bears the id of an earlier one (point 13).
 const SECOND_TRY_FIELD: &str = "second_try";
 /// The longest a member takes to write an event of a request that has ended: chosen, not measured.
@@ -351,6 +355,7 @@ fn a_file_goes_to_a_member_points_3_to_6_what_is_no_file_to_send_is_refused_by_i
         "too-large",
         &vec![0; usize::try_from(SPEC_FILE_LIMIT_BYTES).unwrap() + 1],
     );
+    let far_too_large = met.file_of("far-too-large", &vec![0; 3_000_000]);
     let pipe = root.join("pipe");
     assert!(
         Command::new("mkfifo")
@@ -395,14 +400,12 @@ fn a_file_goes_to_a_member_points_3_to_6_what_is_no_file_to_send_is_refused_by_i
         );
         cases.push((path, "bad_request", told));
     }
-    cases.push((
-        shown(&too_large),
-        "too_large",
-        format!(
-            "{} holds 1048577 bytes, over the limit of 1048576. Send it in parts.",
-            too_large.display()
-        ),
-    ));
+    for (path, bytes) in [(&too_large, 1_048_577), (&far_too_large, 3_000_000)] {
+        let path = shown(path);
+        let told =
+            format!("{path} holds {bytes} bytes, over the limit of 1048576. Send it in parts.");
+        cases.push((path, "too_large", told));
+    }
 
     for (path, code, told) in cases {
         assert_eq!(
@@ -786,6 +789,7 @@ fn a_file_goes_to_a_member_points_9_and_13_a_file_whose_answer_was_cut_goes_once
             line.value(PEER_FIELD),
             Some(&json!(short_id_text(&carol.key)))
         );
+        assert_eq!(line.value(WAY_FIELD), Some(&json!(DIRECT_WAY)));
     }
     assert_eq!(tries[0].value(SECOND_TRY_FIELD), None);
     assert_eq!(tries[0].value(OUTCOME_FIELD), Some(&json!("failed")));
@@ -837,7 +841,7 @@ fn a_file_goes_to_a_member_points_10_13_and_15_both_ends_tell_a_file_as_they_tel
                 (MESSAGE_FIELD.to_owned(), id.clone()),
                 (BYTES_FIELD.to_owned(), json!(bytes)),
                 (PEER_FIELD.to_owned(), json!(peer)),
-                ("way".to_owned(), json!("direct")),
+                (WAY_FIELD.to_owned(), json!(DIRECT_WAY)),
                 (OUTCOME_FIELD.to_owned(), json!(outcome)),
             ]
         };
