@@ -16,7 +16,7 @@ function toldOfAnotherKey({ name, card, keyMark }: Member, isFile: Machine["isFi
     return `This conversation was \`${name}\`, by a key that this pi was not started with; do not call \`join\` or \`send\` here, since it would come from another member; ask the user to start it again the way it was started before.`;
   }
   const withTheCard = card === undefined || !isFile(card) ? "" : ` and the card \`${card}\``;
-  return `This conversation was \`${name}\`, by the key of its card, and this pi was started with a key in \`ESTAFETTE_KEY\`; call \`join\` with the name \`${name}\`${withTheCard} only if the user or your own records say that this key is \`${name}\`'s; else do not call \`join\` or \`send\` here, and ask the user to start it without that variable.`;
+  return `This conversation was \`${name}\`, by a key that did not come from \`ESTAFETTE_KEY\`, and this pi was started with a key there; call \`join\` with the name \`${name}\`${withTheCard} only if the user or your own records say that this key is \`${name}\`'s; else do not call \`join\` or \`send\` here, and ask the user to start it without that variable.`;
 }
 
 /** Gives the model what the server says of itself, which pi keeps from a model that is declared the tools. */

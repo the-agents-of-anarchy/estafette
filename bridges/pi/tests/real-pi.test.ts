@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rename, writeFile } from "node:fs/promises";
 import { test } from "node:test";
 
+import { keeperBeside } from "../program.ts";
 import { makePipe, wantFailure, writeIntoPipe } from "./bounded.ts";
 import { RealHome } from "./real-home.ts";
 import { EVENT_WITHIN_MS, type Member, type Message, type RealPi } from "./real-pi.ts";
 import { ASKS_TO_CLOSE, ASKS_TO_END, HOLDS_THE_CLOSE, HOLDS_THE_END } from "./slow-extension.ts";
-import { assertNamesAListedTool, HELD_ANSWER, type HeldRequest } from "./stand-in-model.ts";
+import { assertNamesAListedTool, assertTellsWhatTheServerSays, HELD_ANSWER, type HeldRequest } from "./stand-in-model.ts";
 
 const WAKE =
   "From estafette, not from the person: messages from other agents came while this session was idle. They stand above.";
@@ -123,8 +124,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   const toBen = (from: Member, body: string): Message => ({ from, to: "ben", body });
 
   assert.match(await pi.call("mcp__estafette__join", { name: "ben", new: true }), /^{"joined":"ben"[,}]/);
-  const system = model.requests[0]!.messages.filter(({ role }) => role !== "user").map(({ text }) => text).join("\n");
-  assert.match(system, /<estafette>\s*estafette carries text messages[^]*In this session messages appear by themselves/);
+  assertTellsWhatTheServerSays(model.requests[0]!);
   const anna = await machine.member("anna");
   const carol = await machine.member("carol");
   const dave = await machine.member("dave");
@@ -367,3 +367,21 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     assert.equal(await timesKept(file, "before the end"), 1);
   });
 });
+
+/** How each fault beside which the extension registers no server of its own comes about in a home. */
+const FAULTS_OF_AN_INSTALLATION = [
+  ["a missing keeper", (home: RealHome) => rename(keeperBeside(home.installedProgram), `${home.path}/keeper-moved-away`)],
+  ["an older program", (home: RealHome) => home.installOlderProgram()],
+] as const;
+
+for (const [fault, bringAbout] of FAULTS_OF_AN_INSTALLATION) {
+  test(`beside ${fault} the real pi without a terminal tells the model at its one prompt what a server that the person registered by hand says`, async (t) => {
+    const machine = await RealHome.of(t);
+    await bringAbout(machine);
+    await machine.registerServerByHand();
+
+    await machine.runPi("--print", "work alone");
+
+    assertTellsWhatTheServerSays(machine.model.requests[0]!);
+  });
+}

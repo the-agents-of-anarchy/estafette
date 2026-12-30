@@ -216,6 +216,11 @@ export class StandInPi {
     await this.fire("tool_result", { toolName, input, content: [{ type: "text", text: answer }], isError });
   }
 
+  /** The words pi shows a person beside a command. */
+  descriptionOf(command: string): string | undefined {
+    return this.#commands.get(command)?.description;
+  }
+
   /** Runs a command as a person types it. */
   async type(command: string): Promise<void> {
     await this.#commands.get(command)?.handler("", this.#context);

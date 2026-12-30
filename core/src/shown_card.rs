@@ -24,6 +24,12 @@ use crate::waited_reading::{not_read_in_time, read_in_time};
 pub(crate) const CARD_FIELD: &str = "card";
 /// The field of the public mapping that holds when a card was last changed.
 pub(crate) const WRITTEN_FIELD: &str = "written";
+/// The most members met on one network whose cards are remembered, by a session while it runs and by a keeper past its end, the longest silent being forgotten first.
+pub const MOST_MEMBERS_REMEMBERED: usize = 200;
+/// How long the line of a member that a keeper keeps may be without its end.
+pub const LONGEST_KEPT_LINE_BYTES: usize = 8 * 1024;
+/// How such a line begins, the blank space before it apart, so that a line of anything but an object tells of no member.
+pub const KEPT_LINE_START: &str = "{";
 /// How the name of a card's file ends.
 const CARD_FILE_NAME_ENDING: &str = "card.md";
 /// The most bytes read of a card's file, a larger one being refused by its size, since any card has room for far fewer.

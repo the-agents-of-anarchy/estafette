@@ -22,7 +22,7 @@ use crate::child_command::command_without_the_member_key;
 pub const POLL_INTERVAL: Duration = Duration::from_millis(2000);
 /// How many looks go by for each one that asks for every process, so that a server that one look took for a stranger, or whose socket is not in the runtime directory, is found within a minute.
 const LOOKS_FOR_EACH_WHOLE_ONE: u32 = 30;
-const BINARY_EXECUTABLE_NAME: &str = "estafette";
+pub(crate) const BINARY_EXECUTABLE_NAME: &str = "estafette";
 const MCP_MODE_ARGUMENT: &str = "mcp";
 const RUNTIME_DIRECTORY_PREFIX: &str = "estafette-";
 const SOCKET_FILE_SUFFIX: &str = ".sock";

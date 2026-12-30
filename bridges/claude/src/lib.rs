@@ -1,7 +1,6 @@
 #[cfg(test)]
 #[path = "../../../core/tests/common/bounded_command.rs"]
 mod bounded_command;
-#[cfg(any(target_os = "macos", test))]
 mod child_command;
 mod closing_tag;
 pub mod discover;
@@ -12,6 +11,7 @@ pub mod dropped_frames;
 mod fresh_directory;
 pub mod inbox_client;
 pub mod inject;
+pub mod keeper;
 pub mod owned_entry;
 pub mod peer_process;
 mod ratelimit;

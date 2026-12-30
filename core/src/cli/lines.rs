@@ -1,4 +1,5 @@
 use crate::handle::Handle;
+use crate::program::Program;
 
 const FIELD_SEPARATOR: char = '\t';
 const LINE_END: &str = "\n";
@@ -6,9 +7,9 @@ const LINE_END: &str = "\n";
 pub(super) const HOST_LINE_PLACEHOLDER: &str = "<host address line>";
 
 /// The command that adds a host to the network's file by the line the host prints.
-pub(super) fn add_host_command(network: &Handle) -> String {
+pub(super) fn add_host_command(program: Program, network: &Handle) -> String {
     format!(
-        "estafette network add-host {} '{HOST_LINE_PLACEHOLDER}'",
+        "{program} network add-host {} '{HOST_LINE_PLACEHOLDER}'",
         network.as_str()
     )
 }

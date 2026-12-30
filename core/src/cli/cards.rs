@@ -13,7 +13,7 @@ use estafette_private_entry::{
     ITSELF_FROM_INSIDE, OWNER_ONLY_FILE_MODE, is_directory_open_beyond_its_owner,
     is_unsafe_directory,
 };
-use estafette_trace::{MEMBER_KEY_PREFIX, Variable, require_path_without_a_secret_line};
+use estafette_trace::{Variable, require_path_without_a_secret_line};
 use iroh::PublicKey;
 
 use crate::card::{Card, CardInvalid, CardUnusable};
@@ -26,7 +26,8 @@ use crate::dirs::{
 use crate::errors::CardsKeptAway;
 use crate::event::ExitStatus;
 use crate::handle::{Handle, HandleError};
-use crate::keys::{HEX_CHARS_PER_KEY, generate_secret_key, render_public_key};
+use crate::keys::{generate_secret_key, render_public_key};
+use crate::program::{Program, ToldByAProgram};
 use crate::session_keys::HandedKey;
 use crate::sidecar::{
     CARD_FILE_MODE, CreationError, InvalidSidecar, SEED_BYTES, SIDECAR_READ_LIMIT_BYTES,
@@ -60,7 +61,8 @@ fn create_card_long_about() -> String {
 /// The long help of the make-key command.
 fn make_key_long_about() -> String {
     format!(
-        "{MAKE_KEY_ABOUT}.\nThe key is one line on standard output, `{MEMBER_KEY_PREFIX}` and {HEX_CHARS_PER_KEY} hexadecimal digits; no file is read or written."
+        "{MAKE_KEY_ABOUT}.\nThe key is one line on standard output, {}; no file is read or written.",
+        HandedKey::text_in_words()
     )
 }
 
@@ -178,12 +180,13 @@ impl CardFailure {
     /// The cards kept away by this failure to make one, none where no directory's disk or modes are at fault.
     pub(crate) fn kept_away(
         &self,
+        program: Program,
         directories: &Directories,
         filesystem: &(impl FileTextReader + ?Sized),
     ) -> Option<CardsKeptAway> {
         let (directory, source) = self.directory_that_takes_no_card()?;
         Some(CardsKeptAway::of(
-            self.to_string(),
+            self.told_by(program).to_string(),
             directory,
             source,
             directories,
@@ -194,11 +197,15 @@ impl CardFailure {
     /// The refusal to make a card, with the act that ends it where a directory's disk or modes are at fault.
     pub(crate) fn with_its_act(
         &self,
+        program: Program,
         directories: &Directories,
         filesystem: &(impl FileTextReader + ?Sized),
     ) -> String {
-        self.kept_away(directories, filesystem)
-            .map_or_else(|| self.to_string(), |kept_away| kept_away.to_string())
+        self.kept_away(program, directories, filesystem)
+            .map_or_else(
+                || self.told_by(program).to_string(),
+                |kept_away| kept_away.to_string(),
+            )
     }
 
     /// Whether the failure names the `chmod` that ends it.
@@ -207,11 +214,11 @@ impl CardFailure {
     }
 }
 
-impl fmt::Display for CardFailure {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl ToldByAProgram for CardFailure {
+    fn tell(&self, program: Program, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Directories(error) => error.fmt(formatter),
-            Self::Sidecar(error) => error.fmt(formatter),
+            Self::Directories(error) => write!(formatter, "{error}"),
+            Self::Sidecar(error) => error.tell(program, formatter),
             Self::CardsDirectoryUncreatable { path, source } => {
                 write!(formatter, "cannot create {}: {source}", path.display())
             }
@@ -260,6 +267,17 @@ impl CardFailure {
     pub(crate) const fn is_of_an_existing_card(&self) -> bool {
         matches!(self, Self::Sidecar(CreationError::AlreadyExists { .. }))
     }
+
+    /// Whether the card was refused because another holder keeps the lock of the key file that stands without it.
+    pub(crate) const fn is_of_a_held_key(&self) -> bool {
+        matches!(
+            self,
+            Self::Sidecar(CreationError::StandingKeyUnusable {
+                refusal: SidecarError::CardHeld,
+                ..
+            })
+        )
+    }
 }
 
 /// A card command that could not run, stated for whoever ran it.
@@ -285,13 +303,11 @@ impl CardCommandError {
     }
 }
 
-impl fmt::Display for CardCommandError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
+impl ToldByAProgram for CardCommandError {
+    fn tell(&self, program: Program, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.tell(program, formatter)
     }
 }
-
-impl std::error::Error for CardCommandError {}
 
 /// The reads the card registry listing performs, supplied by the composition root.
 pub trait CardRegistryReader: FileTextReader {
@@ -388,10 +404,30 @@ fn refuse_a_second_name(
 /// The command that makes the name's card in the network, followed by the option that names its cards directory.
 fn create_card_call(network: &Handle, name: &Handle, cards_directory_option: &str) -> String {
     format!(
-        "estafette create-card {} {}{cards_directory_option}",
+        "{} create-card {} {}{cards_directory_option}",
+        Program::Estafette,
         network.as_str(),
         name.as_str()
     )
+}
+
+/// The command of the program that makes the name's card in the network, or completes it, in the cards directory of this run.
+pub(super) fn card_making_command(
+    program: Program,
+    directories: &Directories,
+    network: &Handle,
+    name: &Handle,
+) -> String {
+    match program {
+        Program::Estafette => {
+            create_card_call(network, name, &directories.cards_directory_option())
+        }
+        Program::Keeper => format!(
+            "{}{program} create {}",
+            directories.settings_for_the_keeper(network),
+            name.as_str()
+        ),
+    }
 }
 
 /// Establishes the directories of this program, offering the cards directory override.
@@ -413,6 +449,7 @@ pub type SeedSource = Arc<dyn Fn(&mut [u8; SEED_BYTES]) + Send + Sync>;
 
 /// What is wrong with the card's key file, which the caller names before it, with the act that ends it where this program knows one.
 pub(super) fn key_file_refusal(
+    program: Program,
     problem: &SidecarError,
     directories: &Directories,
     network: &Handle,
@@ -427,15 +464,16 @@ pub(super) fn key_file_refusal(
             | InvalidSidecar::TooLongForAKey,
         )
         | SidecarError::CardHeld
-        | SidecarError::Io(_) => return problem.with_its_act(&key_file),
+        | SidecarError::Io(_) => return problem.with_its_act(program, &key_file),
         SidecarError::Invalid(InvalidSidecar::Missing) => format!("`{}`", card_file.display()),
         SidecarError::Invalid(
             InvalidSidecar::SeedNotThirtyTwoHexBytes | InvalidSidecar::PublicKeyDiffersFromCard,
         ) => format!("`{}` and `{}`", card_file.display(), key_file.display()),
     };
     format!(
-        "{problem}: restore it from your backup, or move {files_in_the_way} to another place and make the card anew with `{}`, which the others then see as a new member",
-        create_card_call(network, card, &directories.cards_directory_option())
+        "{}: restore it from your backup, or move {files_in_the_way} to another place and make the card anew with `{}`, which the others then see as a new member",
+        problem.told_by(program),
+        card_making_command(program, directories, network, card)
     )
 }
 
@@ -487,10 +525,52 @@ impl NeededDirectory {
     }
 }
 
-/// Where a new card is written: the directories it needs, the data directory where the cards stand beneath it, and its two files in the cards directory.
-pub(crate) struct CardPlace {
+/// The directories a card needs: the cards directory of its network, and the data directory where that stands beneath it.
+struct CardDirectories {
     data: Option<NeededDirectory>,
-    pub(crate) cards: NeededDirectory,
+    cards: NeededDirectory,
+}
+
+impl CardDirectories {
+    /// The directories of the network's cards, each made where the function says.
+    fn of(directories: &Directories, network: &Handle, made_at: impl Fn(&Path) -> PathBuf) -> Self {
+        let needed = |directory: &Path| NeededDirectory {
+            named: directory.to_path_buf(),
+            made_at: made_at(directory),
+        };
+        Self {
+            data: directories.data_directory_of_cards().map(needed),
+            cards: needed(&directories.cards_directory(network)),
+        }
+    }
+
+    /// Makes each that is missing.
+    fn make(&self, filesystem: &(impl DirectoryFilesystem + ?Sized)) -> Result<(), CardFailure> {
+        self.data
+            .iter()
+            .chain([&self.cards])
+            .try_for_each(|directory| directory.make(filesystem))
+    }
+}
+
+/// Makes the cards directory of the network as the making of a card does, and returns it.
+///
+/// # Errors
+///
+/// Fails when a directory cannot be created or is not private to the user.
+pub(crate) fn make_cards_directory(
+    directories: &Directories,
+    filesystem: &(impl DirectoryFilesystem + ?Sized),
+    network: &Handle,
+) -> Result<PathBuf, CardFailure> {
+    let needed = CardDirectories::of(directories, network, Path::to_path_buf);
+    needed.make(filesystem)?;
+    Ok(needed.cards.named)
+}
+
+/// Where a new card is written: the directories it needs, and its two files in the cards directory.
+pub(crate) struct CardPlace {
+    directories: CardDirectories,
     pub(crate) card_file: PathBuf,
     pub(crate) key_file: PathBuf,
 }
@@ -504,16 +584,16 @@ impl CardPlace {
         key_file: &Path,
         made_at: impl Fn(&Path) -> PathBuf,
     ) -> Self {
-        let needed = |directory: &Path| NeededDirectory {
-            named: directory.to_path_buf(),
-            made_at: made_at(directory),
-        };
         Self {
-            data: directories.data_directory_of_cards().map(needed),
-            cards: needed(&directories.cards_directory(network)),
             card_file: made_at(card_file),
             key_file: made_at(key_file),
+            directories: CardDirectories::of(directories, network, made_at),
         }
+    }
+
+    /// The cards directory.
+    pub(crate) const fn cards(&self) -> &NeededDirectory {
+        &self.directories.cards
     }
 }
 
@@ -528,12 +608,10 @@ pub(crate) fn write_new_card(
     name: &Handle,
     seed: [u8; SEED_BYTES],
 ) -> Result<PublicKey, CardFailure> {
-    for directory in place.data.iter().chain([&place.cards]) {
-        directory.make(filesystem)?;
-    }
+    place.directories.make(filesystem)?;
     create_card(&place.card_file, &place.key_file, name, seed).map_err(|failure| match failure {
         CreationError::Io(source) => CardFailure::CardUnwritable {
-            directory: place.cards.named.clone(),
+            directory: place.cards().named.clone(),
             source,
         },
         CreationError::AlreadyExists { .. } | CreationError::StandingKeyUnusable { .. } => {
@@ -542,24 +620,122 @@ pub(crate) fn write_new_card(
     })
 }
 
+/// The cards of a network: the lines of those that can be used, and a sentence on each that cannot.
+pub struct Listing {
+    /// The name and the public key of each usable card, one card a line, in card name order.
+    pub lines: String,
+    /// What is wrong with each other card and what to do, one card a line, in path order.
+    pub passed_over: String,
+}
+
+/// Lists the cards of the network, passing over each that cannot be used with what is wrong and what to do in the words of the program.
+///
+/// # Errors
+///
+/// Returns [`CardCommandError`] naming the directory that cannot be read.
+pub fn listing(
+    program: Program,
+    filesystem: &impl CardRegistryReader,
+    directories: &Directories,
+    network: &Handle,
+) -> Result<Listing, CardCommandError> {
+    let mut described =
+        described_cards(filesystem, directories, network).map_err(CardCommandError)?;
+    described.sort_by(|first, second| first.file.cmp(&second.file));
+    let mut lines_by_card_name = BTreeMap::new();
+    let mut passed_over = String::new();
+    for DescribedCard { file, description } in described {
+        match description {
+            Ok((name, line)) => {
+                lines_by_card_name.insert(name, line);
+            }
+            Err(fault) => passed_over.push_str(&tab_separated_line(&[&format!(
+                "not listed: {}: {}",
+                fault.told_by(program),
+                act_on_an_unusable_card(program, &fault, &file, filesystem, directories, network)
+            )])),
+        }
+    }
+    Ok(Listing {
+        lines: lines_by_card_name.into_values().collect(),
+        passed_over,
+    })
+}
+
+/// What a person does about the card file that cannot be used, by its fault.
+fn act_on_an_unusable_card(
+    program: Program,
+    fault: &CardFailure,
+    card_file: &Path,
+    filesystem: &impl CardRegistryReader,
+    directories: &Directories,
+    network: &Handle,
+) -> String {
+    let Ok(name) = card_name_of(card_file) else {
+        return String::from("give it the name of its member, or move it to another place");
+    };
+    let unread = if let CardFailure::Unreadable { source, .. } = fault {
+        Some(source.kind())
+    } else {
+        None
+    };
+    let mend = match unread {
+        Some(io::ErrorKind::NotFound) => "put back the file that this link leads to",
+        Some(io::ErrorKind::PermissionDenied) => "open it to your user",
+        Some(_) | None => "mend it",
+    };
+    let key_stands = filesystem
+        .path_exists(&directories.card_sidecar_file(network, &name))
+        .is_ok_and(|stands| stands);
+    format!(
+        "{mend}, or move it to another place and run `{}`, which {}",
+        card_making_command(program, directories, network, &name),
+        if key_stands {
+            "gives the key kept beside it a new card"
+        } else {
+            "makes a new member"
+        }
+    )
+}
+
 /// Returns one line per card of the network, in card name order.
 fn list_registry_cards(
     filesystem: &impl CardRegistryReader,
     directories: &Directories,
     network: &Handle,
 ) -> Result<String, CardFailure> {
-    let mut lines_by_card_name = BTreeMap::new();
+    let lines_by_card_name = described_cards(filesystem, directories, network)?
+        .into_iter()
+        .map(|card| card.description)
+        .collect::<Result<BTreeMap<_, _>, _>>()?;
+    Ok(lines_by_card_name.into_values().collect())
+}
+
+/// A card file with the name and the line of its card, or with what is wrong with it.
+struct DescribedCard {
+    file: PathBuf,
+    description: Result<(String, String), CardFailure>,
+}
+
+/// Each card file of the network, described by itself.
+fn described_cards(
+    filesystem: &impl CardRegistryReader,
+    directories: &Directories,
+    network: &Handle,
+) -> Result<Vec<DescribedCard>, CardFailure> {
     let card_files = card_files_of(filesystem, directories, network).map_err(|source| {
         CardFailure::Unreadable {
             path: directories.cards_directory(network),
             source,
         }
     })?;
-    for card_file in card_files {
-        let (name, line) = describe_card_file(filesystem, &card_file, network)?;
-        lines_by_card_name.insert(name, line);
-    }
-    Ok(lines_by_card_name.into_values().collect())
+    Ok(card_files
+        .into_iter()
+        .map(|file| DescribedCard {
+            description: describe_card_file(filesystem, &file, network),
+            file,
+        })
+        .collect())
 }
 
 /// Returns the card files of a network, none when its cards directory does not exist.
@@ -572,6 +748,33 @@ pub(crate) fn card_files_of(
     directories: &Directories,
     network: &Handle,
 ) -> io::Result<Vec<PathBuf>> {
+    files_of_cards(filesystem, directories, network, CARD_EXTENSION)
+}
+
+/// Returns the key files of a network that stand without a card file, usable or not, in path order, none when its cards directory does not exist.
+///
+/// # Errors
+///
+/// Fails when the directory exists and cannot be listed or entered, or a directory on the way to it cannot be entered.
+pub(crate) fn key_files_without_a_card_of(
+    filesystem: &(impl CardRegistryReader + ?Sized),
+    directories: &Directories,
+    network: &Handle,
+) -> io::Result<Vec<PathBuf>> {
+    let card_files = card_files_of(filesystem, directories, network)?;
+    let mut alone = files_of_cards(filesystem, directories, network, KEY_EXTENSION)?;
+    alone.retain(|key_file| !card_files.contains(&key_file.with_extension(CARD_EXTENSION)));
+    alone.sort();
+    Ok(alone)
+}
+
+/// Returns the files of a network's cards directory that have the extension, none when the directory does not exist.
+fn files_of_cards(
+    filesystem: &(impl CardRegistryReader + ?Sized),
+    directories: &Directories,
+    network: &Handle,
+    wanted: &str,
+) -> io::Result<Vec<PathBuf>> {
     let cards_directory = directories.cards_directory(network);
     let entries = match filesystem.read_directory(&cards_directory) {
         Ok(entries) => entries,
@@ -583,7 +786,7 @@ pub(crate) fn card_files_of(
         .into_iter()
         .filter(|path| {
             path.extension()
-                .is_some_and(|extension| extension == CARD_EXTENSION)
+                .is_some_and(|extension| extension == wanted)
         })
         .collect())
 }

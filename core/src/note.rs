@@ -27,13 +27,15 @@ pub enum Note {
     /// The others know this member by another name than the one it asked for.
     KnownByAnotherName { asked_for: Handle, known_as: String },
     /// Whom a session can meet whose network names no host.
-    NetworkWithoutAHost { reach: &'static str },
+    NetworkWithoutAHost { reach: String },
     /// No host answers a session that has met nobody.
     NoHostAnswers(NoHostAnswers),
     /// So many messages went before the inbox was read.
     MessagesWentUnread { count: NonZeroU64 },
     /// Fewer of the last messages are given than were asked for.
     FewerOfTheLast { asked_for: NonZeroU64, given: u64 },
+    /// Nobody keeps the member of this session.
+    AnotherMemberAfterARestart,
     /// This session has left the network to a later one of its key.
     Superseded,
 }
@@ -42,7 +44,7 @@ impl Note {
     /// Whether the note is whole sentences, each with its capital and its period, where it is else a part that others of one sentence can stand beside.
     const fn is_whole_sentences(&self) -> bool {
         match self {
-            Self::OwnCardRefused(_) | Self::Superseded => true,
+            Self::OwnCardRefused(_) | Self::AnotherMemberAfterARestart | Self::Superseded => true,
             Self::UnattachedMembers
             | Self::KnownByAnotherName { .. }
             | Self::NetworkWithoutAHost { .. }
@@ -78,6 +80,9 @@ impl fmt::Display for Note {
                 formatter,
                 "not all of the last {asked_for} could be given: these are the newest {given}"
             ),
+            Self::AnotherMemberAfterARestart => {
+                formatter.write_str("You will be another member after a restart.")
+            }
             Self::Superseded => ErrorCode::Superseded.fmt(formatter),
         }
     }
@@ -161,7 +166,7 @@ mod tests {
     use super::*;
     use crate::errors::tests::doctor_of_the_default_cards;
     use crate::mcp::tests::NOTE_WITHOUT_A_HOST;
-    use crate::session_keys::REACH_OF_A_HANDED_KEY_WITHOUT_A_HOST;
+    use crate::session_start::reach_of_a_handed_key_without_a_host;
     use crate::shown_card::CardFault;
 
     /// How many notes one answer of these tests holds at most: more than any tool gives.
@@ -179,7 +184,7 @@ mod tests {
                 known_as: "anna-2".to_owned(),
             }),
             Note::KnownByAnotherName { .. } => Some(Note::NetworkWithoutAHost {
-                reach: NOTE_WITHOUT_A_HOST,
+                reach: NOTE_WITHOUT_A_HOST.to_owned(),
             }),
             Note::NetworkWithoutAHost { .. } => Some(Note::NoHostAnswers(NoHostAnswers {
                 doctor: doctor_of_the_default_cards("acme"),
@@ -191,7 +196,8 @@ mod tests {
                 asked_for: MORE_THAN_ONE,
                 given: 1,
             }),
-            Note::FewerOfTheLast { .. } => Some(Note::Superseded),
+            Note::FewerOfTheLast { .. } => Some(Note::AnotherMemberAfterARestart),
+            Note::AnotherMemberAfterARestart => Some(Note::Superseded),
             Note::Superseded => None,
         }
     }
@@ -219,9 +225,16 @@ mod tests {
         ];
         std::iter::successors(Some(Note::UnattachedMembers), next_kind)
             .chain(faults.map(|fault| Note::OwnCardRefused(refusal_for(fault))))
-            .chain([Note::NetworkWithoutAHost {
-                reach: REACH_OF_A_HANDED_KEY_WITHOUT_A_HOST,
-            }])
+            .chain(
+                [
+                    reach_of_a_handed_key_without_a_host(),
+                    NOTE_WITHOUT_A_HOST.replace(
+                        "members kept with you",
+                        "sessions that ask the same keeper here",
+                    ),
+                ]
+                .map(|reach| Note::NetworkWithoutAHost { reach }),
+            )
             .collect()
     }
 

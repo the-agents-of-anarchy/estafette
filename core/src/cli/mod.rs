@@ -5,6 +5,7 @@ pub mod doctor;
 pub mod handed;
 pub mod host_setup;
 pub mod infra;
+pub mod keeper;
 mod lines;
 pub mod network;
 pub mod observer;

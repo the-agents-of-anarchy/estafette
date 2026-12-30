@@ -7,9 +7,10 @@ use iroh::SecretKey;
 use iroh_gossip::TopicId;
 use iroh_gossip::api::Event;
 
-use crate::local_network::{AMY, LocalNetwork, NETWORK};
-use crate::scratch_machine::KeptFilesPolicy;
+use crate::local_network::{AMY, LocalNetwork};
+use crate::real_keeper::real_keeper;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
+use crate::scratch_machine::{KeptFilesPolicy, asking};
 use crate::scripted_node::ScriptedNode;
 
 /// The flag of `estafette mcp` that names an address the member announces.
@@ -133,7 +134,8 @@ fn usage_error_of(network: &LocalNetwork, flags: &[&str]) -> String {
     let refused = network
         .machine()
         .member_command(0)
-        .args(["mcp", NETWORK])
+        .arg("mcp")
+        .args(asking(&real_keeper()))
         .args(flags)
         .output_within(COMMAND_ENDS_WITHIN)
         .unwrap();

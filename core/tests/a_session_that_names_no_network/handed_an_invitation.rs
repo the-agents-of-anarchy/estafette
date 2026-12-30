@@ -1,30 +1,30 @@
 //! The start of a session, the doctor and show-peers from the invitation in `ESTAFETTE_INVITATION`, decisions 1 to 7 of spec/session-from-what-it-is-handed.md, through the shipped binary.
 
-#[path = "../../src/secret_leak_forms.rs"]
-mod secret_leak_forms;
+use std::fs::TryLockError;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::process::Stdio;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use std::os::unix::fs::MetadataExt;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use secret_leak_forms::{SECRET_DEBUG_CASES, text_forms_of};
-
-use super::handed_its_key::KEY_BEGINNING;
+use super::handed_its_key::line_on;
 use super::*;
+use crate::inbox_socket::assert_takes_a_client;
+use crate::invitation_refusals::{
+    invitation_from_a_file, refusal_of_an_invitation_to_another_network,
+};
+use crate::no_key_handed::NO_KEY_HANDED_IN;
+use crate::secret_told::{
+    SECRET_DEBUG_CASES, assert_no_text_holds_the_secret, holds_a_part_of_the_secret, text_forms_of,
+};
+use crate::variables_with_another_rule::VARIABLES_WITH_ANOTHER_RULE;
 use estafette::config::COMMAND_LOCK_WAIT;
 use estafette::crypto::NetworkSecret;
 use estafette::invite::{INVITATION_PREFIX, render_invitation};
 use estafette::wire::{HostAddr, Invitation, Version, WirePublicKey, WireRelayUrl};
-use estafette_trace::{VARIABLES, Variable};
+use estafette_trace::{MEMBER_KEY_PREFIX, VARIABLES, Variable};
 use iroh::SecretKey;
 
-/// How each refusal that wants an invitation ends: with the line that hands it over.
-macro_rules! invitation_from_a_file {
-    () => {
-        ". `ESTAFETTE_INVITATION=\"$(cat <file>)\"` before the command puts it there from a file that only you can read; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine shows how to bring one here\n"
-    };
-}
-
-const INVITATION_VARIABLE: &str = "ESTAFETTE_INVITATION";
+const INVITATION_VARIABLE: &str = Variable::Invitation.name();
+const CARDS_VARIABLE: &str = Variable::CardsDirectory.name();
 const INVITED: &str = "handed";
 const NEW_HOST_DOMAIN: &str = "relay-three.example";
 const SECRET_SEED: u8 = 5;
@@ -40,6 +40,8 @@ const OWNER_ONLY_FILE_MODE: u32 = 0o600;
 const FAILED_CHECK_CODE: i32 = 3;
 /// The commands that serve the network of the invitation, by the same rules.
 const SERVING_COMMANDS: [&str; 3] = ["mcp", "doctor", "show-peers"];
+/// Those of them that a person types, which end where they are refused.
+const TYPED_COMMANDS: [&str; 2] = ["doctor", "show-peers"];
 /// A test message to a handle that nobody has, on the network of the invitation.
 const TEST_SEND: [&str; 5] = ["test-send", INVITED, "nobody", "hello", NO_DEBUG];
 /// Each state of a cards directory in which no card of the invited network can be made there.
@@ -75,8 +77,6 @@ const CARDS_DIRECTORIES_THAT_TAKE_NO_CARD: [NoCardThere; 6] = [
         kept_by: KeptBy::AFile,
     },
 ];
-/// The characters of a secret's text that no output may hold in a row.
-const LEAKED_PART_LENGTH: usize = 12;
 /// How many characters lie between two ends at which a test cuts an invitation, fewer than a leaked part has.
 const CUTS_APART: usize = 7;
 /// The widths a test wraps an invitation at, some narrower and some wider than a secret's text.
@@ -124,7 +124,7 @@ pub fn invitation() -> Invitation {
     }
 }
 
-/// The invitation's line, as `estafette network show-invitation` prints it.
+/// The invitation's line, as `estafette-keeper network show-invitation` prints it.
 pub fn line_of(invitation: &Invitation) -> String {
     render_invitation(invitation).unwrap()
 }
@@ -145,16 +145,44 @@ fn told_by(output: &Output) -> String {
 }
 
 impl Home {
+    /// Requires that neither a session of the arguments with a debug file, which must refuse the join with the words, nor that file holds the secret in any of its text forms.
+    fn assert_told_at_a_join_without_the_secret(
+        &self,
+        secret: &[u8; 32],
+        arguments: &[&str],
+        words: &str,
+        context: &str,
+    ) {
+        let mut session = self.start_session("refused", &[&[DEBUG], arguments].concat());
+        session.shake_hands();
+        let told = session.call("join", &json!({"name": "anna"})).to_string();
+        assert!(told.contains(words), "{context}");
+        let mut texts = self.trace_texts();
+        assert_ne!(texts.len(), 0, "{context}");
+        texts.extend([told, session.standard_error()]);
+        assert_no_text_holds_the_secret(secret, &texts, context);
+    }
+
     /// This home with the text in the variable for every command from here on.
     pub fn handed(mut self, text: &str) -> Self {
         self.variables = vec![(INVITATION_VARIABLE, text.to_owned())];
         self
     }
 
-    /// Makes a card that carries the network's name, so a session that lists its cards tells which network it serves.
-    fn make_card_told_by_its_network(&self, network: &str) {
-        let made = self.run(&["create-card", network, network]);
+    /// Has the keeper of this home's files make in the invited network a card that carries its name, so a session that joins under it tells which network it serves, beside the empty directory of the configuration.
+    #[track_caller]
+    fn make_card_told_by_the_invited_network(&self) {
+        let made = self
+            .command_of(&real_keeper(), &["create", INVITED])
+            .env(INVITATION_VARIABLE, line_of(&invitation()))
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap();
         assert!(made.status.success(), "{made:?}");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(PRIVATE_DIRECTORY_MODE)
+            .create(self.root.join(".config/estafette"))
+            .unwrap();
     }
 
     /// The text of the network's file.
@@ -199,19 +227,6 @@ impl Home {
     }
 }
 
-/// Requires that none of the texts holds a part of the secret in any of its text forms.
-pub fn assert_no_text_holds_the_secret(secret: &[u8; 32], texts: &[String], context: &str) {
-    for form in text_forms_of(secret) {
-        for part in form.as_bytes().windows(LEAKED_PART_LENGTH) {
-            let part = std::str::from_utf8(part).unwrap();
-            assert!(
-                texts.iter().all(|text| !text.contains(part)),
-                "{context}: a part of the secret was told"
-            );
-        }
-    }
-}
-
 #[test]
 fn serves_its_network_and_makes_no_other_with_no_command_before_it_decision_1() {
     let home = Home::empty("handed").handed(&line_of(&invitation()));
@@ -229,7 +244,7 @@ fn serves_its_network_beside_a_local_one_and_others_decision_1() {
     for network in [LOCAL, "garden"] {
         home.create_network_told_by_its_card(network);
     }
-    home.make_card_told_by_its_network(INVITED);
+    home.make_card_told_by_the_invited_network();
     let home = home.handed(&line_of(&invitation()));
     let mut session = home.start_session("session", &[]);
 
@@ -265,9 +280,8 @@ fn with_blanks_or_line_ends_around_it_serves_its_network_decision_1() {
         let ended = home.run(&["mcp", NO_DEBUG]);
 
         assert!(ended.status.success(), "{}", told_by(&ended));
-        let shown = home.run(&["network", "show-invitation", INVITED]);
         assert_eq!(
-            String::from_utf8(shown.stdout).unwrap(),
+            home.type_to_the_keeper(&["network", "show-invitation", INVITED]),
             format!("{line}\n")
         );
     }
@@ -288,8 +302,7 @@ fn of_blanks_alone_serves_the_network_of_the_machine_as_with_none_decision_1() {
 fn leaves_the_network_file_that_join_leaves_for_every_other_command_decision_2() {
     let line = line_of(&invitation());
     let joined = Home::empty("joined");
-    let join = joined.run(&["network", "join", &line]);
-    assert!(join.status.success(), "{join:?}");
+    joined.type_to_the_keeper(&["network", "join", &line]);
     let home = Home::empty("file").handed(&line);
     let mut session = home.start_session("session", &[]);
 
@@ -298,9 +311,8 @@ fn leaves_the_network_file_that_join_leaves_for_every_other_command_decision_2()
     assert_eq!(home.network_text(INVITED), joined.network_text(INVITED));
     let mode = fs::metadata(home.network_file(INVITED)).unwrap().mode();
     assert_eq!(mode & PERMISSION_BITS, OWNER_ONLY_FILE_MODE);
-    let shown = home.run(&["network", "show-invitation", INVITED]);
     assert_eq!(
-        String::from_utf8(shown.stdout).unwrap(),
+        home.type_to_the_keeper(&["network", "show-invitation", INVITED]),
         format!("{line}\n")
     );
 }
@@ -308,8 +320,7 @@ fn leaves_the_network_file_that_join_leaves_for_every_other_command_decision_2()
 #[test]
 fn adds_the_hosts_the_file_lacks_and_keeps_the_others_decision_2() {
     let home = Home::empty("more-hosts");
-    let joined = home.run(&["network", "join", &line_of(&invitation())]);
-    assert!(joined.status.success(), "{joined:?}");
+    home.type_to_the_keeper(&["network", "join", &line_of(&invitation())]);
     let later = Invitation {
         hosts: vec![host(SECOND_HOST_SEED, SECOND_RELAY)],
         ..invitation()
@@ -328,8 +339,7 @@ fn says_once_that_running_sessions_must_be_started_again_where_it_gives_the_file
  {
     let home = Home::empty("first-host");
     let line = line_of(&invitation());
-    let joined = home.run(&["network", "join", &line]);
-    assert!(joined.status.success(), "{joined:?}");
+    home.type_to_the_keeper(&["network", "join", &line]);
     let text = home.network_text(INVITED);
     let (above_the_host, _host) = text.split_once("[[hosts]]").unwrap();
     fs::write(
@@ -365,8 +375,7 @@ fn leaves_a_file_that_names_every_invited_host_as_it_stands_decision_2() {
         ..invitation()
     };
     let home = Home::empty("same-hosts");
-    let joined = home.run(&["network", "join", &line_of(&both)]);
-    assert!(joined.status.success(), "{joined:?}");
+    home.type_to_the_keeper(&["network", "join", &line_of(&both)]);
     let kept = format!("# mine\n{}", home.network_text(INVITED));
     fs::write(home.network_file(INVITED), &kept).unwrap();
     let home = home.handed(&line_of(&invitation()));
@@ -392,8 +401,7 @@ fn write_last_host_as_learned(home: &Home) -> String {
 fn leaves_a_file_that_learned_the_invited_host_as_it_stands_decision_2() {
     let home = Home::empty("learned-host");
     let line = line_of(&invitation());
-    let joined = home.run(&["network", "join", &line]);
-    assert!(joined.status.success(), "{joined:?}");
+    home.type_to_the_keeper(&["network", "join", &line]);
     let learned = write_last_host_as_learned(&home);
     let home = home.handed(&line);
     let mut session = home.start_session("session", &[]);
@@ -408,8 +416,7 @@ fn leaves_a_file_that_learned_the_invited_host_as_it_stands_decision_2() {
 fn is_told_nothing_of_memory_where_an_unwritable_file_learned_the_invited_host_decision_2() {
     let home = Home::empty("learned-unwritable");
     let line = line_of(&invitation());
-    let joined = home.run(&["network", "join", &line]);
-    assert!(joined.status.success(), "{joined:?}");
+    home.type_to_the_keeper(&["network", "join", &line]);
     let learned = write_last_host_as_learned(&home);
     let unwritable = home.networks_directory();
     let home = home.with_unwritable(unwritable).handed(&line);
@@ -424,8 +431,7 @@ fn is_told_nothing_of_memory_where_an_unwritable_file_learned_the_invited_host_d
 #[test]
 fn keeps_a_learned_host_learned_where_the_invitation_adds_another_decision_2() {
     let home = Home::empty("learned-beside");
-    let joined = home.run(&["network", "join", &line_of(&invitation())]);
-    assert!(joined.status.success(), "{joined:?}");
+    home.type_to_the_keeper(&["network", "join", &line_of(&invitation())]);
     write_last_host_as_learned(&home);
     let config_file = home.network_file(INVITED);
     let learned = NetworkConfig::load(&config_file).unwrap().hosts;
@@ -450,8 +456,7 @@ fn keeps_a_learned_host_learned_where_the_invitation_adds_another_decision_2() {
 fn that_names_a_host_of_the_file_at_another_domain_leaves_the_files_and_says_so_in_one_line_decision_2()
  {
     let home = Home::empty("moved");
-    let joined = home.run(&["network", "join", &line_of(&invitation())]);
-    assert!(joined.status.success(), "{joined:?}");
+    home.type_to_the_keeper(&["network", "join", &line_of(&invitation())]);
     let moved = Invitation {
         hosts: vec![
             host(FIRST_HOST_SEED, SECOND_RELAY),
@@ -478,8 +483,7 @@ fn that_names_a_host_of_the_file_at_another_domain_leaves_the_files_and_says_so_
 #[test]
 fn that_writes_the_domain_of_a_host_in_another_way_than_the_file_is_told_nothing_decision_2() {
     let home = Home::empty("same-domain");
-    let joined = home.run(&["network", "join", &line_of(&invitation())]);
-    assert!(joined.status.success(), "{joined:?}");
+    home.type_to_the_keeper(&["network", "join", &line_of(&invitation())]);
     let text_before = home.network_text(INVITED);
     let written_otherwise = Invitation {
         hosts: vec![host(FIRST_HOST_SEED, "https://RELAY-one.invalid")],
@@ -506,25 +510,24 @@ fn is_refused_where_its_network_name_is_taken_and_nothing_is_written_decision_2(
     };
     for (index, standing) in [of_another_secret, of_another_owner].iter().enumerate() {
         let home = Home::empty(&format!("taken-{index}"));
-        let joined = home.run(&["network", "join", &line_of(standing)]);
-        assert!(joined.status.success(), "{joined:?}");
+        home.type_to_the_keeper(&["network", "join", &line_of(standing)]);
         let text_before = home.network_text(INVITED);
         let home = home.handed(&line_of(&invitation()));
 
-        for command in SERVING_COMMANDS {
+        let refusal = format!(
+            "network handed already stands here with another secret or owner than the invitation in ESTAFETTE_INVITATION, so nothing was written. To use it as it is, unset ESTAFETTE_INVITATION and give the command the name handed. To put the invited one in its place, end its sessions, and its host if one runs here, and move handed.toml, and handed.owner.key if it is there, out of `{}`. Keep the owner key: without it that network never gets another host",
+            home.network_file(INVITED).parent().unwrap().display()
+        );
+
+        assert_eq!(home.cause_told_at_a_join("no_network", &[]), refusal);
+        for command in TYPED_COMMANDS {
             let refused = home.run(&[command, NO_DEBUG]);
 
             assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
-            assert_eq!(
-                told_by(&refused),
-                format!(
-                    "network handed already stands here with another secret or owner than the invitation in ESTAFETTE_INVITATION, so nothing was written. To use it as it is, unset the variable and give the name handed. To put the invited one in its place, end its sessions, and its host if one runs here, and move handed.toml, and handed.owner.key if it is there, out of `{}`. Keep the owner key: without it that network never gets another host\n",
-                    home.network_file(INVITED).parent().unwrap().display()
-                )
-            );
-            assert_eq!(home.network_text(INVITED), text_before);
-            assert_eq!(home.network_file_names(), [format!("{INVITED}.toml")]);
+            assert_eq!(told_by(&refused), format!("{refusal}\n"));
         }
+        assert_eq!(home.network_text(INVITED), text_before);
+        assert_eq!(home.network_file_names(), [format!("{INVITED}.toml")]);
     }
 }
 
@@ -532,18 +535,16 @@ fn is_refused_where_its_network_name_is_taken_and_nothing_is_written_decision_2(
 fn is_refused_where_the_network_file_that_stands_is_damaged_and_leaves_it_decision_2() {
     let home = Home::empty("damaged");
     let line = line_of(&invitation());
-    let joined = home.run(&["network", "join", &line]);
-    assert!(joined.status.success(), "{joined:?}");
+    home.type_to_the_keeper(&["network", "join", &line]);
     let damaged = "hosts =";
     fs::write(home.network_file(INVITED), damaged).unwrap();
     let home = home.handed(&line);
 
-    let refused = home.run(&["mcp", NO_DEBUG]);
+    let refused = home.cause_told_at_a_join("no_network", &[]);
 
-    assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
     assert!(
-        told_by(&refused).starts_with(&home.network_file(INVITED).display().to_string()),
-        "{refused:?}"
+        refused.starts_with(&home.network_file(INVITED).display().to_string()),
+        "{refused}"
     );
     assert_eq!(home.network_text(INVITED), damaged);
 }
@@ -559,9 +560,8 @@ fn that_starts_together_with_another_on_an_empty_home_serves_the_same_whole_file
             session.shake_hands();
         }
 
-        let shown = home.run(&["network", "show-invitation", INVITED]);
         assert_eq!(
-            String::from_utf8(shown.stdout).unwrap(),
+            home.type_to_the_keeper(&["network", "show-invitation", INVITED]),
             format!("{line}\n"),
             "round {round}"
         );
@@ -580,7 +580,7 @@ fn that_starts_together_with_another_on_an_empty_home_serves_the_same_whole_file
 fn serves_from_memory_where_the_networks_directory_cannot_be_written_and_says_so_in_one_line_decision_3()
  {
     let home = Home::empty("unwritable");
-    home.make_card_told_by_its_network(INVITED);
+    home.make_card_told_by_the_invited_network();
     let unwritable = home.networks_directory();
     let home = home.with_unwritable(unwritable);
     let home = home.handed(&line_of(&invitation()));
@@ -602,7 +602,7 @@ fn serves_from_memory_where_the_networks_directory_cannot_be_written_and_says_so
 #[test]
 fn serves_from_memory_where_the_config_directory_cannot_be_made_decision_3() {
     let home = Home::empty("no-config");
-    home.make_card_told_by_its_network(INVITED);
+    home.make_card_told_by_the_invited_network();
     fs::remove_dir(home.root.join(".config/estafette")).unwrap();
     let unwritable = home.root.join(".config");
     let home = home.with_unwritable(unwritable);
@@ -633,9 +633,8 @@ fn serves_from_memory_where_only_the_runtime_directory_can_be_written_decision_3
 
     session.shake_hands();
 
-    let refused = session.call("join", &json!({"name": "ada"}));
-    assert_eq!(refused["code"], json!("name_unknown"), "{refused}");
     let told = session.standard_error();
+    session.join_as("ada");
     let lines: Vec<&str> = told.lines().collect();
     let [trace, network] = lines.as_slice() else {
         panic!("two lines: {told}");
@@ -649,7 +648,7 @@ fn serves_from_memory_where_only_the_runtime_directory_can_be_written_decision_3
 fn serves_from_memory_where_its_user_may_not_enter_the_config_directory_decision_3() {
     for closed in [".config", ".config/estafette", ".config/estafette/networks"] {
         let home = Home::empty("closed-config");
-        home.make_card_told_by_its_network(INVITED);
+        home.make_card_told_by_the_invited_network();
         let directory = home.root.join(closed);
         let home = home.with_closed(directory);
         let home = home.handed(&line_of(&invitation()));
@@ -680,10 +679,10 @@ fn starts_in_the_home_of_another_user_which_its_own_may_not_enter_decision_3() {
     let mut session = home.start_session("session", &[DEBUG]);
 
     session.shake_hands();
-    let refused = session.call("join", &json!({"name": "ada", "new": true}));
-
-    assert_eq!(refused["code"], json!("card_not_created"));
     let told = session.standard_error();
+    let joined = session.call("join", &json!({"name": "ada", "new": true}));
+
+    assert_eq!(joined["joined"], json!("ada"), "{joined}");
     let lines: Vec<&str> = told.lines().collect();
     let [trace, network] = lines.as_slice() else {
         panic!("two lines: {told}");
@@ -748,19 +747,23 @@ fn assert_reached_its_send(ended: &Output) {
     assert_eq!(told.lines().count(), 1, "{told}");
 }
 
-#[test]
-fn serves_the_added_hosts_from_memory_where_the_standing_file_cannot_be_written_decision_3() {
-    let home = Home::empty("unwritable-file");
-    let joined = home.run(&["network", "join", &line_of(&invitation())]);
-    assert!(joined.status.success(), "{joined:?}");
-    let text_before = home.network_text(INVITED);
+/// The home of a person who has joined the network and has the card anna in it, handed an invitation that adds a host, where the network's file cannot be written.
+fn home_with_an_unwritable_file(tag: &str) -> Home {
+    let home = Home::empty(tag);
+    home.type_to_the_keeper(&["network", "join", &line_of(&invitation())]);
+    home.create_member(INVITED, "anna");
     let unwritable = home.networks_directory();
-    let home = home.with_unwritable(unwritable);
     let later = Invitation {
         hosts: vec![host(SECOND_HOST_SEED, SECOND_RELAY)],
         ..invitation()
     };
-    let home = home.handed(&line_of(&later));
+    home.with_unwritable(unwritable).handed(&line_of(&later))
+}
+
+#[test]
+fn serves_the_added_hosts_from_memory_where_the_standing_file_cannot_be_written_decision_3() {
+    let home = home_with_an_unwritable_file("unwritable-file");
+    let text_before = home.network_text(INVITED);
 
     let diagnosed = home.run(&["doctor", NO_DEBUG]);
 
@@ -783,8 +786,7 @@ const MOVED_RELAY: &str = "https://relay-two-moved.invalid/";
 /// The home of a person who has joined the network, handed an invitation that adds a host, with the lock of the network's file held until the returned file is dropped.
 fn home_beside_a_held_file(tag: &str) -> (Home, File) {
     let home = Home::empty(tag);
-    let joined = home.run(&["network", "join", &line_of(&invitation())]);
-    assert!(joined.status.success(), "{joined:?}");
+    home.type_to_the_keeper(&["network", "join", &line_of(&invitation())]);
     let later = Invitation {
         hosts: vec![host(SECOND_HOST_SEED, SECOND_RELAY)],
         ..invitation()
@@ -815,16 +817,15 @@ fn spec_3_3_a_session_started_beside_a_held_file_is_served_from_memory_says_so_o
         "the start did not stand by for the file"
     );
     drop(holder);
-    let moved = home.run(&[
+    home.type_to_the_keeper(&[
         "network",
         "add-host",
         INVITED,
         &render_host_line(&host(SECOND_HOST_SEED, MOVED_RELAY)).unwrap(),
     ]);
-    assert!(moved.status.success(), "{moved:?}");
     let as_the_operator_left_it = home.network_text(INVITED);
     session.take_a_new_card_as("anna");
-    session.end_its_input_and_wait();
+    session.ends_well_once_its_requests_end();
 
     assert_eq!(home.relays_of(INVITED), [FIRST_RELAY, MOVED_RELAY]);
     assert_eq!(home.network_text(INVITED), as_the_operator_left_it);
@@ -836,6 +837,41 @@ fn spec_3_3_a_session_started_beside_a_held_file_is_served_from_memory_says_so_o
         1,
         "{}",
         session.standard_error()
+    );
+}
+
+#[test]
+fn no_identity_file_point_3_a_session_started_beside_a_held_file_is_the_member_whose_card_stands_here()
+ {
+    let (home, _holder) = home_beside_a_held_file("held-member");
+    home.create_member(INVITED, "anna");
+
+    assert_is_the_member_whose_card_stands_here(&home);
+}
+
+#[test]
+fn no_identity_file_point_3_a_session_whose_file_cannot_be_written_is_the_member_whose_card_stands_here_and_the_doctor_says_so()
+ {
+    let home = home_with_an_unwritable_file("unwritable-member").with_the_key_variable_at("");
+
+    assert_is_the_member_whose_card_stands_here(&home);
+
+    let diagnosed = home.run(&["doctor", NO_DEBUG]);
+    let report = String::from_utf8(diagnosed.stdout).unwrap();
+    assert_eq!(line_on(&report, "key"), Some(NO_KEY_HANDED_IN));
+}
+
+/// Requires a session of the invited network to join as anna by the key of her card.
+fn assert_is_the_member_whose_card_stands_here(home: &Home) {
+    let mut session = home.start_session("session", &[]);
+    session.shake_hands();
+
+    session.join_as("anna");
+
+    let key_file = File::open(home.key_file(INVITED, "anna")).unwrap();
+    assert!(
+        matches!(key_file.try_lock(), Err(TryLockError::WouldBlock)),
+        "the session lives by another key than the one of its card"
     );
 }
 
@@ -868,8 +904,7 @@ fn spec_3_3_a_command_beside_a_held_file_holds_the_invited_hosts_in_memory_and_s
 fn is_told_nothing_of_memory_where_an_unwritable_file_names_its_hosts_already_decision_3() {
     let home = Home::empty("unwritable-same");
     let line = line_of(&invitation());
-    let joined = home.run(&["network", "join", &line]);
-    assert!(joined.status.success(), "{joined:?}");
+    home.type_to_the_keeper(&["network", "join", &line]);
     let unwritable = home.networks_directory();
     let home = home.with_unwritable(unwritable);
     let home = home.handed(&line);
@@ -883,42 +918,42 @@ fn is_told_nothing_of_memory_where_an_unwritable_file_names_its_hosts_already_de
 #[test]
 fn is_refused_a_config_directory_open_to_others_as_with_no_invitation_decision_3() {
     let home = Home::empty("loose");
-    home.make_card_told_by_its_network(INVITED);
+    home.make_card_told_by_the_invited_network();
     fs::set_permissions(
         home.root.join(".config/estafette"),
         Permissions::from_mode(LOOSE_DIRECTORY_MODE),
     )
     .unwrap();
-    let without = home.run(&["mcp", NO_DEBUG]);
+    let without = home.cause_told_at_a_join("unreachable", &[]);
     let home = home.handed(&line_of(&invitation()));
 
-    let refused = home.run(&["mcp", NO_DEBUG]);
+    let refused = home.cause_told_at_a_join("unreachable", &[]);
 
-    assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
-    assert_eq!(told_by(&refused), told_by(&without));
+    assert_eq!(refused, without);
+    assert!(refused.contains(".config/estafette"), "{refused}");
 }
 
 #[test]
 fn is_refused_a_networks_directory_open_to_others_and_not_served_from_memory_decision_3() {
     let home = Home::empty("loose-networks");
-    home.make_card_told_by_its_network(INVITED);
+    home.make_card_told_by_the_invited_network();
     let networks = home.networks_directory();
     fs::create_dir(&networks).unwrap();
     fs::set_permissions(&networks, Permissions::from_mode(LOOSE_DIRECTORY_MODE)).unwrap();
     let home = home.handed(&line_of(&invitation()));
 
-    let serving = SERVING_COMMANDS.map(|command| vec![command, NO_DEBUG]);
-    for arguments in serving.into_iter().chain([TEST_SEND.to_vec()]) {
+    let refusal = format!(
+        "{path}: {path} already exists and is",
+        path = networks.display()
+    );
+    let told = home.cause_told_at_a_join("no_network", &[]);
+    assert!(told.starts_with(&refusal), "{told}");
+    let typed = TYPED_COMMANDS.map(|command| vec![command, NO_DEBUG]);
+    for arguments in typed.into_iter().chain([TEST_SEND.to_vec()]) {
         let refused = home.run(&arguments);
 
         assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
-        assert!(
-            told_by(&refused).starts_with(&format!(
-                "{path}: {path} already exists and is",
-                path = networks.display()
-            )),
-            "{refused:?}"
-        );
+        assert!(told_by(&refused).starts_with(&refusal), "{refused:?}");
         assert_eq!(home.network_file_names(), Vec::<String>::new());
     }
 }
@@ -926,17 +961,14 @@ fn is_refused_a_networks_directory_open_to_others_and_not_served_from_memory_dec
 #[test]
 fn of_none_is_kept_out_by_a_disk_that_cannot_be_written_as_before_decision_3() {
     let home = Home::empty("unwritable-unhanded");
-    home.make_card_told_by_its_network(INVITED);
+    home.make_card_told_by_the_invited_network();
     let unwritable = home.networks_directory();
     let home = home.with_unwritable(unwritable);
 
-    let refused = home.run(&["mcp", NO_DEBUG]);
-
-    assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
     assert_eq!(
-        told_by(&refused),
+        home.cause_told_at_a_join("no_network", &[]),
         format!(
-            "{}: Permission denied (os error 13)\n",
+            "{}: Permission denied (os error 13)",
             home.owner_key_file(LOCAL).display()
         )
     );
@@ -948,15 +980,36 @@ fn of_none_is_kept_out_where_the_config_directory_cannot_be_made_as_before_decis
     let config = home.root.join(".config");
     let home = home.with_unwritable(config.clone());
 
-    let refused = home.run(&["mcp", NO_DEBUG]);
-
-    assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
     assert_eq!(
-        told_by(&refused),
+        home.cause_told_at_a_join("unreachable", &[]),
         format!(
-            "cannot create {}: Permission denied (os error 13)\n",
+            "cannot create {}: Permission denied (os error 13)",
             config.join("estafette").display()
         )
+    );
+}
+
+#[test]
+fn whose_text_is_torn_serves_its_session_which_is_told_the_cause_at_its_join() {
+    let line = line_of(&invitation());
+    let (torn, _rest) = line.split_at(line.len() / 2);
+    let home = Home::empty("torn").handed(torn);
+    let mut session = home.start_session("session", &[]);
+
+    session.shake_hands();
+    let told = session.call("join", &json!({"name": "anna"}));
+
+    assert_takes_a_client(&home.root, &session);
+    assert_eq!(
+        told,
+        json!({
+            "code": "no_network",
+            "message": concat!(
+                "This session did not join: ESTAFETTE_INVITATION holds no invitation: the text is cut short or damaged; put the whole line there that `estafette network show-invitation <network>` prints where the network was made",
+                invitation_from_a_file!(),
+                "."
+            )
+        })
     );
 }
 
@@ -970,42 +1023,40 @@ fn that_names_no_host_is_refused_with_the_reason_and_writes_nothing_decision_4()
         |_bytes| {},
     );
     let home = Home::empty("no-host").handed(&line);
+    let refusal = concat!(
+        "the invitation in ESTAFETTE_INVITATION names no host, and sessions that share no machine meet through a host alone: where the network was made, make one with `estafette network prepare-host <network> '<domain>'`, and hand over the invitation it has then",
+        invitation_from_a_file!()
+    );
 
-    for command in SERVING_COMMANDS {
+    assert_eq!(home.cause_told_at_a_join("no_network", &[]), refusal);
+    for command in TYPED_COMMANDS {
         let refused = home.run(&[command, NO_DEBUG]);
 
         assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{refused:?}");
-        assert_eq!(
-            told_by(&refused),
-            concat!(
-                "the invitation in ESTAFETTE_INVITATION names no host, and sessions that share no machine meet through a host alone: where the network was made, make one with `estafette network prepare-host <network> '<domain>'`, and hand over the invitation it has then",
-                invitation_from_a_file!()
-            )
-        );
-        assert!(!home.networks_directory().exists());
+        assert_eq!(told_by(&refused), format!("{refusal}\n"));
     }
+    assert!(!home.networks_directory().exists());
 }
 
 #[test]
-fn beside_another_name_on_the_command_line_is_a_usage_error_decision_5() {
+fn beside_another_name_on_the_command_line_is_refused_decision_5() {
     let home = Home::empty("other-name");
     home.create_network_told_by_its_card("garden");
     let files_before = home.network_file_names();
     let home = home.handed(&line_of(&invitation()));
 
-    for command in SERVING_COMMANDS {
+    let refusal = refusal_of_an_invitation_to_another_network("garden", INVITED);
+    assert_eq!(
+        home.cause_told_at_a_join("no_network", &["garden"]),
+        refusal
+    );
+    for command in TYPED_COMMANDS {
         let refused = home.run(&[command, NO_DEBUG, "garden"]);
 
         assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{refused:?}");
-        assert_eq!(
-            told_by(&refused),
-            concat!(
-                "the invitation in ESTAFETTE_INVITATION is of another network than garden: name that one, or put there the one that `estafette network show-invitation garden` prints, or unset the variable",
-                invitation_from_a_file!()
-            )
-        );
-        assert_eq!(home.network_file_names(), files_before);
+        assert_eq!(told_by(&refused), format!("{refusal}\n"));
     }
+    assert_eq!(home.network_file_names(), files_before);
 }
 
 #[test]
@@ -1015,18 +1066,17 @@ fn beside_the_name_local_is_refused_by_the_doctor_also_where_no_network_is_here_
         (
             "another",
             line_of(&invitation()),
-            concat!(
-                "the invitation in ESTAFETTE_INVITATION is of another network than local: name that one, or put there the one that `estafette network show-invitation local` prints, or unset the variable",
-                invitation_from_a_file!()
-            ),
+            refusal_of_an_invitation_to_another_network(LOCAL, INVITED) + "\n",
         ),
         (
             "none",
             "no invitation".to_owned(),
             concat!(
                 "ESTAFETTE_INVITATION holds no invitation: the text must start with `estafette-invite-1:`; put the whole line there that `estafette network show-invitation <network>` prints where the network was made",
-                invitation_from_a_file!()
-            ),
+                invitation_from_a_file!(),
+                "\n"
+            )
+            .to_owned(),
         ),
     ] {
         let home = Home::empty(&format!("doctor-local-handed-{tag}")).handed(&text);
@@ -1082,7 +1132,7 @@ fn unusable_texts_of(invitation: &Invitation) -> [String; 12] {
 }
 
 #[test]
-fn that_cannot_be_read_ends_the_start_naming_the_variable_and_nothing_of_its_content_decision_6() {
+fn that_cannot_be_read_is_refused_naming_the_variable_and_nothing_of_its_content_decision_6() {
     for case in 0..SECRET_DEBUG_CASES {
         let secret = bytes_of(u8::try_from(case).unwrap());
         let texts = unusable_texts_of(&Invitation {
@@ -1094,9 +1144,20 @@ fn that_cannot_be_read_ends_the_start_naming_the_variable_and_nothing_of_its_con
         let command = SERVING_COMMANDS[case / texts.len() % SERVING_COMMANDS.len()];
         let home = Home::empty(&format!("unreadable-{case}")).handed(&texts[which]);
 
+        let context = format!("{command}, text {which}");
+        if command == "mcp" {
+            home.assert_told_at_a_join_without_the_secret(
+                &secret,
+                &[],
+                INVITATION_VARIABLE,
+                &context,
+            );
+            assert!(!home.networks_directory().exists(), "{context}");
+            continue;
+        }
+
         let refused = home.run(&[command]);
 
-        let context = format!("{command}, text {which}");
         assert_eq!(
             refused.status.code(),
             Some(USAGE_ERROR_CODE),
@@ -1131,8 +1192,7 @@ fn is_refused_by_prepare_host_in_the_words_a_session_is_refused_in_decision_7() 
         ..invited.clone()
     };
     let home = Home::empty("same-words");
-    let joined = home.run(&["network", "join", &line_of(&invited)]);
-    assert!(joined.status.success(), "{joined:?}");
+    home.type_to_the_keeper(&["network", "join", &line_of(&invited)]);
     let mut home = home;
 
     for text in unusable_texts_of(&invited).into_iter().chain([
@@ -1143,17 +1203,18 @@ fn is_refused_by_prepare_host_in_the_words_a_session_is_refused_in_decision_7() 
     ]) {
         home = home.handed(&text);
 
-        let session = home.run(&["mcp", INVITED, NO_DEBUG]);
+        let told_to_a_session = home.cause_told_at_a_join("no_network", &[INVITED]);
+        let typed = home.run(&["show-peers", INVITED, NO_DEBUG]);
         let prepared = home.run(&["network", "prepare-host", INVITED, NEW_HOST_DOMAIN]);
 
-        assert!(!session.status.success(), "{}", told_by(&session));
+        assert!(!typed.status.success(), "{}", told_by(&typed));
         assert_eq!(
             prepared.status.code(),
-            session.status.code(),
+            typed.status.code(),
             "{}",
             told_by(&prepared)
         );
-        assert_eq!(told_by(&prepared), told_by(&session));
+        assert_eq!(told_by(&prepared), told_to_a_session + "\n");
     }
 }
 
@@ -1168,14 +1229,14 @@ fn whose_relay_is_no_https_url_is_refused_by_the_name_of_what_holds_it_and_never
 
     let typed = home.run(&["network", "join", &line]);
     let home = home.handed(&line);
-    let handed = home.run(&["mcp", NO_DEBUG]);
+    let handed = home.cause_told_at_a_join("no_network", &[]);
 
     assert_eq!(
         told_by(&typed),
         "the invitation: the host relay of entry 1 in hosts must be an https URL of at most 128 bytes\n"
     );
     assert_eq!(
-        told_by(&handed),
+        handed,
         concat!(
             "ESTAFETTE_INVITATION: the host relay of entry 1 in hosts must be an https URL of at most 128 bytes; hand over an invitation that `estafette network show-invitation <network>` prints where the network was made",
             invitation_from_a_file!()
@@ -1226,12 +1287,12 @@ fn that_is_served_or_refused_later_is_told_by_no_output_and_no_trace_decision_6(
     let secret = bytes_of(SECRET_SEED);
     let served = Home::empty("told-served").handed(&line);
     let in_memory = Home::empty("told-memory");
-    in_memory.make_card_told_by_its_network(INVITED);
+    in_memory.make_card_told_by_the_invited_network();
     let unwritable = in_memory.networks_directory();
     let in_memory = in_memory.with_unwritable(unwritable);
     let in_memory = in_memory.handed(&line);
     let taken = Home::empty("told-taken");
-    let joined = taken.run(&[
+    taken.type_to_the_keeper(&[
         "network",
         "join",
         &line_of(&Invitation {
@@ -1239,18 +1300,15 @@ fn that_is_served_or_refused_later_is_told_by_no_output_and_no_trace_decision_6(
             ..invitation()
         }),
     ]);
-    assert!(joined.status.success(), "{joined:?}");
     let taken = taken.handed(&line);
 
     for (home, arguments) in [
         (&served, &["mcp"][..]),
         (&served, &["doctor"]),
         (&served, &["show-peers"]),
-        (&served, &["mcp", "garden"]),
         (&in_memory, &["mcp"]),
         (&in_memory, &["doctor"]),
         (&in_memory, &["show-peers"]),
-        (&taken, &["mcp"]),
         (&taken, &["doctor"]),
         (&taken, &["show-peers"]),
         (&served, &["test-send", INVITED, "nobody", "hello"]),
@@ -1262,6 +1320,12 @@ fn that_is_served_or_refused_later_is_told_by_no_output_and_no_trace_decision_6(
         let context = format!("{arguments:?}");
         assert_ne!(home.trace_texts().len(), 0, "{context}");
         home.assert_nothing_holds_the_secret(&secret, &ended, &context);
+    }
+    for (home, arguments, words) in [
+        (&served, &["garden"][..], "of another network than garden"),
+        (&taken, &[], "another secret or owner"),
+    ] {
+        home.assert_told_at_a_join_without_the_secret(&secret, arguments, words, words);
     }
 }
 
@@ -1297,7 +1361,7 @@ fn is_judged_by_the_doctor_before_a_session_starts_and_joined_by_it_decision_7()
 #[test]
 fn is_judged_by_the_doctor_from_memory_where_the_disk_cannot_be_written_decision_7() {
     let home = Home::empty("doctor-memory");
-    home.make_card_told_by_its_network(INVITED);
+    home.make_card_told_by_the_invited_network();
     let unwritable = home.networks_directory();
     let home = home.with_unwritable(unwritable);
     let home = home.handed(&line_of(&invitation()));
@@ -1367,8 +1431,7 @@ fn has_a_test_send_leave_the_network_file_that_show_peers_leaves_decision_7() {
         let [listing, sending] = ["listing", "sending"].map(|side| {
             let home = Home::empty(&format!("{tag}-{side}"));
             if let Some(before) = &joined_before {
-                let joined = home.run(&["network", "join", &line_of(before)]);
-                assert!(joined.status.success(), "{joined:?}");
+                home.type_to_the_keeper(&["network", "join", &line_of(before)]);
             }
             home.handed(&line_of(&handed))
         });
@@ -1387,7 +1450,7 @@ fn has_a_test_send_leave_the_network_file_that_show_peers_leaves_decision_7() {
 }
 
 #[test]
-fn has_a_test_send_name_the_directory_that_takes_no_card_and_its_cause_as_join_with_new_does_decision_7()
+fn has_a_test_send_name_the_directory_that_takes_no_card_its_cause_and_its_end_as_join_with_new_does_decision_7()
  {
     for state in CARDS_DIRECTORIES_THAT_TAKE_NO_CARD {
         let mut home = Home::empty(&format!("test-send-{}", state.tag));
@@ -1409,7 +1472,7 @@ fn has_a_test_send_name_the_directory_that_takes_no_card_and_its_cause_as_join_w
         };
         let mut home = home.handed(&line_of(&invitation()));
         home.variables
-            .push(("ESTAFETTE_CARDS_DIR", cards.to_str().unwrap().to_owned()));
+            .push((CARDS_VARIABLE, cards.to_str().unwrap().to_owned()));
 
         let sent = home.run(&TEST_SEND);
         let mut session = home.start_session("session", &[]);
@@ -1421,7 +1484,12 @@ fn has_a_test_send_name_the_directory_that_takes_no_card_and_its_cause_as_join_w
         let told = told_by(&sent);
         let named = cards.join(INVITED);
         assert!(told.contains(named.to_str().unwrap()), "{told}");
-        assert_eq!(told, format!("{answered}\n"), "{}", state.tag);
+        assert_eq!(
+            answered,
+            told_of_no_member("ada", told.trim_end()),
+            "{}",
+            state.tag
+        );
     }
 }
 
@@ -1505,8 +1573,8 @@ struct MisplacedLine {
 /// The lines that a slip puts where a path belongs.
 fn lines_put_where_a_path_belongs() -> Vec<MisplacedLine> {
     let line = line_of(&invitation());
-    let [_, _, digits] = text_forms_of(&bytes_of(SECRET_SEED));
-    let key = format!("{KEY_BEGINNING}{digits}");
+    let [_, _, digits, ..] = text_forms_of(&bytes_of(SECRET_SEED));
+    let key = format!("{MEMBER_KEY_PREFIX}{digits}");
     [
         (
             "an invitation",
@@ -1553,22 +1621,9 @@ fn lines_put_where_a_path_belongs() -> Vec<MisplacedLine> {
 }
 
 /// The variable that holds the key of a session's member.
-const KEY_VARIABLE: &str = "ESTAFETTE_KEY";
+const KEY_VARIABLE: &str = Variable::MemberKey.name();
 /// The variable that holds the token of the harness's session.
 const TOKEN_VARIABLE: &str = "CLAUDE_CODE_MESSAGING_TOKEN";
-/// The variables that are not refused for a line in them: the three that hand one over, and those of a web proxy, which have a rule of their own.
-const VARIABLES_WITH_ANOTHER_RULE: [&str; 9] = [
-    "ESTAFETTE_INVITATION",
-    "ESTAFETTE_OWNER_KEY",
-    "ESTAFETTE_HOST_SETUP",
-    "HTTPS_PROXY",
-    "https_proxy",
-    "ALL_PROXY",
-    "all_proxy",
-    "NO_PROXY",
-    "no_proxy",
-];
-
 /// What the refusal of the line says belongs in the variable, none where the line is not refused there.
 fn belongs_in(variable: &str, line: &MisplacedLine) -> Option<&'static str> {
     match variable {
@@ -1577,6 +1632,14 @@ fn belongs_in(variable: &str, line: &MisplacedLine) -> Option<&'static str> {
         KEY_VARIABLE => Some("a member's key"),
         other => (!VARIABLES_WITH_ANOTHER_RULE.contains(&other)).then_some("a path"),
     }
+}
+
+/// The refusal of the line in the variable where something else belongs.
+fn refusal_of_a_line(variable: &str, line: &MisplacedLine, belongs: &str) -> String {
+    format!(
+        "{variable} holds {} where {belongs} belongs, so it is not shown and nothing was done; take it out, and hand it over through {}",
+        line.name, line.variable
+    )
 }
 
 #[test]
@@ -1589,9 +1652,9 @@ fn put_into_any_other_variable_that_is_read_is_told_nowhere_and_refused_by_its_n
             home.variables = vec![(variable, line.text.clone())];
             let refused_for = belongs_in(variable, line);
             let commands: &[&[&str]] = match (variable, refused_for) {
-                (KEY_VARIABLE, _) => &[&["list-cards", LOCAL], &["show-peers"]],
-                (_, Some(_)) => &[&["mcp"], &["list-cards", LOCAL], &["doctor"]],
-                (_, None) => &[&["mcp"], &["list-cards", LOCAL]],
+                (KEY_VARIABLE, _) => &[&["make-key"], &["show-peers"]],
+                (_, Some(_)) => &[&["make-key"], &["doctor"]],
+                (_, None) => &[&["mcp"], &["make-key"]],
             };
             for arguments in commands {
                 let context = format!("{variable}, text {case}, {arguments:?}");
@@ -1605,13 +1668,21 @@ fn put_into_any_other_variable_that_is_read_is_told_nowhere_and_refused_by_its_n
                 assert_eq!(ended.status.code(), Some(USAGE_ERROR_CODE), "{context}");
                 assert_eq!(
                     told_by(&ended),
-                    format!(
-                        "{variable} holds {} where {belongs} belongs, so it is not shown and nothing was done; take it out, and hand it over through {}\n",
-                        line.name, line.variable
-                    ),
+                    refusal_of_a_line(variable, line, belongs) + "\n",
                     "{context}"
                 );
                 assert_eq!(fs::read_dir(&home.root).unwrap().count(), 0, "{context}");
+            }
+            if let (Some(belongs), false) = (refused_for, variable == KEY_VARIABLE) {
+                assert_eq!(
+                    home.cause_told_at_a_join("unreachable", &[DEBUG]),
+                    refusal_of_a_line(variable, line, belongs),
+                    "{variable}, text {case}"
+                );
+                let [standard_error] = &home.paths()[..] else {
+                    panic!("{variable}, text {case}: {:?}", home.paths());
+                };
+                assert!(standard_error.ends_with("refused.stderr"));
             }
         }
     }
@@ -1620,7 +1691,7 @@ fn put_into_any_other_variable_that_is_read_is_told_nowhere_and_refused_by_its_n
 #[test]
 fn put_into_the_key_variable_is_told_by_the_doctor_in_no_line_and_no_trace_decision_6() {
     let secret = bytes_of(SECRET_SEED);
-    let whole_key = format!("{KEY_BEGINNING}{}", text_forms_of(&secret)[2]);
+    let whole_key = format!("{MEMBER_KEY_PREFIX}{}", text_forms_of(&secret)[2]);
     for (case, line) in lines_put_where_a_path_belongs().into_iter().enumerate() {
         let mut home = Home::empty("line-as-key");
         let verdict = if line.text == whole_key {
@@ -1630,7 +1701,7 @@ fn put_into_the_key_variable_is_told_by_the_doctor_in_no_line_and_no_trace_decis
         };
         home.variables = vec![(KEY_VARIABLE, line.text)];
 
-        let diagnosed = home.run(&["doctor"]);
+        let diagnosed = home.run_beside_the_keeper("doctor", &[]);
 
         assert_eq!(verdict_of(&diagnosed, "key").0, verdict, "text {case}");
         assert!(!home.trace_texts().is_empty(), "text {case}: no trace");
@@ -1682,46 +1753,78 @@ fn put_where_a_path_or_a_name_belongs_on_the_command_line_is_refused_by_its_plac
 /// The name of a directory that is called by the digest of its content, as a container's volume is.
 const PATH_OF_A_DIGEST: &str = "9b74c9897bac770ffc029102a200c5de2f4a1c3e5b6d7f8091a2b3c4d5e6f708";
 
+/// The variables that name the home and the base directories.
+const VARIABLES_OF_THE_BASE_DIRECTORIES: [&str; 5] = [
+    "HOME",
+    "TMPDIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_RUNTIME_DIR",
+];
+
 #[test]
 fn is_not_seen_in_the_home_nor_in_a_base_directory_under_the_name_of_a_digest_decision_6() {
-    for variable in [
-        "HOME",
-        "TMPDIR",
-        "XDG_CONFIG_HOME",
-        "XDG_DATA_HOME",
-        "XDG_RUNTIME_DIR",
-    ] {
+    for variable in VARIABLES_OF_THE_BASE_DIRECTORIES {
         let mut home = Home::empty("digest");
         let named_by_a_digest = home.root.join(PATH_OF_A_DIGEST);
         fs::create_dir(&named_by_a_digest).unwrap();
         home.variables = vec![(variable, named_by_a_digest.display().to_string())];
 
-        let made = home.run(&["create-card", LOCAL, LOCAL]);
+        let made = home.keeper(&["create", LOCAL]);
 
         assert!(made.status.success(), "{variable}: {made:?}");
         assert_eq!(told_by(&made), "", "{variable}");
+
+        let listed = home.run_beside_the_keeper("show-peers", &[NO_DEBUG]);
+
+        assert!(listed.status.success(), "{variable}: {listed:?}");
+        assert_eq!(told_by(&listed), "", "{variable}");
+    }
+}
+
+/// Names of directories that hold an id or the name of a line.
+const PATHS_OF_AN_ID_OR_THE_NAME_OF_A_LINE: [&str; 5] = [
+    "agent-ab94b8c3c767b05ab",
+    "84a77d86-06bd-4ae1-b9bc-16ba4e7fd1de",
+    "5f04fa50971d86ba37c8646d7ea7b1ae67e41c07",
+    "estafette-owner-keys",
+    "estafette-cache-1:01",
+];
+
+#[test]
+fn is_not_seen_by_a_session_in_directories_that_hold_an_id_or_the_name_of_a_line_decision_6() {
+    for name in PATHS_OF_AN_ID_OR_THE_NAME_OF_A_LINE {
+        let home = Home::empty("id-in-base");
+        let directory = home.root.join(name);
+        fs::create_dir(&directory).unwrap();
+
+        let served = home
+            .command_beside_the_keeper("mcp", &[NO_DEBUG])
+            .envs(VARIABLES_OF_THE_BASE_DIRECTORIES.map(|variable| (variable, &directory)))
+            .env(CARDS_VARIABLE, &directory)
+            .stdin(Stdio::null())
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap();
+
+        assert!(served.status.success(), "{name}: {served:?}");
     }
 }
 
 #[test]
 fn is_not_seen_in_a_path_that_holds_an_id_or_the_name_of_a_line_decision_6() {
     let home = Home::empty("id-in-path");
-    for name in [
-        "agent-ab94b8c3c767b05ab",
-        "84a77d86-06bd-4ae1-b9bc-16ba4e7fd1de",
-        "5f04fa50971d86ba37c8646d7ea7b1ae67e41c07",
-        "estafette-owner-keys",
-        "estafette-cache-1:01",
-        PATH_OF_A_DIGEST,
-    ] {
+    for name in PATHS_OF_AN_ID_OR_THE_NAME_OF_A_LINE
+        .into_iter()
+        .chain([PATH_OF_A_DIGEST])
+    {
         let cards = home.root.join(name);
 
-        let made = home
-            .command(&["create-card", LOCAL, LOCAL])
-            .env("ESTAFETTE_CARDS_DIR", &cards)
-            .output_within(COMMAND_ENDS_WITHIN)
-            .unwrap();
-        let listed = home.run(&["list-cards", LOCAL, "--cards-dir", cards.to_str().unwrap()]);
+        let [made, listed] = [&["create", LOCAL][..], &["list"]].map(|words| {
+            home.command_of(&real_keeper(), words)
+                .env(CARDS_VARIABLE, &cards)
+                .output_within(COMMAND_ENDS_WITHIN)
+                .unwrap()
+        });
 
         assert!(made.status.success(), "{made:?}");
         assert!(
@@ -1734,7 +1837,7 @@ fn is_not_seen_in_a_path_that_holds_an_id_or_the_name_of_a_line_decision_6() {
 #[test]
 fn whose_secret_is_given_as_a_domain_is_refused_and_not_repeated_decision_6() {
     let secret = bytes_of(SECRET_SEED);
-    let [uppercase, _, lowercase] = text_forms_of(&secret);
+    let [uppercase, _, lowercase, ..] = text_forms_of(&secret);
     let home = Home::empty("secret-as-domain");
     for domain in [
         lowercase.clone(),
@@ -1767,24 +1870,20 @@ fn assert_refused_and_not_repeated(
         "{tool}"
     );
     let told = format!("{answer}{}", session.standard_error());
-    for form in text_forms_of(secret) {
-        for part in form.as_bytes().windows(LEAKED_PART_LENGTH) {
-            assert!(
-                !told.contains(std::str::from_utf8(part).unwrap()),
-                "{tool} repeats a part of the secret"
-            );
-        }
-    }
+    assert!(
+        !holds_a_part_of_the_secret(secret, &told),
+        "{tool} repeats a part of the secret"
+    );
 }
 
 #[test]
 fn given_to_a_tool_as_a_name_is_refused_and_not_repeated_decision_6() {
     let secret = bytes_of(SECRET_SEED);
-    let [uppercase, _, lowercase] = text_forms_of(&secret);
+    let [uppercase, _, lowercase, ..] = text_forms_of(&secret);
     let home = Home::empty("line-to-a-tool");
-    let mut unclaimed = home.start_session("unclaimed", &[]);
+    let mut unclaimed = home.start_session_beside_the_keeper("unclaimed", &[]);
     unclaimed.shake_hands();
-    let mut claimed = home.start_session("claimed", &[]);
+    let mut claimed = home.start_session_beside_the_keeper("claimed", &[]);
     claimed.take_part_as("ana");
 
     for text in lines_put_where_a_path_belongs()
@@ -1811,7 +1910,7 @@ fn given_to_a_tool_as_a_name_is_refused_and_not_repeated_decision_6() {
             assert_refused_and_not_repeated(&mut claimed, &secret, call);
         }
     }
-    let listed = String::from_utf8(home.run(&["list-cards", LOCAL]).stdout).unwrap();
+    let listed = home.type_to_the_keeper(&["list"]);
     assert!(listed.starts_with("ana\t"), "{listed}");
     assert_eq!(listed.lines().count(), 1, "{listed}");
 }
@@ -1820,7 +1919,7 @@ fn given_to_a_tool_as_a_name_is_refused_and_not_repeated_decision_6() {
 fn given_as_the_path_of_a_card_is_refused_and_not_repeated_of_a_key_is_handed_in_decision_4() {
     let secret = bytes_of(SECRET_SEED);
     let home = Home::empty("line-as-card");
-    let mut session = home.start_session("session", &[]);
+    let mut session = home.start_session_beside_the_keeper("session", &[]);
     session.shake_hands();
 
     for line in lines_put_where_a_path_belongs() {
@@ -1834,10 +1933,10 @@ fn given_as_the_path_of_a_card_is_refused_and_not_repeated_of_a_key_is_handed_in
 #[test]
 fn that_is_a_key_given_as_the_card_of_the_start_is_told_nowhere_of_a_key_is_handed_in_decision_4() {
     let secret = bytes_of(SECRET_SEED);
-    let [_, _, digits] = text_forms_of(&secret);
+    let [_, _, digits, ..] = text_forms_of(&secret);
     let home = Home::empty("key-as-card");
-    let key = format!("{KEY_BEGINNING}{digits}");
-    let mut session = home.start_session("session", &[DEBUG, "--card", &key]);
+    let key = format!("{MEMBER_KEY_PREFIX}{digits}");
+    let mut session = home.start_session_beside_the_keeper("session", &[DEBUG, "--card", &key]);
     session.shake_hands();
 
     let joined = session.call("join", &json!({"name": "ana", "new": true}));
@@ -1865,7 +1964,7 @@ const LONGEST_HANDLE: usize = 32;
 
 #[test]
 fn is_hidden_by_broadcast_which_shows_every_recipient_that_is_a_handle_decision_6() {
-    let [_, _, secret] = text_forms_of(&bytes_of(SECRET_SEED));
+    let [_, _, secret, ..] = text_forms_of(&bytes_of(SECRET_SEED));
     let digits_from_a_letter = format!("a{secret}");
     let longest_handle = digits_from_a_letter.get(..LONGEST_HANDLE).unwrap();
     let past_the_longest_handle = digits_from_a_letter.get(..=LONGEST_HANDLE).unwrap();
@@ -1882,7 +1981,7 @@ fn is_hidden_by_broadcast_which_shows_every_recipient_that_is_a_handle_decision_
     let texts_that_are_none = [past_the_longest_handle, &secret, "0123456789ab"];
     let recipients = [&handles[..], &texts_that_are_none].concat();
     let home = Home::empty("recipients");
-    let mut session = home.start_session("session", &[]);
+    let mut session = home.start_session_beside_the_keeper("session", &[]);
     session.take_part_as("ana");
 
     let answer = session.call("broadcast", &json!({"to": recipients, "message": "hello"}));
@@ -1904,7 +2003,7 @@ fn is_hidden_by_broadcast_which_shows_every_recipient_that_is_a_handle_decision_
 #[test]
 fn given_to_join_as_a_name_is_refused_by_the_argument_and_the_rule_decision_6() {
     let home = Home::empty("words-to-a-tool");
-    let mut session = home.start_session("session", &[]);
+    let mut session = home.start_session_beside_the_keeper("session", &[]);
     session.shake_hands();
     let line = line_of(&invitation());
 

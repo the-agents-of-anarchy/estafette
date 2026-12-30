@@ -36,6 +36,7 @@ pub(crate) const CARDS_SUBDIRECTORY: &str = "cards";
 pub(crate) const CARDS_DIRECTORY_FLAG: &str = "--cards-dir";
 const NETWORKS_SUBDIRECTORY: &str = "networks";
 const INFRASTRUCTURE_SUBDIRECTORY: &str = "infra";
+const MET_SUBDIRECTORY: &str = "met";
 const NETWORK_CONFIG_EXTENSION: &str = "toml";
 const OWNER_KEY_EXTENSION: &str = "owner.key";
 pub const CARD_EXTENSION: &str = "yaml";
@@ -48,6 +49,7 @@ const KEY_LOCK_EXTENSION: &str = "lock";
 const RECEIVED_FILES_SUBDIRECTORY: &str = "files";
 /// The name, which no key has, of the file that shows whether a lock can be made beside the inbox sockets.
 const KEY_LOCK_TRIAL: &str = "trial";
+const MET_MEMBERS_EXTENSION: &str = "jsonl";
 
 /// The operations on directories that `Directories::establish` performs, supplied by the composition root.
 pub trait DirectoryFilesystem {
@@ -113,7 +115,7 @@ pub(crate) fn is_out_of_reach(path: &Path, filesystem: &(impl FileTextReader + ?
         .is_err_and(|failure| tells_of_a_closed_directory(&failure))
 }
 
-/// The directory in the way of what a path names.
+/// The directory that keeps the user from what stands or belongs in another, or that one itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InTheWay {
     /// One above it that the user may not enter.
@@ -122,39 +124,84 @@ pub enum InTheWay {
     Unwritable(PathBuf),
     /// The nearest one that stands, itself or above it, on a disk that is mounted read-only.
     OnReadOnlyDisk(PathBuf),
-    /// None but the one the path names.
-    TheOneNamed,
+    /// Itself, which stands and withholds what the user asks of it.
+    ClosedItself(PathBuf),
 }
 
 impl InTheWay {
-    /// The directory in the way where the system failed so to read or to make what the path names.
+    /// The directory in the way where the system failed so to read or to make the directory or what it holds, none where the failure is of no mode and no read-only disk.
     pub(crate) fn of(
-        path: &Path,
+        directory: &Path,
         failure: &io::Error,
         filesystem: &(impl FileTextReader + ?Sized),
-    ) -> Self {
+    ) -> Option<Self> {
         let nearest_standing = || {
-            path.ancestors()
-                .find(|directory| filesystem.path_exists(directory).is_ok_and(|stands| stands))
+            directory
+                .ancestors()
+                .find(|above| filesystem.path_exists(above).is_ok_and(|stands| stands))
                 .map(Path::to_path_buf)
         };
         if failure.kind() == io::ErrorKind::ReadOnlyFilesystem {
-            return nearest_standing().map_or(Self::TheOneNamed, Self::OnReadOnlyDisk);
-        }
-        if let Some(closed) = closed_directory_above(path, filesystem) {
-            return Self::Closed(closed);
+            return nearest_standing().map(Self::OnReadOnlyDisk);
         }
         if !tells_of_a_closed_directory(failure) {
-            return Self::TheOneNamed;
+            return None;
         }
-        nearest_standing()
-            .filter(|standing| standing != path)
-            .map_or(Self::TheOneNamed, Self::Unwritable)
+        if let Some(closed) = closed_directory_above(directory, filesystem) {
+            return Some(Self::Closed(closed));
+        }
+        let standing = nearest_standing()?;
+        Some(if standing == directory {
+            Self::ClosedItself(standing)
+        } else {
+            Self::Unwritable(standing)
+        })
     }
 }
 
+impl fmt::Display for InTheWay {
+    /// What a person does to end it, or, for a disk that takes nothing, that it does not.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Closed(closed) => write!(
+                formatter,
+                "open {} to the user of this session",
+                closed.display()
+            ),
+            Self::Unwritable(unwritable) => write!(
+                formatter,
+                "let the user of this session write in {}",
+                unwritable.display()
+            ),
+            Self::OnReadOnlyDisk(standing) => write!(
+                formatter,
+                "{} is on a disk that is mounted read-only",
+                standing.display()
+            ),
+            Self::ClosedItself(directory) => write!(
+                formatter,
+                "open {} to the user of this session alone",
+                directory.display()
+            ),
+        }
+    }
+}
+
+/// The refusal with what a person does to end it where a directory is in the way of the one the system failed at, and as it stands where none is.
+pub(crate) fn told_with_its_act(
+    told: &impl fmt::Display,
+    directory: &Path,
+    failure: &io::Error,
+    filesystem: &impl FileTextReader,
+) -> String {
+    InTheWay::of(directory, failure, filesystem).map_or_else(
+        || told.to_string(),
+        |in_the_way| format!("{told}; {in_the_way}"),
+    )
+}
+
 /// The first directory above the path, from the root down, that the user may not enter, none where nothing above it is closed.
-fn closed_directory_above(
+pub(crate) fn closed_directory_above(
     path: &Path,
     filesystem: &(impl FileTextReader + ?Sized),
 ) -> Option<PathBuf> {
@@ -410,24 +457,46 @@ impl Directories {
                     .map_err(|source| DirectoriesError::CardsOfUnknownPlace { path, source })
             })
             .transpose()?;
-        create_base_directory_where_writable(filesystem, &config, unwritable.config)?;
-        create_base_directory_where_writable(filesystem, &data, unwritable.data)?;
-        let runtime =
-            runtime_parent(&environment).join(format!("{PRODUCT_NAME}-{}", filesystem.user_id()));
-        create_runtime_directory(filesystem, &runtime, unwritable.runtime)?;
-        Ok(Self {
+        let directories = Self {
             cards: named_cards.unwrap_or_else(|| data.join(CARDS_SUBDIRECTORY)),
             cards_are_named_by_the_flag,
             config,
             data,
-            runtime,
-        })
+            runtime: runtime_parent(&environment)
+                .join(format!("{PRODUCT_NAME}-{}", filesystem.user_id())),
+        };
+        directories.make_bases_where_writable(filesystem, unwritable)?;
+        Ok(directories)
+    }
+
+    /// Makes each base directory that is missing, private to the user, leaving out one that the disk cannot take and the command does without.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a base stands and is not private, or cannot be made and is needed.
+    pub fn make_bases_where_writable(
+        &self,
+        filesystem: &impl DirectoryFilesystem,
+        unwritable: UnwritableBases,
+    ) -> Result<(), DirectoriesError> {
+        create_base_directory_where_writable(filesystem, &self.config, unwritable.config)?;
+        create_base_directory_where_writable(filesystem, &self.data, unwritable.data)?;
+        create_runtime_directory(filesystem, &self.runtime, unwritable.runtime)
     }
 
     /// The directory of the network files.
     #[must_use]
-    pub(crate) fn networks_directory(&self) -> PathBuf {
+    pub fn networks_directory(&self) -> PathBuf {
         self.config.join(NETWORKS_SUBDIRECTORY)
+    }
+
+    /// Every directory in which a file or a directory is named after a network.
+    pub(crate) fn directories_of_networks(&self) -> [PathBuf; 3] {
+        [
+            self.networks_directory(),
+            self.met_directory(),
+            self.cards.clone(),
+        ]
     }
 
     /// The network configuration file of a network.
@@ -455,13 +524,26 @@ impl Directories {
         self.cards.join(network.as_str())
     }
 
+    /// The cards directory where it is another than the default one.
+    fn cards_directory_named(&self) -> Option<&Path> {
+        (self.cards != self.data.join(CARDS_SUBDIRECTORY)).then_some(&*self.cards)
+    }
+
     /// The option that gives another command the cards directory of this one, as it is typed after that command, empty for the default directory.
     #[must_use]
     pub(crate) fn cards_directory_option(&self) -> String {
-        if self.cards == self.data.join(CARDS_SUBDIRECTORY) {
-            return String::new();
-        }
-        option_naming_the_cards_directory(&self.cards)
+        self.cards_directory_named()
+            .map_or_else(String::new, option_naming_the_cards_directory)
+    }
+
+    /// The settings by which a command of the keeper works on the network with the cards directory of this run, as they are typed before that command, empty for the network `local` and the default directory.
+    pub(crate) fn settings_for_the_keeper(&self, network: &Handle) -> String {
+        let network_setting = (*network != Handle::local_network())
+            .then(|| format!("{}={} ", Variable::Network, network.as_str()));
+        let cards_setting = self
+            .cards_directory_named()
+            .map(|cards| format!("{CARDS_DIRECTORY_VARIABLE}={} ", shell_word(cards)));
+        network_setting.into_iter().chain(cards_setting).collect()
     }
 
     /// What a person does to have cards where their own directory takes none, by the option where this run was given it, since it overrides the variable.
@@ -516,6 +598,19 @@ impl Directories {
             "{}.{CERTIFICATE_CACHE_EXTENSION}",
             network.as_str()
         ))
+    }
+
+    /// The directory of what the keeper keeps of the members met, apart from the cards, which an older estafette reads whole.
+    #[must_use]
+    pub fn met_directory(&self) -> PathBuf {
+        self.data.join(MET_SUBDIRECTORY)
+    }
+
+    /// The file of the lines kept of the members met on a network.
+    #[must_use]
+    pub fn met_members_file(&self, network: &Handle) -> PathBuf {
+        self.met_directory()
+            .join(format!("{}.{MET_MEMBERS_EXTENSION}", network.as_str()))
     }
 
     /// The directory holding the inbox sockets of this user's processes.

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type { TestContext } from "node:test";
 
+import { keeperBeside } from "../program.ts";
 import { type Ending, failuresOfEndings, run } from "./bounded.ts";
 import { EVENT_WITHIN_MS, Member, RealPi } from "./real-pi.ts";
+import { HELP_OF_AN_OLDER_PROGRAM, putScript } from "./scene.ts";
 import { StandInModel } from "./stand-in-model.ts";
 
 const REPOSITORY = resolve(import.meta.dirname, "../../..");
@@ -21,10 +23,11 @@ interface Started {
   readonly pis: RealPi[];
 }
 
-/** A person's home in a scratch directory, with the real estafette program, this package installed in the real pi, and a stand-in for the model. */
+/** A person's home in a scratch directory, with the real estafette program and its keeper, this package installed in the real pi, and a stand-in for the model. */
 export class RealHome {
   readonly path: string;
   readonly program: string;
+  readonly keeper: string;
   readonly model: StandInModel;
   readonly #started: Started;
   readonly #environment: Record<string, string>;
@@ -33,6 +36,7 @@ export class RealHome {
     this.#started = started;
     this.path = path;
     this.program = program;
+    this.keeper = keeperBeside(program);
     this.model = model;
     this.#environment = {
       HOME: path,
@@ -60,6 +64,8 @@ export class RealHome {
     const home = new RealHome(started, path, resolve(named), model);
     await mkdir(dirname(home.installedProgram), { recursive: true });
     await symlink(home.program, home.installedProgram);
+    await access(home.keeper);
+    await symlink(home.keeper, keeperBeside(home.installedProgram));
     await mkdir(`${path}/.pi/agent`, { recursive: true });
     await writeFile(`${path}/.pi/agent/models.json`, JSON.stringify(model.configuration));
     await writeFile(`${path}/.pi/agent/settings.json`, JSON.stringify(SETTINGS));
@@ -82,6 +88,22 @@ export class RealHome {
     return run(EVENT_WITHIN_MS, `\`estafette ${parameters[0]}\` has run`, [this.program, ...parameters], { env: this.#environment, cwd: this.path });
   }
 
+  /** Has the keeper do what a person types to it in this home, and gives what it printed. */
+  typeToTheKeeper(...parameters: readonly [string, ...string[]]): Promise<string> {
+    return run(EVENT_WITHIN_MS, `\`estafette-keeper ${parameters[0]}\` has run`, [this.keeper, ...parameters], { env: this.#environment, cwd: this.path });
+  }
+
+  /** Registers the program's server with pi in the person's own `mcp.json`, beside the keeper that no installation moves. */
+  async registerServerByHand(): Promise<void> {
+    const own = { mcpServers: { estafette: { command: this.installedProgram, args: ["mcp", "--keeper", this.keeper], exposure: "direct" } } };
+    await writeFile(`${this.path}/.pi/agent/mcp.json`, JSON.stringify(own));
+  }
+
+  /** Puts in the installed program's place one whose help names no keeper and which otherwise is the program. */
+  async installOlderProgram(): Promise<void> {
+    await putScript(this.installedProgram, `if [ "$1" = help ]; then ${HELP_OF_AN_OLDER_PROGRAM}; exit; fi\nexec '${this.program}' "$@"`);
+  }
+
   /** Starts pi with parameters of its command line, and ends it with the test. */
   startPi(...parameters: string[]): RealPi {
     const pi = new RealPi(parameters, this.#environment, this.path);
@@ -97,7 +119,7 @@ export class RealHome {
 
   /** Joins another member under a name, and ends it with the test. */
   async member(name: string): Promise<Member> {
-    const member = new Member(this.program, this.#environment, this.path);
+    const member = new Member([this.program, "mcp", "--keeper", this.keeper], this.#environment, this.path);
     this.#started.endings.push({ of: name, end: () => member.end() });
     await member.join(name);
     return member;

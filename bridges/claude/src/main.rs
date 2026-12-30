@@ -26,6 +26,7 @@ use estafette_bridge_claude::inbox_client::{
     UnixStreamConnector, connect_to_inbox_of, follow_inbox,
 };
 use estafette_bridge_claude::inject::SessionNotifier;
+use estafette_bridge_claude::keeper::{KeepersDoctorEnd, Programs, SystemPrograms, find_keeper};
 use estafette_bridge_claude::owned_entry::{
     RuntimeDirectoryProblem, check_runtime_directory, create_private_directory, read_state_file,
     refuse_unsafe_standing_directory, write_state_file,
@@ -236,6 +237,7 @@ enum CommandError {
     ProcessUserUnknown(ProcessUserUnknown),
     WorkingDirectoryUnreadable(io::Error),
     ReportUnwritable(io::Error),
+    KeepersDoctorNotStarted(io::Error),
     HelpUnwritable(io::Error),
     VersionUnwritable(io::Error),
     ProcessTable(ProcessTableError),
@@ -260,6 +262,9 @@ impl fmt::Display for CommandError {
             }
             Self::ReportUnwritable(source) => {
                 write!(formatter, "cannot write the report: {source}")
+            }
+            Self::KeepersDoctorNotStarted(source) => {
+                write!(formatter, "cannot start the doctor of the keeper: {source}")
             }
             Self::HelpUnwritable(source) => {
                 write!(formatter, "cannot write the help: {source}")
@@ -994,14 +999,25 @@ fn judge_directories_of_a_bridge(
     })
 }
 
-/// Gathers the doctor inputs, writes the report to the output and tells whether every check passed.
+/// What the doctor asks beyond files, handed in from the entry: the processes, whether an inbox answers, and the programs installed.
+struct DoctorEffects<'a, Processes, ReachInbox, Installed> {
+    processes: &'a Processes,
+    reach_inbox: &'a ReachInbox,
+    programs: &'a Installed,
+}
+
+/// Gathers the doctor inputs, writes the report to the output, has the keeper found go on with a doctor of its own, and tells whether every check of both passed.
 fn run_doctor_command(
     environment: &Environment,
     read_variable: &impl Fn(Variable) -> Option<OsString>,
     working_dir: &Path,
     files: &impl Files,
-    processes: &impl ProcessTable,
-    reach_inbox: &impl Fn(&BinarySocket) -> Result<(), InboxNotReached>,
+    effects: &DoctorEffects<
+        '_,
+        impl ProcessTable,
+        impl Fn(&BinarySocket) -> Result<(), InboxNotReached>,
+        impl Programs,
+    >,
     output: &mut impl Write,
 ) -> Result<bool, CommandError> {
     let own = read_settings(
@@ -1031,17 +1047,28 @@ fn run_doctor_command(
         bridge_refusal: judge_directories_of_a_bridge(tracing, environment, read_variable, files)
             .err()
             .map(|refusal| refusal.to_string()),
+        keeper: find_keeper(read_variable, effects.programs),
     };
     let report = run_doctor(
         &inputs,
-        processes,
+        effects.processes,
         &|path: &Path| files.read_text(path),
         &|path: &Path| files.read_state_text(path).ok(),
         &|path: &Path| files.entry_facts(path),
-        reach_inbox,
+        effects.reach_inbox,
     );
     writeln!(output, "{report}").map_err(CommandError::ReportUnwritable)?;
-    Ok(report.all_passed())
+    match inputs
+        .keeper
+        .that_tells_its_version()
+        .map(|keeper| effects.programs.run_doctor_of(keeper))
+    {
+        None | Some(KeepersDoctorEnd::Passed) => Ok(report.all_passed()),
+        Some(KeepersDoctorEnd::FoundAFault) => Ok(false),
+        Some(KeepersDoctorEnd::NotStarted(source)) => {
+            Err(CommandError::KeepersDoctorNotStarted(source))
+        }
+    }
 }
 
 /// Maps a command outcome to its exit status, recording a failure's message alone.
@@ -1203,10 +1230,13 @@ fn main() -> ExitCode {
                     &process_variable,
                     &working_dir,
                     &files,
-                    &SystemProcessTable,
-                    &|socket: &BinarySocket| {
-                        let mut connector = PathSocketConnector::new(socket.path().to_owned());
-                        connect_to_inbox_of(socket.pid(), &mut connector).map(drop)
+                    &DoctorEffects {
+                        processes: &SystemProcessTable,
+                        reach_inbox: &|socket: &BinarySocket| {
+                            let mut connector = PathSocketConnector::new(socket.path().to_owned());
+                            connect_to_inbox_of(socket.pid(), &mut connector).map(drop)
+                        },
+                        programs: &SystemPrograms,
                     },
                     &mut std::io::stdout(),
                 )
@@ -3020,6 +3050,23 @@ mod tests {
         }
     }
 
+    /// A machine on which no program can be run.
+    struct NoProgram;
+
+    impl Programs for NoProgram {
+        fn can_be_run(&self, _path: &Path) -> bool {
+            false
+        }
+
+        fn version_line_of(&self, _keeper: &Path) -> Option<String> {
+            None
+        }
+
+        fn run_doctor_of(&self, _keeper: &Path) -> KeepersDoctorEnd {
+            KeepersDoctorEnd::NotStarted(io::ErrorKind::NotFound.into())
+        }
+    }
+
     const fn no_variable(_variable: Variable) -> Option<OsString> {
         None
     }
@@ -3039,8 +3086,11 @@ mod tests {
             &no_variable,
             Path::new(TEST_WORKING_DIR),
             files,
-            &FixedProcessTable(Vec::new()),
-            &|_| Ok(()),
+            &DoctorEffects {
+                processes: &FixedProcessTable(Vec::new()),
+                reach_inbox: &|_: &BinarySocket| Ok(()),
+                programs: &NoProgram,
+            },
             &mut output,
         );
         (outcome, String::from_utf8(output).expect("utf8 report"))
@@ -3087,8 +3137,11 @@ mod tests {
             &no_variable,
             Path::new(TEST_WORKING_DIR),
             &StandInFiles::default(),
-            &FixedProcessTable(Vec::new()),
-            &|_| Ok(()),
+            &DoctorEffects {
+                processes: &FixedProcessTable(Vec::new()),
+                reach_inbox: &|_: &BinarySocket| Ok(()),
+                programs: &NoProgram,
+            },
             &mut UnwritableOutput,
         );
         assert!(matches!(outcome, Err(CommandError::ReportUnwritable(_))));
@@ -3212,8 +3265,11 @@ mod tests {
                 &|variable| self.variable(variable),
                 &self.root,
                 &self.files,
-                &FixedProcessTable(Vec::new()),
-                &|_| Ok(()),
+                &DoctorEffects {
+                    processes: &FixedProcessTable(Vec::new()),
+                    reach_inbox: &|_: &BinarySocket| Ok(()),
+                    programs: &NoProgram,
+                },
                 &mut report,
             )
             .unwrap();
@@ -5276,18 +5332,21 @@ mod tests {
             &no_variable,
             Path::new(TEST_WORKING_DIR),
             &files,
-            &FixedProcessTable(vec![
-                ProcessEntry {
-                    pid: environment.own_pid,
-                    parent_pid: HARNESS_PID,
-                    executable: ExecutablePath::from_path_unless_empty(
-                        "/opt/bin/estafette-bridge-claude".to_owned(),
-                    ),
-                    arguments: vec!["doctor".to_owned()],
-                },
-                bridge_process(700, &HARNESS_PID.to_string()),
-            ]),
-            &|_| Ok(()),
+            &DoctorEffects {
+                processes: &FixedProcessTable(vec![
+                    ProcessEntry {
+                        pid: environment.own_pid,
+                        parent_pid: HARNESS_PID,
+                        executable: ExecutablePath::from_path_unless_empty(
+                            "/opt/bin/estafette-bridge-claude".to_owned(),
+                        ),
+                        arguments: vec!["doctor".to_owned()],
+                    },
+                    bridge_process(700, &HARNESS_PID.to_string()),
+                ]),
+                reach_inbox: &|_: &BinarySocket| Ok(()),
+                programs: &NoProgram,
+            },
             &mut output,
         )
         .expect("the doctor runs");

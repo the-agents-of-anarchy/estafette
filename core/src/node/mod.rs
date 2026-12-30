@@ -23,8 +23,8 @@ pub(crate) use direct_requests::{
 };
 pub(crate) use init::observer_wait_over_at;
 pub(crate) use known_hosts::{
-    HostUnparsed, INFRASTRUCTURE_RECORD_INTERVAL, KnownHostAddress, KnownHosts, SkippedHost,
-    known_host_addresses, seed_lookup_with_known_hosts,
+    HostUnparsed, INFRASTRUCTURE_RECORD_INTERVAL, KnownHostAddress, KnownHosts, SavesWith,
+    SkippedHost, known_host_addresses, seed_lookup_with_known_hosts,
 };
 pub(crate) use lifecycle::PORT_LET_GO_WITHIN;
 pub use lifecycle::{
@@ -39,9 +39,11 @@ pub(crate) use peer_rows::PeerRows;
 #[cfg(test)]
 pub(crate) use presence::tests::LARGEST_DATAGRAM_BYTES;
 pub(crate) use presence::{
-    Clock, GossipNeighbors, ProbeNonceSource, RegistryMeeting, card_answered, presence_request,
-    record_counters, serve, snapshot_due_after,
+    Clock, GossipNeighbors, ProbeNonceSource, RegistryMeeting, RoundNews, news_of_the_round,
+    presence_request, record_counters, serve, snapshot_due_after,
 };
-pub use presence::{Identity, Network, Node, NodeEffects, ReadRegistryKeys};
+pub use presence::{
+    Identity, MembersHere, Network, Node, NodeEffects, ReadRegistryKeys, RegistryRead,
+};
 pub use send::{BroadcastResult, Delivery, Undelivered};
 pub(crate) use silent_hosts::SilentHostSearch;

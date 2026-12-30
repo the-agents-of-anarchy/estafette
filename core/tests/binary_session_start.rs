@@ -2,45 +2,96 @@
 #[path = "common/bounded_command.rs"]
 mod bounded_command;
 #[cfg(test)]
+#[path = "common/directory_modes.rs"]
+mod directory_modes;
+#[cfg(test)]
+#[path = "common/files_of_a_home.rs"]
+mod files_of_a_home;
+#[cfg(test)]
 #[path = "common/fresh_directory.rs"]
 mod fresh_directory;
 #[cfg(test)]
 #[path = "common/full_card.rs"]
 mod full_card;
 #[cfg(test)]
+#[path = "common/inbox_socket.rs"]
+mod inbox_socket;
+#[cfg(test)]
+#[path = "common/invitation_refusals.rs"]
+mod invitation_refusals;
+#[cfg(test)]
+#[path = "common/key_lock_file.rs"]
+mod key_lock_file;
+#[cfg(test)]
+#[path = "common/mcp_session.rs"]
+mod mcp_session;
+#[cfg(test)]
+#[path = "common/member_options.rs"]
+mod member_options;
+#[cfg(test)]
+#[path = "common/name_in_use.rs"]
+mod name_in_use;
+#[cfg(test)]
+#[path = "common/no_key_handed.rs"]
+mod no_key_handed;
+#[cfg(test)]
 #[path = "common/port_for_one_test.rs"]
 mod port_for_one_test;
 #[cfg(test)]
+#[path = "common/real_keeper.rs"]
+mod real_keeper;
+#[cfg(test)]
 #[path = "common/remove_scratch.rs"]
 mod remove_scratch;
+#[cfg(test)]
+#[path = "common/runtime_directory_without_locks.rs"]
+mod runtime_directory_without_locks;
+#[cfg(test)]
+#[path = "common/secret_told.rs"]
+mod secret_told;
+#[cfg(test)]
+#[path = "common/seen_environments.rs"]
+mod seen_environments;
+#[cfg(test)]
+#[path = "common/session_meeting.rs"]
+mod session_meeting;
 #[path = "common/this_process_directory.rs"]
 mod this_process_directory;
+
+#[path = "common/tools_that_need_a_name.rs"]
+mod tools_that_need_a_name;
 #[cfg(test)]
 #[path = "common/usual_line.rs"]
 mod usual_line;
+#[cfg(test)]
+#[path = "common/variables_with_another_rule.rs"]
+mod variables_with_another_rule;
 
 /// The start of a session that names no network, decisions 8 and 9 of spec/network-on-one-machine.md, through the shipped binary.
 #[cfg(test)]
 mod a_session_that_names_no_network {
     use std::fs::{self, File, Permissions};
-    use std::io::{BufRead, BufReader, Write};
     use std::net::{Ipv4Addr, UdpSocket};
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
-    use std::process::{Child, ChildStdin, Command, Output, Stdio};
-    use std::sync::mpsc::{self, Receiver};
-    use std::time::{Duration, Instant};
+    use std::process::{Command, Output};
 
     use serde_json::{Value, json};
 
-    use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, reaped_within};
+    use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
+    use super::directory_modes::UNWRITABLE_DIRECTORY_MODE;
+    use super::files_of_a_home::{CARDS_OF_LOCAL_FROM_HOME, NETWORKS_FROM_HOME};
     use super::full_card;
+    use super::mcp_session::Session;
+    use super::member_options::{CARD_OPTION, NAME_OPTION};
     use super::port_for_one_test::port_for_one_test;
+    use super::real_keeper::real_keeper;
     use super::remove_scratch::remove_scratch;
     use super::this_process_directory::fresh_directory_of_this_process_in;
     use super::usual_line::told_beside_the_usual_line;
     use estafette::config::NetworkConfig;
     use estafette::invite::render_host_line;
+    use estafette::keeper::KEEPER_FLAG;
     use estafette::keys::{parse_secret_key, render_public_key};
     use estafette::wire::{HostAddr, Version, WirePublicKey, WireRelayUrl};
     use iroh::{PublicKey, SecretKey};
@@ -49,9 +100,6 @@ mod a_session_that_names_no_network {
     /// The parent of a scratch home, short enough for an inbox socket's path beneath it to fit a socket address.
     const SHORT_SCRATCH_PARENT: &str = "/tmp";
     const SCRATCH_PREFIX: &str = "es";
-    const ANSWERS_WITHIN: Duration = Duration::from_secs(20);
-    /// The longest two sessions of one machine take to list each other, or a delivered message to stand in its receiver's inbox.
-    const MEETS_WITHIN: Duration = Duration::from_secs(20);
     const DEBUG: &str = "--debug";
     const NO_DEBUG: &str = "--no-debug";
     /// How many times two sessions start together on an empty home: chosen, not measured, so that their starts interleave in many ways.
@@ -59,12 +107,13 @@ mod a_session_that_names_no_network {
     const FAILURE_CODE: i32 = 1;
     const USAGE_ERROR_CODE: i32 = 2;
     const LOCAL: &str = "local";
+    /// The variable that names to the keeper the network it works on.
+    const NETWORK_VARIABLE: &str = estafette_trace::Variable::Network.name();
     /// An address of the documentation range, which nothing answers at.
     const ANNOUNCED_ADDRESS: &str = "203.0.113.7:4242";
     /// The mode of a directory its owner can write in but not list.
     const UNLISTABLE_MODE: u32 = 0o300;
     const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
-    const UNWRITABLE_DIRECTORY_MODE: u32 = 0o500;
     /// The hexadecimal text of 32 bytes that are no Ed25519 public key.
     const NO_PUBLIC_KEY: &str = "0200000000000000000000000000000000000000000000000000000000000000";
     /// The mode of a directory whose owner may neither list it nor reach anything in it, as nobody may in another user's.
@@ -79,15 +128,13 @@ mod a_session_that_names_no_network {
     mod handed_an_invitation;
     mod handed_its_key;
     mod handed_its_key_and_its_card;
+    mod handed_its_network_alone;
     mod on_a_disk_that_cannot_be_written;
 
-    /// The option that gives a session its name.
-    const NAME_OPTION: &str = "--name";
-
-    /// What a session is told of a name that no card here has and none here is near to.
-    fn no_card_has(name: &str) -> String {
+    /// What a session is told of a name that no member kept has and none is near to.
+    fn no_member_is_kept_as(name: &str) -> String {
         format!(
-            "No card here has the name `{name}`. If {name} was a member before, tell your user, and do not join as {name}. If the name is new, call `join` again with `new: true`."
+            "No member named `{name}` is kept. If {name} was a member before, tell your user, and do not join as {name}. If the name is new, call `join` again with `new: true`."
         )
     }
 
@@ -98,17 +145,35 @@ mod a_session_that_names_no_network {
     const SERVES_OTHER_MACHINES: &str = "--udp-port and --announce serve members of other machines";
     const HOST_LINE_PLACEHOLDER: &str = "'<host address line>'";
 
+    /// What `join` says before the cause that keeps it from finding or making the member of the name.
+    fn before_the_cause(name: &str) -> String {
+        format!("No member named {name} can be found or made until a person mends this: ")
+    }
+
+    /// What `join` says of a member that nobody can find or make before a person has ended the cause.
+    fn told_of_no_member(name: &str, cause_and_act: &str) -> String {
+        format!("{}{cause_and_act}.", before_the_cause(name))
+    }
+
+    /// What a session that joined as anna answers a `join` under another name.
+    fn told_to_go_on_as_anna() -> Value {
+        json!({
+            "code": "bad_request",
+            "message": "This server has joined as anna and keeps that name until it ends. If that is your name, go on. If you have another, you need a server started for your own session, which your user can do."
+        })
+    }
+
     /// What a session says when it is given a port or an address to announce on a machine that has no network yet.
     fn flags_refused_without_a_network() -> String {
         format!(
-            "{SERVES_OTHER_MACHINES}, and no network `{LOCAL}` is here yet: leave them out, or make it with a host first: `estafette network create {LOCAL}`, then set up a host as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows, and add it with `estafette network add-host {LOCAL} {HOST_LINE_PLACEHOLDER}`\n"
+            "{SERVES_OTHER_MACHINES}, and no network `{LOCAL}` is here yet: leave them out, or make it with a host first: `estafette network create {LOCAL}`, then set up a host as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows, and add it with `estafette network add-host {LOCAL} {HOST_LINE_PLACEHOLDER}`"
         )
     }
 
     /// What a session says when it is given a port or an address to announce in a network that names no host.
     fn flags_refused_without_a_host(network: &str) -> String {
         format!(
-            "{SERVES_OTHER_MACHINES}, and the network {network} names no host, so nobody elsewhere can meet its sessions: leave them out, or give the network a host first: set one up as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows, and add it with `estafette network add-host {network} {HOST_LINE_PLACEHOLDER}`\n"
+            "{SERVES_OTHER_MACHINES}, and the network {network} names no host, so nobody elsewhere can meet its sessions: leave them out, or give the network a host first: set one up as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows, and add it with `estafette network add-host {network} {HOST_LINE_PLACEHOLDER}`"
         )
     }
 
@@ -140,6 +205,22 @@ mod a_session_that_names_no_network {
             let removed = remove_scratch(&self.root);
             assert!(removed.is_ok() || std::thread::panicking(), "{removed:?}");
         }
+    }
+
+    /// The cause that the session tells its agent at a join under the code, and nobody on standard error.
+    #[track_caller]
+    fn cause_told_at_the_join_of(mut session: Session, code: &str) -> String {
+        session.shake_hands();
+        let told = session.call("join", &json!({"name": "anna"}));
+        assert_eq!(told["code"], json!(code), "{told}");
+        assert_eq!(session.standard_error(), "");
+        told["message"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("This session did not join: ")
+            .and_then(|told| told.strip_suffix('.'))
+            .unwrap()
+            .to_owned()
     }
 
     impl Home {
@@ -175,9 +256,9 @@ mod a_session_that_names_no_network {
             self
         }
 
-        /// The binary with this home and its variables as its whole environment.
-        fn command(&self, arguments: &[&str]) -> Command {
-            let mut command = Command::new(BINARY);
+        /// The program with this home and its variables as its whole environment.
+        fn command_of(&self, program: &Path, arguments: &[&str]) -> Command {
+            let mut command = Command::new(program);
             command
                 .args(arguments)
                 .env_clear()
@@ -187,9 +268,58 @@ mod a_session_that_names_no_network {
             command
         }
 
+        /// The binary with this home and its variables as its whole environment.
+        fn command(&self, arguments: &[&str]) -> Command {
+            self.command_of(Path::new(BINARY), arguments)
+        }
+
+        /// The output of the keeper of this home's files, run to its end on what a person types to it.
+        fn keeper(&self, words: &[&str]) -> Output {
+            self.command_of(&real_keeper(), words)
+                .output_within(COMMAND_ENDS_WITHIN)
+                .unwrap()
+        }
+
+        /// Has the keeper of this home's files do what a person types to it, and gives what it printed.
+        #[track_caller]
+        fn type_to_the_keeper(&self, words: &[&str]) -> String {
+            let done = self.keeper(words);
+            assert!(done.status.success(), "{done:?}");
+            String::from_utf8(done.stdout).unwrap()
+        }
+
+        /// Has the keeper of this home's files make the member of the network, and gives its public key.
+        #[track_caller]
+        fn create_member(&self, network: &str, name: &str) -> String {
+            let made = self
+                .command_of(&real_keeper(), &["create", name])
+                .env(NETWORK_VARIABLE, network)
+                .output_within(COMMAND_ENDS_WITHIN)
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+            String::from_utf8(made.stdout)
+                .unwrap()
+                .trim_end()
+                .to_owned()
+        }
+
         /// The output of the binary run to its end.
         fn run(&self, arguments: &[&str]) -> Output {
             self.command(arguments)
+                .output_within(COMMAND_ENDS_WITHIN)
+                .unwrap()
+        }
+
+        /// The binary's command with the words beside the keeper of this home's files.
+        fn command_beside_the_keeper(&self, command: &str, words: &[&str]) -> Command {
+            let mut typed = self.command(&[command, KEEPER_FLAG]);
+            typed.arg(real_keeper()).args(words);
+            typed
+        }
+
+        /// The output of the binary's command beside the keeper of this home's files, run to its end.
+        fn run_beside_the_keeper(&self, command: &str, words: &[&str]) -> Output {
+            self.command_beside_the_keeper(command, words)
                 .output_within(COMMAND_ENDS_WITHIN)
                 .unwrap()
         }
@@ -210,29 +340,23 @@ mod a_session_that_names_no_network {
 
         /// Makes the network and, in it, a card that carries the network's name, so a session that lists its cards tells which network it serves.
         fn create_network_told_by_its_card(&self, network: &str) {
-            for arguments in [
-                &["network", "create", network][..],
-                &["create-card", network, network],
-            ] {
-                let made = self.run(arguments);
-                assert!(made.status.success(), "{made:?}");
-            }
+            self.type_to_the_keeper(&["network", "create", network]);
+            self.create_member(network, network);
         }
 
         /// Adds to the network a host that no process runs.
         fn add_host_nobody_runs(&self, network: &str) {
-            let added = self.run(&[
+            self.type_to_the_keeper(&[
                 "network",
                 "add-host",
                 network,
                 &line_of_a_host_nobody_runs(),
             ]);
-            assert!(added.status.success(), "{added:?}");
         }
 
         /// Makes the base directories, as every command does before its own work.
         fn make_base_directories(&self) {
-            self.run(&["list-cards", LOCAL]);
+            self.run(&["show-peers", NO_DEBUG]);
         }
 
         /// Every path under this home, in order.
@@ -254,7 +378,15 @@ mod a_session_that_names_no_network {
 
         /// The directory of the network files.
         fn networks_directory(&self) -> PathBuf {
-            self.root.join(".config/estafette/networks")
+            self.root.join(NETWORKS_FROM_HOME)
+        }
+
+        /// The key file of the member of the network.
+        fn key_file(&self, network: &str, member: &str) -> PathBuf {
+            self.root
+                .join(CARDS_OF_LOCAL_FROM_HOME)
+                .with_file_name(network)
+                .join(format!("{member}.key"))
         }
 
         /// The file of the network.
@@ -286,181 +418,58 @@ mod a_session_that_names_no_network {
             names
         }
 
-        /// Starts a session with the arguments, its standard error kept in a file under the label.
-        fn start_session(&self, label: &str, arguments: &[&str]) -> Session {
-            let standard_error = self.root.join(format!("{label}.stderr"));
-            let mut child = self
-                .command(&["mcp", NO_DEBUG])
-                .args(arguments)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(File::create(&standard_error).unwrap())
-                .spawn()
-                .unwrap();
-            let output = BufReader::new(child.stdout.take().unwrap());
-            let (forward, answers) = mpsc::channel();
-            std::thread::spawn(move || {
-                for line in output.lines().map_while(Result::ok) {
-                    if forward.send(line).is_err() {
-                        return;
-                    }
-                }
+        /// Every path beneath the configuration and the data of estafette, in order.
+        fn paths_of_what_is_kept(&self) -> Vec<PathBuf> {
+            let mut paths = self.paths();
+            paths.retain(|path| {
+                [".config", ".local"]
+                    .iter()
+                    .any(|kept| path.starts_with(self.root.join(kept)))
             });
-            Session {
-                requests: child.stdin.take(),
-                child: Some(child),
-                answers,
-                next_id: 0,
-                standard_error,
-            }
+            paths
         }
-    }
 
-    /// A running session of a harness, killed and reaped when dropped.
-    struct Session {
-        child: Option<Child>,
-        requests: Option<ChildStdin>,
-        answers: Receiver<String>,
-        next_id: u64,
-        standard_error: PathBuf,
-    }
+        /// The cause that a session of the arguments tells its agent at a join under the code, and nobody on standard error.
+        #[track_caller]
+        fn cause_told_at_a_join(&self, code: &str, arguments: &[&str]) -> String {
+            cause_told_at_the_join_of(self.start_session("refused", arguments), code)
+        }
 
-    /// Whether the tool's answer is none of a failure, which alone holds a code.
-    fn call_succeeded(answer: &Value) -> bool {
-        answer.get("code").is_none()
-    }
+        /// The cause that a session of the arguments beside the keeper of this home's files tells its agent at a join under the code, and nobody on standard error.
+        #[track_caller]
+        fn cause_told_at_a_join_beside_the_keeper(&self, code: &str, arguments: &[&str]) -> String {
+            let session = self.start_session_beside_the_keeper("refused", arguments);
+            cause_told_at_the_join_of(session, code)
+        }
 
-    impl Drop for Session {
-        fn drop(&mut self) {
-            if let Some(child) = &mut self.child {
-                drop(child.kill());
-                drop(child.wait());
-            }
+        /// Starts a session beside the keeper of this home's files with the arguments, its standard error kept in a file under the label.
+        fn start_session_beside_the_keeper(&self, label: &str, arguments: &[&str]) -> Session {
+            Session::start(
+                &mut self.command_beside_the_keeper("mcp", &[&[NO_DEBUG], arguments].concat()),
+                self.root.join(format!("{label}.stderr")),
+            )
+        }
+
+        /// Starts a session on the files of this home itself with the arguments, its standard error kept in a file under the label.
+        fn start_session(&self, label: &str, arguments: &[&str]) -> Session {
+            Session::start(
+                self.command(&["mcp", NO_DEBUG]).args(arguments),
+                self.root.join(format!("{label}.stderr")),
+            )
         }
     }
 
     impl Session {
-        /// Writes one JSON-RPC message, a session that ended telling why at the wait for its answer.
-        fn write(&mut self, message: &Value) {
-            if let Some(requests) = &mut self.requests {
-                drop(writeln!(requests, "{message}"));
-            }
-        }
-
-        /// The result the request is answered with within the bound, failing with the session's standard error.
-        fn request(&mut self, method: &str, params: &Value) -> Value {
-            self.next_id = self.next_id.checked_add(1).unwrap();
-            self.write(
-                &json!({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params}),
-            );
-            let answer = self
-                .answers
-                .recv_timeout(ANSWERS_WITHIN)
-                .unwrap_or_else(|failure| {
-                    panic!(
-                        "no answer to {method} within {ANSWERS_WITHIN:?}: {failure}; standard error: {}",
-                        self.standard_error()
-                    )
-                });
-            serde_json::from_str::<Value>(&answer).unwrap()["result"].clone()
-        }
-
-        /// Completes the MCP handshake.
-        fn shake_hands(&mut self) {
-            self.request(
-                "initialize",
-                &json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "probe", "version": "0"}}),
-            );
-            self.write(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
-        }
-
-        /// The JSON the tool's answer holds as its one text.
-        fn call(&mut self, tool: &str, arguments: &Value) -> Value {
-            let result = self.request("tools/call", &json!({"name": tool, "arguments": arguments}));
-            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
-        }
-
         /// Completes the MCP handshake and joins under the handle, whose card it makes.
         fn take_part_as(&mut self, handle: &str) {
             self.shake_hands();
             self.take_a_new_card_as(handle);
         }
+    }
 
-        /// Joins under the handle, whose card it makes.
-        fn take_a_new_card_as(&mut self, handle: &str) {
-            let joined = self.call("join", &json!({"name": handle, "new": true}));
-            assert_eq!(joined["joined"], json!(handle), "{joined}");
-        }
-
-        /// Joins under the name, whose card stands in the network the session serves.
-        fn join_as(&mut self, name: &str) {
-            let joined = self.call("join", &json!({"name": name}));
-            assert_eq!(joined["joined"], json!(name), "{joined}");
-        }
-
-        /// Asks the tool until its answer meets the condition, failing with the last answer when the bound runs out.
-        fn call_until(&mut self, tool: &str, awaited: &str, condition: impl Fn(&Value) -> bool) {
-            let asked_first = Instant::now();
-            loop {
-                let answer = self.call(tool, &json!({}));
-                if condition(&answer) {
-                    return;
-                }
-                assert!(
-                    asked_first.elapsed() < MEETS_WITHIN,
-                    "no {awaited} within {MEETS_WITHIN:?}: {answer}"
-                );
-            }
-        }
-
-        /// Waits until the session tells that the handle is here.
-        fn wait_until_here(&mut self, handle: &str) {
-            self.call_until("peers", &format!("{handle} here"), |listed| {
-                listed["here"]
-                    .as_array()
-                    .is_some_and(|here| here.iter().any(|peer| peer["name"] == json!(handle)))
-            });
-        }
-
-        /// Sends the other session, which holds the handle, a message that must be delivered and stand in its inbox.
-        fn delivers_to(&mut self, other: &mut Self, handle: &str) {
-            let body = format!("a first message to {handle}");
-            let sent = self.call("send", &json!({"to": handle, "message": body}));
-            assert_eq!(sent["delivered"], json!(true), "{sent}");
-            other.wait_until_received(&body);
-        }
-
-        /// Waits until the body stands in the session's inbox.
-        fn wait_until_received(&mut self, body: &str) {
-            self.call_until("inbox", &format!("{body:?} in the inbox"), |read| {
-                read["messages"].as_array().is_some_and(|messages| {
-                    messages
-                        .iter()
-                        .any(|message| message["message"] == json!(body))
-                })
-            });
-        }
-
-        /// What the session wrote to standard error so far.
-        fn standard_error(&self) -> String {
-            fs::read_to_string(&self.standard_error).unwrap()
-        }
-
-        /// The session's process, until a wait for its end takes it.
-        fn child(&mut self) -> &mut Child {
-            self.child.as_mut().unwrap()
-        }
-
-        /// Closes the session's standard input and waits, within the bound, until the session has ended well.
-        fn end_its_input_and_wait(&mut self) {
-            self.requests = None;
-            let exit = reaped_within(self.child.take().unwrap(), ANSWERS_WITHIN).unwrap();
-            assert!(
-                exit.is_some_and(|status| status.success()),
-                "no good end within {ANSWERS_WITHIN:?}: {exit:?}: {}",
-                self.standard_error()
-            );
-        }
+    /// Whether the tool's answer is none of a failure, which alone holds a code.
+    fn call_succeeded(answer: &Value) -> bool {
+        answer.get("code").is_none()
     }
 
     #[test]
@@ -506,7 +515,7 @@ mod a_session_that_names_no_network {
         assert_eq!(told_beside_the_usual_line(&session.standard_error()), "");
     }
     #[test]
-    fn on_a_machine_with_several_networks_and_no_local_ends_as_a_usage_error_that_lists_them_and_shows_the_command_decision_8()
+    fn on_a_machine_with_several_networks_and_no_local_is_told_of_them_and_of_the_command_at_its_join_decision_8()
      {
         let home = Home::empty("several");
         for network in ["work", "garden", "society"] {
@@ -514,12 +523,9 @@ mod a_session_that_names_no_network {
         }
         let files_before = home.network_file_names();
 
-        let refused = home.run(&["mcp", NO_DEBUG]);
-
-        assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{refused:?}");
         assert_eq!(
-            String::from_utf8(refused.stderr).unwrap(),
-            "there are several networks here and none is named local: garden, society, work; name one, as in `estafette mcp garden`. A session started without a name serves `local` once you make it with `estafette network create local`; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#use-more-than-one-network shows how to have it serve another\n"
+            home.cause_told_at_a_join("no_network", &[]),
+            "there are several networks here and none is named local: garden, society, work; name one, as in `estafette mcp garden`. A session started without a name serves `local` once you make it with `estafette network create local`; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#use-more-than-one-network shows how to have it serve another"
         );
         assert_eq!(home.network_file_names(), files_before);
     }
@@ -535,12 +541,9 @@ mod a_session_that_names_no_network {
         }
         fs::write(home.network_file("damaged"), "hosts =").unwrap();
 
-        let refused = home.run(&["mcp", NO_DEBUG]);
-
-        assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{refused:?}");
         assert_eq!(
-            String::from_utf8(refused.stderr).unwrap(),
-            "there are several networks here and none is named local: damaged, garden, society, work; name one, as in `estafette mcp damaged`. Where the environment of a session started without a name holds the invitation, it serves society: `export ESTAFETTE_INVITATION=\"$(estafette network show-invitation society)\"` puts it there for a session started from the same shell; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#use-more-than-one-network shows how to set that\n"
+            home.cause_told_at_a_join("no_network", &[]),
+            "there are several networks here and none is named local: damaged, garden, society, work; name one, as in `estafette mcp damaged`. Where the environment of a session started without a name holds the invitation, it serves society: `export ESTAFETTE_INVITATION=\"$(estafette network show-invitation society)\"` puts it there for a session started from the same shell; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#use-more-than-one-network shows how to set that"
         );
     }
     #[test]
@@ -555,7 +558,7 @@ mod a_session_that_names_no_network {
         config_of_garden["hosts"][0]["id"] = NO_PUBLIC_KEY.into();
         fs::write(home.network_file("garden"), config_of_garden.to_string()).unwrap();
 
-        let refused = first_line_told(&home.run(&["mcp", NO_DEBUG]));
+        let refused = home.cause_told_at_a_join("no_network", &[]);
         let then_a_program = refused.replace("\"`", &format!("\"\n{BINARY} doctor {NO_DEBUG}`"));
         let served = run_as_pasted(&home, &then_a_program, "export ESTAFETTE_INVITATION=");
 
@@ -580,6 +583,16 @@ mod a_session_that_names_no_network {
                 "",
                 "{arguments:?}"
             );
+            (
+                diagnosed.status.code(),
+                String::from_utf8(diagnosed.stdout).unwrap(),
+            )
+        }
+
+        /// What the doctor printed beside the keeper of this home's files, with its exit code.
+        fn diagnosed_beside_the_keeper(&self) -> (Option<i32>, String) {
+            let diagnosed = self.run_beside_the_keeper("doctor", &[NO_DEBUG]);
+            assert_eq!(String::from_utf8(diagnosed.stderr).unwrap(), "");
             (
                 diagnosed.status.code(),
                 String::from_utf8(diagnosed.stdout).unwrap(),
@@ -710,24 +723,23 @@ mod a_session_that_names_no_network {
     }
 
     #[test]
-    fn on_a_machine_whose_networks_cannot_be_listed_fails_naming_their_directory_and_makes_none_decision_8()
+    fn on_a_machine_whose_networks_cannot_be_listed_is_told_of_their_directory_at_its_join_and_makes_none_decision_8()
      {
         let home = Home::empty("unlistable");
         home.create_network_told_by_its_card("garden");
         let networks = home.networks_directory();
         fs::set_permissions(&networks, fs::Permissions::from_mode(UNLISTABLE_MODE)).unwrap();
 
-        let refused = home.run(&["mcp", NO_DEBUG]);
+        let refused = home.cause_told_at_a_join("no_network", &[]);
 
         fs::set_permissions(
             &networks,
             fs::Permissions::from_mode(PRIVATE_DIRECTORY_MODE),
         )
         .unwrap();
-        assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
         assert_eq!(
-            String::from_utf8(refused.stderr).unwrap(),
-            format!("{}: Permission denied (os error 13)\n", networks.display())
+            refused,
+            format!("{}: Permission denied (os error 13)", networks.display())
         );
         assert!(!home.network_file(LOCAL).exists());
     }
@@ -743,18 +755,14 @@ mod a_session_that_names_no_network {
             for (missing, told) in [
                 (
                     "societty",
-                    "there is no network societty here: `estafette network create societty` makes it, `estafette network join '<invitation>'` joins one\n",
+                    "there is no network societty here: `estafette network create societty` makes it, `estafette network join '<invitation>'` joins one",
                 ),
                 (
                     LOCAL,
-                    "there is no network local here: `estafette network create local` makes it, `estafette network join '<invitation>'` joins one\n",
+                    "there is no network local here: `estafette network create local` makes it, `estafette network join '<invitation>'` joins one",
                 ),
             ] {
-                let refused = home.run(&["mcp", NO_DEBUG, missing]);
-
-                let message = String::from_utf8(refused.stderr).unwrap();
-                assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{message}");
-                assert_eq!(message, told);
+                assert_eq!(home.cause_told_at_a_join("no_network", &[missing]), told);
                 assert!(!home.network_file(missing).exists());
                 assert!(!home.owner_key_file(missing).exists());
             }
@@ -772,12 +780,9 @@ mod a_session_that_names_no_network {
         config["owner"] = NO_PUBLIC_KEY.into();
         fs::write(home.network_file(LOCAL), config.to_string()).unwrap();
 
-        let refused = home.run(&["mcp", NO_DEBUG]);
-
-        assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
         assert_eq!(
-            String::from_utf8(refused.stderr).unwrap(),
-            "the network configuration's owner is refused: the 32 bytes are not an Ed25519 public key\n"
+            home.cause_told_at_a_join("no_network", &[]),
+            "the network configuration's owner is refused: the 32 bytes are not an Ed25519 public key"
         );
     }
 
@@ -883,12 +888,9 @@ mod a_session_that_names_no_network {
         let owner_key = home.owner_key_file(LOCAL);
         fs::set_permissions(&owner_key, Permissions::from_mode(CLOSED_FILE_MODE)).unwrap();
 
-        let refused = home.run(&["mcp", NO_DEBUG]);
-
-        assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
         assert_eq!(
-            String::from_utf8(refused.stderr).unwrap(),
-            format!("{}: Permission denied (os error 13)\n", owner_key.display())
+            home.cause_told_at_a_join("no_network", &[]),
+            format!("{}: Permission denied (os error 13)", owner_key.display())
         );
         assert!(!home.network_file(LOCAL).exists());
     }
@@ -896,11 +898,11 @@ mod a_session_that_names_no_network {
     #[test]
     fn joins_with_new_under_a_name_whose_card_the_command_then_lists_five_tools_decision_8() {
         let home = Home::empty("join-new");
-        let mut session = home.start_session("session", &[]);
+        let mut session = home.start_session_beside_the_keeper("session", &[]);
 
         session.take_part_as("ana");
 
-        let listed = String::from_utf8(home.run(&["list-cards", LOCAL]).stdout).unwrap();
+        let listed = home.type_to_the_keeper(&["list"]);
         let fields: Vec<_> = listed.trim_end().split('\t').collect();
         assert_eq!(
             (fields.first(), fields.len()),
@@ -913,17 +915,14 @@ mod a_session_that_names_no_network {
     #[test]
     fn whose_card_file_has_a_public_part_that_holds_nothing_is_seen_by_another_member_spec_3_5() {
         let home = Home::empty("public-nothing");
-        let mut ben = home.start_session("ben", &[]);
+        let mut ben = home.start_session_beside_the_keeper("ben", &[]);
         ben.take_part_as("ben");
-        let made = home.run(&["create-card", LOCAL, "ana"]);
-        assert!(made.status.success(), "{made:?}");
-        let card_file = home
-            .root
-            .join(".local/share/estafette/cards/local/ana.yaml");
+        home.create_member(LOCAL, "ana");
+        let card_file = home.root.join(CARDS_OF_LOCAL_FROM_HOME).join("ana.yaml");
         let own = fs::read_to_string(&card_file).unwrap();
         fs::write(&card_file, format!("{own}public:\n")).unwrap();
 
-        let mut ana = home.start_session("ana", &[]);
+        let mut ana = home.start_session_beside_the_keeper("ana", &[]);
         ana.shake_hands();
         ana.join_as("ana");
 
@@ -944,9 +943,9 @@ mod a_session_that_names_no_network {
     fn is_refused_a_name_whose_card_stands_with_new_and_one_in_use_without_it_five_tools_decision_8()
      {
         let home = Home::empty("refused-card");
-        let mut first = home.start_session("first", &[]);
+        let mut first = home.start_session_beside_the_keeper("first", &[]);
         first.take_part_as("ana");
-        let mut second = home.start_session("second", &[]);
+        let mut second = home.start_session_beside_the_keeper("second", &[]);
         second.shake_hands();
 
         let anew = second.call("join", &json!({"name": "ana", "new": true}));
@@ -956,7 +955,7 @@ mod a_session_that_names_no_network {
             anew,
             json!({
                 "code": "card_not_created",
-                "message": "ana has a card here already. If that is not you, choose another name; if it is, call join without new."
+                "message": "A member named ana is kept already. If that is you, call `join` without `new`; if not, choose another name."
             })
         );
         assert_eq!(held["code"], json!("name_in_use"), "{held}");
@@ -965,13 +964,13 @@ mod a_session_that_names_no_network {
     #[test]
     fn is_refused_a_name_outside_the_grammar_in_the_words_of_the_command_five_tools_decision_8() {
         let home = Home::empty("refused-name");
-        let mut session = home.start_session("session", &[]);
+        let mut session = home.start_session_beside_the_keeper("session", &[]);
         session.shake_hands();
 
         for name in ["Mine", "../up", ""] {
             let refused = session.call("join", &json!({"name": name, "new": true}));
 
-            let told = first_line_told(&home.run(&["create-card", LOCAL, name]))
+            let told = first_line_told(&home.keeper(&["create", name]))
                 .replace("error: ", "")
                 .replace("<NAME>", "name");
             assert_eq!(refused, json!({"code": "bad_request", "message": told}));
@@ -982,32 +981,39 @@ mod a_session_that_names_no_network {
     fn is_refused_a_new_name_in_the_words_of_the_command_and_told_what_to_do_when_its_directory_cannot_be_made_decision_10()
      {
         let home = Home::empty("blocked-card");
-        let mut session = home.start_session("session", &[]);
+        let mut session = home.start_session_beside_the_keeper("session", &[]);
         session.shake_hands();
         let cards = home.root.join(".local/share/estafette/cards");
         fs::write(&cards, "a file where the cards directory belongs").unwrap();
 
         let refused = session.call("join", &json!({"name": "ana", "new": true}));
 
-        let told = first_line_told(&home.run(&["create-card", LOCAL, "ana"]));
-        assert!(told.starts_with("cannot create "), "{told}");
+        let told = first_line_told(&home.keeper(&["create", "ana"]));
+        assert!(
+            told.starts_with(&format!("{}cannot create ", before_the_cause("ana")))
+                && told
+                    .ends_with("; give the cards another directory through ESTAFETTE_CARDS_DIR."),
+            "{told}"
+        );
         assert_eq!(
             refused,
-            json!({
-                "code": "card_not_created",
-                "message": format!("{told}; make that directory if it is missing, and open it to the user of this session alone; or give the cards another directory through ESTAFETTE_CARDS_DIR")
-            })
+            json!({"code": "card_not_created", "message": told})
         );
+        let mut home = home;
+        let elsewhere = home.root.join("elsewhere").to_str().unwrap().to_owned();
+        home.variables.push(("ESTAFETTE_CARDS_DIR", elsewhere));
+        home.start_session_beside_the_keeper("after", &[])
+            .take_part_as("ana");
     }
     #[test]
     fn joins_with_new_by_a_card_that_a_kill_left_as_a_key_alone_session_handed_decision_19() {
         let home = Home::empty("half-made-card");
         home.create_network_told_by_its_card(LOCAL);
-        let cards = home.root.join(".local/share/estafette/cards").join(LOCAL);
+        let cards = home.root.join(CARDS_OF_LOCAL_FROM_HOME);
         let key = cards.join("ana.key");
         fs::rename(cards.join("local.key"), &key).unwrap();
         let left = fs::read(&key).unwrap();
-        let mut session = home.start_session("session", &[]);
+        let mut session = home.start_session_beside_the_keeper("session", &[]);
         session.shake_hands();
         let sent_to_make_one = session.call("join", &json!({"name": "ana"}));
         assert_eq!(sent_to_make_one["code"], json!("name_unknown"));
@@ -1021,8 +1027,8 @@ mod a_session_that_names_no_network {
     fn that_starts_together_with_another_on_an_empty_home_meets_it_and_each_delivers_the_other_a_message_network_on_one_machine_decisions_3_and_10()
      {
         let home = Home::empty("first-minute");
-        let mut ana = home.start_session("ana", &[]);
-        let mut ben = home.start_session("ben", &[]);
+        let mut ana = home.start_session_beside_the_keeper("ana", &[]);
+        let mut ben = home.start_session_beside_the_keeper("ben", &[]);
 
         std::thread::scope(|together| {
             for (session, handle) in [(&mut ana, "ana"), (&mut ben, "ben")] {
@@ -1040,16 +1046,15 @@ mod a_session_that_names_no_network {
     fn whose_card_was_left_as_a_key_alone_is_found_by_a_running_one_the_registry_no_longer_lists_network_on_one_machine_decision_3_beside_session_handed_decision_19()
      {
         let home = Home::empty("unlisted-runner");
-        let mut ana = home.start_session("ana", &[]);
+        let mut ana = home.start_session_beside_the_keeper("ana", &[]);
         ana.take_part_as("ana");
-        let left = home.run(&["create-card", LOCAL, "ben"]);
-        assert!(left.status.success(), "{left:?}");
-        let cards = home.root.join(".local/share/estafette/cards").join(LOCAL);
+        home.create_member(LOCAL, "ben");
+        let cards = home.root.join(CARDS_OF_LOCAL_FROM_HOME);
         for card in ["ana.yaml", "ben.yaml"] {
             fs::remove_file(cards.join(card)).unwrap();
         }
         let key_left = fs::read(cards.join("ben.key")).unwrap();
-        let mut ben = home.start_session("ben", &[]);
+        let mut ben = home.start_session_beside_the_keeper("ben", &[]);
 
         ben.take_part_as("ben");
 
@@ -1072,7 +1077,7 @@ mod a_session_that_names_no_network {
         home.add_host_nobody_runs("garden");
         let port = port_for_one_test();
         let _held_by_this_process = UdpSocket::bind((Ipv4Addr::LOCALHOST, port.get())).unwrap();
-        let mut session = home.start_session(
+        let mut session = home.start_session_beside_the_keeper(
             "session",
             &[
                 "--udp-port",
@@ -1088,7 +1093,7 @@ mod a_session_that_names_no_network {
         assert_eq!(
             refused["message"],
             json!(format!(
-                "This session did not join the network garden: another process holds UDP port {port}. If your own session on it just ended, call `join` again, without `new`, in 10 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`."
+                "This session did not join its network: another process holds UDP port {port}. If your own session on it just ended, call `join` again, without `new`, in 10 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`."
             ))
         );
     }
@@ -1219,7 +1224,7 @@ mod a_session_that_names_no_network {
      {
         for given in CardsGiven::EVERY_WAY {
             let mut home = Home::empty("own-cards-unopened");
-            home.run(&["network", "create", LOCAL]);
+            home.type_to_the_keeper(&["network", "create", LOCAL]);
             let network_file = home.network_file(LOCAL);
             let without_a_host = fs::read_to_string(&network_file).unwrap();
             let with_an_unusable_host = without_a_host.replace(
@@ -1251,7 +1256,7 @@ mod a_session_that_names_no_network {
     fn whose_host_does_not_answer_names_on_standard_error_the_doctor_run_that_finds_its_card_and_that_host_told_at_a_refusal_decision_5()
      {
         let mut home = Home::empty("own-cards-rebind");
-        home.run(&["network", "create", LOCAL]);
+        home.type_to_the_keeper(&["network", "create", LOCAL]);
         home.add_host_nobody_runs(LOCAL);
         let mut session = CardsGiven::ByFlag.start_session(&mut home);
         session.take_a_new_card_as("ben");
@@ -1274,9 +1279,9 @@ mod a_session_that_names_no_network {
     #[test]
     fn has_the_doctor_say_in_a_sentence_what_is_wrong_with_each_card() {
         let home = Home::empty("card-faults");
-        home.run(&["network", "create", LOCAL]);
-        home.run(&["create-card", LOCAL, "sound"]);
-        let cards = home.root.join(".local/share/estafette/cards/local");
+        home.type_to_the_keeper(&["network", "create", LOCAL]);
+        home.create_member(LOCAL, "sound");
+        let cards = home.root.join(CARDS_OF_LOCAL_FROM_HOME);
         let file_of = |name: &str| cards.join(name);
         for name in ["Bad.yaml", "closed.yaml", "damaged.yaml"] {
             fs::write(file_of(name), "[]").unwrap();
@@ -1316,7 +1321,7 @@ mod a_session_that_names_no_network {
     #[test]
     fn given_a_relative_cards_directory_names_a_command_that_works_from_elsewhere() {
         let home = Home::empty("relative-cards");
-        home.run(&["network", "create", LOCAL]);
+        home.type_to_the_keeper(&["network", "create", LOCAL]);
         let cards = home.root.join("cards");
         fs::create_dir(&cards).unwrap();
         let cards = cards.canonicalize().unwrap();
@@ -1357,9 +1362,9 @@ mod a_session_that_names_no_network {
     #[test]
     fn a_test_send_without_the_operator_s_key_file_goes_on_after_the_act_it_names() {
         let home = Home::empty("operator-key");
-        home.run(&["network", "create", LOCAL]);
-        home.run(&["create-card", LOCAL, "operator"]);
-        let cards = home.root.join(".local/share/estafette/cards/local");
+        home.type_to_the_keeper(&["network", "create", LOCAL]);
+        home.create_member(LOCAL, "operator");
+        let cards = home.root.join(CARDS_OF_LOCAL_FROM_HOME);
         fs::remove_file(cards.join("operator.key")).unwrap();
         let test_send = ["test-send", LOCAL, "ben", "hi", NO_DEBUG];
 
@@ -1386,11 +1391,12 @@ mod a_session_that_names_no_network {
     #[test]
     fn a_test_send_names_the_operator_s_key_file_once_whatever_is_wrong_with_it() {
         let home = Home::empty("operator-key-damaged");
-        home.run(&["network", "create", LOCAL]);
-        home.run(&["create-card", LOCAL, "operator"]);
+        home.type_to_the_keeper(&["network", "create", LOCAL]);
+        home.create_member(LOCAL, "operator");
         let key_file = home
             .root
-            .join(".local/share/estafette/cards/local/operator.key");
+            .join(CARDS_OF_LOCAL_FROM_HOME)
+            .join("operator.key");
         let key = fs::read_to_string(&key_file).unwrap();
         fs::write(&key_file, format!("{key}zz")).unwrap();
 
@@ -1406,7 +1412,7 @@ mod a_session_that_names_no_network {
     }
 
     #[test]
-    fn given_a_port_or_an_address_to_announce_without_a_host_ends_as_a_usage_error_before_it_makes_anything_decision_6()
+    fn given_a_port_or_an_address_to_announce_without_a_host_is_told_so_at_its_join_and_makes_no_network_decision_6()
      {
         for (tag, networks, refusal) in [
             ("flags-none", &[][..], flags_refused_without_a_network()),
@@ -1426,23 +1432,18 @@ mod a_session_that_names_no_network {
                 home.create_network_told_by_its_card(network);
             }
             home.make_base_directories();
-            let paths_before = home.paths();
+            let kept_before = home.paths_of_what_is_kept();
             for flags in [
                 &["--udp-port", "4242"][..],
                 &["--announce", ANNOUNCED_ADDRESS],
                 &["--udp-port", "4242", "--announce", ANNOUNCED_ADDRESS],
             ] {
-                let refused = home.run(&[&["mcp", NO_DEBUG], flags].concat());
-
                 assert_eq!(
-                    (
-                        refused.status.code(),
-                        String::from_utf8(refused.stderr).unwrap()
-                    ),
-                    (Some(USAGE_ERROR_CODE), refusal.clone()),
+                    home.cause_told_at_a_join("unreachable", flags),
+                    refusal,
                     "{tag} {flags:?}"
                 );
-                assert_eq!(home.paths(), paths_before, "{tag} {flags:?}");
+                assert_eq!(home.paths_of_what_is_kept(), kept_before, "{tag} {flags:?}");
             }
         }
     }
@@ -1452,8 +1453,7 @@ mod a_session_that_names_no_network {
      {
         let home = Home::empty("flags-advice");
         let port = port_for_one_test().to_string();
-        let refused = home.run(&["mcp", NO_DEBUG, "--udp-port", &port]);
-        let refusal = String::from_utf8(refused.stderr).unwrap();
+        let refusal = home.cause_told_at_a_join("unreachable", &["--udp-port", &port]);
         let commands: Vec<&str> = refusal
             .split('`')
             .filter_map(|quoted| quoted.strip_prefix("estafette "))
@@ -1481,9 +1481,9 @@ mod a_session_that_names_no_network {
     fn joins_with_new_by_a_card_whose_key_no_other_machine_has_decision_10() {
         let public_keys = ["first-key", "second-key"].map(|tag| {
             let home = Home::empty(tag);
-            let mut session = home.start_session("session", &[]);
+            let mut session = home.start_session_beside_the_keeper("session", &[]);
             session.take_part_as("ana");
-            home.run(&["list-cards", LOCAL]).stdout
+            home.type_to_the_keeper(&["list"])
         });
 
         let [first, second] = public_keys;

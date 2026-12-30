@@ -11,12 +11,14 @@ use serde_json::Value;
 use tokio::task::JoinError;
 
 use super::{AreaEvent, Event, EventFields, HANDLE_FIELD, OUTCOME_FIELD, STATUS_FIELD, answered};
-use crate::config::HostAtTwoRelays;
+use crate::config::InvitedHostsNotMoved;
 use crate::dirs::TraceFileKind;
 use crate::errors::{DoctorCommand, ErrorCode, PortNotLetGo};
 use crate::handle::Handle;
+use crate::keeper::{KeeperEnd, KeeperRefusal, KeeperVerb};
 use crate::net::placement::EndpointNotBound;
 use crate::node::{ClaimedCard, NodeError, ShutdownSignal};
+use crate::refused_join::{Lack, NoMember, PortNotHad, RefusedJoin};
 
 /// What the run record says when the machine's clock reads a time before the Unix epoch.
 pub const CLOCK_BEFORE_UNIX_EPOCH: &str =
@@ -32,6 +34,8 @@ const JOINED_FIELD: &str = "joined";
 const SUCCESSOR_JOINED_FIELD: &str = "successor_joined";
 const HEARD_FIELD: &str = "heard_ms";
 const VARIABLE_FIELD: &str = "variable";
+const VERB_FIELD: &str = "verb";
+const FAILURE_FIELD: &str = "failure";
 
 /// How the process ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +92,8 @@ super::event_names! {
         SignalReceived => "process.signal_received",
         DepartureHandedOver => "process.departure_handed_over",
         LockReleased => "process.lock_released",
+        KeeperEnded => "process.keeper_ended",
+        KeeperFailed => "process.keeper_failed",
         ConfigurationRewriteDecided => "process.configuration_rewrite_decided",
         HeldConnectionsDropped => "process.held_connections_dropped",
         DepartureWaitOver => "process.departure_wait_over",
@@ -146,12 +152,12 @@ pub enum ProcessEvent {
     CommandFailed(Box<dyn std::error::Error + Send + Sync>),
     /// `network create`, or a session on a machine with no network, made the network, which names no host yet.
     NetworkCreated { network: Handle },
-    /// `network prepare-host` added a host of that relay, whose setup line the named command takes from the variable.
+    /// `network prepare-host` added a host of that relay, whose setup line goes into the variable at the place.
     HostPrepared {
         network: Handle,
         relay: RelayUrl,
         variable: Variable,
-        command: &'static str,
+        place: String,
         left_to_do: LeftToDo,
     },
     /// Standard output did not take the address line of the host being run.
@@ -165,13 +171,8 @@ pub enum ProcessEvent {
         path: PathBuf,
         source: io::Error,
     },
-    /// The invitation in the variable names hosts of the network's file at other relays, and the file's stand until the command moves them.
-    InvitedHostsNotMoved {
-        network: Handle,
-        hosts: Vec<HostAtTwoRelays>,
-        variable: Variable,
-        moving_command: String,
-    },
+    /// The invitation names hosts of the network at other relays than those they stay at.
+    InvitedHostsNotMoved(InvitedHostsNotMoved),
     /// The invitation gave the network's file, which named no host, its first.
     FirstHostInvited { network: Handle },
     /// The machine's clock read a time before the Unix epoch.
@@ -221,8 +222,15 @@ pub enum ProcessEvent {
     SignalReceived { signal: ShutdownSignal },
     /// The stopping session, which refuses every Message from here on, handed its stop to the presence loop, which sends the Departure unless a later session of the key was heard.
     DepartureHandedOver,
-    /// The stopping session released its card's sidecar lock.
+    /// The stopping session released the lock on its member's key, by its card's sidecar or by the run of the keeper that holds it.
     LockReleased,
+    /// The run of the keeper that holds the key of this session's member ended, and the session goes on as that member.
+    KeeperEnded { verb: KeeperVerb, end: KeeperEnd },
+    /// The keeper did not do what the verb asks, and the process goes on by the invitation alone.
+    KeeperFailed {
+        verb: KeeperVerb,
+        refusal: KeeperRefusal,
+    },
     /// The stopping session's step that rewrites the network configuration when a held record is newer than the file's ended as the rewrite says.
     ConfigurationRewriteDecided(ConfigurationRewrite),
     /// The stopping session dropped every direct connection it held.
@@ -234,11 +242,11 @@ pub enum ProcessEvent {
 /// What the stopping step that rewrites the network configuration did (spec:784).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigurationRewrite {
-    /// A held record was newer than the file's, and the file was rewritten.
+    /// A held record was newer than the kept one, and the file was rewritten or the keeper took it.
     Saved,
-    /// No held record was newer than the file's, or no file keeps the configuration, so nothing was written.
+    /// No held record was newer than the kept one, or nothing keeps the configuration, so nothing was written.
     NotNeeded,
-    /// A held record was newer than the file's, and rewriting the file failed.
+    /// A held record was newer than the kept one, and it could not be kept.
     Failed,
 }
 
@@ -285,22 +293,22 @@ pub enum ClaimFailure {
 }
 
 impl ClaimFailure {
-    /// The error code a join that failed so answers with.
-    pub(crate) fn answered_code(&self) -> ErrorCode {
+    /// What the join that failed so lacked.
+    pub(crate) fn lack(&self) -> Lack {
         match self {
-            Self::LockTaskFailed(doctor, _) => ErrorCode::SidecarInvalid {
+            Self::LockTaskFailed(doctor, _) => Lack::Member(NoMember::SidecarInvalid {
                 doctor: doctor.clone(),
-            },
+            }),
             Self::EndpointUnbound(doctor, EndpointNotBound::PortHeld(held)) => {
-                ErrorCode::OwnPortHeld {
+                Lack::Port(PortNotHad::HeldByAnother {
                     network: doctor.network().clone(),
                     held: *held,
-                }
+                })
             }
-            Self::OwnPortNotLetGo(doctor, port) => ErrorCode::OwnPortNotLetGo {
+            Self::OwnPortNotLetGo(doctor, port) => Lack::Port(PortNotHad::NotLetGo {
                 network: doctor.network().clone(),
                 port: *port,
-            },
+            }),
             Self::NetworkRefused(doctor, _)
             | Self::EndpointUnbound(
                 doctor,
@@ -308,10 +316,15 @@ impl ClaimFailure {
                 | EndpointNotBound::AddressRefused(_)
                 | EndpointNotBound::Refused(_),
             )
-            | Self::NodeNotStarted(doctor, _) => ErrorCode::NetworkUnopened {
+            | Self::NodeNotStarted(doctor, _) => Lack::OpenNetwork {
                 doctor: doctor.clone(),
             },
         }
+    }
+
+    /// The error code the join that failed so answers with.
+    pub(crate) fn answered_code(&self) -> ErrorCode {
+        RefusedJoin::from(self.lack()).into()
     }
 }
 
@@ -379,13 +392,12 @@ fn served_from_memory_line(
     )
 }
 
-/// The relay each host stays at, beside the one it does not move to.
-fn relays_that_stay(hosts: &[HostAtTwoRelays]) -> String {
-    let relays: Vec<String> = hosts
-        .iter()
-        .map(|host| format!("{} stays, not {}", host.stays, host.other))
-        .collect();
-    relays.join(", and ")
+/// What is said of a session whose keeper ended while it held the key.
+fn key_held_no_more_line(verb: KeeperVerb, end: KeeperEnd) -> String {
+    format!(
+        "the program that holds this session's key by `{}` is gone: {end}. The session goes on, and nothing keeps another one from its name",
+        verb.word()
+    )
 }
 
 impl AreaEvent for ProcessEvent {
@@ -399,7 +411,7 @@ impl AreaEvent for ProcessEvent {
             Self::HostLineNotWritten(_) => ProcessEventName::HostLineNotWritten,
             Self::HostNotNamedInNetworkFile { .. } => ProcessEventName::HostNotNamedInNetworkFile,
             Self::NetworkServedFromMemory { .. } => ProcessEventName::NetworkServedFromMemory,
-            Self::InvitedHostsNotMoved { .. } => ProcessEventName::InvitedHostsNotMoved,
+            Self::InvitedHostsNotMoved(_) => ProcessEventName::InvitedHostsNotMoved,
             Self::FirstHostInvited { .. } => ProcessEventName::FirstHostInvited,
             Self::ClockBeforeUnixEpoch => ProcessEventName::ClockBeforeUnixEpoch,
             Self::ClaimFailed(ClaimFailure::LockTaskFailed(..)) => {
@@ -430,6 +442,8 @@ impl AreaEvent for ProcessEvent {
             Self::SignalReceived { .. } => ProcessEventName::SignalReceived,
             Self::DepartureHandedOver => ProcessEventName::DepartureHandedOver,
             Self::LockReleased => ProcessEventName::LockReleased,
+            Self::KeeperEnded { .. } => ProcessEventName::KeeperEnded,
+            Self::KeeperFailed { .. } => ProcessEventName::KeeperFailed,
             Self::ConfigurationRewriteDecided(_) => ProcessEventName::ConfigurationRewriteDecided,
             Self::HeldConnectionsDropped => ProcessEventName::HeldConnectionsDropped,
             Self::DepartureWaitOver { .. } => ProcessEventName::DepartureWaitOver,
@@ -448,10 +462,12 @@ impl AreaEvent for ProcessEvent {
             | Self::SignalReceived { .. }
             | Self::DepartureHandedOver
             | Self::LockReleased
+            | Self::KeeperFailed { .. }
             | Self::ConfigurationRewriteDecided(_)
             | Self::HeldConnectionsDropped
             | Self::DepartureWaitOver { .. } => None,
             Self::CommandFailed(failure) => Some(failure.to_string()),
+            Self::KeeperEnded { verb, end } => Some(key_held_no_more_line(*verb, *end)),
             Self::JoinAtStartRefused { name, code } => Some(format!(
                 "did not join as {} at the start: {code}",
                 name.as_str()
@@ -464,10 +480,10 @@ impl AreaEvent for ProcessEvent {
                 network,
                 relay,
                 variable,
-                command,
+                place,
                 left_to_do,
             } => Some(format!(
-                "prepared a host of network {network} at {relay}. The line on standard output is shown once: put it in {variable} wherever `estafette {command} <bind IP>` is to run, and keep a copy where you keep passwords, since whoever reads it is that host and holds the network's secret{}",
+                "prepared a host of network {network} at {relay}. The line on standard output is shown once: put it in {variable} {place}, and keep a copy where you keep passwords, since whoever reads it is that host and holds the network's secret{}",
                 left_to_do.as_line_end(network),
                 network = network.as_str()
             )),
@@ -482,16 +498,7 @@ impl AreaEvent for ProcessEvent {
                 path,
                 source,
             } => Some(served_from_memory_line(network, *held, path, source)),
-            Self::InvitedHostsNotMoved {
-                network,
-                hosts,
-                variable,
-                moving_command,
-            } => Some(format!(
-                "the invitation in {variable} names a host of network {network} at another domain than the network's file here, and the file's is used, since nothing tells which is newer: {}. If the host has moved, `{moving_command}` changes the file",
-                relays_that_stay(hosts),
-                network = network.as_str()
-            )),
+            Self::InvitedHostsNotMoved(not_moved) => Some(not_moved.to_string()),
             Self::FirstHostInvited { network } => Some(told_of_the_first_host(&format!(
                 "network {}:",
                 network.as_str()
@@ -546,7 +553,7 @@ impl AreaEvent for ProcessEvent {
             | Self::HostLineNotWritten(_)
             | Self::HostNotNamedInNetworkFile { .. }
             | Self::NetworkServedFromMemory { .. }
-            | Self::InvitedHostsNotMoved { .. }
+            | Self::InvitedHostsNotMoved(_)
             | Self::FirstHostInvited { .. }
             | Self::ClockBeforeUnixEpoch
             | Self::TraceNotStarted(_)
@@ -575,6 +582,17 @@ impl AreaEvent for ProcessEvent {
                 (HANDLE_FIELD, Value::from(claimed.handle.as_str())),
             ],
             Self::ClaimRefused { code } | Self::JoinAtStartRefused { code, .. } => answered(code),
+            Self::KeeperEnded { verb, end } => vec![
+                (VERB_FIELD, Value::from(verb.word())),
+                match end {
+                    KeeperEnd::Status(status) => (STATUS_FIELD, Value::from(*status)),
+                    KeeperEnd::Signal(signal) => (SIGNAL_FIELD, Value::from(*signal)),
+                },
+            ],
+            Self::KeeperFailed { verb, refusal } => vec![
+                (VERB_FIELD, Value::from(verb.word())),
+                (FAILURE_FIELD, Value::from(refusal.without_its_sentence())),
+            ],
             Self::ConfigurationRewriteDecided(rewrite) => {
                 vec![(OUTCOME_FIELD, Value::from(rewrite.word()))]
             }

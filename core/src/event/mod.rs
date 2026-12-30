@@ -47,9 +47,10 @@ mod state;
 pub(crate) mod test_fixtures;
 mod transport;
 
-pub use crate::errors::ErrorCode;
+pub use crate::errors::{ErrorCode, kept_from_a_member_message};
+pub use crate::refused_join::RefusedJoin;
 pub use direct::DirectEvent;
-pub use gossip::GossipEvent;
+pub use gossip::{GossipEvent, SessionsLookedFor};
 pub use inbox::InboxEvent;
 pub use peer_table::{CauseWord, PeerTableEvent, StatusWord};
 pub use process::{
@@ -258,7 +259,7 @@ mod tests {
 
     const RELAY_PORT: u16 = 443;
     const DEFERRED_MS: u64 = 2000;
-    const PINNED_EVENT_NAMES: [&str; 89] = [
+    const PINNED_EVENT_NAMES: [&str; 93] = [
         "process.command_failed",
         "process.network_created",
         "process.host_prepared",
@@ -283,6 +284,8 @@ mod tests {
         "process.input_ended",
         "process.signal_received",
         "process.departure_handed_over",
+        "process.keeper_ended",
+        "process.keeper_failed",
         "process.lock_released",
         "process.configuration_rewrite_decided",
         "process.held_connections_dropped",
@@ -305,6 +308,8 @@ mod tests {
         "gossip.payload_broadcast",
         "gossip.presence_deferred",
         "gossip.registry_unreadable",
+        "gossip.members_met_unread",
+        "gossip.members_met_not_kept",
         "peers.entry_created",
         "peers.entry_changed",
         "peers.entry_removed",

@@ -11,6 +11,10 @@ use crate::events_lines::MESSAGE_FIELD;
 use crate::member_events::MemberEvents;
 use crate::scratch_machine::owned_process::OwnedProcess;
 
+#[path = "../common/left_message.rs"]
+mod left_message;
+pub use left_message::LEFT_MESSAGE;
+
 /// The JSON-RPC version MCP speaks.
 const JSON_RPC_VERSION: &str = "2.0";
 /// The MCP protocol version the client asks for.
@@ -51,8 +55,6 @@ const GONE: &str = "gone";
 pub const UNREACHABLE_STATUS: &str = "unreachable";
 /// The code of a send to a member that is no longer there (spec 3.10).
 pub const UNREACHABLE_CODE: &str = "unreachable";
-/// The message of a send to a member that has left (spec/five-tools.md decision 10).
-pub const LEFT_MESSAGE: &str = "That member has left, so it does not have what you sent, and nothing waits for it. Send it again once `peers` tells that it is here.";
 /// The event a member records for each send of a send or broadcast call it answered (spec/observability.md decision 9).
 const SEND_ANSWERED_EVENT: &str = "tool.send_answered";
 /// How long a server may take to record a send it has answered: chosen, not measured, far above a queued line's write.

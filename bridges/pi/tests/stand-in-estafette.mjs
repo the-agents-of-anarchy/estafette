@@ -11,11 +11,12 @@ if (process.argv[2] === "--version") {
 }
 
 if (process.argv[2] === "help") {
-  console.log(process.argv[3] === "mcp" ? "      --name <NAME>\n          unless `ESTAFETTE_KEY` hands the key" : "  mcp    Serve this session");
+  console.log(process.argv[3] === "mcp" ? "      --keeper <PATH>\n          unless `ESTAFETTE_KEY` hands the key\n      --name <NAME>" : "  mcp    Serve this session");
   process.exit(0);
 }
 
-const { values: handed } = parseArgs({ args: process.argv.slice(3), options: { name: { type: "string" }, card: { type: "string" } } });
+const options = { keeper: { type: "string" }, name: { type: "string" }, card: { type: "string" } };
+const { values: handed } = parseArgs({ args: process.argv.slice(3), options });
 const directory = `${process.env.XDG_RUNTIME_DIR}/estafette-${process.env.STAND_IN_UID}`;
 mkdirSync(directory, { recursive: true, mode: 0o700 });
 const socket = `${directory}/${process.pid}.sock`;

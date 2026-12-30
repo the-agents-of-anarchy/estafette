@@ -31,8 +31,9 @@ use crate::member_transport_events::{
 use crate::message_body::BODY;
 use crate::new_presence_window::new_presence_accepted;
 use crate::payload_placeholders::{wall_clock_ms, wall_clock_reading};
+use crate::real_keeper::real_keeper;
 use crate::relay_placement::placement_held;
-use crate::scratch_machine::{Card, ScratchMachine};
+use crate::scratch_machine::{Card, ScratchMachine, asking};
 use crate::server_member::ServerMember;
 use crate::tail::{
     ATTACHED_KEY, INFRASTRUCTURE_KIND, PRESENCE_ADDR_COLUMN, PRESENCE_CARD_COLUMN,
@@ -97,8 +98,8 @@ fn spec_3_15_test_15_show_peers_on_a_machine_with_no_session_lists_the_members_o
     let shown = timed("show-peers on this machine, which runs no session", || {
         observer
             .scratch()
-            .command()
-            .args(["show-peers", network.name()])
+            .keeper_command()
+            .args(["run", "show-peers"])
             .output()
             .unwrap()
     });
@@ -212,7 +213,7 @@ impl Member {
     /// Serves the card on the machine and claims it, requiring the claim to succeed.
     #[track_caller]
     fn serving(machine: ScratchMachine, card: Card, handle: String) -> Self {
-        let (process, events) = machine.spawn_recorded_mcp_server(&[]);
+        let (process, events) = machine.spawn_recorded_mcp_server(&asking(&real_keeper()));
         let mut server = McpServer::handshaken(process, events);
         let claim = server.call(JOIN_TOOL, &join_arguments(&card.name));
         assert!(call_succeeded(&claim), "{claim}");
@@ -307,11 +308,11 @@ fn config_file_of(machine: &ScratchMachine) -> PathBuf {
         .network_config_file(&machine.network().parse().unwrap())
 }
 
-/// A `tail` of the network on the observer's machine, returned once it printed its first payload.
+/// A `tail` of the observer's machine, returned once it printed its first payload.
 #[track_caller]
-fn tail_of(observer: &LabMachine, network: &LiveNetwork) -> Tail {
-    let mut command = observer.scratch().command();
-    command.args(["tail", network.name()]);
+fn tail_of(observer: &LabMachine) -> Tail {
+    let mut command = observer.scratch().keeper_command();
+    command.args(["run", "tail"]);
     Tail::start(observer.scratch(), command)
 }
 
@@ -358,9 +359,7 @@ fn spec_3_15_test_24_three_members_running_180_s_with_no_host_killed_never_rebin
     let network = LiveNetwork::from_environment();
     let killable = KillableHost::from_environment(&network);
     let observer = LabMachine::joined("t24-tail", &network);
-    let tail = timed("tail joined through the live host", || {
-        tail_of(&observer, &network)
-    });
+    let tail = timed("tail joined through the live host", || tail_of(&observer));
     timed("the killable host serving", || {
         killable_host_serving(&killable, &tail);
     });
@@ -450,9 +449,7 @@ fn spec_3_15_test_22_a_host_added_while_members_run_is_in_every_members_configur
         killable.stop();
     });
     let observer = LabMachine::joined("t22-tail", &network);
-    let tail = timed("tail joined through the live host", || {
-        tail_of(&observer, &network)
-    });
+    let tail = timed("tail joined through the live host", || tail_of(&observer));
     let members = timed("amy and bob claimed through the live host", || {
         [
             Member::joined_by_invitation(&network, AMY),
@@ -557,7 +554,7 @@ fn relays_announced_now(
     members: &[Member],
 ) -> BTreeMap<String, Vec<String>> {
     let observer = LabMachine::joined("t-homing-tail", network);
-    let tail = tail_of(&observer, network);
+    let tail = tail_of(&observer);
     let cards: Vec<String> = members.iter().map(Member::card_key).collect();
     let deadline = Instant::now().checked_add(ANNOUNCEMENT_WAIT).unwrap();
     let mut announced = BTreeMap::new();
@@ -648,9 +645,7 @@ fn spec_3_15_test_23_with_their_home_host_killed_every_member_reaches_every_othe
     let doomed = KillableHost::from_environment(&network);
     let _host_back = doomed.started_when_dropped();
     let observer = LabMachine::joined("t23-tail", &network);
-    let tail = timed("tail joined through the live host", || {
-        tail_of(&observer, &network)
-    });
+    let tail = timed("tail joined through the live host", || tail_of(&observer));
     timed("the killable host serving", || {
         killable_host_serving(&doomed, &tail);
     });
@@ -738,9 +733,7 @@ fn spec_3_15_test_25_with_one_host_dead_a_member_invited_through_the_live_host_l
     let doomed = KillableHost::from_environment(&network);
     let _host_back = doomed.started_when_dropped();
     let observer = LabMachine::joined("t25-tail", &network);
-    let tail = timed("tail joined through the live host", || {
-        tail_of(&observer, &network)
-    });
+    let tail = timed("tail joined through the live host", || tail_of(&observer));
     timed("the killable host serving", || {
         killable_host_serving(&doomed, &tail);
     });
@@ -812,9 +805,7 @@ fn spec_3_15_test_26_a_member_restarted_after_its_configured_host_died_joins_thr
     let live_id = live_host_id(&network);
     let doomed_id = host_id(doomed.address());
     let observer = LabMachine::joined("t26-tail", &network);
-    let tail = timed("tail joined through the live host", || {
-        tail_of(&observer, &network)
-    });
+    let tail = timed("tail joined through the live host", || tail_of(&observer));
     timed("the killable host serving", || {
         killable_host_serving(&doomed, &tail);
     });

@@ -13,6 +13,7 @@ use crate::discover::{
 };
 use crate::dropped_frames::DroppedFrames;
 use crate::inbox_client::InboxNotReached;
+use crate::keeper::{KEEPER_EXECUTABLE_NAME, KeeperFound};
 use crate::owned_entry::check_runtime_directory;
 use estafette_private_entry::EntryFacts;
 use estafette_trace::{KEY_VARIABLE, MESSAGING_SOCKET_VARIABLE, Tracing};
@@ -30,6 +31,9 @@ const OPTION_FLAG_PREFIX: char = '-';
 const COMMAND_LINE_SETTINGS_NAME: &str = "--settings on Claude Code's command line";
 const UNREADABLE_FILE_NOTE: &str = "(the file cannot be read)";
 const UNEXPECTED_JSON_NOTE: &str = "does not hold the JSON expected of it";
+const OWN_VERSION: &str = env!("CARGO_PKG_VERSION");
+const INSTALLER_LINE: &str = "curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh";
+const RECONNECT_ADVICE: &str = "type `/mcp reconnect plugin:estafette:estafette`, since Claude Code leaves a server alone for 15 minutes after it failed";
 const OPEN_A_NEW_SESSION_ADVICE: &str = "a bridge starts only with a session, so open a new one";
 const RUN_THE_HOOK_BESIDE_THE_SESSION_ADVICE: &str = "Claude Code waits for the hook that starts the bridge, so the first turn after each start stands still until Claude Code ends the hook, and the bridge with it; add `\"async\": true` to the hook, and open a new session";
 const NO_BRIDGE_RUNS: &str = "no bridge runs for this session";
@@ -68,6 +72,7 @@ enum Check {
     SocketPathExists,
     NoRefuseApplies,
     BinaryProcessFound,
+    KeeperFound,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -86,25 +91,22 @@ pub struct DoctorReport {
     socket_path_exists: Verdict,
     no_refuse_applies: Verdict,
     binary_process_found: Verdict,
+    /// None where the session can start without a keeper and none stands beside the program.
+    keeper_found: Option<Verdict>,
     pub dropped_frames: Option<DroppedFrames>,
 }
 
 impl DoctorReport {
-    /// Gives the verdict of one check.
+    /// Gives the verdict of one check that was made.
     #[cfg(test)]
     #[must_use]
-    const fn verdict(&self, check: Check) -> &Verdict {
-        match check {
-            Check::HookInstalled => &self.hook_installed,
-            Check::BridgeRunning => &self.bridge_running,
-            Check::BridgeIsAChild => &self.bridge_is_a_child,
-            Check::SocketPathExists => &self.socket_path_exists,
-            Check::NoRefuseApplies => &self.no_refuse_applies,
-            Check::BinaryProcessFound => &self.binary_process_found,
-        }
+    fn verdict(&self, wanted: Check) -> &Verdict {
+        self.verdicts_in_report_order()
+            .find_map(|(check, verdict)| (check == wanted).then_some(verdict))
+            .expect("the check was made")
     }
 
-    const fn verdicts_in_report_order(&self) -> [(Check, &Verdict); 6] {
+    fn verdicts_in_report_order(&self) -> impl Iterator<Item = (Check, &Verdict)> {
         let Self {
             hook_installed,
             bridge_running,
@@ -112,6 +114,7 @@ impl DoctorReport {
             socket_path_exists,
             no_refuse_applies,
             binary_process_found,
+            keeper_found,
             dropped_frames: _,
         } = self;
         [
@@ -122,13 +125,18 @@ impl DoctorReport {
             (Check::NoRefuseApplies, no_refuse_applies),
             (Check::BinaryProcessFound, binary_process_found),
         ]
+        .into_iter()
+        .chain(
+            keeper_found
+                .iter()
+                .map(|verdict| (Check::KeeperFound, verdict)),
+        )
     }
 
     /// Tells whether every check passed.
     #[must_use]
     pub fn all_passed(&self) -> bool {
         self.verdicts_in_report_order()
-            .iter()
             .all(|(_, verdict)| matches!(verdict, Verdict::Passed | Verdict::PassedBy(_)))
     }
 }
@@ -142,6 +150,7 @@ impl fmt::Display for Check {
             Self::SocketPathExists => "socket path exists",
             Self::NoRefuseApplies => "settings let messages in",
             Self::BinaryProcessFound => "binary process found",
+            Self::KeeperFound => "keeper of this version found",
         })
     }
 }
@@ -189,6 +198,7 @@ pub struct DoctorInputs {
     pub runtime_inputs: RuntimeDirectoryInputs,
     /// The words with which a bridge started now would refuse one of its directories.
     pub bridge_refusal: Option<String>,
+    pub keeper: KeeperFound,
 }
 
 /// Names the file inside the temporary directory in which the bridge of this harness process keeps its count of dropped frames.
@@ -261,6 +271,7 @@ pub fn run_doctor(
             ),
             Err(cause) => Verdict::Failed(cause.clone()),
         },
+        keeper_found: judge_keeper_found(&inputs.keeper),
         dropped_frames: harness_pid
             .and_then(|pid| {
                 read_state_file(&dropped_frames_path(
@@ -473,9 +484,9 @@ fn judge_binary_process_found(
     };
     let sockets = binary_sockets_under(harness_pid, runtime_inputs, entries);
     if sockets.is_empty() {
-        return Verdict::Failed(
-            "estafette does not run in this session: open a new session, or look at `/mcp` for why it stopped; if the new session has no estafette tools, type `/mcp reconnect plugin:estafette:estafette`, since Claude Code leaves a server alone for 15 minutes after it failed".to_owned(),
-        );
+        return Verdict::Failed(format!(
+            "estafette does not run in this session: open a new session, or look at `/mcp` for why it stopped; if the new session has no estafette tools, {RECONNECT_ADVICE}"
+        ));
     }
     check_runtime_directory(
         runtime_inputs.user_id,
@@ -486,6 +497,33 @@ fn judge_binary_process_found(
         |problem| Verdict::Failed(problem.to_string()),
         |()| judge_inbox_listeners(&sockets, reach_inbox),
     )
+}
+
+/// Judges whether the keeper that the session's server asks stands beside the program and is of this version, unless none stands there and the session can start without one.
+fn judge_keeper_found(keeper: &KeeperFound) -> Option<Verdict> {
+    let fault = match keeper {
+        KeeperFound::NoneNeededToStart => return None,
+        KeeperFound::Here { version, .. } if version == OWN_VERSION => {
+            return Some(Verdict::Passed);
+        }
+        KeeperFound::Here { path, version } => {
+            format!(
+                "{} is of version {version}, and this program of {OWN_VERSION}",
+                path.display()
+            )
+        }
+        KeeperFound::Mute(path) => format!("{} does not tell its version", path.display()),
+        KeeperFound::NoneAt(path) => format!(
+            "no {KEEPER_EXECUTABLE_NAME} can be run at {}, beside estafette",
+            path.display()
+        ),
+        KeeperFound::NoProgramToStandBeside => {
+            "no estafette can be run in ~/.local/bin or in a directory of `PATH`".to_owned()
+        }
+    };
+    Some(Verdict::Failed(format!(
+        "{fault}; the line that installs it is `{INSTALLER_LINE}`; run it and open a new session, and if that has no estafette tools, {RECONNECT_ADVICE}"
+    )))
 }
 
 /// Judges the inbox sockets of the found processes, failing where some answer and each that does is another process's.
@@ -1068,6 +1106,7 @@ mod tests {
                 user_id: 1000,
             },
             bridge_refusal: None,
+            keeper: KeeperFound::NoneNeededToStart,
         }
     }
 

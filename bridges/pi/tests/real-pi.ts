@@ -23,6 +23,9 @@ interface DoctorsAnswer {
   readonly leftOutByLimits: number;
 }
 
+/** How the command line of a server that the extension started goes, up to the member it comes back as. */
+export const STARTED_WITH_THE_KEEPER = " mcp --keeper \\S+/estafette-keeper";
+
 /** The command line of a process. */
 export async function commandOf(pid: number): Promise<string> {
   return (await run(EVENT_WITHIN_MS, `the command line of process ${pid}`, ["/bin/ps", "-o", "args=", "-p", String(pid)])).trim();
@@ -200,9 +203,9 @@ export class Member {
   readonly #server: JsonLines;
   #asked = 0;
 
-  /** Starts a member's server, which belongs to no name until it joins. */
-  constructor(program: string, environment: Environment, directory: string) {
-    this.#server = new JsonLines(EVENT_WITHIN_MS, [program, "mcp"], { env: environment, cwd: directory, errors: "ignore" });
+  /** Starts a member's server by its command line, which belongs to no name until it joins. */
+  constructor(commandLine: readonly [string, ...string[]], environment: Environment, directory: string) {
+    this.#server = new JsonLines(EVENT_WITHIN_MS, commandLine, { env: environment, cwd: directory, errors: "ignore" });
   }
 
   /** Introduces the member to its server and joins it under a name. */

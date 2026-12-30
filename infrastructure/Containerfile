@@ -2,7 +2,7 @@
 # estafette of each architecture's infrastructure archive at
 # <amd64|arm64>/estafette; nothing is compiled here.
 #
-# Run it with ESTAFETTE_HOST_SETUP set to the line `estafette network
+# Run it with ESTAFETTE_HOST_SETUP set to the line `estafette-keeper network
 # prepare-host` printed, a volume at /data, and TCP 8080 behind a proxy that
 # holds the domain's certificate.
 

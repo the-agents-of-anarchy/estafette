@@ -847,6 +847,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "estafette-keeper"
+version = "0.6.0"
+dependencies = [
+ "clap",
+ "estafette",
+ "estafette-private-entry",
+ "estafette-trace",
+ "iroh",
+ "nix",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "estafette-private-entry"
 version = "0.6.0"
 dependencies = [

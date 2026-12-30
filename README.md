@@ -31,7 +31,7 @@ You need a Mac with Apple silicon, or Linux on x86-64 or arm64, as new as Ubuntu
 - Claude Code 2.1.228 or newer, or 2.1.248 or newer if you use it through a provider such as Amazon Bedrock or turned its telemetry off (run `claude update` if unsure).
 - pi 1.2.0 or newer (run `pi update` if unsure).
 
-1. In a terminal, install two programs into `~/.local/bin`:
+1. In a terminal, install three programs into `~/.local/bin`:
 
    ```sh
    curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh

@@ -21,10 +21,13 @@ use tokio::time::Instant;
 
 use super::debug::DebugArgs;
 use super::host_setup::RUN_PREPARED_HOST_COMMAND;
-use super::network::{NetworkFilesystem, read_network_config};
+use super::keeper::{HandedBy, NetworkFrom, network_described, network_handed_over};
+use super::network::{
+    HandedInvitation, NetworkFilesystem, NetworkToServeError, read_network_config,
+};
 use super::own_relay::OwnRelay;
 use crate::cli::lines::HOST_LINE_PLACEHOLDER;
-use crate::clock::{MILLIS_PER_SECOND, MonotonicClock, deadline_reached, later_by};
+use crate::clock::{MILLIS_PER_SECOND, MonotonicClock, MonotonicTime, deadline_reached, later_by};
 use crate::config::{ConfigError, NetworkConfig};
 use crate::crypto::{
     GateKey, HOST_CERTIFICATE_HEX_CHARS, KEY_LEN, parse_host_certificate, verify_host_certificate,
@@ -32,9 +35,10 @@ use crate::crypto::{
 use crate::dirs::{
     Directories, OperatingSystemFilesystem, network_config_file_name, owner_key_file_name,
 };
-use crate::event::{ProcessEvent, RunRecord, TransportEvent};
+use crate::event::{ExitStatus, ProcessEvent, RunRecord, TransportEvent};
 use crate::handle::Handle;
 use crate::invite::{InviteError, render_host_line};
+use crate::keeper::Keeper;
 use crate::keys::{KeyError, generate_secret_key, parse_secret_key, render_secret_key};
 use crate::net::direct::{AckRefusal, DirectHost};
 use crate::net::endpoint::{
@@ -47,16 +51,19 @@ use crate::net::relay_check::RelayCheck;
 use crate::net::way_to_relays::{LONGEST_LABEL, has_labels_of_a_name};
 use crate::node::{
     Clock, INFRASTRUCTURE_RECORD_INTERVAL, KnownHostAddress, KnownHosts, Network, NodeError,
-    SilentHostSearch, broadcast_recording_outcome, known_host_addresses,
+    SavesWith, SilentHostSearch, broadcast_recording_outcome, known_host_addresses,
     next_recorded_gossip_event, record_counters, seed_lookup_with_known_hosts, serve,
     snapshot_due_after, taken_without_a_row_record,
 };
 use crate::payload::{DescribedPayload, OpenedPayload, ZERO_MAC, ZERO_SIGNATURE};
+use crate::program::{Program, ToldByAProgram};
+use crate::session_start::SessionNetwork;
 use crate::wire::{
     self, Addr, HostAddr, Infrastructure, IntroduceAck, MAX_RELAY_URL_BYTES, Message, Payload,
     SignatureBytes, Version,
 };
 use estafette_private_entry::{shell_word, write_atomically};
+use estafette_trace::Variable;
 
 /// The name the command line parses the infrastructure command by and its trace writes.
 pub const RUN_INFRASTRUCTURE_COMMAND: &str = "run-infrastructure";
@@ -73,13 +80,15 @@ const LETS_ENCRYPT_PRODUCTION_DIRECTORY: bool = true;
 pub(super) const NETWORK_PLACEHOLDER: &str = "<network>";
 pub(super) const DOMAIN_PLACEHOLDER: &str = "<domain>";
 pub(super) const CERTIFYING_PLACE: &str = "where the network's owner key is kept";
+const NETWORK_INPUT_HELP: &str = "The network whose configuration file this host reads and joins";
 const RUN_ABOUT: &str = "Run this host's relay and bootstrap node for a network";
 pub(super) const BEHIND_PROXY_SUMMARY: &str = "Serve the relay as plain HTTP on this TCP port of the bind address, behind a reverse proxy that holds the certificate";
 
 /// The command that starts a host of the network at the domain again from the files it wrote when it ran.
 pub(super) fn start_from_the_hosts_files(network: &str, domain: &str) -> String {
     format!(
-        "`estafette {RUN_INFRASTRUCTURE_COMMAND} {network} <bind IP> {domain}`, with `--behind-proxy <port>` if it had that"
+        "`{} {RUN_INFRASTRUCTURE_COMMAND} {network} <bind IP> {domain}`, with `--behind-proxy <port>` if it had that",
+        Program::Estafette
     )
 }
 
@@ -92,7 +101,7 @@ pub(super) fn behind_proxy_long_help() -> String {
 
 /// The command that certifies the host of that address line for the network, as it is typed.
 fn certify_command(network: &str, host_line: &str) -> String {
-    format!("`estafette network certify {network} '{host_line}'`")
+    Program::Estafette.network_command(&format!("certify {network} '{host_line}'"))
 }
 
 /// Reads the port a proxy is told to send to, which is never 0.
@@ -105,7 +114,8 @@ pub(super) fn proxy_port_parser() -> impl TypedValueParser<Value = NonZeroU16> {
 /// The long help of the run command.
 fn run_long_about() -> String {
     format!(
-        "Run this host's embedded relay and bootstrap node for a network until interrupted.\n\nReads: the network configuration file; the host key, created on the first run; the host certificate, written from the output of {}; the last record counter.\nProduces: the host address line on stdout at start; HTTPS on TCP {HTTPS_PORT}, which also answers the ACME challenge, and QUIC address discovery on UDP {QUIC_ADDRESS_DISCOVERY_PORT} of the bind address, and an ephemeral loopback HTTP port for the relay library's captive-portal check, with a Let's Encrypt certificate for the domain, or, with --behind-proxy, plain HTTP on that TCP port of the bind address alone, with no certificate ordered; this host's signed record on the network when it joins and every {} seconds after; the hosts it learns, saved to the configuration; the run record on stderr.\nRefuses: a network with no configuration file here; a missing certificate, or one the owner key did not sign for this host, after printing the host address line; a domain {RelayDomainRefused}.",
+        "Run this host's embedded relay and bootstrap node for a network until interrupted.\n\nReads: the network, from its configuration file or, with --keeper, from the keeper or, with --keeper beside an invitation in {}, the network it invites to, with the hosts that the keeper has of that one; the host key, created on the first run, the host certificate, written from the output of {}, and the last record counter, which are files of this machine under the network's name either way.\nProduces: the host address line on stdout at start; HTTPS on TCP {HTTPS_PORT}, which also answers the ACME challenge, and QUIC address discovery on UDP {QUIC_ADDRESS_DISCOVERY_PORT} of the bind address, and an ephemeral loopback HTTP port for the relay library's captive-portal check, with a Let's Encrypt certificate for the domain, or, with --behind-proxy, plain HTTP on that TCP port of the bind address alone, with no certificate ordered; this host's signed record on the network when it joins and every {} seconds after; the hosts it learns, saved to the configuration file or, with --keeper, handed to the keeper, and nowhere where the keeper does not have the network of the invitation; the run record on stderr.\nRefuses: a network with no configuration file here or, with --keeper, an invitation that cannot be read and, where none is set, a network that the keeper refuses or tells without its name; a missing certificate, or one the owner key did not sign for this host, after printing the host address line; a domain {RelayDomainRefused}.",
+        Variable::Invitation,
         certify_command(NETWORK_PLACEHOLDER, HOST_LINE_PLACEHOLDER),
         INFRASTRUCTURE_RECORD_INTERVAL.as_secs()
     )
@@ -141,10 +151,10 @@ type StartRelay = Box<
 /// The infrastructure command of spec 3.13.
 #[derive(Debug, Clone, Subcommand)]
 pub enum InfrastructureCommand {
-    #[command(name = RUN_INFRASTRUCTURE_COMMAND, about = RUN_ABOUT, long_about = run_long_about())]
+    #[command(name = RUN_INFRASTRUCTURE_COMMAND, about = RUN_ABOUT, long_about = run_long_about(), mut_args(network_described(NETWORK_INPUT_HELP)))]
     RunInfrastructure {
-        /// The network whose configuration file this host reads and joins
-        network: Handle,
+        #[command(flatten)]
+        network: NetworkFrom<Handle>,
         /// The IP address the embedded relay binds for HTTPS (which also answers the ACME challenge) and QUIC address discovery, or for plain HTTP alone with --behind-proxy
         bind_address: IpAddr,
         /// The domain name of the relay, whose Let's Encrypt certificate it obtains, unless --behind-proxy is given, and whose URL https://<domain>/ it announces
@@ -163,6 +173,13 @@ impl InfrastructureCommand {
     pub const fn debug(&self) -> &DebugArgs {
         let Self::RunInfrastructure { debug, .. } = self;
         debug
+    }
+
+    /// The keeper the command was told of, none where the host reads the network's file.
+    #[must_use]
+    pub const fn keeper(&self) -> Option<&Keeper> {
+        let Self::RunInfrastructure { network, .. } = self;
+        network.keeper()
     }
 }
 
@@ -291,6 +308,8 @@ enum Failure {
         network: Handle,
         config_file: PathBuf,
     },
+    NetworkToServe(NetworkToServeError),
+    NetworkWithoutAName,
     Config(ConfigError),
     Node(NodeError),
     Io {
@@ -345,7 +364,11 @@ impl fmt::Display for Failure {
                 network_config_file_name(network),
                 owner_key_file_name(network)
             ),
-            Self::Config(source) => write!(formatter, "{source}"),
+            Self::NetworkToServe(source) => source.tell(Program::Estafette, formatter),
+            Self::NetworkWithoutAName => formatter.write_str(
+                "the keeper told a network without its name, by which this host finds its own key, certificate and record counter, so the host was not started",
+            ),
+            Self::Config(source) => source.tell(Program::Estafette, formatter),
             Self::Node(source) => write!(formatter, "{source}"),
             Self::Io { path, source } => write!(formatter, "{}: {source}", path.display()),
             Self::HostKeyUnreadable { path, source } => write!(
@@ -376,8 +399,9 @@ impl fmt::Display for Failure {
                     ),
                     CertificateFault::NotForThisHost => write!(
                         formatter,
-                        "{path}: the certificate is not the network owner's signature of this host's node id. If the host ran with another key before, put {} back from your backup, or move both files away and start the host from its setup line with `estafette {RUN_PREPARED_HOST_COMMAND} <bind IP>`: with the key it has now it is a new host to the members. To go on with this key, {remedy}",
-                        key_file.display()
+                        "{path}: the certificate is not the network owner's signature of this host's node id. If the host ran with another key before, put {} back from your backup, or move both files away and start the host from its setup line with `{program} {RUN_PREPARED_HOST_COMMAND} <bind IP>`: with the key it has now it is a new host to the members. To go on with this key, {remedy}",
+                        key_file.display(),
+                        program = Program::Estafette
                     ),
                 }
             }
@@ -418,7 +442,31 @@ impl fmt::Display for InfrastructureCommandError {
 
 impl std::error::Error for InfrastructureCommandError {}
 
-/// Runs the relay and the bootstrap node of this host for the network until stopped, printing the host address line to `result` at start (spec 3.14).
+impl InfrastructureCommandError {
+    /// How a process ends that this stops: as a usage error when what it was handed for its network is at fault.
+    #[must_use]
+    pub const fn exit_status(&self) -> ExitStatus {
+        match &self.0 {
+            Failure::NetworkToServe(source) => source.exit_status(),
+            Failure::NetworkNotConfigured { .. }
+            | Failure::NetworkWithoutAName
+            | Failure::Config(_)
+            | Failure::Node(_)
+            | Failure::Io { .. }
+            | Failure::HostKeyUnreadable { .. }
+            | Failure::HostLine(_)
+            | Failure::CertificateRefused { .. }
+            | Failure::LastRecordUnreadable { .. }
+            | Failure::RelayNotStarted(_)
+            | Failure::RelayNotShutDown(_)
+            | Failure::TopicClosed(_)
+            | Failure::TopicClosedAndRelayNotShutDown { .. }
+            | Failure::EndpointNotBound(_) => ExitStatus::Failure,
+        }
+    }
+}
+
+/// Runs this host's relay and bootstrap node until stopped, printing its address line to `result` at start (spec 3.14) and taking the invitation handed over beside a keeper alone.
 ///
 /// # Errors
 ///
@@ -427,7 +475,8 @@ pub async fn run(
     command: InfrastructureCommand,
     directories: &Directories,
     filesystem: &impl InfrastructureFilesystem,
-    effects: InfrastructureEffects,
+    handed: Option<HandedInvitation>,
+    mut effects: InfrastructureEffects,
     result: &mut (impl Write + Send),
 ) -> Result<(), InfrastructureCommandError> {
     let InfrastructureCommand::RunInfrastructure {
@@ -437,16 +486,29 @@ pub async fn run(
         behind_proxy,
         ..
     } = command;
+    let told = network_to_host(
+        network,
+        handed,
+        directories,
+        filesystem,
+        &*effects.monotonic,
+        &effects.report,
+    );
+    let network = tokio::select! {
+        biased;
+        told = told => told.map_err(InfrastructureCommandError)?,
+        () = &mut effects.stopped => return Ok(()),
+    };
     let site = match behind_proxy {
         Some(port) => RelaySite::BehindProxy { bind_address, port },
         None => RelaySite::Https(https_site(
             bind_address,
             &domain.name,
-            directories.infrastructure_certificate_cache_directory(&network),
+            directories.infrastructure_certificate_cache_directory(&network.name),
         )),
     };
     serve_host(
-        &network,
+        network,
         site,
         &domain,
         directories,
@@ -458,9 +520,65 @@ pub async fn run(
     .map_err(InfrastructureCommandError)
 }
 
+/// The network that a host serves, with the name that the host's own files bear.
+struct HostNetwork {
+    name: Handle,
+    kept: SessionNetwork,
+}
+
+/// The network a host is told of: the one handed over where the command line names a keeper, else the one of the name whose file stands here.
+async fn network_to_host(
+    network: NetworkFrom<Handle>,
+    handed: Option<HandedInvitation>,
+    directories: &Directories,
+    filesystem: &impl InfrastructureFilesystem,
+    clock: &dyn MonotonicTime,
+    record: &RunRecord,
+) -> Result<HostNetwork, Failure> {
+    match network {
+        NetworkFrom::FilesHere(name) => network_of_the_file(name, directories, filesystem),
+        NetworkFrom::AKeeper(keeper) => {
+            let handed_over = network_handed_over(handed, &keeper, clock, record)
+                .await
+                .map_err(|refused| Failure::NetworkToServe(refused.into()))?;
+            handed_over.record_hosts_not_moved(&**record);
+            let name = match &handed_over.by {
+                HandedBy::TheInvitation(name)
+                | HandedBy::Both { name, .. }
+                | HandedBy::TheKeeper {
+                    name: Some(name), ..
+                } => name.clone(),
+                HandedBy::TheKeeper { name: None, .. } => {
+                    return Err(Failure::NetworkWithoutAName);
+                }
+            };
+            Ok(HostNetwork {
+                name,
+                kept: handed_over.into(),
+            })
+        }
+    }
+}
+
+/// The network of the name whose file stands here.
+fn network_of_the_file(
+    name: Handle,
+    directories: &Directories,
+    filesystem: &impl NetworkFilesystem,
+) -> Result<HostNetwork, Failure> {
+    let config_file = directories.network_config_file(&name);
+    Ok(HostNetwork {
+        kept: SessionNetwork {
+            config: load_configured_network(&name, &config_file, filesystem)?,
+            keeping: config_file.into(),
+        },
+        name,
+    })
+}
+
 /// Reads the host's files, starts the relay and the bootstrap node, and serves until stopped.
 async fn serve_host(
-    network: &Handle,
+    network: HostNetwork,
     site: RelaySite,
     domain: &RelayDomain,
     directories: &Directories,
@@ -501,8 +619,7 @@ async fn serve_host(
     )
     .await?;
     let outcome = node.serve_until(effects.stopped, filesystem).await;
-    node.stop(filesystem).await;
-    match (outcome, shut_relay_down_within_bound(relay).await) {
+    match (outcome, node.stop(filesystem, relay).await) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(closed), Ok(())) => Err(Failure::TopicClosed(closed)),
         (Ok(()), Err(relay)) => Err(Failure::RelayNotShutDown(relay)),
@@ -572,9 +689,9 @@ impl HostFiles {
     }
 }
 
-/// Reads the network, the host key and the certificate, printing the host address line once the key is known and before the certificate is read.
+/// Reads the host key and the certificate of the network's name, printing the host address line once the key is known and before the certificate is read.
 fn read_host_files(
-    network: &Handle,
+    network: HostNetwork,
     relay: &wire::WireRelayUrl,
     directories: &Directories,
     filesystem: &impl NetworkFilesystem,
@@ -582,14 +699,13 @@ fn read_host_files(
     result: &mut impl Write,
     report: &RunRecord,
 ) -> Result<HostFiles, Failure> {
-    let config_file = directories.network_config_file(network);
-    let config = load_configured_network(network, &config_file, filesystem)?;
-    let known_hosts = known_host_addresses(&config).map_err(Failure::Node)?;
-    let network_keys = Network::new(config, config_file).map_err(Failure::Node)?;
-    let key_file = directories.infrastructure_key_file(network);
+    let HostNetwork { name, kept } = network;
+    let known_hosts = known_host_addresses(&kept.config).map_err(Failure::Node)?;
+    let network_keys = Network::new(kept.config, kept.keeping).map_err(Failure::Node)?;
+    let key_file = directories.infrastructure_key_file(&name);
     let key = host_key(&key_file, filesystem, fill_from_secure_source)?;
     let host_line = print_host_line(&key.public(), relay, result, report)?;
-    let certificate_file = directories.infrastructure_certificate_file(network);
+    let certificate_file = directories.infrastructure_certificate_file(&name);
     let certificate = certifying_certificate(
         &certificate_file,
         filesystem,
@@ -600,9 +716,9 @@ fn read_host_files(
         path: certificate_file,
         key_file,
         fault,
-        certify_command: certify_command(network.as_str(), &host_line),
+        certify_command: certify_command(name.as_str(), &host_line),
     })?;
-    let counter_file = directories.infrastructure_last_record_timestamp_file(network);
+    let counter_file = directories.infrastructure_last_record_timestamp_file(&name);
     let last_record = LastRecord::read(counter_file, filesystem)?;
     let other_hosts = known_hosts
         .into_iter()
@@ -866,7 +982,7 @@ struct BootstrapNode {
     router: StartedRouter,
     gossip: Gossip,
     topic: NetworkTopic,
-    known_hosts: KnownHosts,
+    known_hosts: Arc<KnownHosts>,
     last_record: LastRecord,
     records_due: Option<Instant>,
     snapshot_due: Instant,
@@ -917,7 +1033,7 @@ impl BootstrapNode {
         let topic = NetworkTopic::join(&gossip, keys, owner, bootstrap, Arc::clone(&monotonic))
             .await
             .map_err(|source| Failure::Node(NodeError::Topic(source)))?;
-        let known_hosts = files.network.into_known_hosts();
+        let known_hosts = Arc::new(files.network.into_known_hosts());
         known_hosts.listen_from(monotonic.world_now());
         Ok(Self {
             key: files.key,
@@ -1009,10 +1125,12 @@ impl BootstrapNode {
                 self.known_hosts.take_infrastructure(
                     &record,
                     now_ms,
-                    &*self.monotonic,
                     &self.endpoint,
-                    filesystem,
-                    &*self.report,
+                    &SavesWith {
+                        files: filesystem,
+                        monotonic: &self.monotonic,
+                        report: &self.report,
+                    },
                 );
             }
             unapplied @ (OpenedPayload::Infrastructure(_)
@@ -1059,10 +1177,39 @@ impl BootstrapNode {
         broadcast_recording_outcome(&self.topic, &self.key, record, &*self.report).await;
     }
 
-    /// Saves the known hosts when a held record is newer than the file's, and shuts the endpoint's listeners down within the bound.
-    async fn stop(self, filesystem: &impl InfrastructureFilesystem) {
+    /// Ends the host's part in the network, while the known hosts are kept once more where a held record is newer than the kept one, so that whoever keeps them slowly holds up neither, and says how the relay's shutdown ended.
+    async fn stop(
+        self,
+        filesystem: &impl InfrastructureFilesystem,
+        relay: RunningRelay,
+    ) -> Result<(), RelayFailure> {
+        let ((), relay_ended) = tokio::join!(
+            biased;
+            self.keep_newer_known_hosts(filesystem),
+            async {
+                self.shut_router_down().await;
+                shut_relay_down_within_bound(relay).await
+            }
+        );
+        relay_ended
+    }
+
+    /// Has the known hosts kept when a held record is newer than the kept one.
+    async fn keep_newer_known_hosts(&self, filesystem: &impl InfrastructureFilesystem) {
         self.known_hosts
-            .save_if_newer_than_file(filesystem, (self.clock)(), &*self.report);
+            .save_if_newer_than_kept(
+                (self.clock)(),
+                SavesWith {
+                    files: filesystem,
+                    monotonic: &self.monotonic,
+                    report: &self.report,
+                },
+            )
+            .await;
+    }
+
+    /// Shuts the endpoint's listeners down within the bound, recording a shutdown that failed.
+    async fn shut_router_down(&self) {
         if let Err(failure) = self.router.shut_down_within_bound().await {
             (self.report)(TransportEvent::RouterShutdownFailed(failure).into());
         }
@@ -1194,7 +1341,7 @@ mod tests {
     use crate::net::relay_check::CertificateFault;
     use crate::net::relay_check::{RelayAnswer, relay_check_as_a_member};
     use crate::net::way_to_relays::{WayOut, WayToRelays};
-    use crate::node::{Identity, Node, NodeEffects};
+    use crate::node::{Identity, MembersHere, Node, NodeEffects};
     use crate::received_files::ReceivedFiles;
     use crate::test_clocks::{ShiftedClock, StandingClock};
     #[cfg(feature = "relay")]
@@ -1210,7 +1357,6 @@ mod tests {
         recorded_events, recorded_until, secret_key, short_id_field, unexpectedly_found_within,
     };
     use crate::wire::{HostAddr, Version};
-    use estafette_trace::Variable;
 
     const NETWORK: &str = "lab";
     const DOMAIN: &str = "relay-a.estafette.invalid";
@@ -1286,8 +1432,7 @@ mod tests {
     const SPEC_OWNER_ONLY_MODE: u32 = 0o600;
     const FILE_MODE_BITS: u32 = 0o777;
     const FROZEN_CLOCK_MS: u64 = 1_800_000_000_000;
-    const NETWORK_INPUT_HELP: &str =
-        "The network whose configuration file this host reads and joins";
+    const NETWORK_INPUT_HELP: &str = "The network whose configuration file this host reads and joins; with `--keeper` the network is the one that the invitation in `ESTAFETTE_INVITATION` names, else the keeper's, who makes `local` where it keeps none, and is not named";
     const BIND_ADDRESS_INPUT_HELP: &str = "The IP address the embedded relay binds for HTTPS (which also answers the ACME challenge) and QUIC address discovery, or for plain HTTP alone with --behind-proxy";
     const DOMAIN_INPUT_HELP: &str = "The domain name of the relay, whose Let's Encrypt certificate it obtains, unless --behind-proxy is given, and whose URL https://<domain>/ it announces";
     /// What decision 7 of `spec/host-behind-a-proxy.md` has the help say of the option and of the proxy.
@@ -1300,6 +1445,15 @@ mod tests {
         "pass every path at the root of that domain to this port",
         "pass WebSocket upgrades",
         "A path below the root cannot work, since iroh always connects to /relay",
+    ];
+
+    /// What the help says of a host that is told of its network by its file, by a keeper or by an invitation.
+    const HELP_ON_EACH_WAY_TO_THE_NETWORK: [&str; 5] = [
+        "from its configuration file or, with --keeper, from the keeper",
+        "or, with --keeper beside an invitation in ESTAFETTE_INVITATION, the network it invites to, with the hosts that the keeper has of that one",
+        "which are files of this machine under the network's name either way",
+        "saved to the configuration file or, with --keeper, handed to the keeper, and nowhere where the keeper does not have the network of the invitation",
+        "a network with no configuration file here or, with --keeper, an invitation that cannot be read and, where none is set, a network that the keeper refuses or tells without its name",
     ];
 
     struct Scratch {
@@ -1389,7 +1543,7 @@ mod tests {
 
     fn command_for(domain: &str) -> InfrastructureCommand {
         InfrastructureCommand::RunInfrastructure {
-            network: NETWORK.parse().unwrap(),
+            network: NetworkFrom::FilesHere(NETWORK.parse().unwrap()),
             bind_address: BIND_ADDRESS,
             domain: parse_relay_domain(domain).unwrap(),
             behind_proxy: None,
@@ -1601,6 +1755,7 @@ mod tests {
             command_for(plan.domain),
             &scratch.directories,
             &OperatingSystemFilesystem::of_this_process().unwrap(),
+            None,
             plan.effects(seen),
             &mut printed,
         )
@@ -3818,6 +3973,7 @@ mod tests {
                 public: crate::card::PublicMapping::of(MEMBER_PUBLIC),
             },
             Network::new(config, scratch.root.join(MEMBER_CONFIG_FILE)).unwrap(),
+            MembersHere::default(),
             NodeEffects {
                 network_files: OperatingSystemFilesystem::of_this_process().unwrap(),
                 clock: Arc::new(|| FROZEN_CLOCK_MS),
@@ -3830,7 +3986,6 @@ mod tests {
                     OperatingSystemFilesystem::of_this_process().unwrap(),
                 ),
                 probe_relay: every_relay_answers(),
-                read_registry_keys: None,
                 doctor: crate::errors::tests::doctor_of_the_default_cards(NETWORK),
             },
         )
@@ -4096,11 +4251,13 @@ mod tests {
         };
         let effects = plan.effects(&Seen::default());
         let domain = parse_relay_domain(DOMAIN).unwrap();
+        let filesystem = OperatingSystemFilesystem::of_this_process().unwrap();
         let files = read_host_files(
-            &NETWORK.parse().unwrap(),
+            network_of_the_file(NETWORK.parse().unwrap(), &scratch.directories, &filesystem)
+                .unwrap(),
             &domain.wire_url,
             &scratch.directories,
-            &OperatingSystemFilesystem::of_this_process().unwrap(),
+            &filesystem,
             effects.fill_from_secure_source,
             &mut io::sink(),
             &effects.report,
@@ -4117,6 +4274,11 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    /// A relay whose shutdown ends at once.
+    fn relay_that_shuts_down_at_once() -> RunningRelay {
+        Box::new(|| Box::pin(async { Ok(()) }))
     }
 
     /// Past the shutdown bound on the paused clock, by which a host's stop must have ended.
@@ -4136,10 +4298,14 @@ mod tests {
 
         timeout(
             STOP_ENDS_WITHIN,
-            host.stop(&OperatingSystemFilesystem::of_this_process().unwrap()),
+            host.stop(
+                &OperatingSystemFilesystem::of_this_process().unwrap(),
+                relay_that_shuts_down_at_once(),
+            ),
         )
         .await
-        .unwrap_or_else(|_elapsed| panic!("no end of the host's stop within {STOP_ENDS_WITHIN:?}"));
+        .unwrap_or_else(|_elapsed| panic!("no end of the host's stop within {STOP_ENDS_WITHIN:?}"))
+        .unwrap();
 
         assert_ended_at_the_shutdown_bound(started.elapsed());
         let failed_shutdowns: Vec<KeptEvent> = kept
@@ -4209,8 +4375,12 @@ mod tests {
                 stop.send(()).unwrap();
                 taken
             });
-        host.stop(&OperatingSystemFilesystem::of_this_process().unwrap())
-            .await;
+        host.stop(
+            &OperatingSystemFilesystem::of_this_process().unwrap(),
+            relay_that_shuts_down_at_once(),
+        )
+        .await
+        .unwrap();
 
         outcome.unwrap();
         assert_eq!(accepted_marker, marker_fields);
@@ -4821,6 +4991,7 @@ mod tests {
             command_for(DOMAIN),
             &scratch.directories,
             &OperatingSystemFilesystem::of_this_process().unwrap(),
+            None,
             plan.effects(&Seen::default()),
             &mut OutputOnAFullDisk,
         )
@@ -4955,9 +5126,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn host_behind_a_proxy_decision_7_the_help_says_what_the_option_does_and_what_the_proxy_must_do()
-     {
+    /// Requires the rendered long help of the command to hold each of the statements.
+    #[track_caller]
+    fn assert_the_help_says(statements: &[&str]) {
         use clap::CommandFactory;
         let mut arguments = InfrastructureArguments::command();
 
@@ -4967,10 +5138,21 @@ mod tests {
             .render_long_help()
             .to_string();
 
-        let unsaid: Vec<&str> = SPEC_BEHIND_PROXY_HELP_STATEMENTS
-            .into_iter()
-            .filter(|statement| !help.contains(statement))
+        let unsaid: Vec<&&str> = statements
+            .iter()
+            .filter(|statement| !help.contains(**statement))
             .collect();
-        assert_eq!(unsaid, Vec::<&str>::new(), "{help}");
+        assert_eq!(unsaid, Vec::<&&str>::new(), "{help}");
+    }
+
+    #[test]
+    fn host_behind_a_proxy_decision_7_the_help_says_what_the_option_does_and_what_the_proxy_must_do()
+     {
+        assert_the_help_says(&SPEC_BEHIND_PROXY_HELP_STATEMENTS);
+    }
+
+    #[test]
+    fn the_program_keeps_no_identity_file_point_11_the_help_is_true_of_every_way_to_the_network() {
+        assert_the_help_says(&HELP_ON_EACH_WAY_TO_THE_NETWORK);
     }
 }

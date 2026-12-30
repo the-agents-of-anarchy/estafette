@@ -5,7 +5,8 @@ use std::fmt;
 use crate::crypto::KEY_LEN;
 pub use crate::crypto::NetworkSecret;
 
-pub(crate) const HEX_CHARS_PER_KEY: usize = KEY_LEN * 2;
+/// How many hexadecimal characters a key is written in.
+pub const HEX_CHARS_PER_KEY: usize = KEY_LEN * 2;
 const SECRET_KEY_LINE_END: char = '\n';
 
 /// Why a key text was refused, naming the only form accepted.
@@ -106,8 +107,12 @@ pub fn generate_network_secret(
     NetworkSecret::from_bytes(bytes)
 }
 
-/// Decodes a key from exactly its hexadecimal characters.
-fn decode_key_bytes(text: &str) -> Result<[u8; KEY_LEN], KeyError> {
+/// Decodes a key from exactly its 64 hexadecimal characters of either case.
+///
+/// # Errors
+///
+/// Refuses text that is not 64 hexadecimal characters.
+pub fn decode_key_bytes(text: &str) -> Result<[u8; KEY_LEN], KeyError> {
     let found = text.chars().count();
     if found != HEX_CHARS_PER_KEY {
         return Err(KeyError::WrongLength { found });

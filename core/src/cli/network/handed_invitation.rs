@@ -6,14 +6,18 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::{
-    Failure, NetworkFilesystem, NetworkToServe, NetworkToServeError,
+    Failure, NetworkCommandError, NetworkFilesystem, NetworkToServe, NetworkToServeError,
     OR_AN_INVITATION_OF_THIS_VERSION, configuration_of_invitation, giving_a_network_up,
-    invited_network, write_new_network_file,
+    invited_network, prepare_host_command, write_new_network_file,
 };
-use crate::cli::handed::{INVITATION_VARIABLE, handed_text, invitation_from_a_file};
+use crate::cli::handed::{
+    INVITATION_VARIABLE, handed_text, invitation_from_a_file, show_invitation_command,
+};
+use crate::cli::infra::NETWORK_PLACEHOLDER;
 use crate::cli::lines::add_host_command;
 use crate::config::{
-    COMMAND_LOCK_WAIT, ConfigError, HELD_BY_ANOTHER, HostAtTwoRelays, NetworkConfig,
+    COMMAND_LOCK_WAIT, ConfigError, HELD_BY_ANOTHER, HostAtTwoRelays, InvitedHostsNotMoved,
+    NetworkConfig, StandingHosts,
 };
 use crate::dirs::{Directories, is_out_of_reach};
 use crate::event::{Event, ExitStatus, HeldInMemory, ProcessEvent};
@@ -21,51 +25,107 @@ use crate::handle::Handle;
 use crate::invite::{
     INVITATION_PREFIX, InviteError, USE_THE_VERSION_THAT_PRINTED_IT, parse_invitation,
 };
+use crate::network_told::NetworkTold;
+use crate::program::{Program, ToldByAProgram};
 use estafette_private_entry::is_unsafe_directory;
-use estafette_trace::Variable;
+use estafette_trace::{Variable, network_named_by_the_variable};
 
 /// What to do about a text that is no whole invitation.
-const PUT_THE_WHOLE_LINE: &str = "put the whole line there that `estafette network show-invitation <network>` prints where the network was made";
+fn put_the_whole_line(program: Program) -> String {
+    format!(
+        "put the whole line there that {} prints where the network was made",
+        show_invitation_command(program, NETWORK_PLACEHOLDER)
+    )
+}
 
-/// The text of the invitation handed to a process in its environment, which nothing prints.
-pub struct HandedInvitation(String);
+/// What to hand over where the invitation gives a network nobody can join.
+fn hand_over_another(program: Program) -> String {
+    format!(
+        "hand over an invitation that {} prints where the network was made",
+        show_invitation_command(program, NETWORK_PLACEHOLDER)
+    )
+}
+
+/// The invitation handed to a process in its environment, whose text nothing prints.
+pub struct HandedInvitation {
+    text: String,
+    /// Whether the variable for the network's name names one beside it, an empty one naming none; what it names the keeper judges.
+    stands_beside_a_name: bool,
+}
 
 impl HandedInvitation {
     /// The text the environment hands over, none where the variable is unset or holds blanks alone.
     pub fn in_environment(environment: impl Fn(Variable) -> Option<OsString>) -> Option<Self> {
-        handed_text(environment, INVITATION_VARIABLE).map(Self)
+        let stands_beside_a_name = network_named_by_the_variable(&environment).is_some();
+        handed_text(environment, INVITATION_VARIABLE).map(|text| Self {
+            text,
+            stands_beside_a_name,
+        })
     }
 
-    /// The network the text invites to, refusing a text that nobody can join by and an invitation to another network than the one named.
+    /// The network that the text invites to as a keeper is to be told of it: by its name where the environment names none beside it.
+    pub(in crate::cli) fn told_to_a_keeper(&self, invited: InvitedNetwork) -> NetworkTold {
+        NetworkTold {
+            name: (!self.stands_beside_a_name).then_some(invited.network),
+            config: invited.config,
+        }
+    }
+
+    /// The network the text invites to, refusing a text that nobody can join by and an invitation to another network than the one named, in words that tell where the name is given.
     pub(in crate::cli) fn network(
         &self,
         named: Option<&Handle>,
+        name_given: NameGiven,
     ) -> Result<InvitedNetwork, InvitationRefused> {
-        let invitation = parse_invitation(&self.0).map_err(InvitationRefused::from)?;
-        let network = invited_network(&invitation).map_err(|refusal| unusable(&refusal))?;
+        let invitation = parse_invitation(&self.text).map_err(InvitationRefused::from)?;
+        let network = invited_network(&invitation).map_err(unusable)?;
         if let Some(named) = named.filter(|named| **named != network) {
             return Err(InvitationRefused::OfAnotherName {
                 named: named.clone(),
+                invited: network,
+                name_given,
             });
         }
-        let config =
-            configuration_of_invitation(&invitation).map_err(|refusal| unusable(&refusal))?;
+        let config = configuration_of_invitation(&invitation).map_err(unusable)?;
         config
             .validate(Path::new(INVITATION_VARIABLE.name()))
-            .map_err(|refusal| InvitationRefused::Unusable(refusal.to_string()))?;
-        Ok(InvitedNetwork { network, config })
+            .map_err(InvitationRefused::UnusableConfiguration)?;
+        Ok(InvitedNetwork {
+            network,
+            config,
+            name_given,
+        })
     }
 }
 
-/// The refusal of an invitation that was read and that `network join` refuses, naming the variable.
-fn unusable(refusal: &Failure) -> InvitationRefused {
-    InvitationRefused::Unusable(format!("{INVITATION_VARIABLE}: {refusal}"))
+/// Where a person gives the name of the network beside the invitation.
+#[derive(Debug, Clone, Copy)]
+pub enum NameGiven {
+    AfterTheCommand,
+    InTheVariable,
+}
+
+impl NameGiven {
+    /// What a person does to give this name.
+    fn giving(self, network: &Handle) -> String {
+        let name = network.as_str();
+        match self {
+            Self::AfterTheCommand => format!("give the command the name {name}"),
+            Self::InTheVariable => format!("set {} to {name}", Variable::Network),
+        }
+    }
+}
+
+/// The refusal of an invitation that was read and that `network join` refuses.
+fn unusable(refusal: Failure) -> InvitationRefused {
+    InvitationRefused::Unusable(Box::new(NetworkCommandError(refusal)))
 }
 
 /// The network an invitation names and the configuration it gives.
 pub(in crate::cli) struct InvitedNetwork {
     pub(in crate::cli) network: Handle,
     pub(in crate::cli) config: NetworkConfig,
+    name_given: NameGiven,
 }
 
 impl InvitedNetwork {
@@ -75,12 +135,13 @@ impl InvitedNetwork {
         standing: &NetworkConfig,
         directories: &Directories,
     ) -> Result<(), InvitationRefused> {
-        if self.config.is_of_same_network(standing) {
+        if standing.is_of_the_same_network_as(&self.config) {
             return Ok(());
         }
         Err(InvitationRefused::AnotherNetworkStands {
             network: self.network.clone(),
             config_file: directories.network_config_file(&self.network),
+            name_given: self.name_given,
         })
     }
 }
@@ -90,14 +151,21 @@ impl InvitedNetwork {
 pub enum InvitationRefused {
     /// The text is no invitation to join by.
     Unreadable(InvitationUnreadable),
-    /// The invitation gives a network nobody can join, for the reason stated.
-    Unusable(String),
-    /// The command names another network than the invitation.
-    OfAnotherName { named: Handle },
+    /// The invitation gives a network nobody can join, as `network join` says of it.
+    Unusable(Box<NetworkCommandError>),
+    /// The invitation gives a configuration that is no network's.
+    UnusableConfiguration(ConfigError),
+    /// Another network is named than the invitation's.
+    OfAnotherName {
+        named: Handle,
+        invited: Handle,
+        name_given: NameGiven,
+    },
     /// Another network of the invitation's name stands here.
     AnotherNetworkStands {
         network: Handle,
         config_file: PathBuf,
+        name_given: NameGiven,
     },
 }
 
@@ -105,9 +173,10 @@ impl InvitationRefused {
     /// How a process ends that this stops: as a usage error when the invitation or the name beside it is at fault.
     pub(in crate::cli) const fn exit_status(&self) -> ExitStatus {
         match self {
-            Self::Unreadable(_) | Self::Unusable(_) | Self::OfAnotherName { .. } => {
-                ExitStatus::UsageError
-            }
+            Self::Unreadable(_)
+            | Self::Unusable(_)
+            | Self::UnusableConfiguration(_)
+            | Self::OfAnotherName { .. } => ExitStatus::UsageError,
             Self::AnotherNetworkStands { .. } => ExitStatus::Failure,
         }
     }
@@ -119,29 +188,49 @@ impl From<InviteError> for InvitationRefused {
     }
 }
 
-impl fmt::Display for InvitationRefused {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl ToldByAProgram for InvitationRefused {
+    fn tell(&self, program: Program, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unreadable(refusal) => {
-                write!(formatter, "{refusal}{}", invitation_from_a_file())
-            }
-            Self::Unusable(reason) => write!(
+            Self::Unreadable(refusal) => write!(
                 formatter,
-                "{reason}; hand over an invitation that `estafette network show-invitation <network>` prints where the network was made{}",
+                "{}{}",
+                refusal.told_by(program),
                 invitation_from_a_file()
             ),
-            Self::OfAnotherName { named } => write!(
+            Self::Unusable(refusal) => write!(
                 formatter,
-                "the invitation in {INVITATION_VARIABLE} is of another network than {named}: name that one, or put there the one that `estafette network show-invitation {named}` prints, or unset the variable{from_a_file}",
+                "{INVITATION_VARIABLE}: {}; {}{}",
+                refusal.told_by(program),
+                hand_over_another(program),
+                invitation_from_a_file()
+            ),
+            Self::UnusableConfiguration(refusal) => write!(
+                formatter,
+                "{}; {}{}",
+                refusal.told_by(program),
+                hand_over_another(program),
+                invitation_from_a_file()
+            ),
+            Self::OfAnotherName {
+                named,
+                invited,
+                name_given,
+            } => write!(
+                formatter,
+                "the invitation in {INVITATION_VARIABLE} is of another network than {named}: {}, or put into {INVITATION_VARIABLE} the one that {} prints, or unset {INVITATION_VARIABLE}{from_a_file}",
+                name_given.giving(invited),
+                show_invitation_command(program, named.as_str()),
                 named = named.as_str(),
                 from_a_file = invitation_from_a_file()
             ),
             Self::AnotherNetworkStands {
                 network,
                 config_file,
+                name_given,
             } => write!(
                 formatter,
-                "network {network} already stands here with another secret or owner than the invitation in {INVITATION_VARIABLE}, so nothing was written. To use it as it is, unset the variable and give the name {network}. To put the invited one in its place, {}",
+                "network {network} already stands here with another secret or owner than the invitation in {INVITATION_VARIABLE}, so nothing was written. To use it as it is, unset {INVITATION_VARIABLE} and {}. To put the invited one in its place, {}",
+                name_given.giving(network),
                 giving_a_network_up(network, config_file.parent().unwrap_or(config_file)),
                 network = network.as_str()
             ),
@@ -173,16 +262,18 @@ impl From<InviteError> for InvitationUnreadable {
     }
 }
 
-impl fmt::Display for InvitationUnreadable {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl ToldByAProgram for InvitationUnreadable {
+    fn tell(&self, program: Program, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::WrongPrefix => write!(
                 formatter,
-                "{INVITATION_VARIABLE} holds no invitation: the text must start with `{INVITATION_PREFIX}`; {PUT_THE_WHOLE_LINE}"
+                "{INVITATION_VARIABLE} holds no invitation: the text must start with `{INVITATION_PREFIX}`; {}",
+                put_the_whole_line(program)
             ),
             Self::CutOrDamaged => write!(
                 formatter,
-                "{INVITATION_VARIABLE} holds no invitation: the text is cut short or damaged; {PUT_THE_WHOLE_LINE}"
+                "{INVITATION_VARIABLE} holds no invitation: the text is cut short or damaged; {}",
+                put_the_whole_line(program)
             ),
             Self::OfAnotherVersion => write!(
                 formatter,
@@ -190,7 +281,8 @@ impl fmt::Display for InvitationUnreadable {
             ),
             Self::NoHost => write!(
                 formatter,
-                "the invitation in {INVITATION_VARIABLE} names no host, and sessions that share no machine meet through a host alone: where the network was made, make one with `estafette network prepare-host <network> '<domain>'`, and hand over the invitation it has then"
+                "the invitation in {INVITATION_VARIABLE} names no host, and sessions that share no machine meet through a host alone: where the network was made, make one with {}, and hand over the invitation it has then",
+                prepare_host_command(program, NETWORK_PLACEHOLDER)
             ),
         }
     }
@@ -204,17 +296,18 @@ pub(super) fn network_of_invitation(
     filesystem: &impl NetworkFilesystem,
     record: &dyn Fn(Event),
 ) -> Result<NetworkToServe, NetworkToServeError> {
-    let invited = handed.network(named)?;
+    let invited = handed.network(named, NameGiven::AfterTheCommand)?;
     let joined = joined_configuration(&invited, directories, filesystem)?;
     let network = invited.network;
     if !joined.hosts_not_moved.is_empty() {
         record(
-            ProcessEvent::InvitedHostsNotMoved {
-                network: network.clone(),
-                hosts: joined.hosts_not_moved,
+            ProcessEvent::InvitedHostsNotMoved(InvitedHostsNotMoved {
                 variable: INVITATION_VARIABLE,
-                moving_command: add_host_command(&network),
-            }
+                moving_command: add_host_command(Program::Estafette, &network),
+                network: network.clone(),
+                standing: StandingHosts::InTheFileHere,
+                hosts: joined.hosts_not_moved,
+            })
             .into(),
         );
     }
@@ -242,7 +335,7 @@ pub(super) fn network_of_invitation(
                 }
                 .into(),
             );
-            Ok(NetworkToServe::held_in_memory(network, config))
+            Ok(NetworkToServe::held_in_memory(network, held, config))
         }
         Some(unkept) => Err(unkept.failure.into()),
     }
@@ -293,7 +386,7 @@ fn joined_configuration(
 }
 
 /// The configuration the network's file holds, none where no file stands or the user may not enter its directory.
-fn standing_configuration(
+pub(super) fn standing_configuration(
     config_file: &Path,
     filesystem: &impl NetworkFilesystem,
 ) -> Result<Option<NetworkConfig>, Failure> {
@@ -342,6 +435,7 @@ fn with_invited_hosts(
                 },
             ),
             refusal @ (ConfigError::Read { .. }
+            | ConfigError::OutOfReach { .. }
             | ConfigError::Malformed { .. }
             | ConfigError::Unserializable(_)
             | ConfigError::FileGone { .. }
@@ -547,7 +641,10 @@ mod tests {
             .session_network(&directories(), &MountedReadOnly)
             .unwrap();
         assert_eq!(settled.network().as_str(), INVITED);
-        assert_eq!(keeping, NetworkKeeping::InThisProcessAlone);
+        assert!(
+            matches!(keeping, NetworkKeeping::InThisProcessAlone),
+            "{keeping:?}"
+        );
         assert!(
             config.secret == render_network_secret(&NetworkSecret::from_bytes(secret)),
             "the network in memory has another secret"
@@ -584,9 +681,10 @@ mod tests {
 
             let SessionNetwork { config, keeping } =
                 settled.session_network(&directories, &filesystem).unwrap();
-            assert_eq!(
-                keeping,
-                NetworkKeeping::InFile(root.join("c/estafette/networks/handed.toml"))
+            let file = root.join("c/estafette/networks/handed.toml");
+            assert!(
+                matches!(&keeping, NetworkKeeping::InFile(kept) if *kept == file),
+                "{keeping:?}"
             );
             assert!(
                 config.secret == render_network_secret(&NetworkSecret::from_bytes(secret)),
@@ -619,7 +717,7 @@ mod tests {
         let refusals_of = |case| {
             let secret = drawn_secret(case);
             let line = render_invitation(&invitation_with(secret)).unwrap();
-            let [uppercase, _, lowercase] = text_forms_of(&secret);
+            let [uppercase, _, lowercase, ..] = text_forms_of(&secret);
             [
                 line.get(..line.len() - 2).unwrap().to_owned(),
                 line.get(..line.len() - 1).unwrap().to_owned(),
@@ -629,7 +727,7 @@ mod tests {
             ]
             .map(|text| {
                 let refusal = settled_read_only(&text, None).0.unwrap_err();
-                format!("{refusal} {refusal:?}")
+                format!("{} {refusal:?}", refusal.told_by(Program::Estafette))
             })
         };
         let of_the_first_secret = refusals_of(0);

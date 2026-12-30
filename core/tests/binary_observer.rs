@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::Permissions;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -12,8 +12,18 @@ use std::time::{Duration, Instant};
 #[path = "common/bounded_command.rs"]
 mod bounded_command;
 mod common;
+#[cfg(test)]
+#[path = "common/files_under_a_root.rs"]
+mod files_under_a_root;
+#[cfg(test)]
+#[path = "common/mcp_session.rs"]
+mod mcp_session;
+#[path = "common/nobody_has_that_name.rs"]
+mod nobody_has_that_name;
 #[path = "common/process_limits.rs"]
 mod process_limits;
+#[path = "common/real_keeper.rs"]
+mod real_keeper;
 #[path = "common/runtime_directory.rs"]
 mod runtime_directory;
 #[path = "common/telling_ps.rs"]
@@ -40,13 +50,21 @@ use bounded_command::{
     COMMAND_ENDS_WITHIN, OutputWithinBound, SIGNAL_COMMAND, reaped_within, wait_with_output_within,
 };
 use common::this_process_directory;
+use estafette::keeper::KEEPER_FLAG;
 use estafette_private_entry::OPEN_FILES_ENOUGH_FOR_A_LONG_SESSION;
+use estafette_trace::Variable;
+use files_under_a_root::{
+    DATA_HOME, beside_the_keeper, binary, create_network, program_under, type_to_the_keeper,
+};
+use mcp_session::Session;
 use member_events::{COUNTERS_EVENT, MemberEvents};
+use nobody_has_that_name::nobody_has_that_name;
 use node_start::{NODE_START_MOMENT, is_counters_snapshot_of_moment};
 use process_limits::{
     CORE_LIMIT_WITHOUT_A_DUMP, RAISED_CORE_LIMIT, UNRAISABLE_CORE_LIMIT, under_core_limit,
     under_ulimit,
 };
+use serde_json::json;
 use since_every_frame::SPEC_SINCE_EVERY_FRAME;
 use telling_ps::{CORE_LIMIT_TOLD_FILE, search_path_to_a_telling_ps};
 
@@ -55,7 +73,11 @@ const SCRATCH_PREFIX: &str = "estafette-binary-observer";
 const BINARY: &str = env!("CARGO_BIN_EXE_estafette");
 const NETWORK: &str = "lab";
 const ABSENT_NETWORK: &str = "absent";
+/// A path at which no keeper stands.
+const NO_KEEPER: &str = "/nowhere/estafette-keeper";
 const HANDLE: &str = "bob";
+/// The domain of a host that nobody runs, which no resolver answers.
+const HOST_DOMAIN: &str = "relay.estafette.invalid";
 const NO_DEBUG: &str = "--no-debug";
 #[cfg(feature = "relay")]
 const RELAY_BIND_ADDRESS: &str = "127.0.0.1";
@@ -66,7 +88,6 @@ const READ_AND_SEARCH_ONLY_MODE: u32 = 0o500;
 const OWNER_ONLY_DIRECTORY_MODE: u32 = 0o700;
 const INTERRUPTED_COMMAND_ENDS_WITHIN: Duration = Duration::from_millis(1500);
 const SIGINT_NUMBER: i32 = 2;
-const DATA_HOME: &str = "data";
 const NODE_RUNS_WITHIN: Duration = Duration::from_secs(10);
 const COMMAND_LABEL: &str = "the command";
 /// A process id above the largest any system hands out, so no process table holds it.
@@ -116,17 +137,7 @@ const FAILURE_CODE: i32 = 1;
 /// The `kill` flag of SIGINT, the signal whose prompt end spec 3.13 asks of an interrupted command.
 const INTERRUPT_SIGNAL_FLAG: &str = "-INT";
 
-fn binary(root: &Path) -> Command {
-    let mut command = Command::new(BINARY);
-    command
-        .env_clear()
-        .env("XDG_CONFIG_HOME", root.join("config"))
-        .env("XDG_DATA_HOME", root.join(DATA_HOME))
-        .env("XDG_RUNTIME_DIR", root.join("runtime"));
-    command
-}
-
-fn run_binary(root: &Path, arguments: &[&str]) -> io::Result<Output> {
+fn run_binary(root: &Path, arguments: &[impl AsRef<OsStr>]) -> io::Result<Output> {
     binary(root)
         .args(arguments)
         .output_within(COMMAND_ENDS_WITHIN)
@@ -168,10 +179,6 @@ fn signal_process(signal: &str, process_id: u32) -> io::Result<()> {
     }
 }
 
-fn create_network(root: &Path) -> io::Result<Output> {
-    run_binary(root, &["network", "create", NETWORK])
-}
-
 /// Fails with the claim when it does not hold.
 fn require(holds: bool, claim: &str) -> io::Result<()> {
     if holds {
@@ -182,8 +189,8 @@ fn require(holds: bool, claim: &str) -> io::Result<()> {
 }
 
 /// Runs the command with the debug flag off and requires that it wrote no trace (spec/observability.md decision 3).
-fn run_with_no_debug_writing_no_trace(root: &Path, arguments: &[&str]) -> io::Result<Output> {
-    let without_trace = run_binary(root, &[arguments, &[NO_DEBUG]].concat())?;
+fn run_with_no_debug_writing_no_trace(root: &Path, arguments: &[String]) -> io::Result<Output> {
+    let without_trace = run_binary(root, &[arguments, &[NO_DEBUG.to_owned()]].concat())?;
     require(
         !trace_files::traces_directory(&root.join(DATA_HOME)).exists(),
         "the command run with --no-debug wrote a trace directory",
@@ -194,7 +201,7 @@ fn run_with_no_debug_writing_no_trace(root: &Path, arguments: &[&str]) -> io::Re
 /// Runs the command by default and requires standard error to differ from the run without a trace by the announcement alone, with the same standard output and status (spec/observability.md decision 3).
 fn require_default_run_adds_the_announcement_alone(
     root: &Path,
-    arguments: &[&str],
+    arguments: &[String],
     without_trace: &Output,
 ) -> io::Result<()> {
     let by_default = run_binary(root, arguments)?;
@@ -219,15 +226,12 @@ fn require_default_run_adds_the_announcement_alone(
 }
 
 /// Compares the command run with the debug flag off against the default run on one fresh network (spec/observability.md decision 3).
-fn compare_no_debug_with_the_default_run(test_name: &str, arguments: &[&str]) -> io::Result<()> {
+fn compare_no_debug_with_the_default_run(test_name: &str, arguments: &[String]) -> io::Result<()> {
     let scratch = ScratchRemovedOnDrop {
         path: short_scratch_root(test_name)?,
     };
     let root = scratch.path.as_path();
-    require(
-        create_network(root)?.status.success(),
-        "the network was created",
-    )?;
+    create_network(root, NETWORK);
 
     let without_trace = run_with_no_debug_writing_no_trace(root, arguments)?;
     require_default_run_adds_the_announcement_alone(root, arguments, &without_trace)
@@ -236,18 +240,27 @@ fn compare_no_debug_with_the_default_run(test_name: &str, arguments: &[&str]) ->
 #[test]
 fn binary_show_peers_with_no_debug_writes_no_trace_and_by_default_adds_one_first_line_of_spec_3_13()
 {
-    compare_no_debug_with_the_default_run("show_peers_no_debug", &["show-peers", NETWORK]).unwrap();
+    compare_no_debug_with_the_default_run(
+        "show_peers_no_debug",
+        &beside_the_keeper("show-peers", &[]),
+    )
+    .unwrap();
 }
 
 #[test]
 fn binary_doctor_with_no_debug_writes_no_trace_and_by_default_adds_one_first_line_of_spec_3_13() {
-    compare_no_debug_with_the_default_run("doctor_no_debug", &["doctor", NETWORK]).unwrap();
+    compare_no_debug_with_the_default_run("doctor_no_debug", &beside_the_keeper("doctor", &[]))
+        .unwrap();
 }
 
 #[test]
 fn binary_tail_refused_with_no_debug_writes_no_trace_and_by_default_adds_one_first_line_of_spec_3_13()
  {
-    compare_no_debug_with_the_default_run("tail_no_debug", &["tail", ABSENT_NETWORK]).unwrap();
+    compare_no_debug_with_the_default_run(
+        "tail_no_debug",
+        &["tail", KEEPER_FLAG, NO_KEEPER].map(str::to_owned),
+    )
+    .unwrap();
 }
 
 #[cfg(feature = "relay")]
@@ -256,12 +269,7 @@ fn binary_run_infrastructure_refused_for_want_of_a_certificate_with_no_debug_wri
  {
     compare_no_debug_with_the_default_run(
         "run_infrastructure_no_debug",
-        &[
-            "run-infrastructure",
-            NETWORK,
-            RELAY_BIND_ADDRESS,
-            RELAY_DOMAIN,
-        ],
+        &beside_the_keeper("run-infrastructure", &[RELAY_BIND_ADDRESS, RELAY_DOMAIN]),
     )
     .unwrap();
 }
@@ -314,9 +322,9 @@ fn binary_test_send_on_a_network_without_configuration_is_refused_of_spec_3_13()
 #[test]
 fn binary_show_peers_on_a_network_without_members_prints_nothing_and_exits_zero_of_spec_3_15() {
     let root = common::scratch_root(SCRATCH_PREFIX, "show_peers_empty").unwrap();
-    assert_eq!(create_network(&root).unwrap().status.code(), Some(0));
+    create_network(&root, NETWORK);
 
-    let output = run_binary(&root, &["show-peers", NETWORK]).unwrap();
+    let output = run_binary(&root, &beside_the_keeper("show-peers", &[])).unwrap();
 
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(output.stdout, Vec::<u8>::new());
@@ -329,9 +337,9 @@ fn binary_show_peers_on_a_network_without_members_prints_nothing_and_exits_zero_
 #[test]
 fn binary_tail_runs_until_interrupted_then_exits_zero_of_spec_3_13() {
     let root = common::scratch_root(SCRATCH_PREFIX, "tail_interrupted").unwrap();
-    assert_eq!(create_network(&root).unwrap().status.code(), Some(0));
+    create_network(&root, NETWORK);
     let mut tail = binary(&root)
-        .args(["tail", NETWORK])
+        .args(beside_the_keeper("tail", &[]))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -355,32 +363,28 @@ fn binary_tail_runs_until_interrupted_then_exits_zero_of_spec_3_13() {
 #[test]
 fn binary_test_send_creates_the_operator_card_and_reports_an_unknown_handle_of_spec_3_13() {
     let root = short_scratch_root("test_send").unwrap();
-    assert_eq!(create_network(&root).unwrap().status.code(), Some(0));
+    create_network(&root, NETWORK);
 
-    let output = run_binary(&root, &["test-send", NETWORK, HANDLE, BODY]).unwrap();
+    let output = run_binary(&root, &beside_the_keeper("test-send", &[HANDLE, BODY])).unwrap();
 
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(output.stdout, Vec::<u8>::new());
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
         format!(
-            "{}the message was not delivered: No present member has that name, so nothing was sent. `estafette show-peers lab` lists who is in the network now.\n",
-            trace_files::announcement_of_one_run(&root.join(DATA_HOME))
+            "{}{}",
+            trace_files::announcement_of_one_run(&root.join(DATA_HOME)),
+            nobody_has_that_name()
         )
     );
-    let listed = run_binary(&root, &["list-cards", NETWORK]).unwrap();
-    assert!(
-        String::from_utf8(listed.stdout)
-            .unwrap()
-            .starts_with("operator\t")
-    );
+    assert!(type_to_the_keeper(&root, &["list"]).starts_with("operator\t"));
     remove_scratch::remove_scratch(&root).unwrap();
 }
 
 #[test]
 fn binary_test_send_names_the_listing_command_with_its_own_cards_directory_of_spec_3_13() {
     let root = short_scratch_root("send_cards_dir").unwrap();
-    assert_eq!(create_network(&root).unwrap().status.code(), Some(0));
+    create_network(&root, NETWORK);
     let cards_directory = root.join("ana's cards");
 
     let output = run_binary(
@@ -410,7 +414,7 @@ fn binary_test_send_names_the_listing_command_with_its_own_cards_directory_of_sp
 #[test]
 fn binary_every_command_that_looks_for_sessions_says_once_that_the_cards_could_not_be_read() {
     let root = short_scratch_root("unlistable").unwrap();
-    assert_eq!(create_network(&root).unwrap().status.code(), Some(0));
+    create_network(&root, NETWORK);
     run_binary(&root, &["test-send", NETWORK, HANDLE, BODY]).unwrap();
     let cards = root.join(DATA_HOME).join("estafette/cards").join(NETWORK);
     std::fs::set_permissions(&cards, Permissions::from_mode(UNLISTABLE_DIRECTORY_MODE)).unwrap();
@@ -425,7 +429,7 @@ fn binary_every_command_that_looks_for_sessions_says_once_that_the_cards_could_n
     .collect();
 
     let unread = format!(
-        "the cards kept here could not be read, so their sessions are not looked for now: the card registry at {} could not be read: {}\n",
+        "the members kept here could not be read, and none were read before, so no session of this machine is looked for: the card registry at {} could not be read: {}\n",
         cards.display(),
         io::Error::from_raw_os_error(PERMISSION_DENIED)
     );
@@ -447,7 +451,7 @@ fn binary_every_command_that_looks_for_sessions_says_once_that_the_cards_could_n
 fn binary_no_command_that_looks_for_sessions_tells_of_unread_cards_where_the_way_to_them_cannot_be_entered()
  {
     let root = short_scratch_root("unenterable").unwrap();
-    assert_eq!(create_network(&root).unwrap().status.code(), Some(0));
+    create_network(&root, NETWORK);
     run_binary(&root, &["test-send", NETWORK, HANDLE, BODY]).unwrap();
     let on_the_way = root.join(DATA_HOME).join("estafette/cards");
     std::fs::set_permissions(
@@ -491,7 +495,7 @@ fn binary_no_command_that_looks_for_sessions_tells_of_unread_cards_where_the_way
 fn binary_test_send_refuses_an_operator_card_of_another_network_as_the_cards_command_does_of_spec_3_13()
  {
     let root = short_scratch_root("test_send_card_of_another_network").unwrap();
-    assert_eq!(create_network(&root).unwrap().status.code(), Some(0));
+    create_network(&root, NETWORK);
     let cards_directory = root.join("cards");
     let cards_directory_argument = cards_directory.display().to_string();
     let created = run_binary(
@@ -537,7 +541,7 @@ fn binary_test_send_refuses_an_operator_card_of_another_network_as_the_cards_com
 fn binary_test_send_names_a_cards_directory_it_cannot_create_as_the_cards_command_does_of_spec_3_13()
  {
     let root = short_scratch_root("test_send_cards_directory_blocked").unwrap();
-    assert_eq!(create_network(&root).unwrap().status.code(), Some(0));
+    create_network(&root, NETWORK);
     let unwritable = root.join("unwritable");
     std::fs::create_dir(&unwritable).unwrap();
     std::fs::set_permissions(
@@ -622,7 +626,14 @@ fn wait_for_the_node_start_snapshot(root: &Path, errors: &mut dyn BufRead) -> io
     Ok(())
 }
 
-/// Starts the command on a fresh network, sends it SIGINT once `node_runs` returns, and says how it ended, its own status when it ended first, none when it outlived the bound.
+/// Makes a network with a host that nobody runs under the root, and gives the line that hands it over.
+fn invitation_to_a_network_with_a_host(root: &Path) -> String {
+    create_network(root, NETWORK);
+    type_to_the_keeper(root, &["network", "prepare-host", NETWORK, HOST_DOMAIN]);
+    type_to_the_keeper(root, &["network", "show-invitation", NETWORK])
+}
+
+/// Starts the command handed a fresh network, sends it SIGINT once `node_runs` returns, and says how it ended, its own status when it ended first, none when it outlived the bound.
 fn status_after_sigint(
     test_name: &str,
     arguments: &[&str],
@@ -632,14 +643,12 @@ fn status_after_sigint(
         path: short_scratch_root(test_name)?,
     };
     let root = scratch.path.as_path();
-    let created = create_network(root)?;
-    if !created.status.success() {
-        return Err(io::Error::other(
-            String::from_utf8_lossy(&created.stderr).into_owned(),
-        ));
-    }
     let mut command = binary(root)
         .args(arguments)
+        .env(
+            Variable::Invitation.name(),
+            invitation_to_a_network_with_a_host(root),
+        )
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()?;
@@ -682,7 +691,7 @@ fn binary_test_send_interrupted_by_sigint_ends_at_once_by_that_signal_of_spec_3_
 fn binary_doctor_interrupted_by_sigint_ends_at_once_by_that_signal_of_spec_3_13() {
     let ended = status_after_sigint(
         "doctor_sigint",
-        &["doctor", NETWORK],
+        &["doctor"],
         wait_for_the_node_start_snapshot,
     )
     .unwrap();
@@ -699,13 +708,12 @@ fn binary_doctor_whose_report_cannot_be_written_says_so_and_ends_as_a_failure_of
     let scratch = ScratchRemovedOnDrop {
         path: short_scratch_root("doctor_unwritten").unwrap(),
     };
-    let created = create_network(&scratch.path).unwrap();
-    assert!(created.status.success(), "{created:?}");
+    create_network(&scratch.path, NETWORK);
     let (closed_reader, standard_output) = io::pipe().unwrap();
     drop(closed_reader);
 
     let doctor = binary(&scratch.path)
-        .args(["doctor", NETWORK, NO_DEBUG])
+        .args(beside_the_keeper("doctor", &[NO_DEBUG]))
         .stdin(Stdio::null())
         .stdout(standard_output)
         .stderr(Stdio::piped())
@@ -755,9 +763,9 @@ fn binary_mcp_inbox_socket_accepts_a_client_before_any_card_is_claimed_of_spec_3
         path: short_scratch_root("mcp_inbox_before_join").unwrap(),
     };
     let root = scratch.path.as_path();
-    assert_eq!(create_network(root).unwrap().status.code(), Some(0));
+    create_network(root, NETWORK);
     let mut server = binary(root)
-        .args(["mcp", NETWORK])
+        .args(beside_the_keeper("mcp", &[]))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -809,7 +817,7 @@ fn binary_mcp_starts_where_a_killed_session_left_its_socket_and_the_process_tabl
         path: short_scratch_root("mcp_no_ps").unwrap(),
     };
     let root = scratch.path.as_path();
-    assert_eq!(create_network(root).unwrap().status.code(), Some(0));
+    create_network(root, NETWORK);
     let empty = root.join("empty");
     std::fs::create_dir(&empty).unwrap();
     let unsearchable = root.join("unsearchable");
@@ -833,7 +841,7 @@ fn binary_mcp_starts_where_a_killed_session_left_its_socket_and_the_process_tabl
         drop(UnixListener::bind(&left_behind).unwrap());
         let served = binary(root)
             .env("PATH", std::env::join_paths(&path).unwrap())
-            .args(["mcp", NETWORK, NO_DEBUG])
+            .args(beside_the_keeper("mcp", &[NO_DEBUG]))
             .stdin(Stdio::null())
             .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
@@ -864,8 +872,7 @@ fn told_by_what_mcp_starts(
         path: short_scratch_root(test_name)?,
     };
     let root = scratch.path.as_path();
-    let created = create_network(root)?;
-    require(created.status.success(), &format!("{created:?}"))?;
+    create_network(root, NETWORK);
     let search_path = search_path_to_ps(root)?;
     drop(UnixListener::bind(inbox_socket_of(
         root,
@@ -874,7 +881,7 @@ fn told_by_what_mcp_starts(
     let mut session = binary(root);
     session
         .env("PATH", search_path)
-        .args(["mcp", NETWORK, NO_DEBUG]);
+        .args(beside_the_keeper("mcp", &[NO_DEBUG]));
 
     let served = started(&session).output_within(COMMAND_ENDS_WITHIN)?;
 
@@ -1006,12 +1013,12 @@ fn binary_mcp_leaves_a_listening_socket_of_a_process_its_table_does_not_hold() {
         path: short_scratch_root("mcp_neighbor").unwrap(),
     };
     let root = scratch.path.as_path();
-    assert_eq!(create_network(root).unwrap().status.code(), Some(0));
+    create_network(root, NETWORK);
     let neighbor = inbox_socket_of(root, PROCESS_ID_NOBODY_HAS).unwrap();
     let _listening = UnixListener::bind(&neighbor).unwrap();
 
     let served = binary(root)
-        .args(["mcp", NETWORK, NO_DEBUG])
+        .args(beside_the_keeper("mcp", &[NO_DEBUG]))
         .stdin(Stdio::null())
         .output_within(COMMAND_ENDS_WITHIN)
         .unwrap();
@@ -1021,39 +1028,34 @@ fn binary_mcp_leaves_a_listening_socket_of_a_process_its_table_does_not_hold() {
 }
 
 #[test]
-fn binary_mcp_refuses_to_take_the_place_of_a_session_listening_under_its_socket_name() {
+fn binary_mcp_takes_no_place_of_a_session_listening_under_its_socket_name_and_tells_its_agent() {
     let scratch = ScratchRemovedOnDrop {
         path: short_scratch_root("mcp_twin").unwrap(),
     };
     let root = scratch.path.as_path();
-    assert_eq!(create_network(root).unwrap().status.code(), Some(0));
-    let mut waiting = Command::new("sh");
+    create_network(root, NETWORK);
+    let mut waiting = program_under(root, "sh");
     waiting
-        .args(["-c", RUN_AFTER_ONE_LINE, BINARY, "mcp", NETWORK, NO_DEBUG])
-        .env_clear()
-        .envs(
-            binary(root)
-                .get_envs()
-                .filter_map(|(name, value)| value.map(|value| (name, value))),
-        )
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut server = waiting.spawn().unwrap();
-    let name = inbox_socket_of(root, server.id()).unwrap();
+        .args(["-c", RUN_AFTER_ONE_LINE, BINARY])
+        .args(beside_the_keeper("mcp", &[NO_DEBUG]));
+    let mut session = Session::start(&mut waiting, root.join("session.stderr"));
+    let name = inbox_socket_of(root, session.child.id()).unwrap();
     let other = UnixListener::bind(&name).unwrap();
-    writeln!(server.stdin.take().unwrap(), "go").unwrap();
+    writeln!(session.requests.as_mut().unwrap(), "go").unwrap();
 
-    let refused = wait_with_output_within(server, COMMAND_ENDS_WITHIN).unwrap();
+    session.shake_hands();
+    let told = session.call("join", &json!({"name": "anna"}));
 
-    assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
     assert_eq!(
-        String::from_utf8_lossy(&refused.stderr),
-        format!(
-            "another process listens on {}, so this session would take its place: containers that share the runtime directory {} can name their sockets alike, so give each its own through XDG_RUNTIME_DIR\n",
-            name.display(),
-            name.parent().unwrap().display()
-        )
+        told,
+        json!({
+            "code": "unreachable",
+            "message": format!(
+                "This session did not join: another process listens on {}, so this session would take its place: containers that share the runtime directory {} can name their sockets alike, so give each its own through XDG_RUNTIME_DIR.",
+                name.display(),
+                name.parent().unwrap().display()
+            )
+        })
     );
     other.set_nonblocking(true).unwrap();
     UnixStream::connect(&name).unwrap();
@@ -1076,12 +1078,12 @@ fn binary_help_describes_each_observer_command_and_leaves_the_program_descriptio
     };
     assert!(described(
         "show-peers",
-        "List who is in the network: a line each with name, status, whether messages appear by themselves, and what the member says of itself, its description among it, as JSON. Takes a few seconds, prints nothing when nobody was seen, and refuses a network that has no file here and no invitation"
+        "List who is in the network: a line each with name, status, whether messages appear by themselves, and what the member says of itself, its description among it, as JSON. Takes a few seconds, prints nothing when nobody was seen, and refuses a network that has no file here and no invitation; with `--keeper` the network is the one that the invitation in `ESTAFETTE_INVITATION` names, else the keeper's, who makes `local` where it keeps none"
     ));
     assert!(described("tail", "print each gossip payload"));
     assert!(described(
         "test-send",
-        "Send one test message to a member, from the card `operator`, whose card is made here when missing, and print a line with the message's id once it is delivered. Refuses a network that has no file here and no invitation, and a card `operator` that another process holds"
+        "Send one test message to a member, from the card `operator`, which is made when missing, here or by the keeper, and print a line with the message's id once it is delivered. Refuses a card `operator` that another process holds, and a network that has no file here and no invitation; with `--keeper` the network is the one that the invitation in `ESTAFETTE_INVITATION` names, else the keeper's, who makes `local` where it keeps none"
     ));
     assert!(!help_text.contains("The operator commands"));
     assert!(

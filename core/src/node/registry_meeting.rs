@@ -1,6 +1,7 @@
-//! How a member or an observer of a network without a host finds the members of its machine: while no member is its gossip neighbor it dials every other card of the registry where that card's session listens, round after round, and a member beside a neighbor every card it does not list online, less often; it hands gossip each connection a card answers (`spec/network-on-one-machine.md` decisions 3 and 4).
+//! How a member or an observer of a network without a host finds the members of its machine: while no member is its gossip neighbor it reads the registry, the keys of the members kept here, and dials every other card of it where that card's session listens, round after round, and a member beside a neighbor every card it does not list online, less often; it hands gossip each connection a card answers (`spec/network-on-one-machine.md` decisions 3 and 4).
 
 use std::collections::BTreeSet;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,13 +13,13 @@ use tokio::time::Instant;
 
 use super::PresenceLoop;
 use super::gossip_neighbors::GossipNeighbors;
-use crate::card_files::RegistryFailure;
 use crate::clock::{MonotonicClock, later_by};
 use crate::crypto::NetworkKeys;
-use crate::event::{Event, GossipEvent};
+use crate::event::{Event, GossipEvent, SessionsLookedFor};
 use crate::net::endpoint::BoundEndpoint;
 use crate::net::gossip::NetworkTopic;
 use crate::peers::Status;
+use crate::session_start::RegistryUnread;
 
 /// The time from one round of dials to the next while no member is a neighbor.
 const ROUND_INTERVAL: Duration = Duration::from_millis(3000);
@@ -26,16 +27,30 @@ const ROUND_INTERVAL: Duration = Duration::from_millis(3000);
 const ROUND_INTERVAL_BESIDE_A_NEIGHBOR: Duration = Duration::from_millis(60_000);
 
 /// The key of every card this machine's registry holds for the network, read afresh at each call.
-pub type ReadRegistryKeys = Arc<dyn Fn() -> Result<Vec<EndpointId>, RegistryFailure> + Send + Sync>;
+pub type ReadRegistryKeys = Arc<dyn Fn() -> RegistryReading + Send + Sync>;
+/// A reading of the registry under way.
+pub type RegistryReading = Pin<Box<dyn Future<Output = RegistryRead> + Send>>;
+/// What a reading of the registry ended with.
+pub type RegistryRead = Result<Vec<EndpointId>, RegistryUnread>;
 
-/// The rounds of dials to the registry's cards of one network: when the next is due to a node without a neighbor, whether the registry was told unreadable since it was last read, and the dials of the last one, which end with it at the next round or when this is dropped.
+/// The rounds of dials to the registry's cards of one network: when the next is due to a node without a neighbor, the reading of the registry that the last one began with, the cards of the last reading that gave any answer, whether the registry was told unreadable since then, and the dials of the last round, which end at the dials of the next or when this is dropped.
 pub struct RegistryMeeting {
     read_registry_keys: ReadRegistryKeys,
     keys: NetworkKeys,
     owner: iroh::PublicKey,
     next_round: Instant,
+    reading: JoinSet<RegistryRead>,
+    cards_last_read: Vec<EndpointId>,
     told_unreadable: bool,
     dials: JoinSet<Option<Connection>>,
+}
+
+/// What a node hears of its last round of dials.
+pub enum RoundNews {
+    /// The registry was read, or could not be, so the round's dials are to begin.
+    RegistryRead(RegistryRead),
+    /// A dialed card answered on the connection.
+    CardAnswered(Connection),
 }
 
 impl RegistryMeeting {
@@ -51,14 +66,26 @@ impl RegistryMeeting {
             keys,
             owner,
             next_round: first_round,
+            reading: JoinSet::new(),
+            cards_last_read: Vec::new(),
             told_unreadable: false,
             dials: JoinSet::new(),
         }
     }
 
-    /// When the next round of dials is due, none while a member is known to be a neighbor, which one told of before the topic last lagged is not.
-    pub fn round_due(&self, neighbors: &GossipNeighbors) -> Option<Instant> {
-        (!neighbors.hold_one_told_since_the_last_lag()).then_some(self.next_round)
+    /// When the next round is due: none until the registry was read for the last one, and the instant given while a member is known to be a neighbor, which one told of before the topic last lagged is not.
+    pub fn round_due(
+        &self,
+        neighbors: &GossipNeighbors,
+        beside_a_neighbor: Option<Instant>,
+    ) -> Option<Instant> {
+        if !self.reading.is_empty() {
+            None
+        } else if neighbors.hold_one_told_since_the_last_lag() {
+            beside_a_neighbor
+        } else {
+            Some(self.next_round)
+        }
     }
 
     /// Takes the next round of a node without a neighbor to now, for a neighbor that went or may have gone, so a node that has none dials at once.
@@ -66,20 +93,42 @@ impl RegistryMeeting {
         self.next_round = now;
     }
 
-    /// Starts a round of dials to every card but those passed over, recording a registry that could not be read once until it was read again.
+    /// Starts a round with a reading of the registry in a task of its own, however long it takes, and takes the next round to one interval later.
+    pub fn start_round(&mut self, clock: &MonotonicClock) {
+        self.next_round = later_by(clock.now(), ROUND_INTERVAL);
+        let read_registry_keys = Arc::clone(&self.read_registry_keys);
+        self.reading
+            .spawn(async move { read_registry_keys().await });
+    }
+
+    /// Dials every card of the registry but the endpoint's own and those passed over, giving up the last round's dials: the cards just read or, where the registry could not be read, those last read, which is recorded once until it was read again.
     pub fn dial_cards(
         &mut self,
+        read: RegistryRead,
         endpoint: &BoundEndpoint,
         clock: &MonotonicClock,
         report: &(dyn Fn(Event) + Send + Sync),
         passed_over: &[EndpointId],
     ) {
-        let round = self.start_round(endpoint, clock, passed_over);
-        let already_told = std::mem::replace(&mut self.told_unreadable, round.is_err());
-        if let Err(failure) = round
-            && !already_told
-        {
-            report(GossipEvent::RegistryUnreadable(failure).into());
+        let already_told = std::mem::replace(&mut self.told_unreadable, read.is_err());
+        match read {
+            Ok(cards) => self.cards_last_read = cards,
+            Err(_) if already_told => {}
+            Err(unread) => {
+                let looked_for = if self.cards_last_read.is_empty() {
+                    SessionsLookedFor::Nobodys
+                } else {
+                    SessionsLookedFor::OfMembersReadBefore
+                };
+                report(GossipEvent::RegistryUnreadable { unread, looked_for }.into());
+            }
+        }
+        self.dials = JoinSet::new();
+        for card in &self.cards_last_read {
+            if *card != endpoint.id() && !passed_over.contains(card) {
+                self.dials
+                    .spawn(answered_by(*card, endpoint.clone(), Arc::clone(clock)));
+            }
         }
     }
 
@@ -108,40 +157,39 @@ impl RegistryMeeting {
         }
     }
 
-    /// Dials every card of the registry but the endpoint's own and those passed over, giving up the last round's dials, and takes the next round to one interval later.
-    fn start_round(
-        &mut self,
-        endpoint: &BoundEndpoint,
-        clock: &MonotonicClock,
-        passed_over: &[EndpointId],
-    ) -> Result<(), RegistryFailure> {
-        self.next_round = later_by(clock.now(), ROUND_INTERVAL);
-        self.dials = JoinSet::new();
-        for card in (self.read_registry_keys)()? {
-            if card != endpoint.id() && !passed_over.contains(&card) {
-                self.dials
-                    .spawn(answered_by(card, endpoint.clone(), Arc::clone(clock)));
-            }
+    /// The next news of the last round, awaited forever when it has none left.
+    async fn next_news(&mut self) -> RoundNews {
+        tokio::select! {
+            read = next_ended(&mut self.reading) => RoundNews::RegistryRead(read),
+            answered = next_answered(&mut self.dials) => RoundNews::CardAnswered(answered),
         }
-        Ok(())
-    }
-
-    /// The next connection a dialed card answers, awaited forever when no dial is left.
-    async fn next_answer(&mut self) -> Connection {
-        while let Some(ended) = self.dials.join_next().await {
-            if let Ok(Some(connection)) = ended {
-                return connection;
-            }
-        }
-        std::future::pending().await
     }
 }
 
-/// A member's rounds, which go on while another member is its neighbor, and whom it met since the last of them began.
+/// What the next task to end gave, awaited forever when none is left.
+async fn next_ended<Given: 'static>(tasks: &mut JoinSet<Given>) -> Given {
+    while let Some(ended) = tasks.join_next().await {
+        if let Ok(given) = ended {
+            return given;
+        }
+    }
+    std::future::pending().await
+}
+
+/// The next connection a dialed card answers, awaited forever when no dial is left.
+async fn next_answered(dials: &mut JoinSet<Option<Connection>>) -> Connection {
+    loop {
+        if let Some(connection) = next_ended(dials).await {
+            return connection;
+        }
+    }
+}
+
+/// A member's rounds, which go on while another member is its neighbor, and whom it met since the dials of the last of them began.
 pub(super) struct MemberMeeting {
     pub(super) rounds: RegistryMeeting,
     next_round_beside_a_neighbor: Instant,
-    met_since_the_round_began: BTreeSet<EndpointId>,
+    met_since_the_dials_began: BTreeSet<EndpointId>,
 }
 
 impl MemberMeeting {
@@ -153,35 +201,41 @@ impl MemberMeeting {
                 ROUND_INTERVAL_BESIDE_A_NEIGHBOR,
             ),
             rounds,
-            met_since_the_round_began: BTreeSet::new(),
+            met_since_the_dials_began: BTreeSet::new(),
         }
     }
 
-    /// When the next round of dials is due, later while a member is known to be a neighbor.
-    fn round_due(&self, neighbors: &GossipNeighbors) -> Instant {
+    /// When the next round is due, later while a member is known to be a neighbor.
+    fn round_due(&self, neighbors: &GossipNeighbors) -> Option<Instant> {
         self.rounds
-            .round_due(neighbors)
-            .unwrap_or(self.next_round_beside_a_neighbor)
+            .round_due(neighbors, Some(self.next_round_beside_a_neighbor))
     }
 
-    /// Starts a round of dials to every card but those passed over, from which on every node may be met anew.
+    /// Starts a round with a reading of the registry.
+    fn start_round(&mut self, clock: &MonotonicClock) {
+        self.next_round_beside_a_neighbor = later_by(clock.now(), ROUND_INTERVAL_BESIDE_A_NEIGHBOR);
+        self.rounds.start_round(clock);
+    }
+
+    /// Starts the round's dials to every card but those passed over, from which on every node may be met anew.
     fn dial_cards(
         &mut self,
+        read: RegistryRead,
         endpoint: &BoundEndpoint,
         clock: &MonotonicClock,
         report: &(dyn Fn(Event) + Send + Sync),
         passed_over: &[EndpointId],
     ) {
-        self.next_round_beside_a_neighbor = later_by(clock.now(), ROUND_INTERVAL_BESIDE_A_NEIGHBOR);
-        self.met_since_the_round_began.clear();
-        self.rounds.dial_cards(endpoint, clock, report, passed_over);
+        self.met_since_the_dials_began.clear();
+        self.rounds
+            .dial_cards(read, endpoint, clock, report, passed_over);
     }
 }
 
-/// The next connection a card of the registry answers, awaited forever by a node that dials none.
-pub async fn card_answered(meeting: Option<&mut RegistryMeeting>) -> Connection {
+/// The next news of the last round of a node, awaited forever by one that dials no card of a registry.
+pub async fn news_of_the_round(meeting: Option<&mut RegistryMeeting>) -> RoundNews {
     match meeting {
-        Some(meeting) => meeting.next_answer().await,
+        Some(meeting) => meeting.next_news().await,
         None => std::future::pending().await,
     }
 }
@@ -202,11 +256,26 @@ impl PresenceLoop {
     pub(super) fn registry_round_due(&self) -> Option<Instant> {
         self.registry_meeting
             .as_ref()
-            .map(|meeting| meeting.round_due(&self.neighbors))
+            .and_then(|meeting| meeting.round_due(&self.neighbors))
     }
 
-    /// Starts a round of dials to the registry's cards, to all of them while no member is known to be a neighbor and to those not listed online while one is, in a network without a host alone.
-    pub(super) fn dial_registry_cards(&mut self) {
+    /// Starts a round of dials to the registry's cards with a reading of the registry, in a network without a host alone.
+    pub(super) fn start_registry_round(&mut self) {
+        if let Some(meeting) = &mut self.registry_meeting {
+            meeting.start_round(&self.monotonic);
+        }
+    }
+
+    /// Acts on the news of the last round.
+    pub(super) async fn take_round_news(&mut self, news: RoundNews) {
+        match news {
+            RoundNews::RegistryRead(read) => self.dial_registry_cards(read),
+            RoundNews::CardAnswered(connection) => self.take_answered_card(connection).await,
+        }
+    }
+
+    /// Dials the registry's cards as they were read, all of them while no member is known to be a neighbor and those not listed online while one is, in a network without a host alone.
+    fn dial_registry_cards(&mut self, read: RegistryRead) {
         let passed_over = if self.neighbors.hold_one_told_since_the_last_lag() {
             self.peers_with_status(|status| status == Status::Online)
         } else {
@@ -214,6 +283,7 @@ impl PresenceLoop {
         };
         if let Some(meeting) = &mut self.registry_meeting {
             meeting.dial_cards(
+                read,
                 self.endpoint.endpoint(),
                 &self.monotonic,
                 &*self.report,
@@ -223,7 +293,7 @@ impl PresenceLoop {
     }
 
     /// Has gossip join through the card that answered and introduces this member to it, though gossip may hold it as a neighbor already and tell nothing, in a network without a host alone.
-    pub(super) async fn take_answered_card(&mut self, answered: Connection) {
+    async fn take_answered_card(&mut self, answered: Connection) {
         let card = answered.remote_id();
         if let Some(meeting) = &self.registry_meeting {
             meeting
@@ -234,12 +304,12 @@ impl PresenceLoop {
         }
     }
 
-    /// Introduces this member to a neighbor gossip told of or a card that answered, unless it lists it online or has met it since the last round of dials began, so an answer and the neighbor it brings call for one Introduce.
+    /// Introduces this member to a neighbor gossip told of or a card that answered, unless it lists it online or has met it since the last round's dials began, so an answer and the neighbor it brings call for one Introduce.
     pub(super) async fn introduce_to_met(&mut self, node: EndpointId) {
         let is_met_first = self
             .registry_meeting
             .as_mut()
-            .is_none_or(|meeting| meeting.met_since_the_round_began.insert(node));
+            .is_none_or(|meeting| meeting.met_since_the_dials_began.insert(node));
         if is_met_first {
             let effects = self.state.rows.take_neighbor_up(node, self.state.now_ms());
             self.perform(effects).await;
@@ -249,7 +319,7 @@ impl PresenceLoop {
     /// Forgets that this member met a neighbor that went or a card its Introduce failed to reach, so it is introduced to again when gossip next tells of it.
     pub(super) fn forget_meeting(&mut self, node: EndpointId) {
         if let Some(meeting) = &mut self.registry_meeting {
-            meeting.met_since_the_round_began.remove(&node);
+            meeting.met_since_the_dials_began.remove(&node);
         }
     }
 
@@ -267,6 +337,7 @@ pub(super) mod tests {
     use std::fs;
     use std::net::{SocketAddr, UdpSocket};
     use std::num::NonZeroU16;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -275,15 +346,16 @@ pub(super) mod tests {
     use iroh::{EndpointId, SecretKey};
     use iroh_gossip::{ALPN as GOSSIP_ALPN, Gossip};
     use tokio::sync::mpsc::UnboundedReceiver;
-    use tokio::sync::watch;
+    use tokio::sync::{SetOnce, watch};
     use tokio::time::Instant;
 
-    use super::{PresenceLoop, ReadRegistryKeys, RegistryMeeting};
+    use super::{PresenceLoop, ReadRegistryKeys, RegistryMeeting, RoundNews, news_of_the_round};
     use crate::card_files::registry_keys;
-    use crate::clock::{MonotonicTime, RuntimeClock, later_by};
+    use crate::clock::{MonotonicClock, MonotonicTime, RuntimeClock, later_by};
     use crate::datagram_sender::came_from_one_of;
     use crate::dirs::OperatingSystemFilesystem;
     use crate::handle::Handle;
+    use crate::keeper::KeeperRefusal;
     use crate::net::contested_ports::{ContestedPorts, HeldPorts, dial_of};
     use crate::net::direct::tests::{
         PAYLOAD_ACCEPTED, SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS,
@@ -310,6 +382,7 @@ pub(super) mod tests {
     };
     use crate::payload::{ZERO_MAC, ZERO_SIGNATURE};
     use crate::peers::Status;
+    use crate::session_start::RegistryUnread;
     use crate::test_clocks::{ShiftedClock, StandingClock};
     use crate::test_waits::{
         LOOPBACK_ANY_PORT, OrFailTheTest, RecordedEvent, TOPIC_FAILED, WaitMissed, answered_within,
@@ -347,7 +420,36 @@ pub(super) mod tests {
             let readings = Arc::clone(&self.readings);
             Arc::new(move || {
                 readings.send_modify(|count| *count = count.saturating_add(1));
-                Ok(keys.lock().unwrap().clone())
+                let read = Ok(keys.lock().unwrap().clone());
+                Box::pin(std::future::ready(read))
+            })
+        }
+
+        /// What reads the registry as `reader` does and answers none of its readings before the test lets it.
+        fn reader_answering_once(&self, let_go: &Arc<SetOnce<()>>) -> ReadRegistryKeys {
+            let read = self.reader();
+            let let_go = Arc::clone(let_go);
+            Arc::new(move || {
+                let reading = read();
+                let let_go = Arc::clone(&let_go);
+                Box::pin(async move {
+                    let_go.wait().await;
+                    reading.await
+                })
+            })
+        }
+
+        /// What reads the registry as `reader` does the first time and is refused every later reading with the sentence.
+        fn reader_refused_after_the_first_time(&self, sentence: &'static str) -> ReadRegistryKeys {
+            let read = self.reader();
+            let was_read = AtomicBool::new(false);
+            Arc::new(move || {
+                if was_read.swap(true, Ordering::SeqCst) {
+                    let refusal = KeeperRefusal::Refused(sentence.to_owned());
+                    Box::pin(std::future::ready(Err(refusal.into())))
+                } else {
+                    read()
+                }
             })
         }
     }
@@ -1660,14 +1762,86 @@ pub(super) mod tests {
         drop(scratch);
     }
 
+    /// Begins the dials of a round from the session to the card.
+    fn dial_the_card(
+        meeting: &mut RegistryMeeting,
+        session: &GossipOffTheTopic,
+        clock: &MonotonicClock,
+        card: EndpointId,
+    ) {
+        meeting.dial_cards(
+            Ok(vec![card]),
+            session.endpoint.endpoint(),
+            clock,
+            &|_event| {},
+            &[],
+        );
+    }
+
+    /// Goes on with the round of the session until a dial of its that the stranger had not seen reached the stranger, which answers none.
+    async fn dialed_by(
+        meeting: &mut RegistryMeeting,
+        session: &GossipOffTheTopic,
+        stranger: &mut SilentStranger,
+    ) {
+        let sockets = session.endpoint.endpoint().sockets_dialed_from();
+        tokio::select! {
+            news = news_of_the_round(Some(meeting)) => match news {
+                RoundNews::RegistryRead(_) => panic!("the registry was read, which nobody asked for"),
+                RoundNews::CardAnswered(answered) => {
+                    panic!("a card answered that nobody holds: {}", answered.remote_id())
+                }
+            },
+            () = stranger.dialed_anew_from(&sockets) => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_3_a_card_that_answers_while_the_next_round_still_reads_is_met()
+     {
+        let clock = StandingClock::standing_an_hour_ahead().monotonic();
+        let late = card_with_ports_of_its_own(147);
+        let mut in_place_of_late = SilentStranger::holding_the_ports_of(late.public());
+        let never_let_go = Arc::new(SetOnce::new());
+        let session = GossipOffTheTopic::serving(
+            card_with_ports_of_its_own(148),
+            EndpointPlacement::OnLoopbackAlone,
+        )
+        .await;
+        let mut meeting = RegistryMeeting::starting_at(
+            clock.now(),
+            ScriptedRegistry::of(vec![late.public()]).reader_answering_once(&never_let_go),
+            keys(),
+            secret_key(FIRST_SEED).public(),
+        );
+        dial_the_card(&mut meeting, &session, &clock, late.public());
+        dialed_by(&mut meeting, &session, &mut in_place_of_late).await;
+
+        meeting.start_round(&clock);
+        drop(in_place_of_late);
+        let _late =
+            GossipOffTheTopic::serving(late.clone(), EndpointPlacement::OnLoopbackAlone).await;
+        let news = answered_within(
+            NEIGHBOR_WAIT,
+            "answer to a dial of the round before",
+            news_of_the_round(Some(&mut meeting)),
+        )
+        .await
+        .or_fail_the_test();
+
+        assert!(
+            matches!(news, RoundNews::CardAnswered(answered) if answered.remote_id() == late.public())
+        );
+    }
+
     #[tokio::test]
     async fn network_on_one_machine_decision_3_a_round_ends_every_dial_of_the_round_before_it() {
         const ROUNDS: usize = 3;
         const EARLIER_DIALS_END_WITHIN: Duration = Duration::from_secs(5);
         const THE_TEST_AND_ONE_DIAL: usize = 2;
         let clock = StandingClock::standing_an_hour_ahead();
-        let silent_card = card_with_ports_of_its_own(107).public();
-        let _silent = HeldPorts::of(&silent_card);
+        let silent_card = card(107);
+        let mut silent = SilentStranger::holding_the_ports_of(silent_card);
         let session = GossipOffTheTopic::serving(
             card_with_ports_of_its_own(108),
             EndpointPlacement::OnLoopbackAlone,
@@ -1675,7 +1849,7 @@ pub(super) mod tests {
         .await;
         let mut meeting = RegistryMeeting::starting_at(
             clock.now(),
-            ScriptedRegistry::of(vec![silent_card]).reader(),
+            ScriptedRegistry::of(Vec::new()).reader(),
             keys(),
             secret_key(FIRST_SEED).public(),
         );
@@ -1683,12 +1857,13 @@ pub(super) mod tests {
         let held_by_every_live_dial = clock.monotonic();
 
         for _round in 0..ROUNDS {
-            meeting.dial_cards(
-                session.endpoint.endpoint(),
+            dial_the_card(
+                &mut meeting,
+                &session,
                 &held_by_every_live_dial,
-                &|_event| {},
-                &[],
+                silent_card,
             );
+            dialed_by(&mut meeting, &session, &mut silent).await;
         }
 
         found_within(
@@ -1872,7 +2047,8 @@ pub(super) mod tests {
                 MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
                     .placed(EndpointPlacement::OnLoopbackAlone)
                     .with_registry(Arc::new(move || {
-                        registry_keys(&directories, &network, &filesystem)
+                        let read = registry_keys(&directories, &network, &filesystem);
+                        Box::pin(std::future::ready(read.map_err(RegistryUnread::from)))
                     }))
                     .with_report(record)
                     .with_monotonic(clock.monotonic()),
@@ -1903,7 +2079,7 @@ pub(super) mod tests {
         round_over("the sixth round").await;
 
         let said = format!(
-            "the cards kept here could not be read, so their sessions are not looked for now: the card registry at {} could not be read: {}",
+            "the members kept here could not be read, and none were read before, so no session of this machine is looked for: the card registry at {} could not be read: {}",
             cards.display(),
             std::io::Error::from_raw_os_error(NOT_A_DIRECTORY)
         );
@@ -1915,6 +2091,87 @@ pub(super) mod tests {
             .cloned()
             .collect();
         assert_eq!(kept, vec![(UNREADABLE_REGISTRY, Vec::new(), Some(said)); 2]);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn the_program_keeps_no_identity_file_12_a_member_whose_registry_cannot_be_read_any_more_goes_on_dialing_the_cards_last_read_and_says_so_once()
+     {
+        const SENTENCE: &str = "The safe is closed.";
+        let scratch = Scratch::new("last-read").await;
+        let clock = StandingClock::standing_an_hour_ahead();
+        let sought = card(144);
+        let mut in_place_of_the_sought = SilentStranger::holding_the_ports_of(sought);
+        let registry = ScriptedRegistry::of(vec![sought]);
+        let (record, events) = events_kept();
+        let member = idle_presence_loop(
+            &scratch,
+            member_beside(&registry, &clock)
+                .with_registry(registry.reader_refused_after_the_first_time(SENTENCE))
+                .with_report(record),
+        )
+        .await;
+        let sockets = member.endpoint.endpoint().sockets_dialed_from();
+        let _member = tokio::spawn(member.run());
+
+        in_place_of_the_sought.dialed_anew_from(&sockets).await;
+        for round in ["the second round", "the third round"] {
+            clock
+                .moved_by_the_span_a_waiter_waits(round, SPEC_REGISTRY_ROUND_INTERVAL)
+                .await;
+            in_place_of_the_sought.dialed_anew_from(&sockets).await;
+        }
+
+        let said: Vec<_> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, _fields, _line)| *name == UNREADABLE_REGISTRY)
+            .map(|(_name, _fields, line)| line.clone())
+            .collect();
+        assert_eq!(
+            said,
+            [Some(format!(
+                "the members kept here could not be read, so only the sessions of those read before are looked for: {SENTENCE}"
+            ))]
+        );
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn the_program_keeps_no_identity_file_12_a_member_whose_registry_is_slow_to_answer_meets_a_neighbor_meanwhile_and_asks_no_second_time()
+     {
+        let scratch = Scratch::new("slow-registry").await;
+        let clock = StandingClock::standing_an_hour_ahead();
+        let sought = card(145);
+        let mut in_place_of_the_sought = SilentStranger::holding_the_ports_of(sought);
+        let registry = ScriptedRegistry::of(vec![sought]);
+        let let_go = Arc::new(SetOnce::new());
+        let mut readings = registry.readings.subscribe();
+        let (record, mut events) = recorded_events();
+        let member = idle_presence_loop(
+            &scratch,
+            member_beside(&registry, &clock)
+                .with_registry(registry.reader_answering_once(&let_go))
+                .with_report(record),
+        )
+        .await;
+        let endpoint = member.endpoint.endpoint().clone();
+        let _member = tokio::spawn(member.run());
+
+        read_as_often_as(&mut readings, 1).await;
+        moved_through_two_snapshots(&clock, &mut events).await;
+        let _neighbor = Witness::joined_through(WITNESS_SEED, None, &endpoint).await;
+        next_recorded_within(&mut events, NEIGHBOR_UP, NEIGHBOR_WAIT)
+            .await
+            .or_fail_the_test();
+        let read_until_then = *readings.borrow();
+        let_go.set(()).unwrap();
+
+        in_place_of_the_sought
+            .dialed_anew_from(&endpoint.sockets_dialed_from())
+            .await;
+        assert_eq!(read_until_then, 1);
         drop(scratch);
     }
 

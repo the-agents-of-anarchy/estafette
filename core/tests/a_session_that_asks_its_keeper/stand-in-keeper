@@ -1,0 +1,15 @@
+#!/bin/sh
+[ "$1" = "$STAND_IN" ] || exec /bin/sh "$0" "$STAND_IN" "$@"
+shift
+: > "$STAND_IN/runs/$$" || exit 1
+printf '%s\n' "$*" >> "$STAND_IN/asked"
+printf '%s of %s\n' "$1" "$ESTAFETTE_NETWORK" >> "$STAND_IN/asked-of"
+/usr/bin/env >> "$STAND_IN/environment"
+(
+    if [ -f "$STAND_IN/$1" ]; then
+        . "$STAND_IN/$1"
+    else
+        HOME="$STAND_IN" exec "$REAL_KEEPER" "$@"
+    fi
+)
+exit $?

@@ -3,7 +3,7 @@ import { copyFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises"
 import { test } from "node:test";
 
 import { RealHome } from "./real-home.ts";
-import { commandOf } from "./real-pi.ts";
+import { commandOf, STARTED_WITH_THE_KEEPER } from "./real-pi.ts";
 import { assertNamesAListedTool } from "./stand-in-model.ts";
 
 test("ben is known to the others under his name however pi starts his session again, with no act of his agent", async (t) => {
@@ -20,6 +20,16 @@ test("ben is known to the others under his name however pi starts his session ag
 
   /** Has an act end ben's server, and waits until anna hears the next one of his. */
   const comeBackAfter = async (act: () => Promise<unknown>) => anna.hears("ben", await pi.serverEndedBy(act));
+
+  /** Has an act kill pi and start it anew, and waits until the old server is over and anna hears the next one, which she can before that, since a server that holds its name by the keeper waits out its departure. */
+  const comeBackAfterAKill = async (act: () => Promise<unknown>) => {
+    let killed = 0;
+    await pi.serverEndedBy(async () => {
+      killed = Date.now();
+      await act();
+    });
+    await anna.hears("ben", killed);
+  };
 
   /** Wants a message of anna's to reach ben's session at the first try and to bring his agent one turn, and his answer on its way without a join. */
   const wantBenReached = async (body: string) => {
@@ -74,7 +84,7 @@ test("ben is known to the others under his name however pi starts his session ag
   });
 
   await t.test("after a kill of pi and a start at once", async () => {
-    await comeBackAfter(async () => {
+    await comeBackAfterAKill(async () => {
       await pi.kill();
       pi = home.startPi("--continue");
     });
@@ -105,18 +115,17 @@ test("ben is known to the others under his name however pi starts his session ag
   });
 
   await t.test("but a server that he registered himself is started as he wrote it, without the name and the card that are kept, and a message there names a tool the model has", async () => {
-    assert.match(await commandOf(await pi.server()), / mcp --name ben$/);
+    assert.match(await commandOf(await pi.server()), new RegExp(`${STARTED_WITH_THE_KEEPER} --name ben$`));
     const session = await pi.sessionFile();
     const serverEnded = await pi.serverEndedBy(() => pi.end());
     const kept = await readFile(session, "utf8");
     const keptWithACard = kept.replaceAll('"data":{"name":"ben",', '"data":{"name":"ben","card":"/cards/ben.card.md",');
     assert.notEqual(keptWithACard, kept);
     await writeFile(session, keptWithACard);
-    const own = { mcpServers: { estafette: { command: home.installedProgram, args: ["mcp"], exposure: "direct" } } };
-    await writeFile(`${home.path}/.pi/agent/mcp.json`, JSON.stringify(own));
+    await home.registerServerByHand();
     pi = home.startPi("--continue");
     await pi.prompt("answer me");
-    assert.match(await commandOf(await pi.server()), / mcp$/);
+    assert.ok((await commandOf(await pi.server())).endsWith(` mcp --keeper ${home.keeper}`));
     await pi.call("mcp__estafette__join", { name: "ben" });
     await anna.hears("ben", serverEnded);
     const asked = model.requests.length;
@@ -141,6 +150,6 @@ test("a second anna, whom the others know as anna-2 and who also joined by that 
 
   await pi.answers({ from: first, to: "anna-2", body: "welcome back" });
   assert.equal(home.model.requests.length, asked + 1);
-  assert.match(await commandOf(await pi.server()), / mcp --name anna$/);
+  assert.match(await commandOf(await pi.server()), new RegExp(`${STARTED_WITH_THE_KEEPER} --name anna$`));
   assert.deepEqual((await readdir(`${cards}/local`)).sort(), ["anna.key", "anna.yaml", "first-anna.yaml"]);
 });

@@ -7,20 +7,23 @@ use std::sync::Arc;
 
 use clap::Subcommand;
 use data_encoding::HEXLOWER;
+use iroh::SecretKey;
 use iroh::endpoint::Connection;
-use iroh::{EndpointId, SecretKey};
 use iroh_gossip::Gossip;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinError;
 use tokio::time::Instant;
 
 use crate::card::PublicMapping;
-use crate::card_files::RegistryFailure;
 use crate::cli::cards::{
     CardFailure, CardRegistryReader, CardsDirectoryArg, SeedSource, create_card_in_registry,
     judge_card_text, key_file_refusal,
 };
 use crate::cli::debug::DebugArgs;
+use crate::cli::keeper::{
+    NetworkFrom, NetworkHandedOver, WHICH_NETWORK_WITH_A_KEEPER, network_described,
+    network_handed_over,
+};
 use crate::cli::lines::tab_separated_line;
 use crate::cli::network::{
     HandedInvitation, NetworkAsked, NetworkFilesystem, NetworkToServe, NetworkToServeError,
@@ -35,6 +38,7 @@ use crate::errors::{DoctorCommand, ErrorCode};
 use crate::event::{Event, ExitStatus, RunRecord, TransportEvent};
 use crate::handle::{Handle, LocalHandle};
 use crate::inbox::socket::{InboxSocket, InboxSocketError};
+use crate::keeper::{Keeper, KeeperRefusal, KeptMember};
 use crate::net::direct::{AckRefusal, ClientTimeouts, DirectClient, DirectHost};
 use crate::net::endpoint::{
     BoundEndpoint, EndpointBinding, NodeEndpoint, RouterShutdownFailure, SnapshotMoment,
@@ -45,17 +49,22 @@ use crate::net::placement::{ChosenPlacement, EndpointNotBound, EndpointPlacement
 use crate::net::relay_check::RelayCheck;
 use crate::node::{
     Clock, DEPARTURE_WAIT, Delivery, DirectAnswer, DirectRequest, DirectRequester, GossipNeighbors,
-    Identity, KnownHostAddress, Network, Node, NodeEffects, NodeError, PeerRows, ProbeNonceSource,
-    ReadRegistryKeys, RegistryMeeting, Session, broadcast_recorded, card_answered,
-    known_host_addresses, next_recorded_gossip_event, observer_wait_over_at, presence_request,
-    record_counters, replace_lookup_entry, seed_lookup_with_known_hosts, send_in_background, serve,
-    snapshot_due_after, taken_without_a_row_record,
+    Identity, KnownHostAddress, MembersHere, Network, Node, NodeEffects, NodeError, PeerRows,
+    ProbeNonceSource, ReadRegistryKeys, RegistryMeeting, RegistryRead, RoundNews, Session,
+    broadcast_recorded, known_host_addresses, news_of_the_round, next_recorded_gossip_event,
+    observer_wait_over_at, presence_request, record_counters, replace_lookup_entry,
+    seed_lookup_with_known_hosts, send_in_background, serve, snapshot_due_after,
+    taken_without_a_row_record,
 };
 use crate::payload::{DescribedPayload, OpenedPayload, ZERO_MAC};
 use crate::peers::{Effect, Peer, WordsTaken};
+use crate::program::{Program, ToldByAProgram};
 use crate::received_files::ReceivedFiles;
-use crate::session_keys::{KeyLockNotMade, KeyLockRefused, KeyLocks, MemberKey, TakenKey};
-use crate::session_start::SessionNetwork;
+use crate::refused_join::NameInUse;
+use crate::session_keys::{
+    KeyLockNotMade, KeyLockRefused, KeyLocks, KeySource, MemberKey, TakenKey,
+};
+use crate::session_start::{MemberKeySource, SessionNetwork};
 use crate::sidecar::{SEED_BYTES, SidecarError, claim};
 use crate::wire::{self, Introduce, IntroduceAck, Message, Version, message_id_text};
 
@@ -63,6 +72,7 @@ use crate::wire::{self, Introduce, IntroduceAck, Message, Version, message_id_te
 pub const TAIL_COMMAND: &str = "tail";
 /// The name the command line parses the test-send command by and its trace writes.
 pub const TEST_SEND_COMMAND: &str = ServingCommand::TestSend.name();
+const NETWORK_TO_TAIL_HELP: &str = "The network whose gossip to print";
 const OBSERVER_PUBLIC: &[u8] = b"{}";
 const OPERATOR_CARD: &str = "operator";
 const DELIVERED_KIND: &str = "delivered";
@@ -83,8 +93,7 @@ type BindEndpoint = Box<
         ) -> EndpointBinding
         + Send,
 >;
-type ReadKeysOfNetwork =
-    Arc<dyn Fn(&Handle) -> Result<Vec<EndpointId>, RegistryFailure> + Send + Sync>;
+type ReadKeysOfNetwork = Arc<dyn Fn(&Handle) -> RegistryRead + Send + Sync>;
 type StartInbox = Box<dyn FnOnce() -> Result<Arc<InboxSocket>, InboxSocketError> + Send>;
 type Interrupted = Pin<Box<dyn Future<Output = ()> + Send>>;
 
@@ -100,31 +109,28 @@ pub enum Interruption {
 /// The commands that join a network apart from its members: two as an observer without a card, one as the reserved operator card.
 #[derive(Debug, Clone, Subcommand)]
 pub enum ObserverCommand {
-    /// List who is in the network: a line each with name, status, whether messages appear by themselves, and what the member says of itself, its description among it, as JSON. Takes a few seconds, prints nothing when nobody was seen, and refuses a network that has no file here and no invitation
-    #[command(name = ServingCommand::ShowPeers.name())]
+    #[command(name = ServingCommand::ShowPeers.name(), about = show_peers_about(), mut_args(network_described(&network_to_serve_help(ServingCommand::ShowPeers))))]
     ShowPeers {
-        #[arg(help = network_to_serve_help(ServingCommand::ShowPeers))]
-        network: Option<Handle>,
+        #[command(flatten)]
+        network: NetworkFrom<Option<Handle>>,
         #[command(flatten)]
         cards_directory: CardsDirectoryArg,
         #[command(flatten)]
         debug: DebugArgs,
     },
-    /// Join the network without a card and print each gossip payload as it arrives until interrupted, refusing a network without a configuration file
-    #[command(name = TAIL_COMMAND)]
+    #[command(name = TAIL_COMMAND, about = tail_about(), mut_args(network_described(NETWORK_TO_TAIL_HELP)))]
     Tail {
-        /// The network whose gossip to print
-        network: Handle,
+        #[command(flatten)]
+        network: NetworkFrom<Handle>,
         #[command(flatten)]
         cards_directory: CardsDirectoryArg,
         #[command(flatten)]
         debug: DebugArgs,
     },
-    /// Send one test message to a member, from the card `operator`, whose card is made here when missing, and print a line with the message's id once it is delivered. Refuses a network that has no file here and no invitation, and a card `operator` that another process holds
-    #[command(name = TEST_SEND_COMMAND)]
+    #[command(name = TEST_SEND_COMMAND, about = test_send_about(), mut_args(network_described(&network_to_send_on_help())))]
     TestSend {
-        #[arg(help = network_to_send_on_help())]
-        network: Handle,
+        #[command(flatten)]
+        network: NetworkFrom<Handle>,
         /// The name of the member to send to
         #[arg(value_name = "NAME")]
         handle: LocalHandle,
@@ -137,6 +143,27 @@ pub enum ObserverCommand {
     },
 }
 
+/// What the help says of `show-peers`.
+fn show_peers_about() -> String {
+    format!(
+        "List who is in the network: a line each with name, status, whether messages appear by themselves, and what the member says of itself, its description among it, as JSON. Takes a few seconds, prints nothing when nobody was seen, and refuses a network that has no file here and no invitation; {WHICH_NETWORK_WITH_A_KEEPER}"
+    )
+}
+
+/// What the help says of `tail`.
+fn tail_about() -> String {
+    format!(
+        "Join the network without a card and print each gossip payload as it arrives until interrupted, refusing a network without a configuration file; {WHICH_NETWORK_WITH_A_KEEPER}"
+    )
+}
+
+/// What the help says of `test-send`.
+fn test_send_about() -> String {
+    format!(
+        "Send one test message to a member, from the card `{OPERATOR_CARD}`, which is made when missing, here or by the keeper, and print a line with the message's id once it is delivered. Refuses a card `{OPERATOR_CARD}` that another process holds, and a network that has no file here and no invitation; {WHICH_NETWORK_WITH_A_KEEPER}"
+    )
+}
+
 impl ObserverCommand {
     /// The name the command line parses this command by.
     #[must_use]
@@ -145,6 +172,15 @@ impl ObserverCommand {
             Self::ShowPeers { .. } => ServingCommand::ShowPeers.name(),
             Self::Tail { .. } => TAIL_COMMAND,
             Self::TestSend { .. } => TEST_SEND_COMMAND,
+        }
+    }
+
+    /// The keeper the command was told of, none where it works on the files of this machine.
+    #[must_use]
+    pub const fn keeper(&self) -> Option<&Keeper> {
+        match self {
+            Self::ShowPeers { network, .. } => network.keeper(),
+            Self::Tail { network, .. } | Self::TestSend { network, .. } => network.keeper(),
         }
     }
 
@@ -198,12 +234,13 @@ pub struct ObserverEffects {
     pub network_files: OperatingSystemFilesystem,
 }
 
-/// The side effects only a node that announces itself needs; `test-send` alone reads the nonce source, the locks of the keys and the inbox start, and the doctor reads the relay probe.
+/// The side effects only a node that announces itself needs; `test-send` alone reads the nonce source, the locks of the keys, the inbox start and where a file that arrives is put, and the doctor reads the relay probe.
 pub struct OperatorEffects {
     pub key_locks: KeyLocks,
     pub fill_probe_nonce: ProbeNonceSource,
     pub probe_relay: RelayCheck,
     pub start_inbox: StartInbox,
+    pub received_files: ReceivedFiles,
 }
 
 /// Why an observer command failed, printed as its message alone.
@@ -227,9 +264,9 @@ enum Failure {
     CardNotMade(String),
     KeyLockNotMade(KeyLockNotMade),
     Session(ErrorCode),
+    OperatorAtTheKeeper(OperatorRefused),
     NoPresentMember {
-        network: Handle,
-        cards_directory_option: String,
+        listing_command: String,
     },
     NotDelivered(ErrorCode),
     TopicClosed,
@@ -244,15 +281,15 @@ enum Failure {
 impl fmt::Display for Failure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NetworkToServe(source) => write!(formatter, "{source}"),
-            Self::Config(source) => write!(formatter, "{source}"),
+            Self::NetworkToServe(source) => source.tell(Program::Estafette, formatter),
+            Self::Config(source) => source.tell(Program::Estafette, formatter),
             Self::Node(source) => write!(formatter, "{source}"),
             Self::Bind(source) => write!(formatter, "cannot bind an endpoint: {source}"),
             Self::Topic(source) => write!(formatter, "the gossip topic failed: {source}"),
             Self::Inbox(source) => write!(formatter, "{source}"),
             Self::Io { path, source } => write!(formatter, "{}: {source}", path.display()),
             Self::KeyFile { path, refusal } => write!(formatter, "{}: {refusal}", path.display()),
-            Self::Card(source) => write!(formatter, "{source}"),
+            Self::Card(source) => source.tell(Program::Estafette, formatter),
             Self::CardNotMade(refusal) => formatter.write_str(refusal),
             Self::KeyLockNotMade(source) => write!(formatter, "{source}"),
             Self::Session(code) => write!(formatter, "the session did not take the node: {code}"),
@@ -263,14 +300,10 @@ impl fmt::Display for Failure {
                     "the listeners did not shut down cleanly: {source}"
                 )
             }
-            Self::NoPresentMember {
-                network,
-                cards_directory_option,
-            } => write!(
+            Self::OperatorAtTheKeeper(refused) => write!(formatter, "{refused}"),
+            Self::NoPresentMember { listing_command } => write!(
                 formatter,
-                "the message was not delivered: No present member has that name, so nothing was sent. `estafette {} {}{cards_directory_option}` lists who is in the network now.",
-                ServingCommand::ShowPeers.name(),
-                network.as_str()
+                "the message was not delivered: No present member has that name, so nothing was sent. `{listing_command}` lists who is in the network now."
             ),
             Self::NotDelivered(code) => write!(formatter, "delivery was not confirmed: {code}"),
             Self::Output(source) => write!(formatter, "cannot write the result: {source}"),
@@ -310,6 +343,7 @@ impl ObserverCommandError {
             | Failure::CardNotMade(_)
             | Failure::KeyLockNotMade(_)
             | Failure::Session(_)
+            | Failure::OperatorAtTheKeeper(_)
             | Failure::NoPresentMember { .. }
             | Failure::NotDelivered(_)
             | Failure::TopicClosed
@@ -320,7 +354,7 @@ impl ObserverCommandError {
     }
 }
 
-/// Runs one observer command that joins a network as a node, show-peers and test-send the one of the invitation handed over if any, writing the result to `stdout`.
+/// Runs one observer command that joins a network as a node, writing the result to `stdout`, `tail` taking the invitation handed over beside a keeper alone.
 ///
 /// # Errors
 ///
@@ -357,21 +391,32 @@ async fn run_command(
     operator_effects: OperatorEffects,
     stdout: &mut (impl Write + Send),
 ) -> Result<(), Failure> {
+    let here = FilesHere {
+        directories,
+        filesystem,
+        read_registry_keys: &effects.read_registry_keys,
+        monotonic: &effects.monotonic,
+        fill_seed: &effects.fill_seed,
+        report: &effects.report,
+    };
     match command {
         ObserverCommand::ShowPeers { network, .. } => {
-            let asked = NetworkAsked {
-                command: ServingCommand::ShowPeers,
-                named: network.clone(),
-                handed,
-            };
-            let served = served_network(asked, directories, filesystem, &effects)?;
-            let observation =
-                join_served_network_as_observer(directories, &served, effects, filesystem).await?;
-            print_peers_of(observation, stdout).await
+            let setup = network_setup(network, handed, &here, |named, handed| {
+                here.served_network(NetworkAsked {
+                    command: ServingCommand::ShowPeers,
+                    named: named.clone(),
+                    handed,
+                })
+            })
+            .await?;
+            print_peers_of(join_as_observer(setup, effects).await?, stdout).await
         }
         ObserverCommand::Tail { network, .. } => {
-            let setup = load_network_setup(directories, network, filesystem)?;
-            join_as_observer(&setup, effects).await?.tail(stdout).await
+            let setup = network_setup(network, handed, &here, |named, _untaken| {
+                Ok(NetworkToServe::configured_here(named.clone()))
+            })
+            .await?;
+            join_as_observer(setup, effects).await?.tail(stdout).await
         }
         ObserverCommand::TestSend {
             network,
@@ -379,68 +424,100 @@ async fn run_command(
             body,
             ..
         } => {
-            let asked = NetworkAsked {
-                command: ServingCommand::TestSend,
-                named: Some(network.clone()),
-                handed,
-            };
-            let served = served_network(asked, directories, filesystem, &effects)?;
-            let setup = served_network_setup(directories, &served, filesystem)?;
-            let operator = claim_operator_card(
-                directories,
-                filesystem,
-                &effects.monotonic,
-                &operator_effects.key_locks,
-                network,
-                &effects.fill_seed,
-            )
+            let setup = network_setup(network, handed, &here, |named, handed| {
+                here.served_network(NetworkAsked {
+                    command: ServingCommand::TestSend,
+                    named: Some(named.clone()),
+                    handed,
+                })
+            })
             .await?;
-            let delivery = send_as_operator(
-                directories,
-                setup,
-                operator,
-                handle,
-                body,
-                (effects, operator_effects),
-            )
-            .await?;
+            let operator = claimed_operator(network, &here, &operator_effects.key_locks).await?;
+            let delivery =
+                send_as_operator(setup, operator, handle, body, (effects, operator_effects))
+                    .await?;
             write_line(stdout, &delivery_line(&delivery))
         }
     }
 }
 
-/// The network a command serves, made here where it is a new one.
-fn served_network(
-    asked: NetworkAsked,
-    directories: &Directories,
-    filesystem: &(impl NetworkFilesystem + CardRegistryReader),
-    effects: &ObserverEffects,
-) -> Result<NetworkToServe, Failure> {
-    network_to_serve(asked, directories, filesystem, &*effects.report)
-        .and_then(|settled| {
-            settled.made_where_new(
-                directories,
-                filesystem,
-                |seed| (effects.fill_seed)(seed),
-                &*effects.report,
+/// The files of this machine, by which a command finds a network and its members without a keeper, with the effects it does so by.
+struct FilesHere<'run, Filesystem> {
+    directories: &'run Directories,
+    filesystem: &'run Filesystem,
+    read_registry_keys: &'run ReadKeysOfNetwork,
+    monotonic: &'run MonotonicClock,
+    fill_seed: &'run SeedSource,
+    report: &'run RunRecord,
+}
+
+impl<Filesystem: NetworkFilesystem + CardRegistryReader> FilesHere<'_, Filesystem> {
+    /// The network a command serves, made here where it is a new one.
+    fn served_network(&self, asked: NetworkAsked) -> Result<NetworkToServe, Failure> {
+        network_to_serve(asked, self.directories, self.filesystem, &**self.report)
+            .and_then(|settled| {
+                settled.made_where_new(
+                    self.directories,
+                    self.filesystem,
+                    |seed| (self.fill_seed)(seed),
+                    &**self.report,
+                )
+            })
+            .map_err(Failure::NetworkToServe)
+    }
+}
+
+/// The setup of the network of a command: the one handed over where the command names a keeper, else the one that it settles on from the files of this machine by the name it was given.
+async fn network_setup<Named: Sync>(
+    network: &NetworkFrom<Named>,
+    handed: Option<HandedInvitation>,
+    here: &FilesHere<'_, impl FileTextReader + Sync>,
+    settled_here: impl FnOnce(&Named, Option<HandedInvitation>) -> Result<NetworkToServe, Failure>
+    + Send,
+) -> Result<NetworkSetup, Failure> {
+    match network {
+        NetworkFrom::AKeeper(keeper) => {
+            let network = network_handed_over(handed, keeper, &**here.monotonic, here.report)
+                .await
+                .map_err(|refused| Failure::NetworkToServe(refused.into()))?;
+            network.record_hosts_not_moved(&**here.report);
+            handed_network_setup(network, keeper, here.monotonic)
+        }
+        NetworkFrom::FilesHere(named) => served_network_setup(
+            here.directories,
+            here.filesystem,
+            &settled_here(named, handed)?,
+            here.read_registry_keys,
+        ),
+    }
+}
+
+/// The member `operator` for as long as the value lives, of the keeper where the command names one, else of the cards of this machine.
+async fn claimed_operator(
+    network: &NetworkFrom<Handle>,
+    here: &FilesHere<'_, impl NetworkFilesystem + Sync>,
+    key_locks: &KeyLocks,
+) -> Result<OperatorCard, Failure> {
+    match network {
+        NetworkFrom::AKeeper(keeper) => {
+            operator_of_a_keeper(keeper, here.monotonic, key_locks, here.report).await
+        }
+        NetworkFrom::FilesHere(named) => {
+            claim_operator_card(
+                here.directories,
+                here.filesystem,
+                here.monotonic,
+                key_locks,
+                named,
+                here.fill_seed,
             )
-        })
-        .map_err(Failure::NetworkToServe)
+            .await
+        }
+    }
 }
 
 /// What starting an observation gave: the observation, or what the operator must change.
 pub(crate) type ObservationStart = Result<Observation, ObserverCommandError>;
-
-/// Joins the network served as an observer without a card, its loop not yet running.
-async fn join_served_network_as_observer(
-    directories: &Directories,
-    served: &NetworkToServe,
-    effects: ObserverEffects,
-    filesystem: &(impl FileTextReader + Sync),
-) -> Result<Observation, Failure> {
-    let setup = served_network_setup(directories, served, filesystem)?;
-    join_as_observer(&setup, effects).await
-}
 
 /// Waits out the observer wait of a started observation and prints a line for each peer it holds, none when its topic failed.
 async fn print_peers_of(observation: Observation, stdout: &mut impl Write) -> Result<(), Failure> {
@@ -451,14 +528,29 @@ async fn print_peers_of(observation: Observation, stdout: &mut impl Write) -> Re
     Ok(())
 }
 
-/// Starts the observation the doctor counts peers on, its loop not yet running.
+/// Starts the observation the doctor counts peers on, its loop not yet running, on the network served from the files of this machine.
 pub(crate) async fn join_as_the_doctors_observer(
     directories: &Directories,
     served: &NetworkToServe,
     effects: ObserverEffects,
     filesystem: &(impl FileTextReader + Sync),
 ) -> ObservationStart {
-    join_served_network_as_observer(directories, served, effects, filesystem)
+    let setup = served_network_setup(directories, filesystem, served, &effects.read_registry_keys)
+        .map_err(ObserverCommandError)?;
+    join_as_observer(setup, effects)
+        .await
+        .map_err(ObserverCommandError)
+}
+
+/// Starts the observation the doctor counts peers on, its loop not yet running, on the network handed to a command that names the keeper.
+pub(crate) async fn join_a_network_handed_over_as_the_doctors_observer(
+    network: NetworkHandedOver,
+    keeper: &Keeper,
+    effects: ObserverEffects,
+) -> ObservationStart {
+    let setup =
+        handed_network_setup(network, keeper, &effects.monotonic).map_err(ObserverCommandError)?;
+    join_as_observer(setup, effects)
         .await
         .map_err(ObserverCommandError)
 }
@@ -474,16 +566,74 @@ pub(crate) async fn count_peers_seen(
         .map_err(ObserverCommandError)
 }
 
-/// The reserved operator card as claimed: its name, its key and its public mapping.
+/// The reserved member `operator` as claimed: its name, its key taken from every other process and its public mapping.
 struct OperatorCard {
     name: Handle,
     key: TakenKey,
     public: PublicMapping,
 }
 
+/// Why a keeper gave no key of the member `operator`.
+#[derive(Debug)]
+enum OperatorRefused {
+    /// It has the member or could not look for it.
+    AsAKeptOne(KeeperRefusal),
+    /// It has no such member that can be used and makes none, each told in a sentence of its own.
+    AsAKeptOneAndAsANewOne { kept: String, new: KeeperRefusal },
+    /// Another process of this machine lives by the key that it gave.
+    HeldHere,
+}
+
+impl fmt::Display for OperatorRefused {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AsAKeptOne(refusal) => write!(formatter, "{refusal}"),
+            Self::AsAKeptOneAndAsANewOne { kept, new } => write!(formatter, "{kept} {new}"),
+            Self::HeldHere => NameInUse::Here(KeySource::NotHanded).fmt(formatter),
+        }
+    }
+}
+
+/// The member `operator` of the keeper, made there when missing, its key held by a run of the keeper for as long as the value lives.
+async fn operator_of_a_keeper(
+    keeper: &Keeper,
+    clock: &MonotonicClock,
+    key_locks: &KeyLocks,
+    report: &RunRecord,
+) -> Result<OperatorCard, Failure> {
+    let name = operator_name(Path::new(OPERATOR_CARD))?;
+    let held = match keeper
+        .hold_key(KeptMember::Standing, &name, clock, report)
+        .await
+    {
+        Err(KeeperRefusal::Refused(kept)) => keeper
+            .hold_key(KeptMember::New, &name, clock, report)
+            .await
+            .map_err(|new| OperatorRefused::AsAKeptOneAndAsANewOne { kept, new }),
+        Err(refusal @ (KeeperRefusal::Held(_) | KeeperRefusal::Failed(_))) => {
+            Err(OperatorRefused::AsAKeptOne(refusal))
+        }
+        Ok(held) => Ok(held),
+    }
+    .map_err(Failure::OperatorAtTheKeeper)?;
+    let key = key_locks
+        .take(MemberKey::AtAKeeper(held), clock)
+        .await
+        .map_err(|refused| match refused {
+            KeyLockRefused::HeldByAnother => {
+                Failure::OperatorAtTheKeeper(OperatorRefused::HeldHere)
+            }
+            KeyLockRefused::NotMade(failure) => Failure::KeyLockNotMade(failure),
+        })?;
+    Ok(OperatorCard {
+        name,
+        key,
+        public: PublicMapping::default(),
+    })
+}
+
 /// Joins the network as the operator card, sends the body once and releases the card.
 async fn send_as_operator(
-    directories: &Directories,
     setup: NetworkSetup,
     operator: OperatorCard,
     to: &LocalHandle,
@@ -494,7 +644,6 @@ async fn send_as_operator(
         clock,
         monotonic,
         bind_endpoint,
-        read_registry_keys,
         report,
         network_files,
         ..
@@ -503,6 +652,7 @@ async fn send_as_operator(
         fill_probe_nonce,
         probe_relay,
         start_inbox,
+        received_files,
         ..
     } = operator_effects;
     let card_key = operator.key.secret_key().clone();
@@ -516,19 +666,19 @@ async fn send_as_operator(
             public: operator.public,
         },
         setup.network,
+        MembersHere {
+            read_registry_keys: setup.read_registry_keys,
+            keeper: None,
+        },
         NodeEffects {
             clock,
             monotonic: Arc::clone(&monotonic),
             fill_probe_nonce,
             report: Arc::clone(&report),
             inbox,
-            received_files: ReceivedFiles::in_runtime_directory(directories.clone(), network_files),
+            received_files,
             probe_relay,
-            read_registry_keys: registry_reader_at(
-                &setup.placement,
-                registry_keys_of(setup.name.clone(), read_registry_keys),
-            ),
-            doctor: DoctorCommand::of(&setup.name, directories),
+            doctor: setup.doctor,
             network_files,
         },
     )
@@ -543,8 +693,7 @@ async fn send_as_operator(
     delivery.map_err(|undelivered| {
         if *undelivered.code() == ErrorCode::NameUnknown {
             Failure::NoPresentMember {
-                network: setup.name,
-                cards_directory_option: directories.cards_directory_option(),
+                listing_command: setup.listing_command,
             }
         } else {
             Failure::NotDelivered(undelivered.into())
@@ -575,12 +724,14 @@ async fn claim_operator_card(
         create_card_in_registry(directories, filesystem, network, &name, |seed| {
             fill_seed(seed);
         })
-        .map_err(|failure| Failure::CardNotMade(failure.with_its_act(directories, filesystem)))?;
+        .map_err(|failure| {
+            Failure::CardNotMade(failure.with_its_act(Program::Estafette, directories, filesystem))
+        })?;
     }
     let text = filesystem.read_text(&card_file).map_err(unreadable)?;
     let (card, public_key) = judge_card_text(&text, &card_file, network).map_err(Failure::Card)?;
     let key_file_refused = |problem: SidecarError| Failure::KeyFile {
-        refusal: key_file_refusal(&problem, directories, network, &name),
+        refusal: key_file_refusal(Program::Estafette, &problem, directories, network, &name),
         path: sidecar_file.clone(),
     };
     let key_file = claim(&sidecar_file, public_key.as_bytes(), &**clock)
@@ -635,49 +786,80 @@ fn write_line(stdout: &mut impl Write, line: &str) -> Result<(), Failure> {
         .map_err(Failure::Output)
 }
 
-/// What a network command needs from its configuration file: the keys, the owner and the hosts, with the name it is configured under.
+/// What a command needs of its network: the keys, the owner and the hosts, where its endpoint is bound, what reads the members kept here where it dials them, and the commands that a person is told of.
 struct NetworkSetup {
-    name: Handle,
     network: Network,
     hosts: Vec<KnownHostAddress>,
     placement: EndpointPlacement,
+    read_registry_keys: Option<ReadRegistryKeys>,
+    doctor: DoctorCommand,
+    listing_command: String,
 }
 
-/// Reads and validates the configuration file of the network.
-fn load_network_setup(
-    directories: &Directories,
-    network: &Handle,
-    filesystem: &impl FileTextReader,
+impl NetworkSetup {
+    /// The setup of the network, whose members kept here the reader reads, `network_option` naming it again after a command.
+    fn of(
+        SessionNetwork { config, keeping }: SessionNetwork,
+        read_registry_keys: ReadRegistryKeys,
+        doctor: DoctorCommand,
+        network_option: &str,
+    ) -> Result<Self, Failure> {
+        let hosts = known_host_addresses(&config).map_err(Failure::Node)?;
+        let placement = placement_of(&config, ChosenPlacement::default());
+        Ok(Self {
+            network: Network::new(config, keeping).map_err(Failure::Node)?,
+            hosts,
+            read_registry_keys: registry_reader_at(&placement, read_registry_keys),
+            placement,
+            doctor,
+            listing_command: format!(
+                "{} {} {network_option}",
+                Program::Estafette,
+                ServingCommand::ShowPeers.name()
+            ),
+        })
+    }
+}
+
+/// The setup of the network handed over, the keeper giving the keys of the members kept here.
+fn handed_network_setup(
+    network: NetworkHandedOver,
+    keeper: &Keeper,
+    clock: &MonotonicClock,
 ) -> Result<NetworkSetup, Failure> {
-    served_network_setup(
-        directories,
-        &NetworkToServe::configured_here(network.clone()),
-        filesystem,
+    NetworkSetup::of(
+        network.into(),
+        MemberKeySource::AtAKeeper(keeper.clone()).reader(Arc::clone(clock)),
+        DoctorCommand::asking(keeper),
+        &keeper.option(),
     )
 }
 
-/// Reads the configuration of the network served, from its file or from memory, and validates it.
+/// The setup of the network served from the files of this machine, or from memory where they could not take it.
 fn served_network_setup(
     directories: &Directories,
-    served: &NetworkToServe,
     filesystem: &impl FileTextReader,
+    served: &NetworkToServe,
+    read_registry_keys: &ReadKeysOfNetwork,
 ) -> Result<NetworkSetup, Failure> {
-    let SessionNetwork { config, keeping } = served
-        .session_network(directories, filesystem)
-        .map_err(Failure::Config)?;
-    let hosts = known_host_addresses(&config).map_err(Failure::Node)?;
-    let placement = placement_of(&config, ChosenPlacement::default());
-    Ok(NetworkSetup {
-        name: served.network().clone(),
-        network: Network::new(config, keeping).map_err(Failure::Node)?,
-        hosts,
-        placement,
-    })
+    let network = served.network().clone();
+    NetworkSetup::of(
+        served
+            .session_network(directories, filesystem)
+            .map_err(Failure::Config)?,
+        registry_keys_of(network.clone(), Arc::clone(read_registry_keys)),
+        DoctorCommand::of(Program::Estafette, &network, directories),
+        &format!(
+            "{}{}",
+            network.as_str(),
+            directories.cards_directory_option()
+        ),
+    )
 }
 
 /// What reads the keys of the network's cards alone.
 fn registry_keys_of(network: Handle, read_registry_keys: ReadKeysOfNetwork) -> ReadRegistryKeys {
-    Arc::new(move || read_registry_keys(&network))
+    Arc::new(move || Box::pin(std::future::ready(read_registry_keys(&network))))
 }
 
 /// Binds an endpoint under the key for the network's gate and the relays of its hosts, then seeds its lookup with those hosts.
@@ -702,7 +884,7 @@ async fn bind_for_network(
 
 /// Joins the network as an observer without a card on a fresh key, ready to be driven by `collect_peers` or `tail`.
 async fn join_as_observer(
-    setup: &NetworkSetup,
+    setup: NetworkSetup,
     effects: ObserverEffects,
 ) -> Result<Observation, Failure> {
     let mut seed = [0; SEED_BYTES];
@@ -711,7 +893,7 @@ async fn join_as_observer(
     let keys = setup.network.keys();
     let endpoint = bind_for_network(
         effects.bind_endpoint,
-        setup,
+        &setup,
         secret_key.clone(),
         &effects.monotonic,
     )
@@ -760,11 +942,7 @@ async fn join_as_observer(
                 gossip,
                 topic,
                 neighbors: GossipNeighbors::default(),
-                registry_meeting: registry_reader_at(
-                    &setup.placement,
-                    registry_keys_of(setup.name.clone(), effects.read_registry_keys),
-                )
-                .map(|read_registry_keys| {
+                registry_meeting: setup.read_registry_keys.map(|read_registry_keys| {
                     Box::new(RegistryMeeting::starting_at(
                         joined_at,
                         read_registry_keys,
@@ -924,7 +1102,7 @@ enum Step {
     WaitOver,
     SnapshotDue,
     RegistryRoundDue,
-    CardAnswered(Connection),
+    RoundNews(RoundNews),
     Interrupted,
 }
 
@@ -952,8 +1130,8 @@ impl Observation {
                 Step::Topic(Some(Ok(event))) => self.take_gossip_event(event),
                 Step::Loop(event) => self.take_loop_event(event),
                 Step::SnapshotDue => self.record_counters(),
-                Step::RegistryRoundDue => self.dial_registry_cards(),
-                Step::CardAnswered(connection) => self.join_through_card(connection).await,
+                Step::RegistryRoundDue => self.start_registry_round(),
+                Step::RoundNews(news) => self.take_round_news(news).await,
             }
         }
         let now_ms = self.host.now_ms();
@@ -990,8 +1168,8 @@ impl Observation {
                 }
                 Step::Loop(event) => self.take_loop_event(event),
                 Step::SnapshotDue => self.record_counters(),
-                Step::RegistryRoundDue => self.dial_registry_cards(),
-                Step::CardAnswered(connection) => self.join_through_card(connection).await,
+                Step::RegistryRoundDue => self.start_registry_round(),
+                Step::RoundNews(news) => self.take_round_news(news).await,
             }
         }
     }
@@ -1019,10 +1197,26 @@ impl Observation {
         );
     }
 
-    /// Starts a round of dials to the registry's cards, in a network without a host alone.
-    fn dial_registry_cards(&mut self) {
+    /// Starts a round of dials to the registry's cards with a reading of the registry, in a network without a host alone.
+    fn start_registry_round(&mut self) {
+        if let Some(meeting) = &mut self.registry_meeting {
+            meeting.start_round(&self.monotonic);
+        }
+    }
+
+    /// Acts on the news of the last round.
+    async fn take_round_news(&mut self, news: RoundNews) {
+        match news {
+            RoundNews::RegistryRead(read) => self.dial_registry_cards(read),
+            RoundNews::CardAnswered(connection) => self.join_through_card(connection).await,
+        }
+    }
+
+    /// Dials the registry's cards as they were read, in a network without a host alone.
+    fn dial_registry_cards(&mut self, read: RegistryRead) {
         if let Some(meeting) = &mut self.registry_meeting {
             meeting.dial_cards(
+                read,
                 self.endpoint.endpoint(),
                 &self.monotonic,
                 &*self.report,
@@ -1044,12 +1238,12 @@ impl Observation {
         }
     }
 
-    /// Waits for the next topic event, loop event, observer wait deadline, counters snapshot, round of dials, answered card or interrupt.
+    /// Waits for the next topic event, loop event, observer wait deadline, counters snapshot, round of dials, news of a round or interrupt.
     async fn next_step(&mut self) -> Step {
         let registry_round_due = self
             .registry_meeting
             .as_deref()
-            .and_then(|meeting| meeting.round_due(&self.neighbors));
+            .and_then(|meeting| meeting.round_due(&self.neighbors, None));
         tokio::select! {
             event = next_recorded_gossip_event(
                 &mut self.topic,
@@ -1060,7 +1254,7 @@ impl Observation {
             () = deadline_reached(&*self.monotonic, self.wait_over) => Step::WaitOver,
             () = self.monotonic.reached(self.snapshot_due) => Step::SnapshotDue,
             () = deadline_reached(&*self.monotonic, registry_round_due) => Step::RegistryRoundDue,
-            answered = card_answered(self.registry_meeting.as_deref_mut()) => Step::CardAnswered(answered),
+            news = news_of_the_round(self.registry_meeting.as_deref_mut()) => Step::RoundNews(news),
             () = &mut self.interrupted => Step::Interrupted,
         }
     }
@@ -1294,7 +1488,7 @@ pub(crate) mod tests {
     use crate::net::endpoint::{ConnectionId, Direction, SHUTDOWN_BOUND, StartedRouter};
     use crate::net::gossip::tests::{SPEC_JOIN_TIMEOUT, flood_received_by, presence_flood_below};
     use crate::net::placement::tests::card_with_ports_of_its_own;
-    use crate::node::{DirectContact, Identity, Network, Node, NodeEffects};
+    use crate::node::{DirectContact, Identity, MembersHere, Network, Node, NodeEffects};
     use crate::payload::ZERO_SIGNATURE;
     use crate::peers::{FailedContactKind, PeerTable, Status};
     use crate::test_clocks::{LeapingClock, StandingClock};
@@ -1312,11 +1506,13 @@ pub(crate) mod tests {
     const NETWORK_SECRET: [u8; KEY_LEN] = [33; KEY_LEN];
     const OWNER_SEED: u8 = 60;
 
-    fn setup_of(lab: &Lab) -> NetworkSetup {
-        load_network_setup(
+    /// The setup of the lab's network from its file, for an observer that runs on the effects.
+    fn setup_of(lab: &Lab, effects: &ObserverEffects) -> NetworkSetup {
+        served_network_setup(
             &lab.directories,
-            &NETWORK_NAME.parse().unwrap(),
             operating_system_filesystem(),
+            &NetworkToServe::configured_here(NETWORK_NAME.parse().unwrap()),
+            &effects.read_registry_keys,
         )
         .unwrap()
     }
@@ -1601,6 +1797,10 @@ pub(crate) mod tests {
                 ),
                 fill_probe_nonce: Arc::new(|nonce: &mut Nonce| *nonce = PROBE_NONCE),
                 probe_relay: every_relay_answers(),
+                received_files: ReceivedFiles::in_runtime_directory(
+                    Directories::clone(&self.directories),
+                    *operating_system_filesystem(),
+                ),
                 start_inbox: Box::new(move || {
                     InboxSocket::start(
                         &directories,
@@ -1677,6 +1877,7 @@ pub(crate) mod tests {
                 config_path,
             )
             .unwrap(),
+            MembersHere::default(),
             NodeEffects {
                 network_files: *operating_system_filesystem(),
                 clock: Arc::new(wall_clock_ms),
@@ -1686,7 +1887,6 @@ pub(crate) mod tests {
                 inbox: Arc::clone(&inbox),
                 received_files,
                 probe_relay: every_relay_answers(),
-                read_registry_keys: None,
                 doctor: crate::errors::tests::doctor_of_the_default_cards(NETWORK_NAME),
             },
         )
@@ -1767,7 +1967,7 @@ pub(crate) mod tests {
         run(
             &ObserverCommand::ShowPeers {
                 cards_directory: CardsDirectoryArg::default(),
-                network: Some(NETWORK_NAME.parse().unwrap()),
+                network: NetworkFrom::FilesHere(Some(NETWORK_NAME.parse().unwrap())),
                 debug: DebugArgs::default(),
             },
             &lab.directories,
@@ -1886,7 +2086,7 @@ pub(crate) mod tests {
         let first_card = card_text(FIRST_SEED);
         let tail = ObserverCommand::Tail {
             cards_directory: CardsDirectoryArg::default(),
-            network: NETWORK_NAME.parse().unwrap(),
+            network: NetworkFrom::FilesHere(NETWORK_NAME.parse().unwrap()),
             debug: DebugArgs::default(),
         };
 
@@ -1963,7 +2163,7 @@ pub(crate) mod tests {
         let (interrupt, interrupted) = tokio::sync::oneshot::channel::<()>();
         let tail = ObserverCommand::Tail {
             cards_directory: CardsDirectoryArg::default(),
-            network: NETWORK_NAME.parse().unwrap(),
+            network: NetworkFrom::FilesHere(NETWORK_NAME.parse().unwrap()),
             debug: DebugArgs::default(),
         };
 
@@ -2050,7 +2250,7 @@ pub(crate) mod tests {
         lab.write_network_config(&[FIRST_SEED, SECOND_SEED]);
         let mut output = Vec::new();
         let test_send = ObserverCommand::TestSend {
-            network: NETWORK_NAME.parse().unwrap(),
+            network: NetworkFrom::FilesHere(NETWORK_NAME.parse().unwrap()),
             cards_directory: CardsDirectoryArg::default(),
             handle: SECOND_HANDLE.parse().unwrap(),
             body: OPERATOR_BODY.to_owned(),
@@ -2117,7 +2317,7 @@ pub(crate) mod tests {
 
     fn operator_test_send() -> ObserverCommand {
         ObserverCommand::TestSend {
-            network: NETWORK_NAME.parse().unwrap(),
+            network: NetworkFrom::FilesHere(NETWORK_NAME.parse().unwrap()),
             cards_directory: CardsDirectoryArg::default(),
             handle: SECOND_HANDLE.parse().unwrap(),
             body: OPERATOR_BODY.to_owned(),
@@ -2169,7 +2369,7 @@ pub(crate) mod tests {
         let members = lab.start_members(two_members()).await;
         lab.write_network_config(&[FIRST_SEED, SECOND_SEED]);
         let test_send = ObserverCommand::TestSend {
-            network: NETWORK_NAME.parse().unwrap(),
+            network: NetworkFrom::FilesHere(NETWORK_NAME.parse().unwrap()),
             cards_directory: CardsDirectoryArg::default(),
             handle: SECOND_HANDLE.parse().unwrap(),
             body: "x".repeat(wire::MESSAGE_BODY_LIMIT_BYTES + 1),
@@ -2548,7 +2748,7 @@ pub(crate) mod tests {
         let mut output = Vec::new();
         let show_peers = ObserverCommand::ShowPeers {
             cards_directory: CardsDirectoryArg::default(),
-            network: Some(NETWORK_NAME.parse().unwrap()),
+            network: NetworkFrom::FilesHere(Some(NETWORK_NAME.parse().unwrap())),
             debug: DebugArgs::default(),
         };
 
@@ -2613,7 +2813,7 @@ pub(crate) mod tests {
         run(
             &ObserverCommand::ShowPeers {
                 cards_directory: CardsDirectoryArg::default(),
-                network: Some(NETWORK_NAME.parse().unwrap()),
+                network: NetworkFrom::FilesHere(Some(NETWORK_NAME.parse().unwrap())),
                 debug: DebugArgs::default(),
             },
             &lab.directories,
@@ -2643,7 +2843,7 @@ pub(crate) mod tests {
         let (record, mut recorded) = recorded_events();
         let show_peers = ObserverCommand::ShowPeers {
             cards_directory: CardsDirectoryArg::default(),
-            network: Some(NETWORK_NAME.parse().unwrap()),
+            network: NetworkFrom::FilesHere(Some(NETWORK_NAME.parse().unwrap())),
             debug: DebugArgs::default(),
         };
 
@@ -2729,7 +2929,7 @@ pub(crate) mod tests {
         lab.write_network_config(&[NEIGHBOR_SEED]);
         let show_peers = ObserverCommand::ShowPeers {
             cards_directory: CardsDirectoryArg::default(),
-            network: Some(NETWORK_NAME.parse().unwrap()),
+            network: NetworkFrom::FilesHere(Some(NETWORK_NAME.parse().unwrap())),
             debug: DebugArgs::default(),
         };
         let (record, mut recorded) = recorded_events();
@@ -2938,7 +3138,7 @@ pub(crate) mod tests {
         let wanted_lines = whole_payload_lines();
         let tail = ObserverCommand::Tail {
             cards_directory: CardsDirectoryArg::default(),
-            network: NETWORK_NAME.parse().unwrap(),
+            network: NetworkFrom::FilesHere(NETWORK_NAME.parse().unwrap()),
             debug: DebugArgs::default(),
         };
 
@@ -3047,7 +3247,7 @@ pub(crate) mod tests {
         effects.report = record;
         let tail = ObserverCommand::Tail {
             cards_directory: CardsDirectoryArg::default(),
-            network: NETWORK_NAME.parse().unwrap(),
+            network: NetworkFrom::FilesHere(NETWORK_NAME.parse().unwrap()),
             debug: DebugArgs::default(),
         };
         let expected = vec![
@@ -3138,7 +3338,7 @@ pub(crate) mod tests {
         effects.report = record;
         let tail = ObserverCommand::Tail {
             cards_directory: CardsDirectoryArg::default(),
-            network: NETWORK_NAME.parse().unwrap(),
+            network: NetworkFrom::FilesHere(NETWORK_NAME.parse().unwrap()),
             debug: DebugArgs::default(),
         };
         let mut printed = Vec::new();
@@ -3196,7 +3396,7 @@ pub(crate) mod tests {
         effects.monotonic = clock.monotonic();
         let tail = ObserverCommand::Tail {
             cards_directory: CardsDirectoryArg::default(),
-            network: NETWORK_NAME.parse().unwrap(),
+            network: NetworkFrom::FilesHere(NETWORK_NAME.parse().unwrap()),
             debug: DebugArgs::default(),
         };
         let mut printed = Vec::new();
@@ -3276,7 +3476,7 @@ pub(crate) mod tests {
         effects.monotonic = clock.monotonic();
         let show_peers = ObserverCommand::ShowPeers {
             cards_directory: CardsDirectoryArg::default(),
-            network: Some(NETWORK_NAME.parse().unwrap()),
+            network: NetworkFrom::FilesHere(Some(NETWORK_NAME.parse().unwrap())),
             debug: DebugArgs::default(),
         };
         let mut printed = Vec::new();
@@ -3493,7 +3693,7 @@ pub(crate) mod tests {
         effects.monotonic = clock.monotonic();
         let tail = ObserverCommand::Tail {
             cards_directory: CardsDirectoryArg::default(),
-            network: NETWORK_NAME.parse().unwrap(),
+            network: NetworkFrom::FilesHere(NETWORK_NAME.parse().unwrap()),
             debug: DebugArgs::default(),
         };
         let mut tail_output = Vec::new();
@@ -3797,8 +3997,8 @@ pub(crate) mod tests {
         );
         let observer_clock = StandingClock::standing_an_hour_ahead();
         effects.monotonic = observer_clock.monotonic();
-        let setup = setup_of(&lab);
-        let observation = join_as_observer(&setup, effects).await.unwrap();
+        let setup = setup_of(&lab, &effects);
+        let observation = join_as_observer(setup, effects).await.unwrap();
         let observer_address = observation.endpoint.endpoint().addr();
         let register = observation.endpoint.held_connections();
         let mut tail_output = Vec::new();
@@ -3942,8 +4142,8 @@ pub(crate) mod tests {
         );
         let observer_clock = StandingClock::standing_an_hour_ahead();
         effects.monotonic = observer_clock.monotonic();
-        let setup = setup_of(&lab);
-        let observation = join_as_observer(&setup, effects).await.unwrap();
+        let setup = setup_of(&lab, &effects);
+        let observation = join_as_observer(setup, effects).await.unwrap();
         let observer_host = Arc::clone(&observation.host);
         let mut tail_output = Vec::new();
 
@@ -4155,7 +4355,9 @@ pub(crate) mod tests {
         lab.write_network_config(&[NEIGHBOR_SEED]);
         let (effects, _operator_effects) =
             lab.effects(vec![neighbor.address.clone()], never_interrupted());
-        let mut observation = join_as_observer(&setup_of(&lab), effects).await.unwrap();
+        let mut observation = join_as_observer(setup_of(&lab, &effects), effects)
+            .await
+            .unwrap();
         let neighbor_card = wire::WirePublicKey::from(secret_key(NEIGHBOR_SEED).public());
         let before_the_move = neighbor_announcing(&neighbor, false);
         let after_the_move = neighbor_announcing(&neighbor, true);
@@ -4213,7 +4415,9 @@ pub(crate) mod tests {
         let lab = Lab::new("leaving-refuses").await;
         lab.write_network_config(&[FIRST_SEED]);
         let (effects, _operator_effects) = lab.effects(Vec::new(), never_interrupted());
-        let mut observation = join_as_observer(&setup_of(&lab), effects).await.unwrap();
+        let mut observation = join_as_observer(setup_of(&lab, &effects), effects)
+            .await
+            .unwrap();
         let sessions = bind_endpoint(secret_key(NEIGHBOR_SEED)).await;
         let address = sessions.endpoint().wire_addr();
         let introduces = Arc::new(Mutex::new(Vec::new()));
@@ -4348,8 +4552,8 @@ pub(crate) mod tests {
                 .collect(),
             Box::pin(async move { drop(interrupted.await) }),
         );
-        let setup = setup_of(&lab);
-        let observation = join_as_observer(&setup, effects).await.unwrap();
+        let setup = setup_of(&lab, &effects);
+        let observation = join_as_observer(setup, effects).await.unwrap();
         let observer_host = Arc::clone(&observation.host);
         let neighbor_key = secret_key(NEIGHBOR_SEED);
         let mut tail_output = Vec::new();
@@ -4519,7 +4723,9 @@ pub(crate) mod tests {
             lab.effects(vec![neighbor.address.clone()], never_interrupted());
         effects.monotonic = StandingClock::standing_an_hour_ahead().monotonic();
         effects.report = report;
-        let observation = join_as_observer(&setup_of(lab), effects).await.unwrap();
+        let observation = join_as_observer(setup_of(lab, &effects), effects)
+            .await
+            .unwrap();
         found_within(
             OBSERVER_JOINED_WITHIN,
             "join of the observer reported to the neighbor",
@@ -4735,7 +4941,9 @@ pub(crate) mod tests {
         let (mut effects, _operator_effects) =
             lab.effects(Vec::new(), Box::pin(std::future::ready(())));
         effects.report = report;
-        let mut observation = join_as_observer(&setup_of(&lab), effects).await.unwrap();
+        let mut observation = join_as_observer(setup_of(&lab, &effects), effects)
+            .await
+            .unwrap();
         observation.router = router_on_an_endpoint_of_its_own(router_whose_shutdown_panics).await;
 
         let outcome = observation.collect_peers().await;
@@ -4761,7 +4969,7 @@ pub(crate) mod tests {
         let mut output = Vec::new();
         let show_peers = ObserverCommand::ShowPeers {
             cards_directory: CardsDirectoryArg::default(),
-            network: Some(NETWORK_NAME.parse().unwrap()),
+            network: NetworkFrom::FilesHere(Some(NETWORK_NAME.parse().unwrap())),
             debug: DebugArgs::default(),
         };
 

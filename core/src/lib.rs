@@ -24,10 +24,13 @@ pub mod handle;
 pub mod inbox;
 pub mod invite;
 mod join_at_start;
+pub mod keeper;
 pub mod keys;
+mod last_heard;
 mod local_time;
 pub mod mcp;
 pub mod net;
+pub mod network_told;
 pub mod node;
 mod note;
 pub mod payload;
@@ -35,7 +38,9 @@ mod peers;
 #[cfg(test)]
 #[path = "../tests/common/port_for_one_test.rs"]
 mod port_for_one_test;
+pub mod program;
 pub mod received_files;
+mod refused_join;
 #[cfg(test)]
 #[path = "../tests/common/remove_scratch.rs"]
 mod remove_scratch;

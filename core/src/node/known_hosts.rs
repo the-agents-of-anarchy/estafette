@@ -2,7 +2,8 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::mem::{Discriminant, discriminant};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use iroh::{EndpointAddr, EndpointId, RelayUrl, TransportAddr};
@@ -12,11 +13,13 @@ use super::addresses::{lookup_replaced_event, replace_lookup_entry};
 use super::node_error::NodeError;
 use super::payload_records::admission_record;
 use super::relay_loss::{RelaySaying, RelayWord};
-use crate::clock::{MILLIS_PER_SECOND, MonotonicTime, WorldInstant, later_by};
+use crate::clock::{MILLIS_PER_SECOND, MonotonicClock, MonotonicTime, WorldInstant, later_by};
 use crate::config::{
-    ConfigError, Host, HostOrigin, NetworkConfig, StandingNetworkFiles, UnixMillis, host_relay_url,
+    ConfigError, Host, HostOrigin, NetworkConfig, SESSION_LOCK_WAIT, StandingNetworkFiles,
+    UnixMillis, host_relay_url,
 };
-use crate::event::{ConfigurationRewrite, Event, GossipEvent, ShortId};
+use crate::event::{ConfigurationRewrite, Event, GossipEvent, RunRecord, ShortId};
+use crate::keeper::{Keeper, KeeperRefusal, KeeperVerb, answered};
 use crate::keys::render_key_bytes;
 use crate::net::endpoint::{KnownRelay, KnownRelays, NodeEndpoint};
 use crate::net::relay_check::RelayFailure;
@@ -290,6 +293,9 @@ pub fn seed_lookup_with_known_hosts(
     seeded
 }
 
+/// What a refusal of the hosts to be kept names in place of a file.
+const THE_NETWORK_TO_KEEP: &str = "the network for the keeper";
+
 /// Whether the record a node took is of a host it knew.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecordVerdict {
@@ -315,20 +321,29 @@ struct HeldHosts {
     listening_since: Option<WorldInstant>,
     looks_brought_by_a_move: Option<Instant>,
     keeping: NetworkKeeping,
-    newer_than_file: bool,
+    newer_than_kept: bool,
+    /// How often they were handed over to the keeper, each time with all that was handed over before.
+    times_handed_over: u64,
     last_save: LastSave,
-    causes_told: HashSet<Discriminant<ConfigError>>,
+    causes_told: HashSet<CauseTold>,
 }
 
 /// How the last save of the known hosts ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LastSave {
-    /// It succeeded, or none was made.
+    /// It succeeded, or the keeper has not answered it yet, or none was made.
     Succeeded,
     /// It found the file held, as had every save since that instant.
     FoundHeld { since_ms: u64 },
     /// It failed for another cause.
     Failed,
+}
+
+/// Why a save failed, as far as two failures are told apart: a file's by its kind, a keeper's by its sentence.
+#[derive(PartialEq, Eq, Hash)]
+enum CauseTold {
+    AtTheFile(Discriminant<ConfigError>),
+    AtTheKeeper(String),
 }
 
 /// What a save of the known hosts is made at.
@@ -338,6 +353,30 @@ enum SaveOccasion {
     Record,
     /// The session stops, so no save follows.
     Stop,
+}
+
+/// What taking a host's record and saving the known hosts work with, wherever they are kept.
+pub struct SavesWith<'node, Files> {
+    pub files: &'node Files,
+    /// The clock that a record is heard by and a keeper is given its time by.
+    pub monotonic: &'node MonotonicClock,
+    pub report: &'node RunRecord,
+}
+
+/// What the start of a save came to.
+enum SaveBegun {
+    /// The save is over, as one into a file is at once.
+    Over(ConfigurationRewrite),
+    /// The hosts are to be handed to the keeper, whose answer decides.
+    ForTheKeeper(HandingOver),
+}
+
+/// The known hosts on their way to the keeper, by the text of their network.
+struct HandingOver {
+    keeper: Keeper,
+    text: String,
+    /// Which handing over of its session this is, the last one deciding.
+    number: u64,
 }
 
 impl KnownHosts {
@@ -356,7 +395,8 @@ impl KnownHosts {
                 listening_since: None,
                 looks_brought_by_a_move: None,
                 keeping: keeping.into(),
-                newer_than_file: false,
+                newer_than_kept: false,
+                times_handed_over: 0,
                 last_save: LastSave::Succeeded,
                 causes_told: HashSet::new(),
             }),
@@ -512,17 +552,20 @@ impl KnownHosts {
             .collect()
     }
 
-    /// Applies the Infrastructure rows of spec 3.8 but for the relay map, which follows the known hosts, recording whether the record was taken and returning whether it ends a silence of its host: holds a record newer than its host's last, points the lookup at its address, and saves a host not known before or what an earlier save failed to keep, recording a save that failed.
-    pub(crate) fn take_infrastructure(
-        &self,
+    /// Applies the Infrastructure rows of spec 3.8 but for the relay map, which follows the known hosts, recording whether the record was taken and returning whether it ends a silence of its host: holds a record newer than its host's last, points the lookup at its address, and saves a host not known before or what an earlier save failed to keep, on a task of its own where a keeper has it, recording a save that failed.
+    pub(crate) fn take_infrastructure<Files: StandingNetworkFiles + Sync>(
+        self: &Arc<Self>,
         valid: &ValidInfrastructure,
         now_ms: u64,
-        clock: &dyn MonotonicTime,
         endpoint: &NodeEndpoint,
-        files: &(impl StandingNetworkFiles + Sync),
-        report: &(dyn Fn(Event) + Send + Sync),
+        saves_with: &SavesWith<'_, Files>,
     ) -> bool {
-        let admitted = self.held().take_record(valid, now_ms, clock);
+        let &SavesWith {
+            files,
+            monotonic,
+            report,
+        } = saves_with;
+        let admitted = self.held().take_record(valid, now_ms, &**monotonic);
         report(admission_record(
             valid.record().facts(),
             None,
@@ -538,24 +581,76 @@ impl KnownHosts {
         let is_save_due = taken.verdict == RecordVerdict::FromNewHost
             || self.held().last_save != LastSave::Succeeded;
         if is_save_due {
-            self.held()
-                .save(files, now_ms, SaveOccasion::Record, report);
+            let begun = self
+                .held()
+                .begin_save(files, now_ms, SaveOccasion::Record, &**report);
+            match begun {
+                SaveBegun::Over(_rewrite) => {}
+                SaveBegun::ForTheKeeper(handing_over) => {
+                    let known_hosts = Arc::clone(self);
+                    let monotonic = Arc::clone(monotonic);
+                    let report = Arc::clone(report);
+                    tokio::spawn(async move {
+                        known_hosts
+                            .hand_over(handing_over, &*monotonic, &*report)
+                            .await
+                    });
+                }
+            }
         }
         taken.ends_a_silence
     }
 
-    /// Keeps the known hosts with the network only when a held record is newer than the kept one (spec 3.3), recording a save that failed, and returns what became of the file.
-    pub(crate) fn save_if_newer_than_file(
+    /// Hands the known hosts to the keeper, a record held meanwhile staying newer than the kept one, and records where they could not be kept or the keeper was given up before its answer, unless they were handed over again since, which then decides.
+    async fn hand_over(
         &self,
-        files: &impl StandingNetworkFiles,
-        now_ms: u64,
+        handing_over: HandingOver,
+        monotonic: &dyn MonotonicTime,
         report: &(dyn Fn(Event) + Send + Sync),
     ) -> ConfigurationRewrite {
-        let mut held = self.held();
-        if held.newer_than_file {
-            held.save(files, now_ms, SaveOccasion::Stop, report)
-        } else {
-            ConfigurationRewrite::NotNeeded
+        let HandingOver {
+            keeper,
+            text,
+            number,
+        } = handing_over;
+        let keeping = Box::pin(keeper.keep_network(&text, monotonic));
+        let kept = answered(KeeperVerb::KeepNetwork, keeping, |refusal| {
+            self.held().refused_by_the_keeper(number, refusal, report);
+        })
+        .await;
+        match kept {
+            Some(()) => {
+                self.held().kept_by_the_keeper(number);
+                ConfigurationRewrite::Saved
+            }
+            None => ConfigurationRewrite::Failed,
+        }
+    }
+
+    /// Keeps the known hosts with the network only when a held record is newer than the kept one (spec 3.3), recording a save that failed, and returns what became of them.
+    pub(crate) async fn save_if_newer_than_kept<Files: StandingNetworkFiles + Sync>(
+        &self,
+        now_ms: u64,
+        saves_with: SavesWith<'_, Files>,
+    ) -> ConfigurationRewrite {
+        let SavesWith {
+            files,
+            monotonic,
+            report,
+        } = saves_with;
+        let begun = {
+            let mut held = self.held();
+            if held.newer_than_kept {
+                held.begin_save(files, now_ms, SaveOccasion::Stop, &**report)
+            } else {
+                SaveBegun::Over(ConfigurationRewrite::NotNeeded)
+            }
+        };
+        match begun {
+            SaveBegun::Over(rewrite) => rewrite,
+            SaveBegun::ForTheKeeper(handing_over) => {
+                self.hand_over(handing_over, &**monotonic, &**report).await
+            }
         }
     }
 }
@@ -606,7 +701,7 @@ impl HeldHosts {
             }
         };
         self.change_relay(valid.relay(), |_before| relay);
-        self.newer_than_file = true;
+        self.newer_than_kept = true;
         Ok(TakenRecord {
             verdict,
             ends_a_silence,
@@ -691,31 +786,91 @@ impl HeldHosts {
         }
     }
 
-    /// Keeps the known hosts with the network (spec 3.3), recording a save that failed where it is to be told.
-    fn save(
+    /// Begins to keep the known hosts with the network (spec 3.3), which one kept in a file ends at once, recording a save that failed where it is to be told.
+    fn begin_save(
         &mut self,
         files: &impl StandingNetworkFiles,
         now_ms: u64,
         occasion: SaveOccasion,
         report: &(dyn Fn(Event) + Send + Sync),
-    ) -> ConfigurationRewrite {
-        match self.keeping.keep(&self.config(), files, seconds_of(now_ms)) {
-            Ok(rewrite) => {
-                self.newer_than_file = false;
-                self.last_save = LastSave::Succeeded;
-                self.causes_told.clear();
-                rewrite
+    ) -> SaveBegun {
+        let refused = match &self.keeping {
+            NetworkKeeping::InThisProcessAlone => {
+                self.newer_than_kept = false;
+                return SaveBegun::Over(ConfigurationRewrite::NotNeeded);
             }
-            Err(failure) => {
-                if self.take_telling_due(&failure, now_ms, occasion) {
-                    report(GossipEvent::KnownHostsNotSaved(failure).into());
+            NetworkKeeping::InFile(config_file) => {
+                let rewritten = self.config().rewrite(
+                    files,
+                    config_file,
+                    seconds_of(now_ms),
+                    SESSION_LOCK_WAIT,
+                );
+                match rewritten {
+                    Ok(_merged) => {
+                        self.newer_than_kept = false;
+                        self.saved();
+                        return SaveBegun::Over(ConfigurationRewrite::Saved);
+                    }
+                    Err(refusal) => refusal,
                 }
-                ConfigurationRewrite::Failed
             }
+            NetworkKeeping::AtAKeeper(keeper) => {
+                match self.config().validated_text(Path::new(THE_NETWORK_TO_KEEP)) {
+                    Ok(text) => {
+                        self.newer_than_kept = false;
+                        self.last_save = LastSave::Succeeded;
+                        self.times_handed_over = self.times_handed_over.saturating_add(1);
+                        return SaveBegun::ForTheKeeper(HandingOver {
+                            keeper: keeper.clone(),
+                            text,
+                            number: self.times_handed_over,
+                        });
+                    }
+                    Err(refusal) => refusal,
+                }
+            }
+        };
+        if self.take_telling_due(&refused, now_ms, occasion) {
+            report(GossipEvent::KnownHostsNotSaved(refused.into()).into());
+        }
+        SaveBegun::Over(ConfigurationRewrite::Failed)
+    }
+
+    /// Notes a save that succeeded, after which every cause is told anew.
+    fn saved(&mut self) {
+        self.last_save = LastSave::Succeeded;
+        self.causes_told.clear();
+    }
+
+    /// Notes that the keeper kept what the handing over of the number brought it, which only the last one decides.
+    fn kept_by_the_keeper(&mut self, number: u64) {
+        if number == self.times_handed_over {
+            self.saved();
         }
     }
 
-    /// Notes a failed save and says whether its line is due now: each cause once until a save succeeds, a held file only once it has stayed held or at a stop.
+    /// Notes that the keeper did not keep what the handing over of the number brought it, which only the last one decides, and records a cause not told since a save succeeded.
+    fn refused_by_the_keeper(
+        &mut self,
+        number: u64,
+        refusal: KeeperRefusal,
+        report: &(dyn Fn(Event) + Send + Sync),
+    ) {
+        if number != self.times_handed_over {
+            return;
+        }
+        self.newer_than_kept = true;
+        self.last_save = LastSave::Failed;
+        let is_new = self
+            .causes_told
+            .insert(CauseTold::AtTheKeeper(refusal.to_string()));
+        if is_new {
+            report(GossipEvent::KnownHostsNotSaved(refusal.into()).into());
+        }
+    }
+
+    /// Notes a save that a file refused and says whether its line is due now: each cause once until a save succeeds, a held file only once it has stayed held or at a stop.
     fn take_telling_due(
         &mut self,
         failure: &ConfigError,
@@ -735,6 +890,7 @@ impl HeldHosts {
             ConfigError::FileGone { .. }
             | ConfigError::FileOfAnotherNetwork { .. }
             | ConfigError::Read { .. }
+            | ConfigError::OutOfReach { .. }
             | ConfigError::Write { .. }
             | ConfigError::Malformed { .. }
             | ConfigError::Unserializable(_)
@@ -744,7 +900,10 @@ impl HeldHosts {
                 true
             }
         };
-        is_due && self.causes_told.insert(discriminant(failure))
+        is_due
+            && self
+                .causes_told
+                .insert(CauseTold::AtTheFile(discriminant(failure)))
     }
 }
 
@@ -795,7 +954,7 @@ const fn seconds_of(milliseconds: u64) -> u64 {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::clock::{BlockingClock, RuntimeClock, ThreadClock};
+    use crate::clock::{BlockingClock, ThreadClock};
     use crate::config::OwnNetworkText;
     use crate::config::tests::held_by_another_program;
     use crate::dirs::FileTextReader;
@@ -809,8 +968,8 @@ pub(super) mod tests {
     use crate::node::relay_loss::tests::{RAN_OUT, word_on};
     use crate::payload::OpenedPayload;
     use crate::seeded_draws::Draws;
-    use crate::test_clocks::StandingClock;
-    use crate::test_waits::secret_key;
+    use crate::test_clocks::{StandingClock, runtime_clock};
+    use crate::test_waits::{record_dropping_every_event, secret_key};
     use std::num::NonZeroU64;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -986,6 +1145,18 @@ pub(super) mod tests {
         );
     }
 
+    /// Saves into the files on the runtime's own clock, telling the record.
+    fn saving<'node, Files>(
+        files: &'node Files,
+        report: &'node RunRecord,
+    ) -> SavesWith<'node, Files> {
+        SavesWith {
+            files,
+            monotonic: runtime_clock(),
+            report,
+        }
+    }
+
     /// Spec 3.8: a host learned from its record is held under its key rendered as 64 lowercase hexadecimal characters.
     #[tokio::test]
     async fn spec_3_8_a_host_learned_from_its_record_is_held_under_its_key_in_lowercase_hexadecimal()
@@ -994,15 +1165,16 @@ pub(super) mod tests {
         let record = valid_record(
             opened_record(HOST_SEED, HOST_RELAY, FROZEN_CLOCK_MS / MILLIS_PER_SECOND).unwrap(),
         );
-        let known_hosts = KnownHosts::new(config_with_hosts(Vec::new()), PathBuf::new());
+        let known_hosts = Arc::new(KnownHosts::new(
+            config_with_hosts(Vec::new()),
+            PathBuf::new(),
+        ));
 
         known_hosts.take_infrastructure(
             &record,
             FROZEN_CLOCK_MS,
-            &RuntimeClock,
             &endpoint,
-            &files(),
-            &|_event| {},
+            &saving(&files(), &record_dropping_every_event()),
         );
 
         let held: Vec<wire::WirePublicKey> = known_hosts
@@ -1035,26 +1207,27 @@ pub(super) mod tests {
             let seconds_since_heard = drawn_seconds_since_heard(&mut draws);
             let path = root.join(format!("{case}-{NETWORK_FILE_NAME}"));
             config_with_hosts(Vec::new()).write_over(&path);
-            let known_hosts = KnownHosts::new(config_with_hosts(Vec::new()), path.clone());
+            let known_hosts =
+                Arc::new(KnownHosts::new(config_with_hosts(Vec::new()), path.clone()));
             known_hosts.take_infrastructure(
                 &record,
                 FROZEN_CLOCK_MS,
-                &RuntimeClock,
                 &endpoint,
-                &files(),
-                &|_event| {},
+                &saving(&files(), &record_dropping_every_event()),
             );
 
-            let rewrite = known_hosts.held().save(
-                &files(),
-                seconds_since_heard
-                    .checked_mul(MILLIS_PER_SECOND)
-                    .and_then(|span| span.checked_add(FROZEN_CLOCK_MS))
-                    .unwrap(),
-                SaveOccasion::Stop,
-                &|_event| {},
+            let saved_at = seconds_since_heard
+                .checked_mul(MILLIS_PER_SECOND)
+                .and_then(|span| span.checked_add(FROZEN_CLOCK_MS))
+                .unwrap();
+            let begun =
+                known_hosts
+                    .held()
+                    .begin_save(&files(), saved_at, SaveOccasion::Stop, &|_event| {});
+            assert!(
+                matches!(begun, SaveBegun::Over(ConfigurationRewrite::Saved)),
+                "case {case}"
             );
-            assert_eq!(rewrite, ConfigurationRewrite::Saved, "case {case}");
 
             let saved: Vec<String> = NetworkConfig::load(&path)
                 .unwrap()
@@ -1078,11 +1251,12 @@ pub(super) mod tests {
 
     /// What a session told of its saves, one line each.
     #[derive(Default)]
-    struct Told(Mutex<Vec<String>>);
+    struct Told(Arc<Mutex<Vec<String>>>);
 
     impl Told {
-        fn report(&self) -> impl Fn(Event) + Send + Sync + '_ {
-            |event| self.0.lock().unwrap().extend(event.run_record_line())
+        fn report(&self) -> RunRecord {
+            let lines = Arc::clone(&self.0);
+            Arc::new(move |event| lines.lock().unwrap().extend(event.run_record_line()))
         }
 
         fn lines(&self) -> Vec<String> {
@@ -1101,7 +1275,7 @@ pub(super) mod tests {
     /// Known hosts that have learned a host and owe its save to a file of a scratch directory of the test's own.
     async fn known_hosts_that_owe_a_save(
         test_name: &str,
-    ) -> (PathBuf, PathBuf, KnownHosts, std::fs::File) {
+    ) -> (PathBuf, PathBuf, Arc<KnownHosts>, std::fs::File) {
         let root = crate::this_process_directory::fresh_directory_of_this_process_in(
             &std::env::temp_dir(),
             test_name,
@@ -1114,15 +1288,13 @@ pub(super) mod tests {
         let record = valid_record(
             opened_record(HOST_SEED, HOST_RELAY, FROZEN_CLOCK_MS / MILLIS_PER_SECOND).unwrap(),
         );
-        let known_hosts = KnownHosts::new(config_with_hosts(Vec::new()), path.clone());
+        let known_hosts = Arc::new(KnownHosts::new(config_with_hosts(Vec::new()), path.clone()));
         let told = Told::default();
         known_hosts.take_infrastructure(
             &record,
             FROZEN_CLOCK_MS,
-            &RuntimeClock,
             &endpoint,
-            &files(),
-            &told.report(),
+            &saving(&files(), &told.report()),
         );
         assert_eq!(told.lines(), Vec::<String>::new());
         (root, path, known_hosts, holder)
@@ -1134,7 +1306,12 @@ pub(super) mod tests {
         let (root, path, known_hosts, holder) = known_hosts_that_owe_a_save("held-then-free").await;
         drop(holder);
 
-        let rewrite = known_hosts.save_if_newer_than_file(&files(), FROZEN_CLOCK_MS, &|_event| {});
+        let rewrite = known_hosts
+            .save_if_newer_than_kept(
+                FROZEN_CLOCK_MS,
+                saving(&files(), &record_dropping_every_event()),
+            )
+            .await;
 
         assert_eq!(rewrite, ConfigurationRewrite::Saved);
         let saved = NetworkConfig::load(&path).unwrap().hosts;
@@ -1155,11 +1332,11 @@ pub(super) mod tests {
             SPEC_HELD_TOLD_AFTER_MS,
             SPEC_HELD_TOLD_AFTER_MS.saturating_mul(2),
         ] {
-            known_hosts.held().save(
+            known_hosts.held().begin_save(
                 &files(),
                 FROZEN_CLOCK_MS.saturating_add(later_ms),
                 SaveOccasion::Record,
-                &told.report(),
+                &*told.report(),
             );
             lines_after_each_save.push(told.lines().len());
         }
@@ -1178,14 +1355,18 @@ pub(super) mod tests {
         let (root, path, known_hosts, holder) = known_hosts_that_owe_a_save("held-at-a-stop").await;
         let told = Told::default();
 
-        known_hosts.save_if_newer_than_file(&files(), FROZEN_CLOCK_MS, &told.report());
+        known_hosts
+            .save_if_newer_than_kept(FROZEN_CLOCK_MS, saving(&files(), &told.report()))
+            .await;
         drop(holder);
         NetworkConfig {
             secret: "7".repeat(HEX_CHARS_PER_KEY),
             ..config_with_hosts(Vec::new())
         }
         .write_over(&path);
-        known_hosts.save_if_newer_than_file(&files(), FROZEN_CLOCK_MS, &told.report());
+        known_hosts
+            .save_if_newer_than_kept(FROZEN_CLOCK_MS, saving(&files(), &told.report()))
+            .await;
 
         assert_eq!(
             told.lines(),
@@ -1205,7 +1386,8 @@ pub(super) mod tests {
         let first_ts = FROZEN_CLOCK_MS / MILLIS_PER_SECOND;
 
         for failure in [AtSave::IsHeld, AtSave::RefusesTheWrite] {
-            let known_hosts = KnownHosts::new(config_with_hosts(Vec::new()), path.clone());
+            let known_hosts =
+                Arc::new(KnownHosts::new(config_with_hosts(Vec::new()), path.clone()));
             let disk = ScriptedDisk::of(&path);
             for (at_save, ts) in [
                 (failure, first_ts),
@@ -1215,10 +1397,8 @@ pub(super) mod tests {
                 known_hosts.take_infrastructure(
                     &valid_record(opened_record(HOST_SEED, HOST_RELAY, ts).unwrap()),
                     FROZEN_CLOCK_MS,
-                    &RuntimeClock,
                     &endpoint,
-                    &disk,
-                    &|_event| {},
+                    &saving(&disk, &record_dropping_every_event()),
                 );
             }
 
@@ -1232,11 +1412,11 @@ pub(super) mod tests {
         let (root, path, known_hosts, holder) = known_hosts_that_owe_a_save("held-twice").await;
         let told = Told::default();
         let lines_after_a_save_at = |later_ms| {
-            known_hosts.held().save(
+            known_hosts.held().begin_save(
                 &files(),
                 FROZEN_CLOCK_MS.saturating_add(later_ms),
                 SaveOccasion::Record,
-                &told.report(),
+                &*told.report(),
             );
             told.lines().len()
         };
@@ -1359,7 +1539,8 @@ pub(super) mod tests {
         let path = PathBuf::from(SCRIPTED_FILE);
         for case in 0..PROPERTY_CASES {
             let mut draws = Draws::seeded(case);
-            let known_hosts = KnownHosts::new(config_with_hosts(Vec::new()), path.clone());
+            let known_hosts =
+                Arc::new(KnownHosts::new(config_with_hosts(Vec::new()), path.clone()));
             let disk = ScriptedDisk::of(&path);
             let mut now_ms = FROZEN_CLOCK_MS;
             let mut held_since_ms = None;
@@ -1378,7 +1559,7 @@ pub(super) mod tests {
 
                 known_hosts
                     .held()
-                    .save(&disk, now_ms, occasion, &told.report());
+                    .begin_save(&disk, now_ms, occasion, &*told.report());
 
                 let is_due = match at_save {
                     AtSave::IsHeld => {
@@ -1406,31 +1587,82 @@ pub(super) mod tests {
         }
     }
 
+    /// Spec 3.3: over drawn sequences of answers of a keeper, each cause is told once until the keeper has kept the hosts, and anew after that.
+    #[test]
+    fn spec_3_3_each_cause_of_a_keeper_is_told_once_until_it_has_kept_the_hosts() {
+        const DRAWN_ANSWERS: [Option<&str>; 3] =
+            [None, Some("The safe is full."), Some("The safe is closed.")];
+        for case in 0..PROPERTY_CASES {
+            let mut draws = Draws::seeded(case);
+            let known_hosts = KnownHosts::new(
+                config_with_hosts(Vec::new()),
+                NetworkKeeping::AtAKeeper(Keeper::at(PathBuf::from("/scripted/keeper"))),
+            );
+            let mut causes_told = HashSet::new();
+            for save in 0..SAVES_OF_A_DRAWN_SEQUENCE {
+                let answer = draws.pick(&DRAWN_ANSWERS);
+                let told = Told::default();
+
+                let begun = known_hosts.held().begin_save(
+                    &files(),
+                    FROZEN_CLOCK_MS,
+                    SaveOccasion::Record,
+                    &*told.report(),
+                );
+                let SaveBegun::ForTheKeeper(HandingOver { number, .. }) = begun else {
+                    panic!("case {case}, save {save}: the hosts went to no keeper");
+                };
+                let is_due = if let Some(cause) = answer {
+                    known_hosts.held().refused_by_the_keeper(
+                        number,
+                        KeeperRefusal::Refused(cause.to_owned()),
+                        &*told.report(),
+                    );
+                    causes_told.insert(cause)
+                } else {
+                    known_hosts.held().kept_by_the_keeper(number);
+                    causes_told.clear();
+                    false
+                };
+
+                assert_eq!(
+                    told.lines().len(),
+                    usize::from(is_due),
+                    "case {case}, save {save}: {answer:?}"
+                );
+            }
+        }
+    }
+
     /// spec/session-from-what-it-is-handed.md, decision 3: a network served from memory has no file, so a host learned and the end of the session write nothing and tell of no failure.
     #[tokio::test]
     async fn session_from_what_it_is_handed_decision_3_a_host_learned_by_a_network_in_memory_is_held_and_never_saved()
      {
         let endpoint = bind(FIRST_SEED).await;
-        let known_hosts = KnownHosts::new(
+        let known_hosts = Arc::new(KnownHosts::new(
             config_with_hosts(Vec::new()),
             NetworkKeeping::InThisProcessAlone,
-        );
-        let told = Mutex::new(Vec::new());
+        ));
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let telling = Arc::clone(&told);
+        let record: RunRecord = Arc::new(move |event| {
+            telling.lock().unwrap().extend(event.run_record_line());
+        });
         let first_ts = FROZEN_CLOCK_MS / MILLIS_PER_SECOND;
 
         for ts in [first_ts, first_ts + 1] {
             known_hosts.take_infrastructure(
                 &valid_record(opened_record(HOST_SEED, HOST_RELAY, ts).unwrap()),
                 FROZEN_CLOCK_MS,
-                &RuntimeClock,
                 &endpoint,
-                &files(),
-                &|event| told.lock().unwrap().extend(event.run_record_line()),
+                &saving(&files(), &record),
             );
         }
-        let rewrite = known_hosts.save_if_newer_than_file(&files(), FROZEN_CLOCK_MS, &|_event| {});
+        let rewrite = known_hosts
+            .save_if_newer_than_kept(FROZEN_CLOCK_MS, saving(&files(), &record))
+            .await;
 
-        assert_eq!(told.into_inner().unwrap(), Vec::<String>::new());
+        assert_eq!(*told.lock().unwrap(), Vec::<String>::new());
         assert!(!known_hosts.is_empty());
         assert_eq!(rewrite, ConfigurationRewrite::NotNeeded);
     }
@@ -1449,10 +1681,11 @@ pub(super) mod tests {
             known_hosts.take_infrastructure(
                 &valid_record(opened_record(seed, HOST_RELAY, ts).unwrap()),
                 FROZEN_CLOCK_MS,
-                &clock,
                 &endpoint,
-                &files(),
-                &|_event| {},
+                &SavesWith {
+                    monotonic: &clock.monotonic(),
+                    ..saving(&files(), &record_dropping_every_event())
+                },
             );
             assert!(!known_hosts.relays()[&relay].is_in_use);
             !known_hosts
@@ -1552,7 +1785,7 @@ pub(super) mod tests {
     const SPEC_PAUSES_BETWEEN_LOOKS_S: [u64; 5] = [5, 10, 20, 30, 30];
 
     /// The known hosts of a configuration that names each seed's host at the relay.
-    pub(in crate::node) fn hosts_at(relays: &[(u8, &str)]) -> KnownHosts {
+    pub(in crate::node) fn hosts_at(relays: &[(u8, &str)]) -> Arc<KnownHosts> {
         let hosts = relays
             .iter()
             .map(|&(seed, relay)| Host {
@@ -1562,7 +1795,7 @@ pub(super) mod tests {
                 origin: HostOrigin::Configured,
             })
             .collect();
-        KnownHosts::new(config_with_hosts(hosts), PathBuf::new())
+        Arc::new(KnownHosts::new(config_with_hosts(hosts), PathBuf::new()))
     }
 
     /// Spec/each-host-is-known-by-itself.md, point 3: a relay is looked at when it goes down, by a lost connection or by a failed look, then after 5, 10 and 20 seconds, then every 30, whatever loss is told of it meanwhile.
@@ -1606,7 +1839,7 @@ pub(super) mod tests {
 
     /// Whether each record, taken so many seconds after the one before it by a node on the clock, ends a silence of its host.
     async fn silences_ended(
-        known_hosts: &KnownHosts,
+        known_hosts: &Arc<KnownHosts>,
         clock: &StandingClock,
         records: &[(u64, u8, &str)],
     ) -> Vec<bool> {
@@ -1620,10 +1853,11 @@ pub(super) mod tests {
                 known_hosts.take_infrastructure(
                     &valid_record(opened_record(seed, relay, ts).unwrap()),
                     FROZEN_CLOCK_MS,
-                    clock,
                     &endpoint,
-                    &files(),
-                    &|_event| {},
+                    &SavesWith {
+                        monotonic: &clock.monotonic(),
+                        ..saving(&files(), &record_dropping_every_event())
+                    },
                 )
             })
             .collect()
@@ -1760,10 +1994,11 @@ pub(super) mod tests {
                 .unwrap(),
             ),
             FROZEN_CLOCK_MS,
-            &clock,
             &endpoint,
-            &files(),
-            &|_event| {},
+            &SavesWith {
+                monotonic: &clock.monotonic(),
+                ..saving(&files(), &record_dropping_every_event())
+            },
         );
         let entries = || -> Vec<RelayEntry> {
             known_hosts

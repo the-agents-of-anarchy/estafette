@@ -1,13 +1,14 @@
 use crate::dirs::{Directories, FileTextReader, InTheWay};
 use crate::file_to_send::{FileFault, FileNotSent};
 use crate::handle::{Handle, HandleError};
-use crate::join_at_start::ASKS_FOR_A_NAME_FOR;
-use crate::net::placement::HeldPort;
-use crate::node::PORT_LET_GO_WITHIN;
-use crate::session_keys::{KeyLockNotMade, KeySource};
+use crate::join_at_start::{ASKS_FOR_A_NAME_FOR, NotHandedOver};
+use crate::keeper::Keeper;
+use crate::program::Program;
+use crate::refused_join::{Lack, RefusedJoin};
+use crate::session_keys::KeySource;
+use crate::session_start::KEEPER_FAILED;
 use crate::shown_card::CardRefused;
 use crate::wire::MESSAGE_BODY_LIMIT_BYTES;
-use estafette_trace::KEY_VARIABLE;
 use serde::Serialize;
 use serde::ser::Serializer;
 use std::borrow::Cow;
@@ -49,7 +50,8 @@ impl fmt::Display for PortNotLetGo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardsKeptAway {
     pub reason: String,
-    pub in_the_way: InTheWay,
+    /// None where the failure is of no mode and no read-only disk, so that only another place helps.
+    pub in_the_way: Option<InTheWay>,
     /// What a person does to have cards in another directory.
     pub elsewhere: String,
 }
@@ -78,30 +80,14 @@ impl fmt::Display for CardsKeptAway {
             in_the_way,
             elsewhere,
         } = self;
-        write!(formatter, "{reason}; ")?;
-        match in_the_way {
-            InTheWay::Closed(closed) => write!(
-                formatter,
-                "open {} to the user of this session",
-                closed.display()
-            ),
-            InTheWay::Unwritable(unwritable) => write!(
-                formatter,
-                "let the user of this session write in {}",
-                unwritable.display()
-            ),
-            InTheWay::OnReadOnlyDisk(standing) => {
-                return write!(
-                    formatter,
-                    "{} is on a disk that is mounted read-only, so {elsewhere}",
-                    standing.display()
-                );
-            }
-            InTheWay::TheOneNamed => formatter.write_str(
-                "make that directory if it is missing, and open it to the user of this session alone",
-            ),
-        }?;
-        write!(formatter, "; or {elsewhere}")
+        let Some(in_the_way) = in_the_way else {
+            return write!(formatter, "{reason}; {elsewhere}");
+        };
+        let joined_by = match in_the_way {
+            InTheWay::OnReadOnlyDisk(_) => ", so ",
+            InTheWay::Closed(_) | InTheWay::Unwritable(_) | InTheWay::ClosedItself(_) => "; or ",
+        };
+        write!(formatter, "{reason}; {in_the_way}{joined_by}{elsewhere}")
     }
 }
 
@@ -113,35 +99,27 @@ pub enum ErrorCode {
     StillJoining {
         name: Handle,
     },
+    /// A join that the agent called for under the name goes on and has what the one before it lacked.
+    JoiningAgain {
+        name: Handle,
+    },
     /// The join under the name this server was started with goes on, and has found the name in use.
     NameStillInUse {
         name: Handle,
         key: KeySource,
+    },
+    /// The join under the name this server was started with goes on, and its keeper has not handed over yet what it needs, for the cause.
+    KeeperStillFails {
+        name: Handle,
+        cause: NotHandedOver,
     },
     /// The join under the name this server was started with was refused for the reason.
     NotJoinedAtStart {
         name: Handle,
         reason: String,
     },
-    /// No card here has the name, which the cards of the near ones resemble.
-    CardNameUnknown {
-        name: Handle,
-        near: Vec<Handle>,
-    },
-    CardsOutOfReach(CardsKeptAway),
-    /// Another session of this machine lives by the key, which came to this one from the source.
-    NameInUse(KeySource),
-    /// The lock that keeps the key to one session of this machine cannot be made.
-    KeyLockNotMade(KeyLockNotMade),
-    CardInvalid {
-        doctor: DoctorCommand,
-    },
-    CardNotCreated {
-        reason: String,
-    },
-    SidecarInvalid {
-        doctor: DoctorCommand,
-    },
+    /// A join was refused past the words of its call.
+    JoinRefused(RefusedJoin),
     NameUnknown,
     /// This session knows no member of the name it was asked about.
     MemberUnknown,
@@ -162,17 +140,6 @@ pub enum ErrorCode {
     AnswerLost,
     /// The member answered, and its answer does not tell whether it took the message.
     AnswerUnreadable,
-    NetworkUnopened {
-        doctor: DoctorCommand,
-    },
-    OwnPortHeld {
-        network: Handle,
-        held: HeldPort,
-    },
-    OwnPortNotLetGo {
-        network: Handle,
-        port: PortNotLetGo,
-    },
     Timeout,
     Refused,
     /// This session is stopping, so it does nothing more and claims no card.
@@ -221,37 +188,71 @@ struct ErrorView {
     message: Cow<'static, str>,
 }
 
-/// The command that checks a network with the cards directory of this run, as it is typed.
+/// The network a session serves, as its agent is told of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NetworkServed {
+    /// By the name it has on this machine.
+    Named(Handle),
+    /// As the one of a session that names a keeper, by no name, since the agent has no use for the one that the keeper tells.
+    OfAKeeper,
+}
+
+impl fmt::Display for NetworkServed {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Named(network) => write!(formatter, "the network {}", network.as_str()),
+            Self::OfAKeeper => formatter.write_str("its network"),
+        }
+    }
+}
+
+/// The command that checks a network from where this run has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctorCommand {
-    network: Handle,
-    cards_directory_option: String,
+    network: NetworkServed,
+    typed: String,
 }
 
 impl DoctorCommand {
-    /// The command for the network and the cards directory of this run.
+    /// The command of the program for the network and the cards directory of this run.
     #[must_use]
-    pub fn of(network: &Handle, directories: &Directories) -> Self {
+    pub fn of(program: Program, network: &Handle, directories: &Directories) -> Self {
         Self {
-            network: network.clone(),
-            cards_directory_option: directories.cards_directory_option(),
+            network: NetworkServed::Named(network.clone()),
+            typed: match program {
+                Program::Estafette => format!(
+                    "{program} doctor {}{}",
+                    network.as_str(),
+                    directories.cards_directory_option()
+                ),
+                Program::Keeper => {
+                    format!(
+                        "{}{program} doctor",
+                        directories.settings_for_the_keeper(network)
+                    )
+                }
+            },
+        }
+    }
+
+    /// The command for the network that the keeper keeps.
+    #[must_use]
+    pub fn asking(keeper: &Keeper) -> Self {
+        Self {
+            network: NetworkServed::OfAKeeper,
+            typed: format!("{} doctor {}", Program::Estafette, keeper.option()),
         }
     }
 
     /// The network the command checks.
-    pub(crate) const fn network(&self) -> &Handle {
+    pub(crate) const fn network(&self) -> &NetworkServed {
         &self.network
     }
 }
 
 impl fmt::Display for DoctorCommand {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "`estafette doctor {}{}`",
-            self.network.as_str(),
-            self.cards_directory_option
-        )
+        write!(formatter, "`{}`", self.typed)
     }
 }
 
@@ -278,25 +279,14 @@ impl ErrorCode {
         match self {
             Self::NotJoined
             | Self::StillJoining { .. }
+            | Self::JoiningAgain { .. }
             | Self::NameStillInUse { .. }
             | Self::NotJoinedAtStart { .. } => "not_joined",
-            Self::CardNameUnknown { .. }
-            | Self::CardsOutOfReach(_)
-            | Self::NameUnknown
-            | Self::MemberUnknown
-            | Self::NoHostAnswers(_) => "name_unknown",
-            Self::NameInUse(_) => "name_in_use",
-            Self::CardInvalid { .. } => "card_invalid",
-            Self::CardNotCreated { .. } => "card_not_created",
-            Self::SidecarInvalid { .. } => "sidecar_invalid",
+            Self::JoinRefused(refusal) => refusal.code(),
+            Self::KeeperStillFails { .. } => KEEPER_FAILED,
+            Self::NameUnknown | Self::MemberUnknown | Self::NoHostAnswers(_) => "name_unknown",
             Self::NameAmbiguous => "name_ambiguous",
-            Self::MemberLeft
-            | Self::Unreachable
-            | Self::AnswerLost
-            | Self::KeyLockNotMade(_)
-            | Self::NetworkUnopened { .. }
-            | Self::OwnPortHeld { .. }
-            | Self::OwnPortNotLetGo { .. } => "unreachable",
+            Self::MemberLeft | Self::Unreachable | Self::AnswerLost => "unreachable",
             Self::Timeout => "timeout",
             Self::Refused
             | Self::SessionEnding
@@ -335,15 +325,11 @@ impl ErrorCode {
             Self::Timeout | Self::AnswerLost | Self::AnswerUnreadable => true,
             Self::NotJoined
             | Self::StillJoining { .. }
+            | Self::JoiningAgain { .. }
             | Self::NameStillInUse { .. }
+            | Self::KeeperStillFails { .. }
             | Self::NotJoinedAtStart { .. }
-            | Self::CardNameUnknown { .. }
-            | Self::CardsOutOfReach(_)
-            | Self::NameInUse(_)
-            | Self::KeyLockNotMade(_)
-            | Self::CardInvalid { .. }
-            | Self::CardNotCreated { .. }
-            | Self::SidecarInvalid { .. }
+            | Self::JoinRefused(_)
             | Self::NameUnknown
             | Self::MemberUnknown
             | Self::OwnName
@@ -353,9 +339,6 @@ impl ErrorCode {
             | Self::NobodyNamed
             | Self::MemberLeft
             | Self::Unreachable
-            | Self::NetworkUnopened { .. }
-            | Self::OwnPortHeld { .. }
-            | Self::OwnPortNotLetGo { .. }
             | Self::Refused
             | Self::SessionEnding
             | Self::SendEndedByTheStop
@@ -380,24 +363,19 @@ impl ErrorCode {
                 "This session has not joined yet: it is joining as {}, the name it was started with. Call this again shortly.",
                 name.as_str()
             )),
+            Self::JoiningAgain { name } => Cow::Owned(format!(
+                "This session has not joined yet: it is joining as {}. Call this again shortly.",
+                name.as_str()
+            )),
             Self::NameStillInUse { name, key } => Cow::Owned(still_in_use_message(name, *key)),
+            Self::KeeperStillFails { name, cause } => {
+                Cow::Owned(keeper_still_fails_message(name, cause))
+            }
             Self::NotJoinedAtStart { name, reason } => Cow::Owned(format!(
                 "This session was started to join as {} and did not: {reason} `join` is open to you.",
                 name.as_str()
             )),
-            Self::CardNameUnknown { name, near } => Cow::Owned(name_unknown_message(name, near)),
-            Self::NameInUse(key) => in_use_message(*key),
-            Self::KeyLockNotMade(failure) => {
-                Cow::Owned(format!("This session did not join: {failure}."))
-            }
-            Self::CardInvalid { doctor } => Cow::Owned(format!(
-                "A card's file here cannot be read, is damaged, or is for another network. {doctor} in a shell names it."
-            )),
-            Self::CardNotCreated { reason } => Cow::Owned(reason.clone()),
-            Self::CardsOutOfReach(kept_away) => Cow::Owned(kept_away.to_string()),
-            Self::SidecarInvalid { doctor } => Cow::Owned(format!(
-                "This card's key file is missing or cannot be used. {doctor} in a shell names the file and the fault."
-            )),
+            Self::JoinRefused(refusal) => Cow::Owned(refusal.to_string()),
             Self::NameUnknown => {
                 Cow::Borrowed("No member here has that name. `peers` tells who is here.")
             }
@@ -427,10 +405,6 @@ impl ErrorCode {
             ),
             Self::AnswerLost => Cow::Owned(format!(
                 "The connection to that member ended before it answered. {MAY_HAVE_THE_MESSAGE} {ASK_BEFORE_SENDING_AGAIN}"
-            )),
-            Self::NetworkUnopened { doctor } => Cow::Owned(format!(
-                "This session could not join the network {}. {doctor} in a shell tells why (the installer puts it at `~/.local/bin/estafette`).",
-                doctor.network().as_str()
             )),
             Self::Timeout => Cow::Owned(format!(
                 "That member did not acknowledge in time. {MAY_HAVE_THE_MESSAGE} {ASK_BEFORE_SENDING_AGAIN}"
@@ -462,12 +436,6 @@ impl ErrorCode {
             Self::Superseded => Cow::Borrowed(
                 "This key is in use by a session that joined after this one, so this one has left the network. If that session is not you, tell your user. Once it has ended, this session can join again when its estafette server is started anew.",
             ),
-            Self::OwnPortHeld { network, held } => Cow::Owned(format!(
-                "{} If your own session on it just ended, call `join` again, without `new`, in {} seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`.",
-                not_joined_over(network, held),
-                PORT_LET_GO_WITHIN.as_secs()
-            )),
-            Self::OwnPortNotLetGo { network, port } => Cow::Owned(not_joined_over(network, port)),
             Self::ArgumentNotAName {
                 argument,
                 value,
@@ -477,38 +445,32 @@ impl ErrorCode {
     }
 }
 
-/// That a session did not join the network, over its chosen port.
-fn not_joined_over(network: &Handle, port: &dyn fmt::Display) -> String {
-    format!(
-        "This session did not join the network {}: {port}.",
-        network.as_str()
-    )
-}
-
-/// What a session is told whose key another session of this machine lives by, and what helps where the key came to it so.
-fn in_use_message(key: KeySource) -> Cow<'static, str> {
-    match key {
-        KeySource::CardFile => Cow::Borrowed(
-            "Another running session here has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name.",
-        ),
-        KeySource::Handed => Cow::Owned(format!(
-            "Another running session here has the key that this one was handed, so another name does not help. Do not end it yourself: tell your user, and if you are to be somebody else, ask to be started with `env -u {KEY_VARIABLE}` before the command. A session that died has already freed its key."
-        )),
-    }
-}
-
 /// What a session is told whose join at the start goes on and has found the key in use, and what it can do where the key came to it so.
 fn still_in_use_message(name: &Handle, key: KeySource) -> String {
     let (found, once_free, act) = match key {
-        KeySource::CardFile => (
-            "that name in use",
+        KeySource::NotHanded => (
+            "that name in use by another running session",
             "the name is free",
             ", or call `join` with another name",
         ),
-        KeySource::Handed => ("the key it was handed in use", "the key is free", ""),
+        KeySource::Handed => (
+            "the key it was handed in use by another running session here",
+            "the key is free",
+            "",
+        ),
     };
     format!(
-        "This session has not joined yet: it was started to join as {} and found {found} by another running session here, as one that was just closed keeps it until it ends. It joins once {once_free}, and asks for {} seconds from its start. Call this again shortly{act}.",
+        "This session has not joined yet: it was started to join as {} and found {found}, as one that was just closed keeps it until it ends. It joins once {once_free}, and asks for {} seconds from its start. Call this again shortly{act}.",
+        name.as_str(),
+        ASKS_FOR_A_NAME_FOR.as_secs()
+    )
+}
+
+/// What a session is told whose join at the start goes on asking the keeper, which has not handed over yet what it needs, for the cause.
+fn keeper_still_fails_message(name: &Handle, cause: &NotHandedOver) -> String {
+    let cause = Lack::from(cause.clone());
+    format!(
+        "This session has not joined yet: it is joining as {}, the name it was started with, and asks its keeper again for {} seconds from its start. Call this again shortly. {cause}",
         name.as_str(),
         ASKS_FOR_A_NAME_FOR.as_secs()
     )
@@ -522,24 +484,18 @@ fn already_joined_message(name: &Handle) -> String {
     )
 }
 
-/// What is told of a name that no card here has, with the names near it, what to do where the name was a member's before, and how a new name gets its card.
-fn name_unknown_message(name: &Handle, near: &[Handle]) -> String {
-    let name = name.as_str();
-    let near = match near {
-        [] => String::new(),
-        [one] => format!(" Near it is: {}.", one.as_str()),
-        several => format!(
-            " Near it are: {}.",
-            several
-                .iter()
-                .map(Handle::as_str)
-                .collect::<Vec<&str>>()
-                .join(", ")
-        ),
-    };
+/// What is told of a name whose member nobody can find or make before a person has ended the cause.
+pub fn kept_from_a_member_message(name: &Handle, cause: &impl fmt::Display) -> String {
     format!(
-        "No card here has the name `{name}`.{near} If {name} was a member before, tell your user, and do not join as {name}. If the name is new, call `join` again with `new: true`."
+        "No member named {} can be found or made until a person mends this: {cause}.",
+        name.as_str()
     )
+}
+
+impl From<RefusedJoin> for ErrorCode {
+    fn from(refusal: RefusedJoin) -> Self {
+        Self::JoinRefused(refusal)
+    }
 }
 
 impl Serialize for ErrorCode {
@@ -557,26 +513,28 @@ pub mod tests {
     use std::num::NonZeroU16;
 
     use super::*;
+    use crate::net::placement::HeldPort;
+    use crate::refused_join::{NameInUse, NoMember, PortNotHad};
     use crate::shown_card::CardFault;
     use serde_json::{Value, json};
 
     /// The command for the network of that name in a run that keeps its cards in the default directory.
     pub fn doctor_of_the_default_cards(network: &str) -> DoctorCommand {
         DoctorCommand {
-            network: network.parse().unwrap(),
-            cards_directory_option: String::new(),
+            network: NetworkServed::Named(network.parse().unwrap()),
+            typed: format!("estafette doctor {network}"),
         }
     }
 
     /// What a session reads that has left the network to a later one of its key, as part 7 of spec/what-estafette-is-handed.md words it.
     pub const SPEC_SUPERSEDED: &str = "This key is in use by a session that joined after this one, so this one has left the network. If that session is not you, tell your user. Once it has ended, this session can join again when its estafette server is started anew.";
 
-    /// What an agent reads of a name that no card here has, with the sentence on the names near it, empty where none is.
-    pub fn told_that_no_card_has(name: &str, near: &str) -> Value {
+    /// What an agent reads of a name that no member kept has, with the sentence on the names near it, empty where none is.
+    pub fn told_that_no_member_is_kept(name: &str, near: &str) -> Value {
         json!({
             "code": "name_unknown",
             "message": format!(
-                "No card here has the name `{name}`.{near} If {name} was a member before, tell your user, and do not join as {name}. If the name is new, call `join` again with `new: true`."
+                "No member named `{name}` is kept.{near} If {name} was a member before, tell your user, and do not join as {name}. If the name is new, call `join` again with `new: true`."
             )
         })
     }
@@ -592,8 +550,8 @@ pub mod tests {
     #[test]
     fn an_error_prints_its_message_alone_for_the_operator() {
         assert_eq!(
-            ErrorCode::NameInUse(KeySource::CardFile).to_string(),
-            "Another running session here has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name."
+            RefusedJoin::from(NameInUse::Here(KeySource::NotHanded)).to_string(),
+            "Another running session has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name."
         );
     }
 
@@ -601,7 +559,7 @@ pub mod tests {
     fn a_key_is_handed_in_point_1a_a_handed_key_in_use_is_told_with_the_way_to_be_somebody_else_and_no_other_name()
      {
         assert_renders(
-            &ErrorCode::NameInUse(KeySource::Handed),
+            &RefusedJoin::from(NameInUse::Here(KeySource::Handed)).into(),
             "name_in_use",
             "Another running session here has the key that this one was handed, so another name does not help. Do not end it yourself: tell your user, and if you are to be somebody else, ask to be started with `env -u ESTAFETTE_KEY` before the command. A session that died has already freed its key.",
         );
@@ -619,11 +577,11 @@ pub mod tests {
     fn member_wishes_decision_7_a_held_port_keeps_the_code_of_a_failed_join_and_names_the_port_and_both_ways_out()
      {
         let network: Handle = "acme".parse().unwrap();
-        let held = ErrorCode::OwnPortHeld {
-            network: network.clone(),
+        let held = Lack::Port(PortNotHad::HeldByAnother {
+            network: NetworkServed::Named(network.clone()),
             held: HeldPort(NonZeroU16::new(4242).unwrap()),
-        };
-        let failed_join = ErrorCode::NetworkUnopened {
+        });
+        let failed_join = Lack::OpenNetwork {
             doctor: doctor_of_the_default_cards(network.as_str()),
         };
 
@@ -637,16 +595,19 @@ pub mod tests {
     #[test]
     fn session_from_what_it_is_handed_decision_3_cards_out_of_reach_are_not_found_and_the_reason_is_told()
      {
-        let out_of_reach = ErrorCode::CardsOutOfReach(CardsKeptAway {
-            reason: "the reason".to_owned(),
-            in_the_way: InTheWay::TheOneNamed,
-            elsewhere: "go elsewhere".to_owned(),
+        let out_of_reach = RefusedJoin::from(NoMember::CardsOutOfReach {
+            name: "sara".parse().unwrap(),
+            kept_away: CardsKeptAway {
+                reason: "the reason".to_owned(),
+                in_the_way: Some(InTheWay::ClosedItself("/cards".into())),
+                elsewhere: "go elsewhere".to_owned(),
+            },
         });
 
         assert_eq!(out_of_reach.code(), "name_unknown");
         assert_eq!(
             out_of_reach.to_string(),
-            "the reason; make that directory if it is missing, and open it to the user of this session alone; or go elsewhere"
+            "No member named sara can be found or made until a person mends this: the reason; open /cards to the user of this session alone; or go elsewhere."
         );
     }
 
@@ -694,40 +655,6 @@ pub mod tests {
                 "Join first, with the name you were given.",
             ),
             (
-                ErrorCode::CardNameUnknown {
-                    name: "sara".parse().unwrap(),
-                    near: vec!["sarah".parse().unwrap(), "tara".parse().unwrap()],
-                },
-                "name_unknown",
-                "No card here has the name `sara`. Near it are: sarah, tara. If sara was a member before, tell your user, and do not join as sara. If the name is new, call `join` again with `new: true`.",
-            ),
-            (
-                ErrorCode::NameInUse(KeySource::CardFile),
-                "name_in_use",
-                "Another running session here has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name.",
-            ),
-            (
-                ErrorCode::CardInvalid {
-                    doctor: doctor_of_the_default_cards("acme"),
-                },
-                "card_invalid",
-                "A card's file here cannot be read, is damaged, or is for another network. `estafette doctor acme` in a shell names it.",
-            ),
-            (
-                ErrorCode::CardNotCreated {
-                    reason: "the reason alone".to_owned(),
-                },
-                "card_not_created",
-                "the reason alone",
-            ),
-            (
-                ErrorCode::SidecarInvalid {
-                    doctor: doctor_of_the_default_cards("acme"),
-                },
-                "sidecar_invalid",
-                "This card's key file is missing or cannot be used. `estafette doctor acme` in a shell names the file and the fault.",
-            ),
-            (
                 ErrorCode::NameUnknown,
                 "name_unknown",
                 "No member here has that name. `peers` tells who is here.",
@@ -746,13 +673,6 @@ pub mod tests {
                 ErrorCode::AnswerLost,
                 "unreachable",
                 "The connection to that member ended before it answered. It may or may not have the message. Ask before you send it again.",
-            ),
-            (
-                ErrorCode::NetworkUnopened {
-                    doctor: doctor_of_the_default_cards("acme"),
-                },
-                "unreachable",
-                "This session could not join the network acme. `estafette doctor acme` in a shell tells why (the installer puts it at `~/.local/bin/estafette`).",
             ),
             (
                 ErrorCode::Timeout,
@@ -782,6 +702,57 @@ pub mod tests {
         ];
         for (error, code, message) in expected {
             assert_renders(&error, code, message);
+        }
+    }
+
+    #[test]
+    fn every_refusal_of_a_join_renders_its_code_of_spec_3_10_with_its_message_of_member_wishes_decision_2()
+     {
+        let expected = [
+            (
+                RefusedJoin::from(NoMember::NameUnknown {
+                    name: "sara".parse().unwrap(),
+                    near: vec!["sarah".parse().unwrap(), "tara".parse().unwrap()],
+                }),
+                "name_unknown",
+                "No member named `sara` is kept. Near it are: sarah, tara. If sara was a member before, tell your user, and do not join as sara. If the name is new, call `join` again with `new: true`.",
+            ),
+            (
+                RefusedJoin::from(NameInUse::Here(KeySource::NotHanded)),
+                "name_in_use",
+                "Another running session has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name.",
+            ),
+            (
+                RefusedJoin::from(NoMember::CardInvalid {
+                    doctor: doctor_of_the_default_cards("acme"),
+                }),
+                "card_invalid",
+                "What is kept under that name cannot be used. Tell your user: `estafette doctor acme` names the fault.",
+            ),
+            (
+                RefusedJoin::from(NoMember::NotMade {
+                    reason: "the reason alone".to_owned(),
+                }),
+                "card_not_created",
+                "the reason alone",
+            ),
+            (
+                RefusedJoin::from(NoMember::SidecarInvalid {
+                    doctor: doctor_of_the_default_cards("acme"),
+                }),
+                "sidecar_invalid",
+                "What is kept under that name cannot be used. Tell your user: `estafette doctor acme` names the fault.",
+            ),
+            (
+                RefusedJoin::from(Lack::OpenNetwork {
+                    doctor: doctor_of_the_default_cards("acme"),
+                }),
+                "unreachable",
+                "This session could not join the network acme. Tell your user: `estafette doctor acme` tells why.",
+            ),
+        ];
+        for (refusal, code, message) in expected {
+            assert_renders(&refusal.into(), code, message);
         }
     }
 

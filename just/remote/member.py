@@ -26,11 +26,11 @@ def print_stamped(text):
 
 
 class McpSession:
-    """One `estafette mcp` process spoken to over its standard input and output."""
+    """One `estafette mcp` process beside a keeper, spoken to over its standard input and output."""
 
-    def __init__(self, binary, network):
+    def __init__(self, binary, keeper):
         self.process = subprocess.Popen(
-            [binary, "mcp", network], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+            [binary, "mcp", "--keeper", keeper], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
         )
         self.next_id = FIRST_TOOL_CALL_ID
 
@@ -70,9 +70,9 @@ class McpSession:
         return self.process.wait()
 
 
-def serve(binary, network, card, control_path):
+def serve(binary, keeper, card, control_path):
     """Claims the card, then answers each control connection's one tool call until SIGTERM or SIGINT stops the member cleanly."""
-    session = McpSession(binary, network)
+    session = McpSession(binary, keeper)
     session.initialize()
     print_stamped(json.dumps(session.call_tool("join", {"name": card})))
     for stop_signal in (signal.SIGTERM, signal.SIGINT):

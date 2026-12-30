@@ -1,6 +1,7 @@
 //! What a refusal shows of an argument that may hold a secret put there by a slip.
 
 use std::borrow::Cow;
+use std::ffi::OsString;
 use std::path::Path;
 
 use estafette_trace::holds_a_secret_line;
@@ -36,4 +37,32 @@ pub fn path_shown_in_a_refusal(path: &Path) -> Cow<'_, str> {
     } else {
         shown
     }
+}
+
+/// The refusal of a command line with every argument that may hold a secret left out of it, none when no argument may hold one.
+#[must_use]
+pub fn refusal_without_secrets(refusal: &str, arguments: &[OsString]) -> Option<String> {
+    let arguments: Vec<_> = arguments
+        .iter()
+        .map(|argument| argument.to_string_lossy())
+        .collect();
+    let mut quotable: Vec<&str> = arguments
+        .iter()
+        .flat_map(|argument| {
+            let parts = argument.split_once('=').map(<[&str; 2]>::from);
+            std::iter::once(&**argument).chain(parts.into_iter().flatten())
+        })
+        .filter(|text| may_hold_a_secret(text))
+        .collect();
+    if quotable.is_empty() {
+        return None;
+    }
+    quotable.sort_by_key(|text| std::cmp::Reverse(text.len()));
+    let shown = quotable.iter().fold(refusal.to_owned(), |shown, text| {
+        shown.replace(text, ARGUMENT_NOT_SHOWN)
+    });
+    if may_hold_a_secret(&shown) {
+        return Some(format!("error: {ARGUMENT_NOT_SHOWN}\n"));
+    }
+    Some(shown)
 }

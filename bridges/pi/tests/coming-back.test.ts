@@ -3,19 +3,21 @@ import { rename, unlink, writeFile } from "node:fs/promises";
 import { test, type TestContext } from "node:test";
 
 import { BEFORE_THE_DIGITS } from "./key-text.ts";
-import { DOES_AS_THE_STAND_IN, HELP_THAT_NAMES_NO_KEY, type JoinAnswer, Scene } from "./scene.ts";
+import { DOES_AS_THE_STAND_IN, HELP_OF_AN_OLDER_PROGRAM, type JoinAnswer, Scene } from "./scene.ts";
 import { StandInPi } from "./stand-in-pi.ts";
-import { TOLD_OF_ANOTHER_KEY, toldOfACardFilesConversation } from "./told-of-a-key.ts";
+import { TOLD_OF_ANOTHER_KEY, toldOfAConversationWithoutAHandedKey } from "./told-of-a-key.ts";
 
 const JOIN = "mcp__estafette__join";
 const BEN_KNOWN_AS_BEN_2 =
   '{"joined":"ben-2","note":"another ben is here, so the others know you as ben-2; join again as ben; this network names no host"}';
 
-/** The parameters the session's server is started with. */
-function serverParameters({ pi }: Scene): readonly string[] {
+/** The parameters the session's server is started with, less the keeper, which every start names. */
+function serverParameters({ pi, home }: Scene): readonly string[] {
   const server = pi.mcpServers.get("estafette");
   assert.ok(server !== undefined && "command" in server);
-  return server.args ?? [];
+  const [subcommand = "", option, keeper, ...member] = server.args ?? [];
+  assert.deepEqual([option, keeper], ["--keeper", `${home}/.local/bin/estafette-keeper`]);
+  return [subcommand, ...member];
 }
 
 /** Has the agent call `join` of a server started as the extension has pi start it, and gives the answer. */
@@ -147,7 +149,7 @@ for (const [what, ben, benAtTheStart] of [
 }
 
 for (const [ending, answer, isError] of [
-  ["was refused", '{"code":"name_unknown","message":"No card here is named ben."}', true],
+  ["was refused", '{"code":"name_unknown","message":"No member named ben is kept. If you were given ben and it is new, call `join` again with `new: true`."}', true],
   ["gives what is no answer of estafette's", "ben", false],
   ["gives no name", '{"code":"joined"}', false],
 ] as const) {
@@ -270,7 +272,7 @@ test("the server of a session that joined with a card is handed the name and the
   await scene.reload();
 
   const server = await scene.startServer();
-  assert.deepEqual(await server.tells("handed"), { name: "ben", card });
+  assert.deepEqual(await server.tells("handed"), { keeper: `${scene.home}/.local/bin/estafette-keeper`, name: "ben", card });
 });
 
 for (const [naming, call] of [
@@ -367,6 +369,15 @@ test("a kept card that is gone is left to the server: the extension says nothing
   assert.deepEqual(scene.pi.notices, []);
 });
 
+test("a name that an older version of the extension kept with a card comes back with that card", async (t) => {
+  const scene = await Scene.of(t);
+  scene.pi.api.appendEntry("estafette-name", { name: "ben", card: "/cards/ben.card.md", session: scene.pi.id });
+
+  await scene.startSession();
+
+  assert.deepEqual(serverParameters(scene), ["mcp", "--name", "ben", "--card", "/cards/ben.card.md"]);
+});
+
 test("a name that an older version of the extension kept without a card is taken as it is, and a card joins it later", async (t) => {
   const scene = await Scene.of(t);
   scene.pi.api.appendEntry("estafette-name", { name: "ben", session: scene.pi.id });
@@ -400,7 +411,7 @@ function bensCard({ home }: Scene): string {
 
 /** What the model reads of ben's card file's conversation while his card stands. */
 function toldOfBensCardFile(scene: Scene): string {
-  return toldOfACardFilesConversation("ben", bensCard(scene));
+  return toldOfAConversationWithoutAHandedKey("ben", bensCard(scene));
 }
 
 /** Ends the pi of the session and goes on with the session in one started with this key, or with none. */
@@ -504,7 +515,7 @@ test("a join by the card that the second form names brings name and card back wi
 
 test("a session kept from its server by an older program is ben's again over two /new, once a newer one is installed and it is reloaded", async (t) => {
   const scene = await bensSession(t, BENS_KEY);
-  await scene.estafetteDoes(DOES_AS_THE_STAND_IN, HELP_THAT_NAMES_NO_KEY);
+  await scene.estafetteDoes(DOES_AS_THE_STAND_IN, HELP_OF_AN_OLDER_PROGRAM);
   await scene.reload();
   await scene.replaceSession("new");
   await scene.replaceSession("new");
@@ -522,7 +533,7 @@ test("a card kept for a conversation is not named to the model once its file is 
 
   await takeUpWith(scene, ANNAS_KEY);
 
-  assert.ok(await isTold(scene, toldOfACardFilesConversation("ben")));
+  assert.ok(await isTold(scene, toldOfAConversationWithoutAHandedKey("ben")));
 });
 
 test("a name that an older version of the extension kept is not given to a handed key", async (t) => {
@@ -533,7 +544,7 @@ test("a name that an older version of the extension kept is not given to a hande
   await scene.startSession();
 
   assert.deepEqual(serverParameters(scene), ["mcp"]);
-  assert.ok(await isTold(scene, toldOfACardFilesConversation("ben")));
+  assert.ok(await isTold(scene, toldOfAConversationWithoutAHandedKey("ben")));
 });
 
 test("a member that an older version of the extension left as it was updated in a running pi goes on over /new", async (t) => {

@@ -10,6 +10,7 @@ use estafette::cli::cards::{
 use estafette::dirs::{DirectoryFilesystem, FileTextReader, OperatingSystemFilesystem};
 use estafette::event::{ExitStatus, ProcessEvent, write_run_record};
 use estafette::handle::HandleError;
+use estafette::program::{Program, ToldByAProgram};
 use estafette::sidecar::SEED_BYTES;
 use estafette_trace::Variable;
 use iroh::SecretKey;
@@ -57,7 +58,10 @@ fn run_reporting_failure(
         Err(failure) => {
             drop(write_run_record(
                 stderr,
-                &ProcessEvent::CommandFailed(Box::new(failure)).into(),
+                &ProcessEvent::CommandFailed(Box::new(io::Error::other(
+                    failure.told_by(Program::Estafette).to_string(),
+                )))
+                .into(),
             ));
             ExitStatus::Failure
         }

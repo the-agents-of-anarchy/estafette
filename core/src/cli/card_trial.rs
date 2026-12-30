@@ -63,7 +63,7 @@ fn take_away(
     let files = [&place.card_file, &place.key_file]
         .map(|file| (file.as_path(), filesystem.remove_file_if_present(file)));
     let directories_made = place
-        .cards
+        .cards()
         .made_at
         .ancestors()
         .take_while(|directory| {
@@ -79,7 +79,7 @@ fn take_away(
         return Ok(());
     }
     Err(CardFailure::CardUnwritable {
-        directory: place.cards.named.clone(),
+        directory: place.cards().named.clone(),
         source: left_behind.into_iter().fold(
             io::Error::other(CARD_MADE_ON_TRIAL),
             |told, (path, failure)| with_cleanup_outcome(told, path, Err(failure)),
@@ -131,6 +131,7 @@ mod tests {
     use super::*;
     use crate::dirs::scratch::{ScratchDirectory, scratch_directory, scratch_environment};
     use crate::dirs::{CardsDirectoryOverride, DirectoryFilesystem, OperatingSystemFilesystem};
+    use crate::program::{Program, ToldByAProgram};
 
     const NETWORK: &str = "local";
     const SEED: u8 = 7;
@@ -223,7 +224,7 @@ mod tests {
         assert!(!kept.is_empty(), "no removal was refused");
         [
             answer.map_or_else(
-                |failure| failure.to_string(),
+                |failure| failure.told_by(Program::Estafette).to_string(),
                 |()| "a card can be made".to_owned(),
             ),
             format!(

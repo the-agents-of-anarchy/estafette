@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::env::VarError;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::ffi::OsStringExt;
@@ -15,6 +15,7 @@ use estafette::dirs::{
     CardsDirectoryOverride, Directories, DirectoryFilesystem, OperatingSystemFilesystem,
     TraceDirectory, trace_file_of,
 };
+use estafette::keeper::KEEPER_FLAG;
 use estafette::keys::parse_public_key;
 use estafette_private_entry::write_atomically;
 use iroh::EndpointId;
@@ -41,6 +42,7 @@ use owned_process::{END_FAILED_EXTENSION, EndMarks, FailedEnd, OwnedProcess};
 use recipe_run::succeeded;
 
 use crate::member_events::MemberEvents;
+use crate::real_keeper::real_keeper;
 
 /// The binary under test.
 pub const BINARY: &str = env!("CARGO_BIN_EXE_estafette");
@@ -57,7 +59,7 @@ const DATA_HOME_VARIABLE: &str = "XDG_DATA_HOME";
 /// The base directory variable for runtime files (spec 3.3).
 const RUNTIME_DIRECTORY_VARIABLE: &str = "XDG_RUNTIME_DIR";
 /// The variable naming the directory a member finds the machine's cards under, so a member may keep a data directory of its own (spec:534).
-const CARDS_DIRECTORY_VARIABLE: &str = "ESTAFETTE_CARDS_DIR";
+pub const CARDS_DIRECTORY_VARIABLE: &str = "ESTAFETTE_CARDS_DIR";
 /// The search path the binary finds `ps` on.
 const SEARCH_PATH_VARIABLE: &str = "PATH";
 /// The configuration directory under a scratch root.
@@ -166,10 +168,20 @@ enum KeptAs {
     Evidence,
 }
 
-/// A card the binary created: the name a member joins under and the node id its key gives.
+/// A card kept on a machine: the name a member joins under and the node id its key gives.
 pub struct Card {
     pub name: String,
     pub id: EndpointId,
+}
+
+impl Card {
+    /// The card of the name whose public key a command printed.
+    pub fn of_printed_key(name: &str, printed_key: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            id: parse_public_key(printed_key.trim_end()).unwrap(),
+        }
+    }
 }
 
 impl KeptFilesPolicy {
@@ -367,6 +379,19 @@ fn limited_to_files_of(blocks: u32, command: &Command) -> Command {
     limited
 }
 
+/// What the command printed that ran to its end, which must be a success.
+#[track_caller]
+pub fn printed_by(command: &mut Command) -> String {
+    let output = command.output_within(COMMAND_ENDS_WITHIN).unwrap();
+    assert!(output.status.success(), "{command:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// The arguments by which the binary asks the keeper for its network and its key.
+pub fn asking(keeper: &Path) -> [&str; 2] {
+    [KEEPER_FLAG, keeper.to_str().unwrap()]
+}
+
 impl ScratchMachine {
     /// An empty scratch root named for the test and the machine, for the network of that name, its members' run records kept as the test asks.
     pub fn fresh(test_tag: &str, network: &str, kept_files_policy: &KeptFilesPolicy) -> Self {
@@ -407,9 +432,9 @@ impl ScratchMachine {
         self.directories().inbox_socket_file(process_id)
     }
 
-    /// The binary with this machine's environment alone.
-    pub fn command(&self) -> Command {
-        let mut command = Command::new(BINARY);
+    /// The program with this machine's environment alone.
+    fn command_of(&self, program: impl AsRef<OsStr>) -> Command {
+        let mut command = Command::new(program);
         command
             .env_clear()
             .envs(environment(&self.root))
@@ -417,29 +442,24 @@ impl ScratchMachine {
         command
     }
 
-    /// Runs the binary to completion on this machine, requiring success, and returns what it printed.
-    pub fn run(&self, arguments: &[&str]) -> String {
-        let output = self
-            .command()
-            .args(arguments)
-            .output_within(COMMAND_ENDS_WITHIN)
-            .unwrap();
-        assert!(output.status.success(), "{arguments:?}: {output:?}");
-        String::from_utf8(output.stdout).unwrap()
+    /// The binary with this machine's environment alone.
+    pub fn command(&self) -> Command {
+        self.command_of(BINARY)
     }
 
-    /// Creates a card of the name by the binary's own command.
+    /// The keeper of this machine's files with this machine's environment alone.
+    pub fn keeper_command(&self) -> Command {
+        self.command_of(real_keeper())
+    }
+
+    /// Has the keeper of this machine's files do what a person types to it, requiring success, and returns what it printed.
+    pub fn type_to_the_keeper(&self, words: &[&str]) -> String {
+        printed_by(self.keeper_command().args(words))
+    }
+
+    /// Creates a card of the name as a person types it to the keeper.
     pub fn create_card(&self, name: &str) -> Card {
-        self.create_card_with(name, &[])
-    }
-
-    /// Creates a card of the name as `create_card` does, the flags given after it.
-    pub fn create_card_with(&self, name: &str, flags: &[&str]) -> Card {
-        let printed_key = self.run(&[&["create-card", self.network(), name], flags].concat());
-        Card {
-            name: name.to_owned(),
-            id: parse_public_key(printed_key.trim_end()).unwrap(),
-        }
+        Card::of_printed_key(name, &self.type_to_the_keeper(&["create", name]))
     }
 
     /// How many MCP servers this machine has started, which is also the number of the next one.
@@ -476,14 +496,14 @@ impl ScratchMachine {
             .path()
     }
 
-    /// Starts the binary's MCP server for this machine's network as the next member, the flags given after the network's name, with the reader of the events it records in its own trace directory, made before the start so nothing can fail between the start and the return.
-    pub fn spawn_recorded_mcp_server(&self, flags: &[&str]) -> (OwnedProcess, MemberEvents) {
+    /// Starts the binary's MCP server with the arguments after `mcp` as the next member, with the reader of the events it records in its own trace directory, made before the start so nothing can fail between the start and the return.
+    pub fn spawn_recorded_mcp_server(&self, arguments: &[&str]) -> (OwnedProcess, MemberEvents) {
         let number = self.members_started();
         let events = MemberEvents::new(
             &format!("{MEMBER_LABEL} {number}"),
             &self.traces_directory_of_member(number),
         );
-        (self.spawn_mcp_server_with(flags), events)
+        (self.spawn_mcp_server_with(arguments), events)
     }
 
     /// The binary with the environment of the member of that number: the machine's, but a data directory of its own and the machine's cards.
@@ -496,13 +516,13 @@ impl ScratchMachine {
         command
     }
 
-    /// Starts the binary's MCP server for the network with its standard input and output piped, its run record written to a file of the scratch root numbered for the server, its directories made as the binary makes them, private, and then a trace directory of its own made ready, owned from its spawn.
+    /// Starts the binary's MCP server beside the keeper of this machine's files with its standard input and output piped, its run record written to a file of the scratch root numbered for the server, its directories made as the binary makes them, private, and then a trace directory of its own made ready, owned from its spawn.
     pub fn spawn_mcp_server(&self) -> OwnedProcess {
-        self.spawn_mcp_server_with(&[])
+        self.spawn_mcp_server_with(&asking(&real_keeper()))
     }
 
-    /// Starts the binary's MCP server as `spawn_mcp_server` does, the flags given after the network's name.
-    fn spawn_mcp_server_with(&self, flags: &[&str]) -> OwnedProcess {
+    /// Starts the binary's MCP server as `spawn_mcp_server` does, with the arguments after `mcp`.
+    fn spawn_mcp_server_with(&self, arguments: &[&str]) -> OwnedProcess {
         let started = self.members_started();
         self.servers_started.set(started.checked_add(1).unwrap());
         let environment = self.member_environment(started);
@@ -521,7 +541,7 @@ impl ScratchMachine {
         )))
         .unwrap();
         let mut command = self.member_command(started);
-        command.args(["mcp", &self.network]).args(flags);
+        command.arg("mcp").args(arguments);
         if let Some(blocks) = self.blocks_of_a_members_file.get() {
             command = limited_to_files_of(blocks, &command);
         }

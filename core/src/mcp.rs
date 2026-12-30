@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use iroh::{RelayUrl, SecretKey};
+use iroh::RelayUrl;
 use jiff::tz::TimeZone;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -29,31 +29,30 @@ use tokio::time::Instant;
 use crate::argument_shown::shown_in_a_refusal;
 use crate::card::{DESCRIPTION_FIELD, PublicMapping};
 use crate::card_files::{CardFiles, MemberCard};
-use crate::clock::{MonotonicClock, MonotonicTime, before_deadline, later_by};
+use crate::clock::{MonotonicClock, MonotonicTime, before_deadline, later_by, paused_for};
 use crate::config::{NetworkConfig, host_relay_url};
-use crate::crypto::GateKey;
 use crate::errors::{
     ASK_BEFORE_SENDING_AGAIN, DoctorCommand, ErrorCode, NOTHING_WAS_SENT, NoHostAnswers,
     PortNotLetGo,
 };
 use crate::event::{ClaimFailure, Event, InboxEvent, ProcessEvent, RunRecord, StateEvent};
 use crate::file_to_send::{FileFault, FileNotSent, FileToSend};
-use crate::handle::{AnnouncedHandle, Handle, LocalHandle, MAX_LOCAL_LENGTH};
+use crate::handle::{Handle, LocalHandle, MAX_LOCAL_LENGTH};
 use crate::inbox::reading::{InboxReading, ReadingPlace};
-use crate::join_at_start::{ASKS_FOR_A_NAME_FOR, JoinAtStart, Overruled};
+use crate::inbox::socket::InboxSocket;
+use crate::join_at_start::{ASKS_FOR_A_NAME_FOR, MayPass, Overruled, StandingBeforeAJoin};
 use crate::local_time::local_time_text;
-use crate::net::endpoint::{
-    BoundEndpoint, CounterSnapshot, EndpointBinding, LocationKind, SnapshotMoment,
-};
+use crate::net::endpoint::{BoundEndpoint, CounterSnapshot, LocationKind, SnapshotMoment};
 use crate::net::placement::{EndpointNotBound, HeldPort};
 use crate::node::{
-    BroadcastResult, DEPARTURE_WAIT, Delivery, Exit, Identity, Network, Node, NodeEffects, Session,
-    ShutdownSignal, Undelivered, forward_standard_input, snapshot_due_after,
+    BroadcastResult, DEPARTURE_WAIT, Delivery, Exit, Identity, MembersHere, Network, Node,
+    NodeEffects, Session, ShutdownSignal, Undelivered, forward_standard_input, snapshot_due_after,
 };
 use crate::note::{Note, Notes};
 use crate::peers::{MetMember, Peer, Status};
-use crate::session_keys::{KeyAsked, KeyLocks, KeyToTake, MemberToJoin, SessionKeys, TakenKey};
-use crate::session_start::{SessionNetwork, SessionStart};
+use crate::refused_join::{Got, Lack, NoMember, RefusedJoin};
+use crate::session_keys::{KeyAsked, KeyLocks, KeyToTake, MemberToJoin, TakenKey, WayToAName};
+use crate::session_start::{KeptOut, NetworkToJoin, SessionNetwork, SessionStart};
 use crate::shown_card::{
     CARD_FIELD, CardOfAMember, CardRefused, LinkedCard, TimeZoneNow, WRITTEN_FIELD,
 };
@@ -88,7 +87,7 @@ const SCHEMA_BOOLEAN_TYPE: &str = "boolean";
 /// The JSON Schema type of a whole-number argument.
 const SCHEMA_INTEGER_TYPE: &str = "integer";
 /// The argument carrying the name a session joins under, or that of the member it asks about, spec/five-tools.md decisions 8 and 9.
-const NAME_ARGUMENT: &str = "name";
+pub const NAME_ARGUMENT: &str = "name";
 /// The argument by which a session asks for the members it met that are not here.
 const AWAY_ARGUMENT: &str = "away";
 /// What is told of a call of `peers` that names one member and asks for all who are away.
@@ -113,16 +112,13 @@ const NO_PATH_YET: &str = "none yet";
 /// What stands between the first line of a card and what follows it.
 const LINE_BREAK: &str = "\n";
 
-/// Binds the node's endpoint under the card key, the gate key and the relays of the known hosts, as the composition root binds it.
-pub type BindEndpoint =
-    Arc<dyn Fn(SecretKey, GateKey, Vec<RelayUrl>, MonotonicClock) -> EndpointBinding + Send + Sync>;
+/// How long a join at the start waits before it asks again for what the keeper did not hand over: chosen, not measured, so that a name let go is taken well within a second.
+const KEEPER_ASKED_AGAIN_AFTER: Duration = Duration::from_millis(100);
 
 /// The side effects the server runs on, initialized by the composition root.
 pub struct ServerEffects {
-    /// The node's own side effects, handed to the node at the join and used by the server to write its own events through `node.report`.
+    /// The node's own side effects, handed to the node at the join, and used by the server to write its own events through `node.report`.
     pub node: NodeEffects,
-    /// Binds the node's endpoint at the join.
-    pub bind_endpoint: BindEndpoint,
     /// The locks by which a key has one session on this machine.
     pub key_locks: KeyLocks,
     /// The zone this machine tells its time in now.
@@ -137,13 +133,65 @@ pub async fn serve(
     start: SessionStart,
     effects: ServerEffects,
 ) -> Exit {
-    let session = Arc::new(Session::new(
-        Arc::clone(&effects.node.report),
-        Arc::clone(&effects.node.monotonic),
-    ));
+    let report = Arc::clone(&effects.node.report);
+    let monotonic = Arc::clone(&effects.node.monotonic);
+    let session = Arc::new(Session::new(Arc::clone(&report), Arc::clone(&monotonic)));
+    let name = start.name.clone();
+    let server = Arc::new(Server::new(Arc::clone(&session), start, effects));
+    let joining = name.map(|name| tokio::spawn(Arc::clone(&server).join_at_start(name)));
+    let tools = Tools::OfASession(server);
+    let exit = serve_until_the_end(
+        (standard_input, standard_output),
+        signals,
+        &session,
+        ToolServer { tools, report },
+        monotonic,
+    )
+    .await;
+    if let Some(joining) = joining {
+        joining.abort();
+    }
+    exit
+}
+
+/// Serves the six tools over the standard streams until the end of standard input or a signal to a session that a cause keeps out for as long as this process runs, which they answer, beside its inbox socket where one could be made.
+pub async fn serve_a_session_kept_out(
+    standard_input: impl AsyncRead + Unpin + Send + 'static,
+    standard_output: impl AsyncWrite + Unpin + Send + 'static,
+    signals: mpsc::UnboundedReceiver<ShutdownSignal>,
+    kept_out: SessionKeptOut,
+    inbox: Option<Arc<InboxSocket>>,
+    monotonic: MonotonicClock,
+) -> Exit {
+    let report = Arc::clone(&kept_out.report);
+    let session = Session::new(Arc::clone(&report), Arc::clone(&monotonic));
+    let tools = Tools::OfNoSession(kept_out);
+    let exit = serve_until_the_end(
+        (standard_input, standard_output),
+        signals,
+        &Arc::new(session),
+        ToolServer { tools, report },
+        monotonic,
+    )
+    .await;
+    drop(inbox);
+    exit
+}
+
+/// Has the server answer over the standard streams until the session ends, then says how it ended.
+async fn serve_until_the_end(
+    (standard_input, standard_output): (
+        impl AsyncRead + Unpin + Send + 'static,
+        impl AsyncWrite + Unpin + Send + 'static,
+    ),
+    signals: mpsc::UnboundedReceiver<ShutdownSignal>,
+    session: &Arc<Session>,
+    server: ToolServer,
+    monotonic: MonotonicClock,
+) -> Exit {
     let (server_input, forwarded_input) = tokio::io::simplex(SERVER_INPUT_BUFFER_BYTES);
     let (input_ended, end_of_input) = oneshot::channel();
-    let reporting = Arc::clone(&effects.node.report);
+    let reporting = Arc::clone(&server.report);
     let forwarding = tokio::spawn(forward_standard_input(
         standard_input,
         forwarded_input,
@@ -151,29 +199,17 @@ pub async fn serve(
         move |failure| reporting(InboxEvent::StandardInputFailed(failure).into()),
     ));
     let recording = tokio::spawn(record_while_unclaimed(
-        Arc::clone(&session),
-        Arc::clone(&effects.node.monotonic),
-        Arc::clone(&effects.node.report),
+        Arc::clone(session),
+        monotonic,
+        Arc::clone(&server.report),
     ));
-    let report = Arc::clone(&effects.node.report);
-    let name = start.name.clone();
-    let tools = Arc::new(Server::new(Arc::clone(&session), start, effects));
-    let joining = name.map(|name| tokio::spawn(Arc::clone(&tools).join_at_start(name)));
-    let answering = tokio::spawn(answer_until_closed(
-        tools,
-        report,
-        server_input,
-        standard_output,
-    ));
+    let answering = tokio::spawn(answer_until_closed(server, server_input, standard_output));
     let exit = session
         .run_until_exit(end_of_input, signals, DEPARTURE_WAIT)
         .await;
     forwarding.abort();
     recording.abort();
     answering.abort();
-    if let Some(joining) = joining {
-        joining.abort();
-    }
     exit
 }
 
@@ -197,11 +233,11 @@ async fn record_while_unclaimed(
 
 /// Answers MCP requests from the input on the output until the client closes the input, recording a failed handshake or a failed answering task.
 async fn answer_until_closed(
-    server: Arc<Server>,
-    report: RunRecord,
+    server: ToolServer,
     input: impl AsyncRead + Unpin + Send + 'static,
     output: impl AsyncWrite + Unpin + Send + 'static,
 ) {
+    let report = Arc::clone(&server.report);
     match serve_server(server, (input, output)).await {
         Ok(running) => {
             if let Ok(QuitReason::JoinError(failure)) | Err(failure) = running.waiting().await {
@@ -212,11 +248,165 @@ async fn answer_until_closed(
     }
 }
 
-/// The handler of the six tools for the one session of this process.
+/// The handler of the MCP requests of this process.
+struct ToolServer {
+    tools: Tools,
+    report: RunRecord,
+}
+
+/// What answers the six tools.
+enum Tools {
+    /// The one session of this process, which joins as its agent or its start calls for it.
+    OfASession(Arc<Server>),
+    /// What keeps every session out for as long as this process runs.
+    OfNoSession(SessionKeptOut),
+}
+
+impl ToolServer {
+    /// The one text that answers the call, recorded with its outcome.
+    async fn answered(
+        &self,
+        request: CallToolRequestParams,
+    ) -> Result<CallToolResult, serde_json::Error> {
+        let tool = ToolName::named(&request.name);
+        let outcome = self.tools.answer(tool, request).await;
+        let failure = match &outcome {
+            Ok(answer) => answer.failure(),
+            Err(failure) => Some(failure),
+        };
+        (self.report)(InboxEvent::tool_answered(tool, failure.cloned()).into());
+        tool_result(&outcome, failure.is_some())
+    }
+}
+
+impl Tools {
+    /// The answer of the tool, `bad_request` for a name no tool has.
+    async fn answer(
+        &self,
+        tool: Option<ToolName>,
+        request: CallToolRequestParams,
+    ) -> Result<Answer, ErrorCode> {
+        let tool = tool.ok_or_else(|| no_such_tool(&request.name))?;
+        let arguments = request.arguments.unwrap_or_default();
+        match self {
+            Self::OfASession(server) => server.answer_unless_superseded(tool, arguments).await,
+            Self::OfNoSession(kept_out) => Err(kept_out.refusal_of(tool, arguments)),
+        }
+    }
+
+    /// What an agent that was given no name does to have one.
+    fn way_to_a_name(&self) -> WayToAName {
+        match self {
+            Self::OfASession(server) => server.start.keys.way_to_a_name(),
+            Self::OfNoSession(kept_out) => kept_out.way_to_a_name,
+        }
+    }
+}
+
+/// A session that a cause keeps out for as long as this process runs, judged once.
+pub struct SessionKeptOut {
+    cause: KeptOut,
+    was_met_by_a_join: AtomicBool,
+    way_to_a_name: WayToAName,
+    report: RunRecord,
+}
+
+impl SessionKeptOut {
+    /// The session kept out by the cause, whose join at the start is refused by it where the server was given a name.
+    #[must_use]
+    pub fn by(
+        cause: KeptOut,
+        name: Option<Handle>,
+        way_to_a_name: WayToAName,
+        report: RunRecord,
+    ) -> Self {
+        let was_met_by_a_join = AtomicBool::new(name.is_some());
+        if let Some(name) = name {
+            report(
+                ProcessEvent::JoinAtStartRefused {
+                    name,
+                    code: told_that_it_is_kept_out(&cause),
+                }
+                .into(),
+            );
+        }
+        Self {
+            cause,
+            was_met_by_a_join,
+            way_to_a_name,
+            report,
+        }
+    }
+
+    /// Why the tool does nothing: its own arguments, or the cause, which a call of `join` meets and every other call is told once one has.
+    fn refusal_of(&self, tool: ToolName, arguments: JsonObject) -> ErrorCode {
+        match Call::of(tool, arguments) {
+            Err(refusal) => refusal,
+            Ok(Call::Join(input)) => match handle_given_as(NAME_ARGUMENT, &input.name) {
+                Err(refusal) => refusal,
+                Ok(_name) => {
+                    let refusal = told_that_it_is_kept_out(&self.cause);
+                    self.was_met_by_a_join.store(true, Ordering::SeqCst);
+                    (self.report)(
+                        ProcessEvent::ClaimRefused {
+                            code: refusal.clone(),
+                        }
+                        .into(),
+                    );
+                    refusal
+                }
+            },
+            Ok(
+                Call::Peers(_)
+                | Call::Send(_)
+                | Call::Broadcast(_)
+                | Call::SendFile(_)
+                | Call::Inbox(_),
+            ) => {
+                if self.was_met_by_a_join.load(Ordering::SeqCst) {
+                    told_that_it_is_kept_out(&self.cause)
+                } else {
+                    ErrorCode::NotJoined
+                }
+            }
+        }
+    }
+}
+
+/// What a session is told that the cause keeps out.
+fn told_that_it_is_kept_out(cause: &KeptOut) -> ErrorCode {
+    RefusedJoin::from(cause.clone()).into()
+}
+
+/// A call of a tool whose arguments match its inputs.
+enum Call {
+    Join(JoinInput),
+    Peers(PeersAsked),
+    Send(SendInput),
+    Broadcast(BroadcastInput),
+    SendFile(SendFileInput),
+    Inbox(InboxInput),
+}
+
+impl Call {
+    /// The call of the tool with the arguments, `bad_request` where they do not match its inputs.
+    fn of(tool: ToolName, arguments: JsonObject) -> Result<Self, ErrorCode> {
+        Ok(match tool {
+            ToolName::Join => Self::Join(input_of(tool, arguments)?),
+            ToolName::Peers => Self::Peers(PeersAsked::by(input_of(tool, arguments)?)?),
+            ToolName::Send => Self::Send(input_of(tool, arguments)?),
+            ToolName::Broadcast => Self::Broadcast(input_of(tool, arguments)?),
+            ToolName::SendFile => Self::SendFile(input_of(tool, arguments)?),
+            ToolName::Inbox => Self::Inbox(input_of(tool, arguments)?),
+        })
+    }
+}
+
+/// The six tools for the one session of this process.
 struct Server {
     session: Arc<Session>,
     join_gate: tokio::sync::Mutex<()>,
-    join_at_start: JoinAtStart,
+    standing: StandingBeforeAJoin,
     is_letting_an_endpoint_go: Arc<AtomicBool>,
     start: SessionStart,
     reading_place: ReadingPlace,
@@ -229,7 +419,7 @@ impl Server {
         Self {
             session,
             join_gate: tokio::sync::Mutex::const_new(()),
-            join_at_start: JoinAtStart::under(start.name.clone()),
+            standing: StandingBeforeAJoin::under(start.name.clone()),
             is_letting_an_endpoint_go: Arc::default(),
             start,
             reading_place: ReadingPlace::default(),
@@ -237,33 +427,15 @@ impl Server {
         }
     }
 
-    /// The one text that answers the call, recorded with its outcome.
-    async fn answered(
-        &self,
-        request: CallToolRequestParams,
-    ) -> Result<CallToolResult, serde_json::Error> {
-        let tool = ToolName::named(&request.name);
-        let outcome = self.answer_unless_superseded(tool, request).await;
-        let failure = match &outcome {
-            Ok(answer) => answer.failure(),
-            Err(failure) => Some(failure),
-        };
-        (self.effects.node.report)(InboxEvent::tool_answered(tool, failure.cloned()).into());
-        tool_result(&outcome, failure.is_some())
-    }
-
-    /// The answer of the tool, refused before it looks at anything where this session is superseded, and after it where that came about meanwhile and the answer does not tell how a message ended; `bad_request` for a name no tool has.
+    /// The answer of the tool, refused before it looks at anything where this session is superseded, and after it where that came about meanwhile and the answer does not tell how a message ended.
     async fn answer_unless_superseded(
         &self,
-        tool: Option<ToolName>,
-        request: CallToolRequestParams,
+        tool: ToolName,
+        arguments: JsonObject,
     ) -> Result<Answer, ErrorCode> {
-        let tool = tool.ok_or_else(|| no_such_tool(&request.name))?;
         self.refuse_once_superseded(tool)?;
         self.session.look_at_card().await;
-        let outcome = self
-            .answer(tool, request.arguments.unwrap_or_default())
-            .await;
+        let outcome = self.answer(tool, arguments).await;
         if !outcome
             .as_ref()
             .is_ok_and(Answer::tells_how_a_message_ended)
@@ -285,14 +457,13 @@ impl Server {
 
     /// The answer of the tool called with the arguments, or the error code it fails with.
     async fn answer(&self, tool: ToolName, arguments: JsonObject) -> Result<Answer, ErrorCode> {
-        let result = match tool {
-            ToolName::Join => self.join(input_of(tool, arguments)?).await,
-            ToolName::Peers => self.peers(input_of(tool, arguments)?).await,
-            ToolName::Send => self.send(input_of(tool, arguments)?).await,
-            ToolName::Broadcast => self.broadcast(input_of(tool, arguments)?).await,
-            ToolName::SendFile => self.send_file(input_of(tool, arguments)?).await,
-            ToolName::Inbox => {
-                let InboxInput { last } = input_of(tool, arguments)?;
+        let result = match Call::of(tool, arguments)? {
+            Call::Join(input) => self.join(input).await,
+            Call::Peers(asked) => self.peers(asked).await,
+            Call::Send(input) => self.send(input).await,
+            Call::Broadcast(input) => self.broadcast(input).await,
+            Call::SendFile(input) => self.send_file(input).await,
+            Call::Inbox(InboxInput { last }) => {
                 return self.inbox(last).await.map(Answer::Inbox);
             }
         }?;
@@ -303,9 +474,8 @@ impl Server {
         }))
     }
 
-    /// Who is here, who was met and is away, or all this session knows of the one member the input names.
-    async fn peers(&self, input: PeersInput) -> Result<NotedResult, ErrorCode> {
-        let asked = PeersAsked::by(input)?;
+    /// Who is here, who was met and is away, or all this session knows of the one member asked about.
+    async fn peers(&self, asked: PeersAsked) -> Result<NotedResult, ErrorCode> {
         let node = self.joined_node().await?;
         match asked {
             PeersAsked::WhoIsHere => Ok(members_here(
@@ -419,24 +589,17 @@ impl Server {
             | ErrorCode::AnswerUnreadable
             | ErrorCode::NotJoined
             | ErrorCode::StillJoining { .. }
+            | ErrorCode::JoiningAgain { .. }
             | ErrorCode::NameStillInUse { .. }
+            | ErrorCode::KeeperStillFails { .. }
             | ErrorCode::NotJoinedAtStart { .. }
-            | ErrorCode::CardNameUnknown { .. }
-            | ErrorCode::CardsOutOfReach(_)
-            | ErrorCode::NameInUse(_)
-            | ErrorCode::KeyLockNotMade(_)
-            | ErrorCode::CardInvalid { .. }
-            | ErrorCode::CardNotCreated { .. }
-            | ErrorCode::SidecarInvalid { .. }
+            | ErrorCode::JoinRefused(_)
             | ErrorCode::MemberUnknown
             | ErrorCode::OwnName
             | ErrorCode::SentToOneself
             | ErrorCode::NoHostAnswers(_)
             | ErrorCode::NobodyNamed
             | ErrorCode::MemberLeft
-            | ErrorCode::NetworkUnopened { .. }
-            | ErrorCode::OwnPortHeld { .. }
-            | ErrorCode::OwnPortNotLetGo { .. }
             | ErrorCode::SessionEnding
             | ErrorCode::SendEndedByTheStop
             | ErrorCode::FileNotSent(_)
@@ -453,10 +616,11 @@ impl Server {
 
     /// What is told of a network that names a host while none answers and this session has met no member since its start, none in every other state.
     fn no_host_answers(&self, node: &Node) -> Option<NoHostAnswers> {
-        (!self.start.network.config.hosts.is_empty() && node.has_met_nobody_and_no_host_answers())
-            .then(|| NoHostAnswers {
+        (!node.keeps_to_this_machine() && node.has_met_nobody_and_no_host_answers()).then(|| {
+            NoHostAnswers {
                 doctor: self.doctor_command(),
-            })
+            }
+        })
     }
 
     /// Sends the message once to each member the input names, and tells whom it reached, whom it did not by cause, and whom nobody can know of.
@@ -498,13 +662,11 @@ impl Server {
         ))
     }
 
-    /// The node this session has joined with, for every tool but `join`, awaiting the join at the start and telling the first that asks why it was refused.
+    /// The node this session has joined with, for every tool but `join`, awaiting the join at the start and telling what the last join was refused for.
     async fn joined_node(&self) -> Result<Arc<Node>, ErrorCode> {
         match self.session.node() {
             Err(ErrorCode::NotJoined) => {
-                self.join_at_start
-                    .awaited(&*self.effects.node.monotonic)
-                    .await?;
+                self.standing.awaited(&*self.effects.node.monotonic).await?;
                 self.session.node()
             }
             joined_or_ending => joined_or_ending,
@@ -518,7 +680,7 @@ impl Server {
             .map_err(|refusal| self.recorded(refusal))
     }
 
-    /// The answer of a join that the agent calls for, refused for its own words before it touches the join at the start, whose end a join of the same name shares and a join of another brings about.
+    /// The answer of a join that the agent calls for, refused for its own words before it touches the join at the start, whose end a join of the same name shares and a join of another brings about; what it is refused for past its words stands for every later call.
     async fn joined_by_a_call(&self, input: JoinInput) -> Result<NotedResult, JoinRefusal> {
         let name = self.name_to_join_under(&input.name)?;
         let linked = match input.card {
@@ -530,9 +692,11 @@ impl Server {
         } else {
             self.start.keys.of_a_kept_member()
         };
-        if self.join_at_start.is_under_way_under(&name) {
+        if asked.is_made_as_it_is_taken() {
+            self.standing.make_way().await;
+        } else if self.standing.is_under_way_under(&name) {
             member_to_join_as(&name, asked)?;
-            self.join_at_start.shared_end().await?;
+            self.standing.shared_end().await?;
         }
         let _one_call_at_a_time = self.join_gate.lock().await;
         match self.session.node() {
@@ -541,71 +705,126 @@ impl Server {
                 if let Some(linked) = linked {
                     node.show_card(linked);
                 }
-                self.join_at_start.settle();
+                self.standing.settle();
                 Ok(self.answer_of_a_join(&name, &node))
             }
-            Err(ErrorCode::NotJoined) => {
-                let member = member_to_join_as(&name, asked)?;
-                let key = self.key_taken_of(&member).await?;
-                self.join_at_start.make_way().await;
-                self.refuse_a_second_name(&name)?;
-                let linked = match linked {
-                    Some(linked) => Some(linked),
-                    None => self.card_of_the_start(&name).await,
-                };
-                let Ok(node) = self
-                    .joined_with(member, linked, key, pending::<Infallible>())
-                    .await?;
-                Ok(self.answer_of_a_join(&name, &node))
-            }
+            Err(ErrorCode::NotJoined) => match self.joined_as(&name, asked, linked).await {
+                Ok(node) => {
+                    self.standing.settle();
+                    Ok(self.answer_of_a_join(&name, &node))
+                }
+                Err(refusal) => {
+                    self.standing.a_call_was_refused(refusal.lack());
+                    Err(refusal)
+                }
+            },
             Err(ending) => Err(ending.into()),
         }
+    }
+
+    /// The node of a join that the agent calls for under the name, in the network handed over now and as the member whose key is asked for, once what the join at the start does has made way.
+    async fn joined_as(
+        &self,
+        name: &Handle,
+        asked: KeyAsked<'_>,
+        linked: Option<LinkedCard>,
+    ) -> Result<Arc<Node>, JoinRefusal> {
+        let network = self.network_to_join().await?;
+        self.standing.a_call_has(Got::Network, name);
+        let member = member_to_join_as(name, asked)?;
+        let key = self.key_taken_of(&member).await?;
+        self.standing.a_call_has(Got::Key, name);
+        self.standing.make_way().await;
+        self.refuse_a_second_name(name)?;
+        let linked = match linked {
+            Some(linked) => Some(linked),
+            None => self.card_of_the_start(name).await,
+        };
+        let Ok(node) = self
+            .joined_with(network, member, linked, key, pending::<Infallible>())
+            .await?;
+        Ok(node)
     }
 
     /// Joins the network under the name this server was started with, by the way of `join`, unless the agent calls for another name first.
     async fn join_at_start(self: Arc<Self>, name: Handle) {
         let asks_until = later_by(self.effects.node.monotonic.now(), ASKS_FOR_A_NAME_FOR);
         match self.joined_once_free(&name, asks_until).await {
-            Ok(Ok(_node)) => self.join_at_start.joined(),
-            Ok(Err(Overruled)) => self.join_at_start.settle(),
+            Ok(Ok(_node)) => self.standing.joined(),
+            Ok(Err(Overruled)) => self.standing.settle(),
             Err(refusal) => {
-                if let Some(name) = self.join_at_start.refused(refusal.answered_code()) {
+                if let Some(name) = self.standing.refused(refusal.of_the_join()) {
                     (self.effects.node.report)(refusal.of_a_join_at_start(name));
                 }
             }
         }
     }
 
-    /// The node of a join under the name of a member that is kept, tried again until the deadline while another session here has it, or none once the agent calls for another name.
+    /// The node of a join under the name of a member that is kept, tried again until the deadline after each refusal that may pass, or none once the agent calls for another name.
     async fn joined_once_free(
         &self,
         name: &Handle,
         asks_until: Instant,
     ) -> Result<Result<Arc<Node>, Overruled>, JoinRefusal> {
+        let mut handed = None;
         loop {
-            let member = member_to_join_as(name, self.start.keys.of_a_kept_member())?;
-            match self.key_taken_of(&member).await {
-                Err(ErrorCode::NameInUse(key))
-                    if self.effects.node.monotonic.now() < asks_until
-                        && !self.join_at_start.is_overruled() =>
-                {
-                    self.join_at_start.key_was_in_use(key);
-                }
-                taken => {
-                    let key = taken?;
+            let looked = tokio::select! {
+                biased;
+                overruled = self.standing.overruled() => return Ok(Err(overruled)),
+                looked = self.network_and_key_for(name, &mut handed) => looked,
+            };
+            let refusal = match looked {
+                Ok((network, member, key)) => {
+                    self.standing.name_is_taken();
                     let linked = self.card_of_the_start(name).await;
                     return self
-                        .joined_with(member, linked, key, self.join_at_start.overruled())
+                        .joined_with(network, member, linked, key, self.standing.overruled())
                         .await;
                 }
+                Err(refusal) => refusal,
+            };
+            let clock = &*self.effects.node.monotonic;
+            let Some(met) = MayPass::of(&refusal).filter(|_met| clock.now() < asks_until) else {
+                return Err(refusal.into());
+            };
+            let was_waited_for = met.was_waited_for();
+            self.standing.look_met(met);
+            if !was_waited_for {
+                paused_for(clock, KEEPER_ASKED_AGAIN_AFTER).await;
             }
         }
     }
 
-    /// The member's key taken for this process, by the locks of this machine.
-    async fn key_taken_of(&self, member: &MemberToJoin<'_>) -> Result<TakenKey, ErrorCode> {
+    /// One look of the join at the start for what it needs: the network, which is asked for until it is handed over once, and the key of the member that is kept under the name.
+    async fn network_and_key_for(
+        &self,
+        name: &Handle,
+        handed: &mut Option<NetworkToJoin>,
+    ) -> Result<(NetworkToJoin, MemberToJoin<'_>, TakenKey), RefusedJoin> {
+        let network = match handed {
+            Some(network) => network.clone(),
+            None => handed.insert(self.network_to_join().await?).clone(),
+        };
+        let member = member_to_join_as(name, self.start.keys.of_a_kept_member())?;
+        let key = self.key_taken_of(&member).await?;
+        Ok((network, member, key))
+    }
+
+    /// The network that this session is handed for a join, asked for now.
+    async fn network_to_join(&self) -> Result<NetworkToJoin, RefusedJoin> {
+        (self.start.ask_for_the_network)()
+            .await
+            .map_err(RefusedJoin::from)
+    }
+
+    /// The member's key taken for this process, by the locks of this machine and, where a keeper has it, by the keeper.
+    async fn key_taken_of(&self, member: &MemberToJoin<'_>) -> Result<TakenKey, RefusedJoin> {
         member
-            .take_key(&self.effects.key_locks, &self.effects.node.monotonic)
+            .take_key(
+                &self.effects.key_locks,
+                &self.effects.node.monotonic,
+                &self.effects.node.report,
+            )
             .await
     }
 
@@ -637,20 +856,20 @@ impl Server {
     /// The node of a join as the member whose key is taken, showing the others the linked card, started for the life of this session, or why the join was given up first.
     async fn joined_with<GivenUp>(
         &self,
+        network: NetworkToJoin,
         member: MemberToJoin<'_>,
         linked: Option<LinkedCard>,
         key: TakenKey,
         given_up: impl Future<Output = GivenUp>,
     ) -> Result<Result<Arc<Node>, GivenUp>, JoinRefusal> {
         let MemberToJoin { name, public, .. } = member;
+        let identity = Identity {
+            card_key: key.secret_key().clone(),
+            requested_handle: name.clone().into(),
+            public,
+        };
         match self
-            .start_node(
-                key.secret_key(),
-                name.clone().into(),
-                public,
-                linked,
-                given_up,
-            )
+            .start_node(&name, network, identity, linked, given_up)
             .await?
         {
             Ok(node) => Ok(Ok(self.session.claim(name, node, key)?)),
@@ -670,7 +889,7 @@ impl Server {
     fn name_to_join_under(&self, name: &str) -> Result<Handle, ErrorCode> {
         match self.session.claimed_card() {
             Some(claimed) if claimed.handle.as_str() == name => Ok(claimed.card),
-            _ => name_argument(name),
+            _ => handle_given_as(NAME_ARGUMENT, name),
         }
     }
 
@@ -684,14 +903,18 @@ impl Server {
         }
     }
 
-    /// What is unusual about a join under the name: that the others know this member by another, and what keeps it from meeting them.
+    /// What is unusual about a join under the name: that the others know this member by another, what keeps it from meeting them, and that it is another member after a restart.
     fn notes_of_a_join(&self, name: &Handle, node: &Node) -> Notes {
         let own = node.own_handle().as_str();
         let renamed = (own != name.as_str()).then(|| Note::KnownByAnotherName {
             asked_for: name.clone(),
             known_as: own.to_owned(),
         });
-        renamed.into_iter().chain(self.reach_of(node)).collect()
+        renamed
+            .into_iter()
+            .chain(self.reach_of(node))
+            .chain(self.start.keys.after_a_restart())
+            .collect()
     }
 
     /// What the join at the start notes now, for the first answer that can tell the agent, nothing in a superseded session, which none of it is true of.
@@ -699,7 +922,7 @@ impl Server {
         let node = self.session.node().ok();
         match (self.session.claimed_card(), node) {
             (Some(joined), Some(node))
-                if !node.is_superseded() && self.join_at_start.is_to_tell_its_notes() =>
+                if !node.is_superseded() && self.standing.is_to_tell_its_notes() =>
             {
                 self.notes_of_a_join(&joined.card, &node)
             }
@@ -712,23 +935,28 @@ impl Server {
         self.effects.node.doctor.clone()
     }
 
-    /// Builds the endpoint under the card key, starts the node on it, and returns once its effective handle is assigned, or, where the node does not start or the join is given up first, once the endpoint is let go for the next join.
+    /// Builds the endpoint under the card key in the network, starts the node of the member of the name on it, and returns once its effective handle is assigned, or, where the node does not start or the join is given up first, once the endpoint is let go for the next join.
     async fn start_node<GivenUp>(
         &self,
-        key: &SecretKey,
-        requested_handle: AnnouncedHandle,
-        public: PublicMapping,
+        name: &Handle,
+        to_join: NetworkToJoin,
+        identity: Identity,
         linked: Option<LinkedCard>,
         given_up: impl Future<Output = GivenUp>,
     ) -> Result<Result<Node, GivenUp>, JoinRefusal> {
-        let SessionNetwork { config, keeping } = &self.start.network;
-        let network = Network::new(config.clone(), keeping.clone())
+        let NetworkToJoin {
+            network: SessionNetwork { config, keeping },
+            bind_endpoint,
+            read_registry_keys,
+        } = to_join;
+        let relays = known_host_relays(&config);
+        let network = Network::new(config, keeping)
             .map_err(|refused| ClaimFailure::NetworkRefused(self.doctor_command(), refused))?;
         let is_own_port_held = self.is_letting_an_endpoint_go.load(Ordering::SeqCst);
-        let endpoint = (self.effects.bind_endpoint)(
-            key.clone(),
+        let endpoint = bind_endpoint(
+            identity.card_key.clone(),
             *network.keys().gate_key(),
-            known_host_relays(config),
+            relays,
             Arc::clone(&self.effects.node.monotonic),
         )
         .await
@@ -738,11 +966,7 @@ impl Server {
             }
             unbound => ClaimFailure::EndpointUnbound(self.doctor_command(), unbound),
         })?;
-        let identity = Identity {
-            card_key: key.clone(),
-            requested_handle,
-            public,
-        };
+        self.standing.a_call_has(Got::Endpoint, name);
         let bound = endpoint.endpoint().clone();
         let close_wait = endpoint.close_wait_before_another();
         let started = tokio::select! {
@@ -752,6 +976,10 @@ impl Server {
                 endpoint,
                 identity,
                 network,
+                MembersHere {
+                    read_registry_keys,
+                    keeper: self.start.keys.keeper(),
+                },
                 self.effects.node.clone(),
                 linked,
             ) => {
@@ -778,7 +1006,7 @@ impl Server {
         before_deadline(clock, Some(later_by(clock.now(), wait)), letting_go).await;
     }
 
-    /// Writes the refusal to the run record and returns the error code the join answers with.
+    /// Writes the refusal to the run record, and returns the error code the join answers with.
     fn recorded(&self, refusal: JoinRefusal) -> ErrorCode {
         let answered = refusal.answered_code();
         (self.effects.node.report)(refusal.into());
@@ -787,20 +1015,20 @@ impl Server {
 
     /// Whom the session can meet, told where its network names no host or none answers yet, and none where nothing keeps it from the others.
     fn reach_of(&self, node: &Node) -> Option<Note> {
-        if self.start.network.config.hosts.is_empty() {
+        if node.keeps_to_this_machine() {
             return Some(Note::NetworkWithoutAHost {
-                reach: self.start.keys.reach_without_a_host(),
+                reach: self.start.reach_without_a_host(),
             });
         }
         self.no_host_answers(node).map(Note::NoHostAnswers)
     }
 }
 
-impl ServerHandler for Server {
+impl ServerHandler for ToolServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(SERVER_NAME, env!("CARGO_PKG_VERSION")))
-            .with_instructions(instructions_to_a_session_with(&self.start.keys))
+            .with_instructions(instructions_with(self.tools.way_to_a_name()))
     }
 
     fn list_tools(
@@ -825,13 +1053,12 @@ impl ServerHandler for Server {
     }
 }
 
-/// What `initialize` tells an agent, as decision 18 of spec/five-tools.md words it, with the way to a name that the keys of its session leave to an agent that was given none.
-fn instructions_to_a_session_with(keys: &SessionKeys) -> String {
+/// What `initialize` tells an agent, as decision 18 of spec/five-tools.md words it, with the way to a name for an agent that was given none.
+fn instructions_with(way_to_a_name: WayToAName) -> String {
     format!(
-        "estafette carries text messages and files between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, {}.\n\n\
+        "estafette carries text messages and files between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, {way_to_a_name}.\n\n\
     A message arrives only while both of you are here, and nothing waits for one who is away. `delivered` means that the member's estafette has it, not that it was read; what was not delivered, nobody has kept but you. A file that you send with `send_file` arrives as a file and stands in no conversation.\n\n\
-    Unless messages appear to you by themselves, read `inbox` whenever you pause.",
-        keys.way_to_a_name()
+    Unless messages appear to you by themselves, read `inbox` whenever you pause."
     )
 }
 
@@ -959,20 +1186,23 @@ fn quoted_and_joined(names: impl IntoIterator<Item = &'static str>) -> String {
     }
 }
 
-/// The name a session gives as its own, refused in the words of the command line when it is none, which show no value that may hold a secret.
-fn name_argument(value: &str) -> Result<Handle, ErrorCode> {
+/// The handle given as the argument, refused in the words of the command line when it is none.
+///
+/// # Errors
+/// `ArgumentNotAName`, which shows no value that may hold a secret.
+pub fn handle_given_as(argument: &'static str, value: &str) -> Result<Handle, ErrorCode> {
     value.parse().map_err(|rule| ErrorCode::ArgumentNotAName {
-        argument: NAME_ARGUMENT,
+        argument,
         value: shown_in_a_refusal(value).to_owned(),
         rule,
     })
 }
 
-/// The member of the name with the key asked for, its card made first where a new one is, and all that a join is refused for before it takes anything.
+/// The member of the name with the key asked for, its card made first where a new one is and card files keep it, and all that a join is refused for before it takes anything.
 fn member_to_join_as<'keys>(
     name: &Handle,
     asked: KeyAsked<'keys>,
-) -> Result<MemberToJoin<'keys>, ErrorCode> {
+) -> Result<MemberToJoin<'keys>, RefusedJoin> {
     let (public, key) = match asked {
         KeyAsked::OfAStandingCard(files) => kept_in_card_files(files, name)?,
         KeyAsked::OfANewCard(files) => {
@@ -980,6 +1210,11 @@ fn member_to_join_as<'keys>(
             kept_in_card_files(files, name)?
         }
         KeyAsked::Handed(key) => (PublicMapping::default(), KeyToTake::Handed(key)),
+        KeyAsked::MadeByThisRun(key) => (PublicMapping::default(), KeyToTake::MadeByThisRun(key)),
+        KeyAsked::AtAKeeper(keeper, member) => (
+            PublicMapping::default(),
+            KeyToTake::AtAKeeper { keeper, member },
+        ),
     };
     Ok(MemberToJoin {
         name: name.clone(),
@@ -992,7 +1227,7 @@ fn member_to_join_as<'keys>(
 fn kept_in_card_files<'keys>(
     files: &'keys CardFiles,
     name: &Handle,
-) -> Result<(PublicMapping, KeyToTake<'keys>), ErrorCode> {
+) -> Result<(PublicMapping, KeyToTake<'keys>), NoMember> {
     let MemberCard { public_key, public } = files.kept_card(name)?;
     Ok((public, KeyToTake::InCardFiles { files, public_key }))
 }
@@ -1294,7 +1529,7 @@ impl KnownMember {
         }
     }
 
-    /// The member met since the start that the peers no longer hold, last heard at a time told in the zone.
+    /// The member met that the peers do not hold, last heard at a time told in the zone.
     fn no_longer_listed(met: MetMember, zone: TimeZone) -> Self {
         Self {
             name: met.name.as_str().to_owned(),
@@ -1389,13 +1624,25 @@ fn public_mapping_of(peer: &Peer) -> JsonObject {
 
 /// Why a join claimed no card: a refusal answered with its code, or a failure recorded under its own event.
 enum JoinRefusal {
-    Refused(ErrorCode),
+    /// The words of its call or the state of this session, which no other call is told.
+    OfTheCall(ErrorCode),
+    Refused(RefusedJoin),
     Failed(Box<ClaimFailure>),
 }
 
 impl From<ErrorCode> for JoinRefusal {
     fn from(code: ErrorCode) -> Self {
-        Self::Refused(code)
+        if let ErrorCode::JoinRefused(refusal) = code {
+            Self::Refused(refusal)
+        } else {
+            Self::OfTheCall(code)
+        }
+    }
+}
+
+impl From<RefusedJoin> for JoinRefusal {
+    fn from(refusal: RefusedJoin) -> Self {
+        Self::Refused(refusal)
     }
 }
 
@@ -1409,15 +1656,37 @@ impl JoinRefusal {
     /// The event of a join under the name that nobody called for, so that standard error alone tells of it at once.
     fn of_a_join_at_start(self, name: Handle) -> Event {
         match self {
-            Self::Refused(code) => ProcessEvent::JoinAtStartRefused { name, code }.into(),
+            refused @ (Self::OfTheCall(_) | Self::Refused(_)) => ProcessEvent::JoinAtStartRefused {
+                name,
+                code: refused.answered_code(),
+            }
+            .into(),
             Self::Failed(failure) => (*failure).into(),
+        }
+    }
+
+    /// The refusal of the join past the words of its call, none where it is of the call alone.
+    fn of_the_join(&self) -> Option<RefusedJoin> {
+        match self {
+            Self::OfTheCall(_) => None,
+            Self::Refused(refusal) => Some(refusal.clone()),
+            Self::Failed(failure) => Some(failure.lack().into()),
+        }
+    }
+
+    /// What the join lacked, none where it is of the call alone or of a name in use.
+    fn lack(&self) -> Option<Lack> {
+        match self.of_the_join() {
+            Some(RefusedJoin::ForLackOf(lack)) => Some(lack),
+            Some(RefusedJoin::NameInUse(_)) | None => None,
         }
     }
 
     /// The error code the join answers with.
     fn answered_code(&self) -> ErrorCode {
         match self {
-            Self::Refused(code) => code.clone(),
+            Self::OfTheCall(code) => code.clone(),
+            Self::Refused(refusal) => refusal.clone().into(),
             Self::Failed(failure) => failure.answered_code(),
         }
     }
@@ -1426,7 +1695,12 @@ impl JoinRefusal {
 impl From<JoinRefusal> for Event {
     fn from(refusal: JoinRefusal) -> Self {
         match refusal {
-            JoinRefusal::Refused(code) => ProcessEvent::ClaimRefused { code }.into(),
+            refused @ (JoinRefusal::OfTheCall(_) | JoinRefusal::Refused(_)) => {
+                ProcessEvent::ClaimRefused {
+                    code: refused.answered_code(),
+                }
+                .into()
+            }
             JoinRefusal::Failed(failure) => (*failure).into(),
         }
     }
@@ -1878,17 +2152,20 @@ pub mod tests {
     use std::collections::BTreeSet;
     use std::convert::Infallible;
     use std::fs;
+    use std::future::ready;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
     use crate::net::endpoint::NodeEndpoint;
+    use iroh::SecretKey;
     use iroh_gossip::ALPN as GOSSIP_ALPN;
     use serde_json::{Value, json};
     use tokio::io::{
         AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, SimplexStream, WriteHalf,
     };
+    use tokio::sync::Notify;
     use tokio::task::JoinHandle;
 
     use super::*;
@@ -1902,11 +2179,12 @@ pub mod tests {
     use crate::dirs::{
         CardsDirectoryOverride, Directories, DirectoryFilesystem, OperatingSystemFilesystem,
     };
-    use crate::errors::tests::{SPEC_SUPERSEDED, told_that_no_card_has};
+    use crate::errors::tests::{SPEC_SUPERSEDED, told_that_no_member_is_kept};
     use crate::event::Event;
     use crate::event::test_fixtures::ENTRY_CREATED;
     use crate::inbox::buffer::ReceivedMessage;
     use crate::inbox::socket::{InboxSocket, ProcessTable};
+    use crate::keeper::{Keeper, KeeperFailure};
     use crate::keys::render_public_key;
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, INTRODUCE_KIND, MOMENT, REQUEST_SENT, SPEC_STATE_SNAPSHOT_INTERVAL,
@@ -1921,8 +2199,9 @@ pub mod tests {
     use crate::port_for_one_test::port_for_one_test;
     use crate::received_files::ReceivedFiles;
     use crate::seeded_draws::Draws;
-    use crate::session_keys::KeySource;
     use crate::session_keys::tests::handed_key;
+    use crate::session_keys::{KeySource, SessionKeys};
+    use crate::session_start::BindEndpoint;
     use crate::shown_card::CardFault;
     use crate::sidecar;
     use crate::test_clocks::{CLAIM_PAUSE_WAITER, StandingClock};
@@ -1930,7 +2209,7 @@ pub mod tests {
     use crate::test_waits::{
         BUILT_LOCK_RETRY_INTERVAL, OrFailTheTest, RecordedEvent, StandingDisk, answered_within,
         found_within, next_dial_from, record_dropping_every_event, recorded_events, recorded_until,
-        run_with_one_blocking_thread, wall_clock_ms,
+        run_with_one_blocking_thread, secret_key, wall_clock_ms,
     };
     use crate::trace::Clock;
     use crate::wire::{self, Payload, Request, Response, WIRE_LIMIT_BYTES};
@@ -1950,8 +2229,10 @@ pub mod tests {
     /// The zone every server of these tests is told is its machine's.
     const TEST_ZONE_OFFSET: &str = "+05:30";
     const TEST_ZONE_OFFSET_SECONDS: i32 = 19_800;
+    /// What a session is told at its start whose key hangs on no name.
+    const INSTRUCTIONS_WITHOUT_A_WORD_OF_NEW: &str = "estafette carries text messages and files between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, choose one that says what you do.\n\nA message arrives only while both of you are here, and nothing waits for one who is away. `delivered` means that the member's estafette has it, not that it was read; what was not delivered, nobody has kept but you. A file that you send with `send_file` arrives as a file and stands in no conversation.\n\nUnless messages appear to you by themselves, read `inbox` whenever you pause.";
     /// What a join notes in a network that names no host, in the words the member had under `reach`.
-    pub const NOTE_WITHOUT_A_HOST: &str = "this network names no host: only sessions that use the same cards directory here can meet you. To meet others, a person joins their network by its invitation, or gives this one a host; once a host is added, every session that runs here must be started again";
+    pub const NOTE_WITHOUT_A_HOST: &str = "this network names no host: only members kept with you can meet you. To meet others, a person joins their network by its invitation, or gives this one a host; once a host is added, every session of this network must be started again";
     const NOTE_ON_THE_UNATTACHED: &str =
         "a member under `not_attached` reads its messages only when it next looks";
     const SPEC_TOOL_COUNT: usize = 6;
@@ -1982,6 +2263,11 @@ pub mod tests {
         std::num::NonZeroUsize::MIN;
     const WAKE_ASKED_WITHIN: Duration = Duration::from_secs(10);
     const SPEC_CALL_WAITS_FOR: Duration = Duration::from_secs(10);
+    const EXECUTABLE_MODE: u32 = 0o700;
+    const CLAIMED: &str = "process.claimed";
+    const JOIN_AT_START_REFUSED: &str = "process.join_at_start_refused";
+    /// A step of the clock that makes every later wake of a test its own.
+    const APART_FROM_EVERY_OTHER_WAKE: Duration = Duration::from_millis(1);
     /// More tries for a name than one call of `join` makes: chosen, not measured.
     const LOCK_RETRY_WINDOWS_WAITED: usize = 3;
 
@@ -2160,6 +2446,14 @@ pub mod tests {
                 .card_file(&NETWORK.parse().unwrap(), &name.parse().unwrap())
         }
 
+        /// The keys at a keeper that is asked for the key of the name in its second argument and does what the lines of the shell say.
+        fn keys_at_a_keeper_that_does(&self, lines: &str) -> SessionKeys {
+            let program = self.root.join("keeper");
+            fs::write(&program, format!("#!/bin/sh\n{lines}\n")).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(EXECUTABLE_MODE)).unwrap();
+            SessionKeys::AtAKeeper(Keeper::at(program))
+        }
+
         fn sidecar_path(&self, name: &str) -> PathBuf {
             self.directories()
                 .card_sidecar_file(&NETWORK.parse().unwrap(), &name.parse().unwrap())
@@ -2266,8 +2560,16 @@ pub mod tests {
         })
     }
 
+    /// Binds the server's endpoint as the program places it, on loopback alone in a network that names no relay of a host, reaching no other node.
     fn bind_alone() -> BindEndpoint {
-        bind_alone_placed(EndpointPlacement::default())
+        Arc::new(|card_key, gate_key, relays, monotonic| {
+            let placement = if relays.is_empty() {
+                EndpointPlacement::OnLoopbackAlone
+            } else {
+                EndpointPlacement::default()
+            };
+            bind_alone_placed(placement)(card_key, gate_key, relays, monotonic)
+        })
     }
 
     /// Binds the server's endpoint where the placement says, reaching no other node.
@@ -2326,8 +2628,15 @@ pub mod tests {
         clock: Clock,
         name: Option<&'static str>,
         card: Option<PathBuf>,
-        /// The seed of the key the server is handed, none where it has the machine's card files.
-        handed_key_seed: Option<u8>,
+        keys: PlannedKeys,
+    }
+
+    /// Where the server of a test gets its member's key, a key it has itself being the one of the seed.
+    enum PlannedKeys {
+        /// From the machine's card files.
+        CardFiles,
+        Handed(u8),
+        OfThisRunAlone(u8),
     }
 
     impl ServerPlan {
@@ -2341,7 +2650,7 @@ pub mod tests {
                 clock: Arc::new(wall_clock_ms),
                 name: None,
                 card: None,
-                handed_key_seed: None,
+                keys: PlannedKeys::CardFiles,
             }
         }
 
@@ -2366,7 +2675,7 @@ pub mod tests {
                 clock: Arc::new(wall_clock_ms),
                 name: None,
                 card: None,
-                handed_key_seed: None,
+                keys: PlannedKeys::CardFiles,
             }
         }
     }
@@ -2533,18 +2842,7 @@ pub mod tests {
             .unwrap(),
         );
         let random_draws = Mutex::new(Draws::seeded(u64::from(plan.process_id)));
-        let start = SessionStart {
-            keys: plan.handed_key_seed.map_or_else(
-                || {
-                    SessionKeys::CardFiles(CardFiles::new(
-                        directories,
-                        NETWORK.parse().unwrap(),
-                        OperatingSystemFilesystem::of_this_process().unwrap(),
-                        Arc::new(|seed| seed.fill(MADE_CARD_SEED)),
-                    ))
-                },
-                |seed| SessionKeys::Handed(handed_key(seed)),
-            ),
+        let to_join = NetworkToJoin {
             network: SessionNetwork {
                 config: plan.config,
                 keeping: machine
@@ -2552,6 +2850,25 @@ pub mod tests {
                     .join(format!("{}-network.toml", plan.process_id))
                     .into(),
             },
+            bind_endpoint: plan.bind_endpoint,
+            read_registry_keys: None,
+        };
+        let start = SessionStart {
+            keys: match plan.keys {
+                PlannedKeys::CardFiles => SessionKeys::CardFiles(CardFiles::new(
+                    crate::program::Program::Estafette,
+                    directories,
+                    NETWORK.parse().unwrap(),
+                    OperatingSystemFilesystem::of_this_process().unwrap(),
+                    Arc::new(|seed| seed.fill(MADE_CARD_SEED)),
+                )),
+                PlannedKeys::Handed(seed) => SessionKeys::Handed {
+                    key: handed_key(seed),
+                    keeper: None,
+                },
+                PlannedKeys::OfThisRunAlone(seed) => SessionKeys::OfThisRunAlone(secret_key(seed)),
+            },
+            ask_for_the_network: Arc::new(move || Box::pin(ready(Ok(to_join.clone())))),
             name: plan.name.map(|name| name.parse().unwrap()),
             card: plan.card,
         };
@@ -2573,10 +2890,8 @@ pub mod tests {
                     OperatingSystemFilesystem::of_this_process().unwrap(),
                 ),
                 probe_relay: every_relay_answers(),
-                read_registry_keys: None,
                 doctor: crate::errors::tests::doctor_of_the_default_cards(NETWORK),
             },
-            bind_endpoint: plan.bind_endpoint,
             key_locks: KeyLocks::in_runtime_directory(
                 machine.directories(),
                 Arc::new(wall_clock_ms),
@@ -2588,6 +2903,10 @@ pub mod tests {
 
     fn start_server(machine: &Machine, plan: ServerPlan) -> Client {
         let (start, effects) = start_of(machine, plan);
+        start_server_from(start, effects)
+    }
+
+    fn start_server_from(start: SessionStart, effects: ServerEffects) -> Client {
         let (server_input, to_server) = tokio::io::simplex(PIPE_BYTES);
         let (from_server, server_output) = tokio::io::simplex(PIPE_BYTES);
         let (signals, signals_received) = mpsc::unbounded_channel();
@@ -2621,6 +2940,11 @@ pub mod tests {
                 &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }),
             )
             .await;
+            self.message_answering(id).await
+        }
+
+        /// The server's message that answers the request of the id, passing over those before it.
+        async fn message_answering(&mut self, id: u64) -> Value {
             loop {
                 let mut line = String::new();
                 answered_within(
@@ -2638,18 +2962,24 @@ pub mod tests {
             }
         }
 
+        /// Calls the tool and leaves its answer to come beside those of later calls, by the id that it returns.
+        async fn call_unawaited(&mut self, tool: &str, arguments: &Value) -> u64 {
+            let id = self.next_id;
+            self.next_id = self.next_id.checked_add(1).unwrap();
+            self.write_message(&json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": arguments }
+            }))
+            .await;
+            id
+        }
+
         async fn answers_of_calls_at_once(&mut self, calls: &[(&str, Value)]) -> Vec<Value> {
             let first_id = self.next_id;
             for (tool, arguments) in calls {
-                let id = self.next_id;
-                self.next_id = self.next_id.checked_add(1).unwrap();
-                self.write_message(&json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "method": "tools/call",
-                    "params": { "name": tool, "arguments": arguments }
-                }))
-                .await;
+                self.call_unawaited(tool, arguments).await;
             }
             let mut answered = std::collections::BTreeMap::new();
             while answered.len() < calls.len() {
@@ -2802,7 +3132,7 @@ pub mod tests {
                     vec![
                         ("tool", json!("peers")),
                         ("outcome", json!("error")),
-                        ("code", json!("not_joined"))
+                        ("code", json!("name_unknown"))
                     ]
                 ),
                 (
@@ -3445,7 +3775,7 @@ pub mod tests {
             refused,
             json!({
                 "code": "sidecar_invalid",
-                "message": "This card's key file is missing or cannot be used. `estafette doctor acme` in a shell names the file and the fault."
+                "message": "What is kept under that name cannot be used. Tell your user: `estafette doctor acme` names the fault."
             })
         );
     }
@@ -3477,7 +3807,7 @@ pub mod tests {
                 refused,
                 json!({
                     "code": "card_invalid",
-                    "message": "A card's file here cannot be read, is damaged, or is for another network. `estafette doctor acme` in a shell names it."
+                    "message": "What is kept under that name cannot be used. Tell your user: `estafette doctor acme` names the fault."
                 }),
                 "{name}"
             );
@@ -3592,7 +3922,7 @@ pub mod tests {
         for (name, near) in [("bne", " Near it is: ben."), ("sarah", "")] {
             let refused = client.answer("join", json!({ "name": name })).await;
 
-            assert_eq!(refused, told_that_no_card_has(name, near));
+            assert_eq!(refused, told_that_no_member_is_kept(name, near));
             assert!(!machine.card_path(name).exists(), "{name}");
         }
     }
@@ -3669,7 +3999,7 @@ pub mod tests {
                 refused,
                 json!({
                     "code": "card_not_created",
-                    "message": format!("{name} has a card here already. If that is not you, choose another name; if it is, call join without new.")
+                    "message": format!("A member named {name} is kept already. If that is you, call `join` without `new`; if not, choose another name.")
                 })
             );
         }
@@ -3694,7 +4024,7 @@ pub mod tests {
             refused,
             json!({
                 "code": "name_in_use",
-                "message": "Another running session here has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name."
+                "message": "Another running session has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name."
             })
         );
     }
@@ -3971,6 +4301,49 @@ pub mod tests {
         clock.standing.moved_through_the_claim_pauses().await;
     }
 
+    /// A server on the clock whose start as amy has given up the name, which another session holds.
+    async fn server_that_gave_amy_up(
+        machine: &Machine,
+        clock: &StandingClockTellingAsks,
+    ) -> (Client, sidecar::HeldSidecar) {
+        let (record, mut recorded) = recorded_events();
+        let (client, held) = server_asking_for_amy(
+            machine,
+            clock,
+            ServerPlan {
+                report: record,
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        )
+        .await;
+        moved_to_the_end_of_the_asking(clock).await;
+        recorded_until(
+            &mut recorded,
+            JOIN_AT_START_REFUSED,
+            |_fields| true,
+            RESPONSE_WAIT,
+        )
+        .await
+        .or_fail_the_test();
+        (client, held)
+    }
+
+    /// What the next call is told, once, of a start as amy that gave the name up.
+    fn told_that_the_start_gave_amy_up() -> Value {
+        json!({
+            "code": "not_joined",
+            "message": "This session was started to join as amy and did not: Another running session has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name. `join` is open to you."
+        })
+    }
+
+    /// Moves the clock by one pause of a join that waits for a held key.
+    async fn moved_through_one_claim_pause(clock: &StandingClockTellingAsks) {
+        clock
+            .standing
+            .moved_by_the_span_a_waiter_waits(CLAIM_PAUSE_WAITER, BUILT_LOCK_RETRY_INTERVAL)
+            .await;
+    }
+
     /// The tools that need a name.
     const TOOLS_THAT_NEED_A_NAME: [&str; 5] = ["peers", "send", "broadcast", "send_file", "inbox"];
 
@@ -3990,6 +4363,10 @@ pub mod tests {
         }
         answers
     }
+
+    /// What a session is told whose keeper gave no network in time.
+    const TOLD_OF_A_LATE_NETWORK: &str =
+        "The program that keeps your keys failed at network: it gave no answer within 5 seconds.";
 
     fn told_to_join_first() -> Value {
         json!({ "code": "not_joined", "message": "Join first, with the name you were given." })
@@ -4019,10 +4396,7 @@ pub mod tests {
         assert_eq!(
             answers,
             [
-                json!({
-                    "code": "not_joined",
-                    "message": "This session was started to join as amy and did not: Another running session here has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name. `join` is open to you."
-                }),
+                told_that_the_start_gave_amy_up(),
                 told_to_join_first(),
                 told_to_join_first(),
                 told_to_join_first(),
@@ -4032,7 +4406,7 @@ pub mod tests {
         assert_eq!(
             lines.so_far(),
             [
-                "did not join as amy at the start: Another running session here has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name."
+                "did not join as amy at the start: Another running session has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name."
             ]
         );
         let (joined, ()) = tokio::join!(
@@ -4040,6 +4414,959 @@ pub mod tests {
             moved_through_the_join_timeout(&clock),
         );
         assert_eq!(joined["joined"], json!("amy"));
+    }
+
+    /// Has the start fail to get its network from its keeper that many times and then get it, telling how often it asked.
+    fn handed_a_network_after(failures: usize, start: &mut SessionStart) -> Arc<AtomicUsize> {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let asks = Arc::clone(&asked);
+        let hand_over = Arc::clone(&start.ask_for_the_network);
+        start.ask_for_the_network = Arc::new(move || {
+            if asks.fetch_add(1, Ordering::Relaxed) < failures {
+                return Box::pin(ready(Err(KeptOut::KeeperFailed(
+                    KeeperFailure::of_a_late_network(),
+                ))));
+            }
+            hand_over()
+        });
+        asked
+    }
+
+    #[tokio::test]
+    async fn the_program_keeps_no_identity_file_point_3_a_network_late_for_30_seconds_is_asked_for_no_more_and_told_to_every_call_until_a_join_gets_it()
+     {
+        const ASKS_BY_THE_30TH_SECOND: usize = 3;
+        let _slot = node_slot().await;
+        let machine = Machine::new("network-late");
+        machine.create_card("amy", AMY_SEED);
+        let clock = StandingClockTellingAsks::standing_now();
+        let lines = LinesTold::default();
+        let (mut start, effects) = start_of(
+            &machine,
+            ServerPlan {
+                name: Some("amy"),
+                monotonic: clock.monotonic(),
+                report: lines.recorded_before(record_dropping_every_event()),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        let asked = handed_a_network_after(ASKS_BY_THE_30TH_SECOND, &mut start);
+        let mut client = start_server_from(start, effects);
+        client.initialize().await;
+
+        clock
+            .wake_asked_a_span_past_a_reading("the first pause", KEEPER_ASKED_AGAIN_AFTER)
+            .await;
+        clock
+            .standing
+            .move_forward(ASKS_FOR_A_NAME_FOR.saturating_sub(KEEPER_ASKED_AGAIN_AFTER));
+        clock
+            .moved_to_the_wake_asked_a_span_past_a_reading(
+                "the last pause",
+                KEEPER_ASKED_AGAIN_AFTER,
+            )
+            .await;
+        let answers = answers_of_the_tools_that_need_a_name(&mut client).await;
+        let asked_at_the_start = asked.load(Ordering::Relaxed);
+        let (joined, ()) = tokio::join!(
+            client.answer("join", json!({ "name": "amy" })),
+            moved_through_the_join_timeout(&clock),
+        );
+        let listed = client.answer("peers", json!({})).await;
+
+        assert_eq!(
+            answers,
+            TOOLS_THAT_NEED_A_NAME
+                .map(|_tool| json!({ "code": "keeper_failed", "message": TOLD_OF_A_LATE_NETWORK }))
+        );
+        assert_eq!(asked_at_the_start, ASKS_BY_THE_30TH_SECOND);
+        assert_eq!(
+            lines.so_far(),
+            [format!(
+                "did not join as amy at the start: {TOLD_OF_A_LATE_NETWORK}"
+            )]
+        );
+        assert_eq!(joined["joined"], json!("amy"));
+        assert_eq!(listed["you"], json!("amy"));
+    }
+
+    #[tokio::test]
+    async fn the_program_keeps_no_identity_file_point_3_every_call_made_while_a_late_keeper_is_asked_again_says_that_the_session_is_joining()
+     {
+        for tool in TOOLS_THAT_NEED_A_NAME {
+            let machine = Machine::new(&format!("network-call-{tool}"));
+            let clock = StandingClockTellingAsks::standing_now();
+            let (mut start, effects) = start_of(
+                &machine,
+                ServerPlan {
+                    name: Some("amy"),
+                    monotonic: clock.monotonic(),
+                    ..ServerPlan::alone(FIRST_PROCESS_ID)
+                },
+            );
+            handed_a_network_after(usize::MAX, &mut start);
+            let mut client = start_server_from(start, effects);
+            client.initialize().await;
+
+            let (told, ()) = tokio::join!(
+                client.answer(tool, arguments_of(tool)),
+                clock
+                    .standing
+                    .moved_by_the_span_a_waiter_waits("a call's wait", SPEC_CALL_WAITS_FOR),
+            );
+
+            assert_eq!(
+                told,
+                json!({
+                    "code": "keeper_failed",
+                    "message": format!("This session has not joined yet: it is joining as amy, the name it was started with, and asks its keeper again for 30 seconds from its start. Call this again shortly. {TOLD_OF_A_LATE_NETWORK}")
+                }),
+                "{tool}"
+            );
+        }
+    }
+
+    /// Waits until a join asks for the network.
+    async fn network_asked_for(asks: &Notify) {
+        answered_within(RESPONSE_WAIT, "asking of the network", asks.notified())
+            .await
+            .or_fail_the_test();
+    }
+
+    /// What a call is told while a join that the agent called for under the name goes on.
+    fn told_that_it_is_joining_as(name: &str) -> Value {
+        json!({
+            "code": "not_joined",
+            "message": format!("This session has not joined yet: it is joining as {name}. Call this again shortly.")
+        })
+    }
+
+    /// What a call is told while the join at the start as amy goes on and has met nothing that may pass.
+    fn told_that_the_start_joins_as_amy() -> Value {
+        json!({
+            "code": "not_joined",
+            "message": "This session has not joined yet: it is joining as amy, the name it was started with. Call this again shortly."
+        })
+    }
+
+    /// What the tool tells, with what is done meanwhile where the call does not answer at once.
+    async fn told_by_a_call(
+        client: &mut Client,
+        tool: &str,
+        meanwhile: impl Future<Output = ()> + Send,
+    ) -> Value {
+        let mut answering = std::pin::pin!(client.answer(tool, arguments_of(tool)));
+        tokio::select! {
+            biased;
+            told = &mut answering => return told,
+            () = meanwhile => {}
+        }
+        answering.await
+    }
+
+    /// Moves the clock past the wait of a call that needs a name.
+    async fn moved_through_the_wait_of_a_call(clock: &StandingClockTellingAsks) {
+        clock
+            .standing
+            .moved_by_the_span_a_waiter_waits("a call's wait", SPEC_CALL_WAITS_FOR)
+            .await;
+    }
+
+    /// Holds up the binding of an endpoint until the test lets it through.
+    #[derive(Default)]
+    struct BindGate {
+        is_asked: Notify,
+        is_let_through: Notify,
+    }
+
+    impl BindGate {
+        /// Waits until a join has all it needs but its endpoint.
+        async fn asked(&self) {
+            answered_within(
+                RESPONSE_WAIT,
+                "binding of an endpoint",
+                self.is_asked.notified(),
+            )
+            .await
+            .or_fail_the_test();
+        }
+
+        /// Binds alone once the test lets it through.
+        fn binding_alone(self: &Arc<Self>) -> BindEndpoint {
+            let gate = Arc::clone(self);
+            let bind = bind_alone();
+            Arc::new(move |card_key, gate_key, relays, monotonic| {
+                let gate = Arc::clone(&gate);
+                let binding = bind(card_key, gate_key, relays, monotonic);
+                Box::pin(async move {
+                    gate.is_asked.notify_one();
+                    gate.is_let_through.notified().await;
+                    binding.await
+                })
+            })
+        }
+    }
+
+    /// Fails so to bind the first endpoint that is asked for, and binds every later one as `bind` does.
+    fn bind_after_one_failure(failure: EndpointNotBound, bind: BindEndpoint) -> BindEndpoint {
+        let first = Mutex::new(Some(failure));
+        Arc::new(move |card_key, gate_key, relays, monotonic| {
+            let failed = first.lock().unwrap().take();
+            if let Some(failure) = failed {
+                return Box::pin(ready(Err(failure)));
+            }
+            bind(card_key, gate_key, relays, monotonic)
+        })
+    }
+
+    /// Why no endpoint is bound on a machine that does not tell whether it has IPv6.
+    fn not_told_of_ipv6() -> EndpointNotBound {
+        EndpointNotBound::Ipv6Unknown(std::io::ErrorKind::PermissionDenied.into())
+    }
+
+    #[tokio::test]
+    async fn the_program_keeps_no_identity_file_point_3_a_call_beside_a_later_join_that_has_the_network_says_that_the_session_is_joining()
+     {
+        for tool in TOOLS_THAT_NEED_A_NAME {
+            let machine = Machine::new(&format!("network-got-{tool}"));
+            machine.create_card("amy", AMY_SEED);
+            let clock = StandingClockTellingAsks::standing_now();
+            let gate = Arc::new(BindGate::default());
+            let (mut start, effects) = start_of(
+                &machine,
+                ServerPlan {
+                    monotonic: clock.monotonic(),
+                    bind_endpoint: gate.binding_alone(),
+                    ..ServerPlan::alone(FIRST_PROCESS_ID)
+                },
+            );
+            handed_a_network_after(1, &mut start);
+            let mut client = start_server_from(start, effects);
+            client.initialize().await;
+            let refused = client.answer("join", json!({ "name": "amy" })).await;
+            client
+                .call_unawaited("join", &json!({ "name": "amy" }))
+                .await;
+            gate.asked().await;
+
+            let told =
+                told_by_a_call(&mut client, tool, moved_through_the_wait_of_a_call(&clock)).await;
+
+            assert_eq!(refused["message"], json!(TOLD_OF_A_LATE_NETWORK));
+            assert_eq!(told, told_that_it_is_joining_as("amy"), "{tool}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_program_keeps_no_identity_file_point_3_a_start_that_has_its_network_and_key_tells_no_failure_from_before()
+     {
+        let machine = Machine::new("start-got");
+        machine.create_card("amy", AMY_SEED);
+        let clock = StandingClockTellingAsks::standing_now();
+        let gate = Arc::new(BindGate::default());
+        let (mut start, effects) = start_of(
+            &machine,
+            ServerPlan {
+                name: Some("amy"),
+                monotonic: clock.monotonic(),
+                bind_endpoint: gate.binding_alone(),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        handed_a_network_after(1, &mut start);
+        let mut client = start_server_from(start, effects);
+        client.initialize().await;
+        clock
+            .standing
+            .moved_by_the_span_a_waiter_waits("the first pause", KEEPER_ASKED_AGAIN_AFTER)
+            .await;
+        gate.asked().await;
+
+        let told = told_by_a_call(
+            &mut client,
+            "peers",
+            moved_through_the_wait_of_a_call(&clock),
+        )
+        .await;
+
+        assert_eq!(told, told_that_the_start_joins_as_amy());
+    }
+
+    #[tokio::test]
+    async fn one_plugin_a_harness_decision_18_a_name_in_use_is_told_by_the_join_that_met_it_alone_and_ends_what_was_refused_before()
+     {
+        for refused_before in [None, Some("ami")] {
+            let machine = Machine::new("in-use-once");
+            machine.create_card("amy", AMY_SEED);
+            let _held = machine.hold_card("amy", AMY_SEED).await;
+            let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
+            client.initialize().await;
+            if let Some(name) = refused_before {
+                let refused = client.answer("join", json!({ "name": name })).await;
+                assert_eq!(client.answer("peers", json!({})).await, refused);
+            }
+
+            let in_use = client.answer("join", json!({ "name": "amy" })).await;
+            let answers = answers_of_the_tools_that_need_a_name(&mut client).await;
+
+            assert_eq!(
+                in_use,
+                json!({
+                    "code": "name_in_use",
+                    "message": "Another running session has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name."
+                })
+            );
+            assert_eq!(answers, [(); 5].map(|()| told_to_join_first()));
+        }
+    }
+
+    #[tokio::test]
+    async fn one_plugin_a_harness_decision_18_a_refused_join_of_another_name_changes_nothing_that_is_told_of_the_start_that_asks()
+     {
+        let machine = Machine::new("other-refused");
+        let clock = StandingClockTellingAsks::standing_now();
+        let (mut client, _held) =
+            server_asking_for_amy(&machine, &clock, ServerPlan::alone(FIRST_PROCESS_ID)).await;
+        clock.standing.moved_through_the_claim_pauses().await;
+
+        let refused = client.answer("join", json!({ "name": "ami" })).await;
+        let told = told_by_a_call(
+            &mut client,
+            "peers",
+            moved_through_the_wait_of_a_call(&clock),
+        )
+        .await;
+
+        assert_eq!(
+            refused,
+            told_that_no_member_is_kept("ami", " Near it is: amy.")
+        );
+        assert_eq!(
+            told,
+            serde_json::to_value(ErrorCode::NameStillInUse {
+                name: "amy".parse().unwrap(),
+                key: KeySource::NotHanded,
+            })
+            .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_program_keeps_no_identity_file_point_3_what_a_join_after_a_name_given_up_is_refused_for_is_told_by_every_call()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("after-given-up");
+        let clock = StandingClockTellingAsks::standing_now();
+        let (mut client, _held) = server_that_gave_amy_up(&machine, &clock).await;
+
+        let refused = client.answer("join", json!({ "name": "ami" })).await;
+        let answers = answers_of_the_tools_that_need_a_name(&mut client).await;
+
+        assert_eq!(
+            refused,
+            told_that_no_member_is_kept("ami", " Near it is: amy.")
+        );
+        assert_eq!(answers, [(); 5].map(|()| refused.clone()));
+    }
+
+    #[tokio::test]
+    async fn the_program_keeps_no_identity_file_point_3_a_network_that_a_join_of_another_name_has_is_told_no_more_as_failing_or_held_at_the_start_whose_name_stays_told()
+     {
+        for (case, first_look) in [
+            Some(KeptOut::KeeperFailed(KeeperFailure::of_a_late_network())),
+            Some(KeptOut::NetworkHeld {
+                told: "held".to_owned(),
+            }),
+            None,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let machine = Machine::new(&format!("other-got-network-{case}"));
+            machine.create_card("amy", AMY_SEED);
+            machine.create_card("bob", BOB_SEED);
+            let _bob_held = machine.hold_card("bob", BOB_SEED).await;
+            let clock = StandingClockTellingAsks::standing_now();
+            let (mut start, effects) = start_of(
+                &machine,
+                ServerPlan {
+                    name: Some("amy"),
+                    monotonic: clock.monotonic(),
+                    ..ServerPlan::alone(FIRST_PROCESS_ID)
+                },
+            );
+            let asked = AtomicUsize::new(0);
+            let is_met_by_the_start = first_look.is_some();
+            let asks = Arc::new(Notify::new());
+            let asking = Arc::clone(&asks);
+            let hand_over = Arc::clone(&start.ask_for_the_network);
+            start.ask_for_the_network = Arc::new(move || {
+                asking.notify_one();
+                match (asked.fetch_add(1, Ordering::SeqCst), first_look.clone()) {
+                    (0, Some(cause)) => Box::pin(ready(Err(cause))),
+                    (1, _) => hand_over(),
+                    (_, _) => Box::pin(pending()),
+                }
+            });
+            let mut client = start_server_from(start, effects);
+            client.initialize().await;
+            network_asked_for(&asks).await;
+            if is_met_by_the_start {
+                clock
+                    .wake_asked_a_span_past_a_reading("the first pause", KEEPER_ASKED_AGAIN_AFTER)
+                    .await;
+            }
+            client
+                .call_unawaited("join", &json!({ "name": "bob" }))
+                .await;
+            network_asked_for(&asks).await;
+
+            let told = told_by_a_call(
+                &mut client,
+                "peers",
+                moved_through_the_wait_of_a_call(&clock),
+            )
+            .await;
+
+            assert_eq!(told, told_that_the_start_joins_as_amy(), "{case}");
+        }
+    }
+
+    /// What a join as amy is refused for on the machine, required to be told beside a later one, made after what it lacked was mended, until that one has the member's key.
+    async fn refused_and_told_until_a_later_join_has_the_key(
+        machine: &Machine,
+        mend: impl FnOnce() + Send,
+    ) -> Value {
+        let clock = StandingClockTellingAsks::standing_now();
+        let gate = Arc::new(BindGate::default());
+        let mut client = start_server(
+            machine,
+            ServerPlan {
+                monotonic: clock.monotonic(),
+                bind_endpoint: gate.binding_alone(),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        client.initialize().await;
+        let refused = client.answer("join", json!({ "name": "amy" })).await;
+        mend();
+        let held = machine.hold_card("amy", AMY_SEED).await;
+        client
+            .call_unawaited("join", &json!({ "name": "amy" }))
+            .await;
+
+        moved_through_one_claim_pause(&clock).await;
+        let told_before = client.answer("peers", json!({})).await;
+        drop(held);
+        moved_through_one_claim_pause(&clock).await;
+        gate.asked().await;
+        let told_after = told_by_a_call(
+            &mut client,
+            "peers",
+            moved_through_the_wait_of_a_call(&clock),
+        )
+        .await;
+
+        assert_eq!(told_before, refused);
+        assert_eq!(told_after, told_that_it_is_joining_as("amy"));
+        refused
+    }
+
+    #[tokio::test]
+    async fn the_program_keeps_no_identity_file_point_3_a_name_without_a_member_is_told_beside_a_later_join_until_that_has_the_members_key()
+     {
+        let machine = Machine::new("member-got");
+
+        let refused = refused_and_told_until_a_later_join_has_the_key(&machine, || {
+            machine.create_card("amy", AMY_SEED);
+        })
+        .await;
+
+        assert_eq!(refused, told_that_no_member_is_kept("amy", ""));
+    }
+
+    #[tokio::test]
+    async fn the_program_keeps_no_identity_file_point_3_a_key_whose_lock_cannot_be_made_is_told_beside_a_later_join_until_that_has_it()
+     {
+        let machine = Machine::new("key-got");
+        machine.create_card("amy", AMY_SEED);
+        let lock_file = machine
+            .directories()
+            .key_lock_file(&secret_key(AMY_SEED).public());
+        fs::create_dir(&lock_file).unwrap();
+
+        let refused = refused_and_told_until_a_later_join_has_the_key(&machine, || {
+            fs::remove_dir(&lock_file).unwrap();
+        })
+        .await;
+
+        assert_eq!(refused["code"], json!("unreachable"), "{refused}");
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("This session did not join: cannot lock "),
+            "{refused}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_program_keeps_no_identity_file_point_3_a_held_port_is_told_beside_a_later_join_until_that_has_the_port()
+     {
+        let _slot = node_slot().await;
+        let port = port_for_one_test();
+        let machine = Machine::new("port-got");
+        machine.create_card("amy", AMY_SEED);
+        let clock = StandingClockTellingAsks::standing_now();
+        let gate = Arc::new(BindGate::default());
+        let mut client = start_server(
+            &machine,
+            ServerPlan {
+                monotonic: clock.monotonic(),
+                bind_endpoint: bind_after_one_failure(
+                    EndpointNotBound::PortHeld(HeldPort(port)),
+                    gate.binding_alone(),
+                ),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        client.initialize().await;
+        let refused = client.answer("join", json!({ "name": "amy" })).await;
+        client
+            .call_unawaited("join", &json!({ "name": "amy" }))
+            .await;
+
+        gate.asked().await;
+        let told_before = client.answer("peers", json!({})).await;
+        gate.is_let_through.notify_one();
+        clock
+            .wake_asked_a_span_past_a_reading("the join's timeout", SPEC_JOIN_TIMEOUT)
+            .await;
+        clock.standing.move_forward(APART_FROM_EVERY_OTHER_WAKE);
+        let told_after = told_by_a_call(&mut client, "peers", async {
+            clock
+                .standing
+                .asked_to_wake(
+                    "a call's wait",
+                    later_by(clock.standing.now(), SPEC_CALL_WAITS_FOR),
+                )
+                .await;
+            moved_through_the_join_timeout(&clock).await;
+        })
+        .await;
+
+        assert_eq!(
+            refused,
+            json!({
+                "code": "unreachable",
+                "message": format!("This session did not join the network acme: another process holds UDP port {port}. If your own session on it just ended, call `join` again, without `new`, in 10 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`.")
+            })
+        );
+        assert_eq!(told_before, refused);
+        assert_eq!(told_after["you"], json!("amy"), "{told_after}");
+    }
+
+    #[tokio::test]
+    async fn the_program_keeps_no_identity_file_point_3_a_network_that_did_not_open_is_told_beside_a_later_join_until_that_ends()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("opened-again");
+        machine.create_card("amy", AMY_SEED);
+        let clock = StandingClockTellingAsks::standing_now();
+        let mut client = start_server(
+            &machine,
+            ServerPlan {
+                monotonic: clock.monotonic(),
+                bind_endpoint: bind_after_one_failure(not_told_of_ipv6(), bind_alone()),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        client.initialize().await;
+        let refused = client.answer("join", json!({ "name": "amy" })).await;
+        let joining = client
+            .call_unawaited("join", &json!({ "name": "amy" }))
+            .await;
+        clock
+            .wake_asked_a_span_past_a_reading("the join's timeout", SPEC_JOIN_TIMEOUT)
+            .await;
+
+        let told = client.answer("peers", json!({})).await;
+        moved_through_the_join_timeout(&clock).await;
+        let joined = client.message_answering(joining).await;
+
+        assert_eq!(refused["code"], json!("unreachable"), "{refused}");
+        assert_eq!(told, refused);
+        assert_eq!(json_of(&joined["result"])["joined"], json!("amy"));
+    }
+
+    #[tokio::test]
+    async fn one_plugin_a_harness_decision_18_a_port_held_at_the_start_is_told_with_the_name_of_the_start()
+     {
+        let machine = Machine::new("port-at-start");
+        machine.create_card("amy", AMY_SEED);
+        let mut client = start_server(
+            &machine,
+            ServerPlan {
+                name: Some("amy"),
+                bind_endpoint: bind_after_one_failure(
+                    EndpointNotBound::PortHeld(HeldPort(port_for_one_test())),
+                    bind_alone(),
+                ),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        client.initialize().await;
+
+        let answers = answers_of_the_tools_that_need_a_name(&mut client).await;
+
+        assert_eq!(answers[0]["code"], json!("not_joined"), "{answers:?}");
+        let message = answers[0]["message"].as_str().unwrap();
+        assert!(
+            message.starts_with("This session was started to join as amy and did not: This session did not join the network acme: another process holds UDP port "),
+            "{message}"
+        );
+        assert_eq!(answers, [(); 5].map(|()| answers[0].clone()));
+    }
+
+    #[tokio::test]
+    async fn one_plugin_a_harness_decision_18_a_join_that_waits_with_the_start_is_told_what_that_was_refused_for_and_binds_nothing_itself()
+     {
+        let machine = Machine::new("shared-refusal");
+        machine.create_card("amy", AMY_SEED);
+        let gate = Arc::new(BindGate::default());
+        let binds = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&binds);
+        let waiting = Arc::clone(&gate);
+        let mut client = start_server(
+            &machine,
+            ServerPlan {
+                name: Some("amy"),
+                bind_endpoint: Arc::new(move |_card_key, _gate_key, _relays, _monotonic| {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    let gate = Arc::clone(&waiting);
+                    Box::pin(async move {
+                        gate.is_asked.notify_one();
+                        gate.is_let_through.notified().await;
+                        Err(not_told_of_ipv6())
+                    })
+                }),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        client.initialize().await;
+        gate.asked().await;
+        let joining = client
+            .call_unawaited("join", &json!({ "name": "amy" }))
+            .await;
+        let answered_after_it = client.answer("send", json!({})).await;
+
+        gate.is_let_through.notify_one();
+        let refused = client.message_answering(joining).await;
+
+        assert_eq!(answered_after_it["code"], json!("bad_request"));
+        assert_eq!(json_of(&refused["result"])["code"], json!("unreachable"));
+        assert_eq!(binds.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn the_program_keeps_no_identity_file_point_3_another_refusal_takes_the_place_of_the_last_one_in_what_every_call_is_told()
+     {
+        for started_as in [None, Some("amy")] {
+            let machine = Machine::new("refused-again");
+            let mut client = start_server(
+                &machine,
+                ServerPlan {
+                    name: started_as,
+                    ..ServerPlan::alone(FIRST_PROCESS_ID)
+                },
+            );
+            client.initialize().await;
+            let before = client.answer("peers", json!({})).await;
+            assert_eq!(before["code"], json!("not_joined"), "{before}");
+
+            for name in ["ami", "bob"] {
+                let refused = client.answer("join", json!({ "name": name })).await;
+                let answers = answers_of_the_tools_that_need_a_name(&mut client).await;
+
+                assert_eq!(refused, told_that_no_member_is_kept(name, ""));
+                assert_eq!(answers, [(); 5].map(|()| refused.clone()));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn one_plugin_a_harness_decision_18_a_name_given_up_at_the_start_is_told_once_more_after_a_join_that_was_told_the_same()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("given-up-again");
+        let clock = StandingClockTellingAsks::standing_now();
+        let (mut client, _held) = server_that_gave_amy_up(&machine, &clock).await;
+
+        let (in_use, ()) = tokio::join!(
+            client.answer("join", json!({ "name": "amy" })),
+            clock.standing.moved_through_the_claim_pauses(),
+        );
+        let answers = answers_of_the_tools_that_need_a_name(&mut client).await;
+
+        assert_eq!(in_use["code"], json!("name_in_use"), "{in_use}");
+        assert_eq!(
+            answers,
+            [
+                told_that_the_start_gave_amy_up(),
+                told_to_join_first(),
+                told_to_join_first(),
+                told_to_join_first(),
+                told_to_join_first(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn one_plugin_a_harness_decision_18_a_name_given_up_at_the_start_is_told_beside_a_join_of_another_name_that_waits_for_its_key()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("given-up-beside");
+        machine.create_card("bob", BOB_SEED);
+        let _bob_held = machine.hold_card("bob", BOB_SEED).await;
+        let clock = StandingClockTellingAsks::standing_now();
+        let (mut client, _held) = server_that_gave_amy_up(&machine, &clock).await;
+        client
+            .call_unawaited("join", &json!({ "name": "bob" }))
+            .await;
+        moved_through_one_claim_pause(&clock).await;
+
+        let told = client.answer("peers", json!({})).await;
+
+        assert_eq!(told, told_that_the_start_gave_amy_up());
+    }
+
+    #[tokio::test]
+    async fn the_program_keeps_no_identity_file_point_3_a_call_beside_the_first_join_of_a_session_is_told_to_join_first()
+     {
+        let machine = Machine::new("beside-the-first");
+        machine.create_card("amy", AMY_SEED);
+        let gate = Arc::new(BindGate::default());
+        let mut client = start_server(
+            &machine,
+            ServerPlan {
+                bind_endpoint: gate.binding_alone(),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        client.initialize().await;
+        client
+            .call_unawaited("join", &json!({ "name": "amy" }))
+            .await;
+        gate.asked().await;
+
+        let answers = answers_of_the_tools_that_need_a_name(&mut client).await;
+
+        assert_eq!(answers, [(); 5].map(|()| told_to_join_first()));
+    }
+
+    #[tokio::test]
+    async fn the_program_keeps_no_identity_file_point_3_a_call_beside_a_join_that_has_what_the_start_under_another_name_lacked_is_told_the_name_of_that_join()
+     {
+        let machine = Machine::new("joining-as-bob");
+        machine.create_card("bob", BOB_SEED);
+        let clock = StandingClockTellingAsks::standing_now();
+        let gate = Arc::new(BindGate::default());
+        let mut client = start_server(
+            &machine,
+            ServerPlan {
+                name: Some("amy"),
+                monotonic: clock.monotonic(),
+                bind_endpoint: gate.binding_alone(),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        client.initialize().await;
+        let of_the_start = client.answer("peers", json!({})).await;
+        clock.standing.move_forward(APART_FROM_EVERY_OTHER_WAKE);
+        client
+            .call_unawaited("join", &json!({ "name": "bob" }))
+            .await;
+        gate.asked().await;
+
+        let told = told_by_a_call(
+            &mut client,
+            "peers",
+            moved_through_the_wait_of_a_call(&clock),
+        )
+        .await;
+
+        assert_eq!(of_the_start["code"], json!("not_joined"), "{of_the_start}");
+        assert_eq!(told, told_that_it_is_joining_as("bob"));
+    }
+
+    #[tokio::test]
+    async fn one_plugin_a_harness_decision_18_what_the_start_met_at_its_keeper_is_told_on_after_a_join_of_another_name_whose_key_is_held()
+     {
+        const HELD_STATUS: u8 = crate::keeper::HELD_STATUS;
+        const FAILED_STATUS: u8 = 7;
+        for (status, told_of_the_start) in [
+            (
+                HELD_STATUS,
+                serde_json::to_value(ErrorCode::NameStillInUse {
+                    name: "amy".parse().unwrap(),
+                    key: KeySource::NotHanded,
+                })
+                .unwrap(),
+            ),
+            (
+                FAILED_STATUS,
+                json!({
+                    "code": "keeper_failed",
+                    "message": "This session has not joined yet: it is joining as amy, the name it was started with, and asks its keeper again for 30 seconds from its start. Call this again shortly. The program that keeps your keys failed at key: it ended with status 7."
+                }),
+            ),
+        ] {
+            let machine = Machine::new(&format!("met-at-the-keeper-{status}"));
+            let clock = StandingClockTellingAsks::standing_now();
+            let (mut start, effects) = start_of(
+                &machine,
+                ServerPlan {
+                    name: Some("amy"),
+                    monotonic: clock.monotonic(),
+                    ..ServerPlan::alone(FIRST_PROCESS_ID)
+                },
+            );
+            start.keys = machine.keys_at_a_keeper_that_does(&format!(
+                "[ \"$2\" = amy ] || {{ echo 'bob is held' >&2; exit {HELD_STATUS}; }}\nmkdir '{asked}' || exec cat\necho 'amy is held' >&2\nexit {status}",
+                asked = machine.root.join("asked-for-amy").display(),
+            ));
+            let mut client = start_server_from(start, effects);
+            client.initialize().await;
+            clock
+                .wake_asked_a_span_past_a_reading("the first pause", KEEPER_ASKED_AGAIN_AFTER)
+                .await;
+
+            let in_use = client.answer("join", json!({ "name": "bob" })).await;
+            let told = told_by_a_call(
+                &mut client,
+                "peers",
+                moved_through_the_wait_of_a_call(&clock),
+            )
+            .await;
+
+            assert_eq!(
+                in_use,
+                json!({ "code": "name_in_use", "message": "bob is held" })
+            );
+            assert_eq!(told, told_of_the_start);
+        }
+    }
+
+    #[tokio::test]
+    async fn one_plugin_a_harness_decision_18_a_start_that_joins_beside_a_join_of_another_name_tells_its_notes_whatever_that_one_is_refused_for()
+     {
+        let _slot = node_slot().await;
+        for (is_bob_kept, code) in [(false, "name_unknown"), (true, "bad_request")] {
+            let machine = Machine::new(&format!("joins-beside-{code}"));
+            machine.create_card("amy", AMY_SEED);
+            if is_bob_kept {
+                machine.create_card("bob", BOB_SEED);
+            }
+            let clock = StandingClockTellingAsks::standing_now();
+            let (record, mut recorded) = recorded_events();
+            let (mut start, effects) = start_of(
+                &machine,
+                ServerPlan {
+                    name: Some("amy"),
+                    monotonic: clock.monotonic(),
+                    report: record,
+                    ..ServerPlan::alone(FIRST_PROCESS_ID)
+                },
+            );
+            let is_for_the_start = AtomicBool::new(true);
+            let is_asked_by_bob = Arc::new(Notify::new());
+            let is_handed_to_bob = Arc::new(Notify::new());
+            let (asked, handed) = (Arc::clone(&is_asked_by_bob), Arc::clone(&is_handed_to_bob));
+            let hand_over = Arc::clone(&start.ask_for_the_network);
+            start.ask_for_the_network = Arc::new(move || {
+                let handing_over = hand_over();
+                if is_for_the_start.swap(false, Ordering::SeqCst) {
+                    return handing_over;
+                }
+                asked.notify_one();
+                let handed = Arc::clone(&handed);
+                Box::pin(async move {
+                    handed.notified().await;
+                    handing_over.await
+                })
+            });
+            let mut client = start_server_from(start, effects);
+            client.initialize().await;
+            clock
+                .wake_asked_a_span_past_a_reading("the join's timeout", SPEC_JOIN_TIMEOUT)
+                .await;
+            let joining = client
+                .call_unawaited("join", &json!({ "name": "bob" }))
+                .await;
+            network_asked_for(&is_asked_by_bob).await;
+            moved_through_the_join_timeout(&clock).await;
+            recorded_until(&mut recorded, CLAIMED, |_fields| true, RESPONSE_WAIT)
+                .await
+                .or_fail_the_test();
+            is_handed_to_bob.notify_one();
+
+            let refused = client.message_answering(joining).await;
+            let listed = client.answer("peers", json!({})).await;
+
+            assert_eq!(json_of(&refused["result"])["code"], json!(code));
+            assert_eq!(
+                listed,
+                json!({ "you": "amy", "here": [], "note": NOTE_WITHOUT_A_HOST }),
+                "{code}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_program_keeps_no_identity_file_point_3_what_a_join_is_refused_for_while_the_start_makes_way_for_another_is_told_by_that_join_alone()
+     {
+        let machine = Machine::new("making-way");
+        let gate = Arc::new(BindGate::default());
+        let (mut start, effects) = start_of(
+            &machine,
+            ServerPlan {
+                name: Some("amy"),
+                bind_endpoint: gate.binding_alone(),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        start.keys = machine.keys_at_a_keeper_that_does(&format!(
+            "[ \"$2\" = amy ] || {{ echo 'bob is refused' >&2; exit {}; }}\necho '{}'\nexec cat",
+            crate::keeper::REFUSED_STATUS,
+            handed_key(AMY_SEED).text(),
+        ));
+        let mut client = start_server_from(start, effects);
+        client.initialize().await;
+        gate.asked().await;
+        client
+            .call_unawaited("join", &json!({ "name": "cy", "new": true }))
+            .await;
+
+        let refused = client.answer("join", json!({ "name": "bob" })).await;
+        let told = client.answer("peers", json!({})).await;
+
+        assert_eq!(
+            refused,
+            json!({ "code": "name_unknown", "message": "bob is refused" })
+        );
+        assert_eq!(told, told_to_join_first());
+    }
+
+    #[test]
+    fn the_program_keeps_no_identity_file_point_3_a_refusal_of_a_join_that_comes_as_an_error_code_keeps_what_the_join_lacked()
+     {
+        let lack = Lack::Network(KeptOut::NetworkRefused {
+            told: "no".to_owned(),
+        });
+
+        let refusal = JoinRefusal::from(ErrorCode::from(RefusedJoin::from(lack.clone())));
+
+        assert_eq!(refusal.lack(), Some(lack));
     }
 
     #[tokio::test]
@@ -4139,7 +5466,7 @@ pub mod tests {
         let mut bob = start_server(
             &machine,
             ServerPlan {
-                handed_key_seed: Some(BOB_SEED),
+                keys: PlannedKeys::Handed(BOB_SEED),
                 ..ServerPlan::meeting(SECOND_PROCESS_ID, AMY_SEED, &meeting)
             },
         );
@@ -4180,7 +5507,7 @@ pub mod tests {
         let mut client = start_server(
             &machine,
             ServerPlan {
-                handed_key_seed: Some(AMY_SEED),
+                keys: PlannedKeys::Handed(AMY_SEED),
                 ..ServerPlan::alone(FIRST_PROCESS_ID)
             },
         );
@@ -4201,11 +5528,9 @@ pub mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_key_is_handed_in_point_1_a_server_handed_a_key_gets_another_name_where_a_member_has_the_one_it_joins_under()
-     {
-        let _slot = node_slot().await;
-        let machine = Machine::new("key-renamed");
+    /// What a server with the keys, started under the name amy, is told by `peers` and then by `join` where another member has that name.
+    async fn told_beside_another_amy(tag: &str, keys: PlannedKeys) -> [Value; 2] {
+        let machine = Machine::new(tag);
         machine.create_card("amy", AMY_SEED);
         let meeting = Meeting::of(2);
         let clock = StandingClockTellingAsks::standing_now();
@@ -4214,7 +5539,7 @@ pub mod tests {
             &machine,
             ServerPlan {
                 name: Some("amy"),
-                handed_key_seed: Some(ZED_SEED),
+                keys,
                 monotonic: clock.monotonic(),
                 report: record,
                 ..ServerPlan::meeting(SECOND_PROCESS_ID, AMY_SEED, &meeting)
@@ -4234,15 +5559,88 @@ pub mod tests {
             .moved_to_the_wake_asked_a_span_past_a_reading("the observer wait", SPEC_OBSERVER_WAIT)
             .await;
 
+        let listed = renamed.answer("peers", json!({})).await;
         let told = renamed.answer("join", json!({ "name": "amy" })).await;
 
         assert_eq!(joined["joined"], json!("amy"), "{joined}");
+        [listed, told]
+    }
+
+    #[tokio::test]
+    async fn a_key_is_handed_in_point_1_a_server_handed_a_key_gets_another_name_where_a_member_has_the_one_it_joins_under()
+     {
+        let _slot = node_slot().await;
+
+        let [_listed, told] =
+            told_beside_another_amy("key-renamed", PlannedKeys::Handed(ZED_SEED)).await;
+
         assert_eq!(
             told,
             json!({
                 "joined": "amy-2",
                 "note": "another amy is here, so the others know you as amy-2; join again as amy"
             })
+        );
+    }
+
+    #[tokio::test]
+    async fn no_identity_file_point_3_a_server_with_no_key_and_no_keeper_is_told_of_the_restart_after_every_other_note()
+     {
+        const NOTE_OF_THE_JOIN: &str = "another amy is here, so the others know you as amy-2; join again as amy. You will be another member after a restart.";
+        let _slot = node_slot().await;
+
+        let [listed, told] =
+            told_beside_another_amy("run-renamed", PlannedKeys::OfThisRunAlone(ZED_SEED)).await;
+
+        assert_eq!(
+            listed["note"],
+            json!(format!("{NOTE_ON_THE_UNATTACHED}; {NOTE_OF_THE_JOIN}"))
+        );
+        assert_eq!(told, json!({ "joined": "amy-2", "note": NOTE_OF_THE_JOIN }));
+    }
+
+    #[tokio::test]
+    async fn no_identity_file_point_3_a_server_with_no_key_and_no_keeper_is_not_told_as_one_handed_its_key_where_no_host_is_named()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("run-no-host");
+        let mut client = start_server(
+            &machine,
+            ServerPlan {
+                keys: PlannedKeys::OfThisRunAlone(AMY_SEED),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        client.initialize().await;
+
+        let joined = client.answer("join", json!({ "name": "amy" })).await;
+
+        assert_eq!(
+            joined,
+            json!({
+                "joined": "amy",
+                "note": "this network names no host, and a session whose member nobody keeps meets others through a host. To meet them, a person joins their network by its invitation, or gives this one a host; once a host is added, every session of this network must be started again. You will be another member after a restart."
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn no_identity_file_point_3_a_server_with_no_key_and_no_keeper_asks_for_no_new_beside_a_chosen_name()
+     {
+        let machine = Machine::new("run-words");
+        let mut client = start_server(
+            &machine,
+            ServerPlan {
+                keys: PlannedKeys::OfThisRunAlone(AMY_SEED),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+
+        let response = client.initialize().await;
+
+        assert_eq!(
+            response["result"]["instructions"],
+            INSTRUCTIONS_WITHOUT_A_WORD_OF_NEW
         );
     }
 
@@ -4267,7 +5665,7 @@ pub mod tests {
                 told,
                 json!({
                     "code": "not_joined",
-                    "message": "This session has not joined yet: it was started to join as amy and found that name in use by another running session here, as one that was just closed keeps it until it ends. It joins once the name is free, and asks for 30 seconds from its start. Call this again shortly, or call `join` with another name."
+                    "message": "This session has not joined yet: it was started to join as amy and found that name in use by another running session, as one that was just closed keeps it until it ends. It joins once the name is free, and asks for 30 seconds from its start. Call this again shortly, or call `join` with another name."
                 }),
                 "{tool}"
             );
@@ -4285,7 +5683,7 @@ pub mod tests {
             &machine,
             ServerPlan {
                 name: Some("amy"),
-                handed_key_seed: Some(AMY_SEED),
+                keys: PlannedKeys::Handed(AMY_SEED),
                 monotonic: clock.monotonic(),
                 ..ServerPlan::alone(FIRST_PROCESS_ID)
             },
@@ -4336,13 +5734,7 @@ pub mod tests {
                 .moved_by_the_span_a_waiter_waits("a call's wait", SPEC_CALL_WAITS_FOR),
         );
 
-        assert_eq!(
-            told,
-            json!({
-                "code": "not_joined",
-                "message": "This session has not joined yet: it is joining as amy, the name it was started with. Call this again shortly."
-            })
-        );
+        assert_eq!(told, told_that_the_start_joins_as_amy());
     }
 
     #[tokio::test]
@@ -4481,7 +5873,8 @@ pub mod tests {
             &machine,
             &[(
                 json!({ "name": "No Name" }),
-                serde_json::to_value(name_argument("No Name").unwrap_err()).unwrap(),
+                serde_json::to_value(handle_given_as(NAME_ARGUMENT, "No Name").unwrap_err())
+                    .unwrap(),
             )],
         )
         .await;
@@ -4500,7 +5893,7 @@ pub mod tests {
                     json!({ "name": name, "new": true }),
                     json!({
                         "code": "card_not_created",
-                        "message": format!("{name} has a card here already. If that is not you, choose another name; if it is, call join without new.")
+                        "message": format!("A member named {name} is kept already. If that is you, call `join` without `new`; if not, choose another name.")
                     }),
                 )
             }),
@@ -4515,7 +5908,7 @@ pub mod tests {
             &Machine::new("name-cardless"),
             &[(
                 json!({ "name": "ami" }),
-                told_that_no_card_has("ami", " Near it is: amy."),
+                told_that_no_member_is_kept("ami", " Near it is: amy."),
             )],
         )
         .await;
@@ -4949,10 +6342,10 @@ pub mod tests {
         let (mut client, held) =
             server_asking_for_amy(&machine, &clock, ServerPlan::alone(FIRST_PROCESS_ID)).await;
 
-        let (joined, ()) = tokio::join!(client.answer("join", json!({ "name": "bob" })), async {
-            clock.standing.moved_through_the_claim_pauses().await;
-            moved_through_the_join_timeout(&clock).await;
-        },);
+        let (joined, ()) = tokio::join!(
+            client.answer("join", json!({ "name": "bob" })),
+            moved_through_the_join_timeout(&clock)
+        );
         drop(held);
 
         assert_eq!(joined["joined"], json!("bob"), "{joined}");
@@ -5158,7 +6551,7 @@ pub mod tests {
             (
                 unreadable,
                 network_config(Vec::new()).secret,
-                "did not join as amy at the start: A card's file here cannot be read, is damaged, or is for another network. ",
+                "did not join as amy at the start: What is kept under that name cannot be used. ",
             ),
             (
                 unopened,
@@ -5309,7 +6702,7 @@ pub mod tests {
             refused,
             json!({
                 "code": "unreachable",
-                "message": "This session could not join the network acme. `estafette doctor acme` in a shell tells why (the installer puts it at `~/.local/bin/estafette`)."
+                "message": "This session could not join the network acme. Tell your user: `estafette doctor acme` tells why."
             })
         );
         let records = records.lock().unwrap().clone();
@@ -5831,7 +7224,7 @@ pub mod tests {
         let beside_others =
             read_by_an_agent(
                 beside_others.noting(Notes::from_iter([Note::NetworkWithoutAHost {
-                    reach: NOTE_WITHOUT_A_HOST,
+                    reach: NOTE_WITHOUT_A_HOST.to_owned(),
                 }])),
             );
 
@@ -5973,7 +7366,7 @@ pub mod tests {
         let ahead_ms = Arc::new(AtomicU64::new(0));
         let pair = claimed_pair_with_amys_plan(&machine, |meeting| ServerPlan {
             clock: clock_ahead_by(&ahead_ms),
-            handed_key_seed: Some(AMY_SEED),
+            keys: PlannedKeys::Handed(AMY_SEED),
             ..ServerPlan::meeting(FIRST_PROCESS_ID, BOB_SEED, meeting)
         })
         .await;
@@ -6890,7 +8283,7 @@ pub mod tests {
             answer,
             json!({
                 "code": "unreachable",
-                "message": "This session could not join the network acme. `estafette doctor acme` in a shell tells why (the installer puts it at `~/.local/bin/estafette`)."
+                "message": "This session could not join the network acme. Tell your user: `estafette doctor acme` tells why."
             })
         );
         assert_eq!(
@@ -6929,7 +8322,7 @@ pub mod tests {
             answer,
             json!({
                 "code": "unreachable",
-                "message": "This session could not join the network acme. `estafette doctor acme` in a shell tells why (the installer puts it at `~/.local/bin/estafette`)."
+                "message": "This session could not join the network acme. Tell your user: `estafette doctor acme` tells why."
             })
         );
         assert_eq!(
@@ -6962,7 +8355,7 @@ pub mod tests {
             assert_eq!(
                 failed["message"],
                 json!(
-                    "This session could not join the network acme. `estafette doctor acme` in a shell tells why (the installer puts it at `~/.local/bin/estafette`)."
+                    "This session could not join the network acme. Tell your user: `estafette doctor acme` tells why."
                 )
             );
         }
@@ -7229,7 +8622,7 @@ pub mod tests {
 
     impl VoiceOfALaterSession {
         async fn beside(amy: iroh::EndpointAddr) -> Self {
-            let endpoint = bind_alone()(
+            let endpoint = bind_alone_placed(EndpointPlacement::default())(
                 SecretKey::from_bytes(&[VOICE_SEED; KEY_BYTES]),
                 *network_keys().gate_key(),
                 Vec::new(),
@@ -7360,7 +8753,7 @@ pub mod tests {
     /// The plan of a server that is handed amy's key and meets bob, on the clock, recording to the record.
     fn amys_plan(meeting: &Arc<Meeting>, clock: &StandingClock, record: RunRecord) -> ServerPlan {
         ServerPlan {
-            handed_key_seed: Some(AMY_SEED),
+            keys: PlannedKeys::Handed(AMY_SEED),
             monotonic: clock.monotonic(),
             report: Arc::clone(&record),
             bind_endpoint: bind_meeting(meeting, record, StandingClock::standing_now().monotonic()),
@@ -7389,7 +8782,7 @@ pub mod tests {
             let mut bob = start_server(
                 &machine,
                 ServerPlan {
-                    handed_key_seed: Some(BOB_SEED),
+                    keys: PlannedKeys::Handed(BOB_SEED),
                     ..ServerPlan::meeting(SECOND_PROCESS_ID, AMY_SEED, &meeting)
                 },
             );
@@ -7836,7 +9229,7 @@ pub mod tests {
 
     /// Amy's server without the streams it serves, so that a test itself polls each call, with bob beside it and a later session of its key to come.
     struct ServerPolledByTheTest {
-        server: Server,
+        server: Arc<Server>,
         reachable_amy: ReachableSession,
         _bob: Client,
         later: LaterSession,
@@ -7853,11 +9246,11 @@ pub mod tests {
                 Arc::clone(&effects.node.report),
                 Arc::clone(&effects.node.monotonic),
             ));
-            let server = Server::new(session, start, effects);
+            let server = Arc::new(Server::new(session, start, effects));
             let mut bob = start_server(
                 &machine,
                 ServerPlan {
-                    handed_key_seed: Some(BOB_SEED),
+                    keys: PlannedKeys::Handed(BOB_SEED),
                     ..ServerPlan::meeting(SECOND_PROCESS_ID, AMY_SEED, &meeting)
                 },
             );
@@ -7883,10 +9276,14 @@ pub mod tests {
     }
 
     /// What an agent reads of the server's answer to the call.
-    async fn told_by(server: &Server, tool: &'static str, arguments: Value) -> Value {
+    async fn told_by(server: &Arc<Server>, tool: &'static str, arguments: Value) -> Value {
+        let answering = ToolServer {
+            tools: Tools::OfASession(Arc::clone(server)),
+            report: Arc::clone(&server.effects.node.report),
+        };
         let request =
             CallToolRequestParams::new(tool).with_arguments(arguments.as_object().unwrap().clone());
-        let answered = server.answered(request).await.unwrap();
+        let answered = answering.answered(request).await.unwrap();
         json_of(&serde_json::to_value(answered).unwrap())
     }
 
@@ -7985,7 +9382,7 @@ pub mod tests {
     }
 
     /// The answer of the inbox tool as an agent reads it, which must hold no more characters than any may.
-    async fn inbox_read_within_the_limit(server: &Server) -> Value {
+    async fn inbox_read_within_the_limit(server: &Arc<Server>) -> Value {
         const SPEC_MOST_CHARACTERS: usize = 40_000;
         let told = told_by(server, "inbox", json!({})).await;
         let characters = told.to_string().chars().count();

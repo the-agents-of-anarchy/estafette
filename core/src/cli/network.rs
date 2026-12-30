@@ -1,14 +1,16 @@
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::Subcommand;
 use iroh::{PublicKey, RelayUrl, SecretKey};
 
 use super::handed::{
-    HandedRefused, INVITATION_VARIABLE, NetworkSources, OWNER_KEY_VARIABLE, OWNER_LINE_PREFIX,
-    owner_line_of,
+    HandedRefused, HandedValues, INVITATION_VARIABLE, NetworkSources, OWNER_KEY_VARIABLE,
+    OWNER_LINE_PREFIX, owner_line_of,
 };
 use super::host_setup::{
     KeptHost, StandsBesideSetupLine, add_prepared_host, left_to_do_for, parse_new_host_domain,
@@ -18,34 +20,43 @@ use super::infra::{RelayDomain, start_from_the_hosts_files};
 use crate::cli::cards::{CardRegistryReader, NETWORK_HELP};
 use crate::cli::lines::add_host_command;
 use crate::config::{
-    AcceptedValue, COMMAND_LOCK_WAIT, ConfigError, HOST_ID_FIELD, Host, JOIN_NETWORK_COMMAND,
-    NetworkConfig, OWNER_FIELD, RelayChange, SECRET_FIELD, StandingNetworkFiles,
-    create_network_command, write_no_network_here,
+    AcceptedValue, COMMAND_LOCK_WAIT, ConfigError, HOST_ID_FIELD, Host, NetworkConfig, OWNER_FIELD,
+    RelayChange, SECRET_FIELD, StandingNetworkFiles, write_no_network_here,
 };
 use crate::crypto::{
     HOST_CERTIFICATE_HEX_CHARS, KEY_LEN, render_host_certificate, sign_host_certificate,
 };
 use crate::dirs::{
-    Directories, DirectoryFilesystem, FileTextReader, OperatingSystemFilesystem,
-    network_config_file_name, owner_key_file_name,
+    CardsDirectoryOverride, Directories, DirectoriesError, DirectoryFilesystem, FileTextReader,
+    OperatingSystemFilesystem, network_config_file_name, owner_key_file_name, told_with_its_act,
 };
-use crate::event::{Event, ExitStatus, ProcessEvent, told_of_the_first_host, write_run_record};
+use crate::event::{
+    CLOCK_BEFORE_UNIX_EPOCH, Event, ExitStatus, HeldInMemory, ProcessEvent, told_of_the_first_host,
+    write_run_record,
+};
 use crate::handle::{Handle, HandleError, LOCAL_NETWORK};
 use crate::invite::{
     HOST_LINE_PREFIX, INVITATION_PREFIX, InviteError, parse_host_line, parse_invitation,
     render_invitation,
 };
+use crate::keeper::KeeperRefusal;
 use crate::keys::{
     KeyError, generate_network_secret, generate_secret_key, parse_network_secret, parse_public_key,
     parse_secret_key, render_network_secret, render_public_key, render_secret_key,
 };
+use crate::program::{Program, ToldByAProgram};
 use crate::session_start::{NetworkKeeping, SessionNetwork};
 use crate::wire::{self, HostAddr, Invitation, Version};
 use estafette_private_entry::{LeftBehind, OWNER_ONLY_FILE_MODE, write_new_file_atomically};
+use estafette_trace::Variable;
 
 mod handed_invitation;
+mod kept_here;
 
-pub use handed_invitation::{HandedInvitation, InvitationRefused, InvitationUnreadable};
+pub use handed_invitation::{HandedInvitation, InvitationRefused, InvitationUnreadable, NameGiven};
+pub use kept_here::{
+    InvitedAndNotHere, NetworkFound, NetworkNamed, WorkedOn, network_found, network_that_came,
+};
 
 const CREATE_ABOUT: &str = "Create a network on this machine";
 const JOIN_ABOUT: &str = "Join a network from an invitation";
@@ -58,11 +69,18 @@ const REFUSAL_AND_LEFT_BEHIND_JOINER: &str = "; ";
 /// Where the guide is read, before the name of one of its sections.
 pub(super) const GUIDE_ADDRESS: &str =
     "https://github.com/the-agents-of-anarchy/estafette/tree/main/guide";
+/// The guide's section that tells how to set up a host.
+const GUIDE_SECTION_ON_A_HOST: &str = "#set-up-a-host";
 /// The guide's section that tells how a session comes to serve one of several networks.
 const GUIDE_SECTION_ON_SEVERAL_NETWORKS: &str = "#use-more-than-one-network";
 
 /// What a refusal of the invitation typed names in place of a file, since none stands.
 const THE_INVITATION: &str = "the invitation";
+
+/// That the guide shows how to set up a host and to start it, for a sentence that names no command for that.
+pub(super) fn as_the_guide_shows() -> String {
+    format!("as {GUIDE_ADDRESS}{GUIDE_SECTION_ON_A_HOST} shows")
+}
 
 /// The help of the name a command that serves one network can do without.
 #[must_use]
@@ -159,6 +177,30 @@ fn parse_invitation_to_join_by(text: &str) -> Result<Invitation, String> {
     })
 }
 
+/// What the help says of the invitation that `network join` takes.
+fn invitation_to_join_by_help(program: Program) -> String {
+    format!("The line that `{program} network show-invitation` prints")
+}
+
+/// The `network` command with the help of each of its commands in the words of the program.
+#[must_use]
+pub fn helped_by(program: Program, network_command: clap::Command) -> clap::Command {
+    network_command
+        .mut_subcommand("join", |join| {
+            join.mut_arg("invitation", |invitation| {
+                invitation.help(invitation_to_join_by_help(program))
+            })
+        })
+        .mut_subcommand("prepare-host", |prepare_host| {
+            prepare_host.long_about(prepare_host_long_about(program))
+        })
+}
+
+/// The command that makes a new host of the network, as it is typed.
+fn prepare_host_command(program: Program, network: &str) -> String {
+    program.network_command(&format!("prepare-host {network} '<domain>'"))
+}
+
 /// The network commands of the operator command line.
 #[derive(Debug, Clone, Subcommand)]
 pub enum NetworkCommand {
@@ -169,8 +211,7 @@ pub enum NetworkCommand {
     },
     #[command(about = JOIN_ABOUT, long_about = join_long_about())]
     Join {
-        /// The line that `estafette network show-invitation` prints
-        #[arg(value_parser = parse_invitation_to_join_by)]
+        #[arg(help = invitation_to_join_by_help(Program::Estafette), value_parser = parse_invitation_to_join_by)]
         invitation: Invitation,
     },
     #[command(about = ADD_HOST_ABOUT, long_about = add_host_long_about())]
@@ -190,7 +231,7 @@ pub enum NetworkCommand {
         #[arg(help = NETWORK_HELP)]
         network: Handle,
     },
-    #[command(about = PREPARE_HOST_ABOUT, long_about = prepare_host_long_about())]
+    #[command(about = PREPARE_HOST_ABOUT, long_about = prepare_host_long_about(Program::Estafette))]
     PrepareHost {
         #[arg(help = NETWORK_HELP)]
         network: Handle,
@@ -250,6 +291,30 @@ pub(crate) fn read_network_config(
     NetworkConfig::from_read(path, filesystem.read_text(path))
 }
 
+/// Writes the configuration whole, without the learned hosts that expired, as the file of a network that has none here.
+///
+/// # Errors
+///
+/// Returns [`NetworkToServeError`] where a file of the network stands, or where one cannot be made.
+pub fn write_first_file_of_network(
+    network: &Handle,
+    config: &NetworkConfig,
+    config_file: &Path,
+    now_unix_seconds: u64,
+    filesystem: &impl NetworkFilesystem,
+) -> Result<(), NetworkToServeError> {
+    let kept = NetworkConfig {
+        hosts: config.hosts_merged_into(config, now_unix_seconds),
+        ..config.clone()
+    };
+    Ok(write_new_network_file(
+        network,
+        &kept,
+        config_file,
+        filesystem,
+    )?)
+}
+
 /// Which file of a network of that name stands in the way.
 #[derive(Debug)]
 pub(super) enum StandingFile {
@@ -260,6 +325,8 @@ pub(super) enum StandingFile {
 /// Why a network command failed, printed as its message alone.
 #[derive(Debug)]
 pub(super) enum Failure {
+    Directories(DirectoriesError),
+    ClockBeforeUnixEpoch,
     Config(ConfigError),
     Io {
         path: PathBuf,
@@ -315,7 +382,7 @@ pub(super) enum Failure {
     OwnerKeyLeftBehind {
         path: PathBuf,
         source: io::Error,
-        config_failure: String,
+        failed_write: Box<Self>,
     },
 }
 
@@ -352,10 +419,24 @@ fn write_what_stands_here(
     }
 }
 
-impl fmt::Display for Failure {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Failure {
+    /// The refusal of the keeper, with what a person does to end it where a directory is in the way.
+    fn with_its_act(&self, filesystem: &impl FileTextReader) -> String {
+        let told = self.told_by(Program::Keeper);
+        if let Self::Io { path, source } = self {
+            told_with_its_act(&told, path, source, filesystem)
+        } else {
+            told.to_string()
+        }
+    }
+}
+
+impl ToldByAProgram for Failure {
+    fn tell(&self, program: Program, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Config(source) => write!(formatter, "{source}"),
+            Self::Directories(source) => write!(formatter, "{source}"),
+            Self::ClockBeforeUnixEpoch => formatter.write_str(CLOCK_BEFORE_UNIX_EPOCH),
+            Self::Config(source) => source.tell(program, formatter),
             Self::Io { path, source } => write!(formatter, "{}: {source}", path.display()),
             Self::Output(source) => write!(formatter, "cannot write the result: {source}"),
             Self::NetworkAlreadyExists {
@@ -373,28 +454,20 @@ impl fmt::Display for Failure {
                 })
             }
             Self::NetworkNotConfigured { network } => {
-                write_no_network_here(formatter, network.as_str())
+                write_no_network_here(program, formatter, network.as_str())
             }
-            Self::NetworkHasNoHost { network } => write!(
-                formatter,
-                "network {network} names no host here, so it has no invitation. If a host of this same network runs already, add it with `{}`, the line that host printed at its start. If your host belongs to another network of this name, as one made on another machine does, join that one with {JOIN_NETWORK_COMMAND}. Else set one up: it begins with `estafette network prepare-host {network} '<domain>'`, as {GUIDE_ADDRESS}#set-up-a-host shows",
-                add_host_command(network),
-                network = network.as_str()
-            ),
-            Self::RelayAlreadyNamed { network, domain } => write!(
-                formatter,
-                "network {network} already names a host with the relay {relay}, and two hosts of one domain would take each other's members. That host starts from its setup line or, where it has run, from its own files: {}. With neither line nor files, prepare a host of another domain",
-                start_from_the_hosts_files(network.as_str(), domain.name()),
-                network = network.as_str(),
-                relay = domain.url()
-            ),
+            Self::NetworkHasNoHost { network } => write_no_host(program, formatter, network),
+            Self::RelayAlreadyNamed { network, domain } => {
+                write_relay_already_named(program, formatter, network, domain)
+            }
             Self::StandingNetworkFileUnreadable(source) => write!(
                 formatter,
-                "the network's file cannot be read, so nothing was written: {source}"
+                "the network's file cannot be read, so nothing was written: {}",
+                source.told_by(program)
             ),
             Self::BesideSetupLine(standing) => write!(formatter, "{standing}"),
             Self::SetupLineNotWritten { source, kept } => {
-                write_setup_line_not_written(formatter, source, kept.as_ref())
+                write_setup_line_not_written(program, formatter, source, kept.as_ref())
             }
             Self::SetupLineNotWrittenBesideNoOwnFile {
                 source,
@@ -402,7 +475,8 @@ impl fmt::Display for Failure {
                 refusal,
             } => write!(
                 formatter,
-                "cannot write the setup line: {source}; {refusal}, so nothing was changed there; a file moved away still names the host with the relay {relay}: remove that entry before you put the file back"
+                "cannot write the setup line: {source}; {}, so nothing was changed there; a file moved away still names the host with the relay {relay}: remove that entry before you put the file back",
+                refusal.told_by(program)
             ),
             Self::InvitationNetworkName(source) => {
                 write!(
@@ -419,11 +493,12 @@ impl fmt::Display for Failure {
             ),
             Self::NoOwnerKey { network } => write!(
                 formatter,
-                "network {network} has no owner key here: run this where the network was made, or where a backup of {owner_key_file} stands beside the network's file. To make a new host without that file, `estafette network prepare-host {network} '<domain>'` also takes the owner key from {OWNER_KEY_VARIABLE}, and the network from its invitation in {INVITATION_VARIABLE}",
+                "network {network} has no owner key here: run this where the network was made, or where a backup of {owner_key_file} stands beside the network's file. To make a new host without that file, {prepare_it} also takes the owner key from {OWNER_KEY_VARIABLE}, and the network from its invitation in {INVITATION_VARIABLE}",
                 network = network.as_str(),
-                owner_key_file = owner_key_file_name(network)
+                owner_key_file = owner_key_file_name(network),
+                prepare_it = prepare_host_command(program, network.as_str())
             ),
-            Self::Handed(refusal) => write!(formatter, "{refusal}"),
+            Self::Handed(refusal) => refusal.tell(program, formatter),
             Self::OwnerKeyOfAnotherNetwork { network, origin } => write!(
                 formatter,
                 "{}: this owner key is not the one network {} names, so no session would accept a host it certifies, and nothing was written: prepare the host where the network was made",
@@ -447,18 +522,59 @@ impl fmt::Display for Failure {
             Self::OwnerKeyLeftBehind {
                 path,
                 source,
-                config_failure,
+                failed_write,
             } => write!(
                 formatter,
-                "{config_failure}; {} was left behind and blocks the next create: {source}",
+                "{}; {} was left behind and blocks the next create: {source}",
+                failed_write.told_by(program),
                 path.display()
             ),
         }
     }
 }
 
+/// Writes that the network names no host and so has no invitation, and every way to one.
+fn write_no_host(
+    program: Program,
+    formatter: &mut fmt::Formatter<'_>,
+    network: &Handle,
+) -> fmt::Result {
+    write!(
+        formatter,
+        "network {network} names no host here, so it has no invitation. If a host of this same network runs already, add it with `{}`, the line that host printed at its start. If your host belongs to another network of this name, as one made on another machine does, join that one with {}. Else set one up: it begins with {}, {}",
+        add_host_command(program, network),
+        program.join_network_command(),
+        prepare_host_command(program, network.as_str()),
+        as_the_guide_shows(),
+        network = network.as_str()
+    )
+}
+
+/// Writes that a host of the domain stands in the network's file, and from what that host starts.
+fn write_relay_already_named(
+    program: Program,
+    formatter: &mut fmt::Formatter<'_>,
+    network: &Handle,
+    domain: &RelayDomain,
+) -> fmt::Result {
+    let started_by = match program {
+        Program::Estafette => format!(
+            ": {}",
+            start_from_the_hosts_files(network.as_str(), domain.name())
+        ),
+        Program::Keeper => format!(", {}", as_the_guide_shows()),
+    };
+    write!(
+        formatter,
+        "network {network} already names a host with the relay {relay}, and two hosts of one domain would take each other's members. That host starts from its setup line or, where it has run, from its own files{started_by}. With neither line nor files, prepare a host of another domain",
+        network = network.as_str(),
+        relay = domain.url()
+    )
+}
+
 /// Says why the setup line was not written and whether the network's file still holds the host.
 fn write_setup_line_not_written(
+    program: Program,
     formatter: &mut fmt::Formatter<'_>,
     source: &io::Error,
     kept: Option<&KeptHost>,
@@ -475,7 +591,8 @@ fn write_setup_line_not_written(
         }) => write!(
             formatter,
             "cannot write the setup line: {source}; the host with the relay {relay} still stands in {}, its key lost, because the file could not be rewritten: {refusal}; remove its entry from the file",
-            config_file.display()
+            config_file.display(),
+            refusal = refusal.told_by(program)
         ),
     }
 }
@@ -484,13 +601,11 @@ fn write_setup_line_not_written(
 #[derive(Debug)]
 pub struct NetworkCommandError(pub(super) Failure);
 
-impl fmt::Display for NetworkCommandError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
+impl ToldByAProgram for NetworkCommandError {
+    fn tell(&self, program: Program, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.tell(program, formatter)
     }
 }
-
-impl std::error::Error for NetworkCommandError {}
 
 impl NetworkCommandError {
     /// How a process ends that this stops: as every command ends that refuses the same handed value, else as a failure.
@@ -510,26 +625,57 @@ impl From<ConfigError> for Failure {
     }
 }
 
-/// Runs one network command against this machine's directories, writing the result to `result` and the run record to `record`.
+/// What a refusal names in place of a file where a network is printed.
+const THE_NEW_NETWORK: &str = "the new network";
+
+/// What a program hands a typed network command of the machine it runs on.
+pub struct MachineAtHand<'machine, Filesystem, FillFromSecureSource> {
+    pub directories: &'machine Directories,
+    pub filesystem: &'machine Filesystem,
+    pub fill_from_secure_source: FillFromSecureSource,
+    pub now: SystemTime,
+}
+
+/// The directories that a typed network command works in, as the environment names them, made where they are missing.
+///
+/// # Errors
+///
+/// Returns [`NetworkCommandError`] naming the directory that cannot be resolved or made.
+pub fn directories_of_typed(
+    environment: impl Fn(Variable) -> Option<OsString>,
+    filesystem: &impl DirectoryFilesystem,
+) -> Result<Directories, NetworkCommandError> {
+    Directories::establish(environment, filesystem, CardsDirectoryOverride::NotOffered)
+        .map_err(|refused| NetworkCommandError(Failure::Directories(refused)))
+}
+
+/// Runs the network command as it was typed to the program, on the machine and with what the environment hands over, writing the result to `result` and the run record to `record`.
 ///
 /// # Errors
 ///
 /// Returns [`NetworkCommandError`] naming what the operator must change.
-pub fn run(
+pub fn run_typed(
     command: &NetworkCommand,
-    sources: &NetworkSources<'_>,
-    filesystem: &impl NetworkFilesystem,
-    fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
-    now_unix_seconds: u64,
+    typed_to: Program,
+    environment: impl Fn(Variable) -> Option<OsString>,
+    machine: MachineAtHand<'_, impl NetworkFilesystem, impl FnMut(&mut [u8; KEY_LEN])>,
     result: &mut impl Write,
     record: &mut impl Write,
 ) -> Result<(), NetworkCommandError> {
+    let now = machine
+        .now
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_before_epoch| NetworkCommandError(Failure::ClockBeforeUnixEpoch))?;
     run_command(
         command,
-        sources,
-        filesystem,
-        fill_from_secure_source,
-        now_unix_seconds,
+        &NetworkSources {
+            typed_to,
+            directories: machine.directories,
+            handed: HandedValues::in_environment(&environment),
+        },
+        machine.filesystem,
+        machine.fill_from_secure_source,
+        now.as_secs(),
         result,
         record,
     )
@@ -588,7 +734,14 @@ pub struct NetworkAsked {
 #[derive(Debug)]
 pub struct NetworkToServe {
     network: Handle,
-    held_in_memory: Option<NetworkConfig>,
+    held_in_memory: Option<InMemory>,
+}
+
+/// The configuration that this process alone holds, and what of it the network's file lacks.
+#[derive(Debug, Clone)]
+struct InMemory {
+    lacking: HeldInMemory,
+    config: NetworkConfig,
 }
 
 impl NetworkToServe {
@@ -601,10 +754,10 @@ impl NetworkToServe {
     }
 
     /// The network whose configuration this process alone holds.
-    const fn held_in_memory(network: Handle, config: NetworkConfig) -> Self {
+    const fn held_in_memory(network: Handle, lacking: HeldInMemory, config: NetworkConfig) -> Self {
         Self {
             network,
-            held_in_memory: Some(config),
+            held_in_memory: Some(InMemory { lacking, config }),
         }
     }
 
@@ -617,6 +770,22 @@ impl NetworkToServe {
     /// Whether this process alone holds the network's configuration.
     pub(crate) const fn is_held_in_memory(&self) -> bool {
         self.held_in_memory.is_some()
+    }
+
+    /// Whether a file of the network stands here, though it may lack hosts that this process holds in memory.
+    #[must_use]
+    pub const fn has_a_file_here(&self) -> bool {
+        match &self.held_in_memory {
+            Some(InMemory {
+                lacking: HeldInMemory::Network,
+                ..
+            }) => false,
+            Some(InMemory {
+                lacking: HeldInMemory::AddedHosts | HeldInMemory::AddedHostsOfAHeldFile,
+                ..
+            })
+            | None => true,
+        }
     }
 
     /// The file that keeps the network's configuration, none where this process alone holds it.
@@ -657,7 +826,7 @@ impl NetworkToServe {
                 let config_file = directories.network_config_file(&self.network);
                 NetworkConfig::from_read(&config_file, filesystem.read_text(&config_file))
             },
-            Ok,
+            |held| Ok(held.config),
         )
     }
 }
@@ -687,14 +856,16 @@ impl WayWithoutAName {
     }
 }
 
-impl fmt::Display for WayWithoutAName {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl ToldByAProgram for WayWithoutAName {
+    fn tell(&self, program: Program, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvitationTo(network) => formatter.write_str(&served_by_its_invitation(network)),
+            Self::InvitationTo(network) => {
+                formatter.write_str(&served_by_its_invitation(program, network))
+            }
             Self::NewLocalNetwork => write!(
                 formatter,
                 "A session started without a name serves `{LOCAL_NETWORK}` once you make it with {}; {GUIDE_ADDRESS}{GUIDE_SECTION_ON_SEVERAL_NETWORKS} shows how to have it serve another",
-                create_network_command(LOCAL_NETWORK)
+                program.create_network_command(LOCAL_NETWORK)
             ),
         }
     }
@@ -712,9 +883,9 @@ fn has_an_invitation(
 }
 
 /// What has a session started without a name serve the network, which has an invitation, whichever it serves otherwise.
-fn served_by_its_invitation(network: &Handle) -> String {
+fn served_by_its_invitation(program: Program, network: &Handle) -> String {
     format!(
-        "Where the environment of a session started without a name holds the invitation, it serves {network}: `export {INVITATION_VARIABLE}=\"$(estafette network show-invitation {network})\"` puts it there for a session started from the same shell; {GUIDE_ADDRESS}{GUIDE_SECTION_ON_SEVERAL_NETWORKS} shows how to set that",
+        "Where the environment of a session started without a name holds the invitation, it serves {network}: `export {INVITATION_VARIABLE}=\"$({program} network show-invitation {network})\"` puts it there for a session started from the same shell; {GUIDE_ADDRESS}{GUIDE_SECTION_ON_SEVERAL_NETWORKS} shows how to set that",
         network = network.as_str()
     )
 }
@@ -754,6 +925,8 @@ pub enum NetworkToServeError {
     NoneStands,
     /// The invitation handed over is not taken.
     Invitation(InvitationRefused),
+    /// The keeper gives no network.
+    Keeper(KeeperRefusal),
     /// The machine's networks could not be read, or the network's file not written.
     Failed(NetworkCommandError),
 }
@@ -765,45 +938,82 @@ impl NetworkToServeError {
         match self {
             Self::NameNeeded { .. } | Self::NoneStands => ExitStatus::UsageError,
             Self::Invitation(refusal) => refusal.exit_status(),
+            Self::Keeper(_) => ExitStatus::Failure,
             Self::Failed(source) => source.exit_status(),
         }
     }
 }
 
-impl fmt::Display for NetworkToServeError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl NetworkToServeError {
+    /// The refusal of the keeper to a session, with what a person does to end it.
+    #[must_use]
+    pub fn with_its_act(&self, filesystem: &impl FileTextReader) -> String {
+        match self {
+            Self::NameNeeded { first, others, .. } => format!(
+                "several networks are kept and none is named `{LOCAL_NETWORK}`: {}; start this server with {} set to the name of one of them",
+                names_of(std::iter::once(first).chain(others)),
+                Variable::Network
+            ),
+            Self::Failed(NetworkCommandError(failure)) => failure.with_its_act(filesystem),
+            Self::NoneStands | Self::Invitation(_) | Self::Keeper(_) => {
+                self.told_by(Program::Keeper).to_string()
+            }
+        }
+    }
+}
+
+impl ToldByAProgram for NetworkToServeError {
+    fn tell(&self, program: Program, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NameNeeded {
                 command,
                 first,
                 others,
             } => {
-                write!(
-                    formatter,
-                    "there are several networks here and none is named {LOCAL_NETWORK}: {}; name one, as in `estafette {} {}`",
-                    names_of(std::iter::once(first).chain(others)),
-                    command.typed().name(),
-                    first.as_str()
-                )?;
-                match command {
-                    NamelessCommand::Mcp(way) => write!(formatter, ". {way}"),
-                    NamelessCommand::Doctor
-                    | NamelessCommand::ShowPeers
-                    | NamelessCommand::TestSend => Ok(()),
+                let names = names_of(std::iter::once(first).chain(others));
+                match program {
+                    Program::Estafette => {
+                        write_name_needed(program, formatter, &names, command, first)
+                    }
+                    Program::Keeper => write!(
+                        formatter,
+                        "There are several networks here and none is named `{LOCAL_NETWORK}`: {names}. Set {} to the name of the one to work on.",
+                        Variable::Network
+                    ),
                 }
             }
             Self::NoneStands => write!(
                 formatter,
-                "there is no network here: {} makes one, {JOIN_NETWORK_COMMAND} joins one",
-                create_network_command(LOCAL_NETWORK)
+                "there is no network here: {} makes one, {} joins one",
+                program.create_network_command(LOCAL_NETWORK),
+                program.join_network_command()
             ),
-            Self::Invitation(refusal) => refusal.fmt(formatter),
-            Self::Failed(source) => source.fmt(formatter),
+            Self::Invitation(refusal) => refusal.tell(program, formatter),
+            Self::Keeper(refusal) => write!(formatter, "{refusal}"),
+            Self::Failed(source) => source.tell(program, formatter),
         }
     }
 }
 
-impl std::error::Error for NetworkToServeError {}
+/// Writes that the command needs the name of one of the networks, with the call of it on the first.
+fn write_name_needed(
+    program: Program,
+    formatter: &mut fmt::Formatter<'_>,
+    names: &str,
+    command: &NamelessCommand,
+    first: &Handle,
+) -> fmt::Result {
+    write!(
+        formatter,
+        "there are several networks here and none is named {LOCAL_NETWORK}: {names}; name one, as in `{program} {} {}`",
+        command.typed().name(),
+        first.as_str()
+    )?;
+    match command {
+        NamelessCommand::Mcp(way) => write!(formatter, ". {}", way.told_by(program)),
+        NamelessCommand::Doctor | NamelessCommand::ShowPeers | NamelessCommand::TestSend => Ok(()),
+    }
+}
 
 /// The names of the networks in their order, as a message lists them.
 pub(super) fn names_of<'network>(networks: impl IntoIterator<Item = &'network Handle>) -> String {
@@ -833,6 +1043,15 @@ pub enum SettledNetwork {
 }
 
 impl SettledNetwork {
+    /// The name of the network, whether it stands or is to be made.
+    #[must_use]
+    pub const fn network(&self) -> &Handle {
+        match self {
+            Self::Existing(standing) => standing.network(),
+            Self::New(network) => network,
+        }
+    }
+
     /// The network whose file stands on this disk.
     const fn standing(network: Handle) -> Self {
         Self::Existing(NetworkToServe::configured_here(network))
@@ -967,7 +1186,7 @@ fn create_network_unless_another_session_does(
             SessionOwnerKey::Written(written)
                 if names_owner(&config_file, &written, filesystem) == Some(false) =>
             {
-                remove_owner_key(filesystem, &directories.owner_key_file(network), &lost)
+                remove_owner_key(filesystem, &directories.owner_key_file(network), lost).map(drop)
             }
             SessionOwnerKey::Written(_) | SessionOwnerKey::Found(_) => Ok(()),
         },
@@ -1086,9 +1305,9 @@ fn run_command(
                 fill_from_secure_source,
                 now_unix_seconds,
             )?;
-            let left_to_do = left_to_do_for(network, &setup, added.as_ref());
+            let left_to_do = left_to_do_for(sources.typed_to, network, &setup, added.as_ref());
             write_setup_line(&setup, added, filesystem, result)?;
-            record_prepared_host(network, domain, left_to_do, record)
+            record_prepared_host(sources.typed_to, network, domain, left_to_do, record)
         }
     }
 }
@@ -1168,7 +1387,7 @@ fn write_owner_key(
 }
 
 /// Whether the configuration file names the owner, none when the file cannot be read as a network's.
-fn names_owner(
+pub(super) fn names_owner(
     config_file: &Path,
     owner: &SecretKey,
     filesystem: &impl NetworkFilesystem,
@@ -1186,12 +1405,7 @@ fn write_new_network_config(
     filesystem: &impl NetworkFilesystem,
     fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
 ) -> Result<(), Failure> {
-    let text = NetworkConfig {
-        secret: render_network_secret(&generate_network_secret(fill_from_secure_source)),
-        owner: render_public_key(&owner.public()),
-        hosts: Vec::new(),
-    }
-    .validated_text(config_file)?;
+    let text = new_network_text(&owner.public(), config_file, fill_from_secure_source)?;
     write_new_owner_only_file(
         filesystem,
         network,
@@ -1201,31 +1415,66 @@ fn write_new_network_config(
     )
 }
 
+/// The text of the configuration of a new network of the owner with a fresh secret and no host, the path naming it where it is refused.
+fn new_network_text(
+    owner: &PublicKey,
+    path: &Path,
+    fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
+) -> Result<String, ConfigError> {
+    NetworkConfig {
+        secret: render_network_secret(&generate_network_secret(fill_from_secure_source)),
+        owner: render_public_key(owner),
+        hosts: Vec::new(),
+    }
+    .validated_text(path)
+}
+
+/// Prints the text of a new network that names no host to `result`, and lets the key of its owner go.
+///
+/// # Errors
+///
+/// Returns [`NetworkCommandError`] when the result cannot be written.
+pub fn print_new_network(
+    mut fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
+    result: &mut impl Write,
+) -> Result<(), NetworkCommandError> {
+    let owner = generate_secret_key(&mut fill_from_secure_source).public();
+    new_network_text(&owner, Path::new(THE_NEW_NETWORK), fill_from_secure_source)
+        .map_err(Failure::Config)
+        .and_then(|text| {
+            result
+                .write_all(text.as_bytes())
+                .and_then(|()| result.flush())
+                .map_err(Failure::Output)
+        })
+        .map_err(NetworkCommandError)
+}
+
 /// Removes the owner key file after a failed configuration write, and fails with the write's failure, naming the file when it cannot be removed.
 fn remove_owner_key_after(
     filesystem: &impl NetworkFilesystem,
     owner_key_file: &Path,
     failure: Failure,
 ) -> Failure {
-    match remove_owner_key(filesystem, owner_key_file, &failure) {
-        Ok(()) => failure,
-        Err(left_behind) => left_behind,
+    match remove_owner_key(filesystem, owner_key_file, failure) {
+        Ok(failure) | Err(failure) => failure,
     }
 }
 
-/// Removes the owner key file that the failed write leaves no use for, naming the file when it cannot be removed.
+/// Removes the owner key file that the failed write leaves no use for and gives that failure back, or names the file when it cannot be removed.
 fn remove_owner_key(
     filesystem: &impl NetworkFilesystem,
     owner_key_file: &Path,
-    failed_write: &Failure,
-) -> Result<(), Failure> {
-    filesystem
-        .remove_file(owner_key_file)
-        .map_err(|source| Failure::OwnerKeyLeftBehind {
+    failed_write: Failure,
+) -> Result<Failure, Failure> {
+    match filesystem.remove_file(owner_key_file) {
+        Ok(()) => Ok(failed_write),
+        Err(source) => Err(Failure::OwnerKeyLeftBehind {
             path: owner_key_file.to_owned(),
             source,
-            config_failure: failed_write.to_string(),
-        })
+            failed_write: Box::new(failed_write),
+        }),
+    }
 }
 
 /// Refuses a configuration file that exists, as a network that already exists.
@@ -1315,7 +1564,7 @@ fn join_network(
         && stands_beside_local(&network, directories, filesystem)?;
     write_new_network_file(&network, &invited, &config_file, filesystem)?;
     if is_local_served_without_a_name {
-        write_joined_beside_local_line(record, &network)
+        write_joined_beside_local_line(sources.typed_to, record, &network)
     } else {
         Ok(())
     }
@@ -1337,14 +1586,22 @@ fn stands_beside_local(
 
 /// Writes the line telling that a session without a name does not serve the joined network and how to serve it.
 fn write_joined_beside_local_line(
+    program: Program,
     record: &mut impl Write,
     network: &Handle,
 ) -> Result<(), Failure> {
+    let an_example = match program {
+        Program::Estafette => format!(
+            ", as in `{program} {} {}`",
+            ServingCommand::Mcp.name(),
+            network.as_str()
+        ),
+        Program::Keeper => String::new(),
+    };
     writeln!(
         record,
-        "joined network {network}, but a session started without a name serves network {LOCAL_NETWORK}, which is here too. {}. Where you start the server yourself, name it, as in `estafette {} {network}`",
-        served_by_its_invitation(network),
-        ServingCommand::Mcp.name(),
+        "joined network {network}, but a session started without a name serves network {LOCAL_NETWORK}, which is here too. {}. Where you start the server yourself, name it{an_example}",
+        served_by_its_invitation(program, network),
         network = network.as_str()
     )
     .map_err(Failure::Output)

@@ -3,31 +3,31 @@
 use std::ffi::OsStr;
 use std::net::TcpListener;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::net::UnixListener;
 
-use super::handed_an_invitation::{
-    FIRST_RELAY, assert_no_text_holds_the_secret, invitation, line_of,
-};
+use super::handed_an_invitation::{FIRST_RELAY, invitation, line_of};
 use super::*;
+use crate::inbox_socket::assert_takes_a_client;
+use crate::key_lock_file::key_lock_file;
+use crate::name_in_use::NAME_IN_USE;
+use crate::no_key_handed::{NO_KEY_HANDED, NO_KEY_HANDED_IN};
+use crate::runtime_directory_without_locks::{
+    runtime_directory_without_locks_in, told_of_no_lock_at,
+};
+use crate::secret_told::assert_no_text_holds_the_secret;
+use crate::seen_environments::{
+    leave_a_dead_socket_in, search_path_of_a_process_table_that_adds_its_environment_to,
+};
+use crate::tools_that_need_a_name::calls_that_need_a_name;
+use estafette::invite::INVITATION_PREFIX;
 use estafette::session_keys::HandedKey;
 use estafette::wire::Invitation;
+use estafette_trace::{MEMBER_KEY_PREFIX, Variable};
 
-const KEY_VARIABLE: &str = "ESTAFETTE_KEY";
-/// The text that tells a member's key from a public one.
-pub const KEY_BEGINNING: &str = "estafette-key-1:";
+const KEY_VARIABLE: &str = Variable::MemberKey.name();
 /// What the start says of a variable that holds something else than a key.
 const NO_KEY_REFUSAL: &str = "`ESTAFETTE_KEY` holds no key: `estafette-key-1:` and 64 hexadecimal digits are wanted, as `estafette make-key` prints them. A public key, as `estafette list-cards` prints it, is no key to join with.\n";
-/// The cards directory of the network `local`, from the home.
-pub const CARDS_OF_LOCAL: &str = ".local/share/estafette/cards/local";
-/// A process id past every one that macOS and Linux give out.
-const ID_OF_NO_PROCESS: u32 = 4_194_305;
-const EXECUTABLE_MODE: u32 = 0o700;
-/// What a session is told that has a card file whose key another session here lives by.
-const NAME_IN_USE: &str = "Another running session here has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name.";
 /// What a session is told whose handed key another session here lives by.
 const HANDED_KEY_IN_USE: &str = "Another running session here has the key that this one was handed, so another name does not help. Do not end it yourself: tell your user, and if you are to be somebody else, ask to be started with `env -u ESTAFETTE_KEY` before the command. A session that died has already freed its key.";
-/// The way out of a runtime directory in which no lock can be made.
-const ANOTHER_RUNTIME_DIRECTORY: &str = "Is a directory (os error 21); give the runtime directory another place through XDG_RUNTIME_DIR";
 
 /// The key as the variable holds it.
 fn handed_text_of(key: &SecretKey) -> String {
@@ -37,7 +37,7 @@ fn handed_text_of(key: &SecretKey) -> String {
 /// The text that hands over the key of the card's file.
 pub fn handed_text_of_the_card_file(key_file: &Path) -> String {
     let digits = fs::read_to_string(key_file).unwrap();
-    format!("{KEY_BEGINNING}{}", digits.trim_end())
+    format!("{MEMBER_KEY_PREFIX}{}", digits.trim_end())
 }
 
 impl Home {
@@ -50,35 +50,21 @@ impl Home {
     /// A home that has the network `local` and no card in it.
     fn with_a_network_and_no_card(tag: &str) -> Self {
         let home = Self::empty(tag);
-        let made = home.run(&["network", "create", LOCAL]);
-        assert!(made.status.success(), "{made:?}");
+        home.type_to_the_keeper(&["network", "create", LOCAL]);
         home
-    }
-
-    /// The directory of the inbox sockets, which any command makes.
-    fn sockets_directory(&self) -> PathBuf {
-        fs::read_dir(&self.root)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .find(|path| {
-                path.file_name()
-                    .is_some_and(|name| name.to_string_lossy().starts_with("estafette-"))
-            })
-            .unwrap()
     }
 
     /// The file whose lock the session of the key holds.
     fn lock_file_of(&self, key: &SecretKey) -> PathBuf {
-        self.sockets_directory()
-            .join(format!("{}.lock", render_public_key(&key.public())))
+        self.root
+            .join(key_lock_file(&render_public_key(&key.public())))
     }
 
     /// A home that has the network `local` and the card anna in it, with the key of that card.
     fn with_annas_card(tag: &str) -> (Self, SecretKey) {
         let home = Self::with_a_network_and_no_card(tag);
-        let made = home.run(&["create-card", LOCAL, "anna"]);
-        assert!(made.status.success(), "{made:?}");
-        let key_file = home.root.join(CARDS_OF_LOCAL).join("anna.key");
+        home.create_member(LOCAL, "anna");
+        let key_file = home.root.join(CARDS_OF_LOCAL_FROM_HOME).join("anna.key");
         let key = parse_secret_key(&fs::read_to_string(key_file).unwrap()).unwrap();
         (home, key)
     }
@@ -89,7 +75,7 @@ fn joins_under_a_name_that_has_no_card_and_makes_no_file_of_it_but_an_empty_lock
     let key = SecretKey::generate();
     let home = Home::with_a_network_and_no_card("key-joins")
         .with_the_key_variable_at(&handed_text_of(&key));
-    let mut session = home.start_session("session", &[]);
+    let mut session = home.start_session_beside_the_keeper("session", &[]);
     session.shake_hands();
     let mut with_the_lock = home.paths();
     let lock_file = home.lock_file_of(&key);
@@ -100,8 +86,8 @@ fn joins_under_a_name_that_has_no_card_and_makes_no_file_of_it_but_an_empty_lock
 
     assert_eq!(home.paths(), with_the_lock);
     assert_eq!(told_beside_the_usual_line(&session.standard_error()), "");
-    session.child().kill().unwrap();
-    session.child().wait().unwrap();
+    session.child.kill().unwrap();
+    session.child.wait().unwrap();
     assert_eq!(fs::read(lock_file).unwrap(), b"");
 }
 
@@ -109,9 +95,9 @@ fn joins_under_a_name_that_has_no_card_and_makes_no_file_of_it_but_an_empty_lock
 fn shares_its_key_with_no_session_that_has_the_card_file_of_it_whichever_came_first() {
     for the_handed_one_is_first in [true, false] {
         let (with_the_card, key) = Home::with_annas_card("key-both");
-        let mut of_the_card = with_the_card.start_session("card", &[]);
+        let mut of_the_card = with_the_card.start_session_beside_the_keeper("card", &[]);
         let handed_home = with_the_card.with_the_key_variable_at(&handed_text_of(&key));
-        let mut handed = handed_home.start_session("handed", &[]);
+        let mut handed = handed_home.start_session_beside_the_keeper("handed", &[]);
         for session in [&mut of_the_card, &mut handed] {
             session.shake_hands();
         }
@@ -132,13 +118,13 @@ fn shares_its_key_with_no_session_that_has_the_card_file_of_it_whichever_came_fi
 /// Requires that a session started with a handed key and its name while another lives by that key goes on asking, tells of the key in use to a call that waits, and is met by a third once that one has ended so.
 fn comes_back_with_its_key_once_the_first_has_ended(tag: &str, end: impl FnOnce(&mut Session)) {
     let (home, key) = Home::with_annas_card(tag);
-    let mut ben = home.start_session("ben", &[]);
+    let mut ben = home.start_session_beside_the_keeper("ben", &[]);
     ben.take_part_as("ben");
     let home = home.with_the_key_variable_at(&handed_text_of(&key));
-    let mut first = home.start_session("first", &[NAME_OPTION, "anna"]);
+    let mut first = home.start_session_beside_the_keeper("first", &[NAME_OPTION, "anna"]);
     first.shake_hands();
     ben.wait_until_here("anna");
-    let mut second = home.start_session("second", &[NAME_OPTION, "anna"]);
+    let mut second = home.start_session_beside_the_keeper("second", &[NAME_OPTION, "anna"]);
     second.shake_hands();
     let told_while_it_asks = second.call("peers", &json!({}));
 
@@ -160,7 +146,7 @@ fn comes_back_with_its_key_once_the_first_has_ended(tag: &str, end: impl FnOnce(
 #[test]
 fn is_met_with_the_key_of_a_session_that_was_killed() {
     comes_back_with_its_key_once_the_first_has_ended("key-killed", |first| {
-        first.child().kill().unwrap();
+        first.child.kill().unwrap();
     });
 }
 
@@ -178,7 +164,7 @@ fn is_told_at_its_join_of_a_lock_that_cannot_be_made_and_of_another_runtime_dire
         .with_the_key_variable_at(&handed_text_of(&key));
     let lock_file = home.lock_file_of(&key);
     fs::create_dir(&lock_file).unwrap();
-    let mut session = home.start_session("session", &[]);
+    let mut session = home.start_session_beside_the_keeper("session", &[]);
     session.shake_hands();
 
     let refused = session.call("join", &json!({"name": "anna"}));
@@ -187,31 +173,29 @@ fn is_told_at_its_join_of_a_lock_that_cannot_be_made_and_of_another_runtime_dire
         refused,
         json!({
             "code": "unreachable",
-            "message": format!(
-                "This session did not join: cannot lock {}: {ANOTHER_RUNTIME_DIRECTORY}.",
-                lock_file.display()
-            )
+            "message": format!("This session did not join: {}.", told_of_no_lock_at(&lock_file))
         })
     );
+    let mut named = home.start_session_beside_the_keeper("named", &[NAME_OPTION, "anna"]);
+    named.shake_hands();
+    assert_eq!(named.call("peers", &json!({})), refused);
 }
 
 #[test]
-fn does_not_start_in_a_runtime_directory_where_no_lock_can_be_made() {
-    let home = Home::with_a_network_and_no_card("key-no-locks");
-    let trial = home.sockets_directory().join("trial.lock");
-    fs::create_dir(&trial).unwrap();
+fn does_not_join_in_a_runtime_directory_where_no_lock_can_be_made_with_card_files_or_a_handed_key()
+{
+    let with_card_files = Home::with_a_network_and_no_card("key-no-locks");
+    let handed_a_key = Home::with_a_network_and_no_card("key-no-locks-handed")
+        .with_the_key_variable_at(&handed_text_of(&SecretKey::generate()));
 
-    let refused = home.run(&["mcp", NO_DEBUG]);
+    for home in [with_card_files, handed_a_key] {
+        let trial = runtime_directory_without_locks_in(&home.root);
 
-    assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
-    assert_eq!(refused.stdout, b"");
-    assert_eq!(
-        String::from_utf8(refused.stderr).unwrap(),
-        format!(
-            "cannot lock {}: {ANOTHER_RUNTIME_DIRECTORY}\n",
-            trial.display()
-        )
-    );
+        assert_eq!(
+            home.cause_told_at_a_join_beside_the_keeper("unreachable", &[]),
+            told_of_no_lock_at(&trial)
+        );
+    }
 }
 
 #[test]
@@ -219,7 +203,7 @@ fn looks_for_no_card_of_the_others_where_a_session_with_card_files_would_say_tha
 {
     let home = Home::with_a_network_and_no_card("key-unlisted")
         .with_the_key_variable_at(&handed_text_of(&SecretKey::generate()));
-    let cards = home.root.join(CARDS_OF_LOCAL);
+    let cards = home.root.join(CARDS_OF_LOCAL_FROM_HOME);
     let home = home.with_mode(cards, UNLISTABLE_MODE);
     let mut session = home.start_session("session", &[]);
     session.shake_hands();
@@ -239,7 +223,7 @@ fn joins_where_no_directory_can_be_entered_or_written() {
         .with_the_key_variable_at(&handed_text_of(&SecretKey::generate()));
     home.variables
         .push(("HOME", closed.to_str().unwrap().to_owned()));
-    let mut session = home.start_session("session", &[]);
+    let mut session = home.start_session_beside_the_keeper("session", &[]);
 
     session.shake_hands();
 
@@ -250,18 +234,17 @@ fn joins_where_no_directory_can_be_entered_or_written() {
 fn is_met_at_its_start_as_the_member_of_its_key_though_the_card_of_its_name_is_held_and_its_key_file_closed()
  {
     let mut home = Home::with_a_network_and_no_card("key-member");
-    let made = home.run(&["create-card", LOCAL, "anna"]);
-    assert!(made.status.success(), "{made:?}");
-    let key_file = home.root.join(CARDS_OF_LOCAL).join("anna.key");
+    home.create_member(LOCAL, "anna");
+    let key_file = home.root.join(CARDS_OF_LOCAL_FROM_HOME).join("anna.key");
     let key = handed_text_of_the_card_file(&key_file);
     let held = File::open(&key_file).unwrap();
     held.lock().unwrap();
     fs::set_permissions(&key_file, Permissions::from_mode(CLOSED_FILE_MODE)).unwrap();
-    let mut ben = home.start_session("ben", &[]);
+    let mut ben = home.start_session_beside_the_keeper("ben", &[]);
     ben.take_part_as("ben");
     home = home.with_the_key_variable_at(&key);
 
-    let mut anna = home.start_session("anna", &[NAME_OPTION, "anna"]);
+    let mut anna = home.start_session_beside_the_keeper("anna", &[NAME_OPTION, "anna"]);
     anna.shake_hands();
 
     ben.wait_until_here("anna");
@@ -273,7 +256,7 @@ fn is_met_at_its_start_as_the_member_of_its_key_though_the_card_of_its_name_is_h
 fn joins_under_the_name_its_agent_gives_while_it_joins_under_that_of_its_start() {
     let home = Home::with_a_network_and_no_card("key-overruled")
         .with_the_key_variable_at(&handed_text_of(&SecretKey::generate()));
-    let mut session = home.start_session("session", &[NAME_OPTION, "anna"]);
+    let mut session = home.start_session_beside_the_keeper("session", &[NAME_OPTION, "anna"]);
     session.shake_hands();
 
     session.join_as("ben");
@@ -286,7 +269,7 @@ fn joins_under_the_name_its_agent_gives_while_it_joins_under_that_of_its_start()
 fn is_refused_a_new_name_and_a_second_one_and_answered_alike_when_it_asks_again() {
     let home = Home::with_a_network_and_no_card("key-new")
         .with_the_key_variable_at(&handed_text_of(&SecretKey::generate()));
-    let mut session = home.start_session("session", &[]);
+    let mut session = home.start_session_beside_the_keeper("session", &[]);
     session.shake_hands();
     let new_refused = json!({
         "code": "bad_request",
@@ -303,32 +286,26 @@ fn is_refused_a_new_name_and_a_second_one_and_answered_alike_when_it_asks_again(
     assert_eq!(joined["joined"], json!("anna"), "{joined}");
     assert_eq!(again, joined);
     assert_eq!(new_after, new_refused);
-    assert_eq!(
-        second,
-        json!({
-            "code": "bad_request",
-            "message": "This server has joined as anna and keeps that name until it ends. If that is your name, go on. If you have another, you need a server started for your own session, which your user can do."
-        })
-    );
+    assert_eq!(second, told_to_go_on_as_anna());
 }
-
-/// What the key's variable holds where it hands no key.
-const NO_KEY_HANDED: [&str; 2] = ["", " \n"];
-/// The doctor's line on a variable that is set and hands no key.
-const NO_KEY_HANDED_IN: &str = "key\tpass\t`ESTAFETTE_KEY` is set and empty, so no key was handed in by it; a session started here joins by a card";
 
 #[test]
 fn is_a_session_with_card_files_where_the_key_variable_is_empty_or_holds_blanks_alone() {
     for text in NO_KEY_HANDED {
         let home = Home::with_a_network_and_no_card("key-empty").with_the_key_variable_at(text);
-        let mut session = home.start_session("session", &[]);
+        let mut session = home.start_session_beside_the_keeper("session", &[]);
         session.shake_hands();
 
         let cardless = session.call("join", &json!({"name": "anna"}));
         session.take_a_new_card_as("anna");
 
         assert_eq!(cardless["code"], json!("name_unknown"), "{text:?}");
-        assert!(home.root.join(CARDS_OF_LOCAL).join("anna.key").exists());
+        assert!(
+            home.root
+                .join(CARDS_OF_LOCAL_FROM_HOME)
+                .join("anna.key")
+                .exists()
+        );
     }
 }
 
@@ -337,11 +314,11 @@ fn joins_with_the_very_text_that_make_key_prints_and_passes_the_doctor_with_it()
     let home = Home::with_a_network_and_no_card("key-printed");
     let printed = String::from_utf8(home.run(&["make-key"]).stdout).unwrap();
     let home = home.with_the_key_variable_at(&printed);
-    let mut session = home.start_session("session", &[]);
+    let mut session = home.start_session_beside_the_keeper("session", &[]);
     session.shake_hands();
 
     session.join_as("anna");
-    let (_, report) = home.diagnosed(&[]);
+    let (_, report) = home.diagnosed_beside_the_keeper();
 
     assert!(
         line_on(&report, "key").is_some_and(|line| line.starts_with("key\tpass\t")),
@@ -353,20 +330,20 @@ fn joins_with_the_very_text_that_make_key_prints_and_passes_the_doctor_with_it()
 fn is_the_member_of_its_key_whatever_blanks_stand_around_it_and_with_its_digits_in_capitals() {
     let key = SecretKey::generate();
     let text = handed_text_of(&key);
-    let digits = text.strip_prefix(KEY_BEGINNING).unwrap();
+    let digits = text.strip_prefix(MEMBER_KEY_PREFIX).unwrap();
     let public_key = render_public_key(&key.public());
     for (case, handed) in [
         format!("{text}\n"),
         format!("{text}\r\n"),
         format!(" \t{text} "),
-        format!("{KEY_BEGINNING}{}", digits.to_uppercase()),
+        format!("{MEMBER_KEY_PREFIX}{}", digits.to_uppercase()),
     ]
     .iter()
     .enumerate()
     {
         let home = Home::empty("key-blanks").with_the_key_variable_at(handed);
 
-        let (_, report) = home.diagnosed(&[]);
+        let (_, report) = home.diagnosed_beside_the_keeper();
 
         assert!(
             line_on(&report, "key").is_some_and(|line| line.starts_with("key\tpass\t")
@@ -376,23 +353,28 @@ fn is_the_member_of_its_key_whatever_blanks_stand_around_it_and_with_its_digits_
     }
 }
 
+/// What each tool tells of a session whose variable holds no key.
+fn no_key_was_handed() -> Value {
+    json!({"code": "key_invalid", "message": NO_KEY_REFUSAL.trim_end()})
+}
+
 #[test]
-fn does_not_start_on_anything_else_than_a_key_and_says_so_without_what_was_there() {
+fn does_not_join_by_anything_else_than_a_key_and_says_so_without_what_was_there() {
     let key = handed_text_of(&SecretKey::generate());
     let (all_but_one, _) = key.split_at(key.len() - 1);
-    let digits = key.strip_prefix(KEY_BEGINNING).unwrap();
+    let digits = key.strip_prefix(MEMBER_KEY_PREFIX).unwrap();
     let no_utf_8 = OsStr::from_bytes(&[0xff; 64]);
     for (case, text) in [
         all_but_one,
         &format!("{key}0"),
         &format!("{all_but_one}g"),
         digits,
-        &format!("{KEY_BEGINNING} {digits}"),
-        &format!("{KEY_BEGINNING}{key}"),
+        &format!("{MEMBER_KEY_PREFIX} {digits}"),
+        &format!("{MEMBER_KEY_PREFIX}{key}"),
         &format!("estafette-key-2:{digits}"),
         &format!("ESTAFETTE-KEY-1:{digits}"),
         &format!("estafette-owner-1:{digits}"),
-        KEY_BEGINNING,
+        MEMBER_KEY_PREFIX,
         "anna",
         &line_of(&invitation()),
     ]
@@ -403,75 +385,135 @@ fn does_not_start_on_anything_else_than_a_key_and_says_so_without_what_was_there
     {
         let home = Home::empty("key-none");
 
-        for arguments in [&["mcp"][..], &["mcp", NAME_OPTION, "anna"]] {
-            let refused = home
-                .command(arguments)
-                .env(KEY_VARIABLE, text)
-                .output_within(COMMAND_ENDS_WITHIN)
-                .unwrap();
+        for arguments in [&[][..], &[NAME_OPTION, "anna"]] {
+            let mut session = Session::start(
+                home.command_beside_the_keeper("mcp", arguments)
+                    .env(KEY_VARIABLE, text),
+                home.root.join("session.stderr"),
+            );
+            session.shake_hands();
+            let before_a_join = session.call("peers", &json!({}));
 
+            let as_a_member = session.call("join", &json!({"name": "anna"}));
+            let as_a_new_one = session.call("join", &json!({"name": "ben", "new": true}));
+            let told_by_the_others =
+                calls_that_need_a_name().map(|(tool, arguments)| session.call(tool, &arguments));
+
+            let context = format!("text {case}, {arguments:?}");
+            assert_eq!(as_a_member, no_key_was_handed(), "{context}");
+            assert_eq!(as_a_new_one, as_a_member, "{context}");
             assert_eq!(
-                refused.status.code(),
-                Some(USAGE_ERROR_CODE),
-                "text {case}, {arguments:?}"
+                told_by_the_others,
+                [(); 5].map(|()| as_a_member.clone()),
+                "{context}"
             );
-            assert_eq!(refused.stdout, b"", "text {case}, {arguments:?}");
             assert_eq!(
-                String::from_utf8(refused.stderr).unwrap(),
-                NO_KEY_REFUSAL,
-                "text {case}, {arguments:?}"
+                before_a_join["code"],
+                json!(if arguments.contains(&NAME_OPTION) {
+                    "key_invalid"
+                } else {
+                    "not_joined"
+                }),
+                "{context}"
             );
-            assert_eq!(
-                fs::read_dir(&home.root).unwrap().count(),
-                0,
-                "text {case}, {arguments:?}"
+            assert!(!home.networks_directory().exists(), "{context}");
+            let mut told = home.trace_texts();
+            assert_ne!(told.len(), 0, "{context}");
+            told.push(session.standard_error());
+            let is_more_than_the_refusal_names = text.len() > MEMBER_KEY_PREFIX.len();
+            assert!(
+                !is_more_than_the_refusal_names
+                    || !told.concat().contains(&*text.to_string_lossy()),
+                "{context}"
             );
         }
     }
 }
 
 #[test]
-fn does_not_start_on_a_public_key_as_list_cards_prints_it() {
+fn is_told_what_is_wrong_with_its_words_alike_before_and_after_a_join_that_no_key_lets_through() {
+    let home = Home::empty("key-none-words").with_the_key_variable_at("anna");
+    let mut session = home.start_session_beside_the_keeper("session", &[]);
+    session.shake_hands();
+    let wrong_words = [
+        ("join", json!({"name": "No Name"})),
+        ("join", json!({"nam": "anna"})),
+        ("peers", json!({"nam": "ben"})),
+        ("send", json!({})),
+        ("broadcast", json!({})),
+        ("send_file", json!({"to": "ben"})),
+        ("inbox", json!({"lasts": 1})),
+    ];
+
+    let told_first = wrong_words
+        .clone()
+        .map(|(tool, arguments)| session.call(tool, &arguments));
+    let told_before_a_join =
+        calls_that_need_a_name().map(|(tool, arguments)| session.call(tool, &arguments));
+    let kept_out = session.call("join", &json!({"name": "anna"}));
+    let told_again = wrong_words.map(|(tool, arguments)| session.call(tool, &arguments));
+
+    for told in &told_first {
+        assert_eq!(told["code"], json!("bad_request"), "{told}");
+    }
+    for told in &told_before_a_join {
+        assert_eq!(told["code"], json!("not_joined"), "{told}");
+    }
+    assert_eq!(kept_out, no_key_was_handed());
+    assert_eq!(told_again, told_first);
+}
+
+#[test]
+fn does_not_join_by_a_public_key_as_create_prints_it() {
     let home = Home::with_a_network_and_no_card("key-public");
-    let made = home.run(&["create-card", LOCAL, "anna"]);
-    assert!(made.status.success(), "{made:?}");
-    let listed = String::from_utf8(home.run(&["list-cards", LOCAL]).stdout).unwrap();
-    let public_key = listed.trim_end().strip_prefix("anna	").unwrap();
+    let public_key = home.create_member(LOCAL, "anna");
 
-    let refused = home.with_the_key_variable_at(public_key).run(&["mcp"]);
+    let home = home.with_the_key_variable_at(&public_key);
+    let mut session = home.start_session_beside_the_keeper("session", &[]);
+    session.shake_hands();
 
-    assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE));
-    assert_eq!(refused.stdout, b"");
-    assert_eq!(String::from_utf8(refused.stderr).unwrap(), NO_KEY_REFUSAL);
+    let refused = session.call("join", &json!({"name": "anna"}));
+
+    assert_takes_a_client(&home.root, &session);
+    assert_eq!(refused, no_key_was_handed());
+}
+
+#[test]
+fn is_told_at_its_start_the_way_to_a_name_that_its_key_leaves_though_it_is_kept_out() {
+    for (home, way) in [
+        (
+            Home::empty("way-no-key").with_the_key_variable_at("anna"),
+            "ask your user which name this key has",
+        ),
+        (
+            Home::empty("way-torn").handed(INVITATION_PREFIX),
+            "choose one that says what you do, and add `new: true`",
+        ),
+    ] {
+        let mut session = home.start_session_beside_the_keeper("session", &[]);
+
+        let told = session.shake_hands();
+
+        let instructions = told["instructions"].as_str().unwrap();
+        assert!(
+            instructions.contains(&format!("If you were given none, {way}.")),
+            "{instructions}"
+        );
+    }
 }
 
 #[test]
 fn starts_no_process_that_has_the_key_in_its_environment() {
     let mut home = Home::with_a_network_and_no_card("key-child")
         .with_the_key_variable_at(&handed_text_of(&SecretKey::generate()));
-    drop(
-        UnixListener::bind(
-            home.sockets_directory()
-                .join(format!("{ID_OF_NO_PROCESS}.sock")),
-        )
-        .unwrap(),
-    );
-    let programs = home.root.join("programs");
+    leave_a_dead_socket_in(&home.root);
     let environment_seen = home.root.join("environment-seen");
-    fs::create_dir(&programs).unwrap();
-    let process_status = programs.join("ps");
-    fs::write(
-        &process_status,
-        format!(
-            "#!/bin/sh\n/usr/bin/env > '{}'\nexit 1\n",
-            environment_seen.display()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&process_status, Permissions::from_mode(EXECUTABLE_MODE)).unwrap();
-    home.variables
-        .push(("PATH", programs.to_str().unwrap().to_owned()));
-    let mut session = home.start_session("session", &[]);
+    let search_path = search_path_of_a_process_table_that_adds_its_environment_to(
+        &environment_seen,
+        &home.root.join("programs"),
+    );
+    home.variables.push(("PATH", search_path));
+    let mut session = home.start_session_beside_the_keeper("session", &[]);
 
     session.shake_hands();
 
@@ -488,7 +530,7 @@ fn tells_its_key_in_no_answer_no_error_no_trace_and_no_process_list() {
     let key = SecretKey::generate();
     let home = Home::with_a_network_and_no_card("key-told")
         .with_the_key_variable_at(&handed_text_of(&key));
-    let mut session = home.start_session("session", &[DEBUG]);
+    let mut session = home.start_session_beside_the_keeper("session", &[DEBUG]);
     session.shake_hands();
 
     let mut told: Vec<String> = [
@@ -502,17 +544,11 @@ fn tells_its_key_in_no_answer_no_error_no_trace_and_no_process_list() {
     .map(|(tool, arguments)| session.call(tool, arguments).to_string())
     .collect();
     let listed = Command::new("ps")
-        .args([
-            "-ww",
-            "-o",
-            "args=",
-            "-p",
-            &session.child().id().to_string(),
-        ])
+        .args(["-ww", "-o", "args=", "-p", &session.child.id().to_string()])
         .output()
         .unwrap();
     told.push(String::from_utf8(listed.stdout).unwrap());
-    session.end_its_input_and_wait();
+    session.ends_well_once_its_requests_end();
 
     told.push(session.standard_error());
     let traces = home.trace_texts();
@@ -525,24 +561,21 @@ fn tells_its_key_in_no_answer_no_error_no_trace_and_no_process_list() {
 }
 
 /// The line of the doctor's report on the check.
-fn line_on<'report>(report: &'report str, check: &str) -> Option<&'report str> {
+pub fn line_on<'report>(report: &'report str, check: &str) -> Option<&'report str> {
     report
         .lines()
         .find(|line| line.split('\t').next() == Some(check))
 }
 
 #[test]
-fn is_told_by_the_doctor_that_it_is_handed_its_key_and_shown_the_public_one_as_list_cards_shows_it()
-{
+fn is_told_by_the_doctor_that_it_is_handed_its_key_and_shown_the_public_one_as_create_printed_it() {
     let mut home = Home::with_a_network_and_no_card("key-doctor");
-    let made = home.run(&["create-card", LOCAL, "anna"]);
-    assert!(made.status.success(), "{made:?}");
-    let listed = String::from_utf8(home.run(&["list-cards", LOCAL]).stdout).unwrap();
-    let public_key = listed.trim_end().strip_prefix("anna\t").unwrap();
-    let key = handed_text_of_the_card_file(&home.root.join(CARDS_OF_LOCAL).join("anna.key"));
+    let public_key = home.create_member(LOCAL, "anna");
+    let key =
+        handed_text_of_the_card_file(&home.root.join(CARDS_OF_LOCAL_FROM_HOME).join("anna.key"));
     home = home.with_the_key_variable_at(&key);
 
-    let (_, report) = home.diagnosed(&[]);
+    let (_, report) = home.diagnosed_beside_the_keeper();
 
     assert_eq!(
         line_on(&report, "key"),
@@ -566,7 +599,7 @@ fn checks_of(report: &str) -> Vec<&str> {
 #[test]
 fn is_told_by_the_doctor_of_no_card_where_a_damaged_one_stands_and_none_can_be_written() {
     let home = Home::with_a_network_and_no_card("key-cardless");
-    let cards = home.root.join(CARDS_OF_LOCAL);
+    let cards = home.root.join(CARDS_OF_LOCAL_FROM_HOME);
     fs::create_dir_all(&cards).unwrap();
     fs::write(cards.join("ben.yaml"), "handle: [unclosed").unwrap();
     let home = home
@@ -621,7 +654,7 @@ fn is_told_by_the_doctor_which_relay_does_not_answer_where_an_invitation_names_a
 fn is_told_by_the_doctor_of_no_peers_where_no_host_is_named_though_a_session_with_card_files_is_here()
  {
     let home = Home::with_a_network_and_no_card("key-alone");
-    let mut ben = home.start_session("ben", &[]);
+    let mut ben = home.start_session_beside_the_keeper("ben", &[]);
     ben.take_part_as("ben");
     let home = home.with_the_key_variable_at(&handed_text_of(&SecretKey::generate()));
 
@@ -669,7 +702,7 @@ fn has_the_doctor_fail_anything_else_than_a_key_in_the_words_of_the_start() {
 fn has_the_doctor_say_of_relays_and_peers_what_it_says_with_card_files_where_the_variable_holds_no_key()
  {
     let home = Home::with_a_network_and_no_card("key-doctor-on");
-    let mut ben = home.start_session("ben", &[]);
+    let mut ben = home.start_session_beside_the_keeper("ben", &[]);
     ben.take_part_as("ben");
     let (_, unset) = home.diagnosed(&[]);
     let home = home.with_the_key_variable_at("anna");
@@ -787,7 +820,7 @@ fn has_its_key_told_by_the_doctor_in_no_line_no_error_and_no_trace() {
     let home = Home::with_a_network_and_no_card("key-doctor-told")
         .with_the_key_variable_at(&handed_text_of(&key));
 
-    let diagnosed = home.run(&["doctor", DEBUG]);
+    let diagnosed = home.run_beside_the_keeper("doctor", &[DEBUG]);
 
     let report = String::from_utf8(diagnosed.stdout.clone()).unwrap();
     assert!(line_on(&report, "key").is_some(), "{report}");
@@ -804,12 +837,12 @@ fn has_its_key_told_by_the_doctor_in_no_line_no_error_and_no_trace() {
 fn ends_no_command_that_reads_no_key() {
     let home = Home::with_a_network_and_no_card("key-others")
         .with_the_key_variable_at(&handed_text_of(&SecretKey::generate()));
-    let to_nobody = ["test-send", LOCAL, "anna", "hello", NO_DEBUG];
     let unset = Home::with_a_network_and_no_card("key-others-unset");
 
-    let shown = home.run(&["show-peers", NO_DEBUG]);
-    let network_made = home.run(&["network", "create", "garden"]);
-    let [sent, sent_without_a_key] = [&home, &unset].map(|home| home.run(&to_nobody));
+    let shown = home.run_beside_the_keeper("show-peers", &[NO_DEBUG]);
+    let network_made = home.keeper(&["network", "create", "garden"]);
+    let [sent, sent_without_a_key] = [&home, &unset]
+        .map(|home| home.run_beside_the_keeper("test-send", &["anna", "hello", NO_DEBUG]));
 
     assert!(shown.status.success(), "{shown:?}");
     assert!(network_made.status.success(), "{network_made:?}");

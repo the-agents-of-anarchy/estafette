@@ -72,7 +72,7 @@ fn after_a_panic_raised_while_standard_error_is_held() -> AfterThePanic {
             install_iroh_lines: IROH_LINES_LEFT_OUT,
             record_panics: record_panic_locations,
         },
-        |_directories, process| {
+        |_directories, _handed, process| {
             let record = Arc::clone(&process.record);
             armed.store(true, Ordering::SeqCst);
             recording_thread_panicked =

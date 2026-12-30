@@ -18,7 +18,7 @@ repos:
             name: just check-light
             entry: just check-light
             language: system
-            files: '^(core|bridges/claude|vendor)/|\.(rs|toml)$|(^|/)Cargo\.lock$'
+            files: '^(core|bridges/(claude|keeper)|vendor)/|\.(rs|toml)$|(^|/)Cargo\.lock$'
             exclude: '^bridges/peers/'
             pass_filenames: false
           - id: check-peers

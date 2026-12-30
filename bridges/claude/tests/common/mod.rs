@@ -2,7 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Output, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -15,6 +15,8 @@ use crate::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use crate::file_growth::GrowthWatch;
 
 pub const BRIDGE: &str = env!("CARGO_BIN_EXE_estafette-bridge-claude");
+/// Where a system keeps the programs of its own, so that a test finds none of estafette's that the person's machine has.
+pub const SYSTEM_PROGRAMS_PATH: &str = "/usr/bin:/bin";
 const SHORT_SCRATCH_PARENT: &str = "/tmp";
 const SCRATCH_PREFIX: &str = "eb35";
 const DEFAULT_MESSAGING_TOKEN: &str = "acceptance-token";
@@ -23,6 +25,9 @@ const FIRST_REQUEST_ID: u64 = 1;
 const MCP_ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 const SETTINGS_HOOK: &str = include_str!("../../hooks/session-start.json");
 const BINARY_NAME: &str = "estafette";
+pub const KEEPER_PROGRAM: &str = "estafette-keeper";
+/// The option that names a keeper to `estafette`.
+const KEEPER_OPTION: &str = "--keeper";
 pub const HOME_DIRECTORY: &str = "home";
 const CLAUDE_DIRECTORY: &str = ".claude";
 const RUNTIME_DIRECTORY: &str = "runtime";
@@ -36,8 +41,7 @@ const RUN_NAME_SEPARATOR: char = '-';
 const SETTINGS_FILE: &str = "settings.json";
 const MESSAGING_SOCKET_FILE: &str = "messaging.sock";
 pub const BRIDGE_STDERR_FILE: &str = "bridge-stderr.log";
-const BINARY_NOT_BUILT: &str = "build it first: cargo build -p estafette (cargo test at the workspace root builds it through the integration tests of core)";
-const SUCCESS_EXIT_CODE: i32 = 0;
+const PROGRAMS_NOT_BUILT: &str = "build them first: cargo build -p estafette -p estafette-keeper";
 const MISSING_PIPE: &str = "the spawned member has no piped standard stream";
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 type MemberLine = Result<Value, String>;
@@ -61,8 +65,11 @@ pub struct Fixture {
 
 impl Fixture {
     pub fn new() -> io::Result<Self> {
-        if !Self::binary_path().exists() {
-            return Err(io::Error::new(io::ErrorKind::NotFound, BINARY_NOT_BUILT));
+        if ![Self::binary_path(), Self::keeper_path()]
+            .iter()
+            .all(|program| program.exists())
+        {
+            return Err(io::Error::new(io::ErrorKind::NotFound, PROGRAMS_NOT_BUILT));
         }
         let root = this_process_directory::fresh_directory_of_this_process_in(
             Path::new(SHORT_SCRATCH_PARENT),
@@ -90,6 +97,11 @@ impl Fixture {
         Path::new(BRIDGE).with_file_name(BINARY_NAME)
     }
 
+    /// The `estafette-keeper` that was built beside the bridge.
+    pub fn keeper_path() -> PathBuf {
+        Path::new(BRIDGE).with_file_name(KEEPER_PROGRAM)
+    }
+
     /// The variables by which a program finds the fixture's own configuration, data and sockets.
     pub fn own_directories(&self) -> [(&'static str, OsString); 3] {
         [
@@ -99,8 +111,9 @@ impl Fixture {
         ]
     }
 
-    fn estafette(&self) -> Command {
-        let mut command = Command::new(Self::binary_path());
+    /// The program with the fixture's own directories and variables as its whole environment.
+    pub fn program(&self, program: PathBuf) -> Command {
+        let mut command = Command::new(program);
         command
             .env_clear()
             .envs(self.own_directories())
@@ -125,7 +138,7 @@ impl Fixture {
         let mut command = Command::new(BRIDGE);
         command
             .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("PATH", SYSTEM_PROGRAMS_PATH)
             .env("HOME", self.root.join(HOME_DIRECTORY))
             .envs(self.own_directories())
             .env("TMPDIR", self.temporary_directory())
@@ -136,39 +149,46 @@ impl Fixture {
         command
     }
 
-    pub fn run_estafette(&self, arguments: &[&str]) -> io::Result<Output> {
-        self.estafette()
-            .args(arguments)
-            .output_within(COMMAND_ENDS_WITHIN)
+    /// The command of `estafette` beside the keeper of the fixture's files.
+    pub fn command_beside_the_keeper(&self, command: &str) -> Command {
+        let mut typed = self.program(Self::binary_path());
+        typed
+            .args([command, KEEPER_OPTION])
+            .arg(Self::keeper_path());
+        typed
     }
 
-    pub fn run_estafette_successfully(&self, arguments: &[&str]) -> io::Result<()> {
-        let output = self.run_estafette(arguments)?;
-        if output.status.code() == Some(SUCCESS_EXIT_CODE) {
-            Ok(())
+    /// Has the keeper of the fixture's files do what a person types to it, requiring success, and gives what it printed.
+    pub fn type_to_the_keeper(&self, words: &[&str]) -> io::Result<String> {
+        let output = self
+            .program(Self::keeper_path())
+            .args(words)
+            .output_within(COMMAND_ENDS_WITHIN)?;
+        if output.status.success() {
+            String::from_utf8(output.stdout).map_err(io::Error::other)
         } else {
             Err(io::Error::other(format!(
-                "estafette {arguments:?} failed: {}",
+                "{KEEPER_PROGRAM} {} failed: {}",
+                words.first().unwrap_or(&""),
                 String::from_utf8_lossy(&output.stderr)
             )))
         }
     }
 
-    pub fn spawn_claimed_member(&self, network: &str, card: &str) -> Outcome<Member> {
-        self.spawn_claimed_member_with_data_home(network, card, &self.data_home())
+    /// Starts a member beside the keeper of the fixture's files, and claims the card for it.
+    pub fn spawn_claimed_member(&self, card: &str) -> Outcome<Member> {
+        self.spawn_claimed_member_with_data_home(card, &self.data_home())
     }
 
-    /// Starts a member of the network that keeps its data under the data home given, and claims the card for it.
+    /// Starts a member as `spawn_claimed_member` does that keeps its data under the data home given.
     pub fn spawn_claimed_member_with_data_home(
         &self,
-        network: &str,
         card: &str,
         data_home: &Path,
     ) -> Outcome<Member> {
         let mut member = Member::over(
-            self.estafette()
-                .env(DATA_HOME_VARIABLE, data_home)
-                .args(["mcp", network]),
+            self.command_beside_the_keeper("mcp")
+                .env(DATA_HOME_VARIABLE, data_home),
         )?;
         member.claimed = member.call("join", &json!({"name": card}))?;
         Ok(member)

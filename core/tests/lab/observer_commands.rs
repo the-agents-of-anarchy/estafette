@@ -190,14 +190,10 @@ fn no_trace_directory_fault(directory: &Path) -> Result<(), String> {
     }
 }
 
-/// The command `tail` of the network on the observer's machine with the flags.
-fn tail_command(
-    observer: &LabMachine,
-    network: &LiveNetwork,
-    flags: &[&str],
-) -> std::process::Command {
-    let mut command = observer.scratch().command();
-    command.args([TAIL_COMMAND, network.name()]).args(flags);
+/// The command `tail` of the observer's machine with the flags.
+fn tail_command(observer: &LabMachine, flags: &[&str]) -> std::process::Command {
+    let mut command = observer.scratch().keeper_command();
+    command.args(["run", TAIL_COMMAND]).args(flags);
     command
 }
 
@@ -223,7 +219,7 @@ mod on_the_live_network {
         let observer = LabMachine::joined("t13-tail", &network);
 
         let tail = timed("tail joined through the live host", || {
-            Tail::start(observer.scratch(), tail_command(&observer, &network, &[]))
+            Tail::start(observer.scratch(), tail_command(&observer, &[]))
         });
         let printed = lines_until_presence_of(&tail, &member);
         let exit = timed("tail interrupted", || tail.interrupted_exit());
@@ -250,7 +246,7 @@ mod on_the_live_network {
         let tail = timed("tail --no-debug joined through the live host", || {
             Tail::start_recording_standard_error(
                 observer.scratch(),
-                tail_command(&observer, &network, &[NO_DEBUG_FLAG]),
+                tail_command(&observer, &[NO_DEBUG_FLAG]),
                 File::create(&standard_error_file).unwrap(),
             )
         });

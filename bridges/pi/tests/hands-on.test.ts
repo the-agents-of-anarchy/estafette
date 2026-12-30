@@ -201,7 +201,12 @@ for (const reason of ["new", "fork"] as const) {
     await scene.replaceSessionWithoutStart(reason);
     await scene.replaceSession(reason);
 
-    assert.deepEqual(scene.pi.mcpServers.get("estafette"), { command: `${scene.home}/.local/bin/estafette`, args: ["mcp", "--name", "ben"], exposure: "direct" });
+    const programs = `${scene.home}/.local/bin`;
+    assert.deepEqual(scene.pi.mcpServers.get("estafette"), {
+      command: `${programs}/estafette`,
+      args: ["mcp", "--keeper", `${programs}/estafette-keeper`, "--name", "ben"],
+      exposure: "direct",
+    });
     await scene.look();
     await scene.pi.finishAnswer();
     await wantShown(scene, ["one"], 1);

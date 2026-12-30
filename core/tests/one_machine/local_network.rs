@@ -1,7 +1,8 @@
-#[cfg(feature = "relay")]
 use std::ffi::OsString;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
+#[cfg(feature = "relay")]
+use std::path::Path;
 use std::path::PathBuf;
 
 use estafette::config::NetworkConfig;
@@ -23,7 +24,9 @@ use crate::held_connections_of_a_dialer::HeldConnections;
 use crate::mcp_server::{PRESENCE_WAIT, here};
 use crate::member::Member;
 use crate::payload_placeholders::UNSET_MAC;
-use crate::scratch_machine::{Card, KeptFilesPolicy, ScratchMachine};
+use crate::real_keeper::real_keeper;
+use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
+use crate::scratch_machine::{Card, KeptFilesPolicy, ScratchMachine, asking, printed_by};
 use crate::scripted_node::ScriptedNode;
 
 /// The name of the network every local test creates.
@@ -37,7 +40,7 @@ pub const CAROL: &str = "carol";
 /// A relay URL no resolver answers, for a host that is never reached.
 const SILENT_RELAY: &str = "https://relay.estafette.invalid/";
 
-/// A network the binary created on this machine, with the keys its members derive from its secret.
+/// A network the keeper created on this machine, with the keys its members derive from its secret.
 pub struct LocalNetwork {
     machine: ScratchMachine,
     keys: NetworkKeys,
@@ -52,11 +55,39 @@ pub struct MetPair {
     pub bob_inbox_socket: PathBuf,
 }
 
+impl ScratchMachine {
+    /// Runs the binary to completion on this machine, requiring success, and returns what it printed.
+    pub fn run(&self, arguments: &[&str]) -> String {
+        printed_by(self.command().args(arguments))
+    }
+}
+
 impl LocalNetwork {
-    /// Creates the network by the binary's own command on a fresh machine named for the test, its members' run records kept as the test asks.
+    /// The cause that a session of the arguments and given the name of amy tells the person at its start, serving until its standard input ends.
+    pub fn cause_told_at_a_start_as_amy(&self, arguments: &[&str]) -> String {
+        let ended = self
+            .machine()
+            .member_command(0)
+            .args(["mcp", "--no-debug", "--name", AMY])
+            .args(arguments)
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap();
+        assert!(ended.status.success(), "{ended:?}");
+        String::from_utf8(ended.stderr)
+            .unwrap()
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("did not join as amy at the start: This session did not join: ")?
+                    .strip_suffix('.')
+            })
+            .unwrap()
+            .to_owned()
+    }
+
+    /// Creates the network as a person types it to the keeper on a fresh machine named for the test, its members' run records kept as the test asks.
     pub fn create(test_tag: &str, kept_files_policy: &KeptFilesPolicy) -> Self {
         let machine = ScratchMachine::fresh(test_tag, NETWORK, kept_files_policy);
-        machine.run(&["network", "create", NETWORK]);
+        machine.type_to_the_keeper(&["network", "create", NETWORK]);
         let secret = parse_network_secret(&configuration_on(&machine).secret).unwrap();
         Self {
             machine,
@@ -64,21 +95,40 @@ impl LocalNetwork {
         }
     }
 
-    /// Creates a card of the name by the binary's own command.
+    /// Creates a card of the name as a person types it to the keeper.
     pub fn create_card(&self, name: &str) -> Card {
         self.machine.create_card(name)
     }
 
-    /// Starts the binary's MCP server for this network, handshaken and with no card claimed, its events awaited in the trace directory it writes in.
+    /// Starts the binary's MCP server beside the keeper of this machine's files, handshaken and with no card claimed, its events awaited in the trace directory it writes in.
     #[track_caller]
     pub fn start_member(&self) -> Member {
         self.start_member_with(&[])
     }
 
-    /// Starts a member as `start_member` does, the flags given after the network's name.
+    /// Starts a member as `start_member` does, the flags given after the keeper.
     #[track_caller]
     pub fn start_member_with(&self, flags: &[&str]) -> Member {
-        let (process, events) = self.machine.spawn_recorded_mcp_server(flags);
+        self.start_member_told(&[&asking(&real_keeper()), flags].concat())
+    }
+
+    /// Starts a member as `start_member` does, but beside the keeper that is given.
+    #[cfg(feature = "relay")]
+    #[track_caller]
+    pub fn start_member_of_the_keeper(&self, keeper: &Path) -> Member {
+        self.start_member_told(&asking(keeper))
+    }
+
+    /// Starts a member as `start_member` does, but on the files of this machine itself.
+    #[track_caller]
+    pub fn start_member_on_the_files(&self) -> Member {
+        self.start_member_told(&[NETWORK])
+    }
+
+    /// Starts the binary's MCP server with the arguments after `mcp`, handshaken.
+    #[track_caller]
+    fn start_member_told(&self, arguments: &[&str]) -> Member {
+        let (process, events) = self.machine.spawn_recorded_mcp_server(arguments);
         Member::start(process, events)
     }
 
@@ -102,7 +152,7 @@ impl LocalNetwork {
         TopicId::from_bytes(*self.keys.topic_id().as_bytes())
     }
 
-    /// Adds by the binary's own command a configured host whose relay never answers, so a member always knows a host and may rebind.
+    /// Adds as a person types it to the keeper a configured host whose relay never answers, so a member always knows a host and may rebind.
     pub fn add_host_that_never_answers(&self) {
         self.add_host_named(
             wire::WirePublicKey::from(SecretKey::generate().public()),
@@ -110,7 +160,7 @@ impl LocalNetwork {
         );
     }
 
-    /// Adds by the binary's own command a stand-in host as a configured host whose relay never answers, so every member sends it its join, and starts it.
+    /// Adds as a person types it to the keeper a stand-in host as a configured host whose relay never answers, so every member sends it its join, and starts it.
     pub fn stand_in_host_of_the_configuration(&self) -> ScriptedNode {
         let key = SecretKey::generate();
         self.add_host_named(wire::WirePublicKey::from(key.public()), SILENT_RELAY);
@@ -126,13 +176,13 @@ impl LocalNetwork {
         }
     }
 
-    /// Adds by the binary's own command the stand-in host as a configured host reached at the relay.
+    /// Adds as a person types it to the keeper the stand-in host as a configured host reached at the relay.
     #[cfg(feature = "relay")]
     pub fn add_stand_in_host_reached_at(&self, host: &ScriptedNode, relay: &str) {
         self.add_host_named(wire::WirePublicKey::from(host.addr().id), relay);
     }
 
-    /// Adds by the binary's own command a configured host of that node id and relay.
+    /// Adds as a person types it to the keeper a configured host of that node id and relay.
     fn add_host_named(&self, id: wire::WirePublicKey, relay: &str) {
         let host_line = render_host_line(&HostAddr {
             v: Version::CURRENT,
@@ -141,7 +191,7 @@ impl LocalNetwork {
         })
         .unwrap();
         self.machine
-            .run(&["network", "add-host", NETWORK, &host_line]);
+            .type_to_the_keeper(&["network", "add-host", NETWORK, &host_line]);
     }
 
     /// The secret key the card's sidecar holds, so a scripted node can run under the card a member claims.
@@ -190,7 +240,6 @@ impl LocalNetwork {
     }
 
     /// Gives every later run of the binary on this machine the variable, over any value a test gave it before.
-    #[cfg(feature = "relay")]
     pub fn set_variable(&self, name: &'static str, value: OsString) {
         self.machine
             .given_variables
@@ -199,7 +248,6 @@ impl LocalNetwork {
     }
 
     /// Does the work and takes back what it gave the later runs of the binary, which run again as those before it.
-    #[cfg(feature = "relay")]
     pub fn giving_only_during<Done>(&self, work: impl FnOnce() -> Done) -> Done {
         let given_before = self.machine.given_variables.borrow().len();
         let done = work();

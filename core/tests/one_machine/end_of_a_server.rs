@@ -54,7 +54,8 @@ mod a_server_that_never_joined {
     use crate::mcp_server::SERVER_EXITS_WITHIN;
     use crate::member::{Member, wait_for_first_line_named};
     use crate::member_events::MemberEvents;
-    use crate::scratch_machine::KeptFilesPolicy;
+    use crate::real_keeper::real_keeper;
+    use crate::scratch_machine::{KeptFilesPolicy, asking};
 
     /// How long a server that never joined may run on after what ends it, less than a harness waits before it kills the server of a closed session.
     const ENDS_WITHIN: Duration = Duration::from_millis(300);
@@ -170,7 +171,8 @@ mod a_server_that_never_joined {
         let mut server = machine.spawn_owned(
             machine
                 .member_command(ONLY_SERVER)
-                .args(["mcp", machine.network()])
+                .arg("mcp")
+                .args(asking(&real_keeper()))
                 .stdin(Stdio::piped())
                 .stdout(OwnedFd::from(server_output.try_clone().unwrap()))
                 .stderr(Stdio::null()),

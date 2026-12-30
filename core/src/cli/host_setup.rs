@@ -17,11 +17,12 @@ use super::infra::{
     NETWORK_PLACEHOLDER, RUN_INFRASTRUCTURE_COMMAND, RelayDomain, RelayDomainRefused,
     behind_proxy_long_help, parse_relay_domain, proxy_port_parser, start_from_the_hosts_files,
 };
+use super::keeper::NetworkFrom;
 use super::lines::add_host_command;
 use super::network::{
-    Failure, GUIDE_ADDRESS, NetworkCommandError, NetworkFilesystem, configured_host,
-    create_parent_directory, giving_a_network_up, invitation_naming_every_host, io_failure,
-    left_behind_of,
+    Failure, GUIDE_ADDRESS, NetworkCommandError, NetworkFilesystem, as_the_guide_shows,
+    configured_host, create_parent_directory, giving_a_network_up, invitation_naming_every_host,
+    io_failure, left_behind_of,
 };
 use crate::config::{
     COMMAND_LOCK_WAIT, ConfigError, Host, NetworkConfig, NetworkIdentity, host_relay_url,
@@ -40,6 +41,7 @@ use crate::keys::{
     generate_secret_key, parse_secret_key, render_network_secret, render_public_key,
     render_secret_key,
 };
+use crate::program::Program;
 use crate::wire::{HostSetup, SignatureBytes, WirePublicKey};
 pub use estafette_trace::HOST_SETUP_VARIABLE;
 use estafette_trace::SETUP_LINE_PREFIX;
@@ -63,10 +65,24 @@ pub enum PreparedHostCommand {
     },
 }
 
+/// Where the setup line of a prepared host goes, by the command that takes it where the program has a command for a host beside this one.
+fn place_of_a_setup_line(program: Program) -> String {
+    match program {
+        Program::Estafette => {
+            format!("wherever `{program} {RUN_PREPARED_HOST_COMMAND} <bind IP>` is to run")
+        }
+        Program::Keeper => format!("where the host is to start, {}", as_the_guide_shows()),
+    }
+}
+
 /// What the help says of keeping a setup line and of what a lost one costs.
-fn keeping_a_setup_line() -> String {
+fn keeping_a_setup_line(program: Program) -> String {
+    let started_by = match program {
+        Program::Estafette => format!(", with {RUN_INFRASTRUCTURE_COMMAND}"),
+        Program::Keeper => String::new(),
+    };
     format!(
-        "keep a copy where you keep passwords. Once the host has run, it also starts from its own files, with {RUN_INFRASTRUCTURE_COMMAND}. Where the network's file names the host, a lost line cannot be made again, and without those files the host needs another domain; where prepare-host ran without that file, {LOSS_OF_AN_UNRECORDED_LINE}"
+        "keep a copy where you keep passwords. Once the host has run, it also starts from its own files{started_by}. Where the network's file names the host, a lost line cannot be made again, and without those files the host needs another domain; where prepare-host ran without that file, {LOSS_OF_AN_UNRECORDED_LINE}"
     )
 }
 
@@ -74,15 +90,16 @@ fn keeping_a_setup_line() -> String {
 fn run_prepared_host_long_about() -> String {
     format!(
         "Run the host that `network prepare-host` made, from its setup line, until interrupted.\n\nReads: the setup line in the environment variable {HOST_SETUP_VARIABLE}; the network configuration file, the host key and the host certificate, where they stand.\nProduces: those three files where none stand, readable by you alone, and then everything run-infrastructure produces for the line's network and domain; a standing network configuration file names this host at the line's domain from then on, and keeps every other host it names.\nWhoever reads the line is the host and holds the network's secret. It was shown once, by prepare-host, and goes in {HOST_SETUP_VARIABLE} where the host runs; {}.\nRefuses: a variable that is not set, or whose line does not decode, is of another version or holds a certificate that does not verify; a standing file that holds another secret, owner, key or certificate than the line, or a standing network file that cannot be read, writing nothing.",
-        keeping_a_setup_line()
+        keeping_a_setup_line(Program::Estafette)
     )
 }
 
 /// The long help of the prepare-host command.
-pub(super) fn prepare_host_long_about() -> String {
+pub(super) fn prepare_host_long_about(program: Program) -> String {
     format!(
-        "Make a new host and add it to a network.\n\nReads: the network configuration file and the owner key file, and where one is missing the variable that stands for it: {INVITATION_VARIABLE} holds the invitation and {OWNER_KEY_VARIABLE} the line `network show-owner-key` prints. A file that stands wins.\nProduces: the configuration file, where one stands, rewritten with the host, whose relay is https://<domain>/, and one line on stdout, the setup line; the run record on stderr. When the line cannot be written, the host is taken out of the file again. The host's key is written nowhere on this machine.\nWhoever reads the line is the host and holds the network's secret. It is shown once. Put it in {HOST_SETUP_VARIABLE} wherever `estafette {RUN_PREPARED_HOST_COMMAND} <bind IP>` is to run, and {}.\nRefuses: a network with neither a configuration file here nor an invitation; a network with neither an owner key file here nor an owner key line; a variable that cannot be read or differs from its file; an owner key that is not the network's; a domain whose relay the network's file already names; a domain that ends in a dot. A domain {RelayDomainRefused}.",
-        keeping_a_setup_line()
+        "Make a new host and add it to a network.\n\nReads: the network configuration file and the owner key file, and where one is missing the variable that stands for it: {INVITATION_VARIABLE} holds the invitation and {OWNER_KEY_VARIABLE} the line `network show-owner-key` prints. A file that stands wins.\nProduces: the configuration file, where one stands, rewritten with the host, whose relay is https://<domain>/, and one line on stdout, the setup line; the run record on stderr. When the line cannot be written, the host is taken out of the file again. The host's key is written nowhere on this machine.\nWhoever reads the line is the host and holds the network's secret. It is shown once. Put it in {HOST_SETUP_VARIABLE} {}, and {}.\nRefuses: a network with neither a configuration file here nor an invitation; a network with neither an owner key file here nor an owner key line; a variable that cannot be read or differs from its file; an owner key that is not the network's; a domain whose relay the network's file already names; a domain that ends in a dot. A domain {RelayDomainRefused}.",
+        place_of_a_setup_line(program),
+        keeping_a_setup_line(program)
     )
 }
 
@@ -118,7 +135,7 @@ impl AddedHost {
                 kept: Some(KeptHost {
                     relay: self.relay,
                     config_file: self.config_file,
-                    refusal: refusal.to_string(),
+                    refusal,
                 }),
             },
         }
@@ -146,7 +163,7 @@ impl AddedHost {
 pub(super) struct KeptHost {
     pub(super) relay: RelayUrl,
     pub(super) config_file: PathBuf,
-    pub(super) refusal: String,
+    pub(super) refusal: ConfigError,
 }
 
 /// Writes the setup line to `result`, taking the added host out of the network's file when the line cannot be written.
@@ -170,13 +187,14 @@ pub(super) fn write_setup_line(
 
 /// What is left to do for the host of the setup line, which the network's file here names where it was added.
 pub(super) fn left_to_do_for(
+    program: Program,
     network: &Handle,
     setup: &HostSetup,
     added: Option<&AddedHost>,
 ) -> LeftToDo {
     if added.is_none() {
         LeftToDo::AddItWhereTheNetworkWasMade {
-            adding_command: add_host_command(network),
+            adding_command: add_host_command(program, network),
         }
     } else if setup.hosts.is_empty() {
         LeftToDo::StepsToASecondMachine {
@@ -189,6 +207,7 @@ pub(super) fn left_to_do_for(
 
 /// Writes to the run record who the setup line makes a host, where the line goes and what is left to do.
 pub(super) fn record_prepared_host(
+    program: Program,
     network: &Handle,
     domain: &RelayDomain,
     left_to_do: LeftToDo,
@@ -200,7 +219,7 @@ pub(super) fn record_prepared_host(
             network: network.clone(),
             relay: domain.url().clone(),
             variable: HOST_SETUP_VARIABLE,
-            command: RUN_PREPARED_HOST_COMMAND,
+            place: place_of_a_setup_line(program),
             left_to_do,
         }
         .into(),
@@ -346,8 +365,7 @@ impl PreparedHost {
     fn own_network_in(&self, config_file: &Path, text: String) -> Result<NetworkConfig, Failure> {
         let standing = NetworkConfig::from_read(config_file, Ok(text))
             .map_err(Failure::StandingNetworkFileUnreadable)?;
-        let own = &self.config_without_this_host;
-        if own.is_of_same_network(&standing) {
+        if standing.is_of_the_same_network_as(&self.config_without_this_host) {
             Ok(standing)
         } else {
             Err(Failure::BesideSetupLine(
@@ -388,7 +406,7 @@ impl PreparedHost {
         debug: DebugArgs,
     ) -> InfrastructureCommand {
         InfrastructureCommand::RunInfrastructure {
-            network: self.network,
+            network: NetworkFrom::FilesHere(self.network),
             bind_address,
             domain: self.domain,
             behind_proxy,
@@ -465,8 +483,11 @@ impl fmt::Display for SetupLineRefused {
         }
         write!(
             formatter,
-            ". If it is lost, a host that has run starts from its own files, where it ran: {}. With neither line nor files, make a line for a domain that has had no host: `estafette network prepare-host {NETWORK_PLACEHOLDER} {DOMAIN_PLACEHOLDER}`, {CERTIFYING_PLACE}",
-            start_from_the_hosts_files(NETWORK_PLACEHOLDER, DOMAIN_PLACEHOLDER)
+            ". If it is lost, a host that has run starts from its own files, where it ran: {}. With neither line nor files, make a line for a domain that has had no host: {}, {CERTIFYING_PLACE}",
+            start_from_the_hosts_files(NETWORK_PLACEHOLDER, DOMAIN_PLACEHOLDER),
+            Program::Estafette.network_command(&format!(
+                "prepare-host {NETWORK_PLACEHOLDER} {DOMAIN_PLACEHOLDER}"
+            ))
         )
     }
 }
@@ -607,6 +628,7 @@ fn name_host_in_network_file(
                 | ConfigError::FileGone { .. }
                 | ConfigError::FileOfAnotherNetwork { .. }
                 | ConfigError::Read { .. }
+                | ConfigError::OutOfReach { .. }
                 | ConfigError::Malformed { .. }
                 | ConfigError::Unserializable(_)
                 | ConfigError::InvalidField { .. }
@@ -745,6 +767,7 @@ mod tests {
     use crate::crypto::NetworkSecret;
     use crate::dirs::scratch::scratch_environment;
     use crate::dirs::{CardsDirectoryOverride, DirectoryFilesystem, FileTextReader};
+    use crate::program::ToldByAProgram;
     use crate::secret_leak_forms::{SECRET_DEBUG_CASES, text_forms_of};
     use crate::seeded_draws::Draws;
     use crate::wire::{HostAddr, Version, WireRelayUrl};
@@ -855,6 +878,7 @@ mod tests {
         let unheard: RunRecord = std::sync::Arc::new(|_event| {});
         write_host_files(&prepared, &directories(), disk, 1, &unheard)
             .unwrap_err()
+            .told_by(Program::Estafette)
             .to_string()
     }
 

@@ -8,7 +8,7 @@ fn reads_in_the_help_what_the_name_does_one_plugin_a_harness_decision_18() {
 
     assert_eq!(
         home.told_in_the_help_of_mcp("--name <NAME>"),
-        "--name <NAME> Join under this name at the start, before `join` is called; unless `ESTAFETTE_KEY` hands the key, its card must be here already"
+        "--name <NAME> Join under this name at the start, before `join` is called; where the key comes from the keeper or from the cards here, the member must be kept already"
     );
 }
 
@@ -31,42 +31,39 @@ fn is_refused_a_name_that_is_none_as_a_usage_error_before_it_makes_anything_one_
 }
 
 #[test]
-fn whose_name_has_no_card_goes_on_unjoined_makes_none_and_says_why_in_one_line_and_to_the_next_call_one_plugin_a_harness_decision_18()
+fn whose_name_has_no_card_goes_on_unjoined_makes_none_and_says_why_in_one_line_and_to_every_call_one_plugin_a_harness_decision_18()
  {
     let home = Home::empty("named-cardless");
-    let refusal = no_card_has("ana");
-    let mut session = home.start_session("session", &[NAME_OPTION, "ana"]);
+    let refusal = no_member_is_kept_as("ana");
+    let mut session = home.start_session_beside_the_keeper("session", &[NAME_OPTION, "ana"]);
 
     session.shake_hands();
     let told = [(); 2].map(|()| session.call("peers", &json!({})));
 
     assert_eq!(
         told,
-        [
-            json!({
-                "code": "not_joined",
-                "message": format!("This session was started to join as ana and did not: {refusal} `join` is open to you.")
-            }),
-            json!({ "code": "not_joined", "message": "Join first, with the name you were given." }),
-        ]
+        [(); 2].map(|()| json!({
+            "code": "not_joined",
+            "message": format!("This session was started to join as ana and did not: {refusal} `join` is open to you.")
+        }))
     );
     assert_eq!(
         session.standard_error(),
-        format!("{LOCAL_CREATED}did not join as ana at the start: {refusal}\n")
+        format!("did not join as ana at the start: {refusal}\n")
     );
-    assert_eq!(home.run(&["list-cards", LOCAL]).stdout, b"");
+    assert_eq!(home.type_to_the_keeper(&["list"]), "");
     session.take_a_new_card_as("ana");
 }
 
 /// Requires that a session started under the name of one that still runs is met under it, by a third, once that one has ended so.
 fn comes_back_once_the_first_has_ended(tag: &str, end: impl FnOnce(&mut Session)) {
     let home = Home::empty(tag);
-    let mut third = home.start_session("third", &[]);
+    let mut third = home.start_session_beside_the_keeper("third", &[]);
     third.take_part_as("cleo");
-    let mut first = home.start_session("first", &[]);
+    let mut first = home.start_session_beside_the_keeper("first", &[]);
     first.take_part_as("ana");
     third.wait_until_here("ana");
-    let mut second = home.start_session("second", &[NAME_OPTION, "ana"]);
+    let mut second = home.start_session_beside_the_keeper("second", &[NAME_OPTION, "ana"]);
     second.shake_hands();
 
     end(&mut first);
@@ -79,7 +76,7 @@ fn comes_back_once_the_first_has_ended(tag: &str, end: impl FnOnce(&mut Session)
 #[test]
 fn is_met_under_the_name_of_a_session_that_was_killed_one_plugin_a_harness_decision_18() {
     comes_back_once_the_first_has_ended("named-killed", |first| {
-        first.child().kill().unwrap();
+        first.child.kill().unwrap();
     });
 }
 

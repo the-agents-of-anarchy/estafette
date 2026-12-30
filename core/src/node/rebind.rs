@@ -6421,6 +6421,7 @@ pub(super) mod tests {
             known_hosts: Arc::clone(&presence_loop.known_hosts),
             network_files: presence_loop.network_files,
             report: Arc::clone(&presence_loop.report),
+            kept_members: None,
             keeps_to_this_machine: false,
             presence_loop: RunningLoop(tokio::spawn(async {
                 let ControlFlow::Continue(rebound) = presence_loop.rebind(RebindCause::Deaf).await

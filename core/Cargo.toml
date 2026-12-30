@@ -29,11 +29,11 @@ serde_json = "1"
 estafette-private-entry = { path = "private-entry" }
 estafette-trace = { path = "trace" }
 blake3 = "1"
-nix = { workspace = true, features = ["time"] }
+nix = { workspace = true, features = ["signal", "time"] }
 data-encoding = "2"
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 uuid = { version = "1", features = ["v7"] }
-tokio = { version = "1", features = ["rt", "macros", "net", "time", "sync", "io-util", "signal"] }
+tokio = { version = "1", features = ["rt", "macros", "net", "time", "sync", "io-util", "process", "signal"] }
 toml = "*"
 yaml-rust2 = "*"
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }

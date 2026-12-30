@@ -7,7 +7,9 @@ use std::process::Output;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use estafette::keeper::KEEPER_FLAG;
 use estafette::wire::WirePublicKey;
+use estafette_trace::MEMBER_KEY_PREFIX;
 use estafette_trace_reader::TraceLine;
 use iroh::{EndpointAddr, EndpointId, RelayUrl, SecretKey, TransportAddr};
 use iroh_relay::server::{Access, AccessControl, ClientRequest, RelayConfig, Server, ServerConfig};
@@ -23,8 +25,9 @@ use crate::mcp_server::{JOIN_TOOL, PRESENCE_WAIT, call_succeeded, here, join_arg
 use crate::member::Member;
 use crate::message_body::BODY;
 use crate::node_start::is_counters_snapshot_of_moment;
+use crate::real_keeper::real_keeper;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
-use crate::scratch_machine::{Card, KeptFilesPolicy};
+use crate::scratch_machine::{Card, KeptFilesPolicy, asking};
 use crate::scripted_node::ScriptedNode;
 use crate::web_proxy::{PROXY_PASSWORD, ProxyAuthority, TlsFront, WebProxy, password_as_sent};
 
@@ -41,7 +44,7 @@ const THIS_MACHINES_ADDRESS: &str = "127.0.0.1";
 /// The address of a web proxy that nothing answers at: port 9 of this machine, which no test listens on.
 const DEAD_WEB_PROXY: &str = "http://127.0.0.1:9";
 /// The relay of a host that nobody runs, at the same port.
-const DEAD_RELAY: &str = "https://127.0.0.1:9/";
+pub const DEAD_RELAY: &str = "https://127.0.0.1:9/";
 /// A list of exempt hosts that does not name the relay.
 const ANOTHER_HOST: &str = "other.example";
 /// The two variables that name the hosts reached without the web proxy.
@@ -59,7 +62,7 @@ const PATH_SELECTED_EVENT: &str = "transport.path_selected";
 /// The kind of a path that goes through no relay, as an events line names it.
 const DIRECT_PATH_KIND: &str = "direct";
 /// The event a member records for each relay it probes at a rebind (spec/observability.md decision 9).
-const RELAY_PROBED_EVENT: &str = "transport.relay_probed";
+pub const RELAY_PROBED_EVENT: &str = "transport.relay_probed";
 /// The event a member records when it rebinds, and the one it records when it begins to hold a rebind back (spec/members-without-a-host.md decision 4).
 const REBINDING_EVENT: &str = "transport.rebinding";
 const REBIND_HELD_EVENT: &str = "transport.rebind_held";
@@ -150,14 +153,20 @@ fn passed_over_line(variable: &str) -> String {
     )
 }
 
-/// Runs the doctor on the machine of the network and returns what it wrote.
-fn diagnosed_on(network: &LocalNetwork) -> Output {
+/// Runs the doctor with the arguments on the machine of the network and returns what it wrote.
+fn diagnosed_with(network: &LocalNetwork, arguments: &[&str]) -> Output {
     network
         .machine()
         .command()
-        .args(["doctor", NETWORK])
+        .arg("doctor")
+        .args(arguments)
         .output_within(COMMAND_ENDS_WITHIN)
         .unwrap()
+}
+
+/// Runs the doctor as `NetworkBehindAWebProxy::diagnosed` does, but on the files of the machine itself.
+fn diagnosed_on_the_files(network: &LocalNetwork) -> Output {
+    diagnosed_with(network, &[NETWORK])
 }
 
 /// The line of the check in what a doctor run wrote.
@@ -256,9 +265,9 @@ impl NetworkBehindAWebProxy {
         self
     }
 
-    /// Runs the doctor on the machine and returns what it wrote.
+    /// Runs the doctor beside the keeper of the machine's files and returns what it wrote.
     fn diagnosed(&self) -> Output {
-        diagnosed_on(&self.network)
+        diagnosed_with(&self.network, &asking(&real_keeper()))
     }
 
     /// The relays line of a doctor run on the machine.
@@ -308,10 +317,15 @@ impl NetworkBehindAWebProxy {
         self.member_started_with(card, &[])
     }
 
-    /// Starts a member as `member_and_its_claim` does, the flags given after the network's name.
+    /// Starts a member as `member_and_its_claim` does, the flags given after the keeper.
     #[track_caller]
     pub fn member_started_with(&self, card: &Card, flags: &[&str]) -> (Member, Value) {
-        let mut member = self.network.start_member_with(flags);
+        self.member_joined(self.network.start_member_with(flags), card)
+    }
+
+    /// Has the started member claim the card, the host taking it in at its relay, and returns with it the answer to its claim.
+    #[track_caller]
+    pub fn member_joined(&self, mut member: Member, card: &Card) -> (Member, Value) {
         let join = member
             .server_mut()
             .start_call(JOIN_TOOL, &join_arguments(&card.name));
@@ -495,27 +509,29 @@ fn session_from_what_it_is_handed_decision_8_a_proxys_password_stands_in_no_outp
 }
 
 #[test]
-fn session_from_what_it_is_handed_decision_8_a_proxy_named_by_an_http_address_that_cannot_be_read_is_a_usage_error_of_every_command_that_starts_an_endpoint_and_writes_nothing()
+fn session_from_what_it_is_handed_decision_8_a_proxy_named_by_an_http_address_that_cannot_be_read_is_refused_by_every_command_that_starts_an_endpoint_and_writes_nothing()
  {
+    const REFUSAL: &str = "the environment variable HTTPS_PROXY names a web proxy by an address that cannot be read, not shown here since it may hold a password; such an address reads http://proxy.example.com:3128";
     let network = LocalNetwork::create("wp4", &KeptFilesPolicy::from_environment());
     network.set_variable(
         HTTPS_PROXY,
         format!("http://session:{PROXY_PASSWORD}@127.0.0.1:port").into(),
     );
     let files_before = network.base_directory_files();
-    let commands: [&[&str]; 6] = [
-        &["mcp", NETWORK],
-        &["doctor", NETWORK],
-        &["show-peers", NETWORK],
-        &["tail", NETWORK],
-        &["test-send", NETWORK, AMY, BODY],
-        &["run-infrastructure", NETWORK, "127.0.0.1", RELAY_NAME],
+    let keeper = real_keeper();
+    let commands: [&[&str]; 5] = [
+        &["doctor"],
+        &["show-peers"],
+        &["tail"],
+        &["test-send", AMY, BODY],
+        &["run-infrastructure", "127.0.0.1", RELAY_NAME],
     ];
     for command in commands {
         let refused = network
             .machine()
             .command()
             .args(command)
+            .args(asking(&keeper))
             .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
 
@@ -531,10 +547,14 @@ fn session_from_what_it_is_handed_decision_8_a_proxy_named_by_an_http_address_th
         );
         assert_eq!(
             String::from_utf8(refused.stderr).unwrap(),
-            "the environment variable HTTPS_PROXY names a web proxy by an address that cannot be read, not shown here since it may hold a password; such an address reads http://proxy.example.com:3128\n",
+            format!("{REFUSAL}\n"),
             "{command:?}"
         );
     }
+    assert_eq!(
+        network.cause_told_at_a_start_as_amy(&asking(&keeper)),
+        REFUSAL
+    );
     assert_eq!(network.base_directory_files(), files_before);
 }
 
@@ -545,8 +565,10 @@ fn session_from_what_it_is_handed_decision_8_a_command_that_starts_no_endpoint_r
     network.set_variable(HTTPS_PROXY, "http://127.0.0.1:port".into());
 
     let card = network.create_card(AMY);
+    let made = network.machine().run(&["make-key"]);
 
     assert_eq!(card.name, AMY);
+    assert!(made.starts_with(MEMBER_KEY_PREFIX), "no key was made");
 }
 
 #[test]
@@ -1054,10 +1076,10 @@ fn told_at_a_refusal_decision_9_the_doctor_names_the_card_of_a_session_from_befo
     assert!(call_succeeded(&claimed), "{claimed}");
     fs::write(&config_file, &with_its_host).unwrap();
 
-    let beside_amy = network.diagnosed();
+    let beside_amy = diagnosed_on_the_files(&network.network);
     amy.server_mut().kill();
     amy.server_mut().wait_for_exit();
-    let with_no_session = network.diagnosed();
+    let with_no_session = diagnosed_on_the_files(&network.network);
 
     assert_eq!(
         line_of_check(&beside_amy, "peers"),
@@ -1076,7 +1098,7 @@ fn told_at_a_refusal_decision_9_the_doctor_says_the_same_of_a_session_that_joine
     amy.wait_for_event(NEIGHBOR_UP_EVENT, HOME_RELAY_CONNECTED_WITHIN);
     let (network, ()) = network.with_its_host_stopped(|_network| ());
 
-    let diagnosed = network.diagnosed();
+    let diagnosed = diagnosed_on_the_files(&network.network);
 
     assert!(line_of_check(&diagnosed, "relays").starts_with("relays\tpass\t"));
     assert_eq!(
@@ -1099,7 +1121,7 @@ fn told_at_a_refusal_decision_9_the_doctor_names_the_held_card_where_one_host_an
         .add_stand_in_host_reached_at(&host_nobody_runs, DEAD_RELAY);
     drop(host_nobody_runs);
 
-    let diagnosed = network.diagnosed();
+    let diagnosed = diagnosed_on_the_files(&network.network);
 
     let relays = line_of_check(&diagnosed, "relays");
     assert!(
@@ -1129,21 +1151,17 @@ fn told_at_a_refusal_decision_9_the_doctor_keeps_its_words_beside_a_session_whos
     drop(host);
     drop(relay);
 
-    let diagnosed = diagnosed_on(&network);
+    let diagnosed = diagnosed_on_the_files(&network);
 
     assert!(line_of_check(&diagnosed, "relays").starts_with("relays\tfail\t"));
     assert_eq!(line_of_check(&diagnosed, "peers"), NOBODY_ELSE_SEEN);
 }
 
 /// What a session that has met no member says of the network while no host answers.
-fn told_that_no_host_answers(network: &LocalNetwork) -> String {
-    let cards = network
-        .machine()
-        .directories()
-        .cards_directory(&NETWORK.parse().unwrap());
+fn told_that_no_host_answers() -> String {
     format!(
-        "no host of this network answers this session, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; `estafette doctor {NETWORK} --cards-dir '{}'` in a shell tells more",
-        cards.parent().unwrap().display()
+        "no host of this network answers this session, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; `estafette doctor {KEEPER_FLAG} '{}'` in a shell tells more",
+        real_keeper().display()
     )
 }
 
@@ -1207,7 +1225,7 @@ fn told_at_a_refusal_decision_13_a_session_that_met_nobody_says_that_no_host_ans
     let (mut bob, bob_claimed) = network.member_and_its_claim(&bob_card);
     amy.server_mut().peer_within(BOB, PRESENCE_WAIT, here);
     let sent = amy.server_mut().send(BOB, BODY);
-    let (network, refused_once_met) = network.with_its_host_stopped(|_network| {
+    let (_network, refused_once_met) = network.with_its_host_stopped(|_network| {
         let rebinds_before = rebinds_ended(&amy, 0);
         bob.server_mut().kill();
         rebinds_ended(&amy, rebinds_before.saturating_add(1));
@@ -1215,7 +1233,7 @@ fn told_at_a_refusal_decision_13_a_session_that_met_nobody_says_that_no_host_ans
     });
 
     assert!(call_succeeded(&claimed_alone), "{claimed_alone}");
-    let no_host_answers = told_that_no_host_answers(&network.network);
+    let no_host_answers = told_that_no_host_answers();
     assert_eq!(claimed_alone["note"], json!(no_host_answers));
     let alone = name_unknown(&format!("Nothing was sent: {no_host_answers}."));
     assert_eq!(refused_alone, [alone.clone(), alone]);

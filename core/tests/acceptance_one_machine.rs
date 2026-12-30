@@ -46,11 +46,19 @@ mod held_connections_of_a_dialer;
 mod host_behind_a_proxy;
 #[cfg(test)]
 #[cfg(feature = "relay")]
+#[path = "one_machine/host_beside_a_keeper.rs"]
+mod host_beside_a_keeper;
+#[cfg(test)]
+#[cfg(feature = "relay")]
 #[path = "one_machine/host_from_one_line.rs"]
 mod host_from_one_line;
 #[cfg(test)]
 #[path = "support/inbox_client.rs"]
 mod inbox_client;
+#[cfg(test)]
+#[cfg(feature = "relay")]
+#[path = "one_machine/invited_beside_a_keeper.rs"]
+mod invited_beside_a_keeper;
 #[cfg(test)]
 #[path = "support/judges_of_trace_lines.rs"]
 mod judges_of_trace_lines;
@@ -69,6 +77,10 @@ mod member_ended_at_its_peer;
 #[cfg(test)]
 #[path = "support/member_events.rs"]
 mod member_events;
+#[cfg(test)]
+#[cfg(feature = "relay")]
+#[path = "common/member_options.rs"]
+mod member_options;
 #[cfg(test)]
 #[path = "support/message_body.rs"]
 mod message_body;
@@ -93,6 +105,9 @@ mod payloads;
 #[cfg(test)]
 #[path = "common/port_for_one_test.rs"]
 mod port_for_one_test;
+#[cfg(test)]
+#[path = "common/real_keeper.rs"]
+mod real_keeper;
 #[cfg(test)]
 #[path = "support/scratch_machine.rs"]
 mod scratch_machine;
@@ -1498,6 +1513,7 @@ mod spec_3_15_test_19_on_one_machine {
 
 #[cfg(test)]
 mod spec_3_15_joining_through_a_host_without_a_card_on_one_machine {
+    use std::path::Path;
     use std::time::Instant;
 
     use serde_json::json;
@@ -1508,18 +1524,28 @@ mod spec_3_15_joining_through_a_host_without_a_card_on_one_machine {
     use crate::member::{Member, loopback_address};
     use crate::new_presence_window::new_presence_accepted;
     use crate::payload_placeholders::wall_clock_reading;
-    use crate::scratch_machine::{Card, KeptFilesPolicy};
+    use crate::scratch_machine::{CARDS_DIRECTORY_VARIABLE, Card, KeptFilesPolicy};
     use crate::timed_step::timed;
     use estafette_trace_reader::WallMs;
 
     /// The directory of the machine that holds the cards of a member who keeps them apart from the others.
     const OTHER_CARDS_DIRECTORY: &str = "other-cards";
-    /// The flag that names a cards directory.
-    const CARDS_DIRECTORY_FLAG: &str = "--cards-dir";
     /// Spec 3.15 test 7: the name the first member holds, and the second member's card in another cards directory too.
     const TAKEN: &str = AMY;
     /// Spec 3.15 test 7: what follows the taken handle in the effective handle `<h>-2` every node gives the second member that requests it (spec 3.1).
     const SECOND_MEMBER_HANDLE_SUFFIX: &str = "-2";
+
+    /// Does the work while the keeper of the machine's files keeps the cards in the directory.
+    fn with_cards_kept_at<Done>(
+        network: &LocalNetwork,
+        cards: &Path,
+        work: impl FnOnce() -> Done,
+    ) -> Done {
+        network.giving_only_during(|| {
+            network.set_variable(CARDS_DIRECTORY_VARIABLE, cards.into());
+            work()
+        })
+    }
 
     #[test]
     fn spec_3_15_test_7_a_second_member_joining_through_a_host_without_a_card_after_the_first_spread_is_h_2_at_every_node_and_keeps_it_after_the_first_restarts()
@@ -1530,8 +1556,7 @@ mod spec_3_15_joining_through_a_host_without_a_card_on_one_machine {
         let amy_card = network.create_card(TAKEN);
         let bob_card = network.create_card(BOB);
         let other_cards = network.machine().root.join(OTHER_CARDS_DIRECTORY);
-        let kept_apart = [CARDS_DIRECTORY_FLAG, other_cards.to_str().unwrap()];
-        let ann_card = network.machine().create_card_with(TAKEN, &kept_apart);
+        let ann_card = with_cards_kept_at(&network, &other_cards, || network.create_card(TAKEN));
         let mut amy = timed("amy joins", || {
             let mut amy = network.start_member();
             amy.join_through(&amy_card, &host);
@@ -1547,7 +1572,7 @@ mod spec_3_15_joining_through_a_host_without_a_card_on_one_machine {
             bob.server_mut().peer_within(TAKEN, PRESENCE_WAIT, here);
         });
 
-        let mut ann = network.start_member_with(&kept_apart);
+        let mut ann = with_cards_kept_at(&network, &other_cards, || network.start_member());
         let ann_claim = timed(
             "ann joins through the host and claims a card of amy's name",
             || ann.join_through(&ann_card, &host),
@@ -2083,7 +2108,7 @@ mod spec_3_15_with_one_member {
         let network = LocalNetwork::create("t16", &KeptFilesPolicy::from_environment());
         let card = network.create_card(AMY);
         network.set_sidecar_mode(&card, LOOSE_SIDECAR_MODE);
-        let mut amy = network.start_member();
+        let mut amy = network.start_member_on_the_files();
 
         let refused = amy.server_mut().call("join", &json!({"name": card.name }));
 
@@ -2455,11 +2480,13 @@ mod kept_run_records {
 
     use serde_json::json;
 
-    use crate::local_network::{BOB, LocalNetwork, MetPair, NETWORK};
-    use crate::mcp_server::SERVER_EXITS_WITHIN;
+    use crate::local_network::{AMY, BOB, LocalNetwork, MetPair, NETWORK};
+    use crate::mcp_server::call_succeeded;
+    use crate::member::Member;
+    use crate::real_keeper::real_keeper;
     use crate::scratch_machine::remove_scratch::remove_scratch;
     use crate::scratch_machine::this_process_directory::fresh_directory_of_this_process_in;
-    use crate::scratch_machine::{KeptFilesPolicy, REDACTED, ScratchMachine};
+    use crate::scratch_machine::{KeptFilesPolicy, REDACTED, ScratchMachine, asking};
     use crate::send;
 
     /// The members the real-record test starts: amy, bob and the refused one.
@@ -2502,14 +2529,16 @@ mod kept_run_records {
         fs::write(config_file, kept_lines.join("\n")).unwrap();
     }
 
-    /// Starts the binary's MCP server on the machine and requires it to exit refused.
+    /// Starts the binary's MCP server on the machine under a name, whose join is refused at the start, and has it end once it told so.
     fn start_refused(machine: &ScratchMachine) {
-        assert!(
-            !machine
-                .spawn_mcp_server()
-                .exit_within(SERVER_EXITS_WITHIN)
-                .success()
-        );
+        let keeper = real_keeper();
+        let arguments = [&asking(&keeper)[..], &["--name", AMY]].concat();
+        let (process, events) = machine.spawn_recorded_mcp_server(&arguments);
+        let mut refused = Member::start(process, events);
+        let told = refused.server_mut().call("peers", &json!({}));
+        assert!(!call_succeeded(&told), "{told}");
+        refused.server_mut().close_standard_input();
+        assert!(refused.server_mut().wait_for_exit().success());
     }
 
     /// Appends text the test plants to every run record of the machine, as a refusal quoting the configuration would print it.
@@ -2840,10 +2869,11 @@ mod observability_decision_6_on_one_machine {
         let mut markers = planted_markers(&files);
         markers.extend(sockets.iter().cloned());
         network.add_host_that_never_answers();
-        let invitation =
-            network
-                .machine()
-                .run(&["network", "show-invitation", network.machine().network()]);
+        let invitation = network.machine().type_to_the_keeper(&[
+            "network",
+            "show-invitation",
+            network.machine().network(),
+        ]);
         markers.insert(invitation.trim().to_owned());
         let macs = macs_of_presences_received_by(&host);
         markers.extend(macs.iter().flat_map(mac_in_every_form));

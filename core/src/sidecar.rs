@@ -10,6 +10,7 @@ use crate::clock::{MonotonicTime, paused_for};
 use crate::crypto::KEY_LEN;
 use crate::handle::Handle;
 use crate::keys::{HEX_CHARS_PER_KEY, parse_secret_key, render_public_key, render_secret_key};
+use crate::program::{Program, ToldByAProgram};
 use estafette_private_entry::{
     OWNER_ONLY_FILE_MODE, PERMISSION_BITS_MASK, remove_file_if_present, same_entry, shell_word,
     with_cleanup_outcome, write_new_file_atomically,
@@ -46,8 +47,8 @@ pub enum SidecarError {
     Io(io::Error),
 }
 
-impl fmt::Display for SidecarError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl ToldByAProgram for SidecarError {
+    fn tell(&self, program: Program, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Invalid(InvalidSidecar::Missing) => {
                 formatter.write_str("the card's key file is missing")
@@ -69,24 +70,28 @@ impl fmt::Display for SidecarError {
             Self::Invalid(InvalidSidecar::PublicKeyDiffersFromCard) => {
                 formatter.write_str("the card's key file holds the key of another card")
             }
-            Self::CardHeld => formatter
-                .write_str("another running session or `estafette test-send` holds this card"),
-            Self::Io(error) => error.fmt(formatter),
+            Self::CardHeld => match program {
+                Program::Estafette => write!(
+                    formatter,
+                    "another running session or `{program} test-send` holds this card"
+                ),
+                Program::Keeper => formatter.write_str("another running session holds this card"),
+            },
+            Self::Io(error) => write!(formatter, "{error}"),
         }
     }
 }
 
-impl std::error::Error for SidecarError {}
-
 impl SidecarError {
     /// What is wrong with the key file at the path, with the act that ends it where one does and the fault does not say it.
-    pub(crate) fn with_its_act(&self, key_file: &Path) -> String {
+    pub(crate) fn with_its_act(&self, program: Program, key_file: &Path) -> String {
+        let told = self.told_by(program);
         match self {
             Self::Invalid(InvalidSidecar::PermissionsNotOwnerReadWrite { .. }) => format!(
-                "{self}: run `chmod {OWNER_ONLY_FILE_MODE:o} {}`",
+                "{told}: run `chmod {OWNER_ONLY_FILE_MODE:o} {}`",
                 shell_word(key_file)
             ),
-            Self::CardHeld => format!("{self}: run this again once it has ended"),
+            Self::CardHeld => format!("{told}: run this again once it has ended"),
             Self::Invalid(
                 InvalidSidecar::Missing
                 | InvalidSidecar::SeedNotThirtyTwoHexBytes
@@ -94,7 +99,7 @@ impl SidecarError {
                 | InvalidSidecar::TooLongForAKey
                 | InvalidSidecar::PublicKeyDiffersFromCard,
             )
-            | Self::Io(_) => self.to_string(),
+            | Self::Io(_) => told.to_string(),
         }
     }
 }
@@ -127,8 +132,8 @@ pub enum CreationError {
     Io(io::Error),
 }
 
-impl fmt::Display for CreationError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl ToldByAProgram for CreationError {
+    fn tell(&self, program: Program, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::AlreadyExists { path } => write!(
                 formatter,
@@ -139,14 +144,12 @@ impl fmt::Display for CreationError {
                 formatter,
                 "cannot use the key file {}, which stands without its card: {}",
                 path.display(),
-                refusal.with_its_act(path)
+                refusal.with_its_act(program, path)
             ),
-            Self::Io(error) => error.fmt(formatter),
+            Self::Io(error) => write!(formatter, "{error}"),
         }
     }
 }
-
-impl std::error::Error for CreationError {}
 
 impl From<io::Error> for CreationError {
     fn from(error: io::Error) -> Self {
@@ -284,14 +287,29 @@ fn key_to_keep_at(sidecar_path: &Path) -> Result<Option<SecretKey>, SidecarError
         Err(SidecarError::Invalid(InvalidSidecar::Missing)) => return Ok(None),
         opened => opened?,
     };
-    match read_secret_key(&mut file) {
+    let standing_key = key_without_a_card(&mut file)?;
+    if standing_key.is_none() {
+        remove_broken_key(&file, sidecar_path)?;
+    }
+    Ok(standing_key)
+}
+
+/// Judges the file of a key whose card does not exist, changing nothing: a card can be made for it where it holds its key alone, or no key at all.
+///
+/// # Errors
+/// What a creation of the card would refuse the file for.
+pub(crate) fn require_a_card_can_complete(sidecar_path: &Path) -> Result<(), SidecarError> {
+    key_without_a_card(&mut open_regular_sidecar(sidecar_path)?).map(drop)
+}
+
+/// The key that the file of a card that does not exist holds, none where it holds none, refused when it may hold a key among other bytes or its mode is not 0600.
+fn key_without_a_card(file: &mut File) -> Result<Option<SecretKey>, SidecarError> {
+    match read_secret_key(&mut *file) {
         Ok(secret_key) => {
-            require_owner_read_write_only(&file)?;
+            require_owner_read_write_only(file)?;
             Ok(Some(secret_key))
         }
-        Err(SidecarError::Invalid(InvalidSidecar::SeedNotThirtyTwoHexBytes)) => {
-            remove_broken_key(&file, sidecar_path).map(|()| None)
-        }
+        Err(SidecarError::Invalid(InvalidSidecar::SeedNotThirtyTwoHexBytes)) => Ok(None),
         Err(refusal) => Err(refusal),
     }
 }
@@ -632,7 +650,11 @@ mod tests {
         let outcome = settled(second, "the refusal after the last pause").await;
         assert!(matches!(outcome, Err(SidecarError::CardHeld)));
         assert_eq!(
-            outcome.err().unwrap().to_string(),
+            outcome
+                .err()
+                .unwrap()
+                .told_by(Program::Estafette)
+                .to_string(),
             "another running session or `estafette test-send` holds this card"
         );
     }
@@ -656,7 +678,7 @@ mod tests {
         let refusal = outcome.unwrap_err();
         assert!(matches!(refusal, SidecarError::Io(_)), "{refusal:?}");
         assert_eq!(
-            refusal.to_string(),
+            refusal.told_by(Program::Estafette).to_string(),
             "the card's key file is not a regular file"
         );
     }
@@ -814,7 +836,11 @@ mod tests {
             let outcome = claim(&sidecar, &public_key_of(&seed), &unmoved_clock()).await;
 
             assert_eq!(
-                outcome.err().unwrap().to_string(),
+                outcome
+                    .err()
+                    .unwrap()
+                    .told_by(Program::Estafette)
+                    .to_string(),
                 "the card's key file holds 64 or more hexadecimal characters, but not a key's 64 alone: leave in it the 64 characters of its key and nothing else, with at most one newline after them",
                 "case {index}"
             );
@@ -958,7 +984,7 @@ mod tests {
         let outcome = create_card(&card, &sidecar, &scout_handle(), seed_of(20));
 
         assert_eq!(
-            outcome.unwrap_err().to_string(),
+            outcome.unwrap_err().told_by(Program::Estafette).to_string(),
             format!(
                 "cannot use the key file {}, which stands without its card: another running session or `estafette test-send` holds this card: run this again once it has ended",
                 sidecar.display()
@@ -1082,7 +1108,7 @@ mod tests {
         );
 
         assert_eq!(
-            outcome.unwrap_err().to_string(),
+            outcome.unwrap_err().told_by(Program::Estafette).to_string(),
             format!("{} already exists and was left as it is", sidecar.display())
         );
         assert_eq!(names_in(&directory), ["e.key"]);
@@ -1352,7 +1378,7 @@ mod tests {
                 seed,
             );
 
-            let failure = outcome.unwrap_err().to_string();
+            let failure = outcome.unwrap_err().told_by(Program::Estafette).to_string();
             let leftover = directory
                 .read_dir()
                 .unwrap()
@@ -1408,7 +1434,7 @@ mod tests {
             let failure = outcome.unwrap_err();
             let missing_directory_failure = File::create(&card).unwrap_err();
             assert_eq!(
-                failure.to_string(),
+                failure.told_by(Program::Estafette).to_string(),
                 format!(
                     "{missing_directory_failure}; {} was left behind: {removal_reason}",
                     sidecar.display()
@@ -1434,7 +1460,10 @@ mod tests {
 
         let missing_directory_failure = File::create(&card).unwrap_err();
         let failure = outcome.unwrap_err();
-        assert_eq!(failure.to_string(), missing_directory_failure.to_string());
+        assert_eq!(
+            failure.told_by(Program::Estafette).to_string(),
+            missing_directory_failure.to_string()
+        );
         assert!(
             matches!(&failure, CreationError::Io(error) if error.kind() == missing_directory_failure.kind()),
             "{failure:?}"
@@ -1471,7 +1500,7 @@ mod tests {
             "{failure:?}"
         );
         assert_eq!(
-            failure.to_string(),
+            failure.told_by(Program::Estafette).to_string(),
             format!("{} already exists and was left as it is", card.display())
         );
         assert_eq!(

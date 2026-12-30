@@ -8,20 +8,24 @@ use std::time::Duration;
 
 use data_encoding::HEXLOWER;
 use estafette_private_entry::write_atomically_where;
+use estafette_trace::Variable;
 use iroh::RelayUrl;
 use serde::{Deserialize, Serialize};
 
 use crate::clock::{BlockingClock, MILLIS_PER_SECOND};
 use crate::crypto::KEY_LEN;
-use crate::dirs::{FileTextReader, OperatingSystemFilesystem};
+use crate::dirs::{FileTextReader, OperatingSystemFilesystem, told_with_its_act};
+use crate::handle::Handle;
 use crate::keys::{HEX_CHARS_PER_KEY, render_key_bytes};
+use crate::program::{Program, ToldByAProgram};
 use crate::wire::{self, MAX_RELAY_URL_BYTES};
 
 const HIDDEN_SECRET_DEBUG_TEXT: &str = "..";
 pub(crate) const SECRET_FIELD: &str = "secret";
 pub(crate) const OWNER_FIELD: &str = "owner";
 const MILLIS_PER_DAY: u64 = 24 * 60 * 60 * MILLIS_PER_SECOND;
-const LEARNED_HOST_EXPIRY_DAYS: u64 = 30;
+/// How many days a host that a session learned is kept after it was last heard.
+pub const LEARNED_HOST_EXPIRY_DAYS: u64 = 30;
 const LEARNED_HOST_EXPIRY_MILLIS: u64 = LEARNED_HOST_EXPIRY_DAYS * MILLIS_PER_DAY;
 const RELAY_URL_SCHEME: &str = "https";
 const HOST_RELAY_FIELD: &str = "host relay";
@@ -80,6 +84,49 @@ pub(crate) enum RelayChange {
 pub struct HostAtTwoRelays {
     pub stays: String,
     pub other: String,
+}
+
+/// Where the hosts of a network stand that an invitation to it names at other relays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StandingHosts {
+    InTheFileHere,
+    AtTheKeeper,
+}
+
+/// The hosts of the network that the invitation in the variable names at other relays than those they stay at until the command moves them, told to a person whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvitedHostsNotMoved {
+    pub variable: Variable,
+    pub network: Handle,
+    pub standing: StandingHosts,
+    pub hosts: Vec<HostAtTwoRelays>,
+    pub moving_command: String,
+}
+
+impl fmt::Display for InvitedHostsNotMoved {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            variable,
+            network,
+            standing,
+            hosts,
+            moving_command,
+        } = self;
+        let (stand, used, changed) = match standing {
+            StandingHosts::InTheFileHere => ("the network's file here", "the file's", "the file"),
+            StandingHosts::AtTheKeeper => ("the keeper", "the keeper's", "it there"),
+        };
+        let relays: Vec<String> = hosts
+            .iter()
+            .map(|host| format!("{} stays, not {}", host.stays, host.other))
+            .collect();
+        write!(
+            formatter,
+            "the invitation in {variable} names a host of network {network} at another domain than {stand}, and {used} is used, since nothing tells which is newer: {}. If the host has moved, `{moving_command}` changes {changed}",
+            relays.join(", and "),
+            network = network.as_str()
+        )
+    }
 }
 
 /// One host of a network: its node id, relay, newest accepted record `ts`, and its origin.
@@ -273,23 +320,17 @@ impl MalformedProblem {
     }
 }
 
-/// The command that joins a network, as it is typed.
-pub(crate) const JOIN_NETWORK_COMMAND: &str = "`estafette network join '<invitation>'`";
-
-/// The command that makes the network, as it is typed.
-pub(crate) fn create_network_command(network: &str) -> String {
-    format!("`estafette network create {network}`")
-}
-
-/// Writes that no network of the name is here, and every way to get one.
+/// Writes that no network of the name is here, and every way that the program has to get one.
 pub(crate) fn write_no_network_here(
+    program: Program,
     formatter: &mut fmt::Formatter<'_>,
     network: &str,
 ) -> fmt::Result {
     write!(
         formatter,
-        "there is no network {network} here: {} makes it, {JOIN_NETWORK_COMMAND} joins one",
-        create_network_command(network)
+        "there is no network {network} here: {} makes it, {} joins one",
+        program.create_network_command(network),
+        program.join_network_command()
     )
 }
 
@@ -433,6 +474,12 @@ pub enum ConfigError {
         path: PathBuf,
         source: io::Error,
     },
+    /// A directory on the way to the file is closed, so that nobody can tell whether the file stands.
+    OutOfReach {
+        path: PathBuf,
+        closed: PathBuf,
+        source: io::Error,
+    },
     Malformed {
         path: PathBuf,
         position: Option<FilePosition>,
@@ -468,6 +515,7 @@ impl ConfigError {
             Self::FileGone { .. } | Self::FileOfAnotherNetwork { .. } => true,
             Self::Read { .. }
             | Self::Write { .. }
+            | Self::OutOfReach { .. }
             | Self::FileHeld { .. }
             | Self::Malformed { .. }
             | Self::Unserializable(_)
@@ -477,8 +525,8 @@ impl ConfigError {
     }
 }
 
-impl fmt::Display for ConfigError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl ToldByAProgram for ConfigError {
+    fn tell(&self, program: Program, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidField {
                 path,
@@ -497,13 +545,24 @@ impl fmt::Display for ConfigError {
             ),
             Self::Read { path, source } if source.kind() == io::ErrorKind::NotFound => {
                 write_no_network_here(
+                    program,
                     formatter,
                     &path.file_stem().unwrap_or_default().to_string_lossy(),
                 )
             }
-            Self::Read { path, source } | Self::Write { path, source } => {
-                write!(formatter, "{}: {source}", path.display())
+            Self::Read {
+                path: withheld,
+                source,
             }
+            | Self::Write {
+                path: withheld,
+                source,
+            }
+            | Self::OutOfReach {
+                closed: withheld,
+                source,
+                ..
+            } => write!(formatter, "{}: {source}", withheld.display()),
             Self::FileGone { path } => write!(formatter, "{}: the file is gone", path.display()),
             Self::FileOfAnotherNetwork { path } => write!(
                 formatter,
@@ -541,17 +600,25 @@ impl fmt::Display for ConfigError {
     }
 }
 
-impl std::error::Error for ConfigError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+impl ConfigError {
+    /// The refusal as the program tells it, with what a person does to end it where a directory is in the way of the file.
+    #[must_use]
+    pub fn with_its_act(&self, program: Program, filesystem: &impl FileTextReader) -> String {
+        let told = self.told_by(program);
         match self {
-            Self::Read { source, .. } | Self::Write { source, .. } => Some(source),
-            Self::Malformed { .. }
-            | Self::Unserializable(_)
-            | Self::FileGone { .. }
+            Self::Read { path, source }
+            | Self::Write { path, source }
+            | Self::OutOfReach { path, source, .. } => {
+                let directory = path.parent().unwrap_or(path);
+                told_with_its_act(&told, directory, source, filesystem)
+            }
+            Self::FileGone { .. }
             | Self::FileOfAnotherNetwork { .. }
             | Self::FileHeld { .. }
             | Self::InvalidField { .. }
-            | Self::InvalidHost { .. } => None,
+            | Self::InvalidHost { .. }
+            | Self::Malformed { .. }
+            | Self::Unserializable(_) => told.to_string(),
         }
     }
 }
@@ -646,7 +713,7 @@ impl NetworkConfig {
     ///
     /// # Errors
     /// Returns a `ConfigError` when the read failed or the text is not a valid network configuration.
-    pub(crate) fn from_read(path: &Path, read: io::Result<String>) -> Result<Self, ConfigError> {
+    pub fn from_read(path: &Path, read: io::Result<String>) -> Result<Self, ConfigError> {
         parse(path, &read.map_err(read_error(path))?)
     }
 
@@ -676,16 +743,17 @@ impl NetworkConfig {
         }
     }
 
-    /// Whether both configurations have one secret and one owner.
-    pub(crate) fn is_of_same_network(&self, other: &Self) -> bool {
-        self.identity() == other.identity()
-    }
-
     /// The hosts of the standing configuration and of this one, combined host by host, without the learned hosts that expired.
     pub(crate) fn hosts_merged_into(&self, standing: &Self, now_unix_seconds: u64) -> Vec<Host> {
         self.merged_with(Some(standing.clone()))
             .without_expired_hosts(UnixMillis::at_unix_second(now_unix_seconds))
             .hosts
+    }
+
+    /// Whether the other configuration is of the same network, which its secret and its owner make it, whatever hosts each names.
+    #[must_use]
+    pub fn is_of_the_same_network_as(&self, other: &Self) -> bool {
+        self.identity() == other.identity()
     }
 
     /// Refuses this configuration unless every field is valid, and renders it as the text of the file at `path` with one host entry for each id, sorted by id.
@@ -803,7 +871,7 @@ impl NetworkConfig {
 }
 
 /// Wraps a read failure of the file at the path.
-fn read_error(path: &Path) -> impl FnOnce(io::Error) -> ConfigError {
+pub(crate) fn read_error(path: &Path) -> impl FnOnce(io::Error) -> ConfigError {
     |source| ConfigError::Read {
         path: path.to_owned(),
         source,
@@ -1112,7 +1180,7 @@ pub(crate) mod tests {
                         assert_eq!(field, "host relay");
                         assert_eq!(accepted, AcceptedValue::RelayUrl);
                     }
-                    other => panic!("{bytes} bytes: {other}"),
+                    other => panic!("{bytes} bytes: {}", told(&other)),
                 }
             }
         }
@@ -1394,7 +1462,7 @@ pub(crate) mod tests {
         fs::write(&file, "secret = \"s\"\nowner = \"o\"\n").unwrap();
 
         assert_eq!(
-            NetworkConfig::load(&file).unwrap_err().to_string(),
+            told(&NetworkConfig::load(&file).unwrap_err()),
             format!(
                 "{}: not a valid network configuration at line 1, column 1: the field `hosts` is missing: for a network without a host, add the line `hosts = []`",
                 file.display()
@@ -1404,15 +1472,13 @@ pub(crate) mod tests {
 
     const CHOSEN_SECRET: &str = "c0ffee5ec2e7c0ffee5ec2e7c0ffee5ec2e7c0ffee5ec2e7c0ffee5ec2e7c0ff";
 
-    fn rendered_with_its_sources(refusal: &ConfigError) -> String {
-        use std::fmt::Write as _;
-        let mut rendered = format!("{refusal}\n{refusal:?}");
-        let mut source = std::error::Error::source(refusal);
-        while let Some(cause) = source {
-            write!(rendered, "\n{cause}\n{cause:?}").unwrap();
-            source = cause.source();
-        }
-        rendered
+    /// The refusal as estafette tells it.
+    fn told(refusal: &ConfigError) -> String {
+        refusal.told_by(Program::Estafette).to_string()
+    }
+
+    fn told_and_debugged(refusal: &ConfigError) -> String {
+        format!("{}\n{refusal:?}", told(refusal))
     }
 
     struct MalformedFile {
@@ -1431,6 +1497,7 @@ pub(crate) mod tests {
             ConfigError::Malformed { .. }
             | ConfigError::Read { .. }
             | ConfigError::Write { .. }
+            | ConfigError::OutOfReach { .. }
             | ConfigError::Unserializable(_)
             | ConfigError::FileGone { .. }
             | ConfigError::FileOfAnotherNetwork { .. }
@@ -1507,7 +1574,7 @@ pub(crate) mod tests {
             MalformedFile {
                 name: "secret-pasted-as-a-host-id",
                 names_what_is_wrong: |refusal| {
-                    refusal.to_string().ends_with(
+                    told(refusal).ends_with(
                         "the host id of entry 2 in hosts must be 64 lowercase hexadecimal characters",
                     )
                 },
@@ -1518,7 +1585,7 @@ pub(crate) mod tests {
             MalformedFile {
                 name: "secret-pasted-as-a-host-relay",
                 names_what_is_wrong: |refusal| {
-                    refusal.to_string().ends_with(
+                    told(refusal).ends_with(
                         "the host relay of entry 2 in hosts must be an https URL of at most 128 bytes",
                     )
                 },
@@ -1540,7 +1607,7 @@ pub(crate) mod tests {
 
             let refusal = NetworkConfig::load(&path).unwrap_err();
 
-            let rendered = rendered_with_its_sources(&refusal);
+            let rendered = told_and_debugged(&refusal);
             assert!(
                 !rendered.contains(CHOSEN_SECRET),
                 "{}: {rendered}",
@@ -1553,8 +1620,9 @@ pub(crate) mod tests {
             );
             assert!(
                 (file.names_what_is_wrong)(&refusal),
-                "{}: {refusal}",
-                file.name
+                "{}: {}",
+                file.name,
+                told(&refusal)
             );
         }
     }
@@ -1614,7 +1682,7 @@ pub(crate) mod tests {
                 Err(ConfigError::FileHeld { .. }) if began.elapsed() < WRITERS_AT_ONCE_WAIT => {
                     std::thread::yield_now();
                 }
-                Err(refusal) => panic!("no save within 60 s: {refusal}"),
+                Err(refusal) => panic!("no save within 60 s: {}", told(&refusal)),
             }
         }
     }
@@ -1682,7 +1750,8 @@ pub(crate) mod tests {
                     ConfigError::InvalidField { field: refused, accepted: AcceptedValue::HexKey, .. }
                         if refused == field
                 ),
-                "case {index}: {refusal}"
+                "case {index}: {}",
+                told(&refusal)
             );
         }
     }
@@ -1741,11 +1810,13 @@ pub(crate) mod tests {
                     ConfigError::InvalidHost { entry: 1, field: refused, accepted: set, .. }
                         if *refused == field && *set == accepted
                 ),
-                "case {index}: {refusal}"
+                "case {index}: {}",
+                told(&refusal)
             );
             assert!(
-                !rendered_with_its_sources(&refusal).contains(&id),
-                "case {index}: {refusal}"
+                !told_and_debugged(&refusal).contains(&id),
+                "case {index}: {}",
+                told(&refusal)
             );
         }
     }
@@ -1762,15 +1833,17 @@ pub(crate) mod tests {
             NOW_MILLIS,
         )]);
         held.secret = "short".to_owned();
-        let secret_refusal = held
-            .rewrite(&files(), &path, NOW_SECONDS, COMMAND_LOCK_WAIT)
-            .unwrap_err()
-            .to_string();
+        let secret_refusal = told(
+            &held
+                .rewrite(&files(), &path, NOW_SECONDS, COMMAND_LOCK_WAIT)
+                .unwrap_err(),
+        );
         held.secret = hex_key('5');
-        let relay_refusal = held
-            .rewrite(&files(), &path, NOW_SECONDS, COMMAND_LOCK_WAIT)
-            .unwrap_err()
-            .to_string();
+        let relay_refusal = told(
+            &held
+                .rewrite(&files(), &path, NOW_SECONDS, COMMAND_LOCK_WAIT)
+                .unwrap_err(),
+        );
 
         assert!(secret_refusal.contains(&format!("{HEX_CHARS_PER_KEY} lowercase hexadecimal")));
         assert!(secret_refusal.contains("secret must be"));
@@ -1822,7 +1895,7 @@ pub(crate) mod tests {
                 .unwrap_err();
 
             assert_eq!(
-                refusal.to_string(),
+                told(&refusal),
                 format!("{}: the file is of another network now", path.display()),
                 "{differing}"
             );
@@ -1844,7 +1917,7 @@ pub(crate) mod tests {
                 .unwrap_err();
 
             assert_eq!(
-                refusal.to_string(),
+                told(&refusal),
                 format!("{}: the file is gone", path.display())
             );
             assert!(!path.exists(), "{}", path.display());
@@ -1920,7 +1993,7 @@ pub(crate) mod tests {
             .unwrap_err();
 
         assert_eq!(
-            refusal.to_string(),
+            told(&refusal),
             format!("{}: another program holds the file", path.display())
         );
         assert_eq!(clock.paused.get(), SPEC_COMMAND_WAIT);
@@ -1937,7 +2010,11 @@ pub(crate) mod tests {
             .rewrite(&FilesOnClock(&clock), &path, NOW_SECONDS, SESSION_LOCK_WAIT)
             .unwrap_err();
 
-        assert!(matches!(refusal, ConfigError::FileHeld { .. }), "{refusal}");
+        assert!(
+            matches!(refusal, ConfigError::FileHeld { .. }),
+            "{}",
+            told(&refusal)
+        );
     }
 
     /// Spec 3.3: a file replaced and held anew during a command's wait is given up after 1000 milliseconds in all, the beginnings anew included.
@@ -1956,7 +2033,11 @@ pub(crate) mod tests {
             .rewrite(&FilesOnClock(&clock), &path, NOW_SECONDS, COMMAND_LOCK_WAIT)
             .unwrap_err();
 
-        assert!(matches!(refusal, ConfigError::FileHeld { .. }), "{refusal}");
+        assert!(
+            matches!(refusal, ConfigError::FileHeld { .. }),
+            "{}",
+            told(&refusal)
+        );
         assert_eq!(clock.paused.get(), SPEC_COMMAND_WAIT);
     }
 
@@ -1999,7 +2080,8 @@ pub(crate) mod tests {
 
         assert!(
             matches!(refusal, ConfigError::FileOfAnotherNetwork { .. }),
-            "{refusal}"
+            "{}",
+            told(&refusal)
         );
         assert_eq!(NetworkConfig::load(&path).unwrap(), another_network());
     }
@@ -2055,7 +2137,11 @@ pub(crate) mod tests {
                 )
                 .unwrap_err();
 
-            assert!(matches!(refusal, ConfigError::FileHeld { .. }), "{refusal}");
+            assert!(
+                matches!(refusal, ConfigError::FileHeld { .. }),
+                "{}",
+                told(&refusal)
+            );
             assert!(wait != SESSION_LOCK_WAIT || looks.get() == 1, "{wait:?}");
             assert_eq!(NetworkConfig::load(&path).unwrap(), network(Vec::new()));
         }
@@ -2063,7 +2149,7 @@ pub(crate) mod tests {
 
     /// Spec 3.3: a refusal to read and a refusal to write each carry the file system's own error as their source.
     #[test]
-    fn a_failed_read_and_a_failed_write_each_chain_to_the_file_systems_error() {
+    fn a_failed_read_and_a_failed_write_each_keep_the_file_systems_error() {
         let directory = scratch_directory("io-chain");
         let unreadable = directory.join("absent.toml");
         let unwritable = directory.join("net.toml");
@@ -2074,19 +2160,15 @@ pub(crate) mod tests {
             .rewrite(&files(), &unwritable, NOW_SECONDS, COMMAND_LOCK_WAIT)
             .unwrap_err();
 
-        assert!(matches!(read_refusal, ConfigError::Read { .. }));
-        assert!(matches!(write_refusal, ConfigError::Write { .. }));
-        for (refusal, kind) in [
-            (&read_refusal, io::ErrorKind::NotFound),
-            (&write_refusal, io::ErrorKind::IsADirectory),
-        ] {
-            let source = std::error::Error::source(refusal).unwrap();
-            let io_error = source.downcast_ref::<io::Error>().unwrap();
-            assert_eq!(io_error.kind(), kind);
-        }
+        assert!(
+            matches!(&read_refusal, ConfigError::Read { source, .. } if source.kind() == io::ErrorKind::NotFound)
+        );
+        assert!(
+            matches!(&write_refusal, ConfigError::Write { source, .. } if source.kind() == io::ErrorKind::IsADirectory)
+        );
     }
 
-    /// Spec 3.3: no `Debug` text of a network secret or of the configuration that holds it carries the secret, in hexadecimal of either case or as a list of byte values.
+    /// Spec 3.3: no `Debug` text of a network secret or of the configuration that holds it carries the secret in any of its text forms.
     #[test]
     fn the_debug_text_of_a_network_secret_and_of_its_configuration_never_carries_the_secret_spec_3_3()
      {

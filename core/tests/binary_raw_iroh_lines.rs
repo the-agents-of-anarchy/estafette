@@ -8,8 +8,17 @@ mod bounded_lines;
 #[path = "support/file_growth.rs"]
 mod file_growth;
 #[cfg(test)]
+#[path = "common/files_under_a_root.rs"]
+mod files_under_a_root;
+#[cfg(test)]
 #[path = "common/fresh_directory.rs"]
 mod fresh_directory;
+#[cfg(test)]
+#[path = "common/nobody_has_that_name.rs"]
+mod nobody_has_that_name;
+#[cfg(test)]
+#[path = "common/real_keeper.rs"]
+mod real_keeper;
 #[cfg(test)]
 #[path = "common/remove_scratch.rs"]
 mod remove_scratch;
@@ -28,13 +37,15 @@ mod whole_trace_lines;
 mod raw_iroh_lines {
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::process::{Child, Command, Stdio};
+    use std::process::{Child, Stdio};
 
     use estafette::event::{EventName, TraceLineName};
     use serde_json::Value;
 
     use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
     use super::bounded_lines::first_lines_within;
+    use super::files_under_a_root::{DATA_HOME, beside_the_keeper, binary, create_network};
+    use super::nobody_has_that_name::nobody_has_that_name;
     use super::remove_scratch::remove_scratch;
     use super::this_process_directory::fresh_directory_of_this_process_in;
     use super::trace_files::{announcement_of_one_run, trace_files_of_one_run};
@@ -43,14 +54,9 @@ mod raw_iroh_lines {
 
     const SHORT_SCRATCH_PARENT: &str = "/tmp";
     const SCRATCH_PREFIX: &str = "eri";
-    const BINARY: &str = env!("CARGO_BIN_EXE_estafette");
     const NETWORK: &str = "lab";
     const UNKNOWN_HANDLE: &str = "bob";
     const BODY: &str = "hello";
-    const CONFIG_HOME: &str = "config";
-    const DATA_HOME: &str = "data";
-    const RUNTIME_DIRECTORY: &str = "runtime";
-    const BASE_TEST_SEND_FAILURE: &str = "the message was not delivered: No present member has that name, so nothing was sent. `estafette show-peers lab` lists who is in the network now.\n";
     const A_WHOLE_LINE_OF_IROH: &str = "whole line of iroh";
     const SPEC_IROH_EVENTS_TARGET: &str = "iroh::_events";
     const SPEC_IROH_TARGETS: [&str; 4] = [
@@ -68,23 +74,8 @@ mod raw_iroh_lines {
             &format!("{SCRATCH_PREFIX}-{test_tag}"),
         )
         .unwrap();
-        let created = binary(&root)
-            .args(["network", "create", NETWORK])
-            .output_within(COMMAND_ENDS_WITHIN)
-            .unwrap();
-        assert!(created.status.success(), "{created:?}");
+        create_network(&root, NETWORK);
         root
-    }
-
-    /// The binary with the machine's environment alone.
-    fn binary(root: &Path) -> Command {
-        let mut command = Command::new(BINARY);
-        command
-            .env_clear()
-            .env("XDG_CONFIG_HOME", root.join(CONFIG_HOME))
-            .env("XDG_DATA_HOME", root.join(DATA_HOME))
-            .env("XDG_RUNTIME_DIR", root.join(RUNTIME_DIRECTORY));
-        command
     }
 
     /// A child process killed and reaped when this value drops, whether the test passed or failed.
@@ -120,7 +111,7 @@ mod raw_iroh_lines {
         let root = machine_with_network("installed");
 
         let sent = binary(&root)
-            .args(["test-send", NETWORK, UNKNOWN_HANDLE, BODY])
+            .args(beside_the_keeper("test-send", &[UNKNOWN_HANDLE, BODY]))
             .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
 
@@ -129,8 +120,9 @@ mod raw_iroh_lines {
         assert_eq!(
             String::from_utf8(sent.stderr).unwrap(),
             format!(
-                "{}{BASE_TEST_SEND_FAILURE}",
-                announcement_of_one_run(&root.join(DATA_HOME))
+                "{}{}",
+                announcement_of_one_run(&root.join(DATA_HOME)),
+                nobody_has_that_name()
             )
         );
         let (_events, raw) = trace_files_of_one_run(&root.join(DATA_HOME));
@@ -171,7 +163,7 @@ mod raw_iroh_lines {
         let root = machine_with_network("killed");
         let mut child = KilledOnDrop(
             binary(&root)
-                .args(["tail", NETWORK])
+                .args(beside_the_keeper("tail", &[]))
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
                 .spawn()

@@ -6,17 +6,18 @@ use std::time::{Duration, Instant};
 use estafette::dirs::{DirectoryFilesystem, OperatingSystemFilesystem};
 use estafette_trace_reader::{NO_EVENT_RECORDED, events_lines_in};
 
-use crate::local_network::{LocalNetwork, NETWORK};
+use crate::local_network::LocalNetwork;
 use crate::mcp_server::SERVER_EXITS_WITHIN;
 use crate::member::{first_line_named, wait_for_first_line_named};
 use crate::member_events::MemberEvents;
+use crate::real_keeper::real_keeper;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use crate::scratch_machine::owned_process::{
     FIXTURE_ENDED_WITHIN, FIXTURE_STANDARD_ERROR, FIXTURE_VARIABLE, fixture_run_within,
 };
 use crate::scratch_machine::remove_scratch::remove_scratch;
 use crate::scratch_machine::this_process_directory::fresh_directory_of_this_process_in;
-use crate::scratch_machine::{KeptFilesPolicy, ScratchMachine, TIMELINE_HEADING};
+use crate::scratch_machine::{KeptFilesPolicy, ScratchMachine, TIMELINE_HEADING, asking};
 
 const MEMBERS_STARTED: u32 = 2;
 const HANDSHAKE_FAILED_EVENT: &str = "tool.handshake_failed";
@@ -68,7 +69,9 @@ fn send_to_nobody_as_member(machine: &ScratchMachine, number: u32) {
     }
     let status = machine
         .member_command(number)
-        .args(["test-send", NETWORK, UNKNOWN_HANDLE, BODY])
+        .arg("test-send")
+        .args(asking(&real_keeper()))
+        .args([UNKNOWN_HANDLE, BODY])
         .output_within(COMMAND_ENDS_WITHIN)
         .unwrap()
         .status;

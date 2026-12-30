@@ -1,16 +1,20 @@
 //! Two sessions handed one key, each with a card of its own, among members of a network with a host: decisions 8 and 11 of "A key is handed in" beside decisions 2 and 6 of "A member shows a card", through the shipped binary.
 
-use std::fs;
+use std::fs::{self, Permissions};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use estafette::keeper::HELD_STATUS;
 use estafette::payload::seal_payload;
 use estafette::session_keys::HandedKey;
 use estafette::wire::{Addr, Payload, Presence, Version, WirePublicKey};
+use estafette_trace::Variable;
 use estafette_trace_reader::{TraceLine, WallMs};
 use iroh::SecretKey;
 use serde_json::{Value, json};
 
+use crate::end_of_a_replaced_session::SUPERSEDED;
 use crate::events_lines::{
     KIND_FIELD, PRESENCE_PAYLOAD_KIND, is_accepted_payload_of, is_dropped_payload_of_seq,
     short_id_text,
@@ -19,14 +23,17 @@ use crate::full_card::full_card;
 use crate::local_network::CAROL;
 use crate::mcp_server::{JOIN_TOOL, PRESENCE_WAIT, call_succeeded, here, join_arguments};
 use crate::member::Member;
+use crate::member_options::{CARD_OPTION, NAME_OPTION};
 use crate::payload_placeholders::{UNSET_MAC, UNSIGNED, wall_clock_ms};
-use crate::scratch_machine::Card;
+use crate::real_keeper::real_keeper;
+use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
+use crate::scratch_machine::{Card, ScratchMachine};
 use crate::way_out_through_a_web_proxy::NetworkBehindAWebProxy;
 
 /// The variable that hands a session its member's key.
-const KEY_VARIABLE: &str = "ESTAFETTE_KEY";
-/// The option that gives a session the file of its card.
-const CARD_OPTION: &str = "--card";
+const KEY_VARIABLE: &str = Variable::MemberKey.name();
+/// The mode of a program that its owner alone may start.
+const EXECUTABLE_BY_ITS_OWNER: u32 = 0o700;
 /// The name both sessions join under.
 const ANNA: &str = "anna";
 /// The first lines of the cards the two sessions show.
@@ -234,4 +241,90 @@ fn a_key_is_handed_in_point_1a_a_second_session_of_the_same_environment_is_refus
     assert_eq!(listed["here"], json!([{ "name": ANNA }]), "{listed}");
     assert!(call_succeeded(&sent), "{sent}");
     first.wait_for_inbox_body("still here?", PRESENCE_WAIT);
+}
+
+/// How the keeper of the machine's own files ends that is asked for anna's key and let go of it at once.
+fn end_of_a_look_at_anna(machine: &ScratchMachine) -> Option<i32> {
+    machine
+        .keeper_command()
+        .args(["key", ANNA])
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap()
+        .status
+        .code()
+}
+
+/// Requires the session that left to a later one to say so to its agent.
+#[track_caller]
+fn assert_says_that_it_left(earlier: &mut Member) {
+    assert_eq!(
+        earlier.server_mut().send(CAROL, "am I here?"),
+        json!({ "code": "superseded", "message": SUPERSEDED })
+    );
+}
+
+/// A keeper of the machine's own files that hands a key out and holds it from nobody, as one on another machine holds it from nobody here.
+fn keeper_that_holds_no_key(machine: &ScratchMachine) -> PathBuf {
+    let keeper = machine.root.join("holds-no-key");
+    let real = real_keeper();
+    let real = real.to_str().unwrap();
+    let lines = format!(
+        "#!/bin/sh\nif [ \"$1\" = key ]; then\n'{real}' \"$@\" < /dev/null\nexec cat > /dev/null\nfi\nexec '{real}' \"$@\"\n"
+    );
+    fs::write(&keeper, lines).unwrap();
+    fs::set_permissions(&keeper, Permissions::from_mode(EXECUTABLE_BY_ITS_OWNER)).unwrap();
+    keeper
+}
+
+#[test]
+fn a_key_is_handed_in_point_8_of_two_sessions_the_earlier_one_of_a_keeper_leaves_to_the_one_that_opened_the_key_file()
+ {
+    let network = NetworkBehindAWebProxy::start_reached_directly("keptfile");
+    let mut carol = network.member_claiming(&network.network.create_card(CAROL));
+    let anna = network.network.create_card(ANNA);
+    let keeper = keeper_that_holds_no_key(network.network.machine());
+    let asking = network.network.start_member_of_the_keeper(&keeper);
+    let (mut earlier, _claim) = network.member_joined(asking, &anna);
+    carol.server_mut().peer_within(ANNA, PRESENCE_WAIT, here);
+
+    network.network.move_to_another_runtime_directory();
+    let (mut later, _claim) =
+        network.member_joined(network.network.start_member_on_the_files(), &anna);
+    earlier.wait_for_event(SUPERSEDED_EVENT, LEFT_WITHIN);
+
+    assert_says_that_it_left(&mut earlier);
+    let sent = carol.server_mut().send(ANNA, "is it you?");
+    assert!(call_succeeded(&sent), "{sent}");
+    later.wait_for_inbox_body("is it you?", PRESENCE_WAIT);
+}
+
+#[test]
+fn a_key_is_handed_in_point_8_of_two_sessions_the_earlier_one_of_a_keeper_leaves_to_the_one_that_was_handed_the_key_and_its_keeper_lets_the_key_go_when_it_ends()
+ {
+    let network = NetworkBehindAWebProxy::start_reached_directly("keptkey");
+    let machine = network.network.machine();
+    let mut carol = network.member_claiming(&network.network.create_card(CAROL));
+    let anna = network.network.create_card(ANNA);
+    let asking = network.network.start_member();
+    let (mut earlier, _claim) = network.member_joined(asking, &anna);
+    carol.server_mut().peer_within(ANNA, PRESENCE_WAIT, here);
+
+    let key = HandedKey::of(network.network.card_key(&anna));
+    network
+        .network
+        .set_variable(KEY_VARIABLE, key.text().into());
+    network.network.move_to_another_runtime_directory();
+    let (later, _claim) = network.member_started_with(&anna, &[NAME_OPTION, ANNA]);
+    earlier.wait_for_event(SUPERSEDED_EVENT, LEFT_WITHIN);
+    assert_says_that_it_left(&mut earlier);
+    let once_it_had_left = end_of_a_look_at_anna(machine);
+    earlier.server_mut().close_standard_input();
+    let exit = earlier.server_mut().wait_for_exit();
+    let once_it_had_ended = end_of_a_look_at_anna(machine);
+
+    assert_eq!(once_it_had_left, Some(HELD_STATUS.into()));
+    assert!(exit.success(), "{exit:?}");
+    assert_eq!(once_it_had_ended, Some(0));
+    carol.server_mut().peer_within(ANNA, PRESENCE_WAIT, here);
+    drop(later);
 }

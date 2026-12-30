@@ -30,7 +30,7 @@ fn standard_error_after_a_survived_panic(trace_effects: &TraceEffects) -> Vec<St
             install_iroh_lines: IROH_LINES_LEFT_OUT,
             record_panics: record_panic_locations,
         },
-        |_directories, _process| {
+        |_directories, _handed, _process| {
             let (ends_with_the_thread, thread_ended) = mpsc::channel::<()>();
             std::thread::spawn(move || {
                 let _kept_until_the_thread_ends = ends_with_the_thread;

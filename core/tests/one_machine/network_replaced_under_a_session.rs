@@ -55,7 +55,7 @@ impl SessionWithAHost {
             .owner_key_file(&NETWORK.parse().unwrap());
         let owner = parse_secret_key(&fs::read_to_string(owner_key_file).unwrap()).unwrap();
         let card = network.create_card("anna");
-        let mut anna = network.start_member();
+        let mut anna = network.start_member_on_the_files();
         anna.join_through(&card, &host);
         host.wait_for_neighbor_up(card.id);
         Self {
@@ -219,7 +219,7 @@ fn spec_3_3_a_session_of_a_replaced_network_leaves_the_new_one_as_it_stands_and_
     session
         .network
         .machine()
-        .run(&["network", "create", NETWORK]);
+        .type_to_the_keeper(&["network", "create", NETWORK]);
     let config_file = session.config_file();
     let of_the_new_network = fs::read(&config_file).unwrap();
 

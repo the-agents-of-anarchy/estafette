@@ -4,7 +4,7 @@ use std::str::FromStr;
 
 const MAX_HANDLE_LENGTH: usize = 32;
 /// The name of the network a session serves when it names none, made when the machine has none.
-pub(crate) const LOCAL_NETWORK: &str = "local";
+pub const LOCAL_NETWORK: &str = "local";
 const SUFFIX_DIGITS_AFTER_FULL_LENGTH_BASE: usize = 20;
 const FIRST_ASSIGNED_SUFFIX: u64 = 2;
 const HANDLE_HYPHEN: char = '-';
@@ -64,7 +64,8 @@ impl FromStr for Handle {
 
 impl Handle {
     /// The handle of the network a session serves when it names none.
-    pub(crate) fn local_network() -> Self {
+    #[must_use]
+    pub fn local_network() -> Self {
         Self(LOCAL_NETWORK.to_owned())
     }
 

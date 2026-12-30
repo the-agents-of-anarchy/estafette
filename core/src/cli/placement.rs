@@ -14,6 +14,7 @@ use crate::net::placement::{
     AnnouncedAddress, AnnouncedAddresses, ChosenPlacement, EndpointPlacement,
 };
 use crate::node::ReadRegistryKeys;
+use crate::program::Program;
 
 /// Where a node of the network is bound: on loopback alone when the network names no host, else as chosen.
 pub(super) fn placement_of(config: &NetworkConfig, chosen: ChosenPlacement) -> EndpointPlacement {
@@ -78,7 +79,27 @@ impl PlacementArgs {
         network: &Handle,
         config: &NetworkConfig,
     ) -> Result<EndpointPlacement, FlagsWithoutAHost> {
-        let refused = self.refused_when_given(|| FlagsWithoutAHost::NoHostIn(network.clone()));
+        self.placement_unless_refused(config, || FlagsWithoutAHost::NoHostIn(network.clone()))
+    }
+
+    /// Where an endpoint of a network that a keeper handed over is bound, by the rule of `placement_in`.
+    ///
+    /// # Errors
+    /// `FlagsWithoutAHost` when a flag is given and the network names no host.
+    pub fn placement_in_a_network_of_a_keeper(
+        self,
+        config: &NetworkConfig,
+    ) -> Result<EndpointPlacement, FlagsWithoutAHost> {
+        self.placement_unless_refused(config, || FlagsWithoutAHost::NoHostInTheNetworkOfAKeeper)
+    }
+
+    /// Where an endpoint of the network is bound, or the refusal when a flag is given and the network names no host.
+    fn placement_unless_refused(
+        self,
+        config: &NetworkConfig,
+        refusal: impl FnOnce() -> FlagsWithoutAHost,
+    ) -> Result<EndpointPlacement, FlagsWithoutAHost> {
+        let refused = self.refused_when_given(refusal);
         let chosen = ChosenPlacement {
             udp_port: self.udp_port,
             announced: self.announced,
@@ -110,11 +131,16 @@ impl PlacementArgs {
     }
 }
 
+/// What is told of a network that names no host to whoever gives such a flag, and what to do about it.
+const NAMES_NO_HOST_FOR_THE_FLAGS: &str = "names no host, so nobody elsewhere can meet its sessions: leave them out, or give the network a host first";
+
 /// A port or an address to announce, given where no host can be known.
 #[derive(Debug)]
 pub enum FlagsWithoutAHost {
     /// The machine has the network, which names no host.
     NoHostIn(Handle),
+    /// The keeper handed over a network that names no host.
+    NoHostInTheNetworkOfAKeeper,
     /// The machine has no network, and this is the one a session would make.
     NoNetworkYet(Handle),
 }
@@ -125,14 +151,19 @@ impl fmt::Display for FlagsWithoutAHost {
         match self {
             Self::NoHostIn(network) => write!(
                 formatter,
-                "the network {network} names no host, so nobody elsewhere can meet its sessions: leave them out, or give the network a host first: set one up as {GUIDE_ADDRESS}#set-up-a-host shows, and add it with `{}`",
-                add_host_command(network),
+                "the network {network} {NAMES_NO_HOST_FOR_THE_FLAGS}: set one up as {GUIDE_ADDRESS}#set-up-a-host shows, and add it with `{}`",
+                add_host_command(Program::Estafette, network),
                 network = network.as_str()
+            ),
+            Self::NoHostInTheNetworkOfAKeeper => write!(
+                formatter,
+                "the network that the keeper keeps {NAMES_NO_HOST_FOR_THE_FLAGS}, as {GUIDE_ADDRESS}#set-up-a-host shows"
             ),
             Self::NoNetworkYet(network) => write!(
                 formatter,
-                "no network `{network}` is here yet: leave them out, or make it with a host first: `estafette network create {network}`, then set up a host as {GUIDE_ADDRESS}#set-up-a-host shows, and add it with `{}`",
-                add_host_command(network),
+                "no network `{network}` is here yet: leave them out, or make it with a host first: {}, then set up a host as {GUIDE_ADDRESS}#set-up-a-host shows, and add it with `{}`",
+                Program::Estafette.create_network_command(network.as_str()),
+                add_host_command(Program::Estafette, network),
                 network = network.as_str()
             ),
         }

@@ -1,10 +1,11 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
+import { askKeepersDoctor } from "./doctor.ts";
 import { Instructions } from "./instructions.ts";
 import { KeptMember, type Member } from "./kept-member.ts";
 import type { Machine } from "./machine.ts";
 import { MESSAGE_TYPE } from "./message.ts";
-import { faultBesideAHandedKey, findProgram, NOT_INSTALLED } from "./program.ts";
+import { findProgram, type KeeperOrFault, keeperOrFault, NOT_INSTALLED } from "./program.ts";
 import { handedKey, runWithoutKey } from "./run-without-key.ts";
 import { drawMessage } from "./screen.ts";
 import { Session } from "./session.ts";
@@ -13,6 +14,7 @@ import { JOIN_TOOL, SEND_TOOL, SERVER_NAME } from "./tools.ts";
 const SECTION_NAME = "estafette";
 const RUN_ENDS_WITHIN_MS = 5_000;
 const PROGRAM_ANSWERS_WITHIN_MS = 5_000;
+const KEEPERS_DOCTOR_WITHIN_MS = 30_000;
 const ASK_EVERY_MS = 50;
 const LOWEST_PI = { major: 1, minor: 2 };
 const DOCTOR = {
@@ -23,12 +25,10 @@ const DOCTOR = {
 /** Ties estafette to pi: its tools, its messages and its doctor, or the one word on why it cannot. */
 export async function estafetteInPi(pi: ExtensionAPI, machine: Machine): Promise<void> {
   const program = findProgram(machine.environment);
-  const faultOfThisPi = faultOfPi(machine.piVersion);
-  if (faultOfThisPi !== undefined) return tellFault(pi, faultOfThisPi);
-  if (program === undefined) return tellFault(pi, NOT_INSTALLED);
-  const isHandedAKey = handedKey(machine.environment) !== undefined;
-  const fault = isHandedAKey ? await faultBesideAHandedKey(program, machine.environment, machine.giveUpAfter(PROGRAM_ANSWERS_WITHIN_MS)) : undefined;
-  serve(pi, machine, program, fault);
+  const fault = faultOfPi(machine.piVersion);
+  if (fault !== undefined) tellFault(pi, fault);
+  else if (program === undefined) tellFault(pi, NOT_INSTALLED);
+  else serve(pi, machine, program, await keeperOrFault(program, machine.environment, machine.giveUpAfter(PROGRAM_ANSWERS_WITHIN_MS)));
 }
 
 /** Says what is wrong with a pi below the lowest one served, or nothing. */
@@ -53,20 +53,21 @@ function tellAtEachStart(pi: ExtensionAPI, fault: string): void {
 }
 
 /** Serves each session of this pi with the program that was found, whose server it registers unless a fault keeps it from that. */
-function serve(pi: ExtensionAPI, machine: Machine, program: string, fault: string | undefined): void {
+function serve(pi: ExtensionAPI, machine: Machine, program: string, found: KeeperOrFault): void {
   let session: Session | undefined;
   const instructions = new Instructions(pi, machine);
   const keptMember = new KeptMember(pi, machine);
   pi.registerMessageRenderer(MESSAGE_TYPE, drawMessage);
-  if (fault !== undefined) tellAtEachStart(pi, fault);
+  if ("fault" in found) tellAtEachStart(pi, found.fault);
   pi.on("session_start", (_, context) => {
     if (session !== undefined) return;
     const { member, messages } = keptMember.take(context.sessionManager);
-    if (fault === undefined) {
-      const args = ["mcp", ...optionsOf(member)];
+    if ("keeper" in found) {
+      const keeper = found.keeper === undefined ? [] : ["--keeper", found.keeper];
+      const args = ["mcp", ...keeper, ...optionsOf(member)];
       pi.registerMcpServer(SERVER_NAME, { command: program, args, exposure: "direct" });
     }
-    session = new Session(pi, context, machine, fault === undefined);
+    session = new Session(pi, context, machine, "keeper" in found);
     session.delivery.takeOver(messages);
   });
   pi.on("tool_result", (result, { sessionManager }) => {
@@ -74,7 +75,7 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string, fault: strin
   });
   pi.on("session_shutdown", async (end, context) => {
     const isLeft = end.reason !== "reload";
-    await session?.end(() => fault === undefined && takeServerBack(pi), isLeft);
+    await session?.end(() => "keeper" in found && takeServerBack(pi), isLeft);
     if (isLeft) await endRun(context, machine);
     keptMember.leave(end, context.sessionManager, session?.delivery.end() ?? []);
     session = undefined;
@@ -92,12 +93,19 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string, fault: strin
   pi.registerCommand(DOCTOR.name, {
     description: DOCTOR.description,
     handler: async (_, { ui }) => {
-      if (fault !== undefined && !session?.isAServerDue) return ui.notify(fault, "warning");
-      const version = await runWithoutKey(program, ["--version"], machine.environment, machine.giveUpAfter(PROGRAM_ANSWERS_WITHIN_MS)).then(
-        (printed) => printed.trim(),
-        () => undefined,
-      );
-      session?.report({ fault, program, version });
+      if ("fault" in found && !session?.isAServerDue) return ui.notify(found.fault, "warning");
+      const [version, start] = await Promise.all([
+        runWithoutKey(program, ["--version"], machine.environment, machine.giveUpAfter(PROGRAM_ANSWERS_WITHIN_MS)).then(
+          (printed) => printed.trim(),
+          () => undefined,
+        ),
+        "fault" in found
+          ? { fault: found.fault, isHandedAKey: handedKey(machine.environment) !== undefined }
+          : found.keeper === undefined
+            ? { keepersDoctor: undefined }
+            : askKeepersDoctor(found.keeper, machine.environment, machine.giveUpAfter(KEEPERS_DOCTOR_WITHIN_MS)).then((keepersDoctor) => ({ keepersDoctor })),
+      ]);
+      session?.report({ start, program, version });
     },
   });
 }

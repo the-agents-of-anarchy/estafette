@@ -9,6 +9,7 @@ use estafette::crypto::NetworkKeys;
 use estafette::dirs::Directories;
 use estafette::invite::{parse_invitation, render_host_line};
 use estafette::keys::{render_network_secret, render_public_key};
+use estafette::program::{Program, ToldByAProgram};
 use estafette::wire::{self, HostAddr, Invitation, SignatureBytes, Version, WireRelayUrl};
 use iroh::{EndpointAddr, EndpointId, TransportAddr};
 use iroh_gossip::TopicId;
@@ -20,10 +21,10 @@ use crate::scratch_machine::{
 
 /// The task runner every project task runs through.
 pub const TASK_RUNNER: &str = "just";
-/// The recipe that runs the binary in the lab owner's directories.
-const OWNER_MACHINE_RECIPE: &str = "remote::estafette";
+/// The recipe that types to the keeper of the lab owner's files.
+const OWNER_MACHINE_RECIPE: &str = "remote::keeper";
 const KEPT_CONFIGURATION_NAME: &str = "network.toml";
-/// The variable that recipe takes the binary's path from.
+/// The variable that recipe takes the path from of the binary its keeper stands beside.
 pub const LAB_BINARY_VARIABLE: &str = "LAB_BINARY";
 /// What a failure says of the invitation variable when it is set to a value that is not unicode, after the variable's name, never the value.
 const INVITATION_NOT_UNICODE_FAILURE: &str =
@@ -111,7 +112,7 @@ impl LiveNetwork {
         let configuration = self
             .configuration_through(&self.invitation.hosts)
             .validated_text(Path::new(KEPT_CONFIGURATION_NAME))
-            .map_err(io::Error::other)?;
+            .map_err(|refusal| io::Error::other(refusal.told_by(Program::Estafette).to_string()))?;
         let invitation = self.kept_files_policy.invitation()?;
         KeptSecrets::of_server_member(&configuration, invitation)
     }
@@ -135,7 +136,7 @@ impl LiveNetwork {
         }
     }
 
-    /// The owner's certificate of the host id, made by the binary's certify command on the lab owner's machine.
+    /// The owner's certificate of the host id, made as a person types it to the keeper on the lab owner's machine.
     pub fn certify(&self, host: &iroh::PublicKey) -> SignatureBytes {
         let host_line = render_host_line(&HostAddr {
             v: Version::CURRENT,

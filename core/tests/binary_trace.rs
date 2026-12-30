@@ -8,8 +8,20 @@ mod bounded_lines;
 #[path = "support/file_growth.rs"]
 mod file_growth;
 #[cfg(test)]
+#[path = "common/files_under_a_root.rs"]
+mod files_under_a_root;
+#[cfg(test)]
 #[path = "common/fresh_directory.rs"]
 mod fresh_directory;
+#[cfg(test)]
+#[path = "common/mcp_session.rs"]
+mod mcp_session;
+#[cfg(test)]
+#[path = "common/nobody_has_that_name.rs"]
+mod nobody_has_that_name;
+#[cfg(test)]
+#[path = "common/real_keeper.rs"]
+mod real_keeper;
 #[cfg(test)]
 #[path = "common/remove_scratch.rs"]
 mod remove_scratch;
@@ -26,15 +38,22 @@ mod whole_trace_lines;
 /// The trace seam of spec/observability.md, decisions 3, 4, 5 and 12, through the shipped binary.
 #[cfg(test)]
 mod observability {
+    use std::ffi::OsStr;
     use std::fmt::Write as _;
     use std::fs;
     use std::io::{self, ErrorKind, Write};
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
-    use std::process::{Child, Command, Output, Stdio};
+    use std::process::{Child, Output, Stdio};
 
     use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
     use super::bounded_lines::first_lines_within;
+    use super::files_under_a_root::{
+        CONFIG_HOME, DATA_HOME, RUNTIME_DIRECTORY, beside_the_keeper, binary, create_network,
+        program_under, type_to_the_keeper,
+    };
+    use super::mcp_session::Session;
+    use super::nobody_has_that_name::nobody_has_that_name;
     use super::remove_scratch::remove_scratch;
     use super::this_process_directory::fresh_directory_of_this_process_in;
     use super::trace_files::{
@@ -73,7 +92,6 @@ mod observability {
     const CARD: &str = "alice";
     const KILLED_AFTER_ANSWERS: usize = 50;
     const FIRST_TOOL_CALL_ID: usize = 2;
-    const UNREADABLE_CARDS_DIRECTORY: &str = "cards-is-a-file";
     const COMMAND_FAILED_EVENT: &str = "process.command_failed";
     const HANDSHAKE_FAILED_EVENT: &str = "tool.handshake_failed";
     const EXITED_EVENT: &str = "process.exited";
@@ -88,11 +106,8 @@ mod observability {
     ];
     const INITIALIZED_NOTIFICATION: &str =
         "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n";
-    const CONFIG_HOME: &str = "config";
-    const DATA_HOME: &str = "data";
     const FRESH_DATA_HOME: &str = "fresh-data";
     const PROGRAM_DIRECTORY: &str = "estafette";
-    const RUNTIME_DIRECTORY: &str = "runtime";
     const PERMISSION_BITS: u32 = 0o777;
     const SPEC_DIRECTORY_MODE: u32 = 0o700;
     const SPEC_FILE_MODE: u32 = 0o600;
@@ -108,7 +123,6 @@ mod observability {
     const NOT_JSON: &[u8] = b"not json\n";
     const BASE_HANDSHAKE_FAILURE: &str =
         "the MCP handshake failed: connection closed: initialize request\n";
-    const BASE_TEST_SEND_FAILURE: &str = "the message was not delivered: No present member has that name, so nothing was sent. `estafette show-peers lab` lists who is in the network now.\n";
     const INITIALIZE_REQUEST: &str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"probe\",\"version\":\"0\"}}}\n";
     const BASE_INITIALIZE_RESPONSE: &str = concat!(
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"estafette\",\"version\":\"",
@@ -123,28 +137,13 @@ mod observability {
             &format!("{SCRATCH_PREFIX}-{test_tag}"),
         )
         .unwrap();
-        let created = binary(&root)
-            .args(["network", "create", NETWORK])
-            .output_within(COMMAND_ENDS_WITHIN)
-            .unwrap();
-        assert!(created.status.success(), "{created:?}");
+        create_network(&root, NETWORK);
         root
     }
 
     /// Every line of the stopped process's trace file, failing the test with the failure when it cannot be read.
     fn stopped_lines_of(path: &Path) -> Vec<TraceLine> {
         stopped_trace_lines_of(path).unwrap_or_else(|failure| panic!("{failure}"))
-    }
-
-    /// The binary with the machine's environment alone.
-    fn binary(root: &Path) -> Command {
-        let mut command = Command::new(BINARY);
-        command
-            .env_clear()
-            .env("XDG_CONFIG_HOME", root.join(CONFIG_HOME))
-            .env("XDG_DATA_HOME", root.join(DATA_HOME))
-            .env("XDG_RUNTIME_DIR", root.join(RUNTIME_DIRECTORY));
-        command
     }
 
     /// Kills and reaps the child and fails the test with the failure when the result is one, else the value.
@@ -163,7 +162,7 @@ mod observability {
     }
 
     /// Runs the binary with `input` on its standard input until it exits, a binary that exits before reading it all not failing the run.
-    fn run_with_input(root: &Path, arguments: &[&str], input: &[u8]) -> Output {
+    fn run_with_input(root: &Path, arguments: &[impl AsRef<OsStr>], input: &[u8]) -> Output {
         let mut child = binary(root)
             .args(arguments)
             .stdin(Stdio::piped())
@@ -190,7 +189,7 @@ mod observability {
     fn observability_decision_3_by_default_standard_error_gains_one_first_line_naming_both_files() {
         let root = machine_with_network("first-line");
 
-        let output = run_with_input(&root, &["mcp", NETWORK], NOT_JSON);
+        let output = run_with_input(&root, &beside_the_keeper("mcp", &[]), NOT_JSON);
 
         assert_eq!(output.status.code(), Some(0));
         assert_eq!(output.stdout, Vec::<u8>::new());
@@ -222,13 +221,9 @@ mod observability {
     fn the_trace_directory_is_0700_and_its_files_0600_under_the_umask(label: &str, umask: &str) {
         let root = machine_with_network(label);
 
-        let output = Command::new("sh")
+        let output = program_under(&root, "sh")
             .args(["-c", &format!("umask {umask}; exec \"$0\" \"$@\""), BINARY])
-            .args(["mcp", NETWORK])
-            .env_clear()
-            .env("XDG_CONFIG_HOME", root.join(CONFIG_HOME))
-            .env("XDG_DATA_HOME", root.join(DATA_HOME))
-            .env("XDG_RUNTIME_DIR", root.join(RUNTIME_DIRECTORY))
+            .args(beside_the_keeper("mcp", &[]))
             .stdin(Stdio::null())
             .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
@@ -251,13 +246,10 @@ mod observability {
             let fresh_data_home = root.join(FRESH_DATA_HOME);
             fs::create_dir(&fresh_data_home).unwrap();
 
-            let output = Command::new("sh")
+            let output = program_under(&root, "sh")
                 .args(["-c", &format!("umask {umask}; exec \"$0\" \"$@\""), BINARY])
-                .args(["mcp", NETWORK])
-                .env_clear()
-                .env("XDG_CONFIG_HOME", root.join(CONFIG_HOME))
+                .args(beside_the_keeper("mcp", &[]))
                 .env("XDG_DATA_HOME", &fresh_data_home)
-                .env("XDG_RUNTIME_DIR", root.join(RUNTIME_DIRECTORY))
                 .stdin(Stdio::null())
                 .output_within(COMMAND_ENDS_WITHIN)
                 .unwrap();
@@ -277,7 +269,7 @@ mod observability {
      {
         let root = machine_with_network("names");
 
-        let output = run_with_input(&root, &["mcp", NETWORK], NOT_JSON);
+        let output = run_with_input(&root, &beside_the_keeper("mcp", &[]), NOT_JSON);
 
         assert!(output.status.success(), "{output:?}");
         let (events, raw) = trace_files_of_one_run(&root.join(DATA_HOME));
@@ -330,7 +322,7 @@ mod observability {
     fn observability_decision_5_the_raw_file_holds_one_header_line_saying_it_is_not_safe_to_post() {
         let root = machine_with_network("raw-line");
 
-        let output = run_with_input(&root, &["mcp", NETWORK], NOT_JSON);
+        let output = run_with_input(&root, &beside_the_keeper("mcp", &[]), NOT_JSON);
 
         assert!(output.status.success(), "{output:?}");
         let (events, raw) = trace_files_of_one_run(&root.join(DATA_HOME));
@@ -369,7 +361,7 @@ mod observability {
         let root = machine_with_network("test-send-claim");
 
         let sent = binary(&root)
-            .args(["test-send", NETWORK, UNKNOWN_HANDLE, BODY])
+            .args(beside_the_keeper("test-send", &[UNKNOWN_HANDLE, BODY]))
             .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
 
@@ -400,19 +392,14 @@ mod observability {
         let root = machine_with_network("events-header");
 
         let sent = binary(&root)
-            .args(["test-send", NETWORK, UNKNOWN_HANDLE, BODY])
+            .args(beside_the_keeper("test-send", &[UNKNOWN_HANDLE, BODY]))
             .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
-        let handshake = run_with_input(&root, &["mcp", NETWORK], NOT_JSON);
+        let handshake = run_with_input(&root, &beside_the_keeper("mcp", &[]), NOT_JSON);
 
         assert_eq!(sent.status.code(), Some(1));
         assert!(handshake.status.success(), "{handshake:?}");
-        let listed = binary(&root)
-            .args(["list-cards", NETWORK])
-            .output_within(COMMAND_ENDS_WITHIN)
-            .unwrap();
-        let operator_id = String::from_utf8(listed.stdout)
-            .unwrap()
+        let operator_id = type_to_the_keeper(&root, &["list"])
             .lines()
             .find_map(|line| line.strip_prefix("operator\t"))
             .unwrap()
@@ -479,9 +466,9 @@ mod observability {
      {
         let root = machine_with_network("no-debug-mcp");
 
-        let refused = run_with_input(&root, &["mcp", NETWORK, NO_DEBUG], NOT_JSON);
+        let refused = run_with_input(&root, &beside_the_keeper("mcp", &[NO_DEBUG]), NOT_JSON);
         let mut child = binary(&root)
-            .args(["mcp", NETWORK, NO_DEBUG])
+            .args(beside_the_keeper("mcp", &[NO_DEBUG]))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -513,7 +500,10 @@ mod observability {
         let root = machine_with_network("no-debug-send");
 
         let output = binary(&root)
-            .args(["test-send", NETWORK, UNKNOWN_HANDLE, BODY, NO_DEBUG])
+            .args(beside_the_keeper(
+                "test-send",
+                &[UNKNOWN_HANDLE, BODY, NO_DEBUG],
+            ))
             .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
 
@@ -521,7 +511,7 @@ mod observability {
         assert_eq!(output.stdout, Vec::<u8>::new());
         assert_eq!(
             String::from_utf8(output.stderr).unwrap(),
-            BASE_TEST_SEND_FAILURE
+            nobody_has_that_name()
         );
         assert!(!traces_directory(&root.join(DATA_HOME)).exists());
         remove_scratch(&root).unwrap();
@@ -536,7 +526,7 @@ mod observability {
         fs::remove_dir_all(root.join(RUNTIME_DIRECTORY)).unwrap();
 
         let output = binary(&root)
-            .args(["show-peers", NETWORK])
+            .args(beside_the_keeper("show-peers", &[]))
             .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
 
@@ -571,7 +561,7 @@ mod observability {
         fs::write(&traces, "a file where the trace directory belongs").unwrap();
 
         let output = binary(&root)
-            .args(["show-peers", NETWORK])
+            .args(beside_the_keeper("show-peers", &[]))
             .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
 
@@ -596,12 +586,12 @@ mod observability {
 
         let traced = binary(&traced_root)
             .envs(LOOKALIKE_SWITCHES_OFF)
-            .args(["mcp", NETWORK])
+            .args(beside_the_keeper("mcp", &[]))
             .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
         let untraced = binary(&untraced_root)
             .envs(LOOKALIKE_SWITCHES_ON)
-            .args(["mcp", NETWORK, NO_DEBUG])
+            .args(beside_the_keeper("mcp", &[NO_DEBUG]))
             .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
 
@@ -632,16 +622,21 @@ mod observability {
         )
         .unwrap();
 
-        let output = binary(&root)
-            .args(["mcp", NETWORK, NO_DEBUG])
-            .output_within(COMMAND_ENDS_WITHIN)
-            .unwrap();
+        let mut session = Session::start(
+            binary(&root).args(beside_the_keeper("mcp", &[NO_DEBUG])),
+            root.join("session.stderr"),
+        );
+        session.shake_hands();
+        let told = session.call("join", &json!({"name": "anna"}));
+        drop(session);
 
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
-        let message = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(told["code"], json!("keeper_failed"), "{told}");
         assert!(
-            message.contains("at line 1, column 1: a key it does not know"),
-            "{message}"
+            told["message"]
+                .as_str()
+                .unwrap()
+                .contains("at line 1, column 1: a key it does not know"),
+            "{told}"
         );
         remove_scratch(&root).unwrap();
     }
@@ -651,7 +646,7 @@ mod observability {
         let root = machine_with_network("debug-stdout");
 
         let mut child = binary(&root)
-            .args(["mcp", NETWORK])
+            .args(beside_the_keeper("mcp", &[]))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -701,7 +696,7 @@ mod observability {
 
         for _start in 0..2 {
             let sent = binary(&root)
-                .args(["test-send", NETWORK, UNKNOWN_HANDLE, BODY])
+                .args(beside_the_keeper("test-send", &[UNKNOWN_HANDLE, BODY]))
                 .output_within(COMMAND_ENDS_WITHIN)
                 .unwrap();
             assert_eq!(sent.status.code(), Some(1), "{sent:?}");
@@ -737,10 +732,8 @@ mod observability {
     fn observability_decision_12_a_killed_process_leaves_in_its_trace_files_only_its_whole_numbered_lines_its_own_unended_line_and_zero_bytes()
      {
         let root = machine_with_network("killed");
-        let cards = root.join(UNREADABLE_CARDS_DIRECTORY);
-        fs::write(&cards, "a file where the cards directory belongs").unwrap();
         let mut child = binary(&root)
-            .args(["mcp", NETWORK, "--cards-dir", cards.to_str().unwrap()])
+            .args(beside_the_keeper("mcp", &[]))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -801,7 +794,7 @@ mod observability {
         let root = machine_with_network("last-event");
 
         let sent = binary(&root)
-            .args(["test-send", NETWORK, UNKNOWN_HANDLE, BODY])
+            .args(beside_the_keeper("test-send", &[UNKNOWN_HANDLE, BODY]))
             .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
 

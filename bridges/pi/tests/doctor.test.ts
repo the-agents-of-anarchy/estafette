@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { rename, writeFile } from "node:fs/promises";
+import { access, rename, writeFile } from "node:fs/promises";
 import { test } from "node:test";
 
-import { endOfProcess } from "./bounded.ts";
-import { Scene } from "./scene.ts";
+import { endOfProcess, undefinedAt, until, within } from "./bounded.ts";
+import { linesOfTheExtension, Scene } from "./scene.ts";
 import { EVENT_WITHIN_MS } from "./stand-in-pi.ts";
 
 const LONGER_THAN_A_START_MS = 10_001;
@@ -41,7 +41,7 @@ test("the eleventh message of a minute and a repeated body are left out, counted
   assert.deepEqual(more, []);
 });
 
-test("while all is well nothing is said unasked, and /estafette names program, server and messages", async (t) => {
+test("while all is well nothing is said unasked, and /estafette names program, server and messages and then shows what the keeper's doctor tells", async (t) => {
   const scene = await Scene.of(t);
   const server = await scene.connected();
   await scene.lookFor(LONGER_THAN_A_START_MS);
@@ -52,13 +52,95 @@ test("while all is well nothing is said unasked, and /estafette names program, s
   assert.deepEqual(scene.pi.notices, [
     {
       level: "info",
-      text: [
-        `program: estafette 0.2.1, at ${scene.home}/.local/bin/estafette`,
-        `server: runs as process ${server.pid}`,
-        "messages: shown as they arrive",
-        "left out: 0 by the limits (at most 10 a minute from one sender are shown, and no text twice within 30 seconds)",
-      ].join("\n"),
+      text: [...linesOfTheExtension(scene, server), "cards: ok"].join("\n"),
     },
+  ]);
+});
+
+const LINES_OF_THE_EXTENSION = 4;
+
+/** The lines of `/estafette` that the keeper's doctor gives, which stand behind those of the extension, and the level they are told at. */
+async function keepersLines(scene: Scene): Promise<{ readonly lines: string[]; readonly level: string | undefined }> {
+  await scene.pi.type("estafette");
+  const { text, level } = scene.pi.notices.at(-1)!;
+  return { lines: text.split("\n").slice(LINES_OF_THE_EXTENSION), level };
+}
+
+test("what a failing doctor of the keeper printed and said is shown, and the whole is a warning", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.keeperDoes("echo 'sidecars: fail'; echo 'cards: ok'; echo 'The programs could not be run.' >&2; exit 3");
+  await scene.connected();
+
+  assert.deepEqual(await keepersLines(scene), { lines: ["sidecars: fail", "cards: ok", "The programs could not be run."], level: "warning" });
+});
+
+/** What `/estafette` says of a keeper's doctor that gave no word, or was not over in time. */
+function ofTheKeepersDoctor({ home }: Scene, ending: "told nothing" | "did not end in time"): string {
+  return `keeper: \`estafette-keeper doctor\` ${ending}, at ${home}/.local/bin/estafette-keeper`;
+}
+
+test("a doctor of the keeper that fails without a word is told as that, and the whole is a warning", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.keeperDoes("exit 1");
+  await scene.connected();
+
+  assert.deepEqual(await keepersLines(scene), { lines: [ofTheKeepersDoctor(scene, "told nothing")], level: "warning" });
+});
+
+test("a keeper that cannot be executed is told as one that told nothing", async (t) => {
+  const scene = await Scene.of(t);
+  await writeFile(`${scene.home}/.local/bin/estafette-keeper`, "");
+  await scene.connected();
+
+  assert.deepEqual(await keepersLines(scene), { lines: [ofTheKeepersDoctor(scene, "told nothing")], level: "warning" });
+});
+
+for (const [how, content, words] of [
+  ["ends well without a word", "#!/bin/sh\nexit 0\n", undefined],
+  ["cannot be started for want of its interpreter", "#!/nonexistent\n", undefined],
+  ["ends well with a word on standard error alone", "#!/bin/sh\necho 'no network is kept here' >&2\n", "no network is kept here"],
+  ["fails with a word on standard error alone", "#!/bin/sh\necho 'no network is kept here' >&2\nexit 1\n", "no network is kept here"],
+] as const) {
+  test(`a doctor of the keeper that ${how} is told as ${words === undefined ? "one that told nothing" : "that word"}, and the whole is a warning`, async (t) => {
+    const scene = await Scene.of(t);
+    await writeFile(`${scene.home}/.local/bin/estafette-keeper`, content);
+    await scene.connected();
+
+    assert.deepEqual(await keepersLines(scene), { lines: [words ?? ofTheKeepersDoctor(scene, "told nothing")], level: "warning" });
+  });
+}
+
+test("a doctor of the keeper that does not end is given up once the patience is over, and ended", async (t) => {
+  const scene = await Scene.of(t);
+  const started = await scene.leavesAChild("estafette-keeper", "wait");
+  await scene.connected();
+
+  const answered = keepersLines(scene);
+  const keeper = await started();
+  scene.runOutOfPatience();
+
+  assert.deepEqual(await within(EVENT_WITHIN_MS, "/estafette answers", () => answered), {
+    lines: [ofTheKeepersDoctor(scene, "did not end in time")],
+    level: "warning",
+  });
+  await endOfProcess(EVENT_WITHIN_MS, keeper);
+});
+
+test("what a doctor of the keeper printed before it was given up stands above the word that it did not end", async (t) => {
+  const scene = await Scene.of(t);
+  const started = await scene.leavesAChild("estafette-keeper", 'echo "config: pass"; : > "$0.printed"; wait');
+  await scene.connected();
+
+  const answered = keepersLines(scene);
+  await started();
+  await until(EVENT_WITHIN_MS, "the keeper has printed a row", () =>
+    access(`${scene.home}/.local/bin/estafette-keeper.printed`).then(() => true, undefinedAt("ENOENT")),
+  );
+  scene.runOutOfPatience();
+
+  assert.deepEqual((await within(EVENT_WITHIN_MS, "/estafette answers", () => answered)).lines, [
+    "config: pass",
+    ofTheKeepersDoctor(scene, "did not end in time"),
   ]);
 });
 
@@ -98,11 +180,28 @@ test("a server that ended and took its socket along is gone too", async (t) => {
   assert.match(scene.pi.notices[0]!.text, /^server: does not run$/m);
 });
 
+for (const [how, script] of [
+  ["ends well without a word", "exit 0"],
+  ["says its version on standard error alone", "echo 'estafette 0.2.1' >&2"],
+] as const) {
+  test(`a program asked its version that ${how} is told of as one that does not run`, async (t) => {
+    const scene = await Scene.of(t);
+    await scene.estafetteDoes(script);
+    await scene.startSession();
+
+    await scene.pi.type("estafette");
+
+    assert.ok(scene.warnings()[0]?.startsWith(`program: does not run, at ${scene.home}/.local/bin/estafette; `), JSON.stringify(scene.pi.notices));
+  });
+}
+
 const HOW_TO_BE_SEEN =
   "estafette finds its server by the system's list of processes and by its runtime directory: let pi read both, which a sandbox may refuse it, and messages are shown without a reload.";
 
 for (const [reason, hide, cause] of [
   ["ps is refused", (scene: Scene) => scene.psDoes("echo 'ps: Operation not permitted' >&2; exit 126"), "ps: Operation not permitted"],
+  ["ps ends well without a word", (scene: Scene) => scene.psDoes("exit 0"), "`ps` told nothing"],
+  ["ps says a word on standard error alone", (scene: Scene) => scene.psDoes("echo 'ps: no /proc here' >&2"), "ps: no /proc here"],
   ["ps prints what is no list", (scene: Scene) => scene.psDoes("echo 'no list today'"), "`ps` gave no list that can be read"],
   ["ps names no command", (scene: Scene) => scene.psDoes("/bin/ps \"$@\" | sed 's/ [^ ]*node .*/ (node)/'"), "the system does not tell what process \\d+ is"],
   ["the runtime directory cannot be read", (scene: Scene) => writeFile(scene.socketDirectory, ""), "ENOTDIR.*"],
@@ -201,7 +300,10 @@ test("a line that cannot be read as a message is told and counted, and what foll
 
   assert.deepEqual(scene.bodies(), ["one"]);
   assert.equal(scene.warnings().length, 1);
-  assert.match(scene.warnings()[0]!, /cannot be read by this version of the extension.*pi update --extensions/);
+  assert.equal(
+    scene.warnings()[0],
+    "estafette left out a message that cannot be read by this version of the extension. `pi update --extensions` updates it, and /estafette counts what is left out.",
+  );
   assert.match(scene.pi.notices.at(-1)!.text, /^left out: 3 that this version cannot read; 0 by the limits /m);
 });
 
@@ -229,10 +331,8 @@ test("a pi below 1.2.0 is named with its update, at the start and by /estafette,
     if (served) continue;
     await scene.pi.type("estafette");
     assert.equal(scene.warnings().length, 2);
-    for (const warning of scene.warnings()) {
-      assert.match(warning, /^estafette needs pi 1\.2\.0 or newer/);
-      assert.ok(warning.includes(`this is ${piVersion}`) && warning.includes("`pi update`"));
-    }
+    const words = `estafette needs pi 1.2.0 or newer, and this is ${piVersion}: here a message that wakes the session would bring the model a turn without its system prompt. \`pi update\` updates pi; start it again afterwards.`;
+    assert.deepEqual(scene.warnings(), [words, words]);
   }
 });
 

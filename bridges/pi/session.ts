@@ -71,10 +71,10 @@ export class Session {
     return this.#isAServerDue;
   }
 
-  /** Reports how the messages fare, with the program that was found, its version and why it is not started, if it is not. */
-  report({ fault, program, version }: Pick<Findings, "fault" | "program" | "version">): void {
+  /** Reports how the messages fare, with the program that was found, its version and what came of starting it. */
+  report({ start, program, version }: Pick<Findings, "start" | "program" | "version">): void {
     const isUnanswered = this.#context.isIdle() && this.delivery.isLastOnTheBranchUnanswered;
-    const { text, allIsWell } = report({ fault, program, version, reach: this.#watch.reach(), isUnanswered, leftOut: this.#leftOut });
+    const { text, allIsWell } = report({ start, program, version, reach: this.#watch.reach(), isUnanswered, leftOut: this.#leftOut });
     this.#context.ui.notify(text, allIsWell ? "info" : "warning");
   }
 

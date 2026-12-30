@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use crate::clock::{MonotonicClock, MonotonicTime, RuntimeClock, WorldInstant, later_by};
@@ -23,6 +23,12 @@ pub const CLAIM_PAUSE_WAITER: &str = "the claim's pause between lock tries";
 
 /// The waiter a test expects to ask a clock to wake it for a stopping process's next look at its card's lock.
 pub const CLAIM_LOOK_WAITER: &str = "a stopping process's next look at its card's lock";
+
+/// The runtime's own clock, for a test that leaves time as it is.
+pub fn runtime_clock() -> &'static MonotonicClock {
+    static CLOCK: LazyLock<MonotonicClock> = LazyLock::new(|| Arc::new(RuntimeClock));
+    &CLOCK
+}
 
 /// A monotonic clock standing at the instant the test last moved it to, on a machine that has slept for as long as the test had it sleep, keeping every deadline a waiter asked it to wake at and waking each waiter once it reads that waiter's deadline.
 #[derive(Clone)]

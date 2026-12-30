@@ -1,4 +1,3 @@
-use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -6,8 +5,9 @@ use std::process::{Command, ExitStatus, Output};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
+use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use common::{
-    BRIDGE_STDERR_FILE, CONFIG_HOME, Fixture, bridge_alive_line_stamped_from, bridge_events_lines,
+    BRIDGE_STDERR_FILE, Fixture, bridge_alive_line_stamped_from, bridge_events_lines,
     watch_each_file_in,
 };
 use estafette_trace_reader::TraceLine;
@@ -28,7 +28,6 @@ const SESSION_SOCKET_VARIABLE: &str = "ESTAFETTE_ACCEPTANCE_CLAUDE_SOCKET";
 const SESSION_TOKEN_VARIABLE: &str = "ESTAFETTE_ACCEPTANCE_CLAUDE_TOKEN";
 const SESSION_DEBUG_LOG_VARIABLE: &str = "ESTAFETTE_ACCEPTANCE_CLAUDE_DEBUG_LOG";
 const SESSION_TRANSCRIPT_VARIABLE: &str = "ESTAFETTE_ACCEPTANCE_CLAUDE_TRANSCRIPT";
-const JOINED_NETWORKS_DIRECTORY: &str = "estafette/networks";
 const FIELD_SEPARATOR: char = '\t';
 const PEER_ATTACHED_FIELD: usize = 2;
 const DELIVERED_STATUS: &str = "delivered";
@@ -37,7 +36,6 @@ const HELD_LINE_MARKER: &str = "held inbound peer message";
 const DELIVERED_LINE_MARKER: &str = "[uds-messaging] Routed user message to queue";
 const PEER_ORIGIN_KIND: &str = "peer";
 const SPEC_SENDER_CLASS: &str = "prompting";
-const NETWORK_CONFIG_EXTENSION: &str = "toml";
 const SENDER_HANDLE: &str = "operator";
 const BODY: &str = "ACCEPTANCE-HELLO";
 const FRAME_RECEIVED_EVENT: &str = "frame.received";
@@ -115,19 +113,12 @@ fn required_variable(name: &str) -> Result<String, String> {
     })
 }
 
-fn joined_network_name(root: &Path) -> io::Result<String> {
-    for entry in fs::read_dir(root.join(CONFIG_HOME).join(JOINED_NETWORKS_DIRECTORY))? {
-        let path = entry?.path();
-        if path.extension().and_then(OsStr::to_str) == Some(NETWORK_CONFIG_EXTENSION)
-            && let Some(name) = path.file_stem().and_then(OsStr::to_str)
-        {
-            return Ok(name.to_owned());
-        }
-    }
-    Err(io::Error::new(
-        io::ErrorKind::NotFound,
-        "joining wrote no network configuration",
-    ))
+/// Runs the command of an observer beside the keeper of the fixture's files.
+fn run_beside_the_keeper(fixture: &Fixture, command: &str, words: &[&str]) -> io::Result<Output> {
+    fixture
+        .command_beside_the_keeper(command)
+        .args(words)
+        .output_within(COMMAND_ENDS_WITHIN)
 }
 
 struct ReceivingSession {
@@ -240,15 +231,10 @@ fn attached_peer_listed(listing: &Output, card: &str) -> bool {
         })
 }
 
-fn test_send_until_delivered(
-    fixture: &Fixture,
-    network: &str,
-    card: &str,
-    body: &str,
-) -> io::Result<Output> {
+fn test_send_until_delivered(fixture: &Fixture, card: &str, body: &str) -> io::Result<Output> {
     let started = Instant::now();
     loop {
-        let delivery = fixture.run_estafette(&["test-send", network, card, body])?;
+        let delivery = run_beside_the_keeper(fixture, "test-send", &[card, body])?;
         if delivery.status.success() {
             return Ok(delivery);
         }
@@ -353,16 +339,15 @@ fn deliver_through_bridge(body: &str, stored_body: &str) -> Outcome<Scenario> {
     let mut fixture = Fixture::new()?;
     fixture.messaging_socket.clone_from(&session.socket);
     fixture.messaging_token.clone_from(&session.token);
-    fixture.run_estafette_successfully(&["network", "join", &invitation])?;
-    let network = joined_network_name(&fixture.root)?;
-    fixture.run_estafette_successfully(&["create-card", &network, &card])?;
-    let member = fixture.spawn_claimed_member(&network, &card)?;
+    fixture.type_to_the_keeper(&["network", "join", &invitation])?;
+    fixture.type_to_the_keeper(&["create", &card])?;
+    let member = fixture.spawn_claimed_member(&card)?;
     if member.claimed.get("joined") != Some(&Value::from(card.as_str())) {
         return Err(format!("the member did not claim {card}: {}", member.claimed).into());
     }
     let mut bridge = fixture.spawn_bridge()?;
     wait_until_bridge_attached(
-        || fixture.run_estafette(&["show-peers", &network]),
+        || run_beside_the_keeper(&fixture, "show-peers", &[]),
         || bridge.0.try_wait(),
         || {
             fs::read(fixture.root.join(BRIDGE_STDERR_FILE))
@@ -374,7 +359,7 @@ fn deliver_through_bridge(body: &str, stored_body: &str) -> Outcome<Scenario> {
 
     let debug_log_offset = file_length(&session.debug_log)?;
     let transcript_offset = file_length(&session.transcript)?;
-    let delivery = test_send_until_delivered(&fixture, &network, &card, body)?;
+    let delivery = test_send_until_delivered(&fixture, &card, body)?;
     let result_line = String::from_utf8(delivery.stdout)?;
     let result =
         SendResult::parse(&result_line).ok_or("the send result line has no three fields")?;

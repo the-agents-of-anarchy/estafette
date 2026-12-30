@@ -5,12 +5,13 @@ use serde_json::Value;
 
 use super::short_id::ShortId;
 use super::{AreaEvent, EventFields, HANDLE_FIELD, KIND_FIELD};
-use crate::card_files::RegistryFailure;
-use crate::config::ConfigError;
 use crate::crypto::SignedPayloadKind;
 use crate::handle::LocalHandle;
+use crate::keeper::KeeperRefusal;
 use crate::net::gossip::GossipError;
 use crate::payload::{PayloadDropRule, PayloadFacts, PayloadStamp};
+use crate::program::{Program, ToldByAProgram};
+use crate::session_start::{HostsNotKept, RegistryUnread};
 
 const SEQ_FIELD: &str = "seq";
 const TS_FIELD: &str = "ts";
@@ -34,6 +35,8 @@ super::event_names! {
         PayloadBroadcast => "gossip.payload_broadcast",
         PresenceDeferred => "gossip.presence_deferred",
         RegistryUnreadable => "gossip.registry_unreadable",
+        MembersMetUnread => "gossip.members_met_unread",
+        MembersMetNotKept => "gossip.members_met_not_kept",
     }
 }
 
@@ -142,6 +145,15 @@ fn stamp_field(stamp: PayloadStamp) -> (&'static str, Value) {
     }
 }
 
+/// Whose sessions a node looks for on its machine while the members kept there cannot be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionsLookedFor {
+    /// Those of the members last read.
+    OfMembersReadBefore,
+    /// Nobody's, since no member was read before.
+    Nobodys,
+}
+
 /// What a node records of the gossip topic, its neighbors, the host records it learns from it and the counter of a host's own record.
 pub enum GossipEvent {
     /// A payload this node broadcast did not reach the topic.
@@ -151,7 +163,7 @@ pub enum GossipEvent {
     /// The topic closed, so the node announces nothing more.
     TopicClosed,
     /// The host records learned from the topic were not saved to the network configuration.
-    KnownHostsNotSaved(ConfigError),
+    KnownHostsNotSaved(HostsNotKept),
     /// The counter of this host's own record was not saved for its next start, where the one before it was.
     RecordCounterNotSaved { path: PathBuf, source: io::Error },
     /// The counter of this host's own record was saved, where the one before it was not.
@@ -173,8 +185,17 @@ pub enum GossipEvent {
     PayloadBroadcast(SentPayload),
     /// The node put off a Presence until it falls due, by this many milliseconds of its monotonic clock: one for a changed address, or one owed to whoever asked, to a card that lost sight of the node, or to an earlier session of its key.
     PresenceDeferred { deferred_ms: u64 },
-    /// The node could not read the cards of its machine, so it dials none of them until its next round.
-    RegistryUnreadable(RegistryFailure),
+    /// The node could not read the members kept on its machine.
+    RegistryUnreadable {
+        unread: RegistryUnread,
+        looked_for: SessionsLookedFor,
+    },
+    /// The keeper did not give the members met before, so the node knows of those met since its start alone.
+    MembersMetUnread(KeeperRefusal),
+    /// The keeper did not take the members met, which the node hands over again.
+    MembersMetNotKept(KeeperRefusal),
+    /// The keeper did not take the members met as the session ended, so what was heard of them since it last did is lost.
+    MembersMetLost(KeeperRefusal),
 }
 
 impl AreaEvent for GossipEvent {
@@ -195,16 +216,21 @@ impl AreaEvent for GossipEvent {
             Self::PayloadDropped { .. } => GossipEventName::PayloadDropped,
             Self::PayloadBroadcast(_) => GossipEventName::PayloadBroadcast,
             Self::PresenceDeferred { .. } => GossipEventName::PresenceDeferred,
-            Self::RegistryUnreadable(_) => GossipEventName::RegistryUnreadable,
+            Self::RegistryUnreadable { .. } => GossipEventName::RegistryUnreadable,
+            Self::MembersMetUnread(_) => GossipEventName::MembersMetUnread,
+            Self::MembersMetNotKept(_) | Self::MembersMetLost(_) => {
+                GossipEventName::MembersMetNotKept
+            }
         }
     }
 
     fn run_record_line(&self) -> Option<String> {
         match self {
             Self::BroadcastFailed(source) => Some(format!("a gossip broadcast failed: {source}")),
-            Self::KnownHostsNotSaved(source) => {
-                Some(format!("the known hosts were not saved: {source}"))
-            }
+            Self::KnownHostsNotSaved(source) => Some(format!(
+                "the known hosts were not saved: {}",
+                source.told_by(Program::Estafette)
+            )),
             Self::RecordCounterNotSaved { path, source } => Some(format!(
                 "the record counter was not saved: {}: {source}; the host goes on, and tries again with its next record",
                 path.display()
@@ -213,8 +239,26 @@ impl AreaEvent for GossipEvent {
                 "the record counter is saved again: {}",
                 path.display()
             )),
-            Self::RegistryUnreadable(source) => Some(format!(
-                "the cards kept here could not be read, so their sessions are not looked for now: {source}"
+            Self::RegistryUnreadable {
+                unread,
+                looked_for: SessionsLookedFor::OfMembersReadBefore,
+            } => Some(format!(
+                "the members kept here could not be read, so only the sessions of those read before are looked for: {unread}"
+            )),
+            Self::RegistryUnreadable {
+                unread,
+                looked_for: SessionsLookedFor::Nobodys,
+            } => Some(format!(
+                "the members kept here could not be read, and none were read before, so no session of this machine is looked for: {unread}"
+            )),
+            Self::MembersMetUnread(source) => Some(format!(
+                "the members met before this start could not be read, so only those met since are known: {source}"
+            )),
+            Self::MembersMetNotKept(source) => Some(format!(
+                "the members met could not be kept, and are handed over again: {source}"
+            )),
+            Self::MembersMetLost(source) => Some(format!(
+                "the members met could not be kept as this session ended, so what it heard of them since they were last kept is lost: {source}"
             )),
             Self::TopicFailed(source) => Some(format!("the gossip topic failed: {source}")),
             Self::TopicClosed => {
@@ -238,7 +282,10 @@ impl AreaEvent for GossipEvent {
             | Self::KnownHostsNotSaved(_)
             | Self::RecordCounterNotSaved { .. }
             | Self::RecordCounterSavedAgain { .. }
-            | Self::RegistryUnreadable(_)
+            | Self::RegistryUnreadable { .. }
+            | Self::MembersMetUnread(_)
+            | Self::MembersMetNotKept(_)
+            | Self::MembersMetLost(_)
             | Self::TopicJoined => Vec::new(),
             Self::NeighborUp(peer) | Self::NeighborDown(peer) => vec![peer.field()],
             Self::PayloadAccepted(payload) => payload.fields(),
@@ -263,6 +310,7 @@ impl AreaEvent for GossipEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::ConfigError;
     use crate::event::{Event, write_run_record};
     use crate::wire;
 
@@ -307,12 +355,14 @@ mod tests {
 
     const NOT_SAVED_REASON: &str = "disk full";
     const NOT_SAVED_PATH: &str = "/etc/net.toml";
+    const NOT_KEPT_SENTENCE: &str = "The safe is full.";
 
     #[test]
     fn observability_decision_8_each_gossip_failure_renders_its_own_line_on_standard_error_and_writes_no_field()
      {
         let lagged = "the topic dropped this node for reading its events too slowly";
-        let cases: [(Event, String); 4] = [
+        let refused = || KeeperRefusal::Refused(NOT_KEPT_SENTENCE.to_owned());
+        let cases: [(Event, String); 7] = [
             (
                 GossipEvent::BroadcastFailed(GossipError::Lagged).into(),
                 format!("a gossip broadcast failed: {lagged}\n"),
@@ -326,12 +376,30 @@ mod tests {
                 "the gossip topic closed, so this node announces nothing more\n".to_owned(),
             ),
             (
-                GossipEvent::KnownHostsNotSaved(ConfigError::Write {
+                GossipEvent::KnownHostsNotSaved(HostsNotKept::InFile(ConfigError::Write {
                     path: NOT_SAVED_PATH.into(),
                     source: std::io::Error::other(NOT_SAVED_REASON),
-                })
+                }))
                 .into(),
                 format!("the known hosts were not saved: {NOT_SAVED_PATH}: {NOT_SAVED_REASON}\n"),
+            ),
+            (
+                GossipEvent::MembersMetUnread(refused()).into(),
+                format!(
+                    "the members met before this start could not be read, so only those met since are known: {NOT_KEPT_SENTENCE}\n"
+                ),
+            ),
+            (
+                GossipEvent::MembersMetNotKept(refused()).into(),
+                format!(
+                    "the members met could not be kept, and are handed over again: {NOT_KEPT_SENTENCE}\n"
+                ),
+            ),
+            (
+                GossipEvent::MembersMetLost(refused()).into(),
+                format!(
+                    "the members met could not be kept as this session ended, so what it heard of them since they were last kept is lost: {NOT_KEPT_SENTENCE}\n"
+                ),
             ),
         ];
 

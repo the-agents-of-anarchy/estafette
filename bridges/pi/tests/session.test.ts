@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { chmod, lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import { test } from "node:test";
 
-import { nextEvent, until } from "./bounded.ts";
-import { Scene, type StandInServer } from "./scene.ts";
+import { nextEvent, until, within } from "./bounded.ts";
+import { HELP_OF_AN_OLDER_PROGRAM, linesOfTheExtension, Scene, type StandInServer } from "./scene.ts";
 import { EVENT_WITHIN_MS } from "./stand-in-pi.ts";
+import { noKeeper, OLDER_THAN_THE_EXTENSION } from "./told-of-a-program.ts";
 
 const LONGER_THAN_A_REPEATED_BODY_IS_HELD_MS = 30_001;
 /** The process every other one descends from, which no session started. */
@@ -13,25 +15,235 @@ const FIRST_PROCESS = 1;
 const NO_PROCESS_HAS_THIS_ID = 99_999_999;
 const LOOKS_IN_A_MINUTE = 30;
 const TRUE_PS = 'exec /bin/ps "$@"';
+const LONGER_THAN_A_START_MS = 10_001;
+const SERVER_CONNECTS_AFTER_MS = 1_000;
 
-test("the server is registered with every tool declared, from ~/.local/bin before PATH", async (t) => {
+/** The arguments the server is registered with, or nothing where none is. */
+function serverArguments({ pi }: Scene): readonly string[] | undefined {
+  const server = pi.mcpServers.get("estafette");
+  return server !== undefined && "command" in server ? server.args : undefined;
+}
+
+/** Starts a session, asks the doctor, and wants the person told both times what is at fault, with no server registered. */
+async function wantToldAndNoServer(scene: Scene, fault: string): Promise<void> {
+  await scene.startSession();
+  await scene.pi.type("estafette");
+
+  const told = { text: fault, level: "warning" };
+  assert.deepEqual(scene.pi.notices, [told, told]);
+  assert.equal(scene.pi.mcpServers.size, 0);
+}
+
+for (const [where, takeAway] of [
+  ["nowhere", (keeper: string) => unlink(keeper)],
+  [
+    "elsewhere in PATH alone",
+    async (keeper: string, elsewhere: string) => {
+      await mkdir(dirname(elsewhere), { recursive: true });
+      await rename(keeper, elsewhere);
+    },
+  ],
+] as const) {
+  test(`where the keeper stands ${where} a person is told its name and the place beside the program, and no server is registered`, async (t) => {
+    const scene = await Scene.of(t);
+    await takeAway(`${scene.home}/.local/bin/estafette-keeper`, `${scene.home}/bin/estafette-keeper`);
+
+    await wantToldAndNoServer(scene, noKeeper(scene));
+  });
+}
+
+/** The faults beside which the extension registers no server of its own: how each comes about, and what the person is told of it. */
+const FAULTS_OF_AN_INSTALLATION = [
+  ["an older program", (scene: Scene) => scene.estafetteDoes("exit", HELP_OF_AN_OLDER_PROGRAM), () => OLDER_THAN_THE_EXTENSION],
+  ["a missing keeper", (scene: Scene) => unlink(`${scene.home}/.local/bin/estafette-keeper`), noKeeper],
+] as const;
+
+for (const [fault, bringAbout, words] of FAULTS_OF_AN_INSTALLATION) {
+  test(`beside ${fault} the messages of a server that the person registered by hand are shown, and the extension registers none`, async (t) => {
+    const scene = await Scene.of(t);
+    await bringAbout(scene);
+    await scene.startSession();
+    const server = await scene.startServerThePersonRegistered();
+    await scene.look();
+
+    server.deliver("anna", "one");
+    await scene.pi.until("the message", () => scene.bodies().length > 0);
+
+    assert.deepEqual(scene.bodies(), ["one"]);
+    assert.equal(scene.pi.mcpServers.size, 0);
+    assert.deepEqual(scene.warnings(), [words(scene)]);
+  });
+}
+
+for (const [fault, bringAbout, words] of FAULTS_OF_AN_INSTALLATION) {
+  test(`beside ${fault} and no server at all the person is told of the fault once at the start and of nothing later`, async (t) => {
+    const scene = await Scene.of(t);
+    await bringAbout(scene);
+    await scene.startSession();
+
+    await scene.look();
+    await scene.lookFor(LONGER_THAN_A_START_MS);
+    await scene.lookFor(LONGER_THAN_A_START_MS);
+    await scene.pi.sectionsOfARun();
+    await scene.pi.sectionsOfARun();
+
+    assert.deepEqual(scene.warnings(), [words(scene)]);
+  });
+}
+
+for (const [fault, bringAbout, words] of FAULTS_OF_AN_INSTALLATION) {
+  test(`beside ${fault} the person is told of it once more at every further start of a session`, async (t) => {
+    const scene = await Scene.of(t);
+    await bringAbout(scene);
+
+    await scene.startSession();
+    await scene.pi.fire("session_start", { reason: "new" });
+    await scene.reload();
+
+    assert.deepEqual(scene.warnings(), [words(scene), words(scene), words(scene)]);
+  });
+}
+
+for (const [where, machine, bringAbout] of [
+  ["where a server is registered", {}, () => Promise.resolve()],
+  ["without the program", { environment: { PATH: "/nonexistent" } }, () => Promise.resolve()],
+  ["in a pi below 1.2.0", { piVersion: "1.1.9" }, () => Promise.resolve()],
+  ...FAULTS_OF_AN_INSTALLATION.map(([fault, bring]) => [`beside ${fault}`, {}, bring] as const),
+] as const) {
+  test(`${where} pi shows a person what /estafette is for`, async (t) => {
+    const scene = await Scene.of(t, machine);
+    await bringAbout(scene);
+
+    await scene.startSession();
+
+    assert.equal(scene.pi.descriptionOf("estafette"), "Show whether messages from other agents reach this session, and what to do where they do not");
+  });
+}
+
+test("the program is given 5 seconds for its help and for its version, and the keeper 30 for its doctor", async (t) => {
+  const scene = await Scene.of(t);
+
+  await scene.startSession();
+  await scene.pi.type("estafette");
+
+  assert.deepEqual(scene.patiencesInMs, [5_000, 5_000, 30_000]);
+});
+
+test("a program that fails at its help and whose server then does not run is told of as a server that does not run", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.estafetteDoes("exit", "exit 2");
+  await scene.startSession();
+
+  await scene.look();
+  await scene.lookFor(LONGER_THAN_A_START_MS);
+
+  const [told = "", ...more] = scene.warnings();
+  assert.ok(told.startsWith("No message from other agents can be shown: the estafette server does not run. "), told);
+  assert.deepEqual(more, []);
+});
+
+test("beside a fault a server of the person's that was followed and is gone is told of too", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.estafetteDoes("exit", HELP_OF_AN_OLDER_PROGRAM);
+  await scene.startSession();
+  const server = await scene.startServerThePersonRegistered();
+  await scene.look();
+
+  await server.end();
+  await scene.look();
+  await scene.lookFor(LONGER_THAN_A_START_MS);
+
+  const [, gone, ...more] = scene.warnings();
+  assert.match(gone ?? "", /^No message from other agents can be shown: the estafette server does not run\. /);
+  assert.deepEqual(more, []);
+});
+
+/** Has the next run's first prompt come before pi has a server's tools, which it has a little later, and wants the model told what that server says. */
+async function wantTheFirstPromptToWaitForTheServer(scene: Scene): Promise<void> {
+  scene.pi.serverInstructions = undefined;
+  scene.onPause = () => {
+    if (scene.time >= SERVER_CONNECTS_AFTER_MS) scene.pi.serverInstructions = "Words of the server.";
+  };
+
+  const { estafette } = await scene.pi.sectionsOfARun();
+
+  assert.match(estafette ?? "", /^Words of the server\./);
+}
+
+test("the first prompt waits for the extension's own server though a look found none yet", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.startSession();
+  await scene.look();
+
+  await wantTheFirstPromptToWaitForTheServer(scene);
+});
+
+test("beside a fault /estafette shows the fault, and then how the messages of the person's server fare", async (t) => {
+  const scene = await Scene.of(t);
+  await unlink(`${scene.home}/.local/bin/estafette-keeper`);
+  await scene.startSession();
+  const server = await scene.startServerThePersonRegistered();
+  await scene.look();
+
+  await scene.pi.type("estafette");
+
+  assert.deepEqual(scene.pi.notices.at(-1), {
+    level: "warning",
+    text: [noKeeper(scene), ...linesOfTheExtension(scene, server)].join("\n"),
+  });
+});
+
+for (const [beside, takeAway] of [
+  ["a keeper", () => Promise.resolve()],
+  ["no keeper", (keeper: string) => unlink(keeper)],
+] as const) {
+  test(`a program beside ${beside} whose help of \`mcp\` names none is told of as older, and no server is registered`, async (t) => {
+    const scene = await Scene.of(t);
+    await scene.estafetteDoes("exit", HELP_OF_AN_OLDER_PROGRAM);
+    await takeAway(`${scene.home}/.local/bin/estafette-keeper`);
+
+    await wantToldAndNoServer(scene, OLDER_THAN_THE_EXTENSION);
+  });
+}
+
+for (const [how, onHelp, whileStarting] of [
+  ["fails at its help", `${HELP_OF_AN_OLDER_PROGRAM}; exit 2`, () => {}],
+  ["prints no help", "exit 0", () => {}],
+  ["prints its help on standard error alone", `${HELP_OF_AN_OLDER_PROGRAM} >&2`, () => {}],
+  ["does not end its help", "kill -STOP $$", (scene: Scene) => scene.runOutOfPatience()],
+] as const) {
+  test(`a program that ${how} is not taken for older: its server is started with the keeper, and nothing is told`, async (t) => {
+    const scene = await Scene.of(t);
+    await scene.estafetteDoes("exit", onHelp);
+
+    const started = scene.startSession();
+    whileStarting(scene);
+    await within(EVENT_WITHIN_MS, "the session starts", () => started);
+
+    assert.deepEqual(serverArguments(scene), ["mcp", "--keeper", `${scene.home}/.local/bin/estafette-keeper`]);
+    assert.deepEqual(scene.pi.notices, []);
+  });
+}
+
+test("the server is registered with every tool declared and the keeper beside the program, from ~/.local/bin before PATH", async (t) => {
   const scene = await Scene.of(t);
   await scene.startSession();
 
   assert.deepEqual([...scene.pi.mcpServers], [
-    ["estafette", { command: `${scene.home}/.local/bin/estafette`, args: ["mcp"], exposure: "direct" }],
+    ["estafette", { command: `${scene.home}/.local/bin/estafette`, args: ["mcp", "--keeper", `${scene.home}/.local/bin/estafette-keeper`], exposure: "direct" }],
   ]);
 });
 
 test("a program that stands in PATH alone is found there", async (t) => {
   const elsewhere = await Scene.of(t, { installedIn: "elsewhere" });
-  const environment = { ...elsewhere.machine.environment, PATH: `:/nonexistent:${elsewhere.home}/elsewhere` };
+  const environment = { ...elsewhere.machine.environment, PATH: `:/nonexistent:${elsewhere.home}/elsewhere:${process.env["PATH"]}` };
   const scene = await Scene.of(t, { installedIn: "unused", environment });
   await scene.startSession();
 
   const server = scene.pi.mcpServers.get("estafette");
   assert.ok(server !== undefined && "command" in server);
   assert.equal(server.command, `${elsewhere.home}/elsewhere/estafette`);
+  assert.deepEqual(server.args, ["mcp", "--keeper", `${elsewhere.home}/elsewhere/estafette-keeper`]);
 });
 
 test("a look asks ps for this session's own server alone, one process at a time, beside a stranger, another session's server and a dead one's socket", async (t) => {
@@ -129,15 +341,10 @@ test("the model is told the server's instructions and how pi shows a message, on
 test("the first prompt waits while the server connects", async (t) => {
   const scene = await Scene.of(t);
   await scene.startSession();
-  scene.pi.serverInstructions = undefined;
-  scene.onPause = () => {
-    if (scene.time >= 1_000) scene.pi.serverInstructions = "Words of the server.";
-  };
 
-  const { estafette } = await scene.pi.sectionsOfARun();
+  await wantTheFirstPromptToWaitForTheServer(scene);
 
-  assert.match(estafette ?? "", /^Words of the server\./);
-  assert.equal(scene.time, 1_000);
+  assert.equal(scene.time, SERVER_CONNECTS_AFTER_MS);
 });
 
 test("a server that does not connect holds up the first prompt for five seconds and no later one", async (t) => {

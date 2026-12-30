@@ -17,9 +17,11 @@ known_hosts := home_directory() / ".ssh" / "known_hosts_estafette_lab"
 ssh_opts := "-i " + key + " -o IdentitiesOnly=yes -o UserKnownHostsFile=" + known_hosts + " -o StrictHostKeyChecking=accept-new"
 lab_root := env("LAB_ROOT", "/tmp/estafette-lab")
 mac_binary := env("LAB_BINARY", "target/debug/estafette")
+keeper_program := "estafette-keeper"
+mac_keeper := parent_directory(mac_binary) / keeper_program
 lab_network := "lab"
 lab_data := lab_root / "data"
-lab_config_and_runtime := "XDG_CONFIG_HOME=" + lab_root / "config" + " XDG_RUNTIME_DIR=" + lab_root / "run"
+lab_config_and_runtime := "XDG_CONFIG_HOME=" + lab_root / "config" + " XDG_RUNTIME_DIR=" + lab_root / "run" + " ESTAFETTE_NETWORK=" + lab_network
 lab_directories := lab_config_and_runtime + " XDG_DATA_HOME=" + lab_data
 lab_cards_directory := lab_data / "estafette/cards"
 lab_members_data := lab_data / "members"
@@ -37,8 +39,9 @@ lab_setup_poll_seconds := "10"
 remote_tree := "/home/lab/work/estafette"
 server_binary := "target/release/estafette"
 remote_binary := remote_tree / server_binary
+remote_keeper := parent_directory(remote_binary) / keeper_program
 remote_host_root := "/root/estafette-lab"
-remote_host_directories := "XDG_CONFIG_HOME=" + remote_host_root / "config" + " XDG_DATA_HOME=" + remote_host_root / "data" + " XDG_RUNTIME_DIR=" + remote_host_root / "run"
+remote_host_directories := "XDG_CONFIG_HOME=" + remote_host_root / "config" + " XDG_DATA_HOME=" + remote_host_root / "data" + " XDG_RUNTIME_DIR=" + remote_host_root / "run" + " ESTAFETTE_NETWORK=" + lab_network
 host_unit := "estafette-host"
 member_unit_prefix := "estafette-member-"
 lab_config_file := lab_root / "config/estafette/networks" / lab_network + ".toml"
@@ -97,19 +100,19 @@ forget-host: lab-context-exists
 backstop-status:
     launchctl list | grep com.estafette.lab-backstop
 
-[doc("Run the estafette binary on this machine with the lab's directories under LAB_ROOT, e.g. just remote::estafette show-peers lab")]
+[doc("Type to the keeper of the lab's files on this machine, under LAB_ROOT, which works on the lab's network and runs the estafette binary beside it, e.g. just remote::keeper run show-peers")]
 [group('lab')]
 [positional-arguments]
-estafette *arguments:
+keeper *arguments:
     umask 077 && mkdir -p {{ lab_root }}/run && chmod 0700 {{ lab_root }}
-    env {{ lab_directories }} {{ mac_binary }} "$@"
+    env {{ lab_directories }} {{ mac_keeper }} "$@"
 
 [doc("Serve the card as a lab member on this machine until SIGTERM, printing its answer to `join`, with the default debug trace in a data directory of its own under LAB_ROOT/data/members/<card> and the lab's cards; its run record goes to stderr")]
 [group('lab')]
 member card:
     umask 077 && mkdir -p {{ lab_root }}/run {{ lab_members_data }} && chmod 0700 {{ lab_root }}
     rm -f {{ lab_root }}/{{ card }}.control
-    env {{ lab_config_and_runtime }} XDG_DATA_HOME={{ lab_members_data }}/{{ card }} ESTAFETTE_CARDS_DIR={{ lab_cards_directory }} python3 -I just/remote/member.py serve {{ mac_binary }} {{ lab_network }} {{ card }} {{ lab_root }}/{{ card }}.control
+    env {{ lab_config_and_runtime }} XDG_DATA_HOME={{ lab_members_data }}/{{ card }} ESTAFETTE_CARDS_DIR={{ lab_cards_directory }} python3 -I just/remote/member.py serve {{ mac_binary }} {{ mac_keeper }} {{ card }} {{ lab_root }}/{{ card }}.control
 
 [doc("Call one tool of the lab member serving the card on this machine, e.g. just remote::call mac send '{\"to\":\"srv\",\"message\":\"hi\"}'")]
 [group('lab')]
@@ -131,25 +134,27 @@ stop-member-on-server card: lab-context-exists
 attach inbox_path:
     python3 -I just/remote/member.py attach {{ inbox_path }}
 
-[doc("Refuse, naming the missing path, unless the lab binary exists")]
+[doc("Refuse, naming the missing path, unless the lab binary and the keeper beside it exist")]
 [private]
 lab-binary-built:
-    test -x {{ mac_binary }} || { echo "the lab binary {{ mac_binary }} does not exist: build it (cargo build -p estafette makes the default) or point LAB_BINARY at one" >&2; exit 1; }
+    for program in {{ mac_binary }} {{ mac_keeper }}; do test -x "$program" || { echo "the lab program $program does not exist: build it (cargo build -p estafette -p estafette-keeper makes the defaults) or point LAB_BINARY at an estafette with its keeper beside it" >&2; exit 1; }; done
 
-[doc("Refuse, naming the server and the missing path, unless the server holds the release binary server-up builds")]
+[doc("Refuse, naming the server and the missing path, unless the server holds the release binary and the keeper that server-up builds")]
 [private]
 server-binary-built: lab-context-exists
     #!/usr/bin/env bash
     set -euo pipefail
     address="$({{ lab_hcloud }} server ip {{ server }})"
-    status=0
-    ssh {{ ssh_opts }} root@"$address" test -x {{ remote_binary }} || status=$?
-    if [ "$status" = 1 ]; then
-        echo "the server binary {{ remote_binary }} does not exist on {{ server }}: just remote::server-up builds it" >&2
-    fi
-    exit "$status"
+    for program in {{ remote_binary }} {{ remote_keeper }}; do
+        status=0
+        ssh {{ ssh_opts }} root@"$address" test -x "$program" || status=$?
+        if [ "$status" = 1 ]; then
+            echo "the server program $program does not exist on {{ server }}: just remote::server-up builds it" >&2
+        fi
+        [ "$status" = 0 ] || exit "$status"
+    done
 
-[doc("Create the lab server with its 24-hour deadline, or reuse it, wait for its setup, then push the committed tree and build the release binary with the relay there; host A, the server estafette-lab, is created at LAB_HOST_A_LOCATION with type LAB_HOST_A_SERVER_TYPE, any other server at LAB_HOST_B_LOCATION with type LAB_HOST_B_SERVER_TYPE")]
+[doc("Create the lab server with its 24-hour deadline, or reuse it, wait for its setup, then push the committed tree and build the release binary with the relay and the keeper there; host A, the server estafette-lab, is created at LAB_HOST_A_LOCATION with type LAB_HOST_A_SERVER_TYPE, any other server at LAB_HOST_B_LOCATION with type LAB_HOST_B_SERVER_TYPE")]
 [group('lab')]
 server-up: lab-context-exists
     #!/usr/bin/env bash
@@ -185,7 +190,7 @@ server-up: lab-context-exists
     done
     ssh {{ ssh_opts }} root@"$address" cloud-init status --long >&2
     git archive HEAD | ssh {{ ssh_opts }} lab@"$address" 'mkdir -p {{ remote_tree }} && tar -x -C {{ remote_tree }}'
-    ssh {{ ssh_opts }} lab@"$address" 'bash -l -c "cd {{ remote_tree }} && cargo build --release -p estafette --features relay"' >&2
+    ssh {{ ssh_opts }} lab@"$address" 'bash -l -c "cd {{ remote_tree }} && cargo build --release -p estafette -p estafette-keeper --features estafette/relay"' >&2
 
 [doc("Bring the server up and run the network's relay and bootstrap node there as a systemd unit, reusing a live one, its relay named by relay-name; prints the host address line; lab-up runs it for host B only once host A's relay answers TLS by name, so B joins the live A; refuses before creating anything when the lab binary is missing")]
 [group('lab')]
@@ -195,11 +200,11 @@ infrastructure: lab-context-exists lab-binary-built server-up
     address="$({{ lab_hcloud }} server ip {{ server }})"
     domain="$(LAB_SERVER={{ server }} just remote::relay-name)"
     remote() { ssh {{ ssh_opts }} root@"$address" "$@"; }
-    test -e {{ lab_config_file }} || just remote::estafette network create {{ lab_network }} >&2
+    test -e {{ lab_config_file }} || just remote::keeper network create {{ lab_network }} >&2
     remote 'umask 077 && mkdir -p {{ remote_host_root }}/run $(dirname {{ remote_host_config_file }}) && chmod 0700 {{ remote_host_root }} && { test -e {{ remote_host_config_file }} || cat > {{ remote_host_config_file }}; }' < {{ lab_config_file }}
     if ! remote test -e {{ remote_host_certificate_file }}; then
-        remote 'env {{ remote_host_directories }} {{ remote_binary }} run-infrastructure {{ lab_network }} '"$address $domain"' > {{ remote_host_line_file }} 2> /dev/null || test -s {{ remote_host_line_file }}'
-        certificate="$(just remote::estafette network certify {{ lab_network }} "$(remote cat {{ remote_host_line_file }})" 2> /dev/null)" || { echo "certifying the host of {{ server }} failed: no certificate was written" >&2; exit 1; }
+        remote 'env {{ remote_host_directories }} {{ remote_keeper }} run run-infrastructure '"$address $domain"' > {{ remote_host_line_file }} 2> /dev/null || test -s {{ remote_host_line_file }}'
+        certificate="$(just remote::keeper network certify {{ lab_network }} "$(remote cat {{ remote_host_line_file }})" 2> /dev/null)" || { echo "certifying the host of {{ server }} failed: no certificate was written" >&2; exit 1; }
         printf '%s\n' "$certificate" | remote 'umask 077 && cat > {{ remote_host_certificate_temporary }} && mv {{ remote_host_certificate_temporary }} {{ remote_host_certificate_file }}'
     fi
     host_line="$(remote cat {{ remote_host_line_file }})"
@@ -219,8 +224,8 @@ host-up: lab-context-exists lab-binary-built
     fi
     host_line="$(just remote::infrastructure)"
     address="$({{ lab_hcloud }} server ip {{ server }})"
-    just remote::estafette network add-host {{ lab_network }} "$host_line" >&2
-    invitation="$(just remote::estafette network show-invitation {{ lab_network }} 2> /dev/null)"
+    just remote::keeper network add-host {{ lab_network }} "$host_line" >&2
+    invitation="$(just remote::keeper network show-invitation {{ lab_network }} 2> /dev/null)"
     record="$(just remote::host-record-path)"
     printf 'network: %s\ninvitation: %s\nhost: %s\nserver: %s %s\ndomain: %s\nwritten: %s\n' {{ lab_network }} "$invitation" "$host_line" {{ server }} "$address" "$(LAB_SERVER={{ server }} just remote::relay-name)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$record"
     chmod 0600 "$record"
@@ -266,10 +271,10 @@ network-on-server: lab-context-exists
 network-from-input:
     umask 077 && mkdir -p {{ lab_root }}/run "$(dirname {{ lab_config_file }})" && chmod 0700 {{ lab_root }} && cat > {{ lab_config_file }}.new && mv {{ lab_config_file }}.new {{ lab_config_file }}
 
-[doc("Create a card on the server's lab network as lab with the server's release binary, printing its public key; refuses when the server lacks the binary")]
+[doc("Create a card on the server's lab network as lab with the server's keeper, printing its public key; refuses when the server lacks the binary or its keeper")]
 [group('lab')]
 card-on-server name: lab-context-exists server-binary-built
-    ssh {{ ssh_opts }} lab@$({{ lab_hcloud }} server ip {{ server }}) 'cd {{ remote_tree }} && LAB_BINARY={{ server_binary }} just remote::estafette create-card {{ lab_network }} {{ name }}'
+    ssh {{ ssh_opts }} lab@$({{ lab_hcloud }} server ip {{ server }}) 'cd {{ remote_tree }} && LAB_BINARY={{ server_binary }} just remote::keeper create {{ name }}'
 
 [doc("Call one tool of the lab member serving the card on the server, its arguments as JSON on stdin; prints the answer stamped with the server's clock")]
 [group('lab')]
@@ -425,7 +430,7 @@ host-start: lab-context-exists
     remote() { ssh {{ ssh_opts }} root@"$address" "$@"; }
     if ! remote systemctl is-active --quiet {{ host_unit }}; then
         remote systemctl reset-failed {{ host_unit }} 2> /dev/null || true
-        remote systemd-run --unit={{ host_unit }} $(printf -- '--setenv=%s ' {{ remote_host_directories }}) {{ remote_binary }} run-infrastructure {{ lab_network }} "$address" "$domain" >&2
+        remote systemd-run --unit={{ host_unit }} $(printf -- '--setenv=%s ' {{ remote_host_directories }}) {{ remote_keeper }} run run-infrastructure "$address" "$domain" >&2
     fi
 
 [doc("Wait until the server's relay completes a TLS handshake from this machine by its relay-name, with a chain the Mac's trust store verifies for that name, polling up to relay_certificate_wait_seconds, three times the 100 s a relay of 2026-11-19 took from its start to its certificate; changes nothing; at the bound fails printing, by host letter, the last handshake's error line with the name and any address replaced, and from the server whether its host unit is active, whether TCP 443 listens, and the name and time of each file in the relay's certificate cache, never their contents")]

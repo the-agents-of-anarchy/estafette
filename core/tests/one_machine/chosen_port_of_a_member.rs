@@ -4,14 +4,15 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use crate::local_network::{AMY, BOB, LocalNetwork, NETWORK};
+use crate::local_network::{AMY, BOB, LocalNetwork};
 use crate::mcp_server::{
     JOIN_TOOL, PRESENCE_WAIT, UNREACHABLE_CODE, call_succeeded, here, join_arguments,
 };
 use crate::member::Member;
 use crate::port_for_one_test::port_for_one_test;
-use crate::scratch_machine::KeptFilesPolicy;
+use crate::real_keeper::real_keeper;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
+use crate::scratch_machine::{KeptFilesPolicy, asking};
 
 /// The flag of `estafette mcp` that names the UDP port the member's endpoint binds.
 const UDP_PORT_FLAG: &str = "--udp-port";
@@ -84,7 +85,7 @@ fn member_wishes_decision_7_a_join_on_a_port_another_process_holds_on_either_fam
         assert_eq!(
             refused["message"],
             json!(format!(
-                "This session did not join the network {NETWORK}: another process holds UDP port {port}. If your own session on it just ended, call `join` again, without `new`, in 10 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`."
+                "This session did not join its network: another process holds UDP port {port}. If your own session on it just ended, call `join` again, without `new`, in 10 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`."
             )),
             "{address}"
         );
@@ -98,7 +99,9 @@ fn member_wishes_decision_6_port_0_is_a_usage_error_naming_the_flag_and_how_to_g
     let refused = network
         .machine()
         .member_command(0)
-        .args(["mcp", NETWORK, UDP_PORT_FLAG, "0"])
+        .arg("mcp")
+        .args(asking(&real_keeper()))
+        .args([UDP_PORT_FLAG, "0"])
         .output_within(COMMAND_ENDS_WITHIN)
         .unwrap();
 

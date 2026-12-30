@@ -1,0 +1,140 @@
+//! A session handed its network, and neither a key nor a keeper, where the disk keeps no file of that network, point 3 of the specification "estafette keeps no file of who anybody is", through the shipped binary.
+
+use super::handed_an_invitation::{invitation, line_of};
+use super::handed_its_key::line_on;
+use super::*;
+use crate::no_key_handed::NO_KEY_HANDED;
+use crate::runtime_directory_without_locks::runtime_directory_without_locks_in;
+
+/// What a session of the network `handed`, whose host nobody runs, is told as it joins.
+const NOTE_OF_ITS_JOIN: &str = "no host of this network answers this session, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; `estafette doctor handed` in a shell tells more. You will be another member after a restart.";
+
+/// A home whose user may not write where the network's file belongs, with the invitation in the environment.
+fn home_that_keeps_no_network(tag: &str) -> Home {
+    let home = Home::empty(tag);
+    let config = home.root.join(".config");
+    home.with_unwritable(config).handed(&line_of(&invitation()))
+}
+
+#[test]
+fn joins_with_and_without_new_under_a_name_nobody_kept_makes_no_file_and_is_told_that_it_lasts_until_a_restart()
+ {
+    for (tag, asked) in [
+        ("alone", json!({"name": "anna"})),
+        ("alone-new", json!({"name": "anna", "new": true})),
+    ] {
+        let home = home_that_keeps_no_network(tag);
+        let mut session = home.start_session("session", &[]);
+        session.shake_hands();
+        let before = home.paths();
+
+        let joined = session.call("join", &asked);
+
+        assert_eq!(
+            joined,
+            json!({"joined": "anna", "note": NOTE_OF_ITS_JOIN}),
+            "{asked}"
+        );
+        assert_eq!(home.paths(), before, "{asked}");
+    }
+}
+
+#[test]
+fn a_key_is_handed_in_point_1a_joins_beside_a_runtime_directory_that_takes_sockets_and_no_locks() {
+    let home = home_that_keeps_no_network("alone-no-locks");
+    runtime_directory_without_locks_in(&home.root);
+    let mut session = home.start_session("session", &[]);
+
+    session.shake_hands();
+
+    session.join_as("anna");
+}
+
+#[test]
+fn a_key_is_handed_in_point_3_beside_a_blank_variable_is_said_by_the_doctor_to_join_under_a_key_of_its_run_as_it_does()
+ {
+    const NO_KEY_AND_NONE_KEPT: &str = "key\tpass\t`ESTAFETTE_KEY` is set and empty, so no key was handed in by it; a session started here joins under a key made for that run alone, so it will be another member after a restart";
+    for text in NO_KEY_HANDED {
+        let home = home_that_keeps_no_network("alone-blank").with_the_key_variable_at(text);
+        let mut session = home.start_session("session", &[]);
+        session.shake_hands();
+
+        let diagnosed = home.run(&["doctor", NO_DEBUG]);
+        let joined = session.call("join", &json!({"name": "anna"}));
+
+        let report = String::from_utf8(diagnosed.stdout).unwrap();
+        assert_eq!(
+            line_on(&report, "key"),
+            Some(NO_KEY_AND_NONE_KEPT),
+            "{text:?}"
+        );
+        assert_eq!(joined["note"], json!(NOTE_OF_ITS_JOIN), "{text:?}");
+    }
+}
+
+#[test]
+fn answers_a_second_join_of_its_name_as_the_first_refuses_another_name_and_tells_of_the_restart_in_no_other_answer()
+ {
+    let home = home_that_keeps_no_network("alone-again");
+    let mut session = home.start_session("session", &[]);
+    session.shake_hands();
+
+    let joined = session.call("join", &json!({"name": "anna"}));
+    let again = session.call("join", &json!({"name": "anna", "new": true}));
+    let second = session.call("join", &json!({"name": "ben"}));
+    let listed = session.call("peers", &json!({}));
+    let read = session.call("inbox", &json!({}));
+
+    assert_eq!(joined["note"], json!(NOTE_OF_ITS_JOIN));
+    assert_eq!(again, joined);
+    assert_eq!(second, told_to_go_on_as_anna());
+    assert_eq!(listed, json!({"you": "anna", "here": []}));
+    assert_eq!(read, json!({"messages": []}));
+}
+
+#[test]
+fn started_with_its_name_joins_under_it_and_is_told_in_its_first_answer_alone_that_it_lasts_until_a_restart()
+ {
+    let home = home_that_keeps_no_network("alone-named");
+    let mut session = home.start_session("session", &[NAME_OPTION, "anna"]);
+    session.shake_hands();
+
+    let first = session.call("peers", &json!({}));
+    let second = session.call("peers", &json!({}));
+
+    assert_eq!(
+        first,
+        json!({"you": "anna", "here": [], "note": NOTE_OF_ITS_JOIN})
+    );
+    assert_eq!(second, json!({"you": "anna", "here": []}));
+}
+
+/// The nodes that sessions of this home joined as, in no order.
+fn nodes_that_joined(home: &Home) -> Vec<Value> {
+    home.trace_texts()
+        .iter()
+        .flat_map(|text| text.lines())
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["event"] == json!("process.claimed"))
+        .map(|line| line["node"].clone())
+        .collect()
+}
+
+#[test]
+fn is_another_member_once_it_is_started_again() {
+    let home = home_that_keeps_no_network("alone-restarted");
+
+    for start in ["first", "second"] {
+        let mut session = home.start_session(start, &[DEBUG]);
+        session.shake_hands();
+        session.join_as("anna");
+        session.ends_well_once_its_requests_end();
+    }
+
+    let nodes = nodes_that_joined(&home);
+    let [one, other] = nodes.as_slice() else {
+        panic!("two joins: {nodes:?}");
+    };
+    assert!(one.is_string() && other.is_string(), "{nodes:?}");
+    assert_ne!(one, other);
+}

@@ -16,17 +16,20 @@ use bounded_command::{
 };
 use called_programs::programs_called_by;
 use common::{
-    BRIDGE, BRIDGE_ALIVE_EVENT, Fixture, bridge_alive_line_stamped_from, bridge_events_lines,
-    events_lines_of, watch_each_file_in,
+    BRIDGE, BRIDGE_ALIVE_EVENT, Fixture, KEEPER_PROGRAM, Member, SYSTEM_PROGRAMS_PATH,
+    bridge_alive_line_stamped_from, bridge_events_lines, events_lines_of, watch_each_file_in,
 };
 use estafette_bridge_claude::discover::{
     Pid, ProcessEntry, ProcessTable, ProcessTableError, SystemProcessTable, socket_files_in,
 };
 use estafette_bridge_claude::doctor::{dropped_frames_path, other_bridges_of};
 use estafette_private_entry::{OWNER_ONLY_FILE_MODE, create_unique_temporary_file};
-use estafette_trace::{Program, TraceDirectory, VARIABLES, Variable, events_trace_file_name};
+use estafette_trace::{
+    MEMBER_KEY_PREFIX, Program, TraceDirectory, VARIABLES, Variable, events_trace_file_name,
+};
 use estafette_trace_reader::{WritingProcess, parse_trace_lines};
 use file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
+use name_in_use::NAME_IN_USE;
 use process_limits::{
     CORE_LIMIT_WITHOUT_A_DUMP, RAISED_CORE_LIMIT, UNRAISABLE_CORE_LIMIT, under_core_limit,
 };
@@ -34,6 +37,7 @@ use rust_sources::rust_sources_beneath;
 use serde_json::{Value, json};
 #[cfg(target_os = "macos")]
 use telling_ps::{CORE_LIMIT_TOLD_FILE, search_path_to_a_telling_ps};
+use variables_with_another_rule::VARIABLES_WITH_ANOTHER_RULE;
 
 #[path = "../../../core/tests/common/bounded_command.rs"]
 mod bounded_command;
@@ -44,6 +48,8 @@ mod common;
 #[cfg(test)]
 #[path = "../../../core/tests/support/file_growth.rs"]
 mod file_growth;
+#[path = "../../../core/tests/common/name_in_use.rs"]
+mod name_in_use;
 #[path = "../../../core/tests/common/process_limits.rs"]
 mod process_limits;
 #[cfg(test)]
@@ -54,10 +60,14 @@ mod seeded;
 #[cfg(target_os = "macos")]
 #[path = "../../../core/tests/common/telling_ps.rs"]
 mod telling_ps;
+#[path = "../../../core/tests/common/variables_with_another_rule.rs"]
+mod variables_with_another_rule;
 
 const NETWORK: &str = "lab";
 const CARD: &str = "ana";
-const DOCTOR_CHECK_COUNT: usize = 6;
+const DOCTOR_CHECK_COUNT: usize = 7;
+/// Lines that the doctor of the keeper prints, its own first and then the program's.
+const LINES_OF_THE_KEEPERS_DOCTOR: [&str; 3] = ["met-members\tpass", "relays\tpass", "peers\tpass"];
 /// The event a later bridge of a session records as it leaves the session to the one that serves it.
 const ALREADY_SERVED_EVENT: &str = "process.already_served";
 /// The event the bridge records when it connects to a member's inbox.
@@ -103,24 +113,26 @@ fn call_succeeded(answer: &Value) -> bool {
 fn spec_3_12_doctor_passes_every_check_for_a_bridge_beside_a_real_binary_serving_mcp() {
     let fixture = Fixture::new().unwrap();
     fixture
-        .run_estafette_successfully(&["network", "create", NETWORK])
+        .type_to_the_keeper(&["network", "create", NETWORK])
         .unwrap();
-    fixture
-        .run_estafette_successfully(&["create-card", NETWORK, CARD])
-        .unwrap();
+    fixture.type_to_the_keeper(&["create", CARD]).unwrap();
+    install_built_programs_of_a_server(&fixture).unwrap();
     let _messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
-    let member = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
+    let member = fixture.spawn_claimed_member(CARD).unwrap();
     assert!(call_succeeded(&member.claimed), "{}", member.claimed);
     assert_eq!(member.claimed["joined"], CARD, "{}", member.claimed);
     let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let _bridge = fixture.spawn_bridge().unwrap();
 
     wait_until_the_bridge_has_started(&fixture).unwrap();
-    let doctor = fixture
-        .bridge()
-        .arg("doctor")
-        .output_within(COMMAND_ENDS_WITHIN)
-        .unwrap();
+    let run_the_doctor = || {
+        fixture
+            .bridge()
+            .arg("doctor")
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap()
+    };
+    let doctor = run_the_doctor();
     let report = String::from_utf8(doctor.stdout).unwrap();
     assert_eq!(doctor.status.code(), Some(0), "{report}");
     assert_eq!(
@@ -128,19 +140,34 @@ fn spec_3_12_doctor_passes_every_check_for_a_bridge_beside_a_real_binary_serving
         DOCTOR_CHECK_COUNT,
         "{report}"
     );
+    for line in LINES_OF_THE_KEEPERS_DOCTOR {
+        assert!(report.contains(line), "{report}");
+    }
+
+    let keeper_whose_doctor_fails = keeper_of(env!("CARGO_PKG_VERSION"), 1);
+    fs::remove_file(
+        installed_programs_of(&fixture)
+            .unwrap()
+            .join(KEEPER_PROGRAM),
+    )
+    .unwrap();
+    install_program(&fixture, KEEPER_PROGRAM, &keeper_whose_doctor_fails).unwrap();
+    assert_eq!(
+        run_the_doctor().status.code(),
+        Some(EXIT_CHECK_FAILED_CODE),
+        "a failed doctor of the keeper fails this one"
+    );
 }
 
 #[test]
 fn spec_3_12_the_bridge_connects_to_the_inbox_of_a_member_its_session_started() {
     let fixture = Fixture::new().unwrap();
     fixture
-        .run_estafette_successfully(&["network", "create", NETWORK])
+        .type_to_the_keeper(&["network", "create", NETWORK])
         .unwrap();
-    fixture
-        .run_estafette_successfully(&["create-card", NETWORK, CARD])
-        .unwrap();
+    fixture.type_to_the_keeper(&["create", CARD]).unwrap();
     let _messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
-    let member = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
+    let member = fixture.spawn_claimed_member(CARD).unwrap();
     assert!(call_succeeded(&member.claimed), "{}", member.claimed);
     let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let _bridge = fixture.spawn_bridge().unwrap();
@@ -177,9 +204,9 @@ const FIRST_PROCESS: u32 = 1;
 /// An id of a process in a container that shares the directory, larger than any of this system, which `ps` refuses with a word.
 #[cfg(target_os = "macos")]
 const PROCESS_OF_A_CONTAINER: u32 = 4_194_304;
-/// A session of the shell that starts the program it is given as the server of a network.
+/// A session of the shell that starts the program it is given as a server beside the keeper it is given.
 #[cfg(target_os = "macos")]
-const STARTS_A_SERVER_AND_WAITS_FOR_IT: &str = "\"$0\" mcp \"$1\"; exit";
+const STARTS_A_SERVER_AND_WAITS_FOR_IT: &str = "\"$0\" mcp --keeper \"$1\"; exit";
 /// How many looks at single processes must have begun before the last finished one is judged.
 #[cfg(target_os = "macos")]
 const LOOKS_WATCHED: usize = 3;
@@ -201,7 +228,7 @@ fn a_look_asks_the_system_for_the_session_and_its_own_server_alone_beside_strang
     let fixture = Fixture::new().unwrap();
     let (stand_ins, note) = ps_that_notes(&fixture, WORDS_OF_THE_RUN).unwrap();
     fixture
-        .run_estafette_successfully(&["network", "create", NETWORK])
+        .type_to_the_keeper(&["network", "create", NETWORK])
         .unwrap();
     let _messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
     let _session = common::Member::over(
@@ -210,7 +237,7 @@ fn a_look_asks_the_system_for_the_session_and_its_own_server_alone_beside_strang
             .envs(fixture.own_directories())
             .args(["-c", STARTS_A_SERVER_AND_WAITS_FOR_IT])
             .arg(Fixture::binary_path())
-            .arg(NETWORK),
+            .arg(Fixture::keeper_path()),
     )
     .unwrap();
     let runtime = runtime_directory_of(&fixture).unwrap();
@@ -288,13 +315,12 @@ fn spec_3_12_doctor_passes_every_check_on_linux_where_no_program_can_be_found() 
     let fixture = Fixture::new().unwrap();
     let no_programs = directory_without_programs(&fixture).unwrap();
     fixture
-        .run_estafette_successfully(&["network", "create", NETWORK])
+        .type_to_the_keeper(&["network", "create", NETWORK])
         .unwrap();
-    fixture
-        .run_estafette_successfully(&["create-card", NETWORK, CARD])
-        .unwrap();
+    fixture.type_to_the_keeper(&["create", CARD]).unwrap();
+    install_built_programs_of_a_server(&fixture).unwrap();
     let _messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
-    let member = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
+    let member = fixture.spawn_claimed_member(CARD).unwrap();
     assert!(call_succeeded(&member.claimed), "{}", member.claimed);
     let bridge_errors = fixture.root.join(common::BRIDGE_STDERR_FILE);
     let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
@@ -612,22 +638,10 @@ fn spec_3_12_the_binary_runs_without_a_home_where_its_own_directories_are_named(
 const SECRET_DIGITS: &str = "6e7a1cdd29b0b78fd13af4c5598feff4ef2a97166e3ca6f2e4fbfccd80505bf1";
 /// How many characters of a secret's text in a row count as a part of it.
 const SECRET_PART_LENGTH: usize = 12;
-/// The variables that are not refused for a line in them: the three that hand one over, and those of a web proxy, which the bridge never reads.
-const VARIABLES_WITH_ANOTHER_RULE: [&str; 9] = [
-    "ESTAFETTE_INVITATION",
-    "ESTAFETTE_OWNER_KEY",
-    "ESTAFETTE_HOST_SETUP",
-    "HTTPS_PROXY",
-    "https_proxy",
-    "ALL_PROXY",
-    "all_proxy",
-    "NO_PROXY",
-    "no_proxy",
-];
 
 /// The text that hands over the member's key of the digits.
 fn key_of_the_digits(digits: &str) -> String {
-    format!("estafette-key-1:{digits}")
+    format!("{MEMBER_KEY_PREFIX}{digits}")
 }
 
 /// The secret as the text of a member's key.
@@ -947,7 +961,7 @@ const SESSION_AFTER_A_CLEAR: &str = "0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9";
 const WAYS_OF_THE_PLUGIN_SCRIPT: [(&str, &str, &str); 9] = [
     ("bridge", SESSION, ""),
     ("tell-why-no-bridge-starts", SESSION, ""),
-    ("tell-of-an-older-estafette", SESSION, ""),
+    ("tell-why-no-server-starts", SESSION, ""),
     (
         "keep-the-name-of-a-join",
         SESSION,
@@ -1004,7 +1018,7 @@ fn install_stand_in(fixture: &Fixture, name: &str, hands_on_to: &Path) -> io::Re
              if printf '%s' \"${{{}-}}\" | /usr/bin/cmp -s - \"$HOME/{KEY_HANDED_IN_FILE}\"; then value=same; else value=other; fi\n\
              printf '%s: %s\\n' \"{name} $*\" \"$value\" >>\"$HOME/{PROGRAMS_GIVEN_THE_KEY_NOTE}\"\n\
              fi\n\
-             [ \"{name} $*\" != 'estafette help mcp' ] || printf '      --name <NAME>\\n          unless ESTAFETTE_KEY hands the key\\n      --card <PATH>\\n'\n\
+             [ \"{name} $*\" != 'estafette help mcp' ] || printf '      --name <NAME>\\n          unless ESTAFETTE_KEY hands the key\\n      --keeper <PATH>\\n      --card <PATH>\\n'\n\
              exec '{}' \"$@\"\n",
             Variable::MemberKey.name(),
             hands_on_to.display()
@@ -1021,18 +1035,17 @@ fn tell_the_stand_ins_of_the_key(fixture: &Fixture, handed_in: &str) -> io::Resu
     fs::write(note, handed_in)
 }
 
-/// Gives a directory to serve as the whole `PATH`: a stand-in for each program, `estafette` handing on to the one given, beside the shell that runs the script.
+/// Gives a directory to serve as the whole `PATH`: a stand-in for each program, `estafette` and the bridge doing nothing and the keeper being the real one, beside the shell that runs the script.
 fn search_path_of_stand_ins(
     fixture: &Fixture,
     shell: &str,
-    estafette: &Path,
     programs: &[&str],
 ) -> io::Result<PathBuf> {
     let directory = installed_programs_of(fixture)?;
     for &name in programs {
         let hands_on_to = match name {
-            ESTAFETTE_PROGRAM => estafette.to_path_buf(),
-            BRIDGE_PROGRAM => system_program(A_PROGRAM_THAT_DOES_NOTHING)?,
+            ESTAFETTE_PROGRAM | BRIDGE_PROGRAM => system_program(A_PROGRAM_THAT_DOES_NOTHING)?,
+            KEEPER_PROGRAM => Fixture::keeper_path(),
             digest if PROGRAMS_THAT_MAKE_A_DIGEST.contains(&digest) => {
                 install_program(fixture, STAND_IN_FOR_A_DIGEST, MAKES_A_DIGEST)?;
                 directory.join(STAND_IN_FOR_A_DIGEST)
@@ -1185,7 +1198,7 @@ fn command_of_the_way(fixture: &Fixture, way: &str) -> io::Result<Command> {
         .ok_or_else(|| io::Error::other(format!("no hook runs the way {way}")))
 }
 
-/// Point 5: of all that the ways of the plugin's script start, the server alone is given the member key.
+/// Point 5: of all that the ways of the plugin's script start, the server alone is given the member key, and the keeper that the server is told of is not started by them.
 #[test]
 fn a_key_is_handed_in_point_5_of_all_that_the_plugins_script_starts_the_server_alone_gets_the_member_key()
  {
@@ -1196,10 +1209,10 @@ fn a_key_is_handed_in_point_5_of_all_that_the_plugins_script_starts_the_server_a
     );
     for digest in PROGRAMS_THAT_MAKE_A_DIGEST {
         let fixture = Fixture::new().unwrap();
-        let does_nothing = system_program(A_PROGRAM_THAT_DOES_NOTHING).unwrap();
         let programs: Vec<&str> = programs_of_the_plugin_script_beside(digest).collect();
-        let search_path =
-            search_path_of_stand_ins(&fixture, SHELL, &does_nothing, &programs).unwrap();
+        let search_path = search_path_of_stand_ins(&fixture, SHELL, &programs).unwrap();
+        let does_nothing = system_program(A_PROGRAM_THAT_DOES_NOTHING).unwrap();
+        install_stand_in(&fixture, KEEPER_PROGRAM, &does_nothing).unwrap();
         let input = fixture.root.join(HOOK_INPUT_FILE);
         let handed_in_key = format!("{} 'a quote\" and\na line end\n", member_key());
         tell_the_stand_ins_of_the_key(&fixture, &handed_in_key).unwrap();
@@ -1228,8 +1241,11 @@ fn a_key_is_handed_in_point_5_of_all_that_the_plugins_script_starts_the_server_a
             let started_by_the_way = lines_taken_from(&fixture, STARTED_PROGRAMS_NOTE).unwrap();
             assert!(!started_by_the_way.is_empty(), "{way} started nothing");
             started.extend(started_by_the_way);
-            let given_the_key: &[&str] = if way == SERVER_WAY {
-                &["estafette mcp --name anna --card /cards/anna.card.md: same"]
+            let given_the_key: &[String] = if way == SERVER_WAY {
+                &[format!(
+                    "estafette mcp --keeper {} --name anna --card /cards/anna.card.md: same",
+                    search_path.join(KEEPER_PROGRAM).display()
+                )]
             } else {
                 &[]
             };
@@ -1256,14 +1272,8 @@ const PROGRAMS_OF_THE_HOOK_BY_HAND: [&str; 1] = [BRIDGE_PROGRAM];
 #[test]
 fn a_key_is_handed_in_point_5_the_hook_written_by_hand_starts_the_bridge_without_the_member_key() {
     let fixture = Fixture::new().unwrap();
-    let does_nothing = system_program(A_PROGRAM_THAT_DOES_NOTHING).unwrap();
-    let search_path = search_path_of_stand_ins(
-        &fixture,
-        SHELL,
-        &does_nothing,
-        &PROGRAMS_OF_THE_HOOK_BY_HAND,
-    )
-    .unwrap();
+    let search_path =
+        search_path_of_stand_ins(&fixture, SHELL, &PROGRAMS_OF_THE_HOOK_BY_HAND).unwrap();
     let settings: Value = serde_json::from_str(SHIPPED_HOOK_BY_HAND).unwrap();
 
     for line in lines_of_the_hooks(&settings) {
@@ -1295,23 +1305,17 @@ const LINK_CARD: &str = concat!(
 );
 const SHELL_OF_LINK_CARD: &str = "bash";
 /// The programs `link-card` starts, each of which a stand-in takes the place of.
-const PROGRAMS_OF_LINK_CARD: [&str; 17] = [
+const PROGRAMS_OF_LINK_CARD: [&str; 11] = [
     "awk",
     "basename",
-    "cat",
-    "cmp",
     "cp",
     "dirname",
-    ESTAFETTE_PROGRAM,
+    KEEPER_PROGRAM,
     "grep",
-    "ln",
-    "ls",
-    "mkdir",
     "mktemp",
     "mv",
     "readlink",
     "rm",
-    "rmdir",
     "tr",
 ];
 
@@ -1320,18 +1324,12 @@ const PROGRAMS_OF_LINK_CARD: [&str; 17] = [
 fn a_key_is_handed_in_point_5_nothing_that_link_card_starts_gets_the_member_key() {
     let fixture = Fixture::new().unwrap();
     fixture
-        .run_estafette_successfully(&["network", "create", NETWORK])
+        .type_to_the_keeper(&["network", "create", NETWORK])
         .unwrap();
     let card = fixture.root.join(CARD).with_extension("yaml");
     fs::write(&card, format!("member: {CARD}\n")).unwrap();
-    let estafette = Path::new(BRIDGE).with_file_name(ESTAFETTE_PROGRAM);
-    let search_path = search_path_of_stand_ins(
-        &fixture,
-        SHELL_OF_LINK_CARD,
-        &estafette,
-        &PROGRAMS_OF_LINK_CARD,
-    )
-    .unwrap();
+    let search_path =
+        search_path_of_stand_ins(&fixture, SHELL_OF_LINK_CARD, &PROGRAMS_OF_LINK_CARD).unwrap();
 
     let ended = Command::new(LINK_CARD)
         .arg(&card)
@@ -1348,7 +1346,7 @@ fn a_key_is_handed_in_point_5_nothing_that_link_card_starts_gets_the_member_key(
     assert!(ended.status.success(), "{ended:?}");
     let started = lines_taken_from(&fixture, STARTED_PROGRAMS_NOTE).unwrap();
     assert!(
-        started.iter().any(|program| program == ESTAFETTE_PROGRAM),
+        started.iter().any(|program| program == KEEPER_PROGRAM),
         "{started:?}"
     );
     assert_eq!(
@@ -1910,13 +1908,11 @@ fn a_ps_that_fails_without_a_word_is_told_and_not_taken_for_the_end_of_the_sessi
 fn a_server_of_the_session_with_another_runtime_directory_than_the_bridge_is_told_of() {
     let fixture = Fixture::new().unwrap();
     fixture
-        .run_estafette_successfully(&["network", "create", NETWORK])
+        .type_to_the_keeper(&["network", "create", NETWORK])
         .unwrap();
-    fixture
-        .run_estafette_successfully(&["create-card", NETWORK, CARD])
-        .unwrap();
+    fixture.type_to_the_keeper(&["create", CARD]).unwrap();
     let _messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
-    let _member = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
+    let _member = fixture.spawn_claimed_member(CARD).unwrap();
     let [server] = socket_files_in(&runtime_directory_of(&fixture).unwrap()).unwrap()[..] else {
         panic!("the session's server alone has a socket by now");
     };
@@ -2449,7 +2445,6 @@ const MESSAGING_SOCKET: &str = "CLAUDE_CODE_MESSAGING_SOCKET";
 const MESSAGING_TOKEN: &str = "CLAUDE_CODE_MESSAGING_TOKEN";
 /// Keeps what a command of the plugin writes open to the bridge it starts, so a read of it ends once that bridge has ended too.
 const OUTPUT_OPEN_TO_THE_BRIDGE: &str = "exec 3>&1";
-const SYSTEM_PROGRAMS_PATH: &str = "/usr/bin:/bin";
 const INSTALLED_PROGRAMS_UNDER_HOME: &str = ".local/bin";
 const ESTAFETTE_PROGRAM: &str = "estafette";
 const BRIDGE_PROGRAM: &str = "estafette-bridge-claude";
@@ -2530,19 +2525,47 @@ const ESTAFETTE_0_4_0: &str = r#"#!/bin/sh
 [ "$*" = "help mcp" ] || printf '%s\n' "$*" >>"$HOME/estafette-arguments"
 [ "$*" != "help mcp" ] || printf '      --name <NAME>\n          Join under this name at the start, before `join` is called; its card must be here already\n      --card <PATH>\n'
 "#;
-const A_PROGRAM_THAT_IGNORES_THE_KEY_IS_TOLD_OF: &str = "estafette is installed but older than handed keys and ignores `ESTAFETTE_KEY`, so do not call `join`; the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards.\n";
+/// Answers `help mcp` as the released `estafette` 0.5.0 does in what the plugin asks of it: it takes a name, a card and a handed key, and no keeper.
+const ESTAFETTE_0_5_0: &str = r#"#!/bin/sh
+[ "$*" = "help mcp" ] || printf '%s\n' "$*" >>"$HOME/estafette-arguments"
+[ "$*" != "help mcp" ] || printf '      --name <NAME>\n          Join under this name at the start, before `join` is called; its card must be here already, unless `ESTAFETTE_KEY` hands the key\n      --card <PATH>\n'
+"#;
+const A_PROGRAM_THAT_IGNORES_THE_KEY_IS_TOLD_OF: &str = "estafette is installed but older than handed keys and ignores `ESTAFETTE_KEY`, so do not call `join`; the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards. If the new session has no estafette tools, ask the user to type `/mcp reconnect plugin:estafette:estafette`, since Claude Code leaves a server alone for 15 minutes after it failed.\n";
 /// Fails at every command, so its help names nothing.
 const ESTAFETTE_THAT_FAILS: &str = "#!/bin/sh\nexit 1\n";
-const AN_OLDER_PROGRAM_IS_TOLD_OF: &str = "estafette is installed but older than this plugin, which is made for a newer one; the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards.\n";
+const AN_OLDER_PROGRAM_IS_TOLD_OF: &str = "estafette is installed but older than this plugin, which is made for a newer one; the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards. If the new session has no estafette tools, ask the user to type `/mcp reconnect plugin:estafette:estafette`, since Claude Code leaves a server alone for 15 minutes after it failed.\n";
+/// Fails, saying so, since the program alone asks a keeper and no stand-in for the program does.
+const KEEPER_THAT_TELLS_IT_WAS_ASKED: &str =
+    "#!/bin/sh\necho 'the plugin asked the keeper itself' >&2\nexit 1\n";
 /// Writes the arguments it was started with into the home directory, whole at once.
 const BRIDGE_THAT_TELLS_ITS_ARGUMENTS: &str = r#"#!/bin/sh
 printf '%s' "$*" >"$HOME/arguments-being-written" && mv "$HOME/arguments-being-written" "$HOME/bridge-arguments"
 "#;
 
 fn install_program(fixture: &Fixture, name: &str, script: &str) -> io::Result<()> {
-    let program = installed_programs_of(fixture)?.join(name);
+    install_program_in(&installed_programs_of(fixture)?, name, script)
+}
+
+fn install_program_in(directory: &Path, name: &str, script: &str) -> io::Result<()> {
+    let program = directory.join(name);
     fs::write(&program, script)?;
     fs::set_permissions(&program, fs::Permissions::from_mode(EXECUTABLE_FILE_MODE))
+}
+
+/// Installs the program that was built beside this test.
+fn install_built_program(fixture: &Fixture, name: &str) -> io::Result<()> {
+    let program = installed_programs_of(fixture)?.join(name);
+    if program.exists() {
+        fs::remove_file(&program)?;
+    }
+    std::os::unix::fs::symlink(Path::new(BRIDGE).with_file_name(name), program)
+}
+
+/// Installs the built program and the built keeper that its server asks.
+fn install_built_programs_of_a_server(fixture: &Fixture) -> io::Result<()> {
+    [ESTAFETTE_PROGRAM, KEEPER_PROGRAM]
+        .into_iter()
+        .try_for_each(|name| install_built_program(fixture, name))
 }
 
 fn installed_programs_of(fixture: &Fixture) -> io::Result<PathBuf> {
@@ -2691,7 +2714,7 @@ fn claude_code_plugin_5_a_program_of_0_1_is_told_of_with_the_line_that_installs_
 
     assert_eq!(
         told_by_the_plugin_at_session_start(&fixture).unwrap(),
-        AN_OLDER_PROGRAM_THAT_ENDED_IS_TOLD_OF
+        AN_OLDER_PROGRAM_IS_TOLD_OF
     );
     assert_eq!(
         arguments_of_the_started_bridge(&fixture).unwrap(),
@@ -2724,20 +2747,14 @@ fn claude_code_plugin_5_a_program_that_fails_at_help_is_told_of_as_older() {
 
     assert_eq!(
         told_by_the_plugin_at_session_start(&fixture).unwrap(),
-        AN_OLDER_PROGRAM_THAT_ENDED_IS_TOLD_OF
+        AN_OLDER_PROGRAM_IS_TOLD_OF
     );
 }
 
 #[test]
 fn claude_code_plugin_5_the_program_built_beside_this_plugin_starts_the_bridge_with_nothing_told() {
     let fixture = Fixture::new().unwrap();
-    std::os::unix::fs::symlink(
-        Path::new(BRIDGE).with_file_name(ESTAFETTE_PROGRAM),
-        installed_programs_of(&fixture)
-            .unwrap()
-            .join(ESTAFETTE_PROGRAM),
-    )
-    .unwrap();
+    install_built_programs_of_a_server(&fixture).unwrap();
     install_program(&fixture, BRIDGE_PROGRAM, BRIDGE_THAT_TELLS_ITS_ARGUMENTS).unwrap();
 
     assert_eq!(told_by_the_plugin_at_session_start(&fixture).unwrap(), "");
@@ -2747,76 +2764,26 @@ fn claude_code_plugin_5_the_program_built_beside_this_plugin_starts_the_bridge_w
     );
 }
 
-/// What stands installed where `estafette` should, or that nothing does.
-#[derive(Clone, Copy, Debug)]
-enum Installed {
-    Nothing,
-    Release(&'static str),
-}
-
-/// Each text that says to restart says the way back where the server, as the plugin starts it, ends at once, and only there.
+/// Each text that says to restart says the way back where the plugin starts no server, and only there.
 #[test]
-fn one_plugin_a_harness_21_a_text_that_says_to_restart_says_the_way_back_where_the_server_ends_at_once()
- {
-    let (nameless, named) = (None, Some("anna"));
-    let (no_key, a_key) = (None, Some(SECRET_DIGITS));
-    let older = AN_OLDER_PROGRAM_IS_TOLD_OF;
-    let older_and_ended = AN_OLDER_PROGRAM_THAT_ENDED_IS_TOLD_OF;
-    let ignores = A_PROGRAM_THAT_IGNORES_THE_KEY_IS_TOLD_OF;
-    let ignores_and_ended = format!("{} {THE_WAY_BACK}\n", ignores.trim_end());
-    let missing = A_MISSING_SERVER_PROGRAM_IS_TOLD_OF;
-    let release_0_1_0 = Installed::Release(ESTAFETTE_0_1_0);
-    let release_0_2_2 = Installed::Release(ESTAFETTE_0_2_2);
-    let fails = Installed::Release(ESTAFETTE_THAT_FAILS);
-    for (installed, name, key, told) in [
-        (Installed::Nothing, nameless, no_key, missing),
-        (release_0_2_2, nameless, no_key, older),
-        (release_0_2_2, named, no_key, older_and_ended),
-        (release_0_2_2, named, a_key, ignores),
-        (release_0_1_0, nameless, no_key, older_and_ended),
-        (release_0_1_0, nameless, a_key, &ignores_and_ended),
-        (fails, nameless, no_key, older_and_ended),
-        (fails, nameless, a_key, &ignores_and_ended),
+fn one_plugin_a_harness_21_a_text_that_says_to_restart_says_the_way_back_where_no_server_starts() {
+    for (missing, told) in [
+        (ESTAFETTE_PROGRAM, A_MISSING_SERVER_PROGRAM_IS_TOLD_OF),
+        (BRIDGE_PROGRAM, A_MISSING_BRIDGE_IS_TOLD_OF),
     ] {
-        let mut machine = PluginMachine::new().unwrap();
-        machine.hands_the_key(key);
-        if let Some(name) = name {
-            machine.joined_as(SESSION, name).unwrap();
-        }
-        match installed {
-            Installed::Nothing => fs::remove_file(
-                installed_programs_of(&machine.fixture)
-                    .unwrap()
-                    .join(ESTAFETTE_PROGRAM),
-            ),
-            Installed::Release(program) => {
-                install_program(&machine.fixture, ESTAFETTE_PROGRAM, program)
-            }
-        }
-        .unwrap();
+        let machine = PluginMachine::new().unwrap();
+        machine.has_no(missing).unwrap();
 
         assert_eq!(
-            machine.told_at_the_start_of(SESSION, "resume").unwrap(),
-            told,
-            "{installed:?}, name: {name:?}, key: {}",
-            key.is_some()
+            machine.told_at_the_start_of(SESSION, NEW_SESSION).unwrap(),
+            told
+        );
+        assert_eq!(
+            machine.why_no_server_starts_for(SESSION).unwrap().is_some(),
+            told.contains(THE_WAY_BACK),
+            "{missing}"
         );
     }
-}
-
-/// A server that starts, as it does beside an ignored key, is given no name and leaves no way back to say.
-#[test]
-fn one_plugin_a_harness_21_beside_an_ignored_key_the_server_of_a_program_that_takes_no_name_starts()
-{
-    let mut machine = PluginMachine::new().unwrap();
-    machine.hands_the_key(Some(SECRET_DIGITS));
-    machine.joined_as(SESSION, "anna").unwrap();
-    install_program(&machine.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_2_2).unwrap();
-
-    assert_eq!(
-        machine.arguments_of_the_server_of(SESSION).unwrap(),
-        "mcp\n"
-    );
 }
 
 /// Every way Claude Code says a session started, and how many bridges the plugin starts for it.
@@ -2838,6 +2805,7 @@ fn one_plugin_a_harness_18_a_new_a_resumed_and_a_forked_session_each_get_one_bri
         ESTAFETTE_THAT_TELLS_ITS_ARGUMENTS,
     )
     .unwrap();
+    install_program(&fixture, KEEPER_PROGRAM, KEEPER_THAT_TELLS_IT_WAS_ASKED).unwrap();
     install_program(
         &fixture,
         BRIDGE_PROGRAM,
@@ -2912,11 +2880,8 @@ impl StandInSession {
     fn with_the_hooks_of(hooks_file: &str) -> io::Result<Self> {
         let fixture = Fixture::new()?;
         let programs = installed_programs_of(&fixture)?;
-        for name in [ESTAFETTE_PROGRAM, BRIDGE_PROGRAM] {
-            std::os::unix::fs::symlink(
-                Path::new(BRIDGE).with_file_name(name),
-                programs.join(name),
-            )?;
+        for name in [ESTAFETTE_PROGRAM, BRIDGE_PROGRAM, KEEPER_PROGRAM] {
+            install_built_program(&fixture, name)?;
         }
         let messaging_socket = UnixListener::bind(&fixture.messaging_socket)?;
         let mut process = plugin_command(&fixture, STAND_IN_FOR_CLAUDE_CODE)
@@ -3258,10 +3223,10 @@ fn a_bridge_ends_within_ten_seconds_of_its_session() {
 }
 
 const ESTAFETTE_ARGUMENTS_FILE: &str = "estafette-arguments";
-/// Names `--name` and `--card` when asked for `help mcp`, and writes the arguments of each start as a line of a file in the home directory.
+/// Names `--keeper`, `--name` and `--card` when asked for `help mcp`, and writes the arguments of each start as a line of a file in the home directory.
 const ESTAFETTE_THAT_TELLS_ITS_ARGUMENTS: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >>"$HOME/estafette-arguments"
-[ "$*" != "help mcp" ] || printf '      --name <NAME>\n          unless `ESTAFETTE_KEY` hands the key\n      --card <PATH>\n'
+[ "$*" != "help mcp" ] || printf '      --keeper <PATH>\n      --name <NAME>\n          unless `ESTAFETTE_KEY` hands the key\n      --card <PATH>\n'
 "#;
 
 #[test]
@@ -3273,6 +3238,7 @@ fn claude_code_plugin_5_no_hook_starts_a_process_the_bridge_would_take_for_a_ser
         ESTAFETTE_THAT_TELLS_ITS_ARGUMENTS,
     )
     .unwrap();
+    install_program(&fixture, KEEPER_PROGRAM, KEEPER_THAT_TELLS_IT_WAS_ASKED).unwrap();
     install_program(&fixture, BRIDGE_PROGRAM, BRIDGE_THAT_TELLS_ITS_ARGUMENTS).unwrap();
 
     assert_eq!(told_by_the_plugin_at_session_start(&fixture).unwrap(), "");
@@ -3329,8 +3295,6 @@ fn claude_code_plugin_5_a_missing_program_is_told_of_by_name_with_the_line_that_
 const BOTH_MISSING_PROGRAMS_ARE_TOLD_OF: &str = "estafette is not installed (missing: estafette estafette-bridge-claude); the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards. If the new session has no estafette tools, ask the user to type `/mcp reconnect plugin:estafette:estafette`, since Claude Code leaves a server alone for 15 minutes after it failed.\n";
 const A_MISSING_SERVER_PROGRAM_IS_TOLD_OF: &str = "estafette is not installed (missing: estafette); the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards. If the new session has no estafette tools, ask the user to type `/mcp reconnect plugin:estafette:estafette`, since Claude Code leaves a server alone for 15 minutes after it failed.\n";
 const THE_WAY_BACK: &str = "If the new session has no estafette tools, ask the user to type `/mcp reconnect plugin:estafette:estafette`, since Claude Code leaves a server alone for 15 minutes after it failed.";
-/// An older program whose server ended at once, as the plugin started it.
-const AN_OLDER_PROGRAM_THAT_ENDED_IS_TOLD_OF: &str = "estafette is installed but older than this plugin, which is made for a newer one; the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards. If the new session has no estafette tools, ask the user to type `/mcp reconnect plugin:estafette:estafette`, since Claude Code leaves a server alone for 15 minutes after it failed.\n";
 const A_MISSING_BRIDGE_IS_TOLD_OF: &str = "estafette is not installed (missing: estafette-bridge-claude); the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards.\n";
 
 /// Writes the arguments it was started with among the words of the hook that started it.
@@ -3347,6 +3311,7 @@ fn one_plugin_a_harness_16_a_session_without_a_messaging_socket_or_its_token_is_
         ESTAFETTE_THAT_TELLS_ITS_ARGUMENTS,
     )
     .unwrap();
+    install_program(&fixture, KEEPER_PROGRAM, KEEPER_THAT_TELLS_IT_WAS_ASKED).unwrap();
     install_program(
         &fixture,
         BRIDGE_PROGRAM,
@@ -3437,6 +3402,7 @@ fn one_plugin_a_harness_16_a_session_without_a_messaging_socket_still_gets_its_s
         ESTAFETTE_THAT_TELLS_ITS_ARGUMENTS,
     )
     .unwrap();
+    install_program(&fixture, KEEPER_PROGRAM, KEEPER_THAT_TELLS_IT_WAS_ASKED).unwrap();
 
     let ended = plugin_server(&fixture)
         .unwrap()
@@ -3446,9 +3412,16 @@ fn one_plugin_a_harness_16_a_session_without_a_messaging_socket_still_gets_its_s
 
     assert!(ended.status.success(), "{ended:?}");
     let home = fixture.root.join(common::HOME_DIRECTORY);
+    let keeper = installed_programs_of(&fixture)
+        .unwrap()
+        .join(KEEPER_PROGRAM);
     assert_eq!(
-        fs::read_to_string(home.join(ESTAFETTE_ARGUMENTS_FILE)).unwrap(),
-        "mcp\n"
+        fs::read_to_string(home.join(ESTAFETTE_ARGUMENTS_FILE))
+            .unwrap()
+            .lines()
+            .filter(|run| *run != "help mcp")
+            .collect::<Vec<_>>(),
+        [format!("mcp --keeper {}", keeper.display())]
     );
 }
 
@@ -3575,15 +3548,21 @@ struct PluginMachine {
     persons_variables: Vec<(&'static str, OsString)>,
 }
 
+/// Installs an `estafette` and a bridge that tell their arguments, with a keeper that nobody but the program may ask.
+fn install_programs_of_this_plugin(fixture: &Fixture) -> io::Result<()> {
+    install_program(
+        fixture,
+        ESTAFETTE_PROGRAM,
+        ESTAFETTE_THAT_TELLS_ITS_ARGUMENTS,
+    )?;
+    install_program(fixture, BRIDGE_PROGRAM, BRIDGE_THAT_TELLS_ITS_ARGUMENTS)?;
+    install_program(fixture, KEEPER_PROGRAM, KEEPER_THAT_TELLS_IT_WAS_ASKED)
+}
+
 impl PluginMachine {
     fn new() -> io::Result<Self> {
         let fixture = Fixture::new()?;
-        install_program(
-            &fixture,
-            ESTAFETTE_PROGRAM,
-            ESTAFETTE_THAT_TELLS_ITS_ARGUMENTS,
-        )?;
-        install_program(&fixture, BRIDGE_PROGRAM, BRIDGE_THAT_TELLS_ITS_ARGUMENTS)?;
+        install_programs_of_this_plugin(&fixture)?;
         install_program(&fixture, BOOT_MARK_PROGRAM, ClaudeCode::TELL_THE_BOOT_MARK)?;
         install_program(&fixture, "cat", ClaudeCode::TELL_THE_START_IN_A_STATUS_FILE)?;
         install_program(
@@ -3697,8 +3676,8 @@ impl PluginMachine {
         )
     }
 
-    /// The arguments the plugin gives `estafette` as Claude Code starts the session's server.
-    fn arguments_of_the_server_of(&self, session: &str) -> io::Result<String> {
+    /// How the session's server ends as Claude Code starts it, and the arguments that `estafette` was given for it.
+    fn start_of_the_server_of(&self, session: &str) -> io::Result<(Output, String)> {
         let arguments = self
             .fixture
             .root
@@ -3712,14 +3691,61 @@ impl PluginMachine {
             .running(&server)
             .current_dir(Self::working_directory_under(&self.fixture.root))
             .output_within(COMMAND_ENDS_WITHIN)?;
+        let given = fs::read_to_string(arguments)?
+            .split_inclusive('\n')
+            .filter(|run| *run != "help mcp\n")
+            .collect();
+        Ok((ended, given))
+    }
+
+    /// The arguments the plugin gives `estafette` as Claude Code starts the session's server, the keeper among them.
+    fn all_arguments_of_the_server_of(&self, session: &str) -> io::Result<String> {
+        let (ended, given) = self.start_of_the_server_of(session)?;
         if !ended.status.success() || !ended.stderr.is_empty() {
             return Err(io::Error::other(format!("the server failed: {ended:?}")));
         }
-        Ok(fs::read_to_string(arguments)?
-            .split_inclusive('\n')
-            .filter(|run| *run != "help mcp\n")
-            .collect())
+        Ok(given)
     }
+
+    /// What Claude Code has on standard error where the plugin starts no server for the session, and none where it starts one.
+    fn why_no_server_starts_for(&self, session: &str) -> io::Result<Option<String>> {
+        let (ended, given) = self.start_of_the_server_of(session)?;
+        Ok((!ended.status.success() && given.is_empty())
+            .then(|| String::from_utf8_lossy(&ended.stderr).into_owned()))
+    }
+
+    /// The arguments the plugin gives `estafette` as Claude Code starts the session's server, less the keeper beside it, which every start names.
+    fn arguments_of_the_server_of(&self, session: &str) -> io::Result<String> {
+        let given = self.all_arguments_of_the_server_of(session)?;
+        without_the_keeper(&given, &self.keeper())
+            .ok_or_else(|| io::Error::other(format!("the server was told of no keeper: {given:?}")))
+    }
+
+    /// Where the keeper stands beside the program, by the home directory that the person's environment names.
+    fn keeper(&self) -> PathBuf {
+        self.persons_variables
+            .iter()
+            .find(|(variable, _)| *variable == HOME)
+            .map_or_else(
+                || self.fixture.root.join(common::HOME_DIRECTORY),
+                |(_, home)| home.into(),
+            )
+            .join(INSTALLED_PROGRAMS_UNDER_HOME)
+            .join(KEEPER_PROGRAM)
+    }
+}
+
+/// The arguments of a server's start, each ended by one character, without the option that names the keeper right after the first of them, or none where they name no such keeper there.
+fn without_the_keeper(arguments: &str, keeper: &Path) -> Option<String> {
+    let after_the_command = arguments.strip_prefix("mcp")?;
+    let end_of_an_argument = after_the_command.chars().next()?;
+    let naming_the_keeper = format!(
+        "{end_of_an_argument}--keeper{end_of_an_argument}{}",
+        keeper.display()
+    );
+    after_the_command
+        .strip_prefix(&naming_the_keeper)
+        .map(|others| format!("mcp{others}"))
 }
 
 const SESSION: &str = "9beb6038-7a9b-4b63-bba5-36473adcbe54";
@@ -3738,25 +3764,337 @@ fn one_plugin_a_harness_18_a_resumed_session_has_its_server_started_under_the_na
     );
 }
 
+/// Each server is told of the keeper that stands beside its program, whatever the session was handed.
+#[test]
+fn the_program_keeps_no_identity_file_13_each_server_is_told_of_the_keeper_beside_its_program() {
+    for handed in all_that_a_session_may_be_handed() {
+        let mut machine = PluginMachine::new().unwrap();
+        let keeper = machine.keeper();
+        machine.persons_variables = handed;
+        machine.joined_as(SESSION, "anna").unwrap();
+
+        let words = [OTHER_SESSION, SESSION]
+            .map(|session| machine.all_arguments_of_the_server_of(session).unwrap());
+
+        assert_eq!(
+            words,
+            [
+                format!("mcp --keeper {}\n", keeper.display()),
+                format!("mcp --keeper {} --name anna\n", keeper.display()),
+            ],
+            "handed {} variables",
+            machine.persons_variables.len()
+        );
+    }
+}
+
+/// Every combination of a member's key and an invitation that a session is handed by its environment.
+fn all_that_a_session_may_be_handed() -> [Vec<(&'static str, OsString)>; 4] {
+    let a_key = (Variable::MemberKey.name(), OsString::from(member_key()));
+    let an_invitation = (INVITATION_VARIABLE, OsString::from(AN_INVITATION));
+    [
+        vec![],
+        vec![a_key.clone()],
+        vec![an_invitation.clone()],
+        vec![a_key, an_invitation],
+    ]
+}
+
+/// A program that takes no keeper, as every release that came without one, is told of by its age alone, whatever the session was handed, and by the key it ignores where one is handed to it.
+#[test]
+fn the_program_keeps_no_identity_file_13_a_program_that_takes_no_keeper_is_not_started_whatever_the_session_was_handed()
+ {
+    for (program, takes_a_handed_key) in [
+        (ESTAFETTE_0_1_0, false),
+        (ESTAFETTE_0_2_2, false),
+        (ESTAFETTE_0_4_0, false),
+        (ESTAFETTE_0_5_0, true),
+        (ESTAFETTE_THAT_FAILS, false),
+    ] {
+        for handed in all_that_a_session_may_be_handed() {
+            let mut machine = PluginMachine::new().unwrap();
+            install_program(&machine.fixture, ESTAFETTE_PROGRAM, program).unwrap();
+            machine.has_no(KEEPER_PROGRAM).unwrap();
+            let is_handed_a_key = handed
+                .iter()
+                .any(|(variable, _)| *variable == Variable::MemberKey.name());
+            machine.persons_variables = handed;
+            let told = if is_handed_a_key && !takes_a_handed_key {
+                A_PROGRAM_THAT_IGNORES_THE_KEY_IS_TOLD_OF
+            } else {
+                AN_OLDER_PROGRAM_IS_TOLD_OF
+            };
+
+            assert_eq!(
+                machine.why_no_server_starts_for(SESSION).unwrap(),
+                Some(told.to_owned()),
+                "{program}"
+            );
+            assert_eq!(
+                [NEW_SESSION, "resume", "fork"]
+                    .map(|source| { machine.told_at_the_start_of(OTHER_SESSION, source).unwrap() }),
+                [told; 3],
+                "{program}"
+            );
+        }
+    }
+}
+
+/// Answers as a keeper of the version given does, whose doctor prints one line, its own arguments and the member's key where it has one, and ends with the status given.
+fn keeper_of(version: &str, status_of_its_doctor: i32) -> String {
+    format!(
+        "#!/bin/sh\ncase \"$*\" in\n--version) echo 'estafette-keeper {version}' ;;\ndoctor) echo \"pass  the keeper's own $*${{ESTAFETTE_KEY:-}}\"; exit {status_of_its_doctor} ;;\nesac\n"
+    )
+}
+
+/// How the doctor's line on the keeper begins, with `ok` or `FAIL` before it.
+const KEEPER_CHECK: &str = "keeper of this version found";
+const WHAT_THE_KEEPERS_DOCTOR_PRINTS: &str = "pass  the keeper's own doctor\n";
+/// What a person is told to do where the keeper is not as it should be.
+const HOW_A_KEEPER_IS_INSTALLED: &str = "the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`; run it and open a new session, and if that has no estafette tools, type `/mcp reconnect plugin:estafette:estafette`, since Claude Code leaves a server alone for 15 minutes after it failed";
+
+/// What the doctor of the bridge says of the keeper and after its own report, where the programs stand as given and the variables hold what they do.
+fn told_by_the_doctor_of_the_keeper(
+    fixture: &Fixture,
+    handed: &[(&str, &str)],
+) -> io::Result<(Option<String>, String)> {
+    let told = fixture
+        .bridge()
+        .envs(handed.iter().copied())
+        .arg("doctor")
+        .output_within(COMMAND_ENDS_WITHIN)?;
+    let report = String::from_utf8_lossy(&told.stdout).into_owned();
+    let of_the_keeper = report
+        .lines()
+        .find(|line| line.contains(KEEPER_CHECK))
+        .map(str::to_owned);
+    let after_the_report = report
+        .split_once("dropped frames: ")
+        .and_then(|(_, last_line_on)| last_line_on.split_once('\n'))
+        .map_or_else(String::new, |(_, after)| after.to_owned());
+    Ok((of_the_keeper, after_the_report))
+}
+
+/// The doctor passes a keeper of its own version beside the first program that the plugin finds, in the home directory's place for installed programs and then along `PATH`, and goes on with that keeper's doctor, which gets no member's key.
+#[test]
+fn the_program_keeps_no_identity_file_10_the_doctor_passes_a_keeper_of_its_version_and_runs_its_doctor()
+ {
+    let own_version = env!("CARGO_PKG_VERSION");
+    let key = member_key();
+
+    for (version_at_home, version_on_the_search_path) in [
+        (Some(own_version), None),
+        (None, Some(own_version)),
+        (Some(own_version), Some("0.0.1")),
+    ] {
+        let fixture = Fixture::new().unwrap();
+        let on_the_search_path = fixture.root.join("programs-on-the-search-path");
+        fs::create_dir(&on_the_search_path).unwrap();
+        for (directory, version) in [
+            (installed_programs_of(&fixture).unwrap(), version_at_home),
+            (on_the_search_path.clone(), version_on_the_search_path),
+        ] {
+            if let Some(version) = version {
+                install_program_in(&directory, ESTAFETTE_PROGRAM, "#!/bin/sh\n").unwrap();
+                install_program_in(&directory, KEEPER_PROGRAM, &keeper_of(version, 0)).unwrap();
+            }
+        }
+        let search_path = format!("{SYSTEM_PROGRAMS_PATH}:{}", on_the_search_path.display());
+        let path = (Variable::SearchPath.name(), search_path.as_str());
+
+        for handed in [&[path][..], &[path, (Variable::MemberKey.name(), &key)]] {
+            assert_eq!(
+                told_by_the_doctor_of_the_keeper(&fixture, handed).unwrap(),
+                (
+                    Some(format!("ok    {KEEPER_CHECK}")),
+                    WHAT_THE_KEEPERS_DOCTOR_PRINTS.to_owned()
+                ),
+                "at home: {version_at_home:?}, on the search path: {version_on_the_search_path:?}, a key handed: {}",
+                handed.len() > 1
+            );
+        }
+    }
+}
+
+/// Where the keeper is not as the session needs it, the doctor says what is wrong and what to do, and goes on with the doctor of a keeper that runs.
+#[test]
+fn the_program_keeps_no_identity_file_10_the_doctor_fails_a_keeper_that_is_missing_mute_or_of_another_version()
+ {
+    let of_another_version = keeper_of("0.0.1", 0);
+    let of_no_version = keeper_of("", 0);
+    let a_program = "#!/bin/sh\n";
+    for (program, keeper, fault, prints) in [
+        (
+            None,
+            None,
+            "no estafette can be run in ~/.local/bin or in a directory of `PATH`",
+            "",
+        ),
+        (
+            Some(a_program),
+            None,
+            "no estafette-keeper can be run at @, beside estafette",
+            "",
+        ),
+        (
+            Some(a_program),
+            Some(of_no_version.as_str()),
+            "@ does not tell its version",
+            "",
+        ),
+        (
+            Some(a_program),
+            Some(of_another_version.as_str()),
+            concat!(
+                "@ is of version 0.0.1, and this program of ",
+                env!("CARGO_PKG_VERSION")
+            ),
+            WHAT_THE_KEEPERS_DOCTOR_PRINTS,
+        ),
+    ] {
+        let fixture = Fixture::new().unwrap();
+        for (name, script) in [(ESTAFETTE_PROGRAM, program), (KEEPER_PROGRAM, keeper)] {
+            if let Some(script) = script {
+                install_program(&fixture, name, script).unwrap();
+            }
+        }
+        let place = installed_programs_of(&fixture)
+            .unwrap()
+            .join(KEEPER_PROGRAM);
+        let fault = fault.replace('@', &place.display().to_string());
+
+        assert_eq!(
+            told_by_the_doctor_of_the_keeper(&fixture, &[]).unwrap(),
+            (
+                Some(format!(
+                    "FAIL  {KEEPER_CHECK}: {fault}; {HOW_A_KEEPER_IS_INSTALLED}"
+                )),
+                prints.to_owned()
+            )
+        );
+    }
+}
+
+/// The doctor says nothing of a keeper that is missing where a key and an invitation are both handed, and fails it where either is not, or holds blanks alone.
+#[test]
+fn the_program_keeps_no_identity_file_10_the_doctor_misses_no_keeper_beside_a_handed_key_and_network()
+ {
+    let fixture = Fixture::new().unwrap();
+    install_program(&fixture, ESTAFETTE_PROGRAM, "#!/bin/sh\n").unwrap();
+    let key = member_key();
+
+    for (key, invitation, is_missed) in [
+        (key.as_str(), AN_INVITATION, false),
+        (key.as_str(), " ", true),
+        ("", AN_INVITATION, true),
+    ] {
+        let handed = [
+            (Variable::MemberKey.name(), key),
+            (INVITATION_VARIABLE, invitation),
+        ];
+        let (of_the_keeper, after_the_report) =
+            told_by_the_doctor_of_the_keeper(&fixture, &handed).unwrap();
+
+        assert_eq!(
+            (of_the_keeper.is_some(), after_the_report.as_str()),
+            (is_missed, ""),
+            "invitation: {invitation:?}"
+        );
+    }
+}
+
+/// A session that is handed both its key and its network has its server started without a keeper where none can be run, and hears nothing of that; blanks alone hand over neither.
+#[test]
+fn the_program_keeps_no_identity_file_13_a_session_handed_key_and_network_starts_without_a_keeper_and_none_handed_less_does()
+ {
+    let key = member_key();
+    for (key, invitation, cannot_start_without_a_keeper) in [
+        (key.as_str(), AN_INVITATION, false),
+        (key.as_str(), "", true),
+        (key.as_str(), " \n", true),
+        ("", AN_INVITATION, true),
+        (" \n", AN_INVITATION, true),
+    ] {
+        let mut machine = PluginMachine::new().unwrap();
+        machine.has_no(KEEPER_PROGRAM).unwrap();
+        machine.persons_variables = vec![
+            (Variable::MemberKey.name(), key.into()),
+            (INVITATION_VARIABLE, invitation.into()),
+        ];
+        let told = cannot_start_without_a_keeper.then(|| machine.told_of_the_missing_keeper());
+        let handed = format!("key: {}, invitation: {invitation:?}", key.trim().len());
+
+        assert_eq!(
+            [NEW_SESSION, "resume", "fork"]
+                .map(|source| machine.told_at_the_start_of(SESSION, source).unwrap()),
+            std::array::from_fn(|_| told.clone().unwrap_or_default()),
+            "{handed}"
+        );
+        if cannot_start_without_a_keeper {
+            assert_eq!(
+                machine.why_no_server_starts_for(SESSION).unwrap(),
+                told,
+                "{handed}"
+            );
+        } else {
+            machine.joined_as(SESSION, "anna").unwrap();
+            assert_eq!(
+                machine.all_arguments_of_the_server_of(SESSION).unwrap(),
+                "mcp --name anna\n",
+                "{handed}"
+            );
+        }
+    }
+}
+
+/// Leaves in the place of the keeper what cannot be run.
+type LeavesNoKeeper = fn(&Path) -> io::Result<()>;
+
+/// Where no keeper can be run beside the program, the session is told so at each start as it is of an older program, and no server starts.
+#[test]
+fn the_program_keeps_no_identity_file_13_a_keeper_that_cannot_be_run_is_told_of_as_an_older_program_is()
+ {
+    let ways_to_lack_it: [LeavesNoKeeper; 3] = [
+        |keeper| fs::remove_file(keeper),
+        |keeper| fs::set_permissions(keeper, fs::Permissions::from_mode(PRIVATE_FILE_MODE)),
+        |keeper| fs::remove_file(keeper).and_then(|()| fs::create_dir(keeper)),
+    ];
+    for leaves_no_keeper in ways_to_lack_it {
+        let machine = PluginMachine::new().unwrap();
+        leaves_no_keeper(&machine.keeper()).unwrap();
+        let told = machine.told_of_the_missing_keeper();
+
+        assert_eq!(
+            [NEW_SESSION, "resume", "fork"]
+                .map(|source| machine.told_at_the_start_of(SESSION, source).unwrap()),
+            std::array::from_fn(|_| told.clone())
+        );
+        assert_eq!(
+            machine.why_no_server_starts_for(SESSION).unwrap(),
+            Some(told)
+        );
+    }
+}
+
 /// The variable that names the directory the cards are kept in.
-const CARDS_DIRECTORY: &str = "ESTAFETTE_CARDS_DIR";
+const CARDS_DIRECTORY: &str = Variable::CardsDirectory.name();
 
 /// Two members of one machine that joined one after the other as `CARD`, each by a card of its own.
 fn two_members_that_joined_under_one_name(
     fixture: &mut Fixture,
 ) -> Result<[common::Member; 2], Box<dyn std::error::Error>> {
-    fixture.run_estafette_successfully(&["network", "create", NETWORK])?;
+    fixture.type_to_the_keeper(&["network", "create", NETWORK])?;
     let [cards, other_cards] = ["cards", "other-cards"].map(|name| fixture.root.join(name));
     let card_of = |cards: &Path, name: &str| cards.join(NETWORK).join(name).with_extension("yaml");
 
     fixture.variables = vec![(CARDS_DIRECTORY, cards.clone().into())];
-    fixture.run_estafette_successfully(&["create-card", NETWORK, CARD])?;
-    let first = fixture.spawn_claimed_member(NETWORK, CARD)?;
+    fixture.type_to_the_keeper(&["create", CARD])?;
+    let first = fixture.spawn_claimed_member(CARD)?;
 
     fixture.variables = vec![(CARDS_DIRECTORY, other_cards.clone().into())];
-    fixture.run_estafette_successfully(&["create-card", NETWORK, CARD])?;
+    fixture.type_to_the_keeper(&["create", CARD])?;
     fs::copy(card_of(&cards, CARD), card_of(&other_cards, OTHER_CARD))?;
-    let second = fixture.spawn_claimed_member(NETWORK, CARD)?;
+    let second = fixture.spawn_claimed_member(CARD)?;
     Ok([first, second])
 }
 
@@ -3802,10 +4140,9 @@ fn one_plugin_a_harness_18_the_name_kept_is_the_one_asked_for_whatever_the_other
 #[test]
 fn one_plugin_a_harness_18_a_join_that_failed_keeps_no_name_and_leaves_the_one_kept_before() {
     let machine = PluginMachine::new().unwrap();
-    let refusal = r#"{"code":"name_in_use","message":"eva is in use by another session here."}"#;
 
     machine
-        .joined(SESSION, r#"{"name":"eva"}"#, refusal)
+        .joined(SESSION, r#"{"name":"eva"}"#, &answer_of_a_name_in_use())
         .unwrap();
     assert_eq!(
         machine.arguments_of_the_server_of(SESSION).unwrap(),
@@ -3814,12 +4151,17 @@ fn one_plugin_a_harness_18_a_join_that_failed_keeps_no_name_and_leaves_the_one_k
 
     machine.joined_as(SESSION, "anna").unwrap();
     machine
-        .joined(SESSION, r#"{"name":"eva"}"#, refusal)
+        .joined(SESSION, r#"{"name":"eva"}"#, &answer_of_a_name_in_use())
         .unwrap();
     assert_eq!(
         machine.arguments_of_the_server_of(SESSION).unwrap(),
         "mcp --name anna\n"
     );
+}
+
+/// What estafette answers a join under a name that another session has.
+fn answer_of_a_name_in_use() -> String {
+    json!({ "code": "name_in_use", "message": NAME_IN_USE }).to_string()
 }
 
 const CLEARED_SESSION: &str = "bb02506b-7850-4464-b9b7-f573277b88cf";
@@ -3906,8 +4248,8 @@ fn one_plugin_a_harness_18_a_refused_join_tells_the_agent_nothing_of_answering()
     let machine = PluginMachine::new().unwrap();
 
     let told = [
-        r#"{"code":"name_in_use","message":"eva is in use by another session here."}"#,
-        r#"{"code":"name_unknown","message":"No card here has the name eva. If you were given eva and it is new, call `join` again with `new: true`, which makes its card."}"#,
+        &answer_of_a_name_in_use(),
+        r#"{"code":"name_unknown","message":"No member named `eva` is kept. If eva was a member before, tell your user, and do not join as eva. If the name is new, call `join` again with `new: true`."}"#,
     ]
     .map(|refusal| machine.joined(SESSION, r#"{"name":"eva"}"#, refusal).unwrap());
 
@@ -3969,26 +4311,19 @@ fn claude_code_plugin_5_a_session_with_an_older_program_is_told_that_it_is_older
     let machine = PluginMachine::new().unwrap();
     machine.joined_as(SESSION, "anna").unwrap();
     install_program(&machine.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_2_2).unwrap();
+    machine.why_no_server_starts_for(OTHER_SESSION).unwrap();
 
-    let beside_the_named_server = machine
-        .switched((SESSION, "resume"), (OTHER_SESSION, "resume"))
-        .unwrap();
-    machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
-    let beside_an_unnamed_server = machine
-        .switched((OTHER_SESSION, "resume"), (SESSION, "resume"))
-        .unwrap();
+    let told = [(SESSION, OTHER_SESSION), (OTHER_SESSION, SESSION)].map(|(left, entered)| {
+        machine
+            .switched((left, "resume"), (entered, "resume"))
+            .unwrap()
+    });
 
-    assert_eq!(
-        [beside_the_named_server, beside_an_unnamed_server],
-        [
-            AN_OLDER_PROGRAM_IS_TOLD_OF,
-            AN_OLDER_PROGRAM_THAT_ENDED_IS_TOLD_OF
-        ]
-    );
+    assert_eq!(told, [AN_OLDER_PROGRAM_IS_TOLD_OF; 2]);
 }
 
 #[test]
-fn claude_code_plugin_5_a_session_with_no_program_installed_hears_at_a_resume_and_a_compaction_only_what_a_new_one_does()
+fn claude_code_plugin_5_a_session_with_no_program_installed_hears_at_a_resume_and_a_compaction_what_a_new_one_does()
  {
     let machine = PluginMachine::new().unwrap();
     machine.joined_as(SESSION, "anna").unwrap();
@@ -4014,11 +4349,7 @@ fn claude_code_plugin_5_a_session_with_no_program_installed_hears_at_a_resume_an
             beside_an_unnamed_server,
             after_a_compaction
         ],
-        [
-            what_a_new_session_hears.clone(),
-            what_a_new_session_hears,
-            String::new()
-        ]
+        std::array::from_fn(|_| what_a_new_session_hears.clone())
     );
 }
 
@@ -4314,14 +4645,30 @@ enum Programs {
     WithoutHandedKeys,
     WithoutTheCard,
     WithoutTheBridge,
+    WithoutTheKeeper,
     Absent,
 }
 
-const INSTALLATIONS: [Programs; 5] = [
+impl Programs {
+    /// Whether the plugin starts no server beside them, unless a session was handed both its key and its network.
+    const fn start_no_server(self) -> bool {
+        match self {
+            Self::Older
+            | Self::WithoutHandedKeys
+            | Self::WithoutTheCard
+            | Self::WithoutTheKeeper
+            | Self::Absent => true,
+            Self::OfThisPlugin | Self::WithoutTheBridge => false,
+        }
+    }
+}
+
+const INSTALLATIONS: [Programs; 6] = [
     Programs::OfThisPlugin,
     Programs::Older,
     Programs::WithoutTheCard,
     Programs::WithoutTheBridge,
+    Programs::WithoutTheKeeper,
     Programs::Absent,
 ];
 
@@ -4392,17 +4739,6 @@ const ANOTHERS_NAME: &str = "ben";
 const SESSION_BEFORE: &str = "0c1d2e3f-5a6b-4c7d-8e9f-a0b1c2d3e4f5";
 
 impl Situation {
-    /// Whether a key is handed at the moment to a program that knows of none.
-    const fn has_a_handed_key_ignored(self) -> bool {
-        matches!(
-            (self.programs, self.name),
-            (
-                Programs::Older | Programs::WithoutHandedKeys,
-                KeptName::KeptByACardFileAndAKeyAtHand
-            )
-        )
-    }
-
     /// Why Claude Code and the plugin never meet in this combination, where they never do.
     const fn why_it_cannot_happen(self) -> Option<&'static str> {
         match (self.moment, self.programs, self.server, self.name) {
@@ -4418,15 +4754,22 @@ impl Situation {
                 | KeptName::KeptByACardFileAndAKeyAtHand,
             ) => Some("a new session has no name yet"),
             (Moment::StartsNew, _, Server::Anothers, _) => Some("its server is its own"),
-            (Moment::JoinAnswered | Moment::JoinRefused, Programs::Absent, _, _) => {
-                Some("without estafette there is no join")
-            }
+            (
+                Moment::JoinAnswered | Moment::JoinRefused,
+                Programs::Older
+                | Programs::WithoutHandedKeys
+                | Programs::WithoutTheCard
+                | Programs::WithoutTheKeeper
+                | Programs::Absent,
+                _,
+                _,
+            ) => Some("without a server there is no join"),
             _ => None,
         }
     }
 
     /// What the list has the session read in this combination.
-    fn told_by_the_list(self) -> String {
+    fn told_by_the_list(self, machine: &PluginMachine) -> String {
         let at_a_start = matches!(
             self.moment,
             Moment::StartsNew | Moment::Resumed | Moment::Forked
@@ -4435,35 +4778,19 @@ impl Situation {
             Socket::Withheld if at_a_start => one_line(&[TOLD_WHY_NONE_APPEARS]),
             Socket::Withheld | Socket::Given => String::new(),
         };
-        let loses_its_context = matches!(self.moment, Moment::Cleared | Moment::Compacted);
-        let of_an_ignored_key = if self.has_a_handed_key_ignored() {
-            A_PROGRAM_THAT_IGNORES_THE_KEY_IS_TOLD_OF
-        } else {
-            ""
-        };
+        let has_a_key_at_hand = matches!(self.name, KeptName::KeptByACardFileAndAKeyAtHand);
         match self.programs {
             Programs::OfThisPlugin => none_appears_at_a_start + &self.told_by_its_column(),
-            Programs::WithoutHandedKeys if at_a_start || loses_its_context => {
-                none_appears_at_a_start + of_an_ignored_key + &self.told_by_its_column()
-            }
-            Programs::WithoutTheCard if at_a_start => {
-                none_appears_at_a_start + AN_OLDER_PROGRAM_IS_TOLD_OF + &self.told_by_its_column()
-            }
-            Programs::WithoutHandedKeys | Programs::WithoutTheCard => self.told_by_its_column(),
-            Programs::Older
-                if (at_a_start || loses_its_context) && self.has_a_handed_key_ignored() =>
-            {
-                none_appears_at_a_start + of_an_ignored_key
-            }
-            Programs::Older
-                if matches!((self.moment, self.name), (Moment::Resumed, KeptName::Kept)) =>
-            {
-                none_appears_at_a_start + AN_OLDER_PROGRAM_THAT_ENDED_IS_TOLD_OF
-            }
-            Programs::Older if at_a_start => none_appears_at_a_start + AN_OLDER_PROGRAM_IS_TOLD_OF,
             Programs::WithoutTheBridge if at_a_start => A_MISSING_BRIDGE_IS_TOLD_OF.to_owned(),
-            Programs::Absent if at_a_start => BOTH_MISSING_PROGRAMS_ARE_TOLD_OF.to_owned(),
-            Programs::Older | Programs::WithoutTheBridge | Programs::Absent => String::new(),
+            Programs::WithoutTheBridge => String::new(),
+            Programs::Older | Programs::WithoutHandedKeys if has_a_key_at_hand => {
+                A_PROGRAM_THAT_IGNORES_THE_KEY_IS_TOLD_OF.to_owned()
+            }
+            Programs::Older
+            | Programs::WithoutHandedKeys
+            | Programs::WithoutTheCard
+            | Programs::WithoutTheKeeper
+            | Programs::Absent => machine.told_why_no_server_starts_beside(self.programs),
         }
     }
 
@@ -4507,9 +4834,6 @@ impl Situation {
             (_, _, _, Socket::Withheld) => Column::NoSocket,
             (_, _, _, Socket::Given) => Column::OwnServer,
         };
-        if self.has_a_handed_key_ignored() && column.asks_for_a_join() {
-            return String::new();
-        }
         let joined = !matches!(name, KeptName::Unkept);
         let another = told_of_a_server_that_speaks_as(spoken_as);
         let lost = [
@@ -4525,7 +4849,7 @@ impl Situation {
                 one_line(&[&told_of_a_conversation_of_another_key(OWN_NAME)])
             }
             (Moment::JoinAnswered, Column::ConversationOfACardFileAndAKeyAtHand) => {
-                beside_an_answered_join(&[&told_of_a_card_files_conversation(
+                beside_an_answered_join(&[&told_of_a_conversation_without_a_handed_key(
                     OWN_NAME,
                     Beside::AnothersServer,
                     None,
@@ -4536,7 +4860,9 @@ impl Situation {
                     Server::Anothers => Beside::AnothersServer,
                     Server::ItsOwn | Server::Unnamed => Beside::AServerThatMayJoin,
                 };
-                one_line(&[&told_of_a_card_files_conversation(OWN_NAME, beside, None)])
+                one_line(&[&told_of_a_conversation_without_a_handed_key(
+                    OWN_NAME, beside, None,
+                )])
             }
             (Moment::JoinAnswered, Column::AnothersServer) => {
                 beside_an_answered_join(&[another.trim_end()])
@@ -4581,26 +4907,11 @@ enum Column {
     OwnServer,
 }
 
-impl Column {
-    const fn asks_for_a_join(self) -> bool {
-        match self {
-            Self::ConversationOfACardFileAndAKeyAtHand
-            | Self::ConversationGoneOn
-            | Self::ServerWithoutAName => true,
-            Self::ConversationOfAnotherKey
-            | Self::AnothersServer
-            | Self::NoSocket
-            | Self::OwnServer => false,
-        }
-    }
-}
-
 impl PluginMachine {
     /// Leaves installed what the situation has of the programs.
     fn install(&self, programs: Programs) -> io::Result<()> {
-        let installed = installed_programs_of(&self.fixture)?;
         match programs {
-            Programs::OfThisPlugin => Ok(()),
+            Programs::OfThisPlugin => install_programs_of_this_plugin(&self.fixture),
             Programs::Older => install_program(&self.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_2_2),
             Programs::WithoutHandedKeys => {
                 install_program(&self.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_4_0)
@@ -4610,12 +4921,38 @@ impl PluginMachine {
                 ESTAFETTE_PROGRAM,
                 ESTAFETTE_THAT_TAKES_NO_CARD,
             ),
-            Programs::WithoutTheBridge => fs::remove_file(installed.join(BRIDGE_PROGRAM)),
+            Programs::WithoutTheBridge => self.has_no(BRIDGE_PROGRAM),
+            Programs::WithoutTheKeeper => self.has_no(KEEPER_PROGRAM),
             Programs::Absent => {
-                fs::remove_file(installed.join(ESTAFETTE_PROGRAM))?;
-                fs::remove_file(installed.join(BRIDGE_PROGRAM))
+                self.has_no(ESTAFETTE_PROGRAM)?;
+                self.has_no(BRIDGE_PROGRAM)
             }
         }
+    }
+
+    /// What a session without a handed key is told where the programs start no server, and nothing beside those that start one.
+    fn told_why_no_server_starts_beside(&self, programs: Programs) -> String {
+        match programs {
+            Programs::Older | Programs::WithoutHandedKeys | Programs::WithoutTheCard => {
+                AN_OLDER_PROGRAM_IS_TOLD_OF.to_owned()
+            }
+            Programs::WithoutTheKeeper => self.told_of_the_missing_keeper(),
+            Programs::Absent => BOTH_MISSING_PROGRAMS_ARE_TOLD_OF.to_owned(),
+            Programs::OfThisPlugin | Programs::WithoutTheBridge => String::new(),
+        }
+    }
+
+    /// What a session is told where no keeper can be run beside a program that asks for one.
+    fn told_of_the_missing_keeper(&self) -> String {
+        format!(
+            "no estafette-keeper can be run at {}, beside estafette; the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards. {THE_WAY_BACK}\n",
+            self.keeper().display()
+        )
+    }
+
+    /// Takes the program away from where the installer put it.
+    fn has_no(&self, program: &str) -> io::Result<()> {
+        fs::remove_file(installed_programs_of(&self.fixture)?.join(program))
     }
 
     /// A machine on which everything stands as the situation has it before its moment.
@@ -4646,6 +4983,9 @@ impl PluginMachine {
         }
         machine.has_a_messaging_socket = matches!(situation.socket, Socket::Given);
         machine.install(situation.programs)?;
+        if situation.programs.start_no_server() {
+            machine.why_no_server_starts_for(SESSION)?;
+        }
         Ok(machine)
     }
 
@@ -4662,11 +5002,9 @@ impl PluginMachine {
                 };
                 self.joined_as(SESSION, name)
             }
-            Moment::JoinRefused => self.joined(
-                SESSION,
-                r#"{"name":"eva"}"#,
-                r#"{"code":"name_in_use","message":"eva is in use by another session here."}"#,
-            ),
+            Moment::JoinRefused => {
+                self.joined(SESSION, r#"{"name":"eva"}"#, &answer_of_a_name_in_use())
+            }
             Moment::Cleared => self.switched((SESSION, "clear"), (CLEARED_SESSION, "clear")),
             Moment::Compacted => self.told_at_the_start_of(SESSION, "compact"),
         }
@@ -4694,7 +5032,7 @@ fn read_otherwise_than_the_list_says_in(
         }
         let machine = PluginMachine::in_the_situation(situation)?;
         let told = machine.told_on_reaching(situation)?;
-        if told != situation.told_by_the_list() {
+        if told != situation.told_by_the_list(&machine) {
             wrong.push(format!("{situation:?}: told {told:?}"));
         }
     }
@@ -4994,9 +5332,9 @@ fn one_plugin_a_harness_18_what_is_kept_of_a_claude_code_is_forgotten_once_that_
     assert_eq!(machine.files_of_claude_codes().unwrap(), remaining);
 }
 
-/// Names `--name` and `--card` when asked for `help mcp`, and writes each argument of a start, ended by a zero byte, into a file in the home directory.
+/// Names `--keeper`, `--name` and `--card` when asked for `help mcp`, and writes each argument of a start, ended by a zero byte, into a file in the home directory.
 const ESTAFETTE_THAT_TAKES_A_CARD: &str = r#"#!/bin/sh
-[ "$*" != "help mcp" ] || exec printf '      --name <NAME>\n          unless `ESTAFETTE_KEY` hands the key\n      --card <PATH>\n'
+[ "$*" != "help mcp" ] || exec printf '      --keeper <PATH>\n      --name <NAME>\n          unless `ESTAFETTE_KEY` hands the key\n      --card <PATH>\n'
 printf '%s\0' "$@" >"$HOME/estafette-arguments"
 "#;
 const ANNAS_CARD_PATH: &str = "/work/anna.card.md";
@@ -5056,15 +5394,15 @@ fn a_member_shows_a_card_1_a_resumed_session_has_its_server_started_with_the_car
     );
 }
 
-/// Names `--name` and `--cards-dir` when asked for `help mcp` and no `--card`, and writes its arguments as the one above does.
+/// Names `--name` and `--cards-dir` when asked for `help mcp` and no `--card`, and writes each argument of a start, ended by a zero byte, into a file in the home directory.
 const ESTAFETTE_THAT_TAKES_NO_CARD: &str = r#"#!/bin/sh
 [ "$*" != "help mcp" ] || exec printf '      --cards-dir <CARDS_DIR>\n      --name <NAME>\n          unless `ESTAFETTE_KEY` hands the key\n'
 printf '%s\0' "$@" >"$HOME/estafette-arguments"
 "#;
 
-/// A program whose help names `--cards-dir` and no `--card` gets no card.
+/// A name and a card stay kept beside a program whose help names `--cards-dir` and no `--card`, which is not started, and are given to a newer one.
 #[test]
-fn a_member_shows_a_card_1_a_program_without_the_card_option_is_started_as_before() {
+fn a_member_shows_a_card_1_what_is_kept_outlasts_a_program_without_the_card_option() {
     let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
     machine
         .joined_with_card(SESSION, "anna", ANNAS_CARD_PATH)
@@ -5075,10 +5413,21 @@ fn a_member_shows_a_card_1_a_program_without_the_card_option_is_started_as_befor
         ESTAFETTE_THAT_TAKES_NO_CARD,
     )
     .unwrap();
+    let beside_the_older_program = machine.why_no_server_starts_for(SESSION).unwrap();
+    install_program(
+        &machine.fixture,
+        ESTAFETTE_PROGRAM,
+        ESTAFETTE_THAT_TAKES_A_CARD,
+    )
+    .unwrap();
 
     assert_eq!(
+        beside_the_older_program.as_deref(),
+        Some(AN_OLDER_PROGRAM_IS_TOLD_OF)
+    );
+    assert_eq!(
         machine.words_of_the_server_of(SESSION).unwrap(),
-        server_words("anna", None)
+        server_words("anna", Some(ANNAS_CARD_PATH))
     );
 }
 
@@ -5515,10 +5864,10 @@ fn a_key_is_handed_in_point_1_a_session_handed_its_key_comes_back_with_the_card_
  {
     let mut fixture = Fixture::new().unwrap();
     fixture
-        .run_estafette_successfully(&["network", "create", NETWORK])
+        .type_to_the_keeper(&["network", "create", NETWORK])
         .unwrap();
     fixture.variables = vec![(Variable::MemberKey.name(), member_key().into())];
-    let mut member = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
+    let mut member = fixture.spawn_claimed_member(CARD).unwrap();
     let mut machine = PluginMachine::new().unwrap();
     let card = machine.standing_card(ANNAS_CARD_PATH).unwrap();
     let asked = json!({"name": CARD, "card": card});
@@ -5534,11 +5883,14 @@ fn a_key_is_handed_in_point_1_a_session_handed_its_key_comes_back_with_the_card_
     machine
         .joined(SESSION, &asked.to_string(), &linked.to_string())
         .unwrap();
-    machine.arguments_of_the_server_of(SESSION).unwrap();
+    machine.all_arguments_of_the_server_of(SESSION).unwrap();
 
     assert_eq!(
         lines_taken_from(&machine.fixture, PROGRAMS_GIVEN_THE_KEY_NOTE).unwrap(),
-        [format!("estafette mcp --name {CARD} --card {card}: same")],
+        [format!(
+            "estafette mcp --keeper {} --name {CARD} --card {card}: same",
+            machine.keeper().display()
+        )],
         "{linked}"
     );
     let kept = machine
@@ -5610,6 +5962,23 @@ fn a_member_shows_a_card_1_a_session_whose_server_lacks_the_kept_card_is_told_so
             TOLD_HOW_TO_ANSWER,
             &told_that_the_card_is_not_shown(&annas),
         ])
+    );
+}
+
+/// An answered `join` says that the kept card is not shown to a session with a handed key too, where the server was not given it.
+#[test]
+fn a_member_shows_a_card_1_a_session_with_a_handed_key_is_told_that_its_kept_card_is_not_shown() {
+    let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+    machine.hands_the_key(Some(SECRET_DIGITS));
+    machine.claude_code = ClaudeCode::AnotherProcess;
+    let annas = machine.standing_card(ANNAS_CARD_PATH).unwrap();
+    machine.joined_with_card(SESSION, "anna", &annas).unwrap();
+    machine.claude_code = ClaudeCode::ThisProcess;
+    machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
+
+    assert_eq!(
+        machine.joined_as(OTHER_SESSION, "anna").unwrap(),
+        beside_a_join_whose_card_is_not_shown(&annas)
     );
 }
 
@@ -5704,25 +6073,7 @@ fn a_member_shows_a_card_1_a_session_whose_server_has_the_card_is_not_told_that_
     );
 }
 
-/// A program that takes no card brings no word of one.
-#[test]
-fn a_member_shows_a_card_1_a_session_with_a_program_without_the_card_option_is_not_told_to_show_one()
- {
-    let (machine, _) =
-        PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD_PATH).unwrap();
-    install_program(
-        &machine.fixture,
-        ESTAFETTE_PROGRAM,
-        ESTAFETTE_THAT_TAKES_NO_CARD,
-    )
-    .unwrap();
-
-    let told = machine.joined_as(OTHER_SESSION, "anna").unwrap();
-
-    assert_eq!(told, beside_an_answered_join(&SHOWN_AND_ANSWERED));
-}
-
-/// A program without `--card` is an older one: each start says so, the table goes on, and its server keeps the name.
+/// A program without `--card` is an older one, and each start says so.
 #[test]
 fn a_member_shows_a_card_1_a_program_without_the_card_option_is_told_of_as_one_older_than_the_plugin()
  {
@@ -5739,10 +6090,6 @@ fn a_member_shows_a_card_1_a_program_without_the_card_option_is_told_of_as_one_o
         .map(|source| machine.told_at_the_start_of(OTHER_SESSION, source).unwrap());
 
     assert_eq!(at_each_start, [AN_OLDER_PROGRAM_IS_TOLD_OF; 3]);
-    assert_eq!(
-        machine.words_of_the_server_of(SESSION).unwrap(),
-        server_words("anna", None)
-    );
 }
 
 /// Without a messaging socket an answered `join` says nothing of the card.
@@ -6218,6 +6565,7 @@ fn claude_code_plugin_5_every_hook_that_asks_the_program_at_a_session_start_is_g
     machine.joined_as(SESSION, "anna").unwrap();
     let home = machine.fixture.root.join(common::HOME_DIRECTORY);
     let asked = home.join(ESTAFETTE_ARGUMENTS_FILE);
+    let noted = machine.server_file_of(machine.claude_code);
     let input = machine.fixture.root.join(HOOK_INPUT_FILE);
     let mut limits_of_the_asking_hooks = Vec::new();
 
@@ -6230,6 +6578,9 @@ fn claude_code_plugin_5_every_hook_that_asks_the_program_at_a_session_start_is_g
         fs::write(&input, format!(r#"{{"source":"{start}"}}"#)).unwrap();
         for mut hook in plugin_hooks(&machine.fixture, SESSION_START, start).unwrap() {
             fs::write(&asked, "").unwrap();
+            if noted.exists() {
+                fs::remove_file(&noted).unwrap();
+            }
             hook.command.envs(machine.variables_of(entered));
             hook.command = machine.claude_code.running(&hook.command);
             hook.command.stdin(fs::File::open(&input).unwrap());
@@ -6323,10 +6674,10 @@ fn session_from_what_it_is_handed_decision_3_a_session_whose_disk_cannot_be_writ
     let mut fixture = Fixture::new().unwrap();
     for arguments in [
         &["network", "create", NETWORK][..],
-        &["create-card", NETWORK, CARD],
-        &["create-card", NETWORK, OTHER_CARD],
+        &["create", CARD],
+        &["create", OTHER_CARD],
     ] {
-        fixture.run_estafette_successfully(arguments).unwrap();
+        fixture.type_to_the_keeper(arguments).unwrap();
     }
     let temporary_directory = fixture.root.join("temporary-directory-of-the-disk");
     fixture.variables = vec![("TMPDIR", temporary_directory.clone().into())];
@@ -6340,9 +6691,9 @@ fn session_from_what_it_is_handed_decision_3_a_session_whose_disk_cannot_be_writ
     )
     .unwrap();
     let written = lines_written_to(UnixListener::bind(&fixture.messaging_socket).unwrap());
-    let ana = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
+    let ana = fixture.spawn_claimed_member(CARD).unwrap();
     assert!(call_succeeded(&ana.claimed), "{}", ana.claimed);
-    let mut ben = fixture.spawn_claimed_member(NETWORK, OTHER_CARD).unwrap();
+    let mut ben = fixture.spawn_claimed_member(OTHER_CARD).unwrap();
     assert!(call_succeeded(&ben.claimed), "{}", ben.claimed);
     let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let _bridge = fixture.spawn_bridge().unwrap();
@@ -6442,15 +6793,16 @@ fn listen_in_place_of(socket: &Path) -> io::Result<mpsc::Receiver<io::Result<Str
 fn spec_3_12_step_3_the_bridge_and_the_doctor_take_a_socket_another_process_listens_on_for_no_server_of_the_session()
  {
     let fixture = Fixture::new().unwrap();
+    install_built_programs_of_a_server(&fixture).unwrap();
     for arguments in [
         &["network", "create", NETWORK][..],
-        &["create-card", NETWORK, CARD],
-        &["create-card", NETWORK, OTHER_CARD],
+        &["create", CARD],
+        &["create", OTHER_CARD],
     ] {
-        fixture.run_estafette_successfully(arguments).unwrap();
+        fixture.type_to_the_keeper(arguments).unwrap();
     }
     let shown = lines_written_to(UnixListener::bind(&fixture.messaging_socket).unwrap());
-    let mut ana = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
+    let mut ana = fixture.spawn_claimed_member(CARD).unwrap();
     let socket_of_ana = inbox_socket_of_the_only_member(&fixture).unwrap();
     let asked_of_another_process = listen_in_place_of(&socket_of_ana).unwrap();
     let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
@@ -6485,7 +6837,7 @@ fn spec_3_12_step_3_the_bridge_and_the_doctor_take_a_socket_another_process_list
         "{report}"
     );
 
-    let ben = fixture.spawn_claimed_member(NETWORK, OTHER_CARD).unwrap();
+    let ben = fixture.spawn_claimed_member(OTHER_CARD).unwrap();
     assert!(call_succeeded(&ben.claimed), "{}", ben.claimed);
     let started_sending = Instant::now();
     while ana
@@ -6541,16 +6893,15 @@ fn an_inbox_client_connected_by(traces: &Path) -> bool {
 /// The invitation to a network that names a host nobody runs, a card of it made in the cards directory.
 fn invitation_with_a_card_in(cards: &Path) -> io::Result<String> {
     let mut owner = Fixture::new()?;
-    owner.variables = vec![("ESTAFETTE_CARDS_DIR", cards.into())];
+    owner.variables = vec![(CARDS_DIRECTORY, cards.into())];
     for arguments in [
         &["network", "create", NETWORK][..],
         &["network", "prepare-host", NETWORK, DOMAIN_LEADING_NOWHERE],
-        &["create-card", NETWORK, CARD],
+        &["create", CARD],
     ] {
-        owner.run_estafette_successfully(arguments)?;
+        owner.type_to_the_keeper(arguments)?;
     }
-    let shown = owner.run_estafette(&["network", "show-invitation", NETWORK])?;
-    String::from_utf8(shown.stdout).map_err(io::Error::other)
+    owner.type_to_the_keeper(&["network", "show-invitation", NETWORK])
 }
 
 #[test]
@@ -6572,14 +6923,15 @@ fn session_from_what_it_is_handed_decision_3_an_invited_session_is_served_where_
         let invitation = invitation_with_a_card_in(&cards).unwrap();
         fixture.variables = vec![
             (INVITATION_VARIABLE, invitation.into()),
-            ("ESTAFETTE_CARDS_DIR", cards.into()),
+            (CARDS_DIRECTORY, cards.into()),
         ];
         let directories = directories_beneath.map(|beneath| fixture.root.join(beneath));
         let _disk = KeptFromWriting::at_mode(mode, directories.into()).unwrap();
+        install_built_programs_of_a_server(&fixture).unwrap();
         let _messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
         let data_home_of_the_server = fixture.root.join("data-of-the-server");
         let member = fixture
-            .spawn_claimed_member_with_data_home(NETWORK, CARD, &data_home_of_the_server)
+            .spawn_claimed_member_with_data_home(CARD, &data_home_of_the_server)
             .unwrap();
         assert!(call_succeeded(&member.claimed), "{}", member.claimed);
         let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
@@ -6601,7 +6953,14 @@ fn session_from_what_it_is_handed_decision_3_an_invited_session_is_served_where_
             .arg("doctor")
             .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
-        assert_eq!(doctor.status.code(), Some(0), "mode {mode:o}: {doctor:?}");
+        let checks_of_the_bridge = String::from_utf8_lossy(&doctor.stdout)
+            .lines()
+            .filter(|line| line.starts_with("ok"))
+            .count();
+        assert_eq!(
+            checks_of_the_bridge, DOCTOR_CHECK_COUNT,
+            "mode {mode:o}: {doctor:?}"
+        );
     }
 }
 
@@ -6610,6 +6969,8 @@ const LOCAL_NETWORK: &str = "local";
 const BENS_NAME: &str = "ben";
 const PEERS_TOOL: &str = "peers";
 const NOT_JOINED_CODE: &str = "not_joined";
+/// How the program tells a member that nobody keeps its key.
+const ANOTHER_MEMBER_NEXT_TIME: &str = "You will be another member after a restart.";
 /// How the program words a join at a server's start that was refused.
 const REFUSED_AT_THE_START: &str = "was started to join as";
 
@@ -6629,7 +6990,7 @@ fn told_of_a_conversation_of_another_key(name: &str) -> String {
 }
 
 impl PluginMachine {
-    /// A machine whose plugin starts the built program, in a network without a host that stands already.
+    /// A machine whose plugin starts the built program and names it the built keeper, in a network without a host that stands already.
     fn with_the_built_program() -> io::Result<Self> {
         let mut machine = Self::new()?;
         install_program(
@@ -6637,9 +6998,10 @@ impl PluginMachine {
             ESTAFETTE_PROGRAM,
             &program_that_tells_its_words(&Fixture::binary_path()),
         )?;
+        install_built_program(&machine.fixture, KEEPER_PROGRAM)?;
         machine
             .fixture
-            .run_estafette_successfully(&["network", "create", LOCAL_NETWORK])?;
+            .type_to_the_keeper(&["network", "create", LOCAL_NETWORK])?;
         machine.hands_the_key(None);
         Ok(machine)
     }
@@ -6654,10 +7016,21 @@ impl PluginMachine {
             .collect();
     }
 
-    /// A key that the program has just made.
+    /// A key that the program has just made, the program's own words being the failure where it made none.
     fn made_key(&self) -> io::Result<String> {
-        let made = self.fixture.run_estafette(&["make-key"])?;
-        Ok(String::from_utf8_lossy(&made.stdout).trim().to_owned())
+        let made = self
+            .fixture
+            .program(Fixture::binary_path())
+            .arg("make-key")
+            .output_within(COMMAND_ENDS_WITHIN)?;
+        if made.status.success() {
+            Ok(String::from_utf8_lossy(&made.stdout).trim().to_owned())
+        } else {
+            Err(io::Error::other(format!(
+                "make-key failed: {}",
+                String::from_utf8_lossy(&made.stderr)
+            )))
+        }
     }
 
     /// Starts the session's server as the plugin does, to be spoken to.
@@ -6687,10 +7060,14 @@ impl PluginMachine {
         })
     }
 
-    /// The words the program was last started with.
+    /// The words the program was last started with, less the keeper beside it, which every start names.
     fn words_the_program_was_last_given(&self) -> io::Result<Vec<String>> {
         let home = self.fixture.root.join(common::HOME_DIRECTORY);
-        Ok(fs::read_to_string(home.join(ESTAFETTE_ARGUMENTS_FILE))?
+        let given = fs::read_to_string(home.join(ESTAFETTE_ARGUMENTS_FILE))?;
+        Ok(without_the_keeper(&given, &self.keeper())
+            .ok_or_else(|| {
+                io::Error::other(format!("the server was told of no keeper: {given:?}"))
+            })?
             .split_terminator('\0')
             .map(str::to_owned)
             .collect())
@@ -6720,15 +7097,15 @@ fn assert_taken_up_as_nobody(seen: &TakenUp, told: &str) {
     assert_eq!(seen.told, one_line(&[told]));
 }
 
-/// Which server stands beside a session that is told of the card file's conversation.
+/// Which server stands beside a session that is told of a conversation without a handed key.
 #[derive(Clone, Copy)]
 enum Beside {
     AServerThatMayJoin,
     AnothersServer,
 }
 
-/// What a session is told whose conversation joined by its card file, where Claude Code was started with a key.
-fn told_of_a_card_files_conversation(
+/// What a session is told whose conversation joined by a key that `ESTAFETTE_KEY` did not hand over, where Claude Code was started with a key there.
+fn told_of_a_conversation_without_a_handed_key(
     name: &str,
     beside: Beside,
     card_path: Option<&str>,
@@ -6742,7 +7119,7 @@ fn told_of_a_card_files_conversation(
     let with_the_card =
         card_path.map_or_else(String::new, |path| format!(" and the card `{path}`"));
     format!(
-        "This conversation was `{name}`, by the key of its card, and this Claude Code was started with a key in `ESTAFETTE_KEY`; {first_a_reconnect}call `join` with the name `{name}`{with_the_card} only if the user or your own records say that this key is `{name}`'s; else do not call `join` or `send` here, and ask the user to start it without that variable."
+        "This conversation was `{name}`, by a key that did not come from `ESTAFETTE_KEY`, and this Claude Code was started with a key there; {first_a_reconnect}call `join` with the name `{name}`{with_the_card} only if the user or your own records say that this key is `{name}`'s; else do not call `join` or `send` here, and ask the user to start it without that variable."
     )
 }
 
@@ -6753,7 +7130,7 @@ fn one_plugin_a_harness_18a_a_conversation_of_bens_card_file_taken_up_with_annas
     let mut machine = PluginMachine::with_the_built_program().unwrap();
     machine
         .fixture
-        .run_estafette_successfully(&["create-card", LOCAL_NETWORK, BENS_NAME])
+        .type_to_the_keeper(&["create", BENS_NAME])
         .unwrap();
     machine.joins(SESSION, &json!({"name": BENS_NAME})).unwrap();
     let annas_key = machine.made_key().unwrap();
@@ -6762,7 +7139,52 @@ fn one_plugin_a_harness_18a_a_conversation_of_bens_card_file_taken_up_with_annas
 
     assert_taken_up_as_nobody(
         &machine.taken_up(SESSION).unwrap(),
-        &told_of_a_card_files_conversation(BENS_NAME, Beside::AServerThatMayJoin, None),
+        &told_of_a_conversation_without_a_handed_key(BENS_NAME, Beside::AServerThatMayJoin, None),
+    );
+}
+
+/// A member of the invitation in the fixture's variables, which names no keeper to its server.
+fn member_handed_its_network_alone(
+    fixture: &Fixture,
+) -> Result<Member, Box<dyn std::error::Error>> {
+    Member::over(fixture.program(Fixture::binary_path()).arg("mcp"))
+}
+
+/// A member of one run alone had no card and no keeper, and is told of neither: the program made it beside an invitation where nothing could be written, and the plugin kept its name as any other.
+#[test]
+fn one_plugin_a_harness_18a_a_conversation_whose_key_was_made_for_its_run_alone_is_told_of_no_card()
+{
+    let mut fixture = Fixture::new().unwrap();
+    let invitation = invitation_with_a_card_in(&fixture.root.join("cards")).unwrap();
+    fixture.variables = vec![(INVITATION_VARIABLE, invitation.into())];
+    let _disk = KeptFromWriting::at_mode(
+        READ_SEARCH_ONLY_DIRECTORY_MODE,
+        vec![fixture.root.join(common::CONFIG_HOME)],
+    )
+    .unwrap();
+    let mut member = member_handed_its_network_alone(&fixture).unwrap();
+    let asked = json!({"name": CARD});
+    let answer = member.call("join", &asked).unwrap();
+    assert!(
+        answer["note"]
+            .to_string()
+            .contains(ANOTHER_MEMBER_NEXT_TIME),
+        "{answer}"
+    );
+    let mut machine = PluginMachine::new().unwrap();
+    machine
+        .joined(SESSION, &asked.to_string(), &answer.to_string())
+        .unwrap();
+
+    machine.hands_the_key(Some(&member_key()));
+
+    assert_eq!(
+        machine.told_at_the_start_of(SESSION, "resume").unwrap(),
+        one_line(&[&told_of_a_conversation_without_a_handed_key(
+            CARD,
+            Beside::AServerThatMayJoin,
+            None
+        )])
     );
 }
 
@@ -6773,7 +7195,7 @@ fn one_plugin_a_harness_18a_a_conversation_of_bens_card_file_taken_up_with_blank
     let mut machine = PluginMachine::with_the_built_program().unwrap();
     machine
         .fixture
-        .run_estafette_successfully(&["create-card", LOCAL_NETWORK, BENS_NAME])
+        .type_to_the_keeper(&["create", BENS_NAME])
         .unwrap();
     machine.joins(SESSION, &json!({"name": BENS_NAME})).unwrap();
 
@@ -6827,7 +7249,7 @@ fn one_plugin_a_harness_18a_a_name_and_a_card_that_the_plugin_of_0_4_0_kept_come
     let machine = PluginMachine::with_the_built_program().unwrap();
     machine
         .fixture
-        .run_estafette_successfully(&["create-card", LOCAL_NETWORK, BENS_NAME])
+        .type_to_the_keeper(&["create", BENS_NAME])
         .unwrap();
     let card = machine.standing_card(BENS_CARD_PATH).unwrap();
     let names = machine.plugin_data().join("names");
@@ -6990,7 +7412,7 @@ fn one_plugin_a_harness_18a_without_a_digest_of_a_handed_key_no_name_goes_to_it(
         (false, String::new()),
         (
             true,
-            one_line(&[&told_of_a_card_files_conversation(
+            one_line(&[&told_of_a_conversation_without_a_handed_key(
                 ANNAS_NAME,
                 Beside::AServerThatMayJoin,
                 None,
@@ -7079,7 +7501,11 @@ fn one_plugin_a_harness_18a_a_card_files_conversation_taken_up_with_its_members_
 
     assert_taken_up_as_nobody(
         &machine.taken_up(SESSION).unwrap(),
-        &told_of_a_card_files_conversation(ANNAS_NAME, Beside::AServerThatMayJoin, Some(&card)),
+        &told_of_a_conversation_without_a_handed_key(
+            ANNAS_NAME,
+            Beside::AServerThatMayJoin,
+            Some(&card),
+        ),
     );
     machine
         .joins(SESSION, &json!({"name": ANNAS_NAME, "card": card}))
@@ -7103,7 +7529,8 @@ fn one_plugin_a_harness_18a_a_card_files_conversation_is_told_the_card_that_stan
             .unwrap();
         machine.joined_as(OTHER_SESSION, BENS_NAME).unwrap();
         machine.hands_the_key(Some(&member_key()));
-        let naming = |beside| told_of_a_card_files_conversation(ANNAS_NAME, beside, Some(&annas));
+        let naming =
+            |beside| told_of_a_conversation_without_a_handed_key(ANNAS_NAME, beside, Some(&annas));
 
         assert_eq!(
             machine.told_at_the_start_of(SESSION, "compact").unwrap(),
@@ -7120,26 +7547,19 @@ fn one_plugin_a_harness_18a_a_card_files_conversation_is_told_the_card_that_stan
         );
     }
     let without_a_card =
-        told_of_a_card_files_conversation(ANNAS_NAME, Beside::AServerThatMayJoin, None);
-    for (program, file_stands) in [
-        (ESTAFETTE_THAT_TAKES_A_CARD, false),
-        (ESTAFETTE_THAT_TAKES_NO_CARD, true),
-    ] {
-        let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
-        let annas = machine.standing_card(ANNAS_CARD_PATH).unwrap();
-        machine
-            .joined_with_card(SESSION, ANNAS_NAME, &annas)
-            .unwrap();
-        if !file_stands {
-            fs::remove_file(&annas).unwrap();
-        }
-        install_program(&machine.fixture, ESTAFETTE_PROGRAM, program).unwrap();
-        machine.hands_the_key(Some(&member_key()));
+        told_of_a_conversation_without_a_handed_key(ANNAS_NAME, Beside::AServerThatMayJoin, None);
+    let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+    let annas = machine.standing_card(ANNAS_CARD_PATH).unwrap();
+    machine
+        .joined_with_card(SESSION, ANNAS_NAME, &annas)
+        .unwrap();
+    fs::remove_file(&annas).unwrap();
+    machine.hands_the_key(Some(&member_key()));
 
-        let told = machine.told_at_the_start_of(SESSION, "resume").unwrap();
-
-        assert!(told.ends_with(&one_line(&[&without_a_card])), "{told}");
-    }
+    assert_eq!(
+        machine.told_at_the_start_of(SESSION, "resume").unwrap(),
+        one_line(&[&without_a_card])
+    );
 }
 
 /// The fields by which Claude Code names a subagent in a hook's input.
@@ -7264,7 +7684,7 @@ fn one_plugin_a_harness_21_no_hook_says_keeps_or_starts_anything_for_a_subagent(
             done(
                 &one_line(&TOLD_AT_A_COMPACTION_BESIDE_ITS_OWN_SERVER),
                 false,
-                true,
+                false,
             ),
         ),
         (
@@ -7277,7 +7697,7 @@ fn one_plugin_a_harness_21_no_hook_says_keeps_or_starts_anything_for_a_subagent(
             SESSION,
             (TOOL_SUCCEEDED, JOIN_TOOL),
             joining_anew.as_str(),
-            done(&beside_an_answered_join(&SHOWN_AND_ANSWERED), true, true),
+            done(&beside_an_answered_join(&SHOWN_AND_ANSWERED), true, false),
         ),
     ];
 
@@ -7521,6 +7941,162 @@ fn one_plugin_a_harness_21_a_resume_beside_a_server_that_was_given_no_name_is_to
     }
 }
 
+/// Where no server starts, a resumed member's session is told why at once and nothing else, whether the plugin has noted yet that none runs or not.
+#[test]
+fn one_plugin_a_harness_21_a_resume_waits_for_no_server_where_none_starts() {
+    for programs in [Programs::WithoutTheCard, Programs::WithoutTheKeeper] {
+        for is_noted in [false, true] {
+            let mut machine = PluginMachine::new().unwrap();
+            machine.claude_code = ClaudeCode::AnotherProcess;
+            machine.joined_as(SESSION, "anna").unwrap();
+            machine.claude_code = ClaudeCode::ThisProcess;
+            machine.has_a_messaging_socket = false;
+            machine.install(programs).unwrap();
+            if is_noted {
+                machine.why_no_server_starts_for(SESSION).unwrap();
+            }
+            let why = machine.told_why_no_server_starts_beside(programs);
+
+            assert_eq!(
+                told_and_pauses_as_the_session_is_resumed(
+                    &mut machine,
+                    ServerStarts::BeforeTheHook
+                )
+                .unwrap(),
+                (why, 0),
+                "{programs:?}, noted: {is_noted}"
+            );
+        }
+    }
+}
+
+/// The programs beside which the plugin starts no server, each lacking something else.
+const PROGRAMS_THAT_START_NO_SERVER: [Programs; 5] = [
+    Programs::Older,
+    Programs::WithoutHandedKeys,
+    Programs::WithoutTheCard,
+    Programs::WithoutTheKeeper,
+    Programs::Absent,
+];
+
+impl PluginMachine {
+    /// What is told inside one Claude Code, which anna's session began in, at a start, as that session goes on in another, as it is forked, after its compaction and after its clear.
+    fn told_from_a_start_to_a_clear(&self) -> io::Result<[String; 5]> {
+        Ok([
+            self.told_at_the_start_of(OTHER_SESSION, NEW_SESSION)?,
+            self.switched((SESSION, "resume"), (OTHER_SESSION, "resume"))?,
+            self.switched((SESSION, "resume"), (FOURTH_SESSION, "fork"))?,
+            self.told_at_the_start_of(SESSION, "compact")?,
+            self.switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))?,
+        ])
+    }
+}
+
+/// Once the programs came that a refused server lacked, no server runs yet: the session is told nothing at any moment until the server is started anew, and from then on as beside any server.
+#[test]
+fn one_plugin_a_harness_21_once_the_programs_came_a_session_is_told_nothing_until_a_reconnect() {
+    for lacking in PROGRAMS_THAT_START_NO_SERVER {
+        for socket in SOCKETS {
+            let mut machine = PluginMachine::new().unwrap();
+            machine.has_a_messaging_socket = matches!(socket, Socket::Given);
+            machine.joined_as(SESSION, "anna").unwrap();
+            machine.install(lacking).unwrap();
+            machine.why_no_server_starts_for(SESSION).unwrap().unwrap();
+            machine.install(Programs::OfThisPlugin).unwrap();
+
+            let before_a_reconnect = machine.told_from_a_start_to_a_clear().unwrap();
+            machine.arguments_of_the_server_of(CLEARED_SESSION).unwrap();
+            let after_it = machine
+                .told_at_the_start_of(CLEARED_SESSION, "compact")
+                .unwrap();
+
+            assert_eq!(
+                before_a_reconnect,
+                [const { String::new() }; 5],
+                "{lacking:?} {socket:?}"
+            );
+            assert_eq!(
+                after_it,
+                match socket {
+                    Socket::Given => one_line(&TOLD_AT_A_COMPACTION_BESIDE_ITS_OWN_SERVER),
+                    Socket::Withheld => one_line(&[
+                        TOLD_WHAT_A_COMPACTION_LOST,
+                        TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES,
+                    ]),
+                },
+                "{lacking:?} {socket:?}"
+            );
+        }
+    }
+}
+
+/// A server that runs goes before what lies on the disk: where the programs there would start none, each start says so, and the session is told all else as before, but beside a missing `estafette`.
+#[test]
+fn one_plugin_a_harness_21_a_running_server_goes_before_programs_that_would_start_none() {
+    for lacking in PROGRAMS_THAT_START_NO_SERVER {
+        for socket in SOCKETS {
+            let mut machine = PluginMachine::new().unwrap();
+            machine.has_a_messaging_socket = matches!(socket, Socket::Given);
+            machine.joined_as(SESSION, "anna").unwrap();
+            machine.install(lacking).unwrap();
+            let why = machine.told_why_no_server_starts_beside(lacking);
+            let (none_appears, after_a_compaction, after_a_clear) = match socket {
+                Socket::Given => (
+                    String::new(),
+                    one_line(&TOLD_AT_A_COMPACTION_BESIDE_ITS_OWN_SERVER),
+                    one_line(&SHOWN_AND_ANSWERED),
+                ),
+                Socket::Withheld => (
+                    one_line(&[TOLD_WHY_NONE_APPEARS]),
+                    one_line(&[
+                        TOLD_WHAT_A_COMPACTION_LOST,
+                        TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES,
+                    ]),
+                    one_line(&[TOLD_WHY_NONE_APPEARS, TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES]),
+                ),
+            };
+            let of_annas_server = told_of_a_server_that_speaks_as("anna");
+
+            assert_eq!(
+                machine.told_from_a_start_to_a_clear().unwrap(),
+                if matches!(lacking, Programs::Absent) {
+                    [why.clone(), why.clone(), why, String::new(), String::new()]
+                } else {
+                    [
+                        format!("{none_appears}{why}"),
+                        format!("{none_appears}{why}{of_annas_server}"),
+                        format!("{none_appears}{why}{of_annas_server}"),
+                        after_a_compaction,
+                        after_a_clear,
+                    ]
+                },
+                "{lacking:?} {socket:?}"
+            );
+        }
+    }
+}
+
+/// A `join` that a running server answers is told as before, the sentence on the kept card with it, though the programs on the disk would start none, but beside a missing `estafette`.
+#[test]
+fn one_plugin_a_harness_21_a_join_on_a_running_server_is_told_as_before_whatever_the_disk_holds() {
+    for lacking in PROGRAMS_THAT_START_NO_SERVER {
+        let (machine, annas) =
+            PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD_PATH)
+                .unwrap();
+        machine.install(lacking).unwrap();
+
+        assert_eq!(
+            machine.joined_as(OTHER_SESSION, "anna").unwrap(),
+            if matches!(lacking, Programs::Absent) {
+                String::new()
+            } else {
+                beside_a_join_whose_card_is_not_shown(&annas)
+            },
+            "{lacking:?}"
+        );
+    }
+}
+
 #[test]
 fn one_plugin_a_harness_21_a_resume_of_a_session_with_no_kept_name_waits_for_no_server() {
     let machine = PluginMachine::new().unwrap();
@@ -7539,35 +8115,26 @@ fn one_plugin_a_harness_21_a_resume_of_a_session_with_no_kept_name_waits_for_no_
     );
 }
 
-/// Each moment, beside each server and socket, of a conversation that is handed a key beside a program of 0.4.0.
+/// Each moment that comes without a server, whichever ran before and with a socket or none, of a conversation that is handed a key beside a program of 0.4.0.
 #[test]
 fn one_plugin_a_harness_21_beside_a_program_that_ignores_the_handed_key_a_session_is_asked_to_join_nowhere()
  {
+    let of_a_card_file = KeptName::KeptByACardFileAndAKeyAtHand;
     let moments = [
-        Moment::StartsNew,
-        Moment::Resumed,
-        Moment::Forked,
-        Moment::JoinAnswered,
-        Moment::JoinRefused,
-        Moment::Cleared,
-        Moment::Compacted,
+        (Moment::StartsNew, KeptName::Unkept),
+        (Moment::Resumed, of_a_card_file),
+        (Moment::Forked, of_a_card_file),
+        (Moment::Cleared, of_a_card_file),
+        (Moment::Compacted, of_a_card_file),
     ];
-    let situations = moments.into_iter().flat_map(|moment| {
+    let situations = moments.into_iter().flat_map(|(moment, name)| {
         SERVERS.into_iter().flat_map(move |server| {
             SOCKETS.into_iter().map(move |socket| Situation {
                 moment,
                 programs: Programs::WithoutHandedKeys,
                 server,
                 socket,
-                name: match moment {
-                    Moment::StartsNew => KeptName::Unkept,
-                    Moment::Resumed
-                    | Moment::Forked
-                    | Moment::JoinAnswered
-                    | Moment::JoinRefused
-                    | Moment::Cleared
-                    | Moment::Compacted => KeptName::KeptByACardFileAndAKeyAtHand,
-                },
+                name,
             })
         })
     });
@@ -7591,25 +8158,60 @@ fn one_plugin_a_harness_21_a_handed_key_that_the_program_ignores_is_told_of_and_
         .unwrap();
     machine.claude_code = ClaudeCode::ThisProcess;
     install_program(&machine.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_4_0).unwrap();
-    machine.arguments_of_the_server_of(FOURTH_SESSION).unwrap();
+    machine.why_no_server_starts_for(FOURTH_SESSION).unwrap();
 
     let told = [
         machine.told_at_the_start_of(OTHER_SESSION, NEW_SESSION),
         machine.told_at_the_start_of(CLEARED_SESSION, "fork"),
         machine.told_at_the_start_of(SESSION, "resume"),
-        machine.joined_as(FOURTH_SESSION, ANNAS_NAME),
     ]
     .map(Result::unwrap);
 
-    assert_eq!(
-        told,
-        [
-            A_PROGRAM_THAT_IGNORES_THE_KEY_IS_TOLD_OF.to_owned(),
-            A_PROGRAM_THAT_IGNORES_THE_KEY_IS_TOLD_OF.to_owned(),
-            A_PROGRAM_THAT_IGNORES_THE_KEY_IS_TOLD_OF.to_owned(),
-            beside_an_answered_join(&SHOWN_AND_ANSWERED),
-        ]
-    );
+    assert_eq!(told, [A_PROGRAM_THAT_IGNORES_THE_KEY_IS_TOLD_OF; 3]);
+}
+
+/// Adds its arguments to a file in the home directory, a line a start, and says there whether it has the variable that hands a key.
+const ESTAFETTE_THAT_TELLS_WHETHER_A_KEY_CAME: &str = r#"#!/bin/sh
+[ "$*" != "help mcp" ] || exec printf '      --keeper <PATH>\n          unless `ESTAFETTE_KEY` hands the key\n'
+printf '%s\n' "$*${ESTAFETTE_KEY+ with a key}" >>"$HOME/estafette-arguments"
+"#;
+
+/// Blanks alone in the variable hand over no key: a program that would ignore one is told of by its age alone, and a server is given no variable.
+#[test]
+fn a_key_is_handed_in_point_1_blanks_alone_are_no_key_that_a_program_could_ignore() {
+    for blanks in ["", " ", " \n\t"] {
+        let mut machine = PluginMachine::new().unwrap();
+        machine.joined_as(SESSION, ANNAS_NAME).unwrap();
+        machine.hands_the_key(Some(blanks));
+        install_program(&machine.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_4_0).unwrap();
+
+        assert_eq!(
+            machine
+                .why_no_server_starts_for(SESSION)
+                .unwrap()
+                .as_deref(),
+            Some(AN_OLDER_PROGRAM_IS_TOLD_OF),
+            "{blanks:?}"
+        );
+        assert_eq!(
+            [NEW_SESSION, "resume", "fork", "compact"]
+                .map(|source| machine.told_at_the_start_of(SESSION, source).unwrap()),
+            [AN_OLDER_PROGRAM_IS_TOLD_OF; 4],
+            "{blanks:?}"
+        );
+
+        install_program(
+            &machine.fixture,
+            ESTAFETTE_PROGRAM,
+            ESTAFETTE_THAT_TELLS_WHETHER_A_KEY_CAME,
+        )
+        .unwrap();
+        assert_eq!(
+            machine.arguments_of_the_server_of(SESSION).unwrap(),
+            "mcp --name anna\n",
+            "{blanks:?}"
+        );
+    }
 }
 
 /// The help of the program built beside this plugin names the variable that hands a key.
@@ -7669,9 +8271,9 @@ fn one_plugin_a_harness_21_a_resume_waits_for_its_own_server_beside_the_note_of_
     }
 }
 
-/// A server that would join by a card of the kept name, where the program ignores the handed key, is given no name; after a clear and a compaction the session is told again why it is not to join.
+/// Where the program ignores the handed key, no server that would join by a card of the kept name is started; after a clear and a compaction the session is told again why it is not to join.
 #[test]
-fn one_plugin_a_harness_21_beside_an_ignored_key_the_server_gets_no_name_and_the_session_is_told_again_after_it_lost_its_context()
+fn one_plugin_a_harness_21_beside_an_ignored_key_no_server_starts_and_the_session_is_told_again_after_it_lost_its_context()
  {
     let mut machine = PluginMachine::new().unwrap();
     machine.hands_the_key(Some(SECRET_DIGITS));
@@ -7679,8 +8281,11 @@ fn one_plugin_a_harness_21_beside_an_ignored_key_the_server_gets_no_name_and_the
     install_program(&machine.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_4_0).unwrap();
 
     assert_eq!(
-        machine.arguments_of_the_server_of(SESSION).unwrap(),
-        "mcp\n"
+        machine
+            .why_no_server_starts_for(SESSION)
+            .unwrap()
+            .as_deref(),
+        Some(A_PROGRAM_THAT_IGNORES_THE_KEY_IS_TOLD_OF)
     );
     assert_eq!(
         [
@@ -7691,37 +8296,6 @@ fn one_plugin_a_harness_21_beside_an_ignored_key_the_server_gets_no_name_and_the
         [
             A_PROGRAM_THAT_IGNORES_THE_KEY_IS_TOLD_OF,
             A_PROGRAM_THAT_IGNORES_THE_KEY_IS_TOLD_OF,
-        ]
-    );
-}
-
-/// A card sentence that an ignored key kept back is said at the session's next join on a program that takes the key.
-#[test]
-fn a_member_shows_a_card_1_a_session_not_told_of_its_card_beside_an_ignored_key_is_told_once_the_program_takes_it()
- {
-    let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
-    machine.hands_the_key(Some(SECRET_DIGITS));
-    machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
-    machine.claude_code = ClaudeCode::AnotherProcess;
-    let annas = machine.standing_card(ANNAS_CARD_PATH).unwrap();
-    machine.joined_with_card(SESSION, "anna", &annas).unwrap();
-    machine.claude_code = ClaudeCode::ThisProcess;
-
-    install_program(&machine.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_4_0).unwrap();
-    let beside_the_ignored_key = machine.joined_as(OTHER_SESSION, "anna").unwrap();
-    install_program(
-        &machine.fixture,
-        ESTAFETTE_PROGRAM,
-        ESTAFETTE_THAT_TAKES_A_CARD,
-    )
-    .unwrap();
-    let once_the_key_is_taken = machine.joined_as(OTHER_SESSION, "anna").unwrap();
-
-    assert_eq!(
-        [beside_the_ignored_key, once_the_key_is_taken],
-        [
-            beside_an_answered_join(&SHOWN_AND_ANSWERED),
-            beside_a_join_whose_card_is_not_shown(&annas)
         ]
     );
 }

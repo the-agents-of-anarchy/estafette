@@ -17,8 +17,15 @@ const PIDS_OF_A_PROGRAM_AND_ITS_CHILD = /^(\d+) (\d+)\n$/;
 const SENT_AT = Date.UTC(2026, 11, 27, 12, 3, 4);
 /** What a shell script does that stands for a program: all that the stand-in for estafette does. */
 export const DOES_AS_THE_STAND_IN = `'${STAND_IN_ESTAFETTE}' "$@"`;
-/** The help of a program that is older than handed keys. */
-export const HELP_THAT_NAMES_NO_KEY = "echo '      --name <NAME>'";
+/** The help of a program that is older than handed keys and than keepers. */
+export const HELP_OF_AN_OLDER_PROGRAM = "echo '      --name <NAME>'";
+const STAND_IN_KEEPER = '[ "$*" = doctor ] || exit 3\necho "cards: ok"';
+
+/** Puts a shell script in the place of whatever stands at a path. */
+export async function putScript(path: string, script: string): Promise<void> {
+  await writeFile(`${path}.new`, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  await rename(`${path}.new`, path);
+}
 
 /** What the tool `join` answered a call. */
 export type JoinAnswer = { readonly answer: string; readonly isError: boolean };
@@ -102,6 +109,16 @@ export class StandInServer {
   }
 }
 
+/** The lines of `/estafette` that are the extension's own, where the messages of a server are shown and none is left out. */
+export function linesOfTheExtension({ home }: Scene, { pid }: StandInServer): string[] {
+  return [
+    `program: estafette 0.2.1, at ${home}/.local/bin/estafette`,
+    `server: runs as process ${pid}`,
+    "messages: shown as they arrive",
+    "left out: 0 by the limits (at most 10 a minute from one sender are shown, and no text twice within 30 seconds)",
+  ];
+}
+
 /** A person's machine in a scratch directory, whose clock and whose waits the test moves. */
 export class Scene {
   pi = new StandInPi();
@@ -111,6 +128,8 @@ export class Scene {
   onPause: () => void = () => {};
   #now = 0;
   readonly #patiences: AbortController[] = [];
+  /** How long the extension gave to each thing it has waited for, in the order it asked. */
+  readonly patiencesInMs: number[] = [];
   readonly #looks = new Set<() => Promise<void>>();
   readonly #underWay = new Set<() => Promise<void>>();
   readonly #left: StandInPi[] = [];
@@ -138,7 +157,8 @@ export class Scene {
           this.#looks.delete(act);
         };
       },
-      giveUpAfter: () => {
+      giveUpAfter: (milliseconds) => {
+        this.patiencesInMs.push(milliseconds);
         const patience = new AbortController();
         this.#patiences.push(patience);
         return patience.signal;
@@ -147,7 +167,7 @@ export class Scene {
     };
   }
 
-  /** Sets up a machine, with the stand-in for estafette where the installer puts the program unless told otherwise, with further variables in pi's environment, and with a tree of processes of its own where that is wanted. */
+  /** Sets up a machine, with the stand-ins for estafette and its keeper where the installer puts the programs unless told otherwise, with further variables in pi's environment, and with a tree of processes of its own where that is wanted. */
   static async of(
     test: TestContext,
     {
@@ -160,6 +180,7 @@ export class Scene {
     const home = await mkdtemp("/tmp/estafette-pi-");
     await mkdir(`${home}/${installedIn}`, { recursive: true });
     await symlink(STAND_IN_ESTAFETTE, `${home}/${installedIn}/estafette`);
+    await putScript(`${home}/${installedIn}/estafette-keeper`, STAND_IN_KEEPER);
     const scene = new Scene(home, showsProcessesAsFiles ? { ...machine, processTree: `${home}/proc` } : machine, variables);
     test.after(() => scene.#end());
     return scene;
@@ -254,9 +275,12 @@ export class Scene {
 
   /** Has the machine's estafette, where the installer puts it, do what a shell script says, and another when asked for help. */
   async estafetteDoes(script: string, onHelp = DOES_AS_THE_STAND_IN): Promise<void> {
-    const program = `${this.home}/.local/bin/estafette`;
-    await writeFile(`${program}.new`, `#!/bin/sh\nif [ "$1" = help ]; then ${onHelp}; exit; fi\n${script}\n`, { mode: 0o755 });
-    await rename(`${program}.new`, program);
+    await putScript(`${this.home}/.local/bin/estafette`, `if [ "$1" = help ]; then ${onHelp}; exit; fi\n${script}`);
+  }
+
+  /** Has the keeper beside that estafette do what a shell script says. */
+  async keeperDoes(script: string): Promise<void> {
+    await putScript(`${this.home}/.local/bin/estafette-keeper`, script);
   }
 
   /** Has the machine's `ps` do what a shell script says, which finds the true one at `/bin/ps`. */
@@ -271,7 +295,7 @@ export class Scene {
   }
 
   /** Has a program of the machine leave a child that keeps its output open and then go on as a shell script says, and gives the wait for the process id of the program. */
-  async leavesAChild(program: "ps" | "estafette", then: string): Promise<() => Promise<number>> {
+  async leavesAChild(program: "ps" | "estafette" | "estafette-keeper", then: string): Promise<() => Promise<number>> {
     const directory = await mkdtemp("/tmp/estafette-pi-");
     this.#endings.push({ of: directory, end: () => rm(directory, { recursive: true }) });
     const answer = `${directory}/answer`;
@@ -288,7 +312,8 @@ export class Scene {
       },
     });
     const script = `cat "${answer}" & echo "$$ $!" > "${directory}/pids"; ${then}`;
-    await (program === "ps" ? this.psDoes(script) : this.estafetteDoes(script));
+    const has = { ps: () => this.psDoes(script), estafette: () => this.estafetteDoes(script), "estafette-keeper": () => this.keeperDoes(script) };
+    await has[program]();
     return async () => (await until(EVENT_WITHIN_MS, `the extension runs \`${program}\``, pids))[0]!;
   }
 

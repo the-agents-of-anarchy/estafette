@@ -4,8 +4,8 @@ import { test } from "node:test";
 
 import { BEFORE_THE_DIGITS } from "./key-text.ts";
 import { RealHome } from "./real-home.ts";
-import { commandOf } from "./real-pi.ts";
-import { TOLD_OF_ANOTHER_KEY, toldOfACardFilesConversation } from "./told-of-a-key.ts";
+import { commandOf, STARTED_WITH_THE_KEEPER } from "./real-pi.ts";
+import { TOLD_OF_ANOTHER_KEY, toldOfAConversationWithoutAHandedKey } from "./told-of-a-key.ts";
 
 const JOIN = "mcp__estafette__join";
 const PEERS = "mcp__estafette__peers";
@@ -39,7 +39,7 @@ async function wantTakenUpAsNobody(home: RealHome, told: string): Promise<void> 
 
   assert.match(whoIsHere, /not_joined/);
   assert.doesNotMatch(whoIsHere, REFUSED_AT_THE_START);
-  assert.match(await commandOf(await pi.server()), / mcp$/);
+  assert.match(await commandOf(await pi.server()), new RegExp(`${STARTED_WITH_THE_KEEPER}$`));
   assert.ok(isTold(home, told), `the model was not told: ${told}`);
 }
 
@@ -48,7 +48,7 @@ test("ben's conversation by his card file, taken up in a pi with anna's key, joi
   await joinAs(home, "ben", { new: true });
   const annasKey = (await home.estafette("make-key")).trim();
 
-  await wantTakenUpAsNobody(home.withVariables({ ESTAFETTE_KEY: annasKey }), toldOfACardFilesConversation("ben"));
+  await wantTakenUpAsNobody(home.withVariables({ ESTAFETTE_KEY: annasKey }), toldOfAConversationWithoutAHandedKey("ben"));
 });
 
 test("anna's conversation by her card file, taken up in a pi with her key, is hers again by name and card once she joins as told", async (t) => {
@@ -60,14 +60,14 @@ test("anna's conversation by her card file, taken up in a pi with her key, is he
   const withHerKey = home.withVariables({ ESTAFETTE_KEY: BEFORE_THE_DIGITS + digits });
   const resumed = withHerKey.startPi("--continue");
   assert.match(await resumed.call(PEERS, {}), /not_joined/);
-  assert.ok(isTold(home, toldOfACardFilesConversation("anna", card)), "the model was not told how to join as anna");
+  assert.ok(isTold(home, toldOfAConversationWithoutAHandedKey("anna", card)), "the model was not told how to join as anna");
 
   assert.match(await resumed.call(JOIN, { name: "anna", card }), /^{"joined":"anna"[,}]/);
   await resumed.end();
   const again = withHerKey.startPi("--continue");
 
   assert.match(await again.call(PEERS, {}), /^{"you":"anna"[,}]/);
-  assert.match(await commandOf(await again.server()), new RegExp(` mcp --name anna --card ${card}$`));
+  assert.match(await commandOf(await again.server()), new RegExp(`${STARTED_WITH_THE_KEEPER} --name anna --card ${card}$`));
   assert.ok(!isToldOfAnotherKey(home), "the model was told that the conversation was of another key");
 });
 
@@ -88,7 +88,7 @@ test("ben's conversation by a handed key, taken up in a pi with that key, has hi
   const pi = withBensKey.startPi("--continue");
 
   assert.match(await pi.call(PEERS, {}), BEN_IS_HERE);
-  assert.match(await commandOf(await pi.server()), new RegExp(` mcp --name ben --card ${card}$`));
+  assert.match(await commandOf(await pi.server()), new RegExp(`${STARTED_WITH_THE_KEEPER} --name ben --card ${card}$`));
   assert.ok(!isToldOfAnotherKey(home), "the model was told that the conversation was of another key");
 });
 
@@ -99,5 +99,5 @@ test("a name that pi's extension of 0.4.0 kept, taken up without a handed key, c
   const pi = home.startPi("--continue");
 
   assert.match(await pi.call(PEERS, {}), BEN_IS_HERE);
-  assert.match(await commandOf(await pi.server()), / mcp --name ben$/);
+  assert.match(await commandOf(await pi.server()), new RegExp(`${STARTED_WITH_THE_KEEPER} --name ben$`));
 });

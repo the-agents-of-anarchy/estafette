@@ -17,6 +17,8 @@ mod scratch_removal;
 mod this_process_directory;
 
 const BRIDGE: &str = env!("CARGO_BIN_EXE_estafette-bridge-claude");
+/// Where a system keeps the programs of its own, so that a test finds none of estafette's that the person's machine has.
+const SYSTEM_PROGRAMS_PATH: &str = "/usr/bin:/bin";
 const SHIPPED_PLUGIN_HOOKS: &str = include_str!("../plugin/hooks/hooks.json");
 const SHIPPED_MARKETPLACE: &str = include_str!("../../../.claude-plugin/marketplace.json");
 const PLUGIN: &str = "estafette@estafette";
@@ -88,7 +90,7 @@ impl Session {
     fn hook_line(&self) -> io::Result<String> {
         let output = Command::new(BRIDGE)
             .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("PATH", SYSTEM_PROGRAMS_PATH)
             .env("HOME", &self.root)
             .env("CLAUDE_CONFIG_DIR", self.config())
             .current_dir(self.project())

@@ -17,7 +17,7 @@ const EVERY_DIRECTORY_ON_THE_WAY_TO_THE_CARDS: [&str; 5] = [
     ".local/share",
     DEFAULT_DATA,
     DEFAULT_CARDS,
-    DEFAULT_CARDS_OF_LOCAL,
+    CARDS_OF_LOCAL_FROM_HOME,
 ];
 /// The data directory, from the home.
 const DEFAULT_DATA: &str = ".local/share/estafette";
@@ -25,8 +25,6 @@ const DEFAULT_DATA: &str = ".local/share/estafette";
 const DATA_HOME: &str = "XDG_DATA_HOME";
 /// The directory of the cards of every network, from the home.
 const DEFAULT_CARDS: &str = ".local/share/estafette/cards";
-/// The cards directory of the network `local`, from the home.
-const DEFAULT_CARDS_OF_LOCAL: &str = ".local/share/estafette/cards/local";
 /// The cards directory of a home whose cards stand apart from its data, from the home.
 const CARDS_APART: &str = "apart/cards";
 
@@ -38,7 +36,7 @@ impl Home {
 
     /// The directory of the cards of the network `local`.
     fn cards_directory(&self) -> PathBuf {
-        self.root.join(DEFAULT_CARDS_OF_LOCAL)
+        self.root.join(CARDS_OF_LOCAL_FROM_HOME)
     }
 }
 
@@ -57,7 +55,7 @@ enum InTheWay {
     /// One above the cards that the user may enter and not write in.
     Unwritable(PathBuf),
     /// The one the cause names.
-    TheOneNamed,
+    ClosedItself(PathBuf),
 }
 
 /// What a person does about cards kept away, by the directory in the way.
@@ -70,27 +68,32 @@ fn act_for(in_the_way: &InTheWay) -> String {
             "let the user of this session write in {}",
             unwritable.display()
         ),
-        InTheWay::TheOneNamed => {
-            "make that directory if it is missing, and open it to the user of this session alone"
-                .to_owned()
-        }
+        InTheWay::ClosedItself(directory) => format!(
+            "open {} to the user of this session alone",
+            directory.display()
+        ),
     };
     format!("{act}; or give the cards another directory through ESTAFETTE_CARDS_DIR")
 }
 
 /// The error `join` answers with for a name that no card here has, where cards can be made.
-fn no_card_named(name: &str) -> Value {
+fn no_member_named(name: &str) -> Value {
     json!({
         "code": "name_unknown",
-        "message": no_card_has(name)
+        "message": no_member_is_kept_as(name)
     })
 }
 
+/// How `join` tells of a member that the disk keeps it from, by the cause and what a person does about it.
+fn kept_from_a_member_named(name: &str, cause: &str, in_the_way: &InTheWay) -> String {
+    told_of_no_member(name, &format!("{cause}; {}", act_for(in_the_way)))
+}
+
 /// The error `join` answers with where the cause keeps the cards out of reach.
-fn not_found_for(cause: &str, in_the_way: &InTheWay) -> Value {
+fn not_found_for(name: &str, cause: &str, in_the_way: &InTheWay) -> Value {
     json!({
         "code": "name_unknown",
-        "message": format!("{cause}; {}", act_for(in_the_way))
+        "message": kept_from_a_member_named(name, cause, in_the_way)
     })
 }
 
@@ -113,7 +116,7 @@ fn runs_without_its_debug_trace_and_says_so_in_one_line_decision_3() {
     home.create_network_told_by_its_card(LOCAL);
     let data = home.data_directory();
     let home = home.with_unwritable(data);
-    let mut session = home.start_session("session", &[DEBUG]);
+    let mut session = home.start_session_beside_the_keeper("session", &[DEBUG]);
 
     session.shake_hands();
 
@@ -132,12 +135,12 @@ fn has_every_other_command_end_without_its_debug_trace_as_before_decision_3() {
     let traces = data.join("traces");
     let home = home.with_unwritable(data);
 
-    for arguments in [
-        &["show-peers"][..],
-        &["tail", LOCAL],
-        &["test-send", LOCAL, LOCAL, "hello"],
+    for (command, words) in [
+        ("show-peers", &[][..]),
+        ("tail", &[]),
+        ("test-send", &[LOCAL, "hello"]),
     ] {
-        let refused = home.run(arguments);
+        let refused = home.run_beside_the_keeper(command, words);
 
         assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
         assert_eq!(
@@ -147,6 +150,15 @@ fn has_every_other_command_end_without_its_debug_trace_as_before_decision_3() {
                 traces.display()
             )
         );
+    }
+}
+
+impl Home {
+    /// This home, whose every command from here on is given the runtime directory.
+    fn with_runtime_directory_at(mut self, directory: &Path) -> Self {
+        let directory = directory.to_str().unwrap().to_owned();
+        self.variables.push(("XDG_RUNTIME_DIR", directory));
+        self
     }
 }
 
@@ -165,25 +177,22 @@ fn assert_refused_for_an_unsafe_trace_directory(
     change(&refused_directory);
     let refused_directory = refused_directory.components().collect::<PathBuf>();
 
-    for command in ["mcp", "doctor"] {
-        let refused = home.run(&[command]);
-
-        assert_eq!(
-            refused.status.code(),
-            Some(FAILURE_CODE),
-            "{command}: {refused:?}"
-        );
-        assert!(refused.stdout.is_empty(), "{command}: {refused:?}");
-        assert_eq!(
-            String::from_utf8(refused.stderr).unwrap(),
-            format!(
-                "cannot create the trace directory {path}: {path} already exists and is {found}; it must be a directory of yours with no access for group or other{act}\n",
-                path = refused_directory.display(),
-                act = act(&refused_directory)
-            ),
-            "{command}"
-        );
-    }
+    let refusal = format!(
+        "cannot create the trace directory {path}: {path} already exists and is {found}; it must be a directory of yours with no access for group or other{act}",
+        path = refused_directory.display(),
+        act = act(&refused_directory)
+    );
+    assert_eq!(
+        home.cause_told_at_a_join_beside_the_keeper("unreachable", &[DEBUG]),
+        refusal
+    );
+    let refused = home.run_beside_the_keeper("doctor", &[]);
+    assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert_eq!(
+        String::from_utf8(refused.stderr).unwrap(),
+        format!("{refusal}\n")
+    );
     assert!(
         fs::read_dir(traces).map_or(true, |mut files| files.next().is_none()),
         "a trace was written"
@@ -222,8 +231,8 @@ fn is_refused_a_trace_directory_that_is_not_private_as_the_bridge_is_decision_3(
 #[test]
 fn is_refused_a_data_directory_that_others_can_enter_with_the_command_that_ends_the_refusal() {
     for arguments in [
-        &["mcp"][..],
-        &["mcp", NO_DEBUG],
+        &["mcp", DEBUG][..],
+        &["mcp"],
         &["doctor"],
         &["doctor", NO_DEBUG],
         &["show-peers"],
@@ -234,14 +243,16 @@ fn is_refused_a_data_directory_that_others_can_enter_with_the_command_that_ends_
         fs::create_dir_all(&data).unwrap();
         fs::set_permissions(&data, Permissions::from_mode(LOOSE_DIRECTORY_MODE)).unwrap();
 
-        let refused = home.run(arguments);
-
-        let told = first_line_told(&refused);
-        assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
+        let told = if let ["mcp", debugging @ ..] = arguments {
+            home.cause_told_at_a_join("unreachable", debugging)
+        } else {
+            let refused = home.run(arguments);
+            assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
+            first_line_told(&refused)
+        };
         assert!(!told.contains(NO_DEBUG), "{arguments:?}: {told}");
         run_the_chmod_in(&told);
-        let made = home.run(&["network", "create", LOCAL]);
-        assert!(made.status.success(), "{arguments:?}: {made:?}");
+        home.type_to_the_keeper(&["network", "create", LOCAL]);
     }
 }
 
@@ -279,8 +290,7 @@ fn assert_judged_to_the_end_without_cards(diagnosed: &Output, data: &Path) {
 #[test]
 fn has_the_doctor_judge_the_rest_without_a_data_directory_decision_7() {
     let home = Home::empty("no-data-doctor");
-    let made = home.run(&["network", "create", LOCAL]);
-    assert!(made.status.success(), "{made:?}");
+    home.type_to_the_keeper(&["network", "create", LOCAL]);
     let data = home.data_directory();
     fs::remove_dir(&data).unwrap();
     let home = home.with_unwritable(data.parent().unwrap().to_path_buf());
@@ -324,8 +334,7 @@ fn has_the_doctor_judge_the_rest_where_its_user_may_not_enter_the_home_decision_
 #[test]
 fn starts_without_a_data_directory_and_has_join_with_new_name_the_cause_decision_3() {
     let home = Home::empty("no-data");
-    let made = home.run(&["network", "create", LOCAL]);
-    assert!(made.status.success(), "{made:?}");
+    home.type_to_the_keeper(&["network", "create", LOCAL]);
     let data = home.data_directory();
     fs::remove_dir(&data).unwrap();
     let above = data.parent().unwrap().to_path_buf();
@@ -340,10 +349,10 @@ fn starts_without_a_data_directory_and_has_join_with_new_name_the_cause_decision
         refused,
         json!({
             "code": "card_not_created",
-            "message": format!(
-                "cannot create {}: Permission denied (os error 13); {}",
-                data.display(),
-                act_for(&InTheWay::Unwritable(above))
+            "message": kept_from_a_member_named(
+                "ada",
+                &format!("cannot create {}: Permission denied (os error 13)", data.display()),
+                &InTheWay::Unwritable(above)
             )
         }),
         "{refused}"
@@ -374,11 +383,15 @@ fn answers_alike_wherever_its_way_to_the_cards_is_closed_until_the_directory_it_
         let cards = home.cards_directory();
         let cause = told_of_unreadable(&cards);
         let in_the_way = if directory == cards {
-            InTheWay::TheOneNamed
+            InTheWay::ClosedItself(directory)
         } else {
             InTheWay::Closed(directory)
         };
-        assert_eq!(refused, not_found_for(&cause, &in_the_way), "{state}");
+        assert_eq!(
+            refused,
+            not_found_for(LOCAL, &cause, &in_the_way),
+            "{state}"
+        );
         assert!(call_succeeded(&claimed), "{state}: {claimed}");
         assert_eq!(
             told_beside_the_usual_line(&session.standard_error()),
@@ -403,7 +416,7 @@ impl CardsState {
     /// The cards of `local` with one card among them, a directory on the way to them at the mode.
     const fn holding_a_card(kept_from_its_user: &'static str, mode: u32) -> Self {
         Self {
-            standing: DEFAULT_CARDS_OF_LOCAL,
+            standing: CARDS_OF_LOCAL_FROM_HOME,
             holds_a_card: true,
             kept_from_its_user,
             mode,
@@ -436,8 +449,7 @@ impl CardsState {
         if self.holds_a_card {
             home.create_network_told_by_its_card(LOCAL);
         } else {
-            let made = home.run(&["network", "create", LOCAL]);
-            assert!(made.status.success(), "{made:?}");
+            home.type_to_the_keeper(&["network", "create", LOCAL]);
         }
         if let Some(cards) = self.cards_of_their_own {
             let cards = home.root.join(cards).to_str().unwrap().to_owned();
@@ -481,12 +493,12 @@ impl CardsState {
     fn in_the_way_of(&self, named: &Path, home: &Home) -> InTheWay {
         let kept = home.root.join(self.kept_from_its_user);
         if named == kept || !named.starts_with(&kept) {
-            return InTheWay::TheOneNamed;
+            return InTheWay::ClosedItself(named.to_path_buf());
         }
         match self.mode {
             CLOSED_DIRECTORY_MODE | UNENTERABLE_DIRECTORY_MODE => InTheWay::Closed(kept),
             UNWRITABLE_DIRECTORY_MODE => InTheWay::Unwritable(kept),
-            _ => InTheWay::TheOneNamed,
+            _ => InTheWay::ClosedItself(named.to_path_buf()),
         }
     }
 
@@ -524,10 +536,10 @@ fn every_state_that_takes_no_card() -> Vec<CardsState> {
                 .map(|mode| CardsState::apart_beneath(last, mode))
         });
     let of_the_cards_directory_alone = [
-        CardsState::holding_a_card(DEFAULT_CARDS_OF_LOCAL, UNWRITABLE_DIRECTORY_MODE),
-        CardsState::holding_a_card(DEFAULT_CARDS_OF_LOCAL, UNLISTABLE_MODE),
-        CardsState::holding_a_card(DEFAULT_CARDS_OF_LOCAL, LOOSE_DIRECTORY_MODE),
-        CardsState::ending_in(DEFAULT_CARDS_OF_LOCAL, UNLISTABLE_MODE),
+        CardsState::holding_a_card(CARDS_OF_LOCAL_FROM_HOME, UNWRITABLE_DIRECTORY_MODE),
+        CardsState::holding_a_card(CARDS_OF_LOCAL_FROM_HOME, UNLISTABLE_MODE),
+        CardsState::holding_a_card(CARDS_OF_LOCAL_FROM_HOME, LOOSE_DIRECTORY_MODE),
+        CardsState::ending_in(CARDS_OF_LOCAL_FROM_HOME, UNLISTABLE_MODE),
         CardsState::apart_beneath("apart/cards/local", LOOSE_DIRECTORY_MODE),
     ];
     closed_with_a_card
@@ -573,7 +585,13 @@ fn has_the_doctor_say_what_join_with_new_says_only_where_no_card_can_be_had_deci
             let mut session = home.start_session("session", &[]);
             session.shake_hands();
             let refused = session.call("join", &json!({"name": "zed", "new": true}));
-            let why = refused["message"].as_str().unwrap();
+            let why = refused["message"]
+                .as_str()
+                .and_then(|told| {
+                    told.strip_prefix(&before_the_cause("zed"))?
+                        .strip_suffix('.')
+                })
+                .unwrap_or_else(|| panic!("{refused}"));
             let data = home.data_directory();
             let named = [data, state.cards_directory_of(home)]
                 .into_iter()
@@ -601,7 +619,7 @@ fn has_the_doctor_say_what_join_with_new_says_only_where_no_card_can_be_had_deci
 fn given_a_cards_directory_by_the_flag_is_told_of_the_flag_in_place_of_the_variable_it_overrides_told_at_a_refusal_decision_6()
  {
     let home = Home::empty("flagged-cards");
-    home.run(&["network", "create", LOCAL]);
+    home.type_to_the_keeper(&["network", "create", LOCAL]);
     let closed = home.root.join("closed");
     let cards = closed.join("cards");
     let flag = ["--cards-dir", cards.to_str().unwrap()];
@@ -613,12 +631,22 @@ fn given_a_cards_directory_by_the_flag_is_told_of_the_flag_in_place_of_the_varia
     let refused_card = session.call("join", &json!({"name": "ada", "new": true}));
     let diagnosed = home.run(&["doctor", NO_DEBUG, flag[0], flag[1]]);
 
-    for told in [
-        refused_claim["message"].as_str().unwrap(),
-        refused_card["message"].as_str().unwrap(),
-        line_of_check(&diagnosed, "cards"),
+    let by_the_flag_in_a_sentence = format!("{THE_CARDS_ELSEWHERE_BY_THE_FLAG}.");
+    for (told, ending) in [
+        (
+            refused_claim["message"].as_str().unwrap(),
+            by_the_flag_in_a_sentence.as_str(),
+        ),
+        (
+            refused_card["message"].as_str().unwrap(),
+            &by_the_flag_in_a_sentence,
+        ),
+        (
+            line_of_check(&diagnosed, "cards"),
+            THE_CARDS_ELSEWHERE_BY_THE_FLAG,
+        ),
     ] {
-        assert!(told.ends_with(THE_CARDS_ELSEWHERE_BY_THE_FLAG), "{told}");
+        assert!(told.ends_with(ending), "{told}");
     }
     let elsewhere = home.root.join("elsewhere");
     let mut session = home.start_session("again", &[flag[0], elsewhere.to_str().unwrap()]);
@@ -660,8 +688,8 @@ fn states_that_take_a_card() -> Vec<CardsState> {
         CardsState::ending_in(DEFAULT_DATA, PRIVATE_DIRECTORY_MODE),
         CardsState::ending_in(DEFAULT_CARDS, PRIVATE_DIRECTORY_MODE),
         CardsState::ending_in(DEFAULT_CARDS, UNLISTABLE_MODE),
-        CardsState::ending_in(DEFAULT_CARDS_OF_LOCAL, PRIVATE_DIRECTORY_MODE),
-        CardsState::holding_a_card(DEFAULT_CARDS_OF_LOCAL, PRIVATE_DIRECTORY_MODE),
+        CardsState::ending_in(CARDS_OF_LOCAL_FROM_HOME, PRIVATE_DIRECTORY_MODE),
+        CardsState::holding_a_card(CARDS_OF_LOCAL_FROM_HOME, PRIVATE_DIRECTORY_MODE),
         CardsState::holding_a_card(DEFAULT_CARDS, UNWRITABLE_DIRECTORY_MODE),
         CardsState::holding_a_card(DEFAULT_DATA, UNWRITABLE_DIRECTORY_MODE),
         CardsState::apart_beneath(DEFAULT_DATA, UNWRITABLE_DIRECTORY_MODE),
@@ -690,13 +718,14 @@ fn has_join_name_the_directory_that_keeps_a_card_from_being_found_or_made_decisi
             session.shake_hands();
             let unmade = session.call("join", &json!({"name": "zed", "new": true}));
             let expected = match state.mode {
-                LOOSE_DIRECTORY_MODE => no_card_named("zed"),
+                LOOSE_DIRECTORY_MODE => no_member_named("zed"),
                 UNWRITABLE_DIRECTORY_MODE => {
                     json!({"code": "name_unknown", "message": unmade["message"]})
                 }
                 _ => {
                     let cards = state.cards_directory_of(&home);
                     not_found_for(
+                        "zed",
                         &told_of_unreadable(&cards),
                         &state.in_the_way_of(&cards, &home),
                     )
@@ -713,7 +742,7 @@ fn has_join_name_the_directory_that_keeps_a_card_from_being_found_or_made_decisi
 #[test]
 fn has_join_name_a_missing_directory_that_can_be_made_by_hand_decision_3() {
     let home = Home::empty("made-by-hand");
-    home.run(&["network", "create", LOCAL]);
+    home.type_to_the_keeper(&["network", "create", LOCAL]);
     let above = home.root.join(DEFAULT_CARDS);
     fs::create_dir(&above).unwrap();
     let missing = home.cards_directory();
@@ -733,6 +762,7 @@ fn has_join_name_a_missing_directory_that_can_be_made_by_hand_decision_3() {
     assert_eq!(
         refused,
         not_found_for(
+            "zed",
             &format!(
                 "cannot create {}: Permission denied (os error 13)",
                 missing.display()
@@ -740,13 +770,13 @@ fn has_join_name_a_missing_directory_that_can_be_made_by_hand_decision_3() {
             &InTheWay::Unwritable(above)
         )
     );
-    assert_eq!(answered, no_card_named("zed"));
+    assert_eq!(answered, no_member_named("zed"));
 }
 
 #[test]
 fn takes_the_card_that_stands_where_no_other_can_be_made_decision_3() {
     for mode in [UNWRITABLE_DIRECTORY_MODE, LOOSE_DIRECTORY_MODE] {
-        let home = CardsState::holding_a_card(DEFAULT_CARDS_OF_LOCAL, mode).home("one-card");
+        let home = CardsState::holding_a_card(CARDS_OF_LOCAL_FROM_HOME, mode).home("one-card");
         let mut session = home.start_session("session", &[]);
         session.shake_hands();
 
@@ -763,7 +793,8 @@ fn takes_the_card_that_stands_where_no_other_can_be_made_decision_3() {
 
 #[test]
 fn has_the_doctor_say_that_no_card_can_be_made_beside_a_file_that_is_none_decision_7() {
-    let home = CardsState::ending_in(DEFAULT_CARDS_OF_LOCAL, PRIVATE_DIRECTORY_MODE).home("broken");
+    let home =
+        CardsState::ending_in(CARDS_OF_LOCAL_FROM_HOME, PRIVATE_DIRECTORY_MODE).home("broken");
     let cards = home.cards_directory();
     fs::write(cards.join("broken.yaml"), "handle: [unclosed").unwrap();
     let home = home.with_unwritable(cards.clone());
@@ -835,8 +866,7 @@ fn answers_as_ever_and_touches_nothing_where_the_way_to_the_cards_holds_a_parent
     ];
     let homes = ways_to_the_cards.map(|(variable, way)| {
         let home = Home::empty("a-parent");
-        let made = home.run(&["network", "create", LOCAL]);
-        assert!(made.status.success(), "{made:?}");
+        home.type_to_the_keeper(&["network", "create", LOCAL]);
         let (apart, kept) = (home.root.join("apart/cards/local"), home.root.join("kept"));
         let mut home = home
             .with_mode(apart, PRIVATE_DIRECTORY_MODE)
@@ -870,7 +900,7 @@ fn answers_as_ever_and_touches_nothing_where_the_way_to_the_cards_holds_a_parent
         };
         assert_eq!(home.paths(), stood[index], "{way}");
         assert_eq!(line_of_check(&reports[index], "cards"), expected, "{way}");
-        assert_eq!(refusals[index], no_card_named("zed"), "{way}");
+        assert_eq!(refusals[index], no_member_named("zed"), "{way}");
     }
 }
 
@@ -901,8 +931,7 @@ fn makes_a_card_once_the_disk_can_be_written_and_leaves_its_directory_private_de
         ("later-closed", CLOSED_DIRECTORY_MODE),
     ] {
         let home = Home::empty(tag);
-        let made = home.run(&["network", "create", LOCAL]);
-        assert!(made.status.success(), "{made:?}");
+        home.type_to_the_keeper(&["network", "create", LOCAL]);
         let data = home.data_directory();
         fs::remove_dir(&data).unwrap();
         let parent = data.parent().unwrap().to_path_buf();
@@ -927,8 +956,7 @@ fn makes_a_card_once_the_disk_can_be_written_and_leaves_its_directory_private_de
 #[test]
 fn makes_cards_in_a_cards_directory_that_can_be_written_with_no_data_directory_decision_3() {
     let home = Home::empty("cards-apart");
-    let made = home.run(&["network", "create", LOCAL]);
-    assert!(made.status.success(), "{made:?}");
+    home.type_to_the_keeper(&["network", "create", LOCAL]);
     let data = home.data_directory();
     fs::remove_dir(&data).unwrap();
     let home = home.with_unwritable(data.parent().unwrap().to_path_buf());
@@ -947,8 +975,7 @@ fn makes_cards_in_a_cards_directory_that_can_be_written_with_no_data_directory_d
 #[test]
 fn has_every_other_command_end_without_a_data_directory_as_before_decision_3() {
     let home = Home::empty("no-data-others");
-    let made = home.run(&["network", "create", LOCAL]);
-    assert!(made.status.success(), "{made:?}");
+    home.type_to_the_keeper(&["network", "create", LOCAL]);
     let data = home.data_directory();
     fs::remove_dir(&data).unwrap();
     let home = home.with_unwritable(data.parent().unwrap().to_path_buf());
@@ -976,20 +1003,15 @@ fn has_every_other_command_end_without_a_data_directory_as_before_decision_3() {
 }
 
 #[test]
-fn ends_as_before_where_the_runtime_directory_cannot_be_made_decision_3() {
+fn is_told_at_its_join_that_the_runtime_directory_cannot_be_made_decision_3() {
     let home = Home::empty("no-runtime");
     home.create_network_told_by_its_card(LOCAL);
     let unwritable = home.root.join("runtime");
+    let home = home.with_runtime_directory_at(&unwritable);
     let home = home.with_unwritable(unwritable.clone());
 
-    let refused = home
-        .command(&["mcp", NO_DEBUG])
-        .env("XDG_RUNTIME_DIR", &unwritable)
-        .output_within(COMMAND_ENDS_WITHIN)
-        .unwrap();
+    let told = home.cause_told_at_a_join_beside_the_keeper("unreachable", &[]);
 
-    assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
-    let told = String::from_utf8(refused.stderr).unwrap();
     assert!(
         told.starts_with(&format!(
             "cannot create {}/estafette-",
@@ -999,23 +1021,20 @@ fn ends_as_before_where_the_runtime_directory_cannot_be_made_decision_3() {
     );
     assert!(
         told.ends_with(
-            ": Permission denied (os error 13); give the runtime directory another place through XDG_RUNTIME_DIR\n"
+            ": Permission denied (os error 13); give the runtime directory another place through XDG_RUNTIME_DIR"
         ),
         "{told}"
     );
 }
 
 #[test]
-fn ends_as_before_where_the_data_directory_is_open_to_others_decision_3() {
+fn is_told_at_its_join_that_the_data_directory_is_open_to_others_decision_3() {
     let home = Home::empty("loose-data");
     home.create_network_told_by_its_card(LOCAL);
     let data = home.data_directory();
     fs::set_permissions(&data, Permissions::from_mode(LOOSE_DIRECTORY_MODE)).unwrap();
 
-    let refused = home.run(&["mcp", NO_DEBUG]);
-
-    assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
-    let told = String::from_utf8(refused.stderr).unwrap();
+    let told = home.cause_told_at_a_join_beside_the_keeper("unreachable", &[]);
     assert!(
         told.starts_with(&format!("cannot create {}: ", data.display())),
         "{told}"
@@ -1027,21 +1046,16 @@ fn is_told_of_the_variable_that_shortens_a_socket_path_too_long_for_the_system_d
     let home = Home::empty("long-runtime");
     home.create_network_told_by_its_card(LOCAL);
     let runtime = home.root.join("r".repeat(SOCKET_PATH_TOO_LONG));
+    let home = home.with_runtime_directory_at(&runtime);
 
-    let refused = home
-        .command(&["mcp", NO_DEBUG])
-        .env("XDG_RUNTIME_DIR", &runtime)
-        .output_within(COMMAND_ENDS_WITHIN)
-        .unwrap();
+    let told = home.cause_told_at_a_join_beside_the_keeper("unreachable", &[]);
 
-    assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
-    let told = String::from_utf8(refused.stderr).unwrap();
     assert!(
         told.starts_with(&format!("cannot listen on {}/", runtime.display())),
         "{told}"
     );
     assert!(
-        told.ends_with("; give the runtime directory a shorter path through XDG_RUNTIME_DIR\n"),
+        told.ends_with("; give the runtime directory a shorter path through XDG_RUNTIME_DIR"),
         "{told}"
     );
 }

@@ -1,17 +1,26 @@
 import assert from "node:assert/strict";
 import { createPrivateKey, createPublicKey } from "node:crypto";
-import { access, readdir, readFile, writeFile } from "node:fs/promises";
+import { access, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { test } from "node:test";
 
+import { keeperBeside } from "../program.ts";
 import { BEFORE_THE_DIGITS } from "./key-text.ts";
 import { RealHome } from "./real-home.ts";
-import type { RealPi } from "./real-pi.ts";
+import { commandOf, type RealPi } from "./real-pi.ts";
 
 /** What stands before the 32 bytes of a secret key in the PKCS8 form that node reads. */
 const BEFORE_THE_KEY_IN_PKCS8 = "302e020100300506032b657004220420";
 const PUBLIC_KEY_BYTES = 32;
 const CARDS_OF_A_NETWORK = ".local/share/estafette/cards";
+
+/** Makes a network with a host at another home, and gives its invitation. */
+async function invitationFromElsewhere(machine: RealHome): Promise<string> {
+  const inviting = machine.withVariables({ HOME: `${machine.path}/inviting` });
+  await inviting.typeToTheKeeper("network", "create", "handed");
+  await inviting.typeToTheKeeper("network", "prepare-host", "handed", "host.invalid");
+  return (await inviting.typeToTheKeeper("network", "show-invitation", "handed")).trim();
+}
 
 /** Gives the public key that a card holds for a member of this secret key. */
 function publicKeyOf(key: string): string {
@@ -51,10 +60,7 @@ test("the real pi's server joins with the key in pi's environment, which nothing
 
 test("the real pi's server is of the network of the invitation in pi's environment, which nothing writes down", async (t) => {
   const machine = await RealHome.of(t);
-  const inviting = machine.withVariables({ HOME: `${machine.path}/inviting` });
-  await inviting.estafette("network", "create", "handed");
-  await inviting.estafette("network", "prepare-host", "handed", "host.invalid");
-  const invitation = (await inviting.estafette("network", "show-invitation", "handed")).trim();
+  const invitation = await invitationFromElsewhere(machine);
   const pi = machine.withVariables({ ESTAFETTE_INVITATION: invitation }).startPi();
 
   assert.match(await pi.call("mcp__estafette__join", { name: "ben", new: true }), /^{"joined":"ben"[,}]/);
@@ -63,4 +69,16 @@ test("the real pi's server is of the network of the invitation in pi's environme
   assert.match((await pi.askDoctor()).message, /\nserver: runs as process \d+\n/);
 
   await wantWrittenNowhere(machine, pi, invitation);
+});
+
+test("the real pi's server, handed key and network, joins where no keeper stands beside the program", async (t) => {
+  const machine = await RealHome.of(t);
+  const invitation = await invitationFromElsewhere(machine);
+  const key = (await machine.estafette("make-key")).trim();
+  await rename(keeperBeside(machine.installedProgram), `${machine.path}/keeper-moved-away`);
+  const pi = machine.withVariables({ ESTAFETTE_KEY: key, ESTAFETTE_INVITATION: invitation }).startPi();
+
+  assert.match(await pi.call("mcp__estafette__join", { name: "ben" }), /^{"joined":"ben"[,}]/);
+  assert.match(await commandOf(await pi.server()), / mcp$/);
+  assert.match((await pi.askDoctor()).message, /^program: estafette \S+, at .*\nserver: runs as process \d+\nmessages: shown as they arrive\nleft out: 0 [^\n]*$/);
 });

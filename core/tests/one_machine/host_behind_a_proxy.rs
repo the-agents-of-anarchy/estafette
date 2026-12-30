@@ -66,8 +66,8 @@ const RELAY_UPGRADE_HEADERS: &str = "Connection: Upgrade\r\nUpgrade: websocket\r
 
 /// A machine whose host the network's owner certified, with the address line that host prints without the option.
 pub struct CertifiedHost {
-    network: LocalNetwork,
-    address_line: String,
+    pub network: LocalNetwork,
+    pub address_line: String,
 }
 
 /// A certified host running behind a proxy, with the lines it prints.
@@ -77,13 +77,13 @@ pub struct RunningHost {
 }
 
 impl CertifiedHost {
-    /// Runs the host once without the option to its missing certificate, then certifies the address line it printed by the binary's own command.
+    /// Runs the host once without the option to its missing certificate, then certifies the address line it printed as a person types it to the keeper.
     #[track_caller]
     pub fn on_a_fresh_machine(test_tag: &str) -> Self {
         let network = LocalNetwork::create(test_tag, &KeptFilesPolicy::from_environment());
         let machine = network.machine();
         let uncertified = machine
-            .command()
+            .keeper_command()
             .args(host_arguments(LOOPBACK))
             .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
@@ -93,7 +93,8 @@ impl CertifiedHost {
             "{uncertified:?}"
         );
         let address_line = String::from_utf8(uncertified.stdout).unwrap();
-        let certificate = machine.run(&["network", "certify", NETWORK, address_line.trim_end()]);
+        let certificate =
+            machine.type_to_the_keeper(&["network", "certify", NETWORK, address_line.trim_end()]);
         let certificate_file = machine
             .directories()
             .infrastructure_certificate_file(&NETWORK.parse().unwrap());
@@ -105,7 +106,7 @@ impl CertifiedHost {
     }
 
     /// The events this host records in its machine's trace directory.
-    fn events(&self) -> MemberEvents {
+    pub fn events(&self) -> MemberEvents {
         MemberEvents::new(HOST_LABEL, &self.traces_directory())
     }
 
@@ -124,7 +125,7 @@ impl CertifiedHost {
 
     /// The command that runs this host behind a proxy, its relay on the port of the bind address.
     fn command_behind_a_proxy(&self, bind_address: IpAddr, port: u16) -> Command {
-        let mut command = self.network.machine().command();
+        let mut command = self.network.machine().keeper_command();
         command
             .args(host_arguments(bind_address))
             .args([BEHIND_PROXY_OPTION, &port.to_string()]);
@@ -134,8 +135,14 @@ impl CertifiedHost {
     /// Starts this host behind a proxy and waits for the line it prints at its start.
     #[track_caller]
     pub fn started_behind_a_proxy(&self, bind_address: IpAddr, port: u16) -> RunningHost {
+        self.started_by(self.command_behind_a_proxy(bind_address, port))
+    }
+
+    /// Starts this host by the command and waits for the line it prints at its start.
+    #[track_caller]
+    pub fn started_by(&self, mut command: Command) -> RunningHost {
         let (process, printed) = self.network.machine().start_printing_lines(
-            &mut self.command_behind_a_proxy(bind_address, port),
+            &mut command,
             HOST_LABEL,
             ADDRESS_LINE_WITHIN,
         );
@@ -162,7 +169,7 @@ impl RunningHost {
 
     /// Tells the host to stop and returns its exit.
     #[track_caller]
-    fn stopped(&mut self) -> ExitStatus {
+    pub fn stopped(&mut self) -> ExitStatus {
         terminate(self.process.child().id());
         self.process.exit_within(HOST_ENDS_WITHIN)
     }
@@ -183,11 +190,11 @@ impl RunningHost {
     }
 }
 
-/// The arguments that run the network's host on the bind address under the domain that leads nowhere.
+/// What a person types to the keeper to run the network's host on the bind address under the domain that leads nowhere.
 fn host_arguments(bind_address: IpAddr) -> [String; 4] {
     [
+        "run".to_owned(),
         RUN_INFRASTRUCTURE_COMMAND.to_owned(),
-        NETWORK.to_owned(),
         bind_address.to_string(),
         DOMAIN_LEADING_NOWHERE.to_owned(),
     ]
@@ -348,7 +355,7 @@ fn host_behind_a_proxy_decision_1_port_0_is_a_usage_error_naming_the_ports_taken
 
     let refused = network
         .machine()
-        .command()
+        .keeper_command()
         .args(host_arguments(LOOPBACK))
         .args([BEHIND_PROXY_OPTION, PORT_ZERO])
         .output_within(COMMAND_ENDS_WITHIN)
@@ -466,7 +473,7 @@ fn session_from_what_it_is_handed_decision_8_a_host_and_an_observer_reach_the_re
  {
     let host = CertifiedHost::on_a_fresh_machine("p10");
     let machine = host.network.machine();
-    machine.run(&["network", "add-host", NETWORK, host.address_line.trim_end()]);
+    machine.type_to_the_keeper(&["network", "add-host", NETWORK, host.address_line.trim_end()]);
     let port = free_tcp_port();
     let _proxy = web_proxy_every_run_goes_through(machine, port);
     let _running = host.started_behind_a_proxy(LOOPBACK, port);
@@ -478,13 +485,13 @@ fn session_from_what_it_is_handed_decision_8_a_host_and_an_observer_reach_the_re
     assert!(call_succeeded(&claim), "{claim}");
     amy.wait_for_event(NEIGHBOR_UP_EVENT, NEIGHBOR_GAINED_WITHIN);
 
-    let listed = machine.run(&["show-peers", NETWORK]);
+    let listed = machine.type_to_the_keeper(&["run", "show-peers"]);
 
     assert!(listed.starts_with(&format!("{AMY}\t")), "{listed}");
 }
 
 /// The variable that hands a command its network.
-const INVITATION_VARIABLE: &str = "ESTAFETTE_INVITATION";
+const INVITATION_VARIABLE: &str = Variable::Invitation.name();
 /// How long a sent message may take to stand in its receiver's inbox: chosen, not measured.
 const DELIVERED_WITHIN: Duration = Duration::from_secs(20);
 
@@ -492,7 +499,7 @@ const DELIVERED_WITHIN: Duration = Duration::from_secs(20);
 fn session_from_what_it_is_handed_decision_7_a_test_send_handed_the_invitation_alone_delivers() {
     let host = CertifiedHost::on_a_fresh_machine("t7");
     let machine = host.network.machine();
-    machine.run(&["network", "add-host", NETWORK, host.address_line.trim_end()]);
+    machine.type_to_the_keeper(&["network", "add-host", NETWORK, host.address_line.trim_end()]);
     let port = free_tcp_port();
     let _proxy = web_proxy_every_run_goes_through(machine, port);
     let _running = host.started_behind_a_proxy(LOOPBACK, port);
@@ -503,7 +510,7 @@ fn session_from_what_it_is_handed_decision_7_a_test_send_handed_the_invitation_a
         .call(JOIN_TOOL, &join_arguments(&card.name));
     assert!(call_succeeded(&claim), "{claim}");
     bob.wait_for_event(NEIGHBOR_UP_EVENT, NEIGHBOR_GAINED_WITHIN);
-    let invitation = machine.run(&["network", "show-invitation", NETWORK]);
+    let invitation = machine.type_to_the_keeper(&["network", "show-invitation", NETWORK]);
     let elsewhere = ScratchMachine::fresh("t7s", NETWORK, &KeptFilesPolicy::from_environment());
     let _other_proxy = web_proxy_every_run_goes_through(&elsewhere, port);
     elsewhere

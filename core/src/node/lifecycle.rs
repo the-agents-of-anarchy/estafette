@@ -1,5 +1,7 @@
 //! The session state machine of spec 3.9: Unclaimed, Claimed, Stopping, and the stopping sequence of spec 3.8.
 
+use std::convert::Infallible;
+use std::future::pending;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -213,22 +215,42 @@ impl Session {
         self.record(first);
     }
 
-    /// Enters Stopping, handing the stop over unless the node has left the network to a later joined session of its card, letting its key go, rewriting the network configuration, dropping held connections, waits to depart, ends the wait for the node and closes its connections, recording each step as it ends except the last two.
+    /// Enters Stopping and has the claimed node leave the network, its keeper being handed the members met meanwhile and given up, which is recorded, where it outlasts that.
     async fn stop(&self, departure_wait: Duration) {
         let Some(claimed) = self.enter_stopping() else {
             return;
         };
+        let node = Arc::clone(&claimed.node);
+        let members_kept = async {
+            Box::pin(node.hand_over_members_met()).await;
+            pending::<Infallible>().await
+        };
+        tokio::select! {
+            biased;
+            () = self.leave(claimed, departure_wait) => {}
+            never = members_kept => match never {},
+        }
+    }
+
+    /// Leaves the network, handing the stop over unless the node has left the network to a later joined session of its card, letting its key go, rewriting the network configuration, dropping held connections, waits to depart and for the rewrite, ends the wait for the node and closes its connections, recording each step as it ends except the last two.
+    async fn leave(&self, claimed: Box<Claimed>, departure_wait: Duration) {
         if claimed.node.start_stopping() {
             self.record(ProcessEvent::DepartureHandedOver);
         }
         let let_go = claimed.key.release();
-        self.record(ProcessEvent::LockReleased);
-        claimed.node.rewrite_configuration_if_newer();
-        claimed.node.drop_held_connections();
-        self.record(ProcessEvent::HeldConnectionsDropped);
-        let (waited, end) = self
-            .wait_to_depart(claimed.node.successor_heard(), departure_wait, let_go)
-            .await;
+        if !matches!(let_go, Ok(None)) {
+            self.record(ProcessEvent::LockReleased);
+        }
+        let ((), (waited, end)) = tokio::join!(
+            biased;
+            claimed.node.rewrite_configuration_if_newer(&self.monotonic),
+            async {
+                claimed.node.drop_held_connections();
+                self.record(ProcessEvent::HeldConnectionsDropped);
+                self.wait_to_depart(claimed.node.successor_heard(), departure_wait, let_go)
+                    .await
+            }
+        );
         claimed.node.end_departure_wait();
         self.record(ProcessEvent::DepartureWaitOver { waited });
         claimed
@@ -245,7 +267,7 @@ impl Session {
         &self,
         successor_heard: impl Future<Output = ()>,
         departure_wait: Duration,
-        let_go: io::Result<ReleasedKeyLock>,
+        let_go: io::Result<Option<ReleasedKeyLock>>,
     ) -> (Duration, DepartureWaitEnd) {
         let began = self.monotonic.now();
         let end = tokio::select! {
@@ -278,14 +300,14 @@ impl Session {
     }
 }
 
-/// Waits until another process of this machine goes on as the member of the key let go, for ever where none can be seen to, after a failed release or a failed look at the lock.
-async fn claimed_again(let_go: io::Result<ReleasedKeyLock>, clock: &dyn MonotonicTime) {
+/// Waits until another process of this machine goes on as the member of the key let go, for ever where none can be seen to: after a failed release or a failed look at the lock, and with a key that had none.
+async fn claimed_again(let_go: io::Result<Option<ReleasedKeyLock>>, clock: &dyn MonotonicTime) {
     let is_claim_seen = match let_go {
-        Ok(released) => released.claimed_again(clock).await.is_ok(),
-        Err(_unreleased) => false,
+        Ok(Some(released)) => released.claimed_again(clock).await.is_ok(),
+        Ok(None) | Err(_) => false,
     };
     if !is_claim_seen {
-        std::future::pending::<()>().await;
+        pending::<()>().await;
     }
 }
 
@@ -382,8 +404,8 @@ mod tests {
     use crate::test_waits::{
         BUILT_CLAIM_LOOK_INTERVAL, OrFailTheTest, PROBE_NONCE, RecordedEvent, WaitMissed,
         answered_at_once, answered_within, found_within, next_recorded_meeting,
-        record_dropping_every_event, recorded_events, recorded_until, unexpectedly_found_within,
-        wall_clock_ms,
+        record_dropping_every_event, recorded_events, recorded_until, secret_key,
+        unexpectedly_found_within, wall_clock_ms,
     };
     use crate::trace::Clock;
     use crate::wire::{Introduce, Payload, Version};
@@ -1488,10 +1510,12 @@ mod tests {
         drop(scratch);
     }
 
-    #[tokio::test]
-    async fn a_key_is_handed_in_point_1a_a_session_with_a_handed_key_that_nobody_takes_again_lets_its_lock_go_and_stops_through_its_whole_departure_wait()
-     {
-        let scratch = Scratch::new("handed-key-stop").await;
+    /// Every event of a session of the second member that lives by the key and stops through its whole departure wait, which the first member hears of.
+    async fn events_of_a_stop_nobody_shortens(
+        tag: &str,
+        key: impl AsyncFnOnce(&Scratch) -> TakenKey,
+    ) -> Vec<RecordedEvent> {
+        let scratch = Scratch::new(tag).await;
         let (first, second) = start_pair(&scratch).await;
         listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
             .await
@@ -1500,11 +1524,7 @@ mod tests {
         let clock = StandingClock::standing_now();
         let session = Arc::new(Session::new(record, clock.monotonic()));
         session
-            .claim(
-                card_named(SECOND_CARD),
-                second.node,
-                scratch.key_locks().taken_here(SECOND_SEED).await,
-            )
+            .claim(card_named(SECOND_CARD), second.node, key(&scratch).await)
             .unwrap();
         recorded_so_far(&mut recorded);
         let stopping = run(&session, SHORT_DEPARTURE_WAIT);
@@ -1516,8 +1536,20 @@ mod tests {
         pass_the_departure_wait(&clock, SHORT_DEPARTURE_WAIT).await;
         stopping.exit.await.unwrap();
 
+        drop(scratch);
+        recorded_so_far(&mut recorded)
+    }
+
+    #[tokio::test]
+    async fn a_key_is_handed_in_point_1a_a_session_with_a_handed_key_that_nobody_takes_again_lets_its_lock_go_and_stops_through_its_whole_departure_wait()
+     {
+        let events = events_of_a_stop_nobody_shortens("handed-key-stop", async |scratch| {
+            scratch.key_locks().taken_here(SECOND_SEED).await
+        })
+        .await;
+
         assert_eq!(
-            recorded_so_far(&mut recorded),
+            events,
             vec![
                 ("process.input_ended", vec![]),
                 ("process.departure_handed_over", vec![]),
@@ -1529,7 +1561,28 @@ mod tests {
                 ),
             ]
         );
-        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_key_is_handed_in_point_1a_a_session_with_a_key_of_its_run_alone_stops_through_its_whole_departure_wait_and_lets_no_lock_go()
+     {
+        let events = events_of_a_stop_nobody_shortens("run-key-stop", async |_scratch| {
+            TakenKey::OfThisRunAlone(secret_key(SECOND_SEED))
+        })
+        .await;
+
+        assert_eq!(
+            events,
+            vec![
+                ("process.input_ended", vec![]),
+                ("process.departure_handed_over", vec![]),
+                ("process.held_connections_dropped", vec![]),
+                (
+                    "process.departure_wait_over",
+                    vec![("wait_ms", serde_json::Value::from(SHORT_DEPARTURE_WAIT_MS))]
+                ),
+            ]
+        );
     }
 
     #[tokio::test]
@@ -2974,11 +3027,18 @@ mod tests {
         let (_, lock) = scratch.locked_card(FIRST_SEED).await;
         let clock = StandingClock::standing_now();
         let session = Session::new(record_dropping_every_event(), clock.monotonic());
-        let mut waiting = Box::pin(session.wait_to_depart(
-            std::future::pending(),
-            TEST_DEPARTURE_WAIT,
-            Ok(lock.release().unwrap().whose_looks_keep_the_lock_and_fail()),
-        ));
+        let mut waiting = Box::pin(
+            session.wait_to_depart(
+                std::future::pending(),
+                TEST_DEPARTURE_WAIT,
+                Ok(Some(
+                    lock.release()
+                        .unwrap()
+                        .unwrap()
+                        .whose_looks_keep_the_lock_and_fail(),
+                )),
+            ),
+        );
 
         let (ended_at_the_failed_look, ()) = tokio::join!(
             tokio::time::timeout(NOTHING_MORE_WITHIN, &mut waiting),

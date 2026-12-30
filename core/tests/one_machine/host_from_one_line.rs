@@ -27,16 +27,17 @@ use crate::local_network::{AMY, LocalNetwork, NETWORK};
 use crate::mcp_server::{JOIN_TOOL, call_succeeded, join_arguments};
 use crate::member::{LOOPBACK, Member, loopback_address, terminate};
 use crate::payload_placeholders::wall_clock_ms;
+use crate::real_keeper::real_keeper;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use crate::scratch_machine::owned_process::OwnedProcess;
-use crate::scratch_machine::{KeptFilesPolicy, ScratchMachine};
+use crate::scratch_machine::{KeptFilesPolicy, ScratchMachine, asking};
 
 /// The event a member records for each payload it takes from the topic (spec/observability.md decision 6).
 const PAYLOAD_ACCEPTED_EVENT: &str = "gossip.payload_accepted";
 /// The kind of the record a host broadcasts (spec 3.7).
-const INFRASTRUCTURE_KIND: &str = "infrastructure";
+pub const INFRASTRUCTURE_KIND: &str = "infrastructure";
 /// How long a member may take to hear a host's record once a node they both know links them: chosen, not measured, far above the 5 s between two records.
-const RECORD_HEARD_WITHIN: Duration = Duration::from_secs(30);
+pub const RECORD_HEARD_WITHIN: Duration = Duration::from_secs(30);
 /// How long a host may take from a SIGTERM to its exit.
 const SPEC_HOST_ENDS_AFTER_SIGTERM_WITHIN: Duration = Duration::from_secs(10);
 /// The relay of a host the running host is made to have learned.
@@ -73,14 +74,16 @@ struct PreparedHost {
 }
 
 impl PreparedHost {
-    /// Creates a network and prepares a host of the domain leading nowhere for it by the binary's own commands.
+    /// Creates a network and prepares a host of the domain leading nowhere for it, as a person types it to the keeper.
     fn of_a_fresh_network(test_tag: &str) -> Self {
         let kept_files_policy = KeptFilesPolicy::from_environment();
         let owner = LocalNetwork::create(test_tag, &kept_files_policy);
-        let setup_line =
-            owner
-                .machine()
-                .run(&["network", "prepare-host", NETWORK, DOMAIN_LEADING_NOWHERE]);
+        let setup_line = owner.machine().type_to_the_keeper(&[
+            "network",
+            "prepare-host",
+            NETWORK,
+            DOMAIN_LEADING_NOWHERE,
+        ]);
         let machine = ScratchMachine::fresh(&format!("{test_tag}h"), NETWORK, &kept_files_policy);
         Self {
             owner,
@@ -118,7 +121,7 @@ impl PreparedHost {
 }
 
 /// The command that runs a host on the machine from the setup line, its relay on the loopback port.
-fn prepared_host_command(machine: &ScratchMachine, setup_line: &str, port: u16) -> Command {
+pub fn prepared_host_command(machine: &ScratchMachine, setup_line: &str, port: u16) -> Command {
     let mut command = machine.command();
     command
         .args([RUN_PREPARED_HOST_COMMAND, &LOOPBACK.to_string()])
@@ -295,7 +298,9 @@ fn network_on_one_machine_decision_13_an_agent_on_the_hosts_own_machine_reaches_
     let _proxy = web_proxy_every_run_goes_through(&prepared.machine, port);
     let _running = prepared.started(port);
     let amy_card = prepared.machine.create_card(AMY);
-    let (server, events) = prepared.machine.spawn_recorded_mcp_server(&[]);
+    let (server, events) = prepared
+        .machine
+        .spawn_recorded_mcp_server(&asking(&real_keeper()));
     let mut amy = Member::start(server, events);
 
     let claim = amy
@@ -321,8 +326,8 @@ fn network_on_one_machine_decision_13_the_doctor_on_the_hosts_own_machine_judges
 
     let diagnosed = prepared
         .machine
-        .command()
-        .args(["doctor", NETWORK])
+        .keeper_command()
+        .args(["run", "doctor"])
         .output_within(COMMAND_ENDS_WITHIN)
         .unwrap();
 
@@ -345,11 +350,12 @@ fn host_from_one_line_decision_6_of_two_hosts_started_at_once_on_an_empty_volume
  {
     let prepared = PreparedHost::of_a_fresh_network("ol");
     let first_alone = hosts_named_on(prepared.owner.machine());
-    let second_line =
-        prepared
-            .owner
-            .machine()
-            .run(&["network", "prepare-host", NETWORK, SECOND_DOMAIN]);
+    let second_line = prepared.owner.machine().type_to_the_keeper(&[
+        "network",
+        "prepare-host",
+        NETWORK,
+        SECOND_DOMAIN,
+    ]);
     let both = hosts_named_on(prepared.owner.machine());
     let setup_lines = [prepared.setup_line.as_str(), second_line.trim_end()];
     let hosts_each_line_names = [first_alone, both];
@@ -525,9 +531,9 @@ fn host_from_one_line_decision_5_a_host_that_has_served_starts_again_from_its_ow
     let address_line = first.printed.recv().unwrap().1;
     require_clean_end_on_sigterm(first);
     let port = free_tcp_port();
-    let mut without_the_line = prepared.machine.command();
+    let mut without_the_line = prepared.machine.keeper_command();
     without_the_line
-        .args(["run-infrastructure", NETWORK, &LOOPBACK.to_string()])
+        .args(["run", "run-infrastructure", &LOOPBACK.to_string()])
         .args([
             DOMAIN_LEADING_NOWHERE,
             BEHIND_PROXY_OPTION,
@@ -564,7 +570,9 @@ fn require_refused_saying(mut command: Command, expected: &str) {
 fn host_from_one_line_decision_6_a_start_beside_a_network_no_line_was_used_for_names_that_network()
 {
     let prepared = PreparedHost::of_a_fresh_network("oa");
-    prepared.machine.run(&["network", "create", NETWORK]);
+    prepared
+        .machine
+        .type_to_the_keeper(&["network", "create", NETWORK]);
     let config_file = prepared
         .machine
         .directories()
@@ -597,11 +605,12 @@ fn host_from_one_line_decision_6_a_start_that_finds_another_secret_or_owner_is_r
 #[test]
 fn host_from_one_line_decision_6_a_start_that_finds_another_key_is_refused_naming_the_key_file() {
     let prepared = PreparedHost::of_a_fresh_network("o5");
-    let second_line =
-        prepared
-            .owner
-            .machine()
-            .run(&["network", "prepare-host", NETWORK, SECOND_DOMAIN]);
+    let second_line = prepared.owner.machine().type_to_the_keeper(&[
+        "network",
+        "prepare-host",
+        NETWORK,
+        SECOND_DOMAIN,
+    ]);
     require_clean_end_on_sigterm(prepared.started(free_tcp_port()));
     let network = NETWORK.parse().unwrap();
     let key_file = prepared
@@ -785,7 +794,7 @@ fn host_from_one_line_decision_3_no_secret_part_of_the_line_stands_in_an_output_
     let second_prepared = prepared
         .owner
         .machine()
-        .command()
+        .keeper_command()
         .args(["network", "prepare-host", NETWORK, SECOND_DOMAIN])
         .output_within(COMMAND_ENDS_WITHIN)
         .unwrap();
@@ -904,11 +913,12 @@ fn host_from_one_line_decision_3_the_help_of_run_prepared_host_says_what_the_lin
 fn host_from_one_line_decision_5_a_second_hosts_machine_starts_with_every_host_of_the_network_itself_among_them()
  {
     let prepared = PreparedHost::of_a_fresh_network("oc");
-    let second_line =
-        prepared
-            .owner
-            .machine()
-            .run(&["network", "prepare-host", NETWORK, SECOND_DOMAIN]);
+    let second_line = prepared.owner.machine().type_to_the_keeper(&[
+        "network",
+        "prepare-host",
+        NETWORK,
+        SECOND_DOMAIN,
+    ]);
     let port = free_tcp_port();
     let mut command = prepared.command(port);
     command.env(HOST_SETUP_VARIABLE, second_line.trim_end());

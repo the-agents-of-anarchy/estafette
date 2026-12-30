@@ -1,4 +1,4 @@
-//! Every environment variable that estafette and its bridge ask for themselves, the two by which a library of theirs finds certificate authorities and the one by which another finds the time zone, with what each holds, and the refusal of a line with a secret in it where another thing belongs.
+//! Every environment variable that estafette, its bridge and its keeper ask for themselves, the two by which a library of theirs finds certificate authorities and the one by which another finds the time zone, with what each holds, and the refusal of a line with a secret in it where another thing belongs.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -44,10 +44,12 @@ listed_variables! {
     CertificateAuthoritiesFile = "SSL_CERT_FILE" holds Path,
     CertificateAuthoritiesDirectories = "SSL_CERT_DIR" holds Path,
     TimeZone = "TZ" holds Path,
+    SearchPath = "PATH" holds Path,
     ClaudeConfigDirectory = "CLAUDE_CONFIG_DIR" holds Path,
     InsideClaudeCode = "CLAUDECODE" holds Path,
     MessagingSocket = "CLAUDE_CODE_MESSAGING_SOCKET" holds Path,
     MessagingToken = "CLAUDE_CODE_MESSAGING_TOKEN" holds SessionToken,
+    Network = "ESTAFETTE_NETWORK" holds NetworkName,
     Invitation = "ESTAFETTE_INVITATION" holds SecretLine,
     MemberKey = "ESTAFETTE_KEY" holds MemberKey,
     OwnerKey = "ESTAFETTE_OWNER_KEY" holds SecretLine,
@@ -110,6 +112,8 @@ const SECRET_LINES: [SecretLine; 4] = [
     SecretLine::HostSetup,
     SecretLine::MemberKey,
 ];
+/// What a refusal says belongs where a path is taken.
+const A_PATH: &str = "a path";
 /// What stands between a line's version and its digits.
 const VERSION_END: char = ':';
 
@@ -180,6 +184,8 @@ enum VariableContent {
     MemberKey,
     /// A line with a secret in it, handed over on purpose.
     SecretLine,
+    /// The name of the network that the keeper works on, which the keeper alone judges, and which estafette sets for the keeper of a session that is in a network, but where it stands beside an invitation.
+    NetworkName,
     /// A web proxy or the hosts reached without one, which may hold a password and are never told.
     WebProxy,
 }
@@ -192,6 +198,14 @@ enum VariableContent {
 )]
 pub fn process_variable(variable: Variable) -> Option<OsString> {
     std::env::var_os(variable.name())
+}
+
+/// The network's name as the variable for it holds it, none where that is unset or empty, since an empty one names no network.
+#[must_use]
+pub fn network_named_by_the_variable(
+    environment: impl Fn(Variable) -> Option<OsString>,
+) -> Option<OsString> {
+    environment(Variable::Network).filter(|named| !named.is_empty())
 }
 
 /// A line with a secret in it stands where another thing belongs, told by its place alone.
@@ -232,7 +246,7 @@ pub fn require_path_without_a_secret_line(
     place: &'static str,
     path: &str,
 ) -> Result<(), MisplacedSecretLine> {
-    require_none_of(SECRET_LINES, place, "a path", path)
+    require_none_of(SECRET_LINES, place, A_PATH, path)
 }
 
 /// Refuses a text that holds the start of one of the lines at the place where another thing belongs.
@@ -254,7 +268,7 @@ fn require_none_of(
         })
 }
 
-/// Refuses an environment where a line with a secret in it stands in a listed variable that takes another thing; a web proxy's variables have a rule of their own.
+/// Refuses an environment where a line with a secret in it stands in a listed variable that takes another thing, reading none that has a rule of its own.
 ///
 /// # Errors
 ///
@@ -263,24 +277,20 @@ pub fn require_no_misplaced_secret_line(
     environment: impl Fn(Variable) -> Option<OsString>,
 ) -> Result<(), MisplacedSecretLine> {
     VARIABLES.into_iter().try_for_each(|variable| {
-        let Some(value) = environment(variable) else {
-            return Ok(());
+        let belongs = match variable.content() {
+            VariableContent::Path => A_PATH,
+            VariableContent::SessionToken => "the session's token",
+            VariableContent::MemberKey => "a member's key",
+            VariableContent::SecretLine
+            | VariableContent::NetworkName
+            | VariableContent::WebProxy => return Ok(()),
         };
-        let value = value.to_string_lossy();
-        let place = variable.name();
-        match variable.content() {
-            VariableContent::Path => require_path_without_a_secret_line(place, &value),
-            VariableContent::SessionToken => {
-                require_none_of(SECRET_LINES, place, "the session's token", &value)
-            }
-            VariableContent::MemberKey => {
-                let of_other_variables = SECRET_LINES
-                    .into_iter()
-                    .filter(|line| line.variable() != variable);
-                require_none_of(of_other_variables, place, "a member's key", &value)
-            }
-            VariableContent::SecretLine | VariableContent::WebProxy => Ok(()),
-        }
+        let lines = SECRET_LINES
+            .into_iter()
+            .filter(|line| line.variable() != variable);
+        environment(variable).map_or(Ok(()), |value| {
+            require_none_of(lines, variable.name(), belongs, &value.to_string_lossy())
+        })
     })
 }
 
@@ -312,10 +322,12 @@ mod tests {
                 ("SSL_CERT_FILE", VariableContent::Path),
                 ("SSL_CERT_DIR", VariableContent::Path),
                 ("TZ", VariableContent::Path),
+                ("PATH", VariableContent::Path),
                 ("CLAUDE_CONFIG_DIR", VariableContent::Path),
                 ("CLAUDECODE", VariableContent::Path),
                 ("CLAUDE_CODE_MESSAGING_SOCKET", VariableContent::Path),
                 ("CLAUDE_CODE_MESSAGING_TOKEN", VariableContent::SessionToken),
+                ("ESTAFETTE_NETWORK", VariableContent::NetworkName),
                 ("ESTAFETTE_INVITATION", VariableContent::SecretLine),
                 ("ESTAFETTE_KEY", VariableContent::MemberKey),
                 ("ESTAFETTE_OWNER_KEY", VariableContent::SecretLine),

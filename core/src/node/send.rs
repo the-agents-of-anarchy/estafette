@@ -317,6 +317,7 @@ mod tests {
     };
     use crate::payload::{OpenError, ZERO_SIGNATURE, open_request, seal_response};
     use crate::peers::Status;
+    use crate::refused_join::{NameInUse, NoMember, RefusedJoin};
     use crate::session_keys::KeySource;
     use crate::test_waits::{
         OrFailTheTest, PROBE_NONCE, answered_at_once, answered_within, found_within,
@@ -1492,26 +1493,38 @@ mod tests {
     fn spec_3_10_a_refusal_reason_is_too_large_only_when_it_is_the_too_large_code() {
         let other_codes = [
             ErrorCode::NotJoined,
-            ErrorCode::CardNameUnknown {
+            RefusedJoin::from(NoMember::NameUnknown {
                 name: "amy".parse().unwrap(),
                 near: Vec::new(),
-            },
-            ErrorCode::CardsOutOfReach(CardsKeptAway {
-                reason: String::new(),
-                in_the_way: crate::dirs::InTheWay::TheOneNamed,
-                elsewhere: String::new(),
-            }),
-            ErrorCode::NameInUse(KeySource::CardFile),
-            ErrorCode::NameInUse(KeySource::Handed),
-            ErrorCode::CardInvalid {
+            })
+            .into(),
+            RefusedJoin::from(NoMember::CardsOutOfReach {
+                name: "amy".parse().unwrap(),
+                kept_away: CardsKeptAway {
+                    reason: String::new(),
+                    in_the_way: None,
+                    elsewhere: String::new(),
+                },
+            })
+            .into(),
+            RefusedJoin::from(NameInUse::Here(KeySource::NotHanded)).into(),
+            RefusedJoin::from(NameInUse::Here(KeySource::Handed)).into(),
+            RefusedJoin::from(NameInUse::WithoutAMember {
+                name: "amy".parse().unwrap(),
+            })
+            .into(),
+            RefusedJoin::from(NoMember::CardInvalid {
                 doctor: doctor_of_the_default_cards("acme"),
-            },
-            ErrorCode::CardNotCreated {
+            })
+            .into(),
+            RefusedJoin::from(NoMember::NotMade {
                 reason: String::new(),
-            },
-            ErrorCode::SidecarInvalid {
+            })
+            .into(),
+            RefusedJoin::from(NoMember::SidecarInvalid {
                 doctor: doctor_of_the_default_cards("acme"),
-            },
+            })
+            .into(),
             ErrorCode::NameUnknown,
             ErrorCode::NameAmbiguous,
             ErrorCode::Unreachable,

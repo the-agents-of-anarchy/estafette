@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { basename } from "node:path";
 import { promisify } from "node:util";
 
 import type { Machine } from "./machine.ts";
@@ -11,7 +12,7 @@ export function handedKey({ [KEY_VARIABLE]: text = "" }: Machine["environment"])
   return text.replace(/\s/g, "") || undefined;
 }
 
-/** Runs a program for no longer than the patience lasts, with pi's environment less the member's key, which is for the server alone, and gives what it printed. */
+/** Runs a program for no longer than the patience lasts, with pi's environment less the member's key, which is for the server alone, and gives what it printed on standard output, failing where it told nothing there though it ended well. */
 export async function runWithoutKey(
   program: string,
   args: readonly string[],
@@ -24,5 +25,7 @@ export async function runWithoutKey(
     running.child.stdout?.destroy();
     running.child.stderr?.destroy();
   });
-  return (await running).stdout;
+  const { stdout, stderr } = await running;
+  if (stdout.trim() === "") throw Object.assign(new Error(`\`${basename(program)}\` told nothing`), { stdout, stderr });
+  return stdout;
 }

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use nix::sys::time::TimeSpec;
 use nix::time::ClockId;
+use tokio::task::unconstrained;
 use tokio::time::{Instant, sleep_until};
 
 /// The system's clock that runs on while the machine sleeps and that nobody can set, counting the ticks that the clock the runtime reads counts, which `CLOCK_MONOTONIC` of macOS does not.
@@ -76,7 +77,7 @@ pub trait MonotonicTime: Send + Sync {
     }
 }
 
-/// The runtime's own clock, read with the runtime's `Instant::now` and waited on with the runtime's timer, both of which miss the machine's sleeps; the world's time adds them.
+/// The runtime's own clock, read with the runtime's `Instant::now` and waited on with the runtime's timer, both of which miss the machine's sleeps; the world's time adds them. A wait on it ends in time beside work in the same task that always has more to do and leaves nothing of the task's budget.
 pub struct RuntimeClock;
 
 /// The system's monotonic clock, for a wait that holds its thread.
@@ -99,7 +100,7 @@ impl MonotonicTime for RuntimeClock {
     }
 
     fn reached(&self, deadline: Instant) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-        Box::pin(sleep_until(deadline))
+        Box::pin(unconstrained(sleep_until(deadline)))
     }
 
     fn slept(&self) -> Duration {
@@ -107,7 +108,10 @@ impl MonotonicTime for RuntimeClock {
     }
 
     fn world_reached(&self, deadline: WorldInstant) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-        Box::pin(reached_over_sleeps(deadline, slept_since_boot))
+        Box::pin(unconstrained(reached_over_sleeps(
+            deadline,
+            slept_since_boot,
+        )))
     }
 }
 
@@ -277,6 +281,35 @@ mod tests {
         )
         .await
         .or_fail_the_test();
+    }
+
+    /// How often work that is let go by nobody takes a turn before it gives up: far more turns than a task has at once.
+    const TURNS_PAST_THE_DEADLINE: u32 = 100_000;
+
+    /// Work that takes the clock past the instant and then always has more to do, as the reading of a stream that somebody floods, until it gives up.
+    async fn always_ready_past(instant: Instant) {
+        tokio::time::advance(instant.duration_since(Instant::now())).await;
+        for _turn in 0..TURNS_PAST_THE_DEADLINE {
+            tokio::task::consume_budget().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_deadline_of_either_time_ends_work_that_is_always_ready() {
+        let clock = RuntimeClock;
+        let deadline = later_by(clock.now(), AWAITED_SPAN);
+
+        let ended = before_deadline(&clock, Some(deadline), always_ready_past(deadline)).await;
+        let of_the_world = clock.world_now().later_by(AWAITED_SPAN);
+        let past_it = later_by(clock.now(), AWAITED_SPAN + AWAITED_SPAN);
+        let ended_by_the_worlds_time = tokio::select! {
+            biased;
+            () = always_ready_past(past_it) => Some(()),
+            () = clock.world_reached(of_the_world) => None,
+        };
+
+        assert_eq!(ended, None);
+        assert_eq!(ended_by_the_worlds_time, None);
     }
 
     /// A clock frozen at one instant that records the deadline it was asked to wake at and wakes at once.

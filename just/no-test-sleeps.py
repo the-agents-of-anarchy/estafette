@@ -1,4 +1,4 @@
-"""Refuse a sleep in the test code of core and the Claude Code bridge, printing each as file, line and line text, then their count, on standard error."""
+"""Refuse a sleep in the test code of core, the Claude Code bridge and the keeper, printing each as file, line and line text, then their count, on standard error."""
 import bisect
 import itertools
 import os
@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
-SCANNED_ROOTS = ('core', 'bridges/claude')
+SCANNED_ROOTS = ('core', 'bridges/claude', 'bridges/keeper')
 TEST_DIRECTORY_NAME = 'tests'
 RUST_SUFFIX = '.rs'
 MOD_FILE_NAME = 'mod.rs'

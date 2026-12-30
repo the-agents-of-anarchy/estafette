@@ -19,9 +19,6 @@ use crate::scratch_machine::bounded_command::{
 use crate::scratch_machine::owned_process::OwnedProcess;
 use crate::scratch_machine::{Card, KeptFilesPolicy};
 
-/// The exit code of a usage error.
-const USAGE_ERROR_CODE: i32 = 2;
-
 /// The name of the member dave.
 const DAVE: &str = "dave";
 /// How long a delivered message may take to stand in its receiver's inbox.
@@ -212,7 +209,7 @@ fn senders_waiting_at(silent: &UdpSocket) -> Vec<SocketAddr> {
 }
 
 #[test]
-fn network_on_one_machine_decision_6_a_port_or_an_announced_address_is_a_usage_error_that_names_the_command_adding_a_host()
+fn network_on_one_machine_decision_6_a_port_or_an_announced_address_is_refused_naming_the_command_adding_a_host()
  {
     const REFUSAL: &str = "--udp-port and --announce serve members of other machines, and the network acme names no host, so nobody elsewhere can meet its sessions: leave them out, or give the network a host first: set one up as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows, and add it with `estafette network add-host acme '<host address line>'`";
     let network = LocalNetwork::create("n6", &KeptFilesPolicy::from_environment());
@@ -221,25 +218,9 @@ fn network_on_one_machine_decision_6_a_port_or_an_announced_address_is_a_usage_e
         &["--announce", "203.0.113.7:4242"][..],
         &["--udp-port", "4242", "--announce", "203.0.113.7:4242"][..],
     ] {
-        let refused = network
-            .machine()
-            .member_command(0)
-            .args(["mcp", NETWORK, "--no-debug"])
-            .args(flags)
-            .output_within(COMMAND_ENDS_WITHIN)
-            .unwrap();
-
         assert_eq!(
-            (
-                refused.status.code(),
-                String::from_utf8(refused.stderr).unwrap(),
-                String::from_utf8(refused.stdout).unwrap(),
-            ),
-            (
-                Some(USAGE_ERROR_CODE),
-                format!("{REFUSAL}\n"),
-                String::new()
-            ),
+            network.cause_told_at_a_start_as_amy(&[&[NETWORK], flags].concat()),
+            REFUSAL,
             "{flags:?}"
         );
     }
@@ -436,7 +417,7 @@ fn network_on_one_machine_decision_12_show_peers_lists_every_session_of_a_networ
 
     let printed = network
         .machine()
-        .run(&["show-peers", NETWORK, "--no-debug"]);
+        .type_to_the_keeper(&["run", "show-peers", "--no-debug"]);
 
     assert_eq!(members_listed(&printed), [(AMY, "online"), (BOB, "online")]);
 }
@@ -447,9 +428,13 @@ fn network_on_one_machine_decision_12_test_send_delivers_to_a_session_of_a_netwo
     let network = LocalNetwork::create("n12t", &KeptFilesPolicy::from_environment());
     let (_amy, mut bob) = amy_and_bob_met_on(&network);
 
-    let printed = network
-        .machine()
-        .run(&["test-send", NETWORK, BOB, OPERATOR_BODY, "--no-debug"]);
+    let printed = network.machine().type_to_the_keeper(&[
+        "run",
+        "test-send",
+        BOB,
+        OPERATOR_BODY,
+        "--no-debug",
+    ]);
 
     assert!(printed.starts_with("delivered\t"), "{printed}");
     bob.wait_for_inbox_body(OPERATOR_BODY, INBOX_WAIT);
@@ -573,8 +558,8 @@ fn tail_that_met_amy_on(network: &LocalNetwork) -> (OwnedProcess, Receiver<(Inst
     let (tail, printed) = network.machine().start_printing_lines(
         network
             .machine()
-            .command()
-            .args(["tail", NETWORK, "--no-debug"]),
+            .keeper_command()
+            .args(["run", "tail", "--no-debug"]),
         "tail",
         PRESENCE_PRINTED_WITHIN,
     );

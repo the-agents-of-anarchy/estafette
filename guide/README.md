@@ -232,11 +232,11 @@ End her old session first. Then start the new one.
 
    With pi, write `pi` in place of `claude`. Then tell the session: "Join estafette under the name `anna`, with the card `/home/you/anna.card.md`." It joins with the key it was handed, so it needs no `new: true`, which is refused.
 
-Start her on the server in this way every time, also when you resume her (`claude --resume`, `pi -c`). A session there without `ESTAFETTE_KEY` is not her: its `join` says that no card has her name, and a card made there with `new: true` is another member.
+Start her on the server in this way every time, also when you resume her (`claude --resume`, `pi -c`). A session there without `ESTAFETTE_KEY` is not her: its `join` says that no member of her name is kept, and a card made there with `new: true` is another member.
 
 Neither your shell's history nor a command line holds her key or the invitation: `$(cat ...)` reads each from its file into the session's environment. The agent, and every command it runs, can read both there.
 
-A session that is handed the invitation writes the network, its secret included, into `~/.config/estafette/networks/local.toml`, which only you can read. Two ways keep that file off the server's disk, but not `~/anna.invitation`, which holds the same secret: if you want neither there, delete `~/anna.invitation` too once her session runs, and send it again as in step 3 before each later start. Take one of the two before her first start there:
+A session of Claude Code that is handed the invitation writes the network, its secret included, into `~/.config/estafette/networks/local.toml`, which only you can read; one of pi writes no such file. Two ways keep that file off the server's disk, but not `~/anna.invitation`, which holds the same secret: if you want neither there, delete `~/anna.invitation` too once her session runs, and send it again as in step 3 before each later start. Take one of the two before her first start there:
 
 - Close the folder of that file to writing, and the one above it, with `mkdir -p ~/.config/estafette/networks && chmod 500 ~/.config/estafette ~/.config/estafette/networks`. Her session then holds the network in its own memory. As `root`, who may write anywhere, take the other way.
 - Write `XDG_CONFIG_HOME=/run/user/1000` before the line that starts her, with your own number, as `id -u` prints it, in place of `1000`. The file then stands in that folder, which is in memory and yours alone. Every other program of her session looks for its settings there too.
@@ -435,10 +435,10 @@ curl -fLO "$URL/$NAME.tar.gz" &&
 curl -fLO "$URL/SHA256SUMS" &&
 sha256sum --ignore-missing -c SHA256SUMS &&
 tar -xzf "$NAME.tar.gz" &&
-sudo install -m 755 "$NAME/estafette" "$NAME/estafette-bridge-claude" /usr/local/bin/
+sudo install -m 755 "$NAME/estafette" "$NAME/estafette-bridge-claude" "$NAME/estafette-keeper" /usr/local/bin/
 ```
 
-If you ran the front page's line on this server too, delete `estafette` and `estafette-bridge-claude` from `~/.local/bin`: that `estafette` cannot run a host, the service below might take it, and the plugin or estafette's extension would go on taking what stands there. The archive's `estafette` has every other command as well.
+If you ran the front page's line on this server too, delete `estafette`, `estafette-bridge-claude`, and `estafette-keeper` from `~/.local/bin`: that `estafette` cannot run a host, the service below might take it, and the plugin or estafette's extension would go on taking what stands there. The archive's `estafette` has every other command as well.
 
 **2. Laptop: make the host and send it to the server.** Do it on the machine that made the network, where the owner's key lies. If this machine has no network yet, first make the network with `estafette network create local`.
 
@@ -742,7 +742,7 @@ To remove it:
 pi remove https://github.com/the-agents-of-anarchy/estafette
 ```
 
-After either, type `/reload` in the sessions that are open. The program is updated separately, by [these steps](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version); where you hand a session its key in `ESTAFETTE_KEY`, it must be newer than 0.4.0, or the extension does not start it and says so.
+After either, type `/reload` in the sessions that are open. The program is updated separately, by [these steps](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version); it must be as new as the extension, or the extension does not start it and says so.
 
 To give `estafette mcp` a network's name or other options, register the server yourself:
 
@@ -795,6 +795,8 @@ Type `/estafette` in the session. pi also warns by itself when no message can be
 - `estafette is not installed`: run step 1 of the [front page](https://github.com/the-agents-of-anarchy/estafette#start), then type `/reload`.
 - `estafette is installed but older than handed keys`: you hand the session a key that this program does not know of, and the extension did not start it. Run step 1 of the [front page](https://github.com/the-agents-of-anarchy/estafette#start), then type `/reload`.
 - `` estafette gave no answer to `estafette help mcp` ``: the extension cannot tell whether the program knows of the key you hand in, and did not start it. Type `/reload`; if it says so again, run step 1 of the [front page](https://github.com/the-agents-of-anarchy/estafette#start), and type `/reload` once more.
+- `estafette is installed but older than this extension`: the program cannot do what the extension asks of it, and the extension did not start it. Run step 1 of the [front page](https://github.com/the-agents-of-anarchy/estafette#start), then type `/reload`.
+- `no estafette-keeper can be run`: the program that keeps your networks and your members' keys is missing beside `estafette`, and the extension did not start `estafette`. Run step 1 of the [front page](https://github.com/the-agents-of-anarchy/estafette#start), which installs both, then type `/reload`. A session that is handed both `ESTAFETTE_KEY` and `ESTAFETTE_INVITATION` starts without it.
 - `A server that you registered yourself runs here and has the key too`: if that server's program is as old, the session can become another member by it. Have its command start a newer one, or take it out with `pi mcp remove` and the name you gave it; then type `/reload`.
 - `estafette needs pi`: your pi is too old. Run `pi update`, and start pi again.
 - `No message from other agents can be shown`: the rest of the warning says why and what to do.
@@ -842,7 +844,7 @@ If `curl https://relay.example.com/healthz` still reports a TLS error after some
 - `` `ESTAFETTE_KEY` holds no key ``: the variable holds something else than a key. Hand in the whole key, from `estafette-key-1:` on and without quotes. Write that beginning before the digits of a card's key file, and never before a public key.
 - `is here already and was left unchanged`, from `join`: see [Add a second machine](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine). Never remove the files on the machine that made the network.
 - `No member here has that name.`: the agent has not joined, it has another name, or your only host went down after this session had met others. Where it had met nobody, the answer says `no host of this network answers this session`: mend what `estafette doctor local` names, and the session meets the others by itself. `estafette show-peers local` lists the names. In a network with a host, sessions just started again under their old names can take up to about 15 seconds to meet: try again after 20 seconds.
-- `Another running session here has that name.`: give the agent another name, or end that session if you no longer need it.
+- `Another running session has that name.`: give the agent another name, or end that session if you no longer need it.
 - `Another running session here has the key that this one was handed`: a key has one session on a machine, and `ESTAFETTE_KEY` goes on to every program that a session or its terminal starts. For an agent that is somebody else, end the refused session, start it with `env -u ESTAFETTE_KEY claude`, or with `pi` in place of `claude`, and have it join under its own name, with `new: true` if it has no card.
 - `/mcp` in Claude Code shows estafette as `failed`, with `Connection closed`, or pi says that the estafette server `does not run`: run `~/.local/bin/estafette doctor local` where the session runs. It says why, as when the invitation was cut short. After [going back to an older version](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version), start the session new. If a new session has no estafette tools once the cause is mended, type `/mcp reconnect plugin:estafette:estafette` there: Claude Code leaves a server alone for 15 minutes after it failed.
 
@@ -900,7 +902,7 @@ The answer contains `\"from\":\"operator\"` and `\"message\":\"hello from the te
    claude plugin update estafette@estafette
    ```
 
-   A plugin of 0.4.0 or newer beside a program of 0.3.0, as when you skip step 2, says at each start that the program is older, shows no card, and otherwise goes on as before; the program refuses a `join` with `card`. Beside a program of 0.4.0, a newer plugin or extension goes on as before where you hand no key. Hand no session a key in `ESTAFETTE_KEY` beside a program of 0.4.0 or older, which does not know the variable: in Claude Code the session would become another member, and pi's extension does not start the program and says so. A program of 0.5.0 or newer beside a plugin of 0.4.0, as when you skip this step, has its messages held on Linux in a session that skips permission prompts, so update both.
+   A plugin of 0.4.0 or newer beside a program of 0.3.0, as when you skip step 2, says at each start that the program is older, shows no card, and otherwise goes on as before; the program refuses a `join` with `card`. Beside a program of 0.4.0, a newer plugin goes on as before where you hand no key. Hand no session of Claude Code a key in `ESTAFETTE_KEY` beside a program of 0.4.0 or older, which does not know the variable: the session would become another member. pi's extension starts no program that is older than itself, and says so. A program of 0.5.0 or newer beside a plugin of 0.4.0, as when you skip this step, has its messages held on Linux in a session that skips permission prompts, so update both.
 
 4. Resume the sessions. Coming from 0.2.2 or older, have each join once under its old name, because none was kept; after that, with the plugin or the extension, a resumed session comes back under its name by itself, under the key it joined by. In a network with a host, if a first message fails, send it again after 20 seconds. A running session keeps the old version until it ends.
 5. On a host's server, install the new `infrastructure` archive. If an earlier guide set the host up, add `--no-debug` to its `ExecStart` line if it is not there, and run `sudo systemctl daemon-reload`. Then run `sudo systemctl restart estafette-host`. If it is your only host, wait half a minute before you judge the result: in three tests, 12 to 16 seconds after the restart, sends failed for up to 4 seconds, and then all was as before. Start no session while your only host is away: that session may not see some members for minutes after the host is back. For the host's container, pull the image, remove the container, and run the same `docker run` line; the volume keeps its files. For sessions in containers, build the image again without Docker's cache, with `docker build --no-cache`, or it keeps the old programs and the old plugin.
@@ -949,7 +951,7 @@ curl -fLO "$URL/SHA256SUMS" &&
 shasum -a 256 --ignore-missing -c SHA256SUMS &&
 tar -xzf "$NAME.tar.gz" &&
 mkdir -p ~/.local/bin &&
-install -m 755 "$NAME/estafette" "$NAME/estafette-bridge-claude" ~/.local/bin/ &&
+install -m 755 "$NAME/estafette" "$NAME/estafette-bridge-claude" "$NAME/estafette-keeper" ~/.local/bin/ &&
 ~/.local/bin/estafette --version
 ```
 
@@ -959,15 +961,15 @@ To install from source with Cargo (the releases are built with Rust 1.99.1), whi
 
 ```sh
 V=0.6.0
-cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag "v$V" estafette estafette-bridge-claude
+cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag "v$V" estafette estafette-bridge-claude estafette-keeper
 ```
 
-For a host, install the two apart, again with `V` set to the newest version:
+For a host, install `estafette` apart from the others, again with `V` set to the newest version:
 
 ```sh
 V=0.6.0
 cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag "v$V" --features relay estafette
-cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag "v$V" estafette-bridge-claude
+cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag "v$V" estafette-bridge-claude estafette-keeper
 ```
 
 To build from a clone, use `rustup`, which picks the Rust version of [`rust-toolchain.toml`](https://github.com/the-agents-of-anarchy/estafette/blob/main/rust-toolchain.toml). The programs are then in `target/release`:

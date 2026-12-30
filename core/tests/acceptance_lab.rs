@@ -77,6 +77,9 @@ mod payload_placeholders;
 #[path = "support/payloads.rs"]
 mod payloads;
 #[cfg(test)]
+#[path = "common/real_keeper.rs"]
+mod real_keeper;
+#[cfg(test)]
 #[path = "lab/relay_placement.rs"]
 mod relay_placement;
 #[cfg(test)]
@@ -376,8 +379,8 @@ mod spec_3_15_test_27_forged_payloads_on_the_live_network {
         let network = LiveNetwork::from_environment();
         let observer = LabMachine::fresh("u40-tail", &network);
         network.join(&observer.scratch().directories());
-        let mut tail_command = observer.scratch().command();
-        tail_command.args(["tail", network.name()]);
+        let mut tail_command = observer.scratch().keeper_command();
+        tail_command.args(["run", "tail"]);
         let tail = Tail::start(observer.scratch(), tail_command);
         let requester = key(TAMPERED_REQUESTER_SEED);
         let forger = Forger::join_through(
@@ -667,8 +670,8 @@ mod spec_3_15_test_28_addresses_on_the_live_network {
             &observer.scratch().directories(),
             &[member_reached_through_its_home_relay(&card, doomed)],
         );
-        let mut tail_command = observer.scratch().command();
-        tail_command.args(["tail", network.name()]);
+        let mut tail_command = observer.scratch().keeper_command();
+        tail_command.args(["run", "tail"]);
         let tail = Tail::start(observer.scratch(), tail_command);
         let (first_homed, _) = tail.first_line_after(
             &format!("presence of {card} naming a relay"),
@@ -955,8 +958,8 @@ mod spec_3_15_two_members_through_the_live_host {
     #[track_caller]
     fn address_tail_prints_for(network: &LiveNetwork, card: EndpointId) -> EndpointAddr {
         let observer = LabMachine::joined(TAIL_MACHINE_TAG, network);
-        let mut command = observer.scratch().command();
-        command.args([TAIL_COMMAND, network.name()]);
+        let mut command = observer.scratch().keeper_command();
+        command.args(["run", TAIL_COMMAND]);
         let tail = Tail::start(observer.scratch(), command);
         let announced = RefCell::new(None);
         tail.lines_until(&format!("presence of {card}"), PRESENCE_WAIT, |line| {

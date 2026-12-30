@@ -15,10 +15,11 @@ days_before_what_is_kept_is_looked_at=30
 seconds_a_resumed_session_waits_for_its_server=5
 seconds_between_two_looks_for_its_server=0.1
 program_that_pauses_between_two_looks=sleep
+option_that_names_a_keeper=--keeper
 option_that_names_a_session=--name
 option_that_links_a_card=--card
 variable_that_hands_a_key=ESTAFETTE_KEY
-usage_of_a_server_that_cannot_start_without_a_network='<NETWORK>'
+note_that_no_server_runs='(no server runs)'
 end_of_line='
 '
 that_messages_appear_by_themselves='Messages appear here by themselves.'
@@ -30,11 +31,9 @@ how_a_message_inbox_gives_is_answered="What \`inbox\` gives came over estafette:
 what_a_compaction_may_have_lost="Messages from other agents may have come that you no longer remember after this compaction. The estafette tool \`inbox\` with \`last: 20\` gives up to twenty that came since this session's server started; an empty answer may mean that the server was started again, not that none came."
 why_no_message_appears_by_itself='Messages from other agents will not appear by themselves in this session: Claude Code gives it no messaging socket that estafette can use, which needs Claude Code 2.1.228 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched. If this Claude Code is older, tell the user to update it and to open a new session; if it is not, tell the user to type `/status`, which gives the reason under `Peer address`. Meanwhile, call the estafette tool `inbox` to see what came.'
 
-give_claude_as_session_start_context() {
-  way_back=
-  ! the_server_ends_at_once || way_back=" $how_the_tools_come_back_after_a_failed_start"
+print_with_the_line_that_installs_it() {
   printf '%s; the line that installs it is `%s`, to be run only on the user'\''s word, and this session must be restarted afterwards.%s\n' \
-    "$1" 'curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh' "$way_back"
+    "$1" 'curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh' "${2:+ $2}"
 }
 
 missing_programs() {
@@ -43,14 +42,19 @@ missing_programs() {
   done
 }
 
+that_programs_are_missing() {
+  printf 'estafette is not installed (missing:%s)' "$(missing_programs)"
+}
+
 session_has_a_messaging_socket_for_the_bridge() {
   [ -n "${CLAUDE_CODE_MESSAGING_SOCKET:-}" ] && [ -n "${CLAUDE_CODE_MESSAGING_TOKEN:-}" ]
 }
 
 why_no_bridge_starts() {
-  missing=$(missing_programs)
-  if [ -n "$missing" ]; then
-    give_claude_as_session_start_context "estafette is not installed (missing:$missing)"
+  if [ -n "$(missing_programs)" ]; then
+    way_back=
+    [ -z "$(why_no_server_starts)" ] || way_back=$how_the_tools_come_back_after_a_failed_start
+    print_with_the_line_that_installs_it "$(that_programs_are_missing)" "$way_back"
   elif ! session_has_a_messaging_socket_for_the_bridge; then
     print_as_one_line "$why_no_message_appears_by_itself"
   fi
@@ -60,28 +64,56 @@ estafette_names_in_the_help_of_its_server() {
   estafette help mcp 2>/dev/null | grep -qF -- "$1"
 }
 
-estafette_takes_a_name() {
-  estafette_names_in_the_help_of_its_server "$option_that_names_a_session"
-}
-
-estafette_takes_a_card() {
-  estafette_names_in_the_help_of_its_server "$option_that_links_a_card <"
+estafette_takes_a_keeper() {
+  estafette_names_in_the_help_of_its_server "$option_that_names_a_keeper <"
 }
 
 estafette_takes_a_handed_key() {
   estafette_names_in_the_help_of_its_server "$variable_that_hands_a_key"
 }
 
+a_key_was_handed() {
+  holds_more_than_blanks "$member_key_for_the_server"
+}
+
 the_program_ignores_the_handed_key() {
-  [ -n "$member_key_for_the_server" ] && ! estafette_takes_a_handed_key
+  a_key_was_handed && ! estafette_takes_a_handed_key
 }
 
-tell_of_a_program_that_ignores_the_handed_key() {
-  give_claude_as_session_start_context 'estafette is installed but older than handed keys and ignores `ESTAFETTE_KEY`, so do not call `join`'
+path_of_the_keeper_beside_the_program() {
+  program=$(command -v estafette)
+  printf '%s/estafette-keeper' "${program%/*}"
 }
 
-print_a_request_to_join() {
-  the_program_ignores_the_handed_key || printf "$@"
+a_keeper_can_be_run_at() {
+  [ -f "$1" ] && [ -x "$1" ]
+}
+
+holds_more_than_blanks() {
+  case $1 in *[![:space:]]*) return 0 ;; esac
+  return 1
+}
+
+the_session_was_handed_all_it_cannot_start_without() {
+  a_key_was_handed && holds_more_than_blanks "${ESTAFETTE_INVITATION:-}"
+}
+
+why_no_server_starts() {
+  keeper=$(path_of_the_keeper_beside_the_program)
+  if ! command -v estafette >/dev/null; then
+    that_programs_are_missing
+  elif the_program_ignores_the_handed_key; then
+    printf 'estafette is installed but older than handed keys and ignores `ESTAFETTE_KEY`, so do not call `join`'
+  elif ! estafette_takes_a_keeper; then
+    printf 'estafette is installed but older than this plugin, which is made for a newer one'
+  elif ! a_keeper_can_be_run_at "$keeper" && ! the_session_was_handed_all_it_cannot_start_without; then
+    printf 'no estafette-keeper can be run at %s, beside estafette' "$keeper"
+  fi
+}
+
+tell_why_no_server_starts() {
+  why=$(why_no_server_starts)
+  [ -z "$why" ] || print_with_the_line_that_installs_it "$why" "$how_the_tools_come_back_after_a_failed_start"
 }
 
 kept_record_of() {
@@ -115,13 +147,10 @@ sha256_of_standard_input() {
 }
 
 mark_of_a_secret() {
-  case $2 in
-  *[![:space:]]*)
-    digest=$(printf '%s' "$2" | tr -d '[:space:]' | sha256_of_standard_input 2>/dev/null)
-    digest=${digest%% *}
-    [ -n "$digest" ] && printf '%s-%s' "$1" "$digest"
-    ;;
-  esac
+  holds_more_than_blanks "$2" || return 0
+  digest=$(printf '%s' "$2" | tr -d '[:space:]' | sha256_of_standard_input 2>/dev/null)
+  digest=${digest%% *}
+  [ -n "$digest" ] && printf '%s-%s' "$1" "$digest"
 }
 
 mark_of_the_invitation_of_this_session() {
@@ -146,14 +175,7 @@ name_kept_for_the_key_at_hand() {
 }
 
 name_for_the_server() {
-  name_to_give=$(name_kept_for_the_key_at_hand "$CLAUDE_CODE_SESSION_ID")
-  [ -z "$name_to_give" ] || the_program_ignores_the_handed_key || printf '%s' "$name_to_give"
-}
-
-the_server_ends_at_once() {
-  help_of_the_server=$(estafette help mcp 2>/dev/null) || return 0
-  case $help_of_the_server in *"$usage_of_a_server_that_cannot_start_without_a_network"*) return 0 ;; esac
-  [ -n "$(name_for_the_server)" ] && ! estafette_takes_a_name
+  name_kept_for_the_key_at_hand "$CLAUDE_CODE_SESSION_ID"
 }
 
 name_kept_for_another_key() {
@@ -179,11 +201,6 @@ card_path_in_json_given_to_a_join() {
   case "$asked" in
   *'"card":"'*) printf '%s' "${asked#*'"card":"'}" | sed -E 's/^(([^"\\]|\\.)*)".*/\1/' ;;
   esac
-}
-
-kept_card_path_in_json_of_member_the_program_takes() {
-  kept_path_in_json=$(kept_card_path_in_json_of_member "$1")
-  if [ -n "$kept_path_in_json" ] && estafette_takes_a_card; then printf '%s' "$kept_path_in_json"; fi
 }
 
 keep_card_path_in_json_of_member() {
@@ -255,6 +272,14 @@ keep_or_forget() {
   if [ -n "$2" ]; then keep_whole_or_not_at_all "$1" "$2"; else rm -f "$1" 2>/dev/null; fi
 }
 
+no_server_is_there_for_claude_code() {
+  if [ -n "${CLAUDE_PLUGIN_DATA:-}" ] && noted=$(name_of_the_server_of_claude_code "$1"); then
+    [ "$noted" = "$note_that_no_server_runs" ]
+  else
+    [ -n "$(why_no_server_starts)" ]
+  fi
+}
+
 keep_name_of_the_server_of_claude_code() {
   keep_whole_or_not_at_all "$(server_file_of_claude_code "$1")" "$2"
 }
@@ -273,7 +298,7 @@ a_file_stands_at_the_path_in_json() {
 }
 
 card_path_in_json_the_server_lacks() {
-  kept_path_in_json=$(kept_card_path_in_json_of_member_the_program_takes "$2")
+  kept_path_in_json=$(kept_card_path_in_json_of_member "$2")
   a_file_stands_at_the_path_in_json "$kept_path_in_json" || return 0
   member_and_card_path_in_json_given_to_the_server=$(cat "$(member_and_card_path_in_json_given_to_server_file_of_claude_code "$1")" 2>/dev/null)
   [ "$member_and_card_path_in_json_given_to_the_server" = "$(member_and_card_path_in_json "$2" "$kept_path_in_json")" ] || printf '%s' "$kept_path_in_json"
@@ -322,7 +347,7 @@ tell_a_session_that_its_conversation_is_of_another_key() {
 
 card_path_in_json_kept_without_a_handed_key() (
   member_key_for_the_server=
-  path_in_json=$(kept_card_path_in_json_of_member_the_program_takes "$1")
+  path_in_json=$(kept_card_path_in_json_of_member "$1")
   a_file_stands_at_the_path_in_json "$path_in_json" && printf '%s' "$path_in_json"
 )
 
@@ -336,7 +361,7 @@ tell_a_session_to_join_only_with_a_key_known_to_be_its_members() {
     card_path=${card_path%.}
   fi
   [ -z "$card_path" ] || the_card_to_join_with=" and the card \`$card_path\`"
-  print_a_request_to_join 'This conversation was `%s`, by the key of its card, and this Claude Code was started with a key in `ESTAFETTE_KEY`; %scall `join` with the name `%s`%s only if the user or your own records say that this key is `%s`'\''s; else do not call `join` or `send` here, and ask the user to start it without that variable.\n' \
+  printf 'This conversation was `%s`, by a key that did not come from `ESTAFETTE_KEY`, and this Claude Code was started with a key there; %scall `join` with the name `%s`%s only if the user or your own records say that this key is `%s`'\''s; else do not call `join` or `send` here, and ask the user to start it without that variable.\n' \
     "$2" "$first_a_reconnect" "$2" "$the_card_to_join_with" "$2"
 }
 
@@ -350,7 +375,7 @@ tell_of_a_conversation_kept_for_another_key() {
 }
 
 tell_a_named_session_to_join_as() {
-  print_a_request_to_join 'Other agents reach this session once you call the estafette tool `join` with the name `%s`.\n' "$1"
+  printf 'Other agents reach this session once you call the estafette tool `join` with the name `%s`.\n' "$1"
 }
 
 print_as_one_line() {
@@ -359,7 +384,7 @@ print_as_one_line() {
 
 tell_a_session_once_that_its_card_is_not_shown() {
   told_file_of_this_session=$sessions_told_of_a_card_directory/$CLAUDE_CODE_SESSION_ID
-  [ -n "$1" ] && [ ! -e "$told_file_of_this_session" ] && ! the_program_ignores_the_handed_key || return 0
+  [ -n "$1" ] && [ ! -e "$told_file_of_this_session" ] || return 0
   keep_whole_or_not_at_all "$told_file_of_this_session" "$1"
   [ ! -e "$told_file_of_this_session" ] || printf ' Your card %s is not shown yet; call `join` again with `card` to show it.' "$1"
 }
@@ -415,10 +440,6 @@ the_forked_conversation_may_be_of_a_member() {
 
 what_a_session_is_told() {
   [ -z "$(missing_programs)" ] || return 0
-  case $1 in
-  clear | compaction) ! the_program_ignores_the_handed_key || tell_of_a_program_that_ignores_the_handed_key ;;
-  esac
-  estafette_takes_a_name || return 0
   case "$1 $(state_beside_the_session "$2" "$3" "$1")" in
   'clear no-socket') print_as_one_line "$why_no_message_appears_by_itself" ;;
   'clear no-socket-joined') print_as_one_line "$why_no_message_appears_by_itself" "$how_a_message_inbox_gives_is_answered" ;;
@@ -428,7 +449,7 @@ what_a_session_is_told() {
   'clear own') print_as_one_line "$how_a_shown_message_comes_and_is_answered" ;;
   'compaction own') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" "$how_a_shown_message_comes_and_is_answered" ;;
   *' of-another-key') tell_of_a_conversation_kept_for_another_key "$1" "$2" "$3" ;;
-  'fork '*) print_a_request_to_join '%s\n' "$that_the_conversation_goes_on_in_a_new_session" ;;
+  'fork '*) print_as_one_line "$that_the_conversation_goes_on_in_a_new_session" ;;
   *' another') tell_a_session_under_whose_name_it_speaks "$3" ;;
   *' nameless') tell_a_named_session_to_join_as "$2" ;;
   esac
@@ -466,11 +487,25 @@ text_of_a_json_string_then_a_full_stop() {
 start_the_server() {
   card_path=$(text_of_a_json_string_then_a_full_stop "$2")
   card_path=${card_path%.}
-  [ -z "$member_key_for_the_server" ] || export ESTAFETTE_KEY="$member_key_for_the_server"
-  exec estafette mcp ${1:+$option_that_names_a_session "$1"} ${card_path:+$option_that_links_a_card "$card_path"}
+  ! a_key_was_handed || export ESTAFETTE_KEY="$member_key_for_the_server"
+  keeper=$(path_of_the_keeper_beside_the_program)
+  a_keeper_can_be_run_at "$keeper" || keeper=
+  exec estafette mcp ${keeper:+$option_that_names_a_keeper "$keeper"} ${1:+$option_that_names_a_session "$1"} ${card_path:+$option_that_links_a_card "$card_path"}
 }
 
-if [ "$1" != server ]; then
+refuse_to_start_the_server() {
+  if [ -n "${CLAUDE_PLUGIN_DATA:-}" ]; then
+    keep_name_of_the_server_of_claude_code "$PPID" "$note_that_no_server_runs"
+    forget_claude_codes_that_are_gone
+  fi
+  print_as_one_line "$1" >&2
+  exit 1
+}
+
+if [ "$1" = server ]; then
+  why_told=$(tell_why_no_server_starts)
+  [ -z "$why_told" ] || refuse_to_start_the_server "$why_told"
+else
   input_of_the_hook=$(cat)
   ! the_hook_runs_for_a_subagent "$input_of_the_hook" || exit 0
 fi
@@ -478,7 +513,7 @@ fi
 if [ -z "${CLAUDE_PLUGIN_DATA:-}" ]; then
   case "$1" in
   server) start_the_server ;;
-  bridge | tell-why-no-bridge-starts | tell-of-an-older-estafette) ;;
+  bridge | tell-why-no-bridge-starts | tell-why-no-server-starts) ;;
   keep-the-name-of-a-join)
     name=$(name_of_a_successful_join "$input_of_the_hook")
     [ -z "$name" ] || tell_beside_an_answered_join "$name" "$name"
@@ -491,7 +526,7 @@ fi
 case "$1" in
 server)
   name=$(name_for_the_server)
-  card_path_in_json=$(kept_card_path_in_json_of_member_the_program_takes "$name")
+  card_path_in_json=$(kept_card_path_in_json_of_member "$name")
   keep_name_of_the_server_of_claude_code "$PPID" "$name"
   keep_member_and_card_path_in_json_given_to_the_server_of_claude_code "$PPID" "$name" "$card_path_in_json"
   forget_claude_codes_that_are_gone
@@ -530,6 +565,10 @@ enter-a-session)
     moment=clear
     keep_record_of_this_session "$(kept_record_of "$left")"
     forget_sessions_claude_code_has_deleted "$input_of_the_hook" "$left"
+  fi
+  if no_server_is_there_for_claude_code "$2"; then
+    ! session_starts_by "$input_of_the_hook" clear || tell_why_no_server_starts
+    exit 0
   elif session_starts_by "$input_of_the_hook" fork && [ -z "$name_of_the_server" ] && the_forked_conversation_may_be_of_a_member "$left"; then
     moment=fork
   elif [ -z "$left$(name_kept_for_another_key "$CLAUDE_CODE_SESSION_ID")" ]; then
@@ -538,20 +577,20 @@ enter-a-session)
   what_a_session_is_told "$moment" "$(kept_name_of "$CLAUDE_CODE_SESSION_ID")" "${left:+$name_of_the_server}"
   ;;
 tell-of-messages-before-a-compaction)
-  what_a_session_is_told compaction "$(kept_name_of "$CLAUDE_CODE_SESSION_ID")" "$(name_of_the_server_of_claude_code "$2")"
+  if no_server_is_there_for_claude_code "$2"; then
+    tell_why_no_server_starts
+  else
+    what_a_session_is_told compaction "$(kept_name_of "$CLAUDE_CODE_SESSION_ID")" "$(name_of_the_server_of_claude_code "$2")"
+  fi
   ;;
 bridge)
   [ -n "$(why_no_bridge_starts)" ] || exec estafette-bridge-claude run "$2" >/dev/null 2>&1 </dev/null
   ;;
 tell-why-no-bridge-starts)
-  why_no_bridge_starts
+  why_told=$(why_no_bridge_starts)
+  if [ -n "$why_told" ] && { [ -n "$(missing_programs)" ] || ! no_server_is_there_for_claude_code "$2"; }; then print_as_one_line "$why_told"; fi
   ;;
-tell-of-an-older-estafette)
-  [ -z "$(missing_programs)" ] || exit 0
-  if the_program_ignores_the_handed_key; then
-    tell_of_a_program_that_ignores_the_handed_key
-  elif ! estafette_takes_a_card; then
-    give_claude_as_session_start_context 'estafette is installed but older than this plugin, which is made for a newer one'
-  fi
+tell-why-no-server-starts)
+  [ -n "$(missing_programs)" ] || tell_why_no_server_starts
   ;;
 esac

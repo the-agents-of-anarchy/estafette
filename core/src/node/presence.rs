@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use iroh::endpoint::{Connection, RelayStatus};
+use iroh::endpoint::RelayStatus;
 use iroh::{EndpointAddr, EndpointId, SecretKey, Watcher};
 use iroh_gossip::{ALPN as GOSSIP_ALPN, Gossip};
 use tokio::sync::{Notify, SetOnce, mpsc, oneshot};
@@ -24,7 +24,8 @@ use super::direct_requests::{DirectAnswer, DirectRequest, DirectRequester, send_
 use super::doubled_key::{DoubledKey, HeardOfAnother, LivingSuccessor};
 use super::init::{Init, InitAction, InitEvent, PendingHandle};
 use super::known_hosts::{
-    KnownHosts, PARTED_FROM_A_HOST_AFTER, known_host_addresses, seed_lookup_with_known_hosts,
+    KnownHosts, PARTED_FROM_A_HOST_AFTER, SavesWith, known_host_addresses,
+    seed_lookup_with_known_hosts,
 };
 use super::node_error::{NetworkKeyField, NodeError};
 use super::payload_records::{
@@ -44,6 +45,7 @@ use crate::file_name::FileName;
 use crate::handle::{AnnouncedHandle, LocalHandle};
 use crate::inbox::buffer::ReceivedMessage;
 use crate::inbox::socket::{Attached, InboxSocket};
+use crate::keeper::Keeper;
 use crate::keys::{parse_network_secret, parse_public_key};
 use crate::net::direct::{
     AckRefusal, ClientTimeouts, DirectClient, DirectError, DirectHost, DirectServer,
@@ -72,9 +74,12 @@ use crate::wire::{
     PresenceRequest, SentFile, Unreachable, Version,
 };
 pub use gossip_neighbors::GossipNeighbors;
+use kept_members::KeptMembers;
 use rebind::{DEAF_TIMEOUT, EndedLook, Rebinding};
 use registry_meeting::MemberMeeting;
-pub use registry_meeting::{ReadRegistryKeys, RegistryMeeting, card_answered};
+pub use registry_meeting::{
+    ReadRegistryKeys, RegistryMeeting, RegistryRead, RoundNews, news_of_the_round,
+};
 
 /// How often a member asks one of those it lists whether it lives, on the clock that stands while the machine sleeps, so that a sleep in between is no part of the minute.
 const TURN_INTERVAL: Duration = Duration::from_secs(60);
@@ -174,12 +179,19 @@ pub struct NodeEffects {
     pub received_files: ReceivedFiles,
     /// What answers at a relay's URL, `relay_check_as_a_member` in production; the node gives it the bound of a look.
     pub probe_relay: RelayCheck,
-    /// Reads the keys of this machine's cards of the network, for a node that meets the others by dialing those cards; none for a node that meets them through hosts.
-    pub read_registry_keys: Option<ReadRegistryKeys>,
     /// The command that checks the node's network, as a person types it.
     pub doctor: DoctorCommand,
     /// What the network's file is locked, read and written over with as the node keeps the hosts it learns.
     pub network_files: OperatingSystemFilesystem,
+}
+
+/// What a node has of the members kept on this machine, nothing where nothing here keeps any for it.
+#[derive(Default)]
+pub struct MembersHere {
+    /// Reads the keys of the network's members kept here, for a node that meets the others by dialing them; none for a node that meets them through hosts.
+    pub read_registry_keys: Option<ReadRegistryKeys>,
+    /// What keeps the members this node meets past its end, none for a node that forgets them then.
+    pub keeper: Option<Keeper>,
 }
 
 /// A running member: joined to the topic, serving the direct protocol, keeping its peer table by spec 3.8, and rebinding when it falls deaf.
@@ -193,9 +205,16 @@ pub struct Node {
     report: RunRecord,
     keeps_to_this_machine: bool,
     presence_loop: RunningLoop,
+    kept_members: Option<KeptMembersOfARunningNode>,
 }
 
-/// The task of a presence loop, which ends with its holder, so a start given up before the handle is assigned leaves no loop that would take the end of its topic for a failure.
+/// The members met that go to the keeper as long as the node runs and once more as it stops.
+struct KeptMembersOfARunningNode {
+    members: Arc<KeptMembers>,
+    handing_over: RunningLoop,
+}
+
+/// The task of a loop, which ends with its holder, so a start given up before the handle is assigned leaves no presence loop that would take the end of its topic for a failure.
 struct RunningLoop(JoinHandle<()>);
 
 impl RunningLoop {
@@ -220,9 +239,10 @@ impl Node {
         endpoint: NodeEndpoint,
         identity: Identity,
         network: Network,
+        members_here: MembersHere,
         effects: NodeEffects,
     ) -> Result<Self, NodeError> {
-        Self::start_showing(endpoint, identity, network, effects, None).await
+        Self::start_showing(endpoint, identity, network, members_here, effects, None).await
     }
 
     /// Starts as `start` does, showing the others the linked card in place of the identity's public mapping for as long as the card has had a good text.
@@ -233,6 +253,7 @@ impl Node {
         endpoint: NodeEndpoint,
         identity: Identity,
         network: Network,
+        members_here: MembersHere,
         effects: NodeEffects,
         card: Option<LinkedCard>,
     ) -> Result<Self, NodeError> {
@@ -248,14 +269,29 @@ impl Node {
         let report = Arc::clone(&effects.report);
         let network_files = effects.network_files;
         let keeps_to_this_machine = endpoint.is_on_loopback_alone();
+        let kept_members = members_here.keeper.map(|keeper| {
+            let members = Arc::new(KeptMembers::unread(
+                Arc::clone(&state),
+                keeper,
+                Arc::clone(&effects.monotonic),
+                Arc::clone(&report),
+            ));
+            KeptMembersOfARunningNode {
+                handing_over: RunningLoop(tokio::spawn(Arc::clone(&members).read_then_hand_over())),
+                members,
+            }
+        });
         let (presence_loop, own_handle) = PresenceLoop::join(
             endpoint,
             identity,
             network,
+            members_here.read_registry_keys,
             effects,
-            Arc::clone(&state),
-            Arc::clone(&client),
-            from_hosts,
+            DirectParts {
+                client: Arc::clone(&client),
+                state: Arc::clone(&state),
+                from_hosts,
+            },
         )
         .await?;
         let known_hosts = Arc::clone(&presence_loop.known_hosts);
@@ -273,6 +309,7 @@ impl Node {
             report,
             keeps_to_this_machine,
             presence_loop,
+            kept_members,
         })
     }
 
@@ -283,7 +320,7 @@ impl Node {
     }
 
     /// Whether no connection of this node leaves this machine, as in a network that named no host when the node started.
-    pub(super) const fn keeps_to_this_machine(&self) -> bool {
+    pub(crate) const fn keeps_to_this_machine(&self) -> bool {
         self.keeps_to_this_machine
     }
 
@@ -296,7 +333,7 @@ impl Node {
             .read(|table| table.peers(now_ms).cloned().collect())
     }
 
-    /// The member met since the start that was last heard under the name, with what it last said of itself, none for a name no member met had.
+    /// The member met that was last heard under the name, with what it last said of itself, none for a name no member met had.
     #[must_use]
     pub fn member_met(&self, name: &str) -> Option<MetMember> {
         let now_ms = self.state.now_ms();
@@ -393,13 +430,27 @@ impl Node {
         }
     }
 
-    /// Rewrites the network configuration when a held host record is newer than the file's, and records what the rewrite did.
-    pub(super) fn rewrite_configuration_if_newer(&self) {
-        let rewrite = self.known_hosts.save_if_newer_than_file(
-            &self.network_files,
-            self.state.now_ms(),
-            &*self.report,
-        );
+    /// Hands the keeper the members met that it has not taken yet, once more and for the last time, and nothing where none keeps them.
+    pub(super) async fn hand_over_members_met(&self) {
+        if let Some(kept) = &self.kept_members {
+            kept.handing_over.end();
+            kept.members.hand_over_for_the_last_time().await;
+        }
+    }
+
+    /// Has the network configuration kept anew when a held host record is newer than the kept one, and records what that did.
+    pub(super) async fn rewrite_configuration_if_newer(&self, clock: &MonotonicClock) {
+        let rewrite = self
+            .known_hosts
+            .save_if_newer_than_kept(
+                self.state.now_ms(),
+                SavesWith {
+                    files: &self.network_files,
+                    monotonic: clock,
+                    report: &self.report,
+                },
+            )
+            .await;
         (self.report)(ProcessEvent::ConfigurationRewriteDecided(rewrite).into());
     }
 }
@@ -1029,7 +1080,7 @@ enum Wake {
     CardLookEnded,
     CardLinked,
     RegistryRoundDue,
-    CardAnswered(Connection),
+    RoundNews(RoundNews),
     OtherSessionAskDue,
     HeldDepartureDue,
     LifeQuestionDue,
@@ -1072,7 +1123,7 @@ impl Wake {
             | Self::CardLookEnded
             | Self::CardLinked
             | Self::RegistryRoundDue
-            | Self::CardAnswered(_)
+            | Self::RoundNews(_)
             | Self::OtherSessionAskDue => BesideAWaitingTopicEvent::GoesFirst,
         }
     }
@@ -1125,10 +1176,13 @@ impl PresenceLoop {
         endpoint: NodeEndpoint,
         identity: Identity,
         network: Network,
+        read_registry_keys: Option<ReadRegistryKeys>,
         effects: NodeEffects,
-        state: Arc<NodeState>,
-        client: Arc<DirectClient>,
-        from_hosts: mpsc::UnboundedReceiver<LoopEvent>,
+        DirectParts {
+            client,
+            state,
+            from_hosts,
+        }: DirectParts,
     ) -> Result<(Self, oneshot::Receiver<LocalHandle>), NodeError> {
         let hosts = known_host_addresses(&network.config)?;
         let seeded = seed_lookup_with_known_hosts(&endpoint, &hosts);
@@ -1147,7 +1201,7 @@ impl PresenceLoop {
         let (assigned, own_handle) = oneshot::channel();
         let own_addresses = own_address_changes(endpoint.endpoint());
         let relay_statuses = home_relay_changes(endpoint.endpoint());
-        let registry_meeting = effects.read_registry_keys.map(|read_registry_keys| {
+        let registry_meeting = read_registry_keys.map(|read_registry_keys| {
             MemberMeeting::starting_with(RegistryMeeting::starting_at(
                 subscribed,
                 read_registry_keys,
@@ -1298,7 +1352,7 @@ impl PresenceLoop {
             () = deadline_reached(&*self.monotonic, other_session_ask_due) => Wake::OtherSessionAskDue,
             () = std::future::ready(()), if is_held_departure_due => Wake::HeldDepartureDue,
             () = deadline_reached(&*self.monotonic, life_question_due) => Wake::LifeQuestionDue,
-            answered = card_answered(self.registry_meeting.as_mut().map(|meeting| &mut meeting.rounds)) => Wake::CardAnswered(answered),
+            news = news_of_the_round(self.registry_meeting.as_mut().map(|meeting| &mut meeting.rounds)) => Wake::RoundNews(news),
         }
     }
 
@@ -1352,8 +1406,8 @@ impl PresenceLoop {
             Wake::SnapshotDue => self.record_state(SnapshotMoment::Interval),
             Wake::CardLookDue => self.begin_look_at_card().await,
             Wake::CardLookEnded | Wake::CardLinked => self.announce_a_new_card().await,
-            Wake::RegistryRoundDue => self.dial_registry_cards(),
-            Wake::CardAnswered(connection) => self.take_answered_card(connection).await,
+            Wake::RegistryRoundDue => self.start_registry_round(),
+            Wake::RoundNews(news) => self.take_round_news(news).await,
             Wake::OtherSessionAskDue => {
                 self.doubled_key.asked();
                 self.request_presence().await;
@@ -1578,10 +1632,12 @@ impl PresenceLoop {
                 let ends_a_silence = self.known_hosts.take_infrastructure(
                     &record,
                     now_ms,
-                    &*self.monotonic,
                     &self.endpoint,
-                    &self.network_files,
-                    &*self.report,
+                    &SavesWith {
+                        files: &self.network_files,
+                        monotonic: &self.monotonic,
+                        report: &self.report,
+                    },
                 );
                 self.have_the_relay_map_follow_the_hosts().await;
                 if ends_a_silence {
@@ -1965,6 +2021,8 @@ async fn rebind_cause_once_due(
 
 #[path = "gossip_neighbors.rs"]
 mod gossip_neighbors;
+#[path = "kept_members.rs"]
+mod kept_members;
 #[path = "rebind.rs"]
 mod rebind;
 #[path = "registry_meeting.rs"]
@@ -1984,7 +2042,7 @@ pub(super) mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use iroh::endpoint::{RecvStream, SendStream, VarInt};
+    use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
     use iroh::{EndpointId, RelayUrl, TransportAddr};
     use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -2668,6 +2726,10 @@ pub(super) mod tests {
                 public: PublicMapping::of(plan.public),
             },
             Network::new(config, config_path.clone()).unwrap(),
+            MembersHere {
+                read_registry_keys: plan.read_registry_keys,
+                keeper: None,
+            },
             NodeEffects {
                 network_files: OperatingSystemFilesystem::of_this_process().unwrap(),
                 clock: plan.clock,
@@ -2678,7 +2740,6 @@ pub(super) mod tests {
                 received_files: received_files_in(config_path.parent().unwrap())
                     .removing_temporaries_by(plan.remove_temporary),
                 probe_relay: plan.probe_relay,
-                read_registry_keys: plan.read_registry_keys,
                 doctor: crate::errors::tests::doctor_of_the_default_cards("network"),
             },
             plan.linked_card,
@@ -3105,22 +3166,16 @@ pub(super) mod tests {
             inbox: scratch.inbox(plan.seed),
             received_files: received_files_in(&scratch.root),
             probe_relay: plan.probe_relay,
-            read_registry_keys: plan.read_registry_keys,
             doctor: crate::errors::tests::doctor_of_the_default_cards("network"),
         };
-        let DirectParts {
-            client,
-            state,
-            from_hosts,
-        } = direct_parts_of(&node_endpoint, &identity, &network.keys, &effects);
+        let direct = direct_parts_of(&node_endpoint, &identity, &network.keys, &effects);
         let (presence_loop, _own_handle) = PresenceLoop::join(
             node_endpoint,
             identity,
             network,
+            plan.read_registry_keys,
             effects,
-            state,
-            client,
-            from_hosts,
+            direct,
         )
         .await
         .unwrap();

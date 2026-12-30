@@ -12,7 +12,8 @@ use crate::file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
 use crate::live_network::LiveNetwork;
 use crate::mcp_server::{JOIN_TOOL, McpServer, call_succeeded, join_arguments};
 use crate::member_events::MemberEvents;
-use crate::scratch_machine::{Card, ScratchMachine};
+use crate::real_keeper::real_keeper;
+use crate::scratch_machine::{Card, ScratchMachine, asking};
 
 /// The trace directory of the server the machine started last.
 pub fn traces_directory_of_latest_member(machine: &ScratchMachine) -> PathBuf {
@@ -103,10 +104,12 @@ impl LabMachine {
         fs::write(card_file, format!("{own}public:\n  {key}: {text}\n")).unwrap();
     }
 
-    /// Starts the binary's MCP server for the network, handshaken and with no card claimed.
+    /// Starts the binary's MCP server beside the keeper of this machine's files, handshaken and with no card claimed.
     #[track_caller]
     pub fn start_server(&self) -> McpServer {
-        let (process, events) = self.scratch.spawn_recorded_mcp_server(&[]);
+        let (process, events) = self
+            .scratch
+            .spawn_recorded_mcp_server(&asking(&real_keeper()));
         McpServer::handshaken(process, events)
     }
 

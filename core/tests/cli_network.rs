@@ -5,8 +5,17 @@ mod bounded_command;
 #[path = "common/clock_moved_by_pauses.rs"]
 mod clock_moved_by_pauses;
 #[cfg(test)]
+#[path = "common/files_under_a_root.rs"]
+mod files_under_a_root;
+#[cfg(test)]
 #[path = "common/fresh_directory.rs"]
 mod fresh_directory;
+#[cfg(test)]
+#[path = "common/invitation_refusals.rs"]
+mod invitation_refusals;
+#[cfg(test)]
+#[path = "common/real_keeper.rs"]
+mod real_keeper;
 #[path = "common/this_process_directory.rs"]
 mod this_process_directory;
 #[cfg(test)]
@@ -16,34 +25,40 @@ use estafette::clock::BlockingClock;
 mod network_commands {
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
+    use std::ffi::OsString;
     use std::fs;
-    use std::io;
+    use std::io::{self, Write};
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output, Stdio};
     use std::rc::Rc;
     use std::sync::mpsc::{Receiver, Sender, channel};
     use std::sync::{Arc, Mutex, PoisonError};
-    use std::time::{Duration, Instant};
+    use std::time::{Duration, Instant, UNIX_EPOCH};
 
     use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
 
     use super::clock_moved_by_pauses::{ClockMovedByPauses, SPEC_COMMAND_WAIT};
+    use super::files_under_a_root::{
+        beside_the_keeper, binary, create_network, type_to_the_keeper,
+    };
+    use super::invitation_refusals::{
+        invitation_from_a_file, refusal_of_an_invitation_to_another_network,
+    };
     use clap::Parser;
     use data_encoding::HEXLOWER;
     use estafette::cli::cards::CardRegistryReader;
-    use estafette::cli::handed::{HandedValues, NetworkSources};
     use estafette::cli::host_setup::{prepared_host_in, write_host_files};
     use estafette::cli::network::{
-        HandedInvitation, NetworkAsked, NetworkCommand, NetworkFilesystem, ServingCommand,
-        network_to_serve, run,
+        HandedInvitation, MachineAtHand, NetworkAsked, NetworkCommand, NetworkCommandError,
+        NetworkFilesystem, ServingCommand, directories_of_typed, network_to_serve, run_typed,
     };
     use estafette::clock::BlockingClock;
     use estafette::config::{
         COMMAND_LOCK_WAIT, Host, HostOrigin, NetworkConfig, OwnNetworkText, StandingNetworkFiles,
         UnixMillis,
     };
-    use estafette::crypto::{NetworkSecret, verify_host_certificate};
+    use estafette::crypto::{KEY_LEN, NetworkSecret, verify_host_certificate};
     use estafette::dirs::FileTextReader;
     use estafette::dirs::{
         CardsDirectoryOverride, Directories, DirectoryFilesystem, OperatingSystemFilesystem,
@@ -51,6 +66,7 @@ mod network_commands {
     use estafette::event::RunRecord;
     use estafette::invite::{parse_invitation, render_host_line, render_invitation};
     use estafette::keys::{parse_public_key, parse_secret_key, render_public_key};
+    use estafette::program::{Program, ToldByAProgram};
     use estafette::wire::{self, HostAddr, Invitation, Version, WireRelayUrl};
     use estafette_private_entry::write_new_file_atomically;
     use estafette_trace::Variable;
@@ -63,17 +79,13 @@ mod network_commands {
         };
     }
 
-    /// How each refusal that wants an invitation ends: with the line that hands it over.
-    macro_rules! invitation_from_a_file {
-        () => {
-            ". `ESTAFETTE_INVITATION=\"$(cat <file>)\"` before the command puts it there from a file that only you can read; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine shows how to bring one here"
-        };
-    }
-
-    const BINARY: &str = env!("CARGO_BIN_EXE_estafette");
     const OWNER_ONLY_FILE_MODE: u32 = 0o600;
     const PERMISSION_BITS_MASK: u32 = 0o777;
     const NETWORK: &str = "home-lab";
+    /// The byte that the random source of a machine gives.
+    const RANDOM_BYTE: u8 = 5;
+    /// What the clock of a machine reads.
+    const CLOCK_READS_SECONDS: u64 = 1_700_000_000;
     const SECRET_KEY_FILE_LENGTH: usize = 65;
     const CERTIFICATE_TEXT_LENGTH: usize = 129;
     const NOT_A_PUBLIC_KEY: wire::WirePublicKey = wire::WirePublicKey::from_bytes({
@@ -96,15 +108,10 @@ mod network_commands {
             Self { root }
         }
 
+        /// The binary with the arguments and this machine's environment alone.
         fn command(&self, arguments: &[&str]) -> Command {
-            let mut command = Command::new(BINARY);
-            command
-                .args(arguments)
-                .env_clear()
-                .env("HOME", &self.root)
-                .env("XDG_CONFIG_HOME", self.root.join("config"))
-                .env("XDG_DATA_HOME", self.root.join("data"))
-                .env("XDG_RUNTIME_DIR", self.root.join("runtime"));
+            let mut command = binary(&self.root);
+            command.args(arguments).env("HOME", &self.root);
             command
         }
 
@@ -112,6 +119,12 @@ mod network_commands {
             self.command(arguments)
                 .output_within(COMMAND_ENDS_WITHIN)
                 .unwrap()
+        }
+
+        /// Has the keeper of this machine's files do what a person types to it, requiring success, and returns what it printed.
+        #[track_caller]
+        fn type_to_the_keeper(&self, words: &[&str]) -> String {
+            type_to_the_keeper(&self.root, words)
         }
 
         fn run_with_standard_output_closed(&self, arguments: &[&str]) -> Output {
@@ -326,10 +339,10 @@ mod network_commands {
     impl PreparedLine {
         fn on_a_fresh_machine(test_name: &str) -> Self {
             let machine = Machine::fresh(test_name);
-            stdout_of(&machine.run(&["network", "create", NETWORK]));
+            create_network(&machine.root, NETWORK);
             let printed =
-                stdout_of(&machine.run(&["network", "prepare-host", NETWORK, PREPARED_DOMAIN]));
-            let invitation = stdout_of(&machine.run(&["network", "show-invitation", NETWORK]));
+                machine.type_to_the_keeper(&["network", "prepare-host", NETWORK, PREPARED_DOMAIN]);
+            let invitation = machine.type_to_the_keeper(&["network", "show-invitation", NETWORK]);
             Self {
                 machine,
                 line: printed.trim_end().to_owned(),
@@ -411,12 +424,11 @@ mod network_commands {
         let in_upper_case = line.to_uppercase();
         let network_file = fs::read_to_string(prepared.machine.config_file(NETWORK)).unwrap();
         let network_secret = network_file.split('"').nth(1).unwrap();
-        stdout_of(&prepared.machine.run(&["network", "create", "other"]));
-        let owner_line = stdout_of(
-            &prepared
+        create_network(&prepared.machine.root, "other");
+        let owner_line =
+            prepared
                 .machine
-                .run(&["network", "show-owner-key", "other"]),
-        );
+                .type_to_the_keeper(&["network", "show-owner-key", "other"]);
         let owner_line = owner_line.trim_end();
         let owner_line_in_upper_case = owner_line.to_uppercase();
         let cases: [&[&str]; 14] = [
@@ -445,11 +457,10 @@ mod network_commands {
     fn host_from_one_line_decision_3_no_secret_line_cut_or_wrapped_on_its_way_is_repeated_in_part()
     {
         let prepared = PreparedLine::on_a_fresh_machine("lines-in-parts");
-        let owner_line = stdout_of(
-            &prepared
+        let owner_line =
+            prepared
                 .machine
-                .run(&["network", "show-owner-key", NETWORK]),
-        );
+                .type_to_the_keeper(&["network", "show-owner-key", NETWORK]);
         let lines = [
             prepared.line.as_str(),
             prepared.invitation.as_str(),
@@ -508,16 +519,17 @@ mod network_commands {
     fn host_from_one_line_decision_3_a_command_that_is_right_is_not_refused_for_a_word_in_it() {
         let prepared = PreparedLine::on_a_fresh_machine("line-in-a-body");
 
+        let typed = beside_the_keeper("test-send", &["nobody", &prepared.line]);
         let sent = prepared
             .machine
-            .run(&["test-send", NETWORK, "nobody", &prepared.line]);
+            .run(&typed.iter().map(String::as_str).collect::<Vec<_>>());
 
         assert_eq!(sent.status.code(), Some(1), "{sent:?}");
     }
 
     const OWNER_LINE_PREFIX: &str = "estafette-owner-1:";
     const OWNER_KEY_VARIABLE: &str = "ESTAFETTE_OWNER_KEY";
-    const INVITATION_VARIABLE: &str = "ESTAFETTE_INVITATION";
+    const INVITATION_VARIABLE: &str = Variable::Invitation.name();
     const HANDED_DOMAIN: &str = "second.example";
     const OWNER_LINE_NOTE: &str = "the line on standard output is the owner key of network home-lab: whoever reads it can add a relay to the network, so keep it where you keep passwords\n";
 
@@ -530,11 +542,11 @@ mod network_commands {
     impl Owner {
         fn with_one_host(test_name: &str) -> Self {
             let machine = Machine::fresh(test_name);
-            stdout_of(&machine.run(&["network", "create", NETWORK]));
+            create_network(&machine.root, NETWORK);
             let other = host_address(7, "https://other.example/");
-            stdout_of(&machine.run(&["network", "add-host", NETWORK, &host_line(&other)]));
-            let key_line = stdout_of(&machine.run(&["network", "show-owner-key", NETWORK]));
-            let invitation = stdout_of(&machine.run(&["network", "show-invitation", NETWORK]));
+            machine.type_to_the_keeper(&["network", "add-host", NETWORK, &host_line(&other)]);
+            let key_line = machine.type_to_the_keeper(&["network", "show-owner-key", NETWORK]);
+            let invitation = machine.type_to_the_keeper(&["network", "show-invitation", NETWORK]);
             Self {
                 machine,
                 key_line: key_line.trim_end().to_owned(),
@@ -839,12 +851,12 @@ mod network_commands {
         let mut of_another_owner = invited;
         of_another_owner.owner = other.owner;
         let differing_invitation = format!(
-            "network home-lab already stands here with another secret or owner than the invitation in ESTAFETTE_INVITATION, so nothing was written. To use it as it is, unset the variable and give the name home-lab. To put the invited one in its place, end its sessions, and its host if one runs here, and move home-lab.toml, and home-lab.owner.key if it is there, out of `{}`. Keep the owner key: without it that network never gets another host",
+            "network home-lab already stands here with another secret or owner than the invitation in ESTAFETTE_INVITATION, so nothing was written. To use it as it is, unset ESTAFETTE_INVITATION and give the command the name home-lab. To put the invited one in its place, end its sessions, and its host if one runs here, and move home-lab.toml, and home-lab.owner.key if it is there, out of `{}`. Keep the owner key: without it that network never gets another host",
             config_file.parent().unwrap().display()
         );
-        let differing_name = concat!("the invitation in ESTAFETTE_INVITATION is of another network than home-lab: name that one, or put there the one that `estafette network show-invitation home-lab` prints, or unset the variable", invitation_from_a_file!()).to_owned();
+        let differing_name = refusal_of_an_invitation_to_another_network(NETWORK, "other");
         let differing_owner_key = format!(
-            "ESTAFETTE_OWNER_KEY holds another key than {}: unset the variable, since the file wins; nothing was written",
+            "ESTAFETTE_OWNER_KEY holds another key than {}: unset ESTAFETTE_OWNER_KEY, since the file wins; nothing was written",
             owner.machine.owner_key_file(NETWORK).display()
         );
         let cases = [
@@ -1054,10 +1066,7 @@ mod network_commands {
         require_refused_with(
             USAGE_ERROR,
             &refused,
-            concat!(
-                "the invitation in ESTAFETTE_INVITATION is of another network than home-lab: name that one, or put there the one that `estafette network show-invitation home-lab` prints, or unset the variable",
-                invitation_from_a_file!()
-            ),
+            &refusal_of_an_invitation_to_another_network(NETWORK, "other"),
         );
     }
 
@@ -1292,7 +1301,7 @@ mod network_commands {
     fn host_from_one_line_decision_1_a_host_that_cannot_be_taken_out_again_is_named_with_the_file_that_keeps_it()
      {
         let machine = Machine::fresh("prepare-host-stranded");
-        stdout_of(&machine.run(&["network", "create", NETWORK]));
+        create_network(&machine.root, NETWORK);
         let filesystem = ReplacesOnce {
             filesystem: OperatingSystemFilesystem::of_this_process().unwrap(),
             replaced: Cell::new(false),
@@ -1306,23 +1315,19 @@ mod network_commands {
         .unwrap()
         .command;
 
-        let refusal = run(
+        let refusal = run_in(
+            &machine,
             &command,
-            &NetworkSources {
-                directories: &directories_of(&machine),
-                handed: HandedValues::default(),
-            },
             &filesystem,
-            |bytes| bytes.fill(5),
-            1_700_000_000,
+            RANDOM_BYTE,
+            CLOCK_READS_SECONDS,
             &mut Unwritable,
-            &mut Vec::new(),
         )
         .unwrap_err();
 
         let config_file = machine.config_file(NETWORK);
         assert_eq!(
-            refusal.to_string(),
+            refusal.told_by(Program::Estafette).to_string(),
             format!(
                 "cannot write the setup line: {RESULT_REFUSAL}; the host with the relay {PREPARED_RELAY} still stands in {}, its key lost, because the file could not be rewritten: {}: {REPLACE_REFUSAL}; remove its entry from the file",
                 config_file.display(),
@@ -1506,24 +1511,20 @@ mod network_commands {
             .owner_key_file(NETWORK)
             .with_added_extension(FIRST_TEMPORARY_FILE_EXTENSION);
 
-        let refusal = run(
+        let refusal = run_in(
+            &machine,
             &NetworkCommand::Create {
                 network: NETWORK.parse().unwrap(),
             },
-            &NetworkSources {
-                directories: &directories_of(&machine),
-                handed: HandedValues::default(),
-            },
             &filesystem,
-            |bytes| bytes.fill(5),
-            1_700_000_000,
-            &mut Vec::new(),
+            RANDOM_BYTE,
+            CLOCK_READS_SECONDS,
             &mut Vec::new(),
         )
         .unwrap_err();
 
         assert_eq!(
-            refusal.to_string(),
+            refusal.told_by(Program::Estafette).to_string(),
             format!(
                 "{}; {} was left behind: {TEMPORARY_REMOVAL_REFUSAL}",
                 lone_owner_key_refusal(&machine, NETWORK),
@@ -1593,15 +1594,46 @@ mod network_commands {
         }
     }
 
-    fn directories_of(machine: &Machine) -> Directories {
+    /// The environment that names the directories of the machine.
+    fn environment_of(machine: &Machine) -> impl Fn(Variable) -> Option<OsString> {
         let root = machine.root.clone();
-        Directories::establish(
-            move |variable: Variable| match variable.name() {
-                "XDG_CONFIG_HOME" => Some(root.join("config").into_os_string()),
-                "XDG_DATA_HOME" => Some(root.join("data").into_os_string()),
-                "XDG_RUNTIME_DIR" => Some(root.join("runtime").into_os_string()),
-                _ => None,
+        move |variable| match variable.name() {
+            "XDG_CONFIG_HOME" => Some(root.join("config").into_os_string()),
+            "XDG_DATA_HOME" => Some(root.join("data").into_os_string()),
+            "XDG_RUNTIME_DIR" => Some(root.join("runtime").into_os_string()),
+            _ => None,
+        }
+    }
+
+    /// Runs the command as it is typed to estafette on the machine, whose random source gives the one byte and whose clock reads so many seconds.
+    fn run_in(
+        machine: &Machine,
+        command: &NetworkCommand,
+        filesystem: &impl NetworkFilesystem,
+        random_byte: u8,
+        clock_reads_seconds: u64,
+        result: &mut impl Write,
+    ) -> Result<(), NetworkCommandError> {
+        run_typed(
+            command,
+            Program::Estafette,
+            environment_of(machine),
+            MachineAtHand {
+                directories: &directories_of_typed(environment_of(machine), filesystem)?,
+                filesystem,
+                fill_from_secure_source: |bytes: &mut [u8; KEY_LEN]| bytes.fill(random_byte),
+                now: UNIX_EPOCH
+                    .checked_add(Duration::from_secs(clock_reads_seconds))
+                    .unwrap(),
             },
+            result,
+            &mut Vec::new(),
+        )
+    }
+
+    fn directories_of(machine: &Machine) -> Directories {
+        Directories::establish(
+            environment_of(machine),
             &OperatingSystemFilesystem::of_this_process().unwrap(),
             CardsDirectoryOverride::Offered(None),
         )
@@ -1609,18 +1641,14 @@ mod network_commands {
     }
 
     fn create_network_through(machine: &Machine, filesystem: &impl NetworkFilesystem) -> bool {
-        run(
+        run_in(
+            machine,
             &NetworkCommand::Create {
                 network: NETWORK.parse().unwrap(),
             },
-            &NetworkSources {
-                directories: &directories_of(machine),
-                handed: HandedValues::default(),
-            },
             filesystem,
-            |bytes| bytes.fill(5),
-            1_700_000_000,
-            &mut Vec::new(),
+            RANDOM_BYTE,
+            CLOCK_READS_SECONDS,
             &mut Vec::new(),
         )
         .is_ok()
@@ -1689,30 +1717,21 @@ mod network_commands {
     #[test]
     fn spec_3_13_a_join_whose_configuration_appeared_after_the_existence_test_keeps_that_configuration()
      {
-        let owner_machine = Machine::fresh("join-race-owner");
+        let invitation = invitation_to(NETWORK, "join-race-owner");
         let member_machine = Machine::fresh("join-race-member");
-        owner_machine.run(&["network", "create", NETWORK]);
-        let host = host_address(7, "https://relay-one.example/");
-        owner_machine.run(&["network", "add-host", NETWORK, &host_line(&host)]);
-        let invitation_text =
-            stdout_of(&owner_machine.run(&["network", "show-invitation", NETWORK]));
-        member_machine.run(&["network", "create", NETWORK]);
+        create_network(&member_machine.root, NETWORK);
         let config_before = fs::read_to_string(member_machine.config_file(NETWORK)).unwrap();
 
-        let joined = run(
+        let joined = run_in(
+            &member_machine,
             &NetworkCommand::Join {
-                invitation: parse_invitation(invitation_text.trim_end()).unwrap(),
-            },
-            &NetworkSources {
-                directories: &directories_of(&member_machine),
-                handed: HandedValues::default(),
+                invitation: parse_invitation(&invitation).unwrap(),
             },
             &ExistenceTestMissesTheFile {
                 filesystem: OperatingSystemFilesystem::of_this_process().unwrap(),
             },
-            |bytes| bytes.fill(5),
-            1_700_000_000,
-            &mut Vec::new(),
+            RANDOM_BYTE,
+            CLOCK_READS_SECONDS,
             &mut Vec::new(),
         );
 
@@ -1814,19 +1833,15 @@ mod network_commands {
             let config_file = machine.config_file(NETWORK);
             let held_by_a_session = NetworkConfig::load(&config_file).unwrap();
 
-            run(
+            run_in(
+                &machine,
                 &NetworkCommand::AddHost {
                     network: NETWORK.parse().unwrap(),
                     host_line: host_address(MOVED_HOST_SEED, NEW_RELAY),
                 },
-                &NetworkSources {
-                    directories: &directories_of(&machine),
-                    handed: HandedValues::default(),
-                },
                 &OperatingSystemFilesystem::of_this_process().unwrap(),
-                |bytes| bytes.fill(5),
+                RANDOM_BYTE,
                 ADDED_AT_SECONDS,
-                &mut Vec::new(),
                 &mut Vec::new(),
             )
             .unwrap();
@@ -1882,19 +1897,15 @@ mod network_commands {
             },
         );
 
-        run(
+        run_in(
+            &machine,
             &NetworkCommand::AddHost {
                 network: NETWORK.parse().unwrap(),
                 host_line: host_address(MOVED_HOST_SEED, NEW_RELAY),
             },
-            &NetworkSources {
-                directories: &directories_of(&machine),
-                handed: HandedValues::default(),
-            },
             &OperatingSystemFilesystem::of_this_process().unwrap(),
-            |bytes| bytes.fill(5),
+            RANDOM_BYTE,
             ADDED_AT_SECONDS,
-            &mut Vec::new(),
             &mut Vec::new(),
         )
         .unwrap();
@@ -2131,9 +2142,10 @@ mod network_commands {
     fn invitation_to(network: &str, test_name: &str) -> String {
         let machine = Machine::fresh(test_name);
         let host = host_address(7, "https://relay-one.example/");
-        stdout_of(&machine.run(&["network", "create", network]));
-        stdout_of(&machine.run(&["network", "add-host", network, &host_line(&host)]));
-        stdout_of(&machine.run(&["network", "show-invitation", network]))
+        create_network(&machine.root, network);
+        machine.type_to_the_keeper(&["network", "add-host", network, &host_line(&host)]);
+        machine
+            .type_to_the_keeper(&["network", "show-invitation", network])
             .trim_end()
             .to_owned()
     }
@@ -2189,7 +2201,10 @@ mod network_commands {
             .args(["-c", &start])
             .env_clear()
             .envs(environment)
-            .env("PATH", Path::new(BINARY).parent().unwrap());
+            .env(
+                "PATH",
+                Path::new(env!("CARGO_BIN_EXE_estafette")).parent().unwrap(),
+            );
 
         let started = shell.output_within(COMMAND_ENDS_WITHIN).unwrap();
 
@@ -2740,7 +2755,9 @@ mod network_commands {
                         &|_created| {},
                     )
                 })
-                .map_err(io::Error::other)?;
+                .map_err(|refusal| {
+                    io::Error::other(refusal.told_by(Program::Estafette).to_string())
+                })?;
             }
             Ok(())
         }
@@ -2759,24 +2776,20 @@ mod network_commands {
             filesystem: OperatingSystemFilesystem::of_this_process().unwrap(),
         };
 
-        let refusal = run(
+        let refusal = run_in(
+            &machine,
             &NetworkCommand::Create {
                 network: LOCAL.parse().unwrap(),
             },
-            &NetworkSources {
-                directories: &directories_of(&machine),
-                handed: HandedValues::default(),
-            },
             &filesystem,
-            |bytes| bytes.fill(5),
-            1_700_000_000,
-            &mut Vec::new(),
+            RANDOM_BYTE,
+            CLOCK_READS_SECONDS,
             &mut Vec::new(),
         )
         .unwrap_err();
 
         assert_eq!(
-            refusal.to_string(),
+            refusal.told_by(Program::Estafette).to_string(),
             existing_network_refusal(&machine, LOCAL)
         );
         let config = NetworkConfig::load(&machine.config_file(LOCAL)).unwrap();
@@ -3057,7 +3070,7 @@ mod network_commands {
                 )
             })
             .map(drop)
-            .map_err(|refusal| refusal.to_string())
+            .map_err(|refusal| refusal.told_by(Program::Estafette).to_string())
     }
 
     /// Has a session that names no network start, whatever comes of it.
@@ -3101,18 +3114,51 @@ mod network_commands {
         assert!(files.text(&directories.owner_key_file(&network)).is_some());
     }
 
-    /// Runs one network command as a person does.
-    fn run_on(command: &NetworkCommand, directories: &Directories, filesystem: &TurnTaking<'_>) {
-        drop(run(
-            command,
-            &NetworkSources {
-                directories,
-                handed: HandedValues::default(),
+    #[test]
+    fn spec_3_13_a_network_command_is_refused_on_a_clock_before_the_unix_epoch_and_writes_nothing()
+    {
+        let machine = Machine::fresh("clock-before-the-epoch");
+        let environment = |variable: Variable| {
+            matches!(variable.name(), "HOME" | "XDG_RUNTIME_DIR")
+                .then(|| machine.root.clone().into())
+        };
+
+        let filesystem = &OperatingSystemFilesystem::of_this_process().unwrap();
+        let refusal = run_typed(
+            &NetworkCommand::Create {
+                network: NETWORK.parse().unwrap(),
             },
-            filesystem,
-            |bytes| bytes.fill(CREATE_FILL),
-            1_700_000_000,
+            Program::Estafette,
+            environment,
+            MachineAtHand {
+                directories: &directories_of_typed(environment, filesystem).unwrap(),
+                filesystem,
+                fill_from_secure_source: |bytes: &mut [u8; KEY_LEN]| bytes.fill(RANDOM_BYTE),
+                now: UNIX_EPOCH - Duration::from_secs(1),
+            },
             &mut Vec::new(),
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+
+        assert!(
+            refusal
+                .told_by(Program::Estafette)
+                .to_string()
+                .starts_with("the system clock reads")
+        );
+        assert_eq!(u8::from(refusal.exit_status()), 1);
+        assert!(!machine.root.join(".config/estafette/networks").exists());
+    }
+
+    /// Runs one network command as a person does.
+    fn run_on(command: &NetworkCommand, machine: &Machine, filesystem: &TurnTaking<'_>) {
+        drop(run_in(
+            machine,
+            command,
+            filesystem,
+            CREATE_FILL,
+            CLOCK_READS_SECONDS,
             &mut Vec::new(),
         ));
     }
@@ -3131,7 +3177,7 @@ mod network_commands {
             Files::default,
             &[
                 (
-                    &|filesystem| run_on(&create, &directories, filesystem),
+                    &|filesystem| run_on(&create, &machine, filesystem),
                     Some(config_file.clone()),
                 ),
                 (
@@ -3179,7 +3225,7 @@ mod network_commands {
         in_every_order(
             Files::default,
             &[
-                (&|filesystem| run_on(&join, &directories, filesystem), None),
+                (&|filesystem| run_on(&join, &machine, filesystem), None),
                 (
                     &|filesystem| start_session_on(&directories, filesystem),
                     None,
@@ -3213,7 +3259,7 @@ mod network_commands {
                 files
             },
             &[
-                (&|filesystem| run_on(&join, &directories, filesystem), None),
+                (&|filesystem| run_on(&join, &machine, filesystem), None),
                 (
                     &|filesystem| start_session_on(&directories, filesystem),
                     None,
@@ -3345,19 +3391,8 @@ mod network_commands {
         let command = ParsedNetworkCommand::try_parse_from([&["network"], arguments].concat())
             .map_err(|refusal| refusal.to_string())?
             .command;
-        run(
-            &command,
-            &NetworkSources {
-                directories: &directories_of(machine),
-                handed: HandedValues::default(),
-            },
-            disk,
-            |bytes| bytes.fill(5),
-            ADDED_AT_SECONDS,
-            result,
-            &mut Vec::new(),
-        )
-        .map_err(|refusal| refusal.to_string())
+        run_in(machine, &command, disk, 5, ADDED_AT_SECONDS, result)
+            .map_err(|refusal| refusal.told_by(Program::Estafette).to_string())
     }
 
     /// The line a command printed on the machine through the disk.
@@ -3429,7 +3464,10 @@ mod network_commands {
         fs::set_permissions(networks, fs::Permissions::from_mode(0o700)).unwrap();
 
         assert_eq!(
-            beside_a_held_file.unwrap_err().to_string(),
+            beside_a_held_file
+                .unwrap_err()
+                .told_by(Program::Estafette)
+                .to_string(),
             format!("{}: another program holds the file", config_file.display())
         );
         assert_eq!(clock.paused.get(), SPEC_COMMAND_WAIT);
@@ -3491,7 +3529,7 @@ mod network_commands {
     #[test]
     fn spec_3_3_a_network_that_takes_the_files_place_before_the_write_is_left_as_it_stands() {
         let machine = Machine::fresh("replaced-before-the-write");
-        stdout_of(&machine.run(&["network", "create", NETWORK]));
+        create_network(&machine.root, NETWORK);
         let config_file = machine.config_file(NETWORK);
         let mut other = NetworkConfig::load(&config_file).unwrap();
         let invited = Invitation {
@@ -3557,7 +3595,7 @@ mod network_commands {
             &|_event| {},
         )
         .unwrap_err();
-        assert_eq!(refusal.to_string(), refused);
+        assert_eq!(refusal.told_by(Program::Estafette).to_string(), refused);
         assert!(
             fs::read_to_string(&config_file).unwrap() == of_the_other,
             "the handed invitation wrote over the other network"
@@ -3589,7 +3627,7 @@ mod network_commands {
     fn spec_3_3_a_file_that_takes_the_place_right_before_the_rename_is_left_and_the_command_begins_anew()
      {
         let machine = Machine::fresh("replaced-before-the-rename");
-        stdout_of(&machine.run(&["network", "create", NETWORK]));
+        create_network(&machine.root, NETWORK);
         let config_file = machine.config_file(NETWORK);
         let added = host_line(&host_address(MOVED_HOST_SEED, OLD_RELAY));
         let (own, with_another_host) =
@@ -3626,7 +3664,7 @@ mod network_commands {
     #[test]
     fn spec_3_3_a_command_gives_up_a_held_or_ever_replaced_file_after_1000_ms_in_all() {
         let machine = Machine::fresh("given-up");
-        stdout_of(&machine.run(&["network", "create", NETWORK]));
+        create_network(&machine.root, NETWORK);
         let config_file = machine.config_file(NETWORK);
         let added = host_line(&host_address(MOVED_HOST_SEED, OLD_RELAY));
         let standing = fs::read_to_string(&config_file).unwrap();
@@ -3723,7 +3761,7 @@ mod network_commands {
     fn spec_3_13_a_setup_line_unwritten_beside_a_file_moved_away_says_that_file_still_names_the_host()
      {
         let machine = Machine::fresh("prepare-host-moved-away");
-        stdout_of(&machine.run(&["network", "create", NETWORK]));
+        create_network(&machine.root, NETWORK);
         let config_file = machine.config_file(NETWORK);
         let moved_to = machine.root.join("moved-away.toml");
         let disk = OperatingSystemFilesystem::of_this_process().unwrap();
@@ -3777,7 +3815,7 @@ mod network_commands {
     #[test]
     fn spec_3_13_a_setup_line_unwritten_beside_a_held_file_says_that_the_host_still_stands_in_it() {
         let machine = Machine::fresh("prepare-host-held");
-        stdout_of(&machine.run(&["network", "create", NETWORK]));
+        create_network(&machine.root, NETWORK);
         let config_file = machine.config_file(NETWORK);
         let disk = OperatingSystemFilesystem::of_this_process().unwrap();
         let mut result = UnwritableAsTheFileIsHeld {

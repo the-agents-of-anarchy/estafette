@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::fmt;
-use std::future::Future;
+use std::future::{Future, ready};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -11,22 +11,27 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use clap::{Args, Parser, Subcommand};
-use estafette::argument_shown::{ARGUMENT_NOT_SHOWN, may_hold_a_secret};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use estafette::argument_shown::refusal_without_secrets;
 use estafette::card_files::{CardFiles, registry_keys};
 use estafette::cli::cards::{self, CardCommand, CardCommandError, CardsDirectoryArg};
 use estafette::cli::debug::{DebugArgs, Tracing};
 use estafette::cli::doctor::{self, DoctorArgs, DoctorError, KeysOfASession, SessionToCheck};
-use estafette::cli::handed::{self, HandedValues, NetworkSources, handed_text};
+#[cfg(feature = "relay")]
+use estafette::cli::handed::handed_text;
 #[cfg(feature = "relay")]
 use estafette::cli::host_setup::{self, PreparedHostCommand};
 #[cfg(feature = "relay")]
 use estafette::cli::infra::{
     self, InfrastructureCommand, InfrastructureCommandError, InfrastructureEffects, StopRequested,
 };
+use estafette::cli::keeper::{
+    CommandOfAKeeper, InvitedBesideAKeeper, NetworkFrom, NoNetworkHandedOver, command_line_for,
+    network_asked_of, network_described, network_handed_over, refusal_beside_a_keeper,
+};
 use estafette::cli::network::{
-    self, HandedInvitation, NetworkAsked, NetworkCommand, NetworkCommandError, NetworkToServe,
-    NetworkToServeError, ServingCommand, SettledNetwork,
+    self, HandedInvitation, MachineAtHand, NetworkAsked, NetworkCommand, NetworkCommandError,
+    NetworkToServe, NetworkToServeError, ServingCommand, SettledNetwork,
 };
 use estafette::cli::observer::{
     self, Interruption, ObserverCommand, ObserverCommandError, ObserverEffects, OperatorEffects,
@@ -45,16 +50,23 @@ use estafette::event::{
 };
 use estafette::handle::Handle;
 use estafette::inbox::socket::{InboxSocket, InboxSocketError, OperatingSystemProcessTable};
-use estafette::mcp::{self, ServerEffects};
+use estafette::keeper::Keeper;
+use estafette::mcp::{self, ServerEffects, SessionKeptOut};
 use estafette::net::direct::HeldConnections;
 use estafette::net::endpoint::{GateFailure, NodeEndpoint, TransportRecord};
 use estafette::net::placement::{EndpointNotBound, EndpointPlacement};
 use estafette::net::relay_check::{RelayCheck, relay_check_as_a_member};
-use estafette::net::way_to_relays::{WayOut, WayToRelays};
+use estafette::net::way_to_relays::{UnreadableWebProxy, WayOut, WayToRelays};
 use estafette::node::{DoctorCommand, Exit, Network, NodeEffects, NodeError, ShutdownSignal};
+use estafette::program::{Program, ToldByAProgram};
 use estafette::received_files::ReceivedFiles;
-use estafette::session_keys::{HandedKey, HandedKeyInvalid, KeyLockNotMade, KeyLocks, SessionKeys};
-use estafette::session_start::{SessionNetwork, SessionStart};
+use estafette::session_keys::{
+    HandedKey, HandedKeyInvalid, KeyLockNotMade, KeyLocks, KeySource, MembersKept, SessionKeys,
+    WayToAName,
+};
+use estafette::session_start::{
+    KeptOut, MemberKeySource, NetworkToJoin, SessionNetwork, SessionStart,
+};
 use estafette::trace::iroh_lines::{self, IrohLinesRefused};
 use estafette::trace::{
     Clock, LOCATION_SALT_BYTES, LocationSalt, RUN_ID_BYTES, RunId, Trace, TraceBounds, TraceClocks,
@@ -62,15 +74,19 @@ use estafette::trace::{
 };
 use estafette::wire::Nonce;
 use estafette_private_entry::{forbid_core_dumps, raise_open_file_limit};
-use estafette_trace::{KEY_VARIABLE, Variable, process_variable, require_no_misplaced_secret_line};
+use estafette_trace::{
+    KEY_VARIABLE, MisplacedSecretLine, Variable, process_variable, require_no_misplaced_secret_line,
+};
 use iroh::dns::DnsResolver;
 use iroh::{RelayUrl, SecretKey};
 use rustls_native_certs::load_native_certs;
+use tokio::runtime::Runtime;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 /// The milliseconds in one second, to read a millisecond clock as seconds.
+#[cfg(feature = "relay")]
 const MILLISECONDS_PER_SECOND: u64 = 1000;
 /// The bytes one fresh secret key gives the secure random fill.
 const RANDOM_BYTES_PER_SECRET_KEY: usize = 32;
@@ -84,6 +100,12 @@ const INTERRUPT_SIGNAL: &str = "SIGINT";
 const TERMINATE_SIGNAL: &str = "SIGTERM";
 /// The name of the hangup signal, which a failure to listen for it names.
 const HANGUP_SIGNAL: &str = "SIGHUP";
+/// Each signal that ends a session.
+const ENDING_SIGNALS: [ShutdownSignal; 3] = [
+    ShutdownSignal::Terminate,
+    ShutdownSignal::Interrupt,
+    ShutdownSignal::Hangup,
+];
 
 /// Sends iroh's own lines into a trace's raw file, done once per process by the composition root.
 type InstallIrohLines = fn(Arc<Trace>) -> Result<(), IrohLinesRefused>;
@@ -109,13 +131,24 @@ struct EstafetteArguments {
     command: Command,
 }
 
+impl EstafetteArguments {
+    /// What the command line asks for, a command that names a keeper being asked for without the name of a network.
+    fn of_command_line(arguments: &[OsString]) -> Result<Self, clap::Error> {
+        let mut command_line = command_line_for(arguments, Self::command());
+        let matches = command_line
+            .try_get_matches_from_mut(arguments)
+            .map_err(|refusal| refusal_beside_a_keeper(refusal, arguments, Self::command()))?;
+        Self::from_arg_matches(&matches).map_err(|refusal| refusal.format(&mut command_line))
+    }
+}
+
 /// Who a session is from its start, where it is handed that.
 #[derive(Debug, Args)]
 struct MemberArgs {
-    /// Join under this name at the start, before `join` is called; unless `ESTAFETTE_KEY` hands the key, its card must be here already
+    /// Join under this name at the start, before `join` is called; where the key comes from the keeper or from the cards here, the member must be kept already
     #[arg(long, value_name = "NAME")]
     name: Option<Handle>,
-    /// Show the others the text of this file as the card of whoever joins, beside `--name <NAME>` of that name alone; its path is absolute and its name ends in `card.md`
+    /// Show the others the text of this file as the card of whoever joins, beside `--name <name>` of that name alone; its path is absolute and its name ends in `card.md`
     #[arg(long, value_name = "PATH")]
     card: Option<PathBuf>,
 }
@@ -136,24 +169,14 @@ enum Command {
         #[command(subcommand)]
         command: NetworkCommand,
     },
+    /// Print the text of a new network that names no host, for a program that keeps networks itself, and write it nowhere: it holds the network's secret, and whoever has it is in the network. The key of its owner is not kept, so nobody can ever certify a host for it
+    MakeNetwork,
     #[command(flatten)]
     Observer(ObserverCommand),
     /// Serve one network to an agent over MCP, on standard input and output
-    #[command(name = ServingCommand::Mcp.name())]
-    Mcp {
-        #[arg(help = network::network_to_serve_help(ServingCommand::Mcp))]
-        network: Option<Handle>,
-        #[command(flatten)]
-        cards_directory: CardsDirectoryArg,
-        #[command(flatten)]
-        placement: PlacementArgs,
-        #[command(flatten)]
-        member: MemberArgs,
-        #[command(flatten)]
-        debug: DebugArgs,
-    },
-    /// Check the configuration file permissions, each card and each card's key file, or the key that `ESTAFETTE_KEY` hands in their place, each known relay and the visibility of a peer, print one line per check, and exit 3 when any check fails
-    #[command(name = ServingCommand::Doctor.name())]
+    #[command(name = ServingCommand::Mcp.name(), mut_args(network_described(&network::network_to_serve_help(ServingCommand::Mcp))))]
+    Mcp(McpArguments),
+    #[command(name = ServingCommand::Doctor.name(), about = doctor::help_of_the_command(), mut_args(network_described(&network::network_to_serve_help(ServingCommand::Doctor))))]
     Doctor {
         #[command(flatten)]
         arguments: DoctorArgs,
@@ -162,16 +185,58 @@ enum Command {
     },
 }
 
+/// What the command line tells a session of itself.
+#[derive(Debug, Args)]
+struct McpArguments {
+    #[command(flatten)]
+    network: NetworkFrom<Option<Handle>>,
+    #[command(flatten)]
+    cards_directory: CardsDirectoryArg,
+    #[command(flatten)]
+    placement: PlacementArgs,
+    #[command(flatten)]
+    member: MemberArgs,
+    #[command(flatten)]
+    debug: DebugArgs,
+}
+
 impl Command {
-    /// Whether the command reads the member's key it is handed, and judges by itself whatever else stands in the key's variable.
-    const fn reads_a_handed_key(&self) -> bool {
+    /// The keeper the command was told of, none where it takes none or was told of none.
+    const fn keeper(&self) -> Option<&Keeper> {
         match self {
-            Self::Mcp { .. } | Self::Doctor { .. } => true,
-            Self::Cards(_) | Self::Network { .. } | Self::Observer(_) => false,
+            Self::Mcp(arguments) => arguments.network.keeper(),
+            Self::Doctor { arguments, .. } => arguments.network.keeper(),
+            Self::Observer(command) => command.keeper(),
             #[cfg(feature = "relay")]
-            Self::Infrastructure(_) | Self::PreparedHost(_) => false,
+            Self::Infrastructure(command) => command.keeper(),
+            Self::Cards(_) | Self::Network { .. } | Self::MakeNetwork => None,
+            #[cfg(feature = "relay")]
+            Self::PreparedHost(_) => None,
         }
     }
+
+    /// Who looks for a line with a secret in it among the variables of the command.
+    const fn judge_of_its_variables(&self) -> JudgeOfVariables {
+        match self {
+            Self::Mcp(_) => JudgeOfVariables::TheCommandItself,
+            Self::Doctor { .. } => JudgeOfVariables::ThisProgramButForTheKey,
+            Self::Cards(_) | Self::Network { .. } | Self::MakeNetwork | Self::Observer(_) => {
+                JudgeOfVariables::ThisProgram
+            }
+            #[cfg(feature = "relay")]
+            Self::Infrastructure(_) | Self::PreparedHost(_) => JudgeOfVariables::ThisProgram,
+        }
+    }
+}
+
+/// Who refuses a variable that holds a line with a secret in it which belongs elsewhere.
+enum JudgeOfVariables {
+    /// The program, before the command runs.
+    ThisProgram,
+    /// The program, but for the variable of a member's key, which the command reads.
+    ThisProgramButForTheKey,
+    /// The command, which tells its agent of it by its tools.
+    TheCommandItself,
 }
 
 /// What stops a command before or while it runs, by the part of the program that refused.
@@ -179,6 +244,8 @@ impl Command {
 enum CommandLineFailure {
     Directories(DirectoriesError),
     ProcessUser(ProcessUserUnknown),
+    MisplacedSecretLine(MisplacedSecretLine),
+    WebProxy(UnreadableWebProxy),
     ClockBeforeUnixEpoch,
     Cards(CardCommandError),
     Network(NetworkCommandError),
@@ -208,11 +275,13 @@ impl fmt::Display for CommandLineFailure {
         match self {
             Self::Directories(source) => write!(formatter, "{source}"),
             Self::ProcessUser(source) => write!(formatter, "{source}"),
+            Self::MisplacedSecretLine(source) => write!(formatter, "{source}"),
+            Self::WebProxy(source) => write!(formatter, "{source}"),
             Self::ClockBeforeUnixEpoch => formatter.write_str(CLOCK_BEFORE_UNIX_EPOCH),
-            Self::Cards(source) => write!(formatter, "{source}"),
-            Self::Network(source) => write!(formatter, "{source}"),
-            Self::NetworkToServe(source) => write!(formatter, "{source}"),
-            Self::NetworkConfig(source) => write!(formatter, "{source}"),
+            Self::Cards(source) => source.tell(Program::Estafette, formatter),
+            Self::Network(source) => source.tell(Program::Estafette, formatter),
+            Self::NetworkToServe(source) => source.tell(Program::Estafette, formatter),
+            Self::NetworkConfig(source) => source.tell(Program::Estafette, formatter),
             Self::NetworkRefused(source) => write!(formatter, "{source}"),
             Self::FlagsWithoutAHost(source) => write!(formatter, "{source}"),
             Self::HandedKey(source) => write!(formatter, "{source}"),
@@ -247,9 +316,12 @@ impl CommandLineFailure {
             Self::Network(source) => source.exit_status(),
             Self::Observer(source) => source.exit_status(),
             Self::Cards(source) => source.exit_status(),
-            Self::FlagsWithoutAHost(_) | Self::HandedKey(_) => ExitStatus::UsageError,
+            Self::MisplacedSecretLine(_)
+            | Self::WebProxy(_)
+            | Self::FlagsWithoutAHost(_)
+            | Self::HandedKey(_) => ExitStatus::UsageError,
             #[cfg(feature = "relay")]
-            Self::Infrastructure(_) => ExitStatus::Failure,
+            Self::Infrastructure(source) => source.exit_status(),
             Self::Directories(_)
             | Self::ProcessUser(_)
             | Self::ClockBeforeUnixEpoch
@@ -263,6 +335,41 @@ impl CommandLineFailure {
             | Self::RelayTrust(_)
             | Self::Trace(_)
             | Self::IrohLines(_) => ExitStatus::Failure,
+        }
+    }
+
+    /// What keeps every session of `estafette mcp` out where this stops it.
+    fn keeping_out(self) -> KeptOut {
+        match self {
+            Self::HandedKey(invalid) => KeptOut::KeyInvalid(invalid),
+            Self::Network(_)
+            | Self::NetworkToServe(_)
+            | Self::NetworkConfig(_)
+            | Self::NetworkRefused(_) => KeptOut::NoNetwork {
+                cause: self.to_string(),
+            },
+            Self::Directories(_)
+            | Self::ProcessUser(_)
+            | Self::MisplacedSecretLine(_)
+            | Self::WebProxy(_)
+            | Self::ClockBeforeUnixEpoch
+            | Self::Cards(_)
+            | Self::FlagsWithoutAHost(_)
+            | Self::Runtime(_)
+            | Self::InboxSocket(_)
+            | Self::KeyLockNotMade(_)
+            | Self::Observer(_)
+            | Self::SignalNotHeard { .. }
+            | Self::Doctor(_)
+            | Self::RelayTrust(_)
+            | Self::Trace(_)
+            | Self::IrohLines(_) => KeptOut::CannotJoin {
+                cause: self.to_string(),
+            },
+            #[cfg(feature = "relay")]
+            Self::Infrastructure(_) => KeptOut::CannotJoin {
+                cause: self.to_string(),
+            },
         }
     }
 }
@@ -286,6 +393,7 @@ fn main() -> ExitCode {
         Ok(command) => command,
         Err(status) => return ExitCode::from(u8::from(status)),
     };
+    let keeper = command.keeper().cloned();
     let status = run_command(
         command,
         environment,
@@ -297,55 +405,42 @@ fn main() -> ExitCode {
             record_panics: record_panic_locations,
         },
     );
+    if let Some(keeper) = keeper {
+        keeper.wait_for_the_runs_being_ended();
+    }
     ExitCode::from(u8::from(status))
 }
 
-/// The command of the command line, or, where the line or a path of the environment is refused, the status the process ends with once standard error says why.
+/// The command of the command line, or, where the line is refused, or a variable that the command does not judge itself, the status the process ends with once standard error says why.
 fn command_asked(
     arguments: &[OsString],
     environment: impl Fn(Variable) -> Option<OsString>,
 ) -> Result<Command, ExitStatus> {
-    let parsed = EstafetteArguments::try_parse_from(arguments)
+    let parsed = EstafetteArguments::of_command_line(arguments)
         .map_err(|refusal| end_of_a_refused_command_line(&refusal, arguments))?;
-    let judged_before_the_command = |variable| {
-        if variable == KEY_VARIABLE && parsed.command.reads_a_handed_key() {
-            None
-        } else {
-            environment(variable)
+    match parsed.command.judge_of_its_variables() {
+        JudgeOfVariables::ThisProgram => require_no_misplaced_secret_line(environment),
+        JudgeOfVariables::ThisProgramButForTheKey => {
+            require_no_misplaced_secret_line_but_for_the_key(environment)
         }
-    };
-    require_no_misplaced_secret_line(judged_before_the_command).map_err(|refused| {
+        JudgeOfVariables::TheCommandItself => Ok(()),
+    }
+    .map_err(|refused| {
         standard_error_record()(ProcessEvent::CommandFailed(Box::new(refused)).into());
         ExitStatus::UsageError
     })?;
     Ok(parsed.command)
 }
 
-/// The refusal of a command line with every argument that may hold a secret left out of it, none when no argument may hold one.
-fn refusal_without_secrets(refusal: &str, arguments: &[OsString]) -> Option<String> {
-    let arguments: Vec<_> = arguments
-        .iter()
-        .map(|argument| argument.to_string_lossy())
-        .collect();
-    let mut quotable: Vec<&str> = arguments
-        .iter()
-        .flat_map(|argument| {
-            let parts = argument.split_once('=').map(<[&str; 2]>::from);
-            std::iter::once(&**argument).chain(parts.into_iter().flatten())
-        })
-        .filter(|text| may_hold_a_secret(text))
-        .collect();
-    if quotable.is_empty() {
-        return None;
-    }
-    quotable.sort_by_key(|text| std::cmp::Reverse(text.len()));
-    let shown = quotable.iter().fold(refusal.to_owned(), |shown, text| {
-        shown.replace(text, ARGUMENT_NOT_SHOWN)
-    });
-    if may_hold_a_secret(&shown) {
-        return Some(format!("error: {ARGUMENT_NOT_SHOWN}\n"));
-    }
-    Some(shown)
+/// Refuses an environment that holds a line with a secret in it which belongs elsewhere, whatever stands in the variable for a member's key, which whoever reads the key judges.
+fn require_no_misplaced_secret_line_but_for_the_key(
+    environment: impl Fn(Variable) -> Option<OsString>,
+) -> Result<(), MisplacedSecretLine> {
+    require_no_misplaced_secret_line(|variable| {
+        (variable != KEY_VARIABLE)
+            .then(|| environment(variable))
+            .flatten()
+    })
 }
 
 /// Says on standard error why the command line was refused, or prints the help it asked for, and gives the status the process ends with.
@@ -398,14 +493,15 @@ fn run_command(
             setup,
         ),
         Command::Network { command } => exit_status_after(
-            run_network_command(
-                &command,
-                &environment,
-                filesystem,
-                &mut io::stdout(),
-                &mut io::stderr(),
-            )
-            .map(|()| ExitStatus::Success),
+            run_network_command(&command, &environment, filesystem)
+                .map(|()| ExitStatus::Success)
+                .map_err(CommandLineFailure::Network),
+            standard_error_record().as_ref(),
+        ),
+        Command::MakeNetwork => exit_status_after(
+            network::print_new_network(fill_with_secure_random_bytes, &mut io::stdout())
+                .map(|()| ExitStatus::Success)
+                .map_err(CommandLineFailure::Network),
             standard_error_record().as_ref(),
         ),
         Command::Observer(command) => run_traced(
@@ -415,50 +511,30 @@ fn run_command(
             command.cards_directory_override(),
             io::stderr(),
             setup,
-            |directories, process| {
+            |directories, handed, process| {
                 run_observer_command(
                     &command,
-                    HandedInvitation::in_environment(&environment),
+                    handed,
                     directories,
                     process,
                     filesystem,
                     &mut io::stdout(),
                 )
-                .map(|()| ExitStatus::Success)
             },
         ),
-        Command::Mcp {
-            network,
-            cards_directory,
-            placement,
-            member,
-            debug,
-        } => run_mcp_command(
-            network,
-            cards_directory,
-            placement,
-            member,
-            debug,
-            &environment,
-            setup,
-        ),
+        Command::Mcp(arguments) => run_mcp_command(arguments, &environment, setup),
         Command::Doctor { arguments, debug } => run_traced(
-            TracedCommand::Serving(ServingCommand::Doctor),
+            TracedCommand::told_of(ServingCommand::Doctor, arguments.network.keeper()),
             debug.tracing(),
             &environment,
             CardsDirectoryOverride::Offered(arguments.cards_directory.cards_dir),
             io::stderr(),
             setup,
-            |directories, process| {
-                let asked = NetworkAsked {
-                    command: ServingCommand::Doctor,
-                    named: arguments.network,
-                    handed: HandedInvitation::in_environment(&environment),
-                };
-                let keys = KeysOfASession::in_environment(&environment);
+            |directories, handed, process| {
                 run_doctor_command(
-                    asked,
-                    keys,
+                    arguments.network,
+                    handed,
+                    KeysOfASession::in_environment(&environment),
                     directories,
                     process,
                     filesystem,
@@ -469,50 +545,75 @@ fn run_command(
     }
 }
 
-/// Serves a session as the member of the key that the environment hands over, or of a card of this machine where it hands over none, a usage error before anything else is done where something else stands in the key's place.
+/// Serves the tools to an agent, whose session joins as the member of the key that the environment hands over, or of one of its keeper or a card of this machine where it hands over none, or is told by them what keeps it out.
 fn run_mcp_command(
-    network: Option<Handle>,
-    cards_directory: CardsDirectoryArg,
-    placement: PlacementArgs,
-    member: MemberArgs,
-    debug: DebugArgs,
+    arguments: McpArguments,
     environment: impl Fn(Variable) -> Option<OsString>,
     setup: ProcessSetup<'_>,
 ) -> ExitStatus {
-    let handed_key = match HandedKey::in_environment(&environment) {
-        Ok(handed_key) => handed_key,
-        Err(refused) => {
-            return exit_status_after(
-                Err(CommandLineFailure::HandedKey(refused)),
-                standard_error_record().as_ref(),
-            );
-        }
-    };
-    let filesystem = setup.filesystem;
-    run_traced(
-        TracedCommand::Serving(ServingCommand::Mcp),
-        debug.tracing(),
-        &environment,
-        CardsDirectoryOverride::Offered(cards_directory.cards_dir),
-        io::stderr(),
-        setup,
-        |directories, process| {
-            let asked = NetworkAsked {
-                command: ServingCommand::Mcp,
-                named: network,
-                handed: HandedInvitation::in_environment(&environment),
-            };
-            serve_mcp(
-                asked,
-                placement,
-                member,
-                handed_key,
-                directories,
-                process,
-                filesystem,
+    let stderr = Arc::new(Mutex::new(io::stderr()));
+    let traced = TracedCommand::told_of(ServingCommand::Mcp, arguments.network.keeper());
+    let handed = HandedInvitation::in_environment(&environment);
+    let unwritable = traced.unwritable_bases(handed.as_ref());
+    let founded = require_no_misplaced_secret_line_but_for_the_key(&environment)
+        .map_err(CommandLineFailure::MisplacedSecretLine)
+        .and_then(|()| way_to_relays_named_by(&environment))
+        .and_then(|way_to_relays| {
+            started_trace(
+                arguments.debug.tracing(),
+                &environment,
+                setup.filesystem,
+                setup.effects,
+                setup.bounds,
+                unwritable.data,
+                &stderr,
             )
-        },
-    )
+            .map(|trace| (way_to_relays, trace))
+        });
+    let ((way_to_relays, trace), refused) = match founded {
+        Ok(founded) => (founded, None),
+        Err(refused) => (
+            <(Arc<WayToRelays>, Option<Arc<Trace>>)>::default(),
+            Some(refused),
+        ),
+    };
+    let process = process_record_of(trace, &stderr, way_to_relays);
+    run_recorded(traced, &process, &stderr, setup.record_panics, || {
+        let directories = refused.map_or_else(
+            || {
+                established_directories(
+                    &environment,
+                    CardsDirectoryOverride::Offered(arguments.cards_directory.cards_dir.clone()),
+                    unwritable,
+                    setup.filesystem,
+                    setup.install_iroh_lines,
+                    &process,
+                )
+            },
+            Err,
+        );
+        serve_mcp(
+            SessionAsked {
+                handed_key: HandedKey::in_environment(&environment),
+                network: arguments.network,
+                handed,
+                placement: arguments.placement,
+                member: arguments.member,
+            },
+            directories,
+            &process,
+            setup.filesystem,
+        )
+    })
+}
+
+/// The way out to the relays that the environment names.
+fn way_to_relays_named_by(
+    environment: impl Fn(Variable) -> Option<OsString>,
+) -> Result<Arc<WayToRelays>, CommandLineFailure> {
+    WayToRelays::named_by(environment, load_native_certs())
+        .map(Arc::new)
+        .map_err(CommandLineFailure::WebProxy)
 }
 
 /// The run record of one process that starts an endpoint, its debug trace unless `--no-debug` was given, the salt its events file hashes every network location under, and the way its endpoint goes out to its relays.
@@ -524,7 +625,7 @@ struct ProcessRecord {
     way_to_relays: Arc<WayToRelays>,
 }
 
-/// Runs the named command that starts an endpoint, traced unless `--no-debug`, and says how the process ends, a usage error before anything is written when the environment names a web proxy by an address that cannot be read.
+/// Runs the named command that starts an endpoint, traced unless `--no-debug`, on its directories and the invitation that the environment hands over, which is read here alone, and says how the process ends, a usage error before anything is written when the environment names a web proxy by an address that cannot be read.
 fn run_traced<StandardError: Write + Send + 'static>(
     traced: TracedCommand,
     tracing: Tracing,
@@ -532,18 +633,20 @@ fn run_traced<StandardError: Write + Send + 'static>(
     cards_directory_override: CardsDirectoryOverride,
     stderr: StandardError,
     setup: ProcessSetup<'_>,
-    command: impl FnOnce(Directories, &ProcessRecord) -> Result<ExitStatus, CommandLineFailure>,
+    command: impl FnOnce(
+        Directories,
+        Option<HandedInvitation>,
+        &ProcessRecord,
+    ) -> Result<ExitStatus, CommandLineFailure>,
 ) -> ExitStatus {
     let stderr = Arc::new(Mutex::new(stderr));
-    let way_to_relays = match WayToRelays::named_by(&environment, load_native_certs()) {
-        Ok(way_to_relays) => Arc::new(way_to_relays),
-        Err(refused) => {
-            run_record_on(&stderr, None)(ProcessEvent::CommandFailed(Box::new(refused)).into());
-            return ExitStatus::UsageError;
-        }
+    let ended_by = |refused| exit_status_after(Err(refused), run_record_on(&stderr, None).as_ref());
+    let way_to_relays = match way_to_relays_named_by(&environment) {
+        Ok(way_to_relays) => way_to_relays,
+        Err(refused) => return ended_by(refused),
     };
-    let unwritable =
-        traced.unwritable_bases(HandedInvitation::in_environment(&environment).as_ref());
+    let handed = HandedInvitation::in_environment(&environment);
+    let unwritable = traced.unwritable_bases(handed.as_ref());
     let trace = match started_trace(
         tracing,
         &environment,
@@ -554,12 +657,33 @@ fn run_traced<StandardError: Write + Send + 'static>(
         &stderr,
     ) {
         Ok(trace) => trace,
-        Err(status) => return status,
+        Err(refused) => return ended_by(refused),
     };
-    if let Some(trace) = &trace {
-        announce_trace(trace, &stderr, setup.record_panics);
-    }
     let process = process_record_of(trace, &stderr, way_to_relays);
+    run_recorded(traced, &process, &stderr, setup.record_panics, || {
+        established_directories(
+            environment,
+            cards_directory_override,
+            unwritable,
+            setup.filesystem,
+            setup.install_iroh_lines,
+            &process,
+        )
+        .and_then(|directories| command(directories, handed, &process))
+    })
+}
+
+/// Runs the work of the command on the process's run record, its trace named first and emptied last, and says how the process ends.
+fn run_recorded<StandardError: Write + Send + 'static>(
+    traced: TracedCommand,
+    process: &ProcessRecord,
+    stderr: &Arc<Mutex<StandardError>>,
+    record_panics: RecordPanics,
+    work: impl FnOnce() -> Result<ExitStatus, CommandLineFailure>,
+) -> ExitStatus {
+    if let Some(trace) = &process.trace {
+        announce_trace(trace, stderr, record_panics);
+    }
     (process.record)(
         ProcessEvent::Started {
             command: traced.name(),
@@ -569,19 +693,10 @@ fn run_traced<StandardError: Write + Send + 'static>(
     for &variable in process.way_to_relays.passed_over() {
         (process.record)(ProcessEvent::ProxyPassedOver { variable }.into());
     }
-    let outcome = outcome_of_command(
-        environment,
-        cards_directory_override,
-        unwritable,
-        setup.filesystem,
-        setup.install_iroh_lines,
-        &process,
-        command,
-    );
-    let status = exit_status_after(outcome, process.record.as_ref());
+    let status = exit_status_after(work(), process.record.as_ref());
     (process.record)(ProcessEvent::Exited { status }.into());
     if let Some(trace) = &process.trace {
-        finish_trace(trace, &stderr);
+        finish_trace(trace, stderr);
     }
     status
 }
@@ -591,6 +706,8 @@ fn run_traced<StandardError: Write + Send + 'static>(
 enum TracedCommand {
     /// It serves the network it is told of or handed.
     Serving(ServingCommand),
+    /// It works on the network it is handed, straight or by its keeper.
+    AskingAKeeper(CommandOfAKeeper),
     /// Its command line names its network, and the command line parses it by this name.
     NamingItsNetwork(&'static str),
     /// It runs a host, parsed by this name, which goes on where its debug files cannot be written.
@@ -601,10 +718,31 @@ enum TracedCommand {
 impl TracedCommand {
     /// The observer command as a traced one.
     const fn of_observer(command: &ObserverCommand) -> Self {
+        let keeper = command.keeper();
         match command {
-            ObserverCommand::ShowPeers { .. } => Self::Serving(ServingCommand::ShowPeers),
+            ObserverCommand::ShowPeers { .. } => Self::told_of(ServingCommand::ShowPeers, keeper),
+            ObserverCommand::TestSend { .. } => Self::told_of(ServingCommand::TestSend, keeper),
+            ObserverCommand::Tail { .. } if keeper.is_some() => {
+                Self::AskingAKeeper(CommandOfAKeeper::Tail)
+            }
             ObserverCommand::Tail { .. } => Self::NamingItsNetwork(command.name()),
-            ObserverCommand::TestSend { .. } => Self::Serving(ServingCommand::TestSend),
+        }
+    }
+
+    /// The command that runs a host as a traced one, beside the keeper it was told of, or without one.
+    #[cfg(feature = "relay")]
+    const fn of_host(command: &InfrastructureCommand) -> Self {
+        match command.keeper() {
+            Some(_) => Self::AskingAKeeper(CommandOfAKeeper::Host),
+            None => Self::RunningAHost(infra::RUN_INFRASTRUCTURE_COMMAND),
+        }
+    }
+
+    /// The command as it runs beside the keeper it was told of, or without one.
+    const fn told_of(serving: ServingCommand, keeper: Option<&Keeper>) -> Self {
+        match keeper {
+            Some(_) => Self::AskingAKeeper(CommandOfAKeeper::Serving(serving)),
+            None => Self::Serving(serving),
         }
     }
 
@@ -612,17 +750,20 @@ impl TracedCommand {
     const fn name(self) -> &'static str {
         match self {
             Self::Serving(command) => command.name(),
+            Self::AskingAKeeper(command) => command.name(),
             Self::NamingItsNetwork(name) => name,
             #[cfg(feature = "relay")]
             Self::RunningAHost(name) => name,
         }
     }
 
-    /// The base directories the command does without where they cannot be written: the config directory where an invitation stands in for the network's file, the data directory in a session, a host and the doctor, and the runtime directory in a host, which makes no inbox socket.
+    /// The base directories the command does without where they cannot be written: the config directory where an invitation or a keeper stands in for the network's file, the data directory in a session, a host and the doctor, and the runtime directory in a host, which makes no inbox socket.
     const fn unwritable_bases(self, handed: Option<&HandedInvitation>) -> UnwritableBases {
         UnwritableBases {
             config: match (self, handed) {
-                (Self::Serving(_), Some(_)) => UnwritableBase::IsDoneWithout,
+                (Self::Serving(_), Some(_)) | (Self::AskingAKeeper(_), _) => {
+                    UnwritableBase::IsDoneWithout
+                }
                 (Self::Serving(_), None) | (Self::NamingItsNetwork(_), _) => {
                     UnwritableBase::EndsTheCommand
                 }
@@ -630,16 +771,25 @@ impl TracedCommand {
                 (Self::RunningAHost(_), _) => UnwritableBase::EndsTheCommand,
             },
             data: match self {
-                Self::Serving(ServingCommand::Mcp | ServingCommand::Doctor) => {
-                    UnwritableBase::IsDoneWithout
+                Self::Serving(command)
+                | Self::AskingAKeeper(CommandOfAKeeper::Serving(command)) => match command {
+                    ServingCommand::Mcp | ServingCommand::Doctor => UnwritableBase::IsDoneWithout,
+                    ServingCommand::ShowPeers | ServingCommand::TestSend => {
+                        UnwritableBase::EndsTheCommand
+                    }
+                },
+                Self::AskingAKeeper(CommandOfAKeeper::Tail) | Self::NamingItsNetwork(_) => {
+                    UnwritableBase::EndsTheCommand
                 }
+                Self::AskingAKeeper(CommandOfAKeeper::Host) => UnwritableBase::IsDoneWithout,
                 #[cfg(feature = "relay")]
                 Self::RunningAHost(_) => UnwritableBase::IsDoneWithout,
-                Self::Serving(ServingCommand::ShowPeers | ServingCommand::TestSend)
-                | Self::NamingItsNetwork(_) => UnwritableBase::EndsTheCommand,
             },
             runtime: match self {
-                Self::Serving(_) | Self::NamingItsNetwork(_) => UnwritableBase::EndsTheCommand,
+                Self::Serving(_)
+                | Self::AskingAKeeper(CommandOfAKeeper::Serving(_) | CommandOfAKeeper::Tail)
+                | Self::NamingItsNetwork(_) => UnwritableBase::EndsTheCommand,
+                Self::AskingAKeeper(CommandOfAKeeper::Host) => UnwritableBase::IsDoneWithout,
                 #[cfg(feature = "relay")]
                 Self::RunningAHost(_) => UnwritableBase::IsDoneWithout,
             },
@@ -647,7 +797,7 @@ impl TracedCommand {
     }
 }
 
-/// Starts the trace the tracing choice calls for, or, when it cannot start, says so on standard error and gives no trace to a command that does without it, or the status the process ends with to any other and wherever a directory of the trace stands and is not private.
+/// Starts the trace the tracing choice calls for, or, when it cannot start, says so on standard error and gives no trace to a command that does without it, or the failure to any other and wherever a directory of the trace stands and is not private.
 fn started_trace<StandardError: Write + Send + 'static>(
     tracing: Tracing,
     environment: &impl Fn(Variable) -> Option<OsString>,
@@ -656,18 +806,17 @@ fn started_trace<StandardError: Write + Send + 'static>(
     bounds: TraceBounds,
     unwritable_data: UnwritableBase,
     stderr: &Arc<Mutex<StandardError>>,
-) -> Result<Option<Arc<Trace>>, ExitStatus> {
-    let standard_error = run_record_on(stderr, None);
+) -> Result<Option<Arc<Trace>>, CommandLineFailure> {
     start_trace(tracing, environment, filesystem, effects, bounds).or_else(|failure| {
         match (unwritable_data, failure) {
             (UnwritableBase::IsDoneWithout, CommandLineFailure::Trace(refused))
                 if !refused.names_an_unsafe_directory() =>
             {
-                standard_error(ProcessEvent::TraceNotStarted(refused).into());
+                run_record_on(stderr, None)(ProcessEvent::TraceNotStarted(refused).into());
                 Ok(None)
             }
             (UnwritableBase::IsDoneWithout | UnwritableBase::EndsTheCommand, failure) => {
-                Err(exit_status_after(Err(failure), standard_error.as_ref()))
+                Err(failure)
             }
         }
     })
@@ -701,29 +850,26 @@ fn announce_trace<StandardError: Write + Send + 'static>(
     record_panics(Arc::clone(trace), run_record_on(stderr, None));
 }
 
-/// Establishes the directories, sends iroh's own lines to the trace, and runs the command on them.
-fn outcome_of_command(
+/// Establishes the directories and sends iroh's own lines to the trace.
+fn established_directories(
     environment: impl Fn(Variable) -> Option<OsString>,
     cards_directory_override: CardsDirectoryOverride,
     unwritable: UnwritableBases,
     filesystem: OperatingSystemFilesystem,
     install_iroh_lines: InstallIrohLines,
     process: &ProcessRecord,
-    command: impl FnOnce(Directories, &ProcessRecord) -> Result<ExitStatus, CommandLineFailure>,
-) -> Result<ExitStatus, CommandLineFailure> {
-    Directories::establish_where_writable(
+) -> Result<Directories, CommandLineFailure> {
+    let directories = Directories::establish_where_writable(
         environment,
         &filesystem,
         cards_directory_override,
         unwritable,
     )
-    .map_err(CommandLineFailure::Directories)
-    .and_then(|directories| {
-        if let Some(trace) = &process.trace {
-            install_iroh_lines(Arc::clone(trace)).map_err(CommandLineFailure::IrohLines)?;
-        }
-        command(directories, process)
-    })
+    .map_err(CommandLineFailure::Directories)?;
+    if let Some(trace) = &process.trace {
+        install_iroh_lines(Arc::clone(trace)).map_err(CommandLineFailure::IrohLines)?;
+    }
+    Ok(directories)
 }
 
 /// Empties the trace's queues within their bound, saying on standard error when a queue did not empty or its file could not be cut back to its last line.
@@ -926,6 +1072,27 @@ fn exit_status_after(
     })
 }
 
+/// Runs the network command that a person typed, on this process's streams, its random source and its clock.
+fn run_network_command(
+    command: &NetworkCommand,
+    environment: impl Fn(Variable) -> Option<OsString>,
+    filesystem: OperatingSystemFilesystem,
+) -> Result<(), NetworkCommandError> {
+    network::run_typed(
+        command,
+        Program::Estafette,
+        &environment,
+        MachineAtHand {
+            directories: &network::directories_of_typed(&environment, &filesystem)?,
+            filesystem: &filesystem,
+            fill_from_secure_source: fill_with_secure_random_bytes,
+            now: SystemTime::now(),
+        },
+        &mut io::stdout(),
+        &mut io::stderr(),
+    )
+}
+
 /// The network a command is to serve by what it was told, settled on this process's filesystem and run record.
 fn settled_network(
     asked: NetworkAsked,
@@ -954,128 +1121,377 @@ fn network_made_where_new(
         .map_err(CommandLineFailure::NetworkToServe)
 }
 
-/// Serves the MCP tools of the network the command was told of, until the session ends, its endpoint bound where the flags and the network's hosts say, building every side effect the server runs on.
+/// What a session is told of itself by its command line and its environment, each judged once.
+struct SessionAsked {
+    handed_key: Result<Option<HandedKey>, HandedKeyInvalid>,
+    network: NetworkFrom<Option<Handle>>,
+    handed: Option<HandedInvitation>,
+    placement: PlacementArgs,
+    member: MemberArgs,
+}
+
+impl SessionAsked {
+    /// The way to a name of this session, as far as it is known before the session has its keys.
+    const fn way_to_a_name(&self) -> WayToAName {
+        let key = match &self.handed_key {
+            Ok(None) => KeySource::NotHanded,
+            Ok(Some(_)) | Err(_) => KeySource::Handed,
+        };
+        let kept = match &self.network {
+            NetworkFrom::AKeeper(_) | NetworkFrom::FilesHere(_) => MembersKept::OnThisMachine,
+        };
+        WayToAName::left_by(key, kept)
+    }
+}
+
+/// What a session is served from: what makes it somebody, and the command that checks its network.
+struct SessionToServe {
+    start: SessionStart,
+    doctor: DoctorCommand,
+}
+
+/// Serves the MCP tools on standard input and output until the session ends, to a session that can join or to one that is told what keeps it out.
 fn serve_mcp(
+    asked: SessionAsked,
+    directories: Result<Directories, CommandLineFailure>,
+    process: &ProcessRecord,
+    filesystem: OperatingSystemFilesystem,
+) -> Result<ExitStatus, CommandLineFailure> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(CommandLineFailure::Runtime)?;
+    let name = asked.member.name.clone();
+    let way_to_a_name = asked.way_to_a_name();
+    let exit = runtime.block_on(async {
+        let (signals, are_heard) = match forward_signals(&ENDING_SIGNALS) {
+            Ok(signals) => (signals, Ok(())),
+            Err(unheard) => (mpsc::unbounded_channel().1, Err(unheard)),
+        };
+        let standing = directories.and_then(|directories| {
+            inbox_socket(&directories, process).map(|inbox| (directories, inbox))
+        });
+        let standing_inbox = standing
+            .as_ref()
+            .ok()
+            .map(|(_directories, inbox)| Arc::clone(inbox));
+        let session = standing.and_then(|(directories, inbox)| {
+            are_heard?;
+            session_to_serve(asked, directories, inbox, process, filesystem)
+        });
+        let (input, output) = (tokio::io::stdin(), tokio::io::stdout());
+        match session {
+            Ok((start, effects)) => mcp::serve(input, output, signals, start, effects).await,
+            Err(refused) => {
+                let kept_out = SessionKeptOut::by(
+                    refused.keeping_out(),
+                    name,
+                    way_to_a_name,
+                    Arc::clone(&process.record),
+                );
+                let clock = Arc::new(RuntimeClock);
+                mcp::serve_a_session_kept_out(
+                    input,
+                    output,
+                    signals,
+                    kept_out,
+                    standing_inbox,
+                    clock,
+                )
+                .await
+            }
+        }
+    });
+    runtime.shutdown_background();
+    Ok(exit_status_of(exit))
+}
+
+/// Starts the inbox socket of this process.
+fn inbox_socket(
+    directories: &Directories,
+    process: &ProcessRecord,
+) -> Result<Arc<InboxSocket>, CommandLineFailure> {
+    InboxSocket::start(
+        directories,
+        std::process::id(),
+        &OperatingSystemProcessTable,
+        Arc::new(RuntimeClock),
+        inbox_recorder(Arc::clone(&process.record)),
+    )
+    .map(Arc::new)
+    .map_err(CommandLineFailure::InboxSocket)
+}
+
+/// What the session asked for starts from and every side effect it runs on, a network that files of this machine keep being settled now and one of a keeper as the session joins.
+fn session_to_serve(
+    asked: SessionAsked,
+    directories: Directories,
+    inbox: Arc<InboxSocket>,
+    process: &ProcessRecord,
+    filesystem: OperatingSystemFilesystem,
+) -> Result<(SessionStart, ServerEffects), CommandLineFailure> {
+    ensure_clock_after_unix_epoch()?;
+    let SessionAsked {
+        handed_key,
+        network,
+        handed,
+        placement,
+        member,
+    } = asked;
+    let handed_key = handed_key.map_err(CommandLineFailure::HandedKey)?;
+    let SessionToServe { start, doctor } = match network {
+        NetworkFrom::AKeeper(keeper) => session_of_a_keeper(
+            keeper,
+            handed.as_ref(),
+            handed_key,
+            member,
+            placement,
+            process,
+        )?,
+        NetworkFrom::FilesHere(named) => session_of_files(
+            NetworkAsked {
+                command: ServingCommand::Mcp,
+                named,
+                handed,
+            },
+            placement,
+            member,
+            handed_key,
+            &directories,
+            process,
+            filesystem,
+        )?,
+    };
+    let arrivals = Arrivals {
+        inbox,
+        received_files: ReceivedFiles::in_runtime_directory(directories.clone(), filesystem),
+    };
+    let key_locks = KeyLocks::in_runtime_directory(directories, wall_clock_of(process))
+        .tried_where_needed_for(&start.keys)
+        .map_err(CommandLineFailure::KeyLockNotMade)?;
+    let effects = server_effects(arrivals, key_locks, process, doctor, filesystem)?;
+    Ok((start, effects))
+}
+
+/// The session that asks the keeper for the network at each join, beside an invitation too, for the key then where none was handed over, and for the members of this machine for as long as it runs in a network that names no host, and that has the keeper keep the members it meets, and the hosts it learns of a network the keeper has.
+fn session_of_a_keeper(
+    keeper: Keeper,
+    invitation: Option<&HandedInvitation>,
+    handed_key: Option<HandedKey>,
+    member: MemberArgs,
+    placement: PlacementArgs,
+    process: &ProcessRecord,
+) -> Result<SessionToServe, CommandLineFailure> {
+    let invited = invitation
+        .map(|invitation| InvitedBesideAKeeper::by(invitation, &keeper))
+        .transpose()
+        .map_err(|refused| CommandLineFailure::NetworkToServe(refused.into()))?;
+    let doctor = DoctorCommand::asking(&keeper);
+    let keys = handed_key.map_or_else(
+        || SessionKeys::AtAKeeper(keeper.clone()),
+        |key| SessionKeys::Handed {
+            key,
+            keeper: Some(keeper.clone()),
+        },
+    );
+    let network = Arc::new(NetworkOfAKeeper {
+        keeper,
+        invited,
+        placement,
+        members: keys.member_key_source(),
+        process: process.clone(),
+    });
+    Ok(SessionToServe {
+        start: SessionStart {
+            keys,
+            ask_for_the_network: Arc::new(move || {
+                let network = Arc::clone(&network);
+                Box::pin(async move { network.asked_for_now().await })
+            }),
+            name: member.name,
+            card: member.card,
+        },
+        doctor,
+    })
+}
+
+/// The network that a session asks its keeper for, beside the one invited to where there is one, with what its endpoint is bound by and what reads the members kept here.
+struct NetworkOfAKeeper {
+    keeper: Keeper,
+    invited: Option<InvitedBesideAKeeper>,
+    placement: PlacementArgs,
+    members: Option<MemberKeySource>,
+    process: ProcessRecord,
+}
+
+impl NetworkOfAKeeper {
+    /// The network as the keeper gives it now, its endpoint to be bound where the flags and the network's hosts say.
+    async fn asked_for_now(&self) -> Result<NetworkToJoin, KeptOut> {
+        let record = &self.process.record;
+        let handed_over =
+            network_asked_of(&self.keeper, self.invited.as_ref(), &RuntimeClock, record).await?;
+        handed_over.record_hosts_not_moved(&**record);
+        let network = SessionNetwork::from(handed_over);
+        let placement = self
+            .placement
+            .clone()
+            .placement_in_a_network_of_a_keeper(&network.config)
+            .map_err(|refused| CommandLineFailure::FlagsWithoutAHost(refused).keeping_out())?;
+        Ok(network_to_join(
+            network,
+            placement,
+            self.members.clone(),
+            self.process.clone(),
+        ))
+    }
+}
+
+/// The network with its endpoint bound where the placement says and recording its transport to the process, and with the reading of the keys of this machine's members where the session has a source of them and the placement calls for it.
+fn network_to_join(
+    network: SessionNetwork,
+    placement: EndpointPlacement,
+    members: Option<MemberKeySource>,
+    process: ProcessRecord,
+) -> NetworkToJoin {
+    NetworkToJoin {
+        network,
+        read_registry_keys: members.and_then(|source| {
+            registry_reader_at(&placement, source.reader(Arc::new(RuntimeClock)))
+        }),
+        bind_endpoint: Arc::new(move |card_key, gate_key, relays, monotonic| {
+            recorded_endpoint(
+                card_key,
+                gate_key,
+                relays,
+                monotonic,
+                placement.clone(),
+                &process,
+            )
+        }),
+    }
+}
+
+/// The session of the network the command was told of, kept in the files of this machine, its endpoint to be bound where the flags and the network's hosts say, refusing a network whose keys no node takes.
+fn session_of_files(
     asked: NetworkAsked,
     placement: PlacementArgs,
     member: MemberArgs,
     handed_key: Option<HandedKey>,
-    directories: Directories,
+    directories: &Directories,
     process: &ProcessRecord,
     filesystem: OperatingSystemFilesystem,
-) -> Result<ExitStatus, CommandLineFailure> {
-    let settled = settled_network(asked, &directories, filesystem, process)?;
+) -> Result<SessionToServe, CommandLineFailure> {
+    let settled = settled_network(asked, directories, filesystem, process)?;
     if let SettledNetwork::New(network) = &settled {
         placement
             .refuse_without_a_network(network)
             .map_err(CommandLineFailure::FlagsWithoutAHost)?;
     }
-    let served = network_made_where_new(settled, &directories, filesystem, process)?;
-    let start = session_start(&served, member, handed_key, &directories, filesystem)?;
-    let doctor = DoctorCommand::of(served.network(), &directories);
-    let placement = placement
-        .placement_in(served.network(), &start.network.config)
-        .map_err(CommandLineFailure::FlagsWithoutAHost)?;
-    ensure_clock_after_unix_epoch()?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(CommandLineFailure::Runtime)?;
-    let process_id = std::process::id();
-    let process = process.clone();
-    let exit = runtime.block_on(async move {
-        let inbox = InboxSocket::start(
-            &directories,
-            process_id,
-            &OperatingSystemProcessTable,
-            Arc::new(RuntimeClock),
-            inbox_recorder(Arc::clone(&process.record)),
-        )
-        .map_err(CommandLineFailure::InboxSocket)?;
-        let arrivals = Arrivals {
-            inbox: Arc::new(inbox),
-            received_files: ReceivedFiles::in_runtime_directory(directories.clone(), filesystem),
-        };
-        let key_locks = KeyLocks::in_runtime_directory(directories, wall_clock_of(&process))
-            .once_tried()
-            .map_err(CommandLineFailure::KeyLockNotMade)?;
-        let signals = forward_shutdown_signals()?;
-        let effects = server_effects(
-            arrivals,
-            key_locks,
-            process,
-            placement,
-            &start.keys,
-            doctor,
-            filesystem,
-        )?;
-        Ok(mcp::serve(
-            tokio::io::stdin(),
-            tokio::io::stdout(),
-            signals,
-            start,
-            effects,
-        )
-        .await)
-    })?;
-    runtime.shutdown_background();
-    Ok(exit_status_of(exit))
-}
-
-/// What a session of the network starts from, refusing a network whose keys no node takes: the key it was handed, or else the card files of this machine, the network from its file or the invitation, and the name and the card given.
-fn session_start(
-    served: &NetworkToServe,
-    member: MemberArgs,
-    handed_key: Option<HandedKey>,
-    directories: &Directories,
-    filesystem: OperatingSystemFilesystem,
-) -> Result<SessionStart, CommandLineFailure> {
+    let served = network_made_where_new(settled, directories, filesystem, process)?;
     let network = served
         .session_network(directories, &filesystem)
         .map_err(CommandLineFailure::NetworkConfig)?;
-    let SessionNetwork { config, keeping } = &network;
-    Network::new(config.clone(), keeping.clone()).map_err(CommandLineFailure::NetworkRefused)?;
-    Ok(SessionStart {
-        keys: handed_key.map_or_else(
-            || {
-                SessionKeys::CardFiles(CardFiles::new(
-                    directories.clone(),
-                    served.network().clone(),
-                    filesystem,
-                    Arc::new(|seed: &mut [u8; RANDOM_BYTES_PER_SECRET_KEY]| {
-                        fill_with_secure_random_bytes(seed);
-                    }),
-                ))
-            },
-            SessionKeys::Handed,
-        ),
+    Network::new(network.config.clone(), network.keeping.clone())
+        .map_err(CommandLineFailure::NetworkRefused)?;
+    let placement = placement
+        .placement_in(served.network(), &network.config)
+        .map_err(CommandLineFailure::FlagsWithoutAHost)?;
+    let keys = handed_key.map_or_else(
+        || keys_beside(&served, directories, filesystem),
+        |key| SessionKeys::Handed { key, keeper: None },
+    );
+    let to_join = network_to_join(
         network,
-        name: member.name,
-        card: member.card,
+        placement,
+        keys.member_key_source(),
+        process.clone(),
+    );
+    Ok(SessionToServe {
+        start: SessionStart {
+            keys,
+            ask_for_the_network: Arc::new(move || Box::pin(ready(Ok(to_join.clone())))),
+            name: member.name,
+            card: member.card,
+        },
+        doctor: DoctorCommand::of(Program::Estafette, served.network(), directories),
     })
 }
 
-/// Forwards SIGTERM, SIGINT and SIGHUP, as they arrive, to the session.
-fn forward_shutdown_signals() -> Result<mpsc::UnboundedReceiver<ShutdownSignal>, CommandLineFailure>
-{
-    let mut terminate = listen_for(SignalKind::terminate(), TERMINATE_SIGNAL)?;
-    let mut interrupt = listen_for(SignalKind::interrupt(), INTERRUPT_SIGNAL)?;
-    let mut hangup = listen_for(SignalKind::hangup(), HANGUP_SIGNAL)?;
+/// Where a session that was handed no key gets one: from the card files of this machine where the network's file stands among them, and else a fresh one of its own, since what keeps no network here keeps no member.
+fn keys_beside(
+    served: &NetworkToServe,
+    directories: &Directories,
+    filesystem: OperatingSystemFilesystem,
+) -> SessionKeys {
+    if !served.has_a_file_here() {
+        return SessionKeys::OfThisRunAlone(SecretKey::generate());
+    }
+    SessionKeys::CardFiles(CardFiles::new(
+        Program::Estafette,
+        directories.clone(),
+        served.network().clone(),
+        filesystem,
+        Arc::new(|seed: &mut [u8; RANDOM_BYTES_PER_SECRET_KEY]| {
+            fill_with_secure_random_bytes(seed);
+        }),
+    ))
+}
+
+/// Forwards each of the signals, as it arrives from now on.
+fn forward_signals(
+    listened_for: &[ShutdownSignal],
+) -> Result<mpsc::UnboundedReceiver<ShutdownSignal>, CommandLineFailure> {
     let (signals, received) = mpsc::unbounded_channel();
-    tokio::spawn(async move {
-        loop {
-            let arrived = tokio::select! {
-                Some(()) = terminate.recv() => ShutdownSignal::Terminate,
-                Some(()) = interrupt.recv() => ShutdownSignal::Interrupt,
-                Some(()) = hangup.recv() => ShutdownSignal::Hangup,
-                else => return,
-            };
-            if signals.send(arrived).is_err() {
-                return;
-            }
-        }
-    });
+    for &listened in listened_for {
+        let mut arriving = match listened {
+            ShutdownSignal::Terminate => listen_for(SignalKind::terminate(), TERMINATE_SIGNAL),
+            ShutdownSignal::Interrupt => listen_for(SignalKind::interrupt(), INTERRUPT_SIGNAL),
+            ShutdownSignal::Hangup => listen_for(SignalKind::hangup(), HANGUP_SIGNAL),
+        }?;
+        let signals = signals.clone();
+        tokio::spawn(async move {
+            while arriving.recv().await.is_some() && signals.send(listened).is_ok() {}
+        });
+    }
     Ok(received)
+}
+
+/// What the work ends with, or the signal that came before its end, with which the work is given up, and every run of a keeper that it waits for ended.
+async fn unless_ended_by<Done>(
+    signals: &mut mpsc::UnboundedReceiver<ShutdownSignal>,
+    work: impl Future<Output = Done>,
+) -> Result<Done, ShutdownSignal> {
+    tokio::select! {
+        biased;
+        Some(signal) = signals.recv() => Err(signal),
+        done = work => Ok(done),
+    }
+}
+
+/// Runs a typed command beside its keeper to its end, or until a signal left to end it, by which every run of the keeper ends too, and says how the process ends.
+fn run_beside_a_keeper(
+    runtime: Runtime,
+    interruption: Interruption,
+    process: &ProcessRecord,
+    work: impl Future<Output = Result<ExitStatus, CommandLineFailure>>,
+) -> Result<ExitStatus, CommandLineFailure> {
+    let ended = runtime.block_on(async {
+        let mut signals = forward_signals(signals_left_by(interruption))?;
+        Ok(unless_ended_by(&mut signals, work).await)
+    })?;
+    ended.unwrap_or_else(|signal| {
+        (process.record)(ProcessEvent::SignalReceived { signal }.into());
+        runtime.shutdown_background();
+        Ok(ExitStatus::Failure)
+    })
+}
+
+/// The signals that a typed command of the interruption leaves to end it, but for SIGHUP, which `nohup` has a command live through.
+const fn signals_left_by(interruption: Interruption) -> &'static [ShutdownSignal] {
+    match interruption {
+        Interruption::EndsTheCommand => &[ShutdownSignal::Terminate],
+        Interruption::EndsTheProcess => &[ShutdownSignal::Terminate, ShutdownSignal::Interrupt],
+    }
 }
 
 /// The check of a relay as this process's member reaches it, under a fresh key and with a fresh name resolver each time.
@@ -1094,45 +1510,26 @@ struct Arrivals {
     received_files: ReceivedFiles,
 }
 
-/// The side effects of the MCP server and its node: the clocks, a secure random source, where what arrives is put, the question asked of relays, the locks of the keys, the endpoint binding where the placement says and recording its transport to the process, the run record, the command that checks the network, and the reading of every kept member's key where the session's own is kept beside them and the placement calls for it.
+/// The side effects of the MCP server and its node: the clocks, a secure random source, where what arrives is put, the question asked of relays, the locks of the keys, the run record, and the command that checks the network.
 fn server_effects(
     arrivals: Arrivals,
     key_locks: KeyLocks,
-    process: ProcessRecord,
-    placement: EndpointPlacement,
-    keys: &SessionKeys,
+    process: &ProcessRecord,
     doctor: DoctorCommand,
     network_files: OperatingSystemFilesystem,
 ) -> Result<ServerEffects, CommandLineFailure> {
     Ok(ServerEffects {
         node: NodeEffects {
-            clock: wall_clock_of(&process),
+            clock: wall_clock_of(process),
             monotonic: Arc::new(RuntimeClock),
             fill_probe_nonce: Arc::new(|nonce: &mut Nonce| fill_with_secure_random_bytes(nonce)),
             report: Arc::clone(&process.record),
             inbox: arrivals.inbox,
             received_files: arrivals.received_files,
-            probe_relay: relay_check_of(&process)?,
-            read_registry_keys: match keys {
-                SessionKeys::CardFiles(files) => {
-                    let files = files.clone();
-                    registry_reader_at(&placement, Arc::new(move || files.keys_of_every_member()))
-                }
-                SessionKeys::Handed(_) => None,
-            },
+            probe_relay: relay_check_of(process)?,
             doctor,
             network_files,
         },
-        bind_endpoint: Arc::new(move |card_key, gate_key, relays, monotonic| {
-            recorded_endpoint(
-                card_key,
-                gate_key,
-                relays,
-                monotonic,
-                placement.clone(),
-                &process,
-            )
-        }),
         key_locks,
         time_zone: Arc::new(jiff::tz::TimeZone::system),
     })
@@ -1200,37 +1597,6 @@ const fn exit_status_of(exit: Exit) -> ExitStatus {
     }
 }
 
-/// Runs a network command against the directories the environment names.
-fn run_network_command(
-    command: &NetworkCommand,
-    environment: impl Fn(Variable) -> Option<OsString>,
-    filesystem: OperatingSystemFilesystem,
-    result: &mut impl Write,
-    record: &mut impl Write,
-) -> Result<(), CommandLineFailure> {
-    let handed = HandedValues {
-        owner_key: handed_text(&environment, handed::OWNER_KEY_VARIABLE),
-        invitation: HandedInvitation::in_environment(&environment),
-    };
-    let directories =
-        Directories::establish(environment, &filesystem, CardsDirectoryOverride::NotOffered)
-            .map_err(CommandLineFailure::Directories)?;
-    let now_unix_seconds = unix_seconds_of(SystemTime::now())?;
-    network::run(
-        command,
-        &NetworkSources {
-            directories: &directories,
-            handed,
-        },
-        &filesystem,
-        fill_with_secure_random_bytes,
-        now_unix_seconds,
-        result,
-        record,
-    )
-    .map_err(CommandLineFailure::Network)
-}
-
 /// What an observer or doctor command runs on: its directories, runtime and effects.
 struct ObserverRuntime {
     directories: Arc<Directories>,
@@ -1276,7 +1642,7 @@ fn observer_runtime(
     })
 }
 
-/// Runs an observer command to its end on its own runtime, handing it the invitation of the environment.
+/// Runs an observer command to its end on its own runtime, handing it the invitation of the environment, and says how the process ends.
 fn run_observer_command(
     command: &ObserverCommand,
     handed: Option<HandedInvitation>,
@@ -1284,15 +1650,15 @@ fn run_observer_command(
     process: &ProcessRecord,
     filesystem: OperatingSystemFilesystem,
     result: &mut (impl Write + Send),
-) -> Result<(), CommandLineFailure> {
+) -> Result<ExitStatus, CommandLineFailure> {
     let ObserverRuntime {
         directories,
         runtime,
         effects,
         operator_effects,
     } = observer_runtime(directories, process, filesystem, command.interruption())?;
-    runtime
-        .block_on(observer::run(
+    let running = async {
+        observer::run(
             command,
             &directories,
             &filesystem,
@@ -1300,22 +1666,27 @@ fn run_observer_command(
             effects,
             operator_effects,
             result,
-        ))
+        )
+        .await
+        .map(|()| ExitStatus::Success)
         .map_err(CommandLineFailure::Observer)
+    };
+    match command.keeper() {
+        Some(_) => run_beside_a_keeper(runtime, command.interruption(), process, running),
+        None => runtime.block_on(running),
+    }
 }
 
-/// Runs the doctor on its own runtime, on the network the command was told of and the keys a session here gets, and returns its exit status.
+/// Runs the doctor on its own runtime, on the network handed over where the command names a keeper, else on the one it finds in the files of this machine, and on the keys a session here gets, and returns its exit status.
 fn run_doctor_command(
-    asked: NetworkAsked,
+    network: NetworkFrom<Option<Handle>>,
+    handed: Option<HandedInvitation>,
     keys: KeysOfASession,
     directories: Directories,
     process: &ProcessRecord,
     filesystem: OperatingSystemFilesystem,
     result: &mut impl Write,
 ) -> Result<ExitStatus, CommandLineFailure> {
-    let network =
-        doctor::network_to_check(asked, &directories, &filesystem, process.record.as_ref())
-            .map_err(CommandLineFailure::NetworkToServe)?;
     let ObserverRuntime {
         directories,
         runtime,
@@ -1323,17 +1694,59 @@ fn run_doctor_command(
         operator_effects: _,
     } = observer_runtime(directories, process, filesystem, doctor::INTERRUPTION)?;
     let check_relay = relay_check_of(process)?;
-    runtime
-        .block_on(doctor::run(
-            &SessionToCheck { network, keys },
-            &directories,
-            &filesystem,
-            effects,
-            &process.way_to_relays,
-            check_relay,
-            result,
-        ))
-        .map_err(CommandLineFailure::Doctor)
+    let way_to_relays = &*process.way_to_relays;
+    match network {
+        NetworkFrom::AKeeper(keeper) => {
+            run_beside_a_keeper(runtime, doctor::INTERRUPTION, process, async {
+                let network = match network_handed_over(
+                    handed,
+                    &keeper,
+                    &RuntimeClock,
+                    &process.record,
+                )
+                .await
+                {
+                    Ok(network) => Ok(network),
+                    Err(NoNetworkHandedOver::Keeper(refusal)) => Err(refusal),
+                    Err(NoNetworkHandedOver::Invitation(refusal)) => {
+                        return Err(CommandLineFailure::NetworkToServe(refusal.into()));
+                    }
+                };
+                doctor::run_on_what_was_handed(
+                    network,
+                    &keys,
+                    &keeper,
+                    effects,
+                    way_to_relays,
+                    check_relay,
+                    result,
+                )
+                .await
+                .map_err(CommandLineFailure::Doctor)
+            })
+        }
+        NetworkFrom::FilesHere(named) => {
+            let asked = NetworkAsked {
+                command: ServingCommand::Doctor,
+                named,
+                handed,
+            };
+            let network =
+                doctor::network_to_check(asked, &directories, &filesystem, process.record.as_ref())
+                    .map_err(CommandLineFailure::NetworkToServe)?;
+            runtime
+                .block_on(doctor::run(
+                    &SessionToCheck { network, keys },
+                    &directories,
+                    &filesystem,
+                    effects,
+                    way_to_relays,
+                    check_relay,
+                    result,
+                ))
+                .map_err(CommandLineFailure::Doctor)
+        }
+    }
 }
 
 /// Builds the effects of an observer or doctor command from the process's record, trace and salt.
@@ -1361,7 +1774,7 @@ fn observer_effects(
         }),
         read_registry_keys: {
             let directories = Arc::clone(&directories);
-            Arc::new(move |network| registry_keys(&directories, network, &filesystem))
+            Arc::new(move |network| Ok(registry_keys(&directories, network, &filesystem)?))
         },
         report: record,
         interrupted,
@@ -1370,6 +1783,10 @@ fn observer_effects(
         key_locks: KeyLocks::in_runtime_directory(Directories::clone(&directories), clock),
         fill_probe_nonce: Arc::new(|nonce: &mut Nonce| fill_with_secure_random_bytes(nonce)),
         probe_relay,
+        received_files: ReceivedFiles::in_runtime_directory(
+            Directories::clone(&directories),
+            filesystem,
+        ),
         start_inbox: Box::new(move || {
             InboxSocket::start(
                 &directories,
@@ -1398,6 +1815,7 @@ fn unix_milliseconds_of(instant: SystemTime) -> Result<u64, CommandLineFailure> 
 }
 
 /// Whole seconds since the Unix epoch at the instant, refusing an instant before it.
+#[cfg(feature = "relay")]
 fn unix_seconds_of(instant: SystemTime) -> Result<u64, CommandLineFailure> {
     unix_milliseconds_of(instant).map(|milliseconds| milliseconds / MILLISECONDS_PER_SECOND)
 }
@@ -1413,14 +1831,14 @@ fn run_infrastructure_command(
 ) -> ExitStatus {
     let filesystem = setup.filesystem;
     run_traced(
-        TracedCommand::RunningAHost(infra::RUN_INFRASTRUCTURE_COMMAND),
+        TracedCommand::of_host(&command),
         command.debug().tracing(),
         environment,
         CardsDirectoryOverride::NotOffered,
         stderr,
         setup,
-        |directories, process| {
-            serve_infrastructure(command, &directories, process, filesystem, result)
+        |directories, handed, process| {
+            serve_infrastructure(command, handed, &directories, process, filesystem, result)
                 .map(|()| ExitStatus::Success)
         },
     )
@@ -1458,7 +1876,7 @@ fn run_prepared_host_command(
         CardsDirectoryOverride::NotOffered,
         stderr,
         setup,
-        |directories, process| {
+        |directories, _untaken, process| {
             host_setup::write_host_files(
                 &prepared,
                 &directories,
@@ -1469,6 +1887,7 @@ fn run_prepared_host_command(
             .map_err(CommandLineFailure::Network)?;
             serve_infrastructure(
                 prepared.into_infrastructure_command(*bind_address, *behind_proxy, *debug),
+                None,
                 &directories,
                 process,
                 filesystem,
@@ -1483,6 +1902,7 @@ fn run_prepared_host_command(
 #[cfg(feature = "relay")]
 fn serve_infrastructure(
     command: InfrastructureCommand,
+    handed: Option<HandedInvitation>,
     directories: &Directories,
     process: &ProcessRecord,
     filesystem: OperatingSystemFilesystem,
@@ -1502,6 +1922,7 @@ fn serve_infrastructure(
             command,
             directories,
             &filesystem,
+            handed,
             infrastructure_effects(stopped, process)?,
             result,
         ))
@@ -1629,6 +2050,7 @@ mod tests {
     use crate::secret_leak_forms::{SECRET_DEBUG_CASES, text_forms_of};
     use crate::seeded_draws::Draws;
 
+    #[cfg(feature = "relay")]
     const SECONDS_AFTER_EPOCH: u64 = 1_700_000_000;
     const MILLISECONDS_AFTER_EPOCH: u64 = 1_700_000_000_123;
     const SPEC_PROGRAM_PURPOSE: &str = "estafette lets AI agents send each other text messages and files, from one session to another";
@@ -1683,8 +2105,13 @@ mod tests {
         #[cfg(feature = "relay")]
         "run-prepared-host",
     ];
-    const COMMANDS_WITHOUT_AN_ENDPOINT: [&str; 4] =
-        ["create-card", "make-key", "list-cards", "network"];
+    const COMMANDS_WITHOUT_AN_ENDPOINT: [&str; 5] = [
+        "create-card",
+        "make-key",
+        "list-cards",
+        "network",
+        "make-network",
+    ];
     const DEBUG_FLAG: &str = "debug";
     const NO_DEBUG_FLAG: &str = "no-debug";
     const SPEC_TRACE_HELP_STATEMENTS: [&str; 11] = [
@@ -1762,9 +2189,10 @@ mod tests {
         ];
         for (flags, expected) in cases {
             let arguments = ["estafette", "mcp", "lab"].iter().chain(flags.iter());
-            let Command::Mcp { debug, .. } = EstafetteArguments::try_parse_from(arguments)
-                .unwrap()
-                .command
+            let Command::Mcp(McpArguments { debug, .. }) =
+                EstafetteArguments::try_parse_from(arguments)
+                    .unwrap()
+                    .command
             else {
                 panic!("mcp parses as the mcp command");
             };
@@ -1794,6 +2222,237 @@ mod tests {
         }
     }
 
+    /// The names of the commands of the one list that this build has, that of a host among them only with a relay.
+    fn commands_of_a_keeper_in_this_build() -> Vec<&'static str> {
+        CommandOfAKeeper::ALL
+            .into_iter()
+            .filter(|command| cfg!(feature = "relay") || *command != CommandOfAKeeper::Host)
+            .map(CommandOfAKeeper::name)
+            .collect()
+    }
+
+    #[test]
+    fn the_program_keeps_no_identity_file_point_9_the_commands_of_the_one_list_and_no_other_take_a_keeper()
+     {
+        let command_line = EstafetteArguments::command();
+        let mut taking: Vec<&str> = command_line
+            .get_subcommands()
+            .filter(|command| {
+                command
+                    .get_arguments()
+                    .any(|argument| argument.get_long() == Some("keeper"))
+            })
+            .map(clap::Command::get_name)
+            .collect();
+        let mut listed = CommandOfAKeeper::ALL.map(CommandOfAKeeper::name);
+        let mut listed_in_this_build = commands_of_a_keeper_in_this_build();
+        taking.sort_unstable();
+        listed.sort_unstable();
+        listed_in_this_build.sort_unstable();
+
+        assert_eq!(taking, listed_in_this_build);
+        assert_eq!(
+            listed,
+            [
+                "doctor",
+                "mcp",
+                "run-infrastructure",
+                "show-peers",
+                "tail",
+                "test-send"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_program_keeps_no_identity_file_point_9_the_help_of_each_command_is_true_of_a_name_and_of_a_keeper()
+     {
+        let beside_a_keeper = "with `--keeper` the network is the one that the invitation in `ESTAFETTE_INVITATION` names, else the keeper's, who makes `local` where it keeps none";
+        let mut command_line = EstafetteArguments::command();
+        command_line.build();
+        let help_of = |command: &str| {
+            command_line
+                .find_subcommand(command)
+                .unwrap()
+                .clone()
+                .render_long_help()
+                .to_string()
+        };
+
+        for command in ["doctor", "show-peers", "test-send", "tail"] {
+            let help = help_of(command);
+            let about = help.lines().next().unwrap();
+            assert!(about.contains(beside_a_keeper), "{command}: {about}");
+        }
+        for command in commands_of_a_keeper_in_this_build() {
+            let help = help_of(command);
+            let of_the_network = help
+                .lines()
+                .skip_while(|line| *line != "Arguments:")
+                .nth(2)
+                .unwrap();
+            assert!(
+                of_the_network.ends_with(&format!("{beside_a_keeper}, and is not named")),
+                "{command}: {of_the_network}"
+            );
+        }
+        for (command, words) in [
+            ("tail", ""),
+            ("test-send", " <NAME> <BODY>"),
+            #[cfg(feature = "relay")]
+            ("run-infrastructure", " <BIND_ADDRESS> <DOMAIN>"),
+        ] {
+            let help = help_of(command);
+            assert!(
+                help.contains(&format!(
+                    "\nUsage: estafette {command} [OPTIONS] <NETWORK>{words}\n       estafette {command} [OPTIONS] --keeper <PATH>{words}\n"
+                )),
+                "{help}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_program_keeps_no_identity_file_point_9_both_usage_lines_follow_an_argument_renamed_or_added()
+     {
+        for (command, words_renamed) in [("tail", ""), ("test-send", " <RENAMED> <RENAMED>")] {
+            let mut command_line = EstafetteArguments::command().mut_subcommand(command, |typed| {
+                typed
+                    .mut_args(|argument| {
+                        if argument.get_value_names().is_some() {
+                            argument.value_name("RENAMED")
+                        } else {
+                            argument
+                        }
+                    })
+                    .arg(clap::Arg::new("LEVEL").long("level").required(true))
+                    .arg(clap::Arg::new("LAST"))
+            });
+            command_line.build();
+
+            let help = command_line
+                .find_subcommand_mut(command)
+                .unwrap()
+                .render_long_help()
+                .to_string();
+            let words = format!("{words_renamed} --level <LEVEL> [LAST]");
+            assert!(
+                help.contains(&format!(
+                    "\nUsage: estafette {command} [OPTIONS] <RENAMED>{words}\n       estafette {command} [OPTIONS] --keeper <RENAMED>{words}\n"
+                )),
+                "{help}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_program_keeps_no_identity_file_point_9_a_refused_command_line_shows_both_usage_lines_beside_a_keeper()
+     {
+        let arguments =
+            ["estafette", "test-send", "--keeper", "/keeper", "anna"].map(OsString::from);
+
+        let refusal = EstafetteArguments::of_command_line(&arguments)
+            .unwrap_err()
+            .to_string();
+
+        assert!(
+            refusal.contains(
+                "\nUsage: estafette test-send [OPTIONS] <NETWORK> <NAME> <BODY>\n       estafette test-send [OPTIONS] --keeper <PATH> <NAME> <BODY>\n"
+            ),
+            "{refusal}"
+        );
+    }
+
+    /// The words in angle brackets that a help text gives the parts of a trace file's name.
+    const PARTS_OF_A_TRACE_FILES_NAME: [&str; 2] = ["start", "run"];
+    /// The words in angle brackets that a command's help gives the arguments of another command.
+    const NAMED_FOR_ANOTHER_COMMAND: [(&str, &str); 3] = [
+        ("prepare-host", "bind IP"),
+        ("run-infrastructure", "host address line"),
+        ("run-prepared-host", "domain"),
+    ];
+
+    /// Every text that a command's definition gives its help, the arguments' own among them.
+    fn texts_of_the_help(command: &clap::Command) -> Vec<String> {
+        let of_the_command = [
+            command.get_about(),
+            command.get_long_about(),
+            command.get_before_help(),
+            command.get_before_long_help(),
+            command.get_after_help(),
+            command.get_after_long_help(),
+        ];
+        let of_the_arguments = command
+            .get_arguments()
+            .flat_map(|argument| [argument.get_help(), argument.get_long_help()]);
+        of_the_command
+            .into_iter()
+            .chain(of_the_arguments)
+            .flatten()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    /// The options and the words in angle brackets that a text names.
+    fn arguments_named_in(text: &str) -> BTreeSet<String> {
+        let options = text
+            .split(|character: char| !character.is_ascii_alphanumeric() && character != '-')
+            .filter(|word| word.starts_with("--"));
+        let bracketed = text
+            .split('<')
+            .skip(1)
+            .filter_map(|rest| rest.split_once('>'))
+            .map(|(word, _rest)| word);
+        options.chain(bracketed).map(str::to_owned).collect()
+    }
+
+    /// The arguments of a command as a help text names them: an option by its flag, a value by its name in small letters.
+    fn arguments_defined_by(command: &clap::Command) -> BTreeSet<String> {
+        command
+            .get_arguments()
+            .flat_map(|argument| {
+                let option = argument.get_long().map(|long| format!("--{long}"));
+                let values = argument.get_value_names().unwrap_or_default();
+                option
+                    .into_iter()
+                    .chain(values.iter().map(|value| value.to_lowercase()))
+            })
+            .collect()
+    }
+
+    /// The command and every command beneath it.
+    fn with_the_commands_beneath(command: &clap::Command) -> Vec<&clap::Command> {
+        std::iter::once(command)
+            .chain(
+                command
+                    .get_subcommands()
+                    .flat_map(with_the_commands_beneath),
+            )
+            .collect()
+    }
+
+    #[test]
+    fn spec_3_13_every_argument_that_a_help_text_names_is_one_that_its_command_takes() {
+        let command_line = EstafetteArguments::command();
+
+        for command in with_the_commands_beneath(&command_line) {
+            let name = command.get_name();
+            let defined = arguments_defined_by(command);
+            for text in texts_of_the_help(command) {
+                let lacking: Vec<String> = arguments_named_in(&text)
+                    .into_iter()
+                    .filter(|named| {
+                        !defined.contains(named)
+                            && !PARTS_OF_A_TRACE_FILES_NAME.contains(&named.as_str())
+                            && !NAMED_FOR_ANOTHER_COMMAND.contains(&(name, named.as_str()))
+                    })
+                    .collect();
+                assert!(lacking.is_empty(), "{name} takes no {lacking:?}: {text}");
+            }
+        }
+    }
+
+    #[cfg(feature = "relay")]
     #[test]
     fn spec_3_13_a_clock_after_the_unix_epoch_gives_its_seconds() {
         let instant = UNIX_EPOCH + Duration::from_secs(SECONDS_AFTER_EPOCH);
@@ -1801,6 +2460,7 @@ mod tests {
         assert_eq!(unix_seconds_of(instant).unwrap(), SECONDS_AFTER_EPOCH);
     }
 
+    #[cfg(feature = "relay")]
     #[test]
     fn spec_3_13_a_clock_before_the_unix_epoch_is_refused_not_read_as_zero() {
         let instant = UNIX_EPOCH - Duration::from_secs(1);
@@ -2071,7 +2731,7 @@ mod tests {
                 install_iroh_lines: IROH_LINES_LEFT_OUT,
                 record_panics: PANICS_LEFT_UNRECORDED,
             },
-            move |_directories, process| {
+            move |_directories, _handed, process| {
                 for _ in 0..EVENTS_RECORDED {
                     (process.record)(ProcessEvent::ClockBeforeUnixEpoch.into());
                 }
@@ -2128,7 +2788,7 @@ mod tests {
                 install_iroh_lines: IROH_LINES_LEFT_OUT,
                 record_panics: PANICS_LEFT_UNRECORDED,
             },
-            |_directories, process| {
+            |_directories, _handed, process| {
                 record_in_the_events_file_alone(process);
                 Ok(ExitStatus::Success)
             },
@@ -2337,7 +2997,7 @@ mod tests {
                 install_iroh_lines: IROH_LINES_LEFT_OUT,
                 record_panics: PANICS_LEFT_UNRECORDED,
             },
-            |_directories, process| {
+            |_directories, _handed, process| {
                 record_in_the_events_file_alone(process);
                 Ok(ExitStatus::Success)
             },
@@ -2381,7 +3041,7 @@ mod tests {
                 install_iroh_lines: IROH_LINES_LEFT_OUT,
                 record_panics: PANICS_LEFT_UNRECORDED,
             },
-            |_directories, _process| Ok(ExitStatus::Success),
+            |_directories, _handed, _process| Ok(ExitStatus::Success),
         );
 
         assert_eq!(status, ExitStatus::Success);
@@ -2422,7 +3082,7 @@ mod tests {
                 install_iroh_lines: IROH_LINES_LEFT_OUT,
                 record_panics: PANICS_LEFT_UNRECORDED,
             },
-            |_directories, _process| Ok(ExitStatus::Success),
+            |_directories, _handed, _process| Ok(ExitStatus::Success),
         );
 
         assert_eq!(status, ExitStatus::Success);
@@ -2466,7 +3126,7 @@ mod tests {
                 install_iroh_lines: IROH_LINES_LEFT_OUT,
                 record_panics: PANICS_LEFT_UNRECORDED,
             },
-            |_directories, process| {
+            |_directories, _handed, process| {
                 record_in_the_events_file_alone(process);
                 Ok(ExitStatus::Success)
             },
@@ -2507,7 +3167,7 @@ mod tests {
                 install_iroh_lines: IROH_LINES_LEFT_OUT,
                 record_panics: PANICS_LEFT_UNRECORDED,
             },
-            |_directories, _process| Ok(ExitStatus::Success),
+            |_directories, _handed, _process| Ok(ExitStatus::Success),
         );
 
         assert_eq!(status, ExitStatus::Success);
@@ -2548,7 +3208,7 @@ mod tests {
                 install_iroh_lines: IROH_LINES_LEFT_OUT,
                 record_panics: PANICS_LEFT_UNRECORDED,
             },
-            |_directories, _process| Ok(ExitStatus::Success),
+            |_directories, _handed, _process| Ok(ExitStatus::Success),
         );
 
         assert_eq!(status, ExitStatus::Success);
@@ -2586,7 +3246,7 @@ mod tests {
                 install_iroh_lines: iroh_lines::install,
                 record_panics: PANICS_LEFT_UNRECORDED,
             },
-            |_directories, _process| {
+            |_directories, _handed, _process| {
                 command_ran.store(true, Ordering::SeqCst);
                 Ok(ExitStatus::Success)
             },
@@ -2647,7 +3307,7 @@ mod tests {
                 install_iroh_lines: IROH_LINES_LEFT_OUT,
                 record_panics: PANICS_LEFT_UNRECORDED,
             },
-            |_directories, process| {
+            |_directories, _handed, process| {
                 (process.record)(ProcessEvent::ClockBeforeUnixEpoch.into());
                 Ok(ExitStatus::DoctorFoundFailedCheck)
             },
@@ -2890,7 +3550,7 @@ mod tests {
                         PANIC_HOOK_SET.store(true, Ordering::SeqCst);
                     },
                 },
-                |_directories, _process| Ok(ExitStatus::Success),
+                |_directories, _handed, _process| Ok(ExitStatus::Success),
             );
             PANIC_HOOK_SET.load(Ordering::SeqCst)
         });
@@ -2928,22 +3588,25 @@ mod tests {
         else {
             panic!("{arguments:?} parses as a network command");
         };
-        let directories = Directories::establish(
-            environment,
-            &filesystem_of_this_process(),
-            CardsDirectoryOverride::Offered(None),
-        )
-        .unwrap();
         let mut printed = Vec::new();
-        network::run(
+        network::run_typed(
             &command,
-            &NetworkSources {
-                directories: &directories,
-                handed: HandedValues::default(),
+            Program::Estafette,
+            environment,
+            MachineAtHand {
+                directories: &network::directories_of_typed(
+                    environment,
+                    &filesystem_of_this_process(),
+                )
+                .unwrap(),
+                filesystem: &filesystem_of_this_process(),
+                fill_from_secure_source: |bytes: &mut [u8; KEY_LEN]| {
+                    *bytes = [SECRET_SEED_BYTE; KEY_LEN];
+                },
+                now: UNIX_EPOCH
+                    .checked_add(Duration::from_secs(SECONDS_AFTER_EPOCH))
+                    .unwrap(),
             },
-            &filesystem_of_this_process(),
-            |bytes| *bytes = [SECRET_SEED_BYTE; KEY_LEN],
-            SECONDS_AFTER_EPOCH,
             &mut printed,
             &mut Vec::new(),
         )
@@ -3320,7 +3983,7 @@ mod tests {
     const JOINED_HOST_KEY_BYTE: u8 = 2;
     const JOINED_HOST_RELAY: &str = "https://relay-one.example/";
 
-    /// Spec 3.3: the `Debug` text of a parsed `network join` command line never carries the invitation's secret, in hexadecimal of either case or as a list of byte values.
+    /// Spec 3.3: the `Debug` text of a parsed `network join` command line never carries the invitation's secret in any of its text forms.
     #[test]
     fn the_debug_text_of_a_parsed_network_join_command_line_never_carries_the_secret_spec_3_3() {
         for case in 0..SECRET_DEBUG_CASES {

@@ -1,42 +1,34 @@
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
-use std::process::{Command, Output};
 use std::sync::Arc;
 
 #[path = "common/bounded_command.rs"]
 mod bounded_command;
+#[cfg(test)]
+#[path = "common/files_under_a_root.rs"]
+mod files_under_a_root;
 #[path = "common/fresh_directory.rs"]
 mod fresh_directory;
+#[path = "common/real_keeper.rs"]
+mod real_keeper;
 #[path = "common/this_process_directory.rs"]
 mod this_process_directory;
 
 use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use estafette::invite::render_host_line;
 use estafette::wire::{HostAddr, Version, WirePublicKey, WireRelayUrl};
+use files_under_a_root::{beside_the_keeper, binary, create_network, type_to_the_keeper};
 use iroh::SecretKey;
 use iroh_relay::tls::default_provider;
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use rustls::{ServerConfig, ServerConnection};
 
-const BINARY: &str = env!("CARGO_BIN_EXE_estafette");
 const NETWORK: &str = "acme";
 const HOST_SEED: [u8; 32] = [7; 32];
 const RELAY_ADDRESS: &str = "127.0.0.1";
 const PLAIN_WEB_ANSWER: &str = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 const REQUEST_READ_BYTES: usize = 1024;
-
-/// The binary run to its end with its homes under the root.
-fn run_binary(root: &Path, arguments: &[&str]) -> io::Result<Output> {
-    Command::new(BINARY)
-        .args(arguments)
-        .env_clear()
-        .env("HOME", root)
-        .env("XDG_CONFIG_HOME", root.join("config"))
-        .env("XDG_DATA_HOME", root.join("data"))
-        .env("XDG_RUNTIME_DIR", root.join("runtime"))
-        .output_within(COMMAND_ENDS_WITHIN)
-}
 
 /// A port of this machine that answers every connection with a web page's plain answer.
 fn port_answering_as_a_web_server() -> io::Result<u16> {
@@ -87,8 +79,8 @@ fn network_naming_the_relay(root: &Path, relay: &str) -> io::Result<()> {
         relay: WireRelayUrl::try_from(relay.to_owned()).map_err(io::Error::other)?,
     })
     .map_err(io::Error::other)?;
-    run_binary(root, &["network", "create", NETWORK])?;
-    run_binary(root, &["network", "add-host", NETWORK, &line])?;
+    create_network(root, NETWORK);
+    type_to_the_keeper(root, &["network", "add-host", NETWORK, &line]);
     Ok(())
 }
 
@@ -99,7 +91,9 @@ fn relays_line_of_the_doctor(root_name: &str, relay: &str) -> io::Result<String>
         root_name,
     )?;
     network_naming_the_relay(&root, relay)?;
-    let diagnosed = run_binary(&root, &["doctor", NETWORK])?;
+    let diagnosed = binary(&root)
+        .args(beside_the_keeper("doctor", &[]))
+        .output_within(COMMAND_ENDS_WITHIN)?;
     let report = String::from_utf8(diagnosed.stdout).map_err(io::Error::other)?;
     report
         .lines()

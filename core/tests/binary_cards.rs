@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs::Permissions;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -12,6 +13,11 @@ use serde_json::{Value, json};
 #[path = "common/bounded_command.rs"]
 mod bounded_command;
 mod common;
+#[cfg(test)]
+#[path = "common/files_under_a_root.rs"]
+mod files_under_a_root;
+#[path = "common/real_keeper.rs"]
+mod real_keeper;
 #[path = "common/remove_scratch.rs"]
 mod remove_scratch;
 #[path = "common/runtime_directory.rs"]
@@ -19,6 +25,10 @@ mod runtime_directory;
 use runtime_directory::runtime_directory_of;
 
 use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
+use files_under_a_root::{
+    beside_the_keeper, binary, create_network, program_under, type_to_the_keeper,
+};
+use real_keeper::real_keeper;
 
 const SCRATCH_PREFIX: &str = "estafette-binary-cards";
 const BINARY: &str = env!("CARGO_BIN_EXE_estafette");
@@ -37,6 +47,7 @@ fn tolerate_failed_cleanup_only_while_panicking(cleanup: io::Result<()>, what: &
         drop(writeln!(io::stderr(), "{report}"));
     }
 }
+const NO_DEBUG: &str = "--no-debug";
 const USAGE_ERROR_CODE: i32 = 2;
 const PUBLIC_KEY_HEX_LINE_LENGTH: usize = 65;
 const PERMISSION_BITS: u32 = 0o777;
@@ -59,19 +70,12 @@ const DIRECTORY_UMASKS: [&str; 2] = [SEARCH_BLOCKING_UMASK, PERMISSIVE_UMASK];
 /// A shell script that runs its command with no file allowed to grow past nothing, each write failing with an error in place of a signal.
 const RUN_WITH_EVERY_FILE_WRITE_FAILING: &str = "ulimit -f 0; trap '' XFSZ; exec \"$0\" \"$@\"";
 
-/// The program run with the environment of a scratch root alone: its configuration, data and runtime homes.
-fn command_in_scratch_environment(program: &str, root: &Path) -> Command {
-    let mut command = Command::new(program);
-    command
-        .env_clear()
-        .env("XDG_CONFIG_HOME", root.join("config"))
-        .env("XDG_DATA_HOME", root.join("data"))
-        .env("XDG_RUNTIME_DIR", root.join("runtime"));
-    command
-}
-
-fn run_binary_under_umask(root: &Path, umask: &str, arguments: &[&str]) -> io::Result<Output> {
-    command_in_scratch_environment("sh", root)
+fn run_binary_under_umask(
+    root: &Path,
+    umask: &str,
+    arguments: &[impl AsRef<OsStr>],
+) -> io::Result<Output> {
+    program_under(root, "sh")
         .args(["-c", &format!("umask {umask}; exec \"$0\" \"$@\""), BINARY])
         .args(arguments)
         .output_within(COMMAND_ENDS_WITHIN)
@@ -93,8 +97,8 @@ fn mode_of(path: &Path) -> io::Result<u32> {
     Ok(std::fs::metadata(path)?.permissions().mode() & PERMISSION_BITS)
 }
 
-fn run_binary(root: &Path, arguments: &[&str]) -> io::Result<Output> {
-    command_in_scratch_environment(BINARY, root)
+fn run_binary(root: &Path, arguments: &[impl AsRef<OsStr>]) -> io::Result<Output> {
+    binary(root)
         .args(arguments)
         .output_within(COMMAND_ENDS_WITHIN)
 }
@@ -180,7 +184,7 @@ fn binary_create_card_refusing_a_second_name_shows_a_call_that_makes_the_card_in
 
     let told = stderr_text(&refused);
     let shown = told.split('`').nth(1).unwrap();
-    let made = command_in_scratch_environment("sh", &root)
+    let made = program_under(&root, "sh")
         .args(["-c", &shown.replacen("estafette", BINARY, 1)])
         .output_within(COMMAND_ENDS_WITHIN)
         .unwrap();
@@ -288,10 +292,10 @@ fn binary_make_key_with_standard_output_closed_or_full_fails_and_writes_the_key_
     let root = common::scratch_root(SCRATCH_PREFIX, "make_key_unwritable").unwrap();
     let (reader, closed) = io::pipe().unwrap();
     drop(reader);
-    let mut on_a_closed_pipe = command_in_scratch_environment(BINARY, &root);
+    let mut on_a_closed_pipe = binary(&root);
     on_a_closed_pipe.arg(MAKE_KEY).stdout(closed);
     let full = root.join("full");
-    let mut on_a_full_disk = command_in_scratch_environment("sh", &root);
+    let mut on_a_full_disk = program_under(&root, "sh");
     on_a_full_disk
         .args(["-c", RUN_WITH_EVERY_FILE_WRITE_FAILING, BINARY, MAKE_KEY])
         .stdout(std::fs::File::create(&full).unwrap());
@@ -549,7 +553,7 @@ fn binary_create_card_sets_exact_file_modes_under_a_restrictive_umask_of_spec_3_
 #[test]
 fn binary_create_card_whose_key_cannot_be_written_leaves_no_file_of_session_handed_decision_19() {
     let root = common::scratch_root(SCRATCH_PREFIX, "key_write_fails").unwrap();
-    let refused = command_in_scratch_environment("sh", &root)
+    let refused = program_under(&root, "sh")
         .args(["-c", RUN_WITH_EVERY_FILE_WRITE_FAILING, BINARY])
         .args(["create-card", NETWORK, "ana-card"])
         .output_within(COMMAND_ENDS_WITHIN)
@@ -723,7 +727,9 @@ fn binary_program_directories_are_owner_only_under_any_umask_of_spec_3_3() {
         for base in ["config", "data", "runtime"] {
             std::fs::create_dir(root.join(base)).unwrap();
         }
-        let listed = run_binary_under_umask(&root, umask, &["list-cards", NETWORK]).unwrap();
+        let listed =
+            run_binary_under_umask(&root, umask, &beside_the_keeper("show-peers", &[NO_DEBUG]))
+                .unwrap();
         assert_eq!(
             listed.status.code(),
             Some(0),
@@ -759,14 +765,14 @@ const HOST_KEY_BIND_ADDRESS: &str = "127.0.0.1";
 /// The exit code of a host run that ends at its missing certificate, after it wrote its key (spec 3.14).
 #[cfg(feature = "relay")]
 const MISSING_CERTIFICATE_EXIT_CODE: i32 = 1;
-/// The arguments of a host run that ends at its missing certificate, after it wrote its key (spec 3.14).
+/// The arguments of a host run beside the keeper that ends at its missing certificate, after it wrote its key (spec 3.14).
 #[cfg(feature = "relay")]
-const RUN_INFRASTRUCTURE_ARGUMENTS: [&str; 4] = [
-    "run-infrastructure",
-    NETWORK,
-    HOST_KEY_BIND_ADDRESS,
-    HOST_KEY_RELAY_DOMAIN,
-];
+fn run_infrastructure_arguments() -> Vec<String> {
+    beside_the_keeper(
+        "run-infrastructure",
+        &[HOST_KEY_BIND_ADDRESS, HOST_KEY_RELAY_DOMAIN],
+    )
+}
 /// The length of a secret key's file: the key in lowercase hexadecimal and a newline.
 #[cfg(feature = "relay")]
 const SECRET_KEY_HEX_FILE_LENGTH: usize = 65;
@@ -777,11 +783,10 @@ fn binary_host_key_is_owner_read_write_under_any_umask_of_spec_3_3() {
     for umask in KEY_FILE_UMASKS {
         let root =
             common::scratch_root(SCRATCH_PREFIX, &format!("host_key_modes_{umask}")).unwrap();
-        let network =
-            run_binary_under_umask(&root, umask, &["network", "create", NETWORK]).unwrap();
-        require_success(&network).unwrap();
+        create_network(&root, NETWORK);
 
-        let started = run_binary_under_umask(&root, umask, &RUN_INFRASTRUCTURE_ARGUMENTS).unwrap();
+        let started =
+            run_binary_under_umask(&root, umask, &run_infrastructure_arguments()).unwrap();
 
         assert_eq!(
             started.status.code(),
@@ -809,7 +814,7 @@ fn host_key_file_of(root: &Path) -> PathBuf {
 
 #[cfg(feature = "relay")]
 fn run_infrastructure_of(root: &Path) -> io::Result<Output> {
-    run_binary(root, &RUN_INFRASTRUCTURE_ARGUMENTS)
+    run_binary(root, &run_infrastructure_arguments())
 }
 
 #[cfg(feature = "relay")]
@@ -826,7 +831,7 @@ fn names_in(directory: &Path) -> io::Result<Vec<String>> {
 #[test]
 fn binary_first_run_leaves_the_whole_host_key_owner_only_and_no_temporary_name_of_spec_3_3() {
     let root = common::scratch_root(SCRATCH_PREFIX, "host_key_whole").unwrap();
-    require_success(&run_binary(&root, &["network", "create", NETWORK]).unwrap()).unwrap();
+    create_network(&root, NETWORK);
 
     let started = run_infrastructure_of(&root).unwrap();
 
@@ -854,7 +859,7 @@ fn binary_first_run_leaves_the_whole_host_key_owner_only_and_no_temporary_name_o
 fn binary_host_key_whose_link_is_refused_ends_the_start_with_the_system_error_and_leaves_no_key_of_spec_3_3()
  {
     let root = common::scratch_root(SCRATCH_PREFIX, "host_key_link_refused").unwrap();
-    require_success(&run_binary(&root, &["network", "create", NETWORK]).unwrap()).unwrap();
+    create_network(&root, NETWORK);
     let infrastructure = infrastructure_directory_of(&root);
     std::fs::create_dir_all(&infrastructure).unwrap();
     std::fs::set_permissions(
@@ -888,18 +893,11 @@ const CARDS_DIRECTORY_VARIABLE: &str = "ESTAFETTE_CARDS_DIR";
 const CARDS_CHECK_LINE: &str = "cards\tpass\tcards valid: 1";
 
 fn create_network_and_card_in(root: &Path, cards_directory: &str) -> io::Result<()> {
-    let network = run_binary(root, &["network", "create", NETWORK])?;
-    require_success(&network)?;
-    let card = run_binary(
-        root,
-        &[
-            "create-card",
-            NETWORK,
-            "ana",
-            "--cards-dir",
-            cards_directory,
-        ],
-    )?;
+    create_network(root, NETWORK);
+    let card = program_under(root, real_keeper())
+        .args(["create", "ana"])
+        .env(CARDS_DIRECTORY_VARIABLE, cards_directory)
+        .output_within(COMMAND_ENDS_WITHIN)?;
     require_success(&card)
 }
 
@@ -926,7 +924,7 @@ fn binary_doctor_reads_the_cards_of_the_cards_dir_flag_over_the_variable_of_spec
     let cardless = root.join("cardless");
     create_network_and_card_in(&root, flagged.to_str().unwrap()).unwrap();
 
-    let diagnosed = command_in_scratch_environment(BINARY, &root)
+    let diagnosed = binary(&root)
         .args(["doctor", NETWORK, "--cards-dir", flagged.to_str().unwrap()])
         .env(CARDS_DIRECTORY_VARIABLE, &cardless)
         .output_within(COMMAND_ENDS_WITHIN)
@@ -942,7 +940,7 @@ fn binary_doctor_reads_the_cards_of_the_cards_dir_variable_without_the_flag_of_s
     let variable_directory = root.join("variable");
     create_network_and_card_in(&root, variable_directory.to_str().unwrap()).unwrap();
 
-    let diagnosed = command_in_scratch_environment(BINARY, &root)
+    let diagnosed = binary(&root)
         .args(["doctor", NETWORK])
         .env(CARDS_DIRECTORY_VARIABLE, &variable_directory)
         .output_within(COMMAND_ENDS_WITHIN)
@@ -1044,7 +1042,7 @@ fn binary_test_send_refuses_a_name_outside_the_grammar_calling_it_a_name_of_five
 {
     let root = common::scratch_root(SCRATCH_PREFIX, "bad_name_to_send_to").unwrap();
 
-    let refused = run_binary(&root, &["test-send", NETWORK, "BEN", "hi"]).unwrap();
+    let refused = run_binary(&root, &beside_the_keeper("test-send", &["BEN", "hi"])).unwrap();
 
     assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE));
     let told = stderr_text(&refused);
@@ -1061,11 +1059,11 @@ const NESTING_DEPTHS: [usize; 3] = [3000, 10_000, 100_000];
 /// The block mapping stops at 10000 levels: its indentation grows quadratically, about 5 GB of text at 100000.
 const BLOCK_MAPPING_DEPTHS: [usize; 2] = [3000, 10_000];
 
-/// A scratch root named for the test holding the card `ana-card` the binary created, its file extended by the YAML text.
+/// A scratch root named for the test holding the network and in it the card `ana-card` the keeper created, its file extended by the YAML text.
 fn root_with_card_extended_by(name: &str, extra_yaml: &str) -> io::Result<PathBuf> {
     let root = common::scratch_root(SCRATCH_PREFIX, name)?;
-    let created = run_binary(&root, &["create-card", NETWORK, "ana-card"])?;
-    require_success(&created)?;
+    create_network(&root, NETWORK);
+    type_to_the_keeper(&root, &["create", "ana-card"]);
     let card_file = cards_directory_of(&root).join(CARD_FILE_NAME);
     let mut text = std::fs::read_to_string(&card_file)?;
     text.push_str(extra_yaml);
@@ -1139,8 +1137,6 @@ const CARDS_CHECK_FAILED: &str = "cards\tfail\t";
 fn binary_doctor_fails_the_cards_check_for_a_public_nested_too_deep_for_the_parser_of_spec_3_5() {
     let root = root_with_card_extended_by("doctor_deep", &block_sequence_public(NESTING_DEPTHS[2]))
         .unwrap();
-    let network = run_binary(&root, &["network", "create", NETWORK]).unwrap();
-    require_success(&network).unwrap();
 
     let diagnosed = run_binary(&root, &["doctor", NETWORK]).unwrap();
 
@@ -1189,13 +1185,18 @@ impl Drop for KilledOnDrop {
     }
 }
 
-/// The answer of the MCP server of the network to a join under the card's name, its inbox socket in the short runtime directory, read within `MCP_ANSWERS_WITHIN`, failing with the condition's name when the server ends or stays silent first.
-fn mcp_answer_to_a_join_of(root: &Path, short_runtime: &Path, card: &str) -> io::Result<Value> {
+/// The answer of the MCP server started with the arguments to a join under the card's name, its inbox socket in the short runtime directory, read within `MCP_ANSWERS_WITHIN`, failing with the condition's name when the server ends or stays silent first.
+fn mcp_answer_to_a_join_of(
+    root: &Path,
+    short_runtime: &Path,
+    arguments: &[impl AsRef<OsStr>],
+    card: &str,
+) -> io::Result<Value> {
     let standard_error_file = root.join(MCP_STANDARD_ERROR_FILE);
     let mut server = KilledOnDrop(
-        command_in_scratch_environment(BINARY, root)
+        binary(root)
             .env("XDG_RUNTIME_DIR", short_runtime)
-            .args([MCP_COMMAND, NETWORK])
+            .args(arguments)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(std::fs::File::create(&standard_error_file)?)
@@ -1249,8 +1250,6 @@ fn binary_mcp_join_refuses_a_public_nested_too_deep_for_the_parser_as_card_inval
     let root =
         root_with_card_extended_by("mcp_deep", &block_mapping_public(BLOCK_MAPPING_DEPTHS[1]))
             .unwrap();
-    let network = run_binary(&root, &["network", "create", NETWORK]).unwrap();
-    require_success(&network).unwrap();
     let short_runtime = RemovedOnDrop {
         path: common::fresh_directory::fresh_directory_in(
             Path::new(SHORT_RUNTIME_PARENT),
@@ -1259,7 +1258,13 @@ fn binary_mcp_join_refuses_a_public_nested_too_deep_for_the_parser_as_card_inval
         .unwrap(),
     };
 
-    let answer = mcp_answer_to_a_join_of(&root, &short_runtime.path, "ana-card").unwrap();
+    let answer = mcp_answer_to_a_join_of(
+        &root,
+        &short_runtime.path,
+        &[MCP_COMMAND, NETWORK],
+        "ana-card",
+    )
+    .unwrap();
     let text = answer["result"]["content"][0]["text"].as_str().unwrap();
     let told: serde_json::Value = serde_json::from_str(text).unwrap();
 
@@ -1275,8 +1280,8 @@ fn binary_make_key_prints_the_key_that_the_variable_takes_of_a_key_is_handed_in_
     let digits = key_line.strip_prefix(KEY_BEGINNING).unwrap();
     let public_key = render_public_key(&parse_secret_key(digits).unwrap().public());
 
-    let diagnosed = command_in_scratch_environment(BINARY, &root)
-        .args(["doctor", "--no-debug"])
+    let diagnosed = binary(&root)
+        .args(beside_the_keeper("doctor", &[NO_DEBUG]))
         .env("ESTAFETTE_KEY", &key_line)
         .output_within(COMMAND_ENDS_WITHIN)
         .unwrap();
@@ -1308,9 +1313,8 @@ fn binary_make_key_prints_a_key_whose_digits_a_key_file_holds_and_a_session_join
     std::fs::write(&key_file, digits).unwrap();
     std::fs::set_permissions(&key_file, Permissions::from_mode(KEY_FILE_MODE)).unwrap();
 
-    let carded = run_binary(&root, &["create-card", NETWORK, "anna"]).unwrap();
-    require_success(&carded).unwrap();
-    require_success(&run_binary(&root, &["network", "create", NETWORK]).unwrap()).unwrap();
+    create_network(&root, NETWORK);
+    let carded = type_to_the_keeper(&root, &["create", "anna"]);
     let short_runtime = RemovedOnDrop {
         path: common::fresh_directory::fresh_directory_in(
             Path::new(SHORT_RUNTIME_PARENT),
@@ -1318,13 +1322,16 @@ fn binary_make_key_prints_a_key_whose_digits_a_key_file_holds_and_a_session_join
         )
         .unwrap(),
     };
-    let answer = mcp_answer_to_a_join_of(&root, &short_runtime.path, "anna").unwrap();
+    let answer = mcp_answer_to_a_join_of(
+        &root,
+        &short_runtime.path,
+        &beside_the_keeper(MCP_COMMAND, &[]),
+        "anna",
+    )
+    .unwrap();
 
     let public_of_the_made_key = render_public_key(&parse_secret_key(digits).unwrap().public());
-    assert_eq!(
-        String::from_utf8(carded.stdout).unwrap(),
-        format!("{public_of_the_made_key}\n")
-    );
+    assert_eq!(carded, format!("{public_of_the_made_key}\n"));
     let told: Value =
         serde_json::from_str(answer["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(told["joined"], "anna", "{answer}");
@@ -1338,8 +1345,6 @@ fn binary_test_send_refuses_an_operator_card_whose_public_nests_too_deep_for_the
     let root =
         root_with_card_extended_by("test_send_deep", &block_sequence_public(NESTING_DEPTHS[2]))
             .unwrap();
-    let network = run_binary(&root, &["network", "create", NETWORK]).unwrap();
-    require_success(&network).unwrap();
     let cards_directory = cards_directory_of(&root);
     std::fs::copy(
         cards_directory.join(CARD_FILE_NAME),
@@ -1420,7 +1425,7 @@ fn binary_refuses_an_existing_runtime_directory_that_grants_access_to_group_and_
     )
     .unwrap();
 
-    let listed = run_binary(&root, &["list-cards", NETWORK]).unwrap();
+    let listed = run_binary(&root, &beside_the_keeper("show-peers", &[NO_DEBUG])).unwrap();
 
     assert_eq!(listed.status.code(), Some(1), "{}", stderr_text(&listed));
     assert_eq!(listed.stdout, Vec::<u8>::new());
@@ -1448,7 +1453,7 @@ fn binary_refuses_a_symbolic_link_in_place_of_the_runtime_directory_runtime_dire
     std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(&target, &runtime).unwrap();
 
-    let listed = run_binary(&root, &["list-cards", NETWORK]).unwrap();
+    let listed = run_binary(&root, &beside_the_keeper("show-peers", &[NO_DEBUG])).unwrap();
 
     assert_eq!(listed.status.code(), Some(1), "{}", stderr_text(&listed));
     assert_eq!(listed.stdout, Vec::<u8>::new());
@@ -1474,16 +1479,15 @@ fn binary_refuses_to_start_when_it_cannot_make_a_pipe_to_learn_its_user_runtime_
  {
     let root = common::scratch_root(SCRATCH_PREFIX, "no_descriptor_for_a_pipe").unwrap();
 
-    let listed = command_in_scratch_environment("sh", &root)
+    let listed = program_under(&root, "sh")
         .args([
             "-c",
             &format!(
                 "{CLOSE_INHERITED_DESCRIPTORS}; ulimit -n {NO_ROOM_FOR_A_PIPE}; exec \"$0\" \"$@\""
             ),
             BINARY,
-            "list-cards",
-            NETWORK,
         ])
+        .args(beside_the_keeper("show-peers", &[NO_DEBUG]))
         .output_within(COMMAND_ENDS_WITHIN)
         .unwrap();
 
@@ -1501,9 +1505,9 @@ fn binary_refuses_to_start_when_it_cannot_make_a_pipe_to_learn_its_user_runtime_
 fn run_binary_with_temporary_directory(
     root: &Path,
     temporary_directory: &Path,
-    arguments: &[&str],
+    arguments: &[impl AsRef<OsStr>],
 ) -> io::Result<Output> {
-    command_in_scratch_environment(BINARY, root)
+    binary(root)
         .args(arguments)
         .env("TMPDIR", temporary_directory)
         .output_within(COMMAND_ENDS_WITHIN)
@@ -1513,13 +1517,13 @@ fn run_binary_with_temporary_directory(
 fn binary_starts_over_existing_private_directories_when_the_temporary_directory_is_missing_runtime_directory_is_private_or_refused()
  {
     let root = common::scratch_root(SCRATCH_PREFIX, "temporary_directory_missing").unwrap();
-    let first = run_binary(&root, &["list-cards", NETWORK]).unwrap();
+    let first = run_binary(&root, &beside_the_keeper("show-peers", &[NO_DEBUG])).unwrap();
     assert_eq!(first.status.code(), Some(0), "{}", stderr_text(&first));
 
     let listed = run_binary_with_temporary_directory(
         &root,
         &root.join("no-such-temporary-directory"),
-        &["list-cards", NETWORK],
+        &beside_the_keeper("show-peers", &[NO_DEBUG]),
     )
     .unwrap();
 
@@ -1531,7 +1535,7 @@ fn binary_starts_over_existing_private_directories_when_the_temporary_directory_
 fn binary_starts_over_existing_private_directories_when_the_temporary_directory_is_not_writable_runtime_directory_is_private_or_refused()
  {
     let root = common::scratch_root(SCRATCH_PREFIX, "temporary_directory_0500").unwrap();
-    let first = run_binary(&root, &["list-cards", NETWORK]).unwrap();
+    let first = run_binary(&root, &beside_the_keeper("show-peers", &[NO_DEBUG])).unwrap();
     assert_eq!(first.status.code(), Some(0), "{}", stderr_text(&first));
     let temporary_directory = root.join("read-only-temporary-directory");
     std::fs::create_dir(&temporary_directory).unwrap();
@@ -1541,9 +1545,12 @@ fn binary_starts_over_existing_private_directories_when_the_temporary_directory_
     )
     .unwrap();
 
-    let listed =
-        run_binary_with_temporary_directory(&root, &temporary_directory, &["list-cards", NETWORK])
-            .unwrap();
+    let listed = run_binary_with_temporary_directory(
+        &root,
+        &temporary_directory,
+        &beside_the_keeper("show-peers", &[NO_DEBUG]),
+    )
+    .unwrap();
 
     assert_eq!(listed.status.code(), Some(0), "{}", stderr_text(&listed));
     assert_eq!(stderr_text(&listed), "");

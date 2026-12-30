@@ -1,0 +1,237 @@
+//! Why a verb is not answered, in the words that the one who asked passes on, and how the program then ends.
+
+use std::fmt;
+use std::io;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use estafette::card_files::RegistryFailure;
+use estafette::cli::cards::CardCommandError;
+use estafette::cli::doctor::DoctorError;
+use estafette::cli::network::{InvitationRefused, InvitedAndNotHere, NetworkToServeError};
+use estafette::config::ConfigError;
+use estafette::dirs::{DirectoriesError, FileTextReader, ProcessUserUnknown};
+use estafette::event::{CLOCK_BEFORE_UNIX_EPOCH, ErrorCode, kept_from_a_member_message};
+use estafette::handle::Handle;
+use estafette::keeper::{HELD_STATUS, REFUSED_STATUS};
+use estafette::program::{Program, ToldByAProgram};
+use estafette_trace::MisplacedSecretLine;
+
+use crate::members::MemberRefused;
+
+/// How the program ends where its input or its output breaks, after which a key may have been printed.
+pub const STREAM_BROKEN: u8 = 1;
+
+/// Who reads why a verb is not answered.
+pub enum Reader {
+    /// The agent whose session asked for the key of the member, which can end nothing of what stands in the way and tells its person.
+    AgentOf(Handle),
+    /// A person who typed the verb, or the program that asked it.
+    WhoeverAsked,
+}
+
+/// What keeps a verb from being answered.
+pub enum Refusal {
+    MisplacedSecretLine(MisplacedSecretLine),
+    /// The variable for the name of the network holds what no network can be named.
+    NetworkMisnamed(ErrorCode),
+    ProcessUser(ProcessUserUnknown),
+    Directories(DirectoriesError),
+    /// The words that `join` has for it.
+    Member(MemberRefused),
+    /// The command line gives as a member's name what no member can be named.
+    MemberMisnamed(ErrorCode),
+    NetworkNotSettled(NetworkToServeError),
+    NetworkFile(ConfigError),
+    MembersUnreadable(RegistryFailure),
+    /// A card's file is none, or the members cannot be read.
+    MembersUnlisted(CardCommandError),
+    /// The text handed to be kept is of another network than the one here.
+    OfAnotherNetwork(Handle),
+    /// An invitation names the network, and the verb needs its file, which is not here.
+    InvitedAndNotHere(InvitedAndNotHere),
+    DirectoryUnopened {
+        path: PathBuf,
+        source: io::Error,
+    },
+    DirectoryUnlocked {
+        path: PathBuf,
+        source: io::Error,
+    },
+    CardsUnread {
+        path: PathBuf,
+        source: io::Error,
+    },
+    CardsUnwritten {
+        path: PathBuf,
+        source: io::Error,
+    },
+    ClockBeforeUnixEpoch,
+    RuntimeNotStarted(io::Error),
+    /// The input broke while the key that was handed out was held.
+    InputLost(io::Error),
+    /// The input broke before every line of the cards to keep was read.
+    CardsNotHanded(io::Error),
+    OutputLost(io::Error),
+    ChecksUnprinted(DoctorError),
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MisplacedSecretLine(source) => source.fmt(formatter),
+            Self::ProcessUser(source) => source.fmt(formatter),
+            Self::Directories(source) => source.fmt(formatter),
+            Self::Member(source) => source.fmt(formatter),
+            Self::MemberMisnamed(source) | Self::NetworkMisnamed(source) => source.fmt(formatter),
+            Self::NetworkNotSettled(source) => source.tell(Program::Keeper, formatter),
+            Self::NetworkFile(source) => source.tell(Program::Keeper, formatter),
+            Self::MembersUnreadable(source) => source.fmt(formatter),
+            Self::MembersUnlisted(source) => source.tell(Program::Keeper, formatter),
+            Self::OfAnotherNetwork(network) => write!(
+                formatter,
+                "The text on the standard input is of another network than `{}` here, so it was not kept.",
+                network.as_str()
+            ),
+            Self::InvitedAndNotHere(source) => source.fmt(formatter),
+            Self::DirectoryUnopened { path, source } => {
+                write!(formatter, "cannot open {}: {source}", path.display())
+            }
+            Self::DirectoryUnlocked { path, source } => {
+                write!(formatter, "cannot lock {}: {source}", path.display())
+            }
+            Self::CardsUnread { path, source } => {
+                write!(formatter, "cannot read {}: {source}", path.display())
+            }
+            Self::CardsUnwritten { path, source } => {
+                write!(formatter, "cannot write {}: {source}", path.display())
+            }
+            Self::ClockBeforeUnixEpoch => formatter.write_str(CLOCK_BEFORE_UNIX_EPOCH),
+            Self::RuntimeNotStarted(source) => {
+                write!(formatter, "cannot start the async runtime: {source}")
+            }
+            Self::InputLost(source) => {
+                write!(
+                    formatter,
+                    "cannot read the standard input, so the key is held no more: {source}"
+                )
+            }
+            Self::CardsNotHanded(source) => {
+                write!(
+                    formatter,
+                    "cannot read the standard input, so no card was kept: {source}"
+                )
+            }
+            Self::OutputLost(source) => {
+                write!(formatter, "cannot write the answer: {source}")
+            }
+            Self::ChecksUnprinted(source) => source.fmt(formatter),
+        }
+    }
+}
+
+impl Refusal {
+    /// The refusal in the one form that its reader has for it: to an agent, what `join` or a broken stream has no words for is told as what a person mends, the disk being asked, where there is one, which directory is in the way.
+    pub fn told_to(&self, reader: &Reader, disk: Option<&impl FileTextReader>) -> String {
+        match reader {
+            Reader::AgentOf(member) if !self.is_told_as_it_stands() => kept_from_a_member_message(
+                member,
+                &disk.map_or_else(|| self.to_string(), |disk| self.with_its_act(disk)),
+            ),
+            Reader::AgentOf(_) | Reader::WhoeverAsked => self.to_string(),
+        }
+    }
+
+    /// Whether the refusal is worded for an agent already, or follows a stream that broke, after which no agent reads it.
+    const fn is_told_as_it_stands(&self) -> bool {
+        matches!(
+            self,
+            Self::Member(_) | Self::InputLost(_) | Self::OutputLost(_) | Self::ChecksUnprinted(_)
+        )
+    }
+
+    /// What keeps every member from being found, with what a person does to end it.
+    fn with_its_act(&self, disk: &impl FileTextReader) -> String {
+        match self {
+            Self::NetworkNotSettled(source) => source.with_its_act(disk),
+            Self::NetworkFile(source) => source.with_its_act(Program::Keeper, disk),
+            Self::MisplacedSecretLine(_)
+            | Self::NetworkMisnamed(_)
+            | Self::ProcessUser(_)
+            | Self::Directories(_)
+            | Self::Member(_)
+            | Self::MemberMisnamed(_)
+            | Self::MembersUnreadable(_)
+            | Self::MembersUnlisted(_)
+            | Self::OfAnotherNetwork(_)
+            | Self::InvitedAndNotHere(_)
+            | Self::DirectoryUnopened { .. }
+            | Self::DirectoryUnlocked { .. }
+            | Self::CardsUnread { .. }
+            | Self::CardsUnwritten { .. }
+            | Self::ClockBeforeUnixEpoch
+            | Self::RuntimeNotStarted(_)
+            | Self::InputLost(_)
+            | Self::CardsNotHanded(_)
+            | Self::OutputLost(_)
+            | Self::ChecksUnprinted(_) => self.to_string(),
+        }
+    }
+
+    /// How the program ends after this refusal.
+    pub fn exit_code(&self) -> ExitCode {
+        ExitCode::from(match self {
+            Self::Member(refused) if refused.is_of_a_held_key() => HELD_STATUS,
+            Self::InputLost(_) | Self::OutputLost(_) | Self::ChecksUnprinted(_) => STREAM_BROKEN,
+            Self::MisplacedSecretLine(_)
+            | Self::NetworkMisnamed(_)
+            | Self::ProcessUser(_)
+            | Self::Directories(_)
+            | Self::Member(_)
+            | Self::MemberMisnamed(_)
+            | Self::NetworkNotSettled(_)
+            | Self::NetworkFile(_)
+            | Self::MembersUnreadable(_)
+            | Self::MembersUnlisted(_)
+            | Self::OfAnotherNetwork(_)
+            | Self::InvitedAndNotHere(_)
+            | Self::DirectoryUnopened { .. }
+            | Self::DirectoryUnlocked { .. }
+            | Self::CardsNotHanded(_)
+            | Self::CardsUnread { .. }
+            | Self::CardsUnwritten { .. }
+            | Self::ClockBeforeUnixEpoch
+            | Self::RuntimeNotStarted(_) => REFUSED_STATUS,
+        })
+    }
+}
+
+impl From<MemberRefused> for Refusal {
+    fn from(source: MemberRefused) -> Self {
+        Self::Member(source)
+    }
+}
+
+impl From<DirectoriesError> for Refusal {
+    fn from(source: DirectoriesError) -> Self {
+        Self::Directories(source)
+    }
+}
+
+impl From<NetworkToServeError> for Refusal {
+    fn from(source: NetworkToServeError) -> Self {
+        Self::NetworkNotSettled(source)
+    }
+}
+
+impl From<InvitationRefused> for Refusal {
+    fn from(source: InvitationRefused) -> Self {
+        Self::NetworkNotSettled(source.into())
+    }
+}
+
+impl From<ConfigError> for Refusal {
+    fn from(source: ConfigError) -> Self {
+        Self::NetworkFile(source)
+    }
+}

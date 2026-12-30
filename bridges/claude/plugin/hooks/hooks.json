@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/estafette.sh\" tell-why-no-bridge-starts",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/estafette.sh\" tell-why-no-bridge-starts \"$PPID\"",
             "timeout": 10
           },
           {
@@ -16,7 +16,7 @@
           },
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/estafette.sh\" tell-of-an-older-estafette",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/estafette.sh\" tell-why-no-server-starts",
             "timeout": 10
           }
         ]
