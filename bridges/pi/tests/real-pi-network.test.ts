@@ -7,8 +7,6 @@ import { RealHome } from "./real-home.ts";
 import { commandOf, EVENT_WITHIN_MS, leaveUnanswered, type RealPi, STARTED_WITH_THE_KEEPER } from "./real-pi.ts";
 
 const JOIN = "mcp__estafette__join";
-/** Why a test is red as long as it is: nothing says yet whom a message was sent to. */
-const UNTIL_THE_PROGRAM_SAYS_WHOM = { todo: "red until each frame of the program names whom it was sent to" };
 
 /** The ways a session of a running pi gets a new server, less the one that also brings a new session. */
 const WAYS_BACK = {
@@ -81,15 +79,15 @@ test("ben of `office`, started again by --continue in a shell that names no netw
   const file = await pi.sessionFile();
   await pi.end();
 
-  await t.test("where the person names `local`, neither the name nor the message goes there", async (under) => {
+  await t.test("where the person names `local`, neither the name nor the message goes there", async () => {
     const inLocal = local.startPi("--continue");
     assert.match(await commandOf(await inLocal.server()), new RegExp(`${STARTED_WITH_THE_KEEPER}$`));
     const told = "No message from other agents can come: this session is in no network. ";
     await until(EVENT_WITHIN_MS, "the person is told that no message can come", () => inLocal.told.includes(told) || undefined);
     await inLocal.serverEndedBy(() => inLocal.command("new_session"));
     await inLocal.server();
+    assert.deepEqual(await inLocal.bodiesOfPeers(), []);
     assert.ok(!(await dave.here()).includes("ben"));
-    await under.test("the message", UNTIL_THE_PROGRAM_SAYS_WHOM, async () => assert.deepEqual(await inLocal.bodiesOfPeers(), []));
     await inLocal.end();
   });
 
@@ -102,7 +100,7 @@ test("ben of `office`, started again by --continue in a shell that names no netw
   });
 });
 
-test("a message that ben's server takes as he is joining stays his where the person then names `local`", UNTIL_THE_PROGRAM_SAYS_WHOM, async (t) => {
+test("a message that ben's server takes as he is joining stays his where the person then names `local`", async (t) => {
   const home = await RealHome.of(t);
   await home.typeToTheKeeper("network", "create", "local");
   await home.typeToTheKeeper("network", "create", "office");
