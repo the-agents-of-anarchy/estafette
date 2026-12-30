@@ -7,11 +7,3 @@ macro_rules! invitation_from_a_file {
     };
 }
 pub(crate) use invitation_from_a_file;
-
-/// The refusal of an invitation to another network than the one that the command names.
-pub fn refusal_of_an_invitation_to_another_network(named: &str, invited: &str) -> String {
-    format!(
-        "the invitation in ESTAFETTE_INVITATION is of another network than {named}: give the command the name {invited}, or put into ESTAFETTE_INVITATION the one that `estafette network show-invitation {named}` prints, or unset ESTAFETTE_INVITATION{}",
-        invitation_from_a_file!()
-    )
-}

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use iroh::PublicKey;
 
-use crate::card::{Card, PublicMapping};
+use crate::card::Card;
 use crate::cli::card_trial::trial_of_a_card;
 use crate::cli::cards::{
     CardFailure, CardRegistryReader, SeedSource, card_files_of, card_name_of,
@@ -34,12 +34,6 @@ pub struct CardFiles {
     fill_seed: SeedSource,
 }
 
-/// A member's card as it is kept: its key, and what the others are shown of the member.
-pub struct MemberCard {
-    pub public_key: PublicKey,
-    pub(crate) public: PublicMapping,
-}
-
 impl CardFiles {
     /// The card files of the network in the directories, their refusals told by the program, a new key made of a seed from the source.
     #[must_use]
@@ -61,7 +55,7 @@ impl CardFiles {
 
     /// The command that checks the network and these files.
     fn doctor_command(&self) -> DoctorCommand {
-        DoctorCommand::of(self.told_by, &self.network, &self.directories)
+        DoctorCommand::of_the_keeper(&self.network, &self.directories)
     }
 
     /// The key of every member kept here, as `registry_keys` reads them.
@@ -123,19 +117,14 @@ impl CardFiles {
         }
     }
 
-    /// The card kept under the name, `name_unknown` when there is none or none can be reached and `card_invalid` when its file is unreadable or no card usable on the network.
+    /// The public key of the member kept under the name, `name_unknown` when there is none or none can be reached and `card_invalid` when its card file is unreadable or no card usable on the network.
     ///
     /// # Errors
     /// The refusal that `join` answers with.
-    pub fn kept_card(&self, name: &Handle) -> Result<MemberCard, NoMember> {
-        let card = self.read_card(name)?;
-        let public_key = card
+    pub fn kept_key(&self, name: &Handle) -> Result<PublicKey, NoMember> {
+        self.read_card(name)?
             .check_usable_on(self.network.as_str())
-            .map_err(|_unusable| self.card_invalid())?;
-        Ok(MemberCard {
-            public_key,
-            public: card.into_public(),
-        })
+            .map_err(|_unusable| self.card_invalid())
     }
 
     /// Validates the key file of the name's card against the card's public key and takes its lock within the lock retry window, pausing between tries on the clock.
@@ -165,7 +154,7 @@ impl CardFiles {
         }
     }
 
-    /// The card in the name's file, refused as `kept_card` says.
+    /// The card in the name's file, refused as `kept_key` says.
     fn read_card(&self, name: &Handle) -> Result<Card, NoMember> {
         let card_file = self.directories.card_file(&self.network, name);
         let text = self.filesystem.read_text(&card_file).map_err(|unread| {

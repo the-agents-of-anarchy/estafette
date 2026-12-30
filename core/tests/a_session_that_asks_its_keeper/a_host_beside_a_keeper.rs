@@ -262,29 +262,6 @@ fn goes_on_without_debug_files_where_none_can_be_written() {
 }
 
 #[test]
-fn is_refused_the_name_of_a_network_beside_its_keeper_wherever_among_its_words_it_stands() {
-    let home = Home::empty("host-named");
-    for words in [
-        [OFFICE, BIND_ADDRESS, DOMAIN],
-        [BIND_ADDRESS, DOMAIN, OFFICE],
-    ] {
-        let named = [
-            &[RUN_INFRASTRUCTURE_COMMAND, KEEPER_OPTION, STAND_IN][..],
-            &words,
-        ]
-        .concat();
-        let refused = home.estafette(&named);
-
-        assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE));
-        assert_eq!(
-            String::from_utf8(refused.stderr).unwrap(),
-            format!("{NAME_BESIDE_THE_KEEPER}\n")
-        );
-    }
-    assert_eq!(home.asked(), Vec::<String>::new());
-}
-
-#[test]
 fn passes_a_refusal_of_its_keeper_on_word_for_word() {
     let home = Home::empty("host-refused")
         .with_keeper_doing("network", &format!("echo '{SENTENCE}' >&2\nexit 3"));

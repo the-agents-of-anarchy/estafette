@@ -45,13 +45,6 @@ impl Home {
         member.ends_well_once_its_requests_end();
     }
 
-    /// A session that names no keeper and reads the files of this home's keeper itself.
-    pub(super) fn session_without_a_keeper(&self, label: &str) -> Session {
-        let mut command = self.command(Path::new(ESTAFETTE), &["mcp", NO_DEBUG]);
-        command.env("HOME", self.of_the_keeper());
-        self.started(label, command)
-    }
-
     /// Has the member that is kept under the name join, show the card, and be met by the session.
     fn have_joined_and_met(
         &self,
@@ -185,7 +178,7 @@ fn tells_after_its_kill_of_everyone_its_keeper_had_taken_in_the_minute_before() 
 }
 
 #[test]
-fn tells_of_everyone_that_two_other_sessions_of_its_keeper_met_apart_and_nobody_without_a_keeper() {
+fn tells_of_everyone_that_two_other_sessions_of_its_keeper_met_apart() {
     let home = Home::empty("met-apart");
     let mut anna = home.session("anna", &[NO_DEBUG]);
     anna.take_a_new_card_as("anna");
@@ -199,15 +192,11 @@ fn tells_of_everyone_that_two_other_sessions_of_its_keeper_met_apart_and_nobody_
 
     let mut eva = home.session("eva", &[NO_DEBUG]);
     eva.take_a_new_card_as("eva");
-    let mut without = home.session_without_a_keeper("without");
-    without.take_a_new_card_as("fred");
 
     assert_eq!(dora_met_ben["code"], json!("name_unknown"));
     let told = told_of_who_is_away(&mut eva, &["anna", "ben", "cleo", "dora"]);
     assert_eq!(told[3]["card"], json!(CARD_OF_BEN.trim_start_matches("# ")));
     assert_eq!(told[4]["card"], json!(CARD_OF_CLEO));
-    assert_eq!(without.call("peers", &json!({}))["away"], Value::Null);
-    assert_eq!(told_beside_the_usual_line(&without.standard_error()), "");
 }
 
 impl Home {

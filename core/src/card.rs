@@ -197,12 +197,6 @@ impl Card {
         self.public_key.as_str()
     }
 
-    /// What the card shows the others of its member.
-    #[must_use]
-    pub fn into_public(self) -> PublicMapping {
-        self.public
-    }
-
     /// The card's public key, once the card is usable on the network.
     ///
     /// # Errors

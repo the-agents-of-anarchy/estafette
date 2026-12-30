@@ -106,8 +106,7 @@ impl KeptMembers {
 
 #[cfg(test)]
 mod tests {
-    use std::fs::{self, Permissions};
-    use std::os::unix::fs::PermissionsExt;
+    use std::fs;
     use std::path::PathBuf;
 
     use serde_json::Value;
@@ -119,6 +118,7 @@ mod tests {
     };
     use super::*;
     use crate::clock::MonotonicTime;
+    use crate::keeper::tests::keeper_that_does;
     use crate::payload::ZERO_MAC;
     use crate::test_clocks::StandingClock;
     use crate::test_waits::{KeptEvent, OrFailTheTest, events_kept, found_within};
@@ -127,9 +127,8 @@ mod tests {
     const SPEC_HANDED_OVER_EVERY: Duration = Duration::from_secs(60);
     const NEXT_HAND_OVER: &str = "the next handing over";
     const KEEPER_RUNS_WITHIN: Duration = Duration::from_secs(10);
-    const EXECUTABLE_MODE: u32 = 0o700;
     /// A keeper that writes down each verb with what it is handed, then keeps nothing, or does at a verb what the file named after it says.
-    const SCRIPT: &str = "#!/bin/sh\nhere=$(dirname \"$0\")\n{ echo \"$1\"; cat; echo; } >> \"$here/told\"\nif [ -f \"$here/$1\" ]; then . \"$here/$1\"; fi\n";
+    const SCRIPT: &str = "here=$(dirname \"$0\")\n{ echo \"$1\"; cat; echo; } >> \"$here/told\"\nif [ -f \"$here/$1\" ]; then . \"$here/$1\"; fi";
     const FAILS: &str = "exit 7";
     const NEVER_ANSWERS: &str = "exec tail -f /dev/null";
 
@@ -149,9 +148,7 @@ mod tests {
                 &format!("kept-{tag}"),
             )
             .unwrap();
-            let script = directory.join("keeper");
-            fs::write(&script, SCRIPT).unwrap();
-            fs::set_permissions(script, Permissions::from_mode(EXECUTABLE_MODE)).unwrap();
+            keeper_that_does(&directory, SCRIPT);
             Self(directory)
         }
 

@@ -38,7 +38,6 @@ use crate::card::PublicMapping;
 use crate::clock::{MonotonicClock, MonotonicTime, WorldInstant, deadline_reached, later_by};
 use crate::config::NetworkConfig;
 use crate::crypto::NetworkKeys;
-use crate::dirs::OperatingSystemFilesystem;
 use crate::errors::DoctorCommand;
 use crate::event::{Event, InboxEvent, ProcessEvent, RunRecord};
 use crate::file_name::FileName;
@@ -181,8 +180,6 @@ pub struct NodeEffects {
     pub probe_relay: RelayCheck,
     /// The command that checks the node's network, as a person types it.
     pub doctor: DoctorCommand,
-    /// What the network's file is locked, read and written over with as the node keeps the hosts it learns.
-    pub network_files: OperatingSystemFilesystem,
 }
 
 /// What a node has of the members kept on this machine, nothing where nothing here keeps any for it.
@@ -201,7 +198,6 @@ pub struct Node {
     pub(super) fill_random_bytes: ProbeNonceSource,
     own_handle: LocalHandle,
     known_hosts: Arc<KnownHosts>,
-    network_files: OperatingSystemFilesystem,
     report: RunRecord,
     keeps_to_this_machine: bool,
     presence_loop: RunningLoop,
@@ -267,7 +263,6 @@ impl Node {
         }
         let fill_random_bytes = Arc::clone(&effects.fill_probe_nonce);
         let report = Arc::clone(&effects.report);
-        let network_files = effects.network_files;
         let keeps_to_this_machine = endpoint.is_on_loopback_alone();
         let kept_members = members_here.keeper.map(|keeper| {
             let members = Arc::new(KeptMembers::unread(
@@ -305,7 +300,6 @@ impl Node {
             fill_random_bytes,
             own_handle,
             known_hosts,
-            network_files,
             report,
             keeps_to_this_machine,
             presence_loop,
@@ -447,14 +441,10 @@ impl Node {
     pub(super) async fn rewrite_configuration_if_newer(&self, clock: &MonotonicClock) {
         let rewrite = self
             .known_hosts
-            .save_if_newer_than_kept(
-                self.state.now_ms(),
-                SavesWith {
-                    files: &self.network_files,
-                    monotonic: clock,
-                    report: &self.report,
-                },
-            )
+            .save_if_newer_than_kept(SavesWith {
+                monotonic: clock,
+                report: &self.report,
+            })
             .await;
         (self.report)(ProcessEvent::ConfigurationRewriteDecided(rewrite).into());
     }
@@ -1164,7 +1154,6 @@ struct PresenceLoop {
     relay_loss: RelayLossWatch,
     relay_looks: RelayLooks,
     known_hosts: Arc<KnownHosts>,
-    network_files: OperatingSystemFilesystem,
     neighbors: GossipNeighbors,
     unjudged: BTreeSet<EndpointId>,
     rebinding: Rebinding,
@@ -1244,7 +1233,6 @@ impl PresenceLoop {
             relay_loss: RelayLossWatch::default(),
             relay_looks: RelayLooks::default(),
             known_hosts: Arc::new(KnownHosts::new(network.config, network.keeping)),
-            network_files: effects.network_files,
             neighbors: GossipNeighbors::default(),
             unjudged: BTreeSet::new(),
             rebinding: Rebinding::new(silent_since, effects.probe_relay),
@@ -1641,7 +1629,6 @@ impl PresenceLoop {
                     now_ms,
                     &self.endpoint,
                     &SavesWith {
-                        files: &self.network_files,
                         monotonic: &self.monotonic,
                         report: &self.report,
                     },
@@ -2080,7 +2067,7 @@ pub(super) mod tests {
     use crate::net::way_to_relays::WayOut;
     use crate::node::direct_requests::{DirectContact, DirectOutcome};
     use crate::node::doubled_key::tests::SHOWN_AGAIN_AFTER;
-    use crate::node::known_hosts::tests::opened_record;
+    use crate::node::known_hosts::tests::{host_held, opened_record};
     use crate::node::peer_rows::ANY_DIRECT_ANSWER_WITHIN;
     use crate::node::presence::registry_meeting::tests::{NEIGHBOR_WAIT, told_of};
     #[cfg(feature = "relay")]
@@ -2089,7 +2076,7 @@ pub(super) mod tests {
     use crate::node::relay_loss::tests::word_on;
     use crate::peers::Status;
     use crate::seeded_draws::Draws;
-    use crate::session_keys::{KeyLocks, TakenKey};
+    use crate::session_keys::KeyLocks;
     use crate::shown_card::tests::{
         CARD_NAME, CHANGED_AT, CHANGED_AT_AS_TOLD_HERE, CardDirectory, HeldDisk, test_zone,
         write_changed_at,
@@ -2123,7 +2110,6 @@ pub(super) mod tests {
     const UNREACHABLE_RELAY: &str = "https://relay.estafette.invalid/";
     const SPEC_JOIN_TIMEOUT_PLUS_OBSERVER_WAIT: Duration =
         SPEC_JOIN_TIMEOUT.saturating_add(SPEC_OBSERVER_WAIT);
-    pub(in crate::node) const NETWORK_FILE_NAME: &str = "network.toml";
     const NOT_A_KEY: &str = "not a key";
     /// A third of the observer wait, the span in which a handle is assigned once the handed clock reads the wait.
     const ASSIGNED_ONCE_THE_CLOCK_READS_THE_WAIT_WITHIN: Duration = Duration::from_millis(1000);
@@ -2320,7 +2306,7 @@ pub(super) mod tests {
 
     pub(in crate::node) struct Scratch {
         root: PathBuf,
-        pub(super) directories: Directories,
+        pub(in crate::node) directories: Directories,
         _slot: tokio::sync::SemaphorePermit<'static>,
     }
 
@@ -2337,32 +2323,27 @@ pub(super) mod tests {
             }
         }
 
-        pub(in crate::node) async fn locked_card(&self, seed: u8) -> (PathBuf, TakenKey) {
-            let sidecar_path = self.root.join(format!("{seed}-sidecar"));
-            crate::sidecar::create_card(
-                &self.root.join(format!("{seed}-card.toml")),
-                &sidecar_path,
-                &"card".parse().unwrap(),
-                [seed; KEY_LEN],
-            )
-            .unwrap();
-            let held = crate::sidecar::claim(
-                &sidecar_path,
-                card(seed).as_bytes(),
-                &crate::clock::RuntimeClock,
-            )
-            .await
-            .unwrap();
-            (sidecar_path, self.key_locks().taken_with(held).await)
-        }
-
         /// The locks of this machine's keys, as every session here looks at them.
         pub(in crate::node) fn key_locks(&self) -> KeyLocks {
             KeyLocks::in_runtime_directory(self.directories.clone(), Arc::new(wall_clock_ms))
         }
 
-        fn network_file(&self, seed: u8) -> PathBuf {
-            self.root.join(format!("{seed}-{NETWORK_FILE_NAME}"))
+        /// A keeper that does with the text of a network what the lines of the shell say.
+        pub(in crate::node) fn keeper_that_does(&self, lines: &str) -> Keeper {
+            crate::keeper::tests::keeper_that_does(&self.root, lines)
+        }
+
+        /// A keeper that keeps the text of a network in the scratch's file for it.
+        pub(in crate::node) fn keeper_that_keeps_the_network(&self) -> Keeper {
+            self.keeper_that_does(&format!(
+                "cat > '{kept}.new' && mv '{kept}.new' '{kept}'",
+                kept = self.kept_network_file().display()
+            ))
+        }
+
+        /// Where the scratch's keeper keeps the network.
+        pub(in crate::node) fn kept_network_file(&self) -> PathBuf {
+            self.root.join("kept.toml")
         }
 
         fn inbox(&self, seed: u8) -> Arc<InboxSocket> {
@@ -2490,6 +2471,7 @@ pub(super) mod tests {
         way_out: WayOut,
         linked_card: Option<LinkedCard>,
         remove_temporary: fn(&Path) -> std::io::Result<()>,
+        keeping: NetworkKeeping,
     }
 
     impl MemberPlan {
@@ -2516,6 +2498,15 @@ pub(super) mod tests {
                 way_out: WayOut::default(),
                 linked_card: None,
                 remove_temporary: remove_file_if_present,
+                keeping: NetworkKeeping::InThisProcessAlone,
+            }
+        }
+
+        /// The plan whose member hands the hosts it learns to the keeper.
+        pub(in crate::node) fn kept_by(self, keeper: Keeper) -> Self {
+            Self {
+                keeping: NetworkKeeping::AtAKeeper(keeper),
+                ..self
             }
         }
 
@@ -2623,7 +2614,7 @@ pub(super) mod tests {
         pub(in crate::node) node: Node,
         pub(in crate::node) endpoint: BoundEndpoint,
         pub(in crate::node) inbox_path: PathBuf,
-        pub(in crate::node) config_path: PathBuf,
+        pub(in crate::node) known_hosts: Arc<KnownHosts>,
     }
 
     impl Member {
@@ -2673,13 +2664,8 @@ pub(super) mod tests {
                     .clone()
                     .unwrap_or_else(|| scratch.inbox(plan.seed));
                 let inbox_path = scratch.directories.inbox_socket_file(u32::from(plan.seed));
-                let config_path = scratch.network_file(plan.seed);
-                tokio::spawn(start_member(
-                    plan,
-                    endpoint,
-                    (inbox, inbox_path),
-                    config_path,
-                ))
+                let files = scratch.root.clone();
+                tokio::spawn(start_member(plan, endpoint, (inbox, inbox_path), files))
             })
             .collect();
         let mut members = Vec::new();
@@ -2693,9 +2679,9 @@ pub(super) mod tests {
         plan: MemberPlan,
         node_endpoint: NodeEndpoint,
         inbox: (Arc<InboxSocket>, PathBuf),
-        config_path: PathBuf,
+        files: PathBuf,
     ) -> Member {
-        try_start_member(plan, node_endpoint, inbox, config_path)
+        try_start_member(plan, node_endpoint, inbox, &files)
             .await
             .unwrap()
     }
@@ -2704,7 +2690,7 @@ pub(super) mod tests {
         plan: MemberPlan,
         node_endpoint: NodeEndpoint,
         (inbox, inbox_path): (Arc<InboxSocket>, PathBuf),
-        config_path: PathBuf,
+        files: &Path,
     ) -> Result<Member, NodeError> {
         let endpoint = node_endpoint.endpoint().clone();
         let config = config_with_hosts(
@@ -2720,9 +2706,6 @@ pub(super) mod tests {
                 })
                 .collect(),
         );
-        if config.validate(&config_path).is_ok() {
-            config.write_over(&config_path);
-        }
         let node = Node::start_showing(
             node_endpoint,
             Identity {
@@ -2730,31 +2713,30 @@ pub(super) mod tests {
                 requested_handle: plan.handle.parse::<AnnouncedHandle>().unwrap(),
                 public: PublicMapping::of(plan.public),
             },
-            Network::new(config, config_path.clone()).unwrap(),
+            Network::new(config, plan.keeping).unwrap(),
             MembersHere {
                 read_registry_keys: plan.read_registry_keys,
                 keeper: None,
             },
             NodeEffects {
-                network_files: OperatingSystemFilesystem::of_this_process().unwrap(),
                 clock: plan.clock,
                 monotonic: plan.monotonic,
                 fill_probe_nonce: Arc::new(|nonce: &mut crate::wire::Nonce| *nonce = PROBE_NONCE),
                 report: plan.report,
                 inbox,
-                received_files: received_files_in(config_path.parent().unwrap())
+                received_files: received_files_in(files)
                     .removing_temporaries_by(plan.remove_temporary),
                 probe_relay: plan.probe_relay,
-                doctor: crate::errors::tests::doctor_of_the_default_cards("network"),
+                doctor: crate::errors::tests::doctor_beside_a_keeper(),
             },
             plan.linked_card,
         )
         .await?;
         Ok(Member {
+            known_hosts: Arc::clone(&node.known_hosts),
             node,
             endpoint,
             inbox_path,
-            config_path,
         })
     }
 
@@ -2968,7 +2950,7 @@ pub(super) mod tests {
                 plan,
                 members_endpoint,
                 (scratch.inbox(FIRST_SEED), inbox_path),
-                scratch.network_file(FIRST_SEED),
+                scratch.root.clone(),
             )
             .await;
             last.replace_address(
@@ -3137,7 +3119,7 @@ pub(super) mod tests {
         dialed_from
     }
 
-    /// A member's presence loop, built as `Node::start` builds it and not yet running, on the endpoint and effects of the plan and the network file of its seed with no host.
+    /// A member's presence loop, built as `Node::start` builds it and not yet running, on the endpoint and effects of the plan and a network with no host.
     pub(super) async fn idle_presence_loop(
         scratch: &Scratch,
         plan: MemberPlan,
@@ -3154,7 +3136,7 @@ pub(super) mod tests {
     ) -> Box<PresenceLoop> {
         let network = Network::new(
             config_with_hosts(Vec::new()),
-            scratch.network_file(plan.seed),
+            NetworkKeeping::InThisProcessAlone,
         )
         .unwrap();
         let identity = Identity {
@@ -3163,7 +3145,6 @@ pub(super) mod tests {
             public: PublicMapping::of(plan.public),
         };
         let effects = NodeEffects {
-            network_files: OperatingSystemFilesystem::of_this_process().unwrap(),
             clock: plan.clock,
             monotonic: plan.monotonic,
             fill_probe_nonce: Arc::new(|nonce: &mut crate::wire::Nonce| *nonce = PROBE_NONCE),
@@ -3171,7 +3152,7 @@ pub(super) mod tests {
             inbox: scratch.inbox(plan.seed),
             received_files: received_files_in(&scratch.root),
             probe_relay: plan.probe_relay,
-            doctor: crate::errors::tests::doctor_of_the_default_cards("network"),
+            doctor: crate::errors::tests::doctor_beside_a_keeper(),
         };
         let direct = direct_parts_of(&node_endpoint, &identity, &network.keys, &effects);
         let (presence_loop, _own_handle) = PresenceLoop::join(
@@ -4478,12 +4459,12 @@ pub(super) mod tests {
             .clone()
             .unwrap_or_else(|| scratch.inbox(plan.seed));
         let inbox_path = scratch.directories.inbox_socket_file(u32::from(plan.seed));
-        let config_path = scratch.network_file(plan.seed);
+        let files = scratch.root.clone();
         let starting = tokio::spawn(start_member(
             plan,
             node_endpoint,
             (inbox, inbox_path),
-            config_path,
+            files,
         ));
         (endpoint, starting)
     }
@@ -4559,26 +4540,15 @@ pub(super) mod tests {
         text.parse().unwrap()
     }
 
-    pub(in crate::node) fn saved_host(
-        config_path: &std::path::Path,
-        host_seed: u8,
-    ) -> Option<Host> {
-        let id = crate::wire::WirePublicKey::from(secret_key(host_seed).public());
-        NetworkConfig::load(config_path)
-            .ok()?
-            .hosts
-            .into_iter()
-            .find(|host| host.id == id)
-    }
-
-    pub(in crate::node) async fn host_saved_within(
-        config_path: &std::path::Path,
+    /// Waits until the member holds the host of the seed.
+    pub(in crate::node) async fn host_held_within(
+        member: &Member,
         host_seed: u8,
         within: Duration,
     ) -> Result<Host, WaitMissed> {
-        let awaited = format!("host of seed {host_seed} in the network file");
+        let awaited = format!("host of seed {host_seed} among those the member knows");
         found_within(within, &awaited, async || {
-            saved_host(config_path, host_seed)
+            host_held(&member.known_hosts, host_seed)
         })
         .await
     }
@@ -4604,7 +4574,7 @@ pub(super) mod tests {
         removed.is_some()
     }
 
-    /// Waits until the relay map of the member holds the relay, which it gains once the record that names it is saved.
+    /// Waits until the relay map of the member holds the relay, which it gains once the record that names it is taken.
     async fn relay_in_the_map_within(member: &Member, relay: &str, within: Duration) {
         found_within(within, "relay of a host in the relay map", async || {
             relay_map_holds(&member.endpoint, relay).await.then_some(())
@@ -4614,7 +4584,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn test_22_a_host_added_while_members_run_is_in_the_relay_map_lookup_and_configuration_within_1000_ms()
+    async fn test_22_a_host_added_while_members_run_is_known_and_in_the_relay_map_and_lookup_within_1000_ms()
      {
         let scratch = Scratch::new("t22").await;
         let (member, witness) = start_witnessed(
@@ -4631,12 +4601,12 @@ pub(super) mod tests {
                 infrastructure_of(HOST_SEED, HOST_RELAY, record_ts),
             )
             .await;
-        let saved = host_saved_within(&member.config_path, HOST_SEED, SPEC_HOST_ADDED_WITHIN)
+        let held = host_held_within(&member, HOST_SEED, SPEC_HOST_ADDED_WITHIN)
             .await
             .or_fail_the_test();
-        assert_eq!(saved.relay, HOST_RELAY);
-        assert_eq!(saved.ts, Some(record_ts));
-        assert!(matches!(saved.origin, HostOrigin::Learned { .. }));
+        assert_eq!(held.relay, HOST_RELAY);
+        assert_eq!(held.ts, Some(record_ts));
+        assert!(matches!(held.origin, HostOrigin::Learned { .. }));
         relay_in_the_map_within(&member, HOST_RELAY, SPEC_HOST_ADDED_WITHIN).await;
         let looked_up = lookup_entry(&member.endpoint, HOST_SEED).await.unwrap();
         assert_eq!(
@@ -4663,7 +4633,7 @@ pub(super) mod tests {
                 infrastructure_of(HOST_SEED, HOST_RELAY, record_ts),
             )
             .await;
-        host_saved_within(&member.config_path, HOST_SEED, PAYLOAD_WAIT)
+        host_held_within(&member, HOST_SEED, PAYLOAD_WAIT)
             .await
             .or_fail_the_test();
 
@@ -4685,13 +4655,13 @@ pub(super) mod tests {
                 infrastructure_of(SECOND_HOST_SEED, SECOND_HOST_RELAY, record_ts),
             )
             .await;
-        host_saved_within(&member.config_path, SECOND_HOST_SEED, PAYLOAD_WAIT)
+        host_held_within(&member, SECOND_HOST_SEED, PAYLOAD_WAIT)
             .await
             .or_fail_the_test();
         assert!(relay_map_holds(&member.endpoint, HOST_RELAY).await);
         assert!(!relay_map_holds(&member.endpoint, MOVED_HOST_RELAY).await);
         assert_eq!(
-            saved_host(&member.config_path, HOST_SEED).unwrap().ts,
+            host_held(&member.known_hosts, HOST_SEED).unwrap().ts,
             Some(record_ts)
         );
 
@@ -4707,13 +4677,13 @@ pub(super) mod tests {
                 infrastructure_of(THIRD_HOST_SEED, THIRD_HOST_RELAY, record_ts),
             )
             .await;
-        host_saved_within(&member.config_path, THIRD_HOST_SEED, PAYLOAD_WAIT)
+        host_held_within(&member, THIRD_HOST_SEED, PAYLOAD_WAIT)
             .await
             .or_fail_the_test();
         assert!(!relay_map_holds(&member.endpoint, HOST_RELAY).await);
         assert!(relay_map_holds(&member.endpoint, MOVED_HOST_RELAY).await);
         assert_eq!(
-            saved_host(&member.config_path, HOST_SEED).unwrap().ts,
+            host_held(&member.known_hosts, HOST_SEED).unwrap().ts,
             Some(record_ts + 1)
         );
         drop(scratch);
@@ -4745,11 +4715,11 @@ pub(super) mod tests {
                 infrastructure_of(SECOND_HOST_SEED, SECOND_HOST_RELAY, latest_accepted_ts),
             )
             .await;
-        host_saved_within(&member.config_path, SECOND_HOST_SEED, PAYLOAD_WAIT)
+        host_held_within(&member, SECOND_HOST_SEED, PAYLOAD_WAIT)
             .await
             .or_fail_the_test();
 
-        assert!(saved_host(&member.config_path, HOST_SEED).is_none());
+        assert!(host_held(&member.known_hosts, HOST_SEED).is_none());
         relay_in_the_map_within(&member, SECOND_HOST_RELAY, SPEC_HOST_ADDED_WITHIN).await;
         assert!(!relay_map_holds(&member.endpoint, HOST_RELAY).await);
         drop(scratch);
@@ -7934,15 +7904,7 @@ pub(super) mod tests {
             addr: second.endpoint.wire_addr(),
             mac: ZERO_MAC,
         };
-        let at_bound = format!(
-            "handle: {SECOND_HANDLE}\npublic_key: abc\npublic: {}1{}\n",
-            "{a: ".repeat(crate::card::PUBLIC_DEEPEST_NESTING),
-            "}".repeat(crate::card::PUBLIC_DEEPEST_NESTING)
-        )
-        .parse::<crate::card::Card>()
-        .unwrap()
-        .into_public()
-        .json();
+        let at_bound = public_nested(crate::card::PUBLIC_DEEPEST_NESTING);
 
         let one_deeper = introducing
             .introduce(
@@ -8065,8 +8027,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_8_a_newer_record_of_a_known_host_is_held_whole_so_the_next_save_keeps_its_relay()
-     {
+    async fn spec_3_8_a_newer_record_of_a_known_host_is_held_whole_with_its_relay() {
         let scratch = Scratch::new("relay-move").await;
         let (member, witness) = start_witnessed(
             &scratch,
@@ -8081,7 +8042,7 @@ pub(super) mod tests {
                 infrastructure_of(HOST_SEED, HOST_RELAY, record_ts),
             )
             .await;
-        host_saved_within(&member.config_path, HOST_SEED, PAYLOAD_WAIT)
+        host_held_within(&member, HOST_SEED, PAYLOAD_WAIT)
             .await
             .or_fail_the_test();
 
@@ -8097,13 +8058,13 @@ pub(super) mod tests {
                 infrastructure_of(SECOND_HOST_SEED, SECOND_HOST_RELAY, record_ts),
             )
             .await;
-        host_saved_within(&member.config_path, SECOND_HOST_SEED, PAYLOAD_WAIT)
+        host_held_within(&member, SECOND_HOST_SEED, PAYLOAD_WAIT)
             .await
             .or_fail_the_test();
 
-        let saved = saved_host(&member.config_path, HOST_SEED).unwrap();
-        assert_eq!(saved.relay, MOVED_HOST_RELAY);
-        assert_eq!(saved.ts, Some(record_ts + 1));
+        let held = host_held(&member.known_hosts, HOST_SEED).unwrap();
+        assert_eq!(held.relay, MOVED_HOST_RELAY);
+        assert_eq!(held.ts, Some(record_ts + 1));
         drop(scratch);
     }
 
@@ -8118,9 +8079,13 @@ pub(super) mod tests {
             ..config_with_hosts(Vec::new())
         };
 
-        let secret_refusal = Network::new(unhexed_secret, PathBuf::new()).err();
-        let owner_refusal = Network::new(unhexed_owner, PathBuf::new()).err();
-        let accepted = Network::new(config_with_hosts(Vec::new()), PathBuf::new()).unwrap();
+        let secret_refusal = Network::new(unhexed_secret, NetworkKeeping::InThisProcessAlone).err();
+        let owner_refusal = Network::new(unhexed_owner, NetworkKeeping::InThisProcessAlone).err();
+        let accepted = Network::new(
+            config_with_hosts(Vec::new()),
+            NetworkKeeping::InThisProcessAlone,
+        )
+        .unwrap();
 
         assert!(matches!(
             secret_refusal,
@@ -8152,7 +8117,7 @@ pub(super) mod tests {
                 scratch.inbox(FIRST_SEED),
                 scratch.directories.inbox_socket_file(u32::from(FIRST_SEED)),
             ),
-            scratch.network_file(FIRST_SEED),
+            &scratch.root,
         )
         .await
         .err()
@@ -8316,7 +8281,7 @@ pub(super) mod tests {
                 scratch.inbox(FIRST_SEED),
                 scratch.directories.inbox_socket_file(u32::from(FIRST_SEED)),
             ),
-            scratch.network_file(FIRST_SEED),
+            scratch.root.clone(),
         )
         .await;
         wait_until_home_relay_connected(&member.endpoint).await;
@@ -8381,7 +8346,7 @@ pub(super) mod tests {
                         .map(|(seed, relay)| configured_host(*seed, relay))
                         .collect(),
                 ),
-                PathBuf::new(),
+                NetworkKeeping::InThisProcessAlone,
             ));
 
             let removals_in_order =
@@ -8519,7 +8484,7 @@ pub(super) mod tests {
                     scratch.inbox(FIRST_SEED),
                     scratch.directories.inbox_socket_file(u32::from(FIRST_SEED)),
                 ),
-                scratch.network_file(FIRST_SEED),
+                scratch.root.clone(),
             ),
             async {
                 let before_connected = recorded_until(
@@ -9625,7 +9590,7 @@ pub(super) mod tests {
         let scratch = Scratch::new("card-by-session").await;
         let card = ChangingCard::written("by-session", "Anna");
         let showing = ShowingACard::started(&scratch, Some(card.linked().await)).await;
-        let (_sidecar, lock) = scratch.locked_card(FIRST_SEED).await;
+        let lock = scratch.key_locks().taken_here(FIRST_SEED).await;
         let session =
             crate::node::Session::new(record_dropping_every_event(), showing.clock.monotonic());
         let node = session
@@ -9668,7 +9633,7 @@ pub(super) mod tests {
                     scratch.inbox(FIRST_SEED),
                     scratch.directories.inbox_socket_file(u32::from(FIRST_SEED)),
                 ),
-                scratch.network_file(FIRST_SEED),
+                scratch.root.clone(),
             ),
             async {
                 next_recorded_meeting(&mut events, STATE_COUNTERS, |_fields| true, PAYLOAD_WAIT)
@@ -9833,7 +9798,7 @@ pub(super) mod tests {
                 scratch.inbox(FIRST_SEED),
                 scratch.directories.inbox_socket_file(u32::from(FIRST_SEED)),
             ),
-            scratch.network_file(FIRST_SEED),
+            scratch.root.clone(),
         )
         .await;
         let home_relay = |connected: bool| {
@@ -9902,7 +9867,7 @@ pub(super) mod tests {
                 scratch.inbox(plan.seed)
             };
             let inbox_path = scratch.directories.inbox_socket_file(u32::from(plan.seed));
-            let config_path = scratch.network_file(plan.seed);
+            let files = scratch.root.clone();
             let (started, started_here) = tokio::sync::oneshot::channel();
             let (vanish, vanish_here) = tokio::sync::oneshot::channel::<()>();
             let vanished = tokio::task::spawn_blocking(move || {
@@ -9911,8 +9876,7 @@ pub(super) mod tests {
                     for (_seed, address) in running {
                         endpoint.replace_address(address);
                     }
-                    let member =
-                        start_member(plan, endpoint, (inbox, inbox_path), config_path).await;
+                    let member = start_member(plan, endpoint, (inbox, inbox_path), files).await;
                     started.send(()).unwrap();
                     drop(vanish_here.await);
                     member
@@ -10346,7 +10310,7 @@ pub(super) mod tests {
                     .directories
                     .inbox_socket_file(u32::from(files_index)),
             ),
-            scratch.network_file(files_index),
+            scratch.root.clone(),
         )
         .await
     }
@@ -10390,7 +10354,7 @@ pub(super) mod tests {
                 scratch.inbox(FIRST_SEED),
                 scratch.directories.inbox_socket_file(u32::from(FIRST_SEED)),
             ),
-            scratch.network_file(FIRST_SEED),
+            scratch.root.clone(),
         )
         .await;
         (first, first_address, second)
@@ -11480,7 +11444,7 @@ pub(super) mod tests {
                 plan,
                 firsts_endpoint,
                 (scratch.inbox(FIRST_SEED), inbox_path),
-                scratch.network_file(FIRST_SEED),
+                scratch.root.clone(),
             )
             .await;
             second.introduce_itself_to(first.endpoint.id()).await;

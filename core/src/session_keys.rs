@@ -1,4 +1,4 @@
-//! The key of a session's member in the four forms it comes in, kept in this machine's card files, kept by a keeper, handed to the process itself or made for this run alone, and the lock by which any of them has one session on this machine.
+//! The key of a session's member in the three forms it comes in, kept by a keeper, handed to the process itself or made for this run alone, and the lock by which any of them has one session on this machine.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -14,8 +14,6 @@ use estafette_trace::{KEY_VARIABLE, MEMBER_KEY_PREFIX, Variable};
 use iroh::{PublicKey, SecretKey};
 use tokio::task::JoinSet;
 
-use crate::card::PublicMapping;
-use crate::card_files::CardFiles;
 use crate::cli::handed::handed_text;
 use crate::clock::{MonotonicClock, MonotonicTime, paused_for};
 use crate::dirs::{Directories, RUNTIME_DIRECTORY_VARIABLE};
@@ -29,7 +27,7 @@ use crate::note::Note;
 use crate::program::Program;
 use crate::refused_join::{KeyNotHad, NameInUse, RefusedJoin};
 use crate::session_start::MemberKeySource;
-use crate::sidecar::{HeldSidecar, lock_within_the_retry_window};
+use crate::sidecar::lock_within_the_retry_window;
 use crate::trace::Clock;
 
 /// How often a stopping process looks whether another one lives by its key.
@@ -41,8 +39,6 @@ const LOCK_FILE_USED_EVERY: Duration = Duration::from_hours(1);
 
 /// Where a session gets its member's key.
 pub enum SessionKeys {
-    /// From the card files of this machine, by the name the session joins under.
-    CardFiles(CardFiles),
     /// From what started the process, the same for whatever name the session joins under, beside a keeper where the session names one.
     Handed {
         key: HandedKey,
@@ -55,10 +51,22 @@ pub enum SessionKeys {
 }
 
 impl SessionKeys {
+    /// The keys of a session that was handed this key and names this keeper, each where it is so, one without both making a key for its own run.
+    pub fn of(
+        handed: Option<HandedKey>,
+        keeper: Option<Keeper>,
+        made_key: impl FnOnce() -> SecretKey,
+    ) -> Self {
+        match (handed, keeper) {
+            (Some(key), keeper) => Self::Handed { key, keeper },
+            (None, Some(keeper)) => Self::AtAKeeper(keeper),
+            (None, None) => Self::OfThisRunAlone(made_key()),
+        }
+    }
+
     /// The key of a member that is kept already.
     pub(crate) const fn of_a_kept_member(&self) -> KeyAsked<'_> {
         match self {
-            Self::CardFiles(files) => KeyAsked::OfAStandingCard(files),
             Self::Handed { key, .. } => KeyAsked::Handed(key),
             Self::OfThisRunAlone(key) => KeyAsked::MadeByThisRun(key),
             Self::AtAKeeper(keeper) => KeyAsked::AtAKeeper(keeper, KeptMember::Standing),
@@ -68,7 +76,6 @@ impl SessionKeys {
     /// The key of a member to be made, `ErrorCode::KeyWasHanded` where this session has the one it was handed.
     pub(crate) const fn of_a_new_member(&self) -> Result<KeyAsked<'_>, ErrorCode> {
         match self {
-            Self::CardFiles(files) => Ok(KeyAsked::OfANewCard(files)),
             Self::Handed { .. } => Err(ErrorCode::KeyWasHanded),
             Self::AtAKeeper(keeper) => Ok(KeyAsked::AtAKeeper(keeper, KeptMember::New)),
             Self::OfThisRunAlone(key) => Ok(KeyAsked::MadeByThisRun(key)),
@@ -78,7 +85,7 @@ impl SessionKeys {
     /// Whether another process can have the key of this session's member too, which one session of a machine then lives by at a time.
     const fn can_be_had_by_others(&self) -> bool {
         match self {
-            Self::CardFiles(_) | Self::Handed { .. } | Self::AtAKeeper(_) => true,
+            Self::Handed { .. } | Self::AtAKeeper(_) => true,
             Self::OfThisRunAlone(_) => false,
         }
     }
@@ -88,41 +95,30 @@ impl SessionKeys {
         match self {
             Self::Handed { keeper, .. } => keeper.clone(),
             Self::AtAKeeper(keeper) => Some(keeper.clone()),
-            Self::CardFiles(_) | Self::OfThisRunAlone(_) => None,
+            Self::OfThisRunAlone(_) => None,
         }
     }
 
     /// Where the keys of the other members of this machine are read, none where nothing tells of them.
     #[must_use]
     pub fn member_key_source(&self) -> Option<MemberKeySource> {
-        match self {
-            Self::CardFiles(files) => Some(MemberKeySource::InCardFiles(files.clone())),
-            Self::Handed { .. } | Self::AtAKeeper(_) => {
-                self.keeper().map(MemberKeySource::AtAKeeper)
-            }
-            Self::OfThisRunAlone(_) => None,
-        }
+        self.keeper().map(MemberKeySource::of)
     }
 
     /// What becomes of the member when this server is started again, none where it stays the same one.
     pub(crate) const fn after_a_restart(&self) -> Option<Note> {
         match self {
             Self::OfThisRunAlone(_) => Some(Note::AnotherMemberAfterARestart),
-            Self::CardFiles(_) | Self::Handed { .. } | Self::AtAKeeper(_) => None,
+            Self::Handed { .. } | Self::AtAKeeper(_) => None,
         }
     }
 
     /// The way to a name that these keys leave.
     pub(crate) const fn way_to_a_name(&self) -> WayToAName {
         match self {
-            Self::CardFiles(_) | Self::AtAKeeper(_) => {
-                WayToAName::left_by(KeySource::NotHanded, MembersKept::OnThisMachine)
-            }
-            Self::Handed {
-                keeper: Some(_), ..
-            } => WayToAName::left_by(KeySource::Handed, MembersKept::OnThisMachine),
-            Self::Handed { keeper: None, .. } => {
-                WayToAName::left_by(KeySource::Handed, MembersKept::Nowhere)
+            Self::AtAKeeper(_) => WayToAName::left_by(KeySource::NotHanded, MembersKept::ByAKeeper),
+            Self::Handed { keeper, .. } => {
+                WayToAName::left_by(KeySource::Handed, MembersKept::by(keeper.as_ref()))
             }
             Self::OfThisRunAlone(_) => {
                 WayToAName::left_by(KeySource::NotHanded, MembersKept::Nowhere)
@@ -134,9 +130,29 @@ impl SessionKeys {
 /// Where the members are kept among whom a session has its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MembersKept {
-    /// By a keeper or in the card files.
-    OnThisMachine,
+    ByAKeeper,
     Nowhere,
+}
+
+impl MembersKept {
+    /// Where they are kept for a session that names the keeper, or names none.
+    #[must_use]
+    pub const fn by(keeper: Option<&Keeper>) -> Self {
+        match keeper {
+            Some(_) => Self::ByAKeeper,
+            None => Self::Nowhere,
+        }
+    }
+
+    /// How a session that is handed no key joins, in the words of the doctor.
+    pub(crate) const fn way_of_joining(self) -> &'static str {
+        match self {
+            Self::ByAKeeper => "joins as a member that is kept",
+            Self::Nowhere => {
+                "joins under a key made for that run alone, so it will be another member after a restart"
+            }
+        }
+    }
 }
 
 /// What an agent that was given no name does to have one for `join`.
@@ -152,10 +168,10 @@ impl WayToAName {
     #[must_use]
     pub const fn left_by(key: KeySource, kept: MembersKept) -> Self {
         match (key, kept) {
-            (KeySource::Handed, MembersKept::OnThisMachine | MembersKept::Nowhere) => {
+            (KeySource::Handed, MembersKept::ByAKeeper | MembersKept::Nowhere) => {
                 Self::AskWhoseKeyThisIs
             }
-            (KeySource::NotHanded, MembersKept::OnThisMachine) => Self::ChooseANewOne,
+            (KeySource::NotHanded, MembersKept::ByAKeeper) => Self::ChooseANewOne,
             (KeySource::NotHanded, MembersKept::Nowhere) => Self::ChooseAny,
         }
     }
@@ -237,9 +253,10 @@ impl fmt::Display for HandedKeyInvalid {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "`{KEY_VARIABLE}` holds no key: {text} are wanted, as `{teller} make-key` prints them. A public key, as `{teller} list-cards` prints it, is no key to join with.",
-            text = HandedKey::text_in_words(),
-            teller = Program::Estafette
+            "`{KEY_VARIABLE}` holds no key: {text} are wanted, as `{} make-key` prints them. A public key, as `{} list` prints it, is no key to join with.",
+            Program::Estafette,
+            Program::Keeper,
+            text = HandedKey::text_in_words()
         )
     }
 }
@@ -249,8 +266,6 @@ impl std::error::Error for HandedKeyInvalid {}
 /// Whose key a join asks for.
 #[derive(Clone, Copy)]
 pub(crate) enum KeyAsked<'keys> {
-    OfAStandingCard(&'keys CardFiles),
-    OfANewCard(&'keys CardFiles),
     Handed(&'keys HandedKey),
     MadeByThisRun(&'keys SecretKey),
     AtAKeeper(&'keys Keeper, KeptMember),
@@ -263,54 +278,34 @@ impl KeyAsked<'_> {
     }
 }
 
-/// A member that a join has found and not yet taken: its name, what it shows of itself, and the key it can take.
+/// A member that a join has found and not yet taken: its name, and the key it can take.
 pub(crate) struct MemberToJoin<'keys> {
     pub(crate) name: Handle,
-    pub(crate) public: PublicMapping,
-    pub(crate) key: KeyToTake<'keys>,
-}
-
-/// The key of a member that a join has found and not yet taken.
-pub(crate) enum KeyToTake<'keys> {
-    InCardFiles {
-        files: &'keys CardFiles,
-        public_key: PublicKey,
-    },
-    Handed(&'keys HandedKey),
-    MadeByThisRun(&'keys SecretKey),
-    AtAKeeper {
-        keeper: &'keys Keeper,
-        member: KeptMember,
-    },
+    pub(crate) key: KeyAsked<'keys>,
 }
 
 impl MemberToJoin<'_> {
     /// How the member's key comes to this process.
     pub(crate) const fn key_source(&self) -> KeySource {
         match self.key {
-            KeyToTake::InCardFiles { .. }
-            | KeyToTake::AtAKeeper { .. }
-            | KeyToTake::MadeByThisRun(_) => KeySource::NotHanded,
-            KeyToTake::Handed(_) => KeySource::Handed,
+            KeyAsked::AtAKeeper(..) | KeyAsked::MadeByThisRun(_) => KeySource::NotHanded,
+            KeyAsked::Handed(_) => KeySource::Handed,
         }
     }
 
-    /// Takes the member's key for this process by its lock on this machine, after the lock of its key file where it has one, each within the lock retry window on the clock, or after its keeper holds it, whose end meanwhile goes to the run record; the key that this run made for itself is taken as it is.
+    /// Takes the member's key for this process by its lock on this machine, within the lock retry window on the clock, after its keeper holds it where it has one, whose end meanwhile goes to the run record; the key that this run made for itself is taken as it is.
     pub(crate) async fn take_key(
         &self,
         locks: &KeyLocks,
         clock: &MonotonicClock,
         report: &RunRecord,
     ) -> Result<TakenKey, RefusedJoin> {
-        let key = match &self.key {
-            KeyToTake::InCardFiles { files, public_key } => {
-                MemberKey::OfACard(files.hold_key(&self.name, public_key, &**clock).await?)
-            }
-            KeyToTake::Handed(key) => MemberKey::Handed((*key).clone()),
-            KeyToTake::MadeByThisRun(key) => return Ok(TakenKey::OfThisRunAlone((*key).clone())),
-            KeyToTake::AtAKeeper { keeper, member } => MemberKey::AtAKeeper(
+        let key = match self.key {
+            KeyAsked::Handed(key) => MemberKey::Handed(key.clone()),
+            KeyAsked::MadeByThisRun(key) => return Ok(TakenKey::OfThisRunAlone(key.clone())),
+            KeyAsked::AtAKeeper(keeper, member) => MemberKey::AtAKeeper(
                 keeper
-                    .hold_key(*member, &self.name, clock, report)
+                    .hold_key(member, &self.name, clock, report)
                     .await
                     .map_err(|refusal| member.refused_for(refusal))?,
             ),
@@ -328,7 +323,7 @@ impl MemberToJoin<'_> {
 /// How the key of a session came to it, which decides what helps where another session lives by it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeySource {
-    /// Kept under the name of the member, in the card files here or at the keeper, or made by this run, which another name leads away from.
+    /// Kept under the name of the member at the keeper, or made by this run, which another name leads away from.
     NotHanded,
     /// Handed to this process, the same under any name.
     Handed,
@@ -336,8 +331,6 @@ pub enum KeySource {
 
 /// The key of a member that this process has and does not live by yet.
 pub(crate) enum MemberKey {
-    /// Of a card, whose key file this process holds the lock of, which older versions look at alone.
-    OfACard(HeldSidecar),
     /// Handed to this process.
     Handed(HandedKey),
     /// Held for this process by a run of its keeper.
@@ -348,7 +341,6 @@ impl MemberKey {
     /// The secret key itself.
     const fn secret_key(&self) -> &SecretKey {
         match self {
-            Self::OfACard(key_file) => key_file.secret_key(),
             Self::Handed(HandedKey(key)) => key,
             Self::AtAKeeper(held) => held.secret_key(),
         }
@@ -431,7 +423,6 @@ impl TakenKey {
             return Ok(None);
         };
         match key {
-            MemberKey::OfACard(key_file) => key_file.release()?,
             MemberKey::AtAKeeper(held) => drop(held),
             MemberKey::Handed(_) => {}
         }
@@ -644,14 +635,6 @@ pub(crate) mod tests {
         /// The key of the seed taken for this process, as a session that was handed it takes it.
         pub(crate) async fn taken_here(&self, seed: u8) -> TakenKey {
             self.take(MemberKey::Handed(handed_key(seed)), runtime_clock())
-                .await
-                .ok()
-                .unwrap()
-        }
-
-        /// The key of the card file taken for this process, as a session with that card takes it.
-        pub(crate) async fn taken_with(&self, key_file: HeldSidecar) -> TakenKey {
-            self.take(MemberKey::OfACard(key_file), runtime_clock())
                 .await
                 .ok()
                 .unwrap()

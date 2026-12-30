@@ -60,14 +60,14 @@ impl CertifiedHost {
 }
 
 #[test]
-fn the_program_keeps_no_identity_file_point_11_a_host_that_ran_on_the_networks_file_goes_on_beside_a_keeper_as_the_host_that_a_member_knows()
+fn the_program_keeps_no_identity_file_point_11_a_host_started_again_beside_its_keeper_goes_on_as_the_host_that_a_member_knows()
  {
     let host = CertifiedHost::on_a_fresh_machine("k1");
     let machine = host.network.machine();
     machine.type_to_the_keeper(&["network", "add-host", NETWORK, host.address_line.trim_end()]);
     let port = free_tcp_port();
     let _proxy = web_proxy_every_run_goes_through(machine, port);
-    let mut on_the_file = host.started_on(&[NETWORK], port);
+    let mut first_run = host.started_behind_a_proxy(LOOPBACK, port);
     let card = host.network.create_card(AMY);
     let mut amy = host.network.start_member();
     let claim = amy
@@ -76,12 +76,12 @@ fn the_program_keeps_no_identity_file_point_11_a_host_that_ran_on_the_networks_f
     assert!(call_succeeded(&claim), "{claim}");
     amy.wait_for_event(NEIGHBOR_UP_EVENT, NEIGHBOR_GAINED_WITHIN);
     let held = host.key_and_certificate();
-    let exit = on_the_file.stopped();
+    let exit = first_run.stopped();
     assert!(exit.success(), "{exit}");
 
-    let beside_a_keeper = host.started_behind_a_proxy(LOOPBACK, port);
+    let second_run = host.started_behind_a_proxy(LOOPBACK, port);
 
-    let (_arrived, address_line) = beside_a_keeper.printed.recv().unwrap();
+    let (_arrived, address_line) = second_run.printed.recv().unwrap();
     assert_eq!(address_line, host.address_line.trim_end());
     amy.wait_until(
         "the host as a neighbor once more",

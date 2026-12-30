@@ -7,7 +7,8 @@ use std::time::UNIX_EPOCH;
 
 use estafette::cli::doctor::KeptCardsSeen;
 use estafette::cli::network::{
-    NetworkCommand, NetworkFound, SettledNetwork, WorkedOn, network_that_came,
+    NetworkCommand, NetworkFound, NetworkToServeError, WorkedOn,
+    create_network_unless_another_session_does, network_of_this_machine,
     write_first_file_of_network,
 };
 use estafette::config::{COMMAND_LOCK_WAIT, ConfigError};
@@ -15,7 +16,6 @@ use estafette::dirs::{
     Directories, DirectoriesError, DirectoryFilesystem, OperatingSystemFilesystem, UnwritableBase,
     UnwritableBases,
 };
-use estafette::event::Event;
 use estafette::handle::Handle;
 use estafette::network_told::NetworkTold;
 use iroh::PublicKey;
@@ -144,19 +144,21 @@ pub fn members_of(network: Handle, machine: &Machine) -> Members {
     )
 }
 
-/// The network `local`, made as `estafette mcp` makes it, or the one that came before the lock did.
+/// The network `local`, made here, or the one that came before the lock did.
 pub fn network_made(machine: &Machine) -> Result<Handle, Refusal> {
     let _alone = networks_alone(machine)?;
-    if let Some(came) = network_that_came(&machine.directories, &machine.filesystem)? {
+    if let Some(came) = network_of_this_machine(&machine.directories, &machine.filesystem)? {
         return Ok(came);
     }
-    let made = SettledNetwork::New(Handle::local_network()).made_where_new(
+    let network = Handle::local_network();
+    create_network_unless_another_session_does(
+        &network,
         &machine.directories,
         &machine.filesystem,
         |seed| (machine.fill_seed)(seed),
-        &told_to_nobody,
-    )?;
-    Ok(made.network().clone())
+    )
+    .map_err(NetworkToServeError::from)?;
+    Ok(network)
 }
 
 /// Merges the handed network with the file of the one worked on, or of one that came before the lock did, writes `local` where none is here, whatever name the text has for it, and refuses a text of another network than one that stands.
@@ -173,7 +175,7 @@ pub fn keep_network(
     let _alone = networks_alone(machine)?;
     let standing = match standing {
         Some(network) => Some(network),
-        None => network_that_came(&machine.directories, &machine.filesystem)?,
+        None => network_of_this_machine(&machine.directories, &machine.filesystem)?,
     };
     let network = match standing {
         Some(network) if handed.names_another_than(&network) => {
@@ -284,9 +286,6 @@ fn networks_alone(machine: &Machine) -> Result<LockedDirectory, Refusal> {
         machine.locking,
     )
 }
-
-/// Drops the event, since the keeper keeps no record of what it does.
-fn told_to_nobody(_event: Event) {}
 
 #[cfg(test)]
 mod tests {

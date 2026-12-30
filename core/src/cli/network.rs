@@ -31,7 +31,7 @@ use crate::dirs::{
     OperatingSystemFilesystem, network_config_file_name, owner_key_file_name, told_with_its_act,
 };
 use crate::event::{
-    CLOCK_BEFORE_UNIX_EPOCH, Event, ExitStatus, HeldInMemory, ProcessEvent, told_of_the_first_host,
+    CLOCK_BEFORE_UNIX_EPOCH, Event, ExitStatus, ProcessEvent, told_of_the_first_host,
     write_run_record,
 };
 use crate::handle::{Handle, HandleError, LOCAL_NETWORK};
@@ -39,13 +39,11 @@ use crate::invite::{
     HOST_LINE_PREFIX, INVITATION_PREFIX, InviteError, parse_host_line, parse_invitation,
     render_invitation,
 };
-use crate::keeper::KeeperRefusal;
 use crate::keys::{
     KeyError, generate_network_secret, generate_secret_key, parse_network_secret, parse_public_key,
     parse_secret_key, render_network_secret, render_public_key, render_secret_key,
 };
 use crate::program::{Program, ToldByAProgram};
-use crate::session_start::{NetworkKeeping, SessionNetwork};
 use crate::wire::{self, HostAddr, Invitation, Version};
 use estafette_private_entry::{LeftBehind, OWNER_ONLY_FILE_MODE, write_new_file_atomically};
 use estafette_trace::Variable;
@@ -54,9 +52,7 @@ mod handed_invitation;
 mod kept_here;
 
 pub use handed_invitation::{HandedInvitation, InvitationRefused, InvitationUnreadable, NameGiven};
-pub use kept_here::{
-    InvitedAndNotHere, NetworkFound, NetworkNamed, WorkedOn, network_found, network_that_came,
-};
+pub use kept_here::{InvitedAndNotHere, NetworkFound, NetworkNamed, WorkedOn, network_found};
 
 const CREATE_ABOUT: &str = "Create a network on this machine";
 const JOIN_ABOUT: &str = "Join a network from an invitation";
@@ -80,43 +76,6 @@ const THE_INVITATION: &str = "the invitation";
 /// That the guide shows how to set up a host and to start it, for a sentence that names no command for that.
 pub(super) fn as_the_guide_shows() -> String {
     format!("as {GUIDE_ADDRESS}{GUIDE_SECTION_ON_A_HOST} shows")
-}
-
-/// The help of the name a command that serves one network can do without.
-#[must_use]
-pub fn network_to_serve_help(command: ServingCommand) -> String {
-    let (purpose, else_a_new_one, where_none_is_here) = match command.where_none_stands() {
-        WhereNoneStands::MakeOne => (
-            "serve",
-            format!(", else a new network `{LOCAL_NETWORK}`"),
-            String::new(),
-        ),
-        WhereNoneStands::SayNoneIsHere => (
-            "check",
-            String::new(),
-            format!(
-                ". Where no network is here yet, `{LOCAL_NETWORK}` or no name passes and says so"
-            ),
-        ),
-        WhereNoneStands::End => ("look into", String::new(), String::new()),
-    };
-    format!(
-        "The network to {purpose}, which must exist. Without a name: `{LOCAL_NETWORK}`, else the only network here{else_a_new_one}. With several and none named `{LOCAL_NETWORK}`, name one{where_none_is_here}. {}",
-        invitation_help()
-    )
-}
-
-/// The help of the name of the network a test message is sent on.
-#[must_use]
-pub fn network_to_send_on_help() -> String {
-    format!("The network to send on. {}", invitation_help())
-}
-
-/// What the help of a command's network says of the invitation.
-fn invitation_help() -> String {
-    format!(
-        "Where {INVITATION_VARIABLE} holds an invitation: the network it invites to and no other, joined here first"
-    )
 }
 
 /// The long help of the create command.
@@ -685,206 +644,6 @@ pub fn run_typed(
     .map_err(NetworkCommandError)
 }
 
-/// A command that serves one network, by its name on the command line or by the invitation in its environment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ServingCommand {
-    Mcp,
-    Doctor,
-    ShowPeers,
-    TestSend,
-}
-
-impl ServingCommand {
-    /// The name the command line parses the command by.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Mcp => "mcp",
-            Self::Doctor => "doctor",
-            Self::ShowPeers => "show-peers",
-            Self::TestSend => "test-send",
-        }
-    }
-
-    /// What the command does where it was told of no network and none stands here.
-    const fn where_none_stands(self) -> WhereNoneStands {
-        match self {
-            Self::Mcp => WhereNoneStands::MakeOne,
-            Self::Doctor => WhereNoneStands::SayNoneIsHere,
-            Self::ShowPeers | Self::TestSend => WhereNoneStands::End,
-        }
-    }
-}
-
-/// What a command that was told of no network does where none stands here.
-enum WhereNoneStands {
-    /// It makes the network `local` and serves it.
-    MakeOne,
-    /// It says that none is here yet and that the first session makes the network `local`.
-    SayNoneIsHere,
-    /// It ends and says how to make or join one.
-    End,
-}
-
-/// What a command was told of the network it is to serve: the name on its command line and the invitation in its environment.
-pub struct NetworkAsked {
-    pub command: ServingCommand,
-    pub named: Option<Handle>,
-    pub handed: Option<HandedInvitation>,
-}
-
-/// The network a command serves, with its configuration where the network's file could not be written or another program held it.
-#[derive(Debug)]
-pub struct NetworkToServe {
-    network: Handle,
-    held_in_memory: Option<InMemory>,
-}
-
-/// The configuration that this process alone holds, and what of it the network's file lacks.
-#[derive(Debug, Clone)]
-struct InMemory {
-    lacking: HeldInMemory,
-    config: NetworkConfig,
-}
-
-impl NetworkToServe {
-    /// The network whose file on this disk is its configuration.
-    pub(crate) const fn configured_here(network: Handle) -> Self {
-        Self {
-            network,
-            held_in_memory: None,
-        }
-    }
-
-    /// The network whose configuration this process alone holds.
-    const fn held_in_memory(network: Handle, lacking: HeldInMemory, config: NetworkConfig) -> Self {
-        Self {
-            network,
-            held_in_memory: Some(InMemory { lacking, config }),
-        }
-    }
-
-    /// The network's name.
-    #[must_use]
-    pub const fn network(&self) -> &Handle {
-        &self.network
-    }
-
-    /// Whether this process alone holds the network's configuration.
-    pub(crate) const fn is_held_in_memory(&self) -> bool {
-        self.held_in_memory.is_some()
-    }
-
-    /// Whether a file of the network stands here, though it may lack hosts that this process holds in memory.
-    #[must_use]
-    pub const fn has_a_file_here(&self) -> bool {
-        match &self.held_in_memory {
-            Some(InMemory {
-                lacking: HeldInMemory::Network,
-                ..
-            }) => false,
-            Some(InMemory {
-                lacking: HeldInMemory::AddedHosts | HeldInMemory::AddedHostsOfAHeldFile,
-                ..
-            })
-            | None => true,
-        }
-    }
-
-    /// The file that keeps the network's configuration, none where this process alone holds it.
-    fn config_file(&self, directories: &Directories) -> Option<PathBuf> {
-        (!self.is_held_in_memory()).then(|| directories.network_config_file(&self.network))
-    }
-
-    /// The network as a session starts from it, whether a file keeps it or this process alone.
-    ///
-    /// # Errors
-    ///
-    /// Returns a `ConfigError` when the file cannot be read or is not a valid network configuration.
-    pub fn session_network(
-        &self,
-        directories: &Directories,
-        filesystem: &impl FileTextReader,
-    ) -> Result<SessionNetwork, ConfigError> {
-        Ok(SessionNetwork {
-            config: self.configuration(directories, filesystem)?,
-            keeping: self
-                .config_file(directories)
-                .map_or(NetworkKeeping::InThisProcessAlone, NetworkKeeping::InFile),
-        })
-    }
-
-    /// The network's configuration, read from its file unless this process alone holds it.
-    ///
-    /// # Errors
-    ///
-    /// Returns a `ConfigError` when the file cannot be read or is not a valid network configuration.
-    pub(crate) fn configuration(
-        &self,
-        directories: &Directories,
-        filesystem: &impl FileTextReader,
-    ) -> Result<NetworkConfig, ConfigError> {
-        self.held_in_memory.clone().map_or_else(
-            || {
-                let config_file = directories.network_config_file(&self.network);
-                NetworkConfig::from_read(&config_file, filesystem.read_text(&config_file))
-            },
-            |held| Ok(held.config),
-        )
-    }
-}
-
-/// How a session started without a name comes to serve a network among several of which none is `local`.
-#[derive(Debug)]
-pub enum WayWithoutAName {
-    /// By the invitation of this network, which has one.
-    InvitationTo(Handle),
-    /// By a new network `local`, since none here has an invitation.
-    NewLocalNetwork,
-}
-
-impl WayWithoutAName {
-    /// The way open here: the invitation of the first network that has one, else a new network.
-    fn among(
-        networks: &[Handle],
-        directories: &Directories,
-        filesystem: &impl FileTextReader,
-    ) -> Self {
-        networks
-            .iter()
-            .find(|network| has_an_invitation(network, directories, filesystem))
-            .map_or(Self::NewLocalNetwork, |network| {
-                Self::InvitationTo(network.clone())
-            })
-    }
-}
-
-impl ToldByAProgram for WayWithoutAName {
-    fn tell(&self, program: Program, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvitationTo(network) => {
-                formatter.write_str(&served_by_its_invitation(program, network))
-            }
-            Self::NewLocalNetwork => write!(
-                formatter,
-                "A session started without a name serves `{LOCAL_NETWORK}` once you make it with {}; {GUIDE_ADDRESS}{GUIDE_SECTION_ON_SEVERAL_NETWORKS} shows how to have it serve another",
-                program.create_network_command(LOCAL_NETWORK)
-            ),
-        }
-    }
-}
-
-/// Whether `show-invitation` prints an invitation of the network.
-fn has_an_invitation(
-    network: &Handle,
-    directories: &Directories,
-    filesystem: &impl FileTextReader,
-) -> bool {
-    let config_file = directories.network_config_file(network);
-    NetworkConfig::from_read(&config_file, filesystem.read_text(&config_file))
-        .is_ok_and(|config| invitation_line(network, &config, &config_file).is_ok())
-}
-
 /// What has a session started without a name serve the network, which has an invitation, whichever it serves otherwise.
 fn served_by_its_invitation(program: Program, network: &Handle) -> String {
     format!(
@@ -893,58 +652,15 @@ fn served_by_its_invitation(program: Program, network: &Handle) -> String {
     )
 }
 
-/// A command that several networks leave in need of a name, with what it alone has to say.
-#[derive(Debug)]
-pub enum NamelessCommand {
-    /// `mcp`, which a plugin starts without a name.
-    Mcp(WayWithoutAName),
-    Doctor,
-    ShowPeers,
-    TestSend,
-}
-
-impl NamelessCommand {
-    /// The command as the command line knows it.
-    const fn typed(&self) -> ServingCommand {
-        match self {
-            Self::Mcp(_) => ServingCommand::Mcp,
-            Self::Doctor => ServingCommand::Doctor,
-            Self::ShowPeers => ServingCommand::ShowPeers,
-            Self::TestSend => ServingCommand::TestSend,
-        }
-    }
-}
-
-/// Why the network of a command could not be settled.
+/// Why the network to work on could not be settled.
 #[derive(Debug)]
 pub enum NetworkToServeError {
-    /// The command names no network, and the machine has several and none of the default name.
-    NameNeeded {
-        command: NamelessCommand,
-        first: Handle,
-        others: Vec<Handle>,
-    },
-    /// The command names no network, and none stands here for it to look into.
-    NoneStands,
+    /// Nobody names a network, and the machine has several and none of the default name.
+    NameNeeded(Vec<Handle>),
     /// The invitation handed over is not taken.
     Invitation(InvitationRefused),
-    /// The keeper gives no network.
-    Keeper(KeeperRefusal),
     /// The machine's networks could not be read, or the network's file not written.
     Failed(NetworkCommandError),
-}
-
-impl NetworkToServeError {
-    /// How a process ends that this stops: as a usage error when what it was told of the network is at fault.
-    #[must_use]
-    pub const fn exit_status(&self) -> ExitStatus {
-        match self {
-            Self::NameNeeded { .. } | Self::NoneStands => ExitStatus::UsageError,
-            Self::Invitation(refusal) => refusal.exit_status(),
-            Self::Keeper(_) => ExitStatus::Failure,
-            Self::Failed(source) => source.exit_status(),
-        }
-    }
 }
 
 impl NetworkToServeError {
@@ -952,15 +668,13 @@ impl NetworkToServeError {
     #[must_use]
     pub fn with_its_act(&self, filesystem: &impl FileTextReader) -> String {
         match self {
-            Self::NameNeeded { first, others, .. } => format!(
+            Self::NameNeeded(networks) => format!(
                 "several networks are kept and none is named `{LOCAL_NETWORK}`: {}; start this server with {} set to the name of one of them",
-                names_of(std::iter::once(first).chain(others)),
+                names_of(networks),
                 Variable::Network
             ),
             Self::Failed(NetworkCommandError(failure)) => failure.with_its_act(filesystem),
-            Self::NoneStands | Self::Invitation(_) | Self::Keeper(_) => {
-                self.told_by(Program::Keeper).to_string()
-            }
+            Self::Invitation(_) => self.told_by(Program::Keeper).to_string(),
         }
     }
 }
@@ -968,53 +682,15 @@ impl NetworkToServeError {
 impl ToldByAProgram for NetworkToServeError {
     fn tell(&self, program: Program, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NameNeeded {
-                command,
-                first,
-                others,
-            } => {
-                let names = names_of(std::iter::once(first).chain(others));
-                match program {
-                    Program::Estafette => {
-                        write_name_needed(program, formatter, &names, command, first)
-                    }
-                    Program::Keeper => write!(
-                        formatter,
-                        "There are several networks here and none is named `{LOCAL_NETWORK}`: {names}. Set {} to the name of the one to work on.",
-                        Variable::Network
-                    ),
-                }
-            }
-            Self::NoneStands => write!(
+            Self::NameNeeded(networks) => write!(
                 formatter,
-                "there is no network here: {} makes one, {} joins one",
-                program.create_network_command(LOCAL_NETWORK),
-                program.join_network_command()
+                "There are several networks here and none is named `{LOCAL_NETWORK}`: {}. Set {} to the name of the one to work on.",
+                names_of(networks),
+                Variable::Network
             ),
             Self::Invitation(refusal) => refusal.tell(program, formatter),
-            Self::Keeper(refusal) => write!(formatter, "{refusal}"),
             Self::Failed(source) => source.tell(program, formatter),
         }
-    }
-}
-
-/// Writes that the command needs the name of one of the networks, with the call of it on the first.
-fn write_name_needed(
-    program: Program,
-    formatter: &mut fmt::Formatter<'_>,
-    names: &str,
-    command: &NamelessCommand,
-    first: &Handle,
-) -> fmt::Result {
-    write!(
-        formatter,
-        "there are several networks here and none is named {LOCAL_NETWORK}: {names}; name one, as in `{program} {} {}`",
-        command.typed().name(),
-        first.as_str()
-    )?;
-    match command {
-        NamelessCommand::Mcp(way) => write!(formatter, ". {}", way.told_by(program)),
-        NamelessCommand::Doctor | NamelessCommand::ShowPeers | NamelessCommand::TestSend => Ok(()),
     }
 }
 
@@ -1036,131 +712,52 @@ impl From<InvitationRefused> for NetworkToServeError {
     }
 }
 
-/// The network a command is to serve, settled before the command makes one.
-#[derive(Debug)]
-pub enum SettledNetwork {
-    /// The one named or handed over, or one the machine has.
-    Existing(NetworkToServe),
-    /// The one a session makes on a machine that has none.
-    New(Handle),
-}
-
-impl SettledNetwork {
-    /// The name of the network, whether it stands or is to be made.
-    #[must_use]
-    pub const fn network(&self) -> &Handle {
-        match self {
-            Self::Existing(standing) => standing.network(),
-            Self::New(network) => network,
-        }
-    }
-
-    /// The network whose file stands on this disk.
-    const fn standing(network: Handle) -> Self {
-        Self::Existing(NetworkToServe::configured_here(network))
-    }
-
-    /// The network once the machine has it, a new one made and its making recorded.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`NetworkToServeError`] when the new network could not be made.
-    pub fn made_where_new(
-        self,
-        directories: &Directories,
-        filesystem: &impl NetworkFilesystem,
-        fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
-        record: &dyn Fn(Event),
-    ) -> Result<NetworkToServe, NetworkToServeError> {
-        match self {
-            Self::Existing(network) => Ok(network),
-            Self::New(network) => {
-                create_network_unless_another_session_does(
-                    &network,
-                    directories,
-                    filesystem,
-                    fill_from_secure_source,
-                    record,
-                )?;
-                Ok(NetworkToServe::configured_here(network))
-            }
-        }
+impl From<NetworkCommandError> for NetworkToServeError {
+    fn from(source: NetworkCommandError) -> Self {
+        Self::Failed(source)
     }
 }
 
-/// The network a command is to serve: the one of the invitation handed to it, joined here, else the one named, else the one this machine leaves a command that names none.
+/// The network here that is worked on where nobody names one: `local` where the machine has it, else the machine's only network, none where none is here.
 ///
 /// # Errors
 ///
-/// Returns [`NetworkToServeError`] naming what the operator must change, among it a name the machine's several networks leave needed.
-pub fn network_to_serve(
-    asked: NetworkAsked,
-    directories: &Directories,
-    filesystem: &(impl NetworkFilesystem + CardRegistryReader),
-    record: &dyn Fn(Event),
-) -> Result<SettledNetwork, NetworkToServeError> {
-    let NetworkAsked {
-        command,
-        named,
-        handed,
-    } = asked;
-    if let Some(handed) = handed {
-        return handed_invitation::network_of_invitation(
-            &handed,
-            named.as_ref(),
-            directories,
-            filesystem,
-            record,
-        )
-        .map(SettledNetwork::Existing);
-    }
-    named.map_or_else(
-        || network_of_this_machine(command, directories, filesystem),
-        |network| Ok(SettledNetwork::standing(network)),
-    )
-}
-
-/// The network of a command that was told none: `local` where the machine has it, else the machine's only network, else a new one named `local` for a command that makes one or says that a session does.
-fn network_of_this_machine(
-    command: ServingCommand,
+/// Returns [`NetworkToServeError`] where several networks stand and none is `local`, and where the networks here cannot be listed.
+pub fn network_of_this_machine(
     directories: &Directories,
     filesystem: &impl CardRegistryReader,
-) -> Result<SettledNetwork, NetworkToServeError> {
+) -> Result<Option<Handle>, NetworkToServeError> {
     let local = Handle::local_network();
     let configured = configured_networks(directories, filesystem)?;
     match configured.as_slice() {
-        [only] => Ok(SettledNetwork::standing(only.clone())),
-        several if several.contains(&local) => Ok(SettledNetwork::standing(local)),
-        [first, others @ ..] => Err(NetworkToServeError::NameNeeded {
-            command: match command {
-                ServingCommand::Mcp => NamelessCommand::Mcp(WayWithoutAName::among(
-                    &configured,
-                    directories,
-                    filesystem,
-                )),
-                ServingCommand::Doctor => NamelessCommand::Doctor,
-                ServingCommand::ShowPeers => NamelessCommand::ShowPeers,
-                ServingCommand::TestSend => NamelessCommand::TestSend,
-            },
-            first: first.clone(),
-            others: others.to_vec(),
-        }),
-        [] => match command.where_none_stands() {
-            WhereNoneStands::End => Err(NetworkToServeError::NoneStands),
-            WhereNoneStands::MakeOne | WhereNoneStands::SayNoneIsHere => {
-                Ok(SettledNetwork::New(local))
-            }
-        },
+        [] => Ok(None),
+        [only] => Ok(Some(only.clone())),
+        several if several.contains(&local) => Ok(Some(local)),
+        _several => Err(NetworkToServeError::NameNeeded(configured)),
     }
 }
 
-/// Creates the network and records it, leaving the one another session made in the same moment, and completing one whose maker left only its owner key.
-fn create_network_unless_another_session_does(
+/// Creates the network, leaving the one another session made in the same moment, and completing one whose maker left only its owner key.
+///
+/// # Errors
+///
+/// Returns [`NetworkCommandError`] when the network could not be made.
+pub fn create_network_unless_another_session_does(
+    network: &Handle,
+    directories: &Directories,
+    filesystem: &impl NetworkFilesystem,
+    fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
+) -> Result<(), NetworkCommandError> {
+    network_created_or_left(network, directories, filesystem, fill_from_secure_source)
+        .map_err(NetworkCommandError)
+}
+
+/// Creates the network, as `create_network_unless_another_session_does` says, naming each failure by its own variant.
+fn network_created_or_left(
     network: &Handle,
     directories: &Directories,
     filesystem: &impl NetworkFilesystem,
     mut fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
-    record: &dyn Fn(Event),
 ) -> Result<(), Failure> {
     let config_file = directories.network_config_file(network);
     create_parent_directory(filesystem, &config_file)?;
@@ -1177,10 +774,7 @@ fn create_network_unless_another_session_does(
         filesystem,
         fill_from_secure_source,
     ) {
-        Ok(()) => {
-            record(network_created(network));
-            write_owner_key(network, owner.secret(), directories, filesystem).map(drop)
-        }
+        Ok(()) => write_owner_key(network, owner.secret(), directories, filesystem).map(drop),
         Err(
             lost @ Failure::NetworkAlreadyExists {
                 left_behind: None, ..
@@ -1593,18 +1187,11 @@ fn write_joined_beside_local_line(
     record: &mut impl Write,
     network: &Handle,
 ) -> Result<(), Failure> {
-    let an_example = match program {
-        Program::Estafette => format!(
-            ", as in `{program} {} {}`",
-            ServingCommand::Mcp.name(),
-            network.as_str()
-        ),
-        Program::Keeper => String::new(),
-    };
     writeln!(
         record,
-        "joined network {network}, but a session started without a name serves network {LOCAL_NETWORK}, which is here too. {}. Where you start the server yourself, name it{an_example}",
+        "joined network {network}, but a session started without a name serves network {LOCAL_NETWORK}, which is here too. {}. Where you start the server yourself, set {} to its name",
         served_by_its_invitation(program, network),
+        Variable::Network,
         network = network.as_str()
     )
     .map_err(Failure::Output)

@@ -512,7 +512,7 @@ mod tests {
     /// What the library may say of a connection that failed, with an address in it.
     const PLANTED_ADDRESS: &str = "no route to 192.0.2.7:443";
 
-    const REBINDING_RUN_RECORD_LINE: &str = "connecting anew: no host has been heard for a while. If this repeats, `estafette doctor garden` tells whether the host answers\n";
+    const REBINDING_RUN_RECORD_LINE: &str = "connecting anew: no host has been heard for a while. If this repeats, `estafette doctor --keeper '/keeper'` tells whether the host answers\n";
     const ROUTER_SHUTDOWN_FAILED_PREFIX: &str =
         "the old endpoint's listeners did not shut down cleanly before the rebind: ";
     const REBIND_FAILED_PREFIX: &str =

@@ -89,14 +89,18 @@ fn told_once_joined_or_refused(client: &mut AskingClient) -> Value {
 #[test]
 fn says_before_and_after_its_join_as_whom_and_for_which_session_it_runs_and_nothing_at_its_end() {
     let home = Home::empty("whose").marked(MARK);
-    let mut session = home.start_session("session", &[]);
+    let mut session = home.start_session_beside_the_keeper("session", &[]);
     session.shake_hands();
     let mut client = home.follower_of(&session);
     let socket = inbox_socket_of(&home.root, &session);
 
     let before = client.next_line();
     session.take_a_new_card_as("anna");
-    let joined = client.next_line();
+    let joined = told_in_time(
+        "line of the join",
+        || client.next_line().unwrap(),
+        |told| told.get("name").is_some(),
+    );
     session.join_as("anna");
     session.requests = None;
     let past_the_end = client.next_line();
@@ -104,11 +108,11 @@ fn says_before_and_after_its_join_as_whom_and_for_which_session_it_runs_and_noth
 
     assert_eq!(
         before,
-        Some(json!({"mark": MARK, "not_joined": JOIN_FIRST, "network": LOCAL}))
+        Some(json!({"mark": MARK, "not_joined": JOIN_FIRST}))
     );
     assert_eq!(
         joined,
-        Some(json!({"mark": MARK, "name": "anna", "network": LOCAL}))
+        json!({"mark": MARK, "name": "anna", "network": LOCAL})
     );
     assert_eq!(past_the_end, None);
     assert!(!socket.exists(), "{} stayed", socket.display());
@@ -125,12 +129,12 @@ const NOT_JOINED: [(&[&str], &str, &str); 4] = [
 #[test]
 fn that_never_joined_says_nothing_at_its_end_which_the_closed_connection_tells() {
     let home = Home::empty("whose-unjoined-end");
-    let mut anna = home.start_session("anna", &[]);
+    let mut anna = home.start_session_beside_the_keeper("anna", &[]);
     anna.take_part_as("anna");
 
     for (arguments, mark, told_by) in NOT_JOINED {
         let mut session = Session::start(
-            home.command(&["mcp", NO_DEBUG])
+            home.command_beside_the_keeper("mcp", &[NO_DEBUG])
                 .args(arguments)
                 .env(SESSION_VARIABLE, mark),
             home.root.join("unjoined.stderr"),
@@ -155,8 +159,8 @@ fn that_never_joined_says_nothing_at_its_end_which_the_closed_connection_tells()
 fn that_departs_answers_a_look_in_the_words_of_its_tools_and_tells_a_client_that_follows_it_from_then_on_nothing()
  {
     let home = Home::empty("whose-departing");
-    let mut anna = home.start_session("anna", &[]);
-    let mut ben = home.start_session("ben", &[]);
+    let mut anna = home.start_session_beside_the_keeper("anna", &[]);
+    let mut ben = home.start_session_beside_the_keeper("ben", &[]);
     anna.take_part_as("anna");
     ben.take_part_as("ben");
     anna.wait_until_here("ben");
@@ -181,8 +185,8 @@ fn that_departs_answers_a_look_in_the_words_of_its_tools_and_tells_a_client_that
 #[test]
 fn tells_whose_it_is_before_the_first_message_and_messages_as_ever_after() {
     let home = Home::empty("whose-first");
-    let mut anna = home.start_session("anna", &[]);
-    let mut ben = home.start_session("ben", &[]);
+    let mut anna = home.start_session_beside_the_keeper("anna", &[]);
+    let mut ben = home.start_session_beside_the_keeper("ben", &[]);
     anna.take_part_as("anna");
     ben.take_part_as("ben");
     anna.wait_until_here("ben");
@@ -202,7 +206,7 @@ fn tells_whose_it_is_before_the_first_message_and_messages_as_ever_after() {
 #[test]
 fn answers_a_client_that_only_looks_with_one_line_which_says_whether_another_takes_up_messages() {
     let home = Home::empty("whose-look").marked(MARK);
-    let mut session = home.start_session("session", &[]);
+    let mut session = home.start_session_beside_the_keeper("session", &[]);
     session.take_part_as("anna");
 
     let alone = home.look_at(&session);
@@ -222,27 +226,24 @@ fn answers_a_client_that_only_looks_with_one_line_which_says_whether_another_tak
 #[test]
 fn says_that_it_is_joining_while_the_join_at_its_start_asks_for_a_name_in_use() {
     let home = Home::empty("whose-joining");
-    let mut first = home.start_session("first", &[]);
+    let mut first = home.start_session_beside_the_keeper("first", &[]);
     first.take_part_as("anna");
-    let mut second = home.start_session("second", &[NAME_OPTION, "anna"]);
+    let mut second = home.start_session_beside_the_keeper("second", &[NAME_OPTION, "anna"]);
     second.shake_hands();
     let mut client = home.follower_of(&second);
 
-    let while_in_use = client.next_line();
+    let while_in_use = client.next_line().unwrap();
     first.ends_well_once_its_requests_end();
-    let once_free = client.next_line();
+    let once_free = told_once_joined_or_refused(&mut client);
 
-    assert_eq!(
-        while_in_use,
-        Some(json!({"joining": "anna", "network": LOCAL}))
-    );
-    assert_eq!(once_free, Some(json!({"name": "anna", "network": LOCAL})));
+    assert_eq!(while_in_use["joining"], json!("anna"), "{while_in_use}");
+    assert_eq!(once_free, json!({"name": "anna", "network": LOCAL}));
 }
 
 #[test]
 fn whose_start_was_refused_its_name_says_so_in_the_sentence_of_its_tools() {
     let home = Home::empty("whose-refused").marked(MARK);
-    let mut session = home.start_session("session", &[NAME_OPTION, "anna"]);
+    let mut session = home.start_session_beside_the_keeper("session", &[NAME_OPTION, "anna"]);
     session.shake_hands();
     let mut client = home.follower_of(&session);
 
@@ -259,9 +260,9 @@ fn whose_start_was_refused_its_name_says_so_in_the_sentence_of_its_tools() {
 #[test]
 fn whose_name_stayed_in_use_says_so_past_its_tools_one_telling_until_it_is_asked_for_a_join() {
     let home = Home::empty("whose-in-use");
-    let mut first = home.start_session("first", &[]);
+    let mut first = home.start_session_beside_the_keeper("first", &[]);
     first.take_part_as("anna");
-    let mut second = home.start_session("second", &[NAME_OPTION, "anna"]);
+    let mut second = home.start_session_beside_the_keeper("second", &[NAME_OPTION, "anna"]);
     second.shake_hands();
     let mut client = home.follower_of(&second);
 
@@ -295,9 +296,7 @@ fn whose_name_stayed_in_use_says_so_past_its_tools_one_telling_until_it_is_asked
 #[test]
 fn that_no_network_is_handed_to_says_to_join_and_after_a_join_what_keeps_it_out() {
     let home = Home::empty("whose-kept-out").marked(MARK);
-    for network in ["garden", "work"] {
-        home.create_network_told_by_its_card(network);
-    }
+    home.create_network_told_by_its_card("garden");
     let mut session = home.start_session("session", &[]);
     session.shake_hands();
     let mut client = home.follower_of(&session);
@@ -337,7 +336,7 @@ fn that_was_handed_no_key_in_its_place_or_no_mark_says_so_past_every_telling() {
     ] {
         let mut home = Home::empty("whose-kept-from-the-start");
         home.variables.push((variable, no_such.to_owned()));
-        let mut session = home.start_session("session", &[NAME_OPTION, "anna"]);
+        let mut session = home.start_session_beside_the_keeper("session", &[NAME_OPTION, "anna"]);
         session.shake_hands();
 
         let looks = [(); 3].map(|()| {
@@ -392,15 +391,12 @@ fn takes_a_mark_of_the_most_characters_and_an_empty_variable_for_none() {
     for (mark, told) in [
         (
             longest.as_str(),
-            json!({"mark": longest, "not_joined": JOIN_FIRST, "network": LOCAL, "attached": false}),
+            json!({"mark": longest, "not_joined": JOIN_FIRST, "attached": false}),
         ),
-        (
-            "",
-            json!({"not_joined": JOIN_FIRST, "network": LOCAL, "attached": false}),
-        ),
+        ("", json!({"not_joined": JOIN_FIRST, "attached": false})),
     ] {
         let home = Home::empty("whose-mark").marked(mark);
-        let mut session = home.start_session("session", &[]);
+        let mut session = home.start_session_beside_the_keeper("session", &[]);
         session.shake_hands();
 
         assert_eq!(home.look_at(&session), told);
@@ -412,7 +408,7 @@ fn joins_under_no_mark_that_is_none_and_shows_it_nowhere() {
     let too_long = "a".repeat(LONGEST_MARK.saturating_add(1));
     for mark in [too_long.as_str(), "two words", "two\nlines", "é"] {
         let home = Home::empty("whose-no-mark").marked(mark);
-        let mut session = home.start_session("session", &[]);
+        let mut session = home.start_session_beside_the_keeper("session", &[]);
         session.shake_hands();
 
         let refused = session.call("join", &json!({"name": "anna", "new": true}));
@@ -436,7 +432,7 @@ fn does_not_join_where_a_key_stands_in_place_of_its_mark_and_does_not_show_it() 
     let key = HandedKey::of(SecretKey::generate()).text();
     let home = Home::empty("whose-key").marked(&key);
 
-    let cause = home.cause_told_at_a_join("unreachable", &[]);
+    let cause = home.cause_told_at_a_join_beside_the_keeper("unreachable", &[]);
 
     assert_eq!(
         cause,
@@ -447,7 +443,6 @@ fn does_not_join_where_a_key_stands_in_place_of_its_mark_and_does_not_show_it() 
 #[test]
 fn tells_its_mark_to_no_member_no_answer_no_trace_no_line_and_no_program_it_starts() {
     let mut home = Home::empty("whose-untold").marked(MARK);
-    home.make_base_directories();
     leave_a_dead_socket_in(&home.root);
     let environment_seen = home.root.join("environment-seen");
     let search_path = search_path_of_a_process_table_that_adds_its_environment_to(
@@ -456,7 +451,7 @@ fn tells_its_mark_to_no_member_no_answer_no_trace_no_line_and_no_program_it_star
     );
     home.variables.push(("PATH", search_path));
     let [mut anna, mut ben] = ["anna", "ben"].map(|name| {
-        let mut session = home.start_session(name, &[DEBUG]);
+        let mut session = home.start_session_beside_the_keeper(name, &[DEBUG]);
         session.take_part_as(name);
         session
     });
@@ -493,9 +488,9 @@ fn tells_its_mark_to_no_member_no_answer_no_trace_no_line_and_no_program_it_star
 #[test]
 fn whose_messages_nobody_takes_up_is_told_so_by_join_and_by_peers_without_a_name_alone() {
     let home = Home::empty("whose-unread");
-    let mut ben = home.start_session("ben", &[]);
+    let mut ben = home.start_session_beside_the_keeper("ben", &[]);
     ben.take_part_as("ben");
-    let mut anna = home.start_session("anna", &[]);
+    let mut anna = home.start_session_beside_the_keeper("anna", &[]);
     anna.shake_hands();
 
     let joined = anna.call("join", &json!({"name": "anna", "new": true}));
@@ -544,8 +539,8 @@ fn frame_as_ever(seq: u64, body: &str, line: &str) -> String {
 #[test]
 fn gives_a_client_that_does_not_ask_byte_for_byte_what_it_ever_got() {
     let home = Home::empty("whose-unasked");
-    let mut anna = home.start_session("anna", &[]);
-    let mut ben = home.start_session("ben", &[]);
+    let mut anna = home.start_session_beside_the_keeper("anna", &[]);
+    let mut ben = home.start_session_beside_the_keeper("ben", &[]);
     anna.take_part_as("anna");
     ben.take_part_as("ben");
     anna.wait_until_here("ben");
@@ -600,12 +595,12 @@ impl BenComesBack {
     /// Kills ben's session once the one that takes its place, started with the arguments, has told its client its first line.
     fn after_a_kill(tag: &str, arguments: &[&str]) -> Self {
         let home = Home::empty(tag);
-        let mut anna = home.start_session("anna", &[]);
-        let mut killed = home.start_session("killed", &[]);
+        let mut anna = home.start_session_beside_the_keeper("anna", &[]);
+        let mut killed = home.start_session_beside_the_keeper("killed", &[]);
         anna.take_part_as("anna");
         killed.take_part_as("ben");
         anna.wait_until_here("ben");
-        let mut again = home.start_session("again", arguments);
+        let mut again = home.start_session_beside_the_keeper("again", arguments);
         again.shake_hands();
         let mut client = home.follower_of(&again);
         client.next_line().unwrap();
@@ -619,10 +614,14 @@ impl BenComesBack {
         }
     }
 
-    /// The next so many frames that the client is given, failing in words that say so where the join as ben ends before what they tell of has come, as it may on a slow machine.
+    /// The next so many frames that the client is given, passing over what the session tells of its network meanwhile and failing in words that say so where the join as ben ends before what they tell of has come, as it may on a slow machine.
     fn frames_before_the_join_ends<const COUNT: usize>(&mut self, awaited: &str) -> [Value; COUNT] {
         [(); COUNT].map(|()| {
-            let told = self.client.next_line().unwrap();
+            let told = told_in_time(
+                awaited,
+                || self.client.next_line().unwrap(),
+                |told| told.get("body").is_some() || told.get("name").is_some(),
+            );
             assert!(
                 told.get("name").is_none(),
                 "the join ended before {awaited} had come, as a slow machine lets it: {told}"
@@ -726,12 +725,13 @@ fn names_in_a_message_its_own_name_and_not_the_one_the_others_know_it_by_point_2
     for member in ["anna", "ben"] {
         home.create_member(LOCAL, member);
     }
-    let key_of_ben = handed_text_of_the_card_file(&home.key_file(LOCAL, "ben"));
-    let mut anna = home.start_session("anna", &[]);
+    let key_of_ben =
+        handed_text_of_the_card_file(&home.root.join(CARDS_OF_LOCAL_FROM_HOME).join("ben.key"));
+    let mut anna = home.start_session_beside_the_keeper("anna", &[]);
     anna.shake_hands();
     anna.join_as("anna");
     let mut namesake = Session::start(
-        home.command(&["mcp", NO_DEBUG])
+        home.command_beside_the_keeper("mcp", &[NO_DEBUG])
             .env(Variable::MemberKey.name(), key_of_ben),
         home.root.join("namesake.stderr"),
     );
@@ -758,7 +758,7 @@ fn names_in_a_message_its_own_name_and_not_the_one_the_others_know_it_by_point_2
 #[test]
 fn closes_the_socket_without_a_line_on_a_client_whose_first_line_asks_for_nothing() {
     let home = Home::empty("whose-nothing");
-    let mut session = home.start_session("session", &[]);
+    let mut session = home.start_session_beside_the_keeper("session", &[]);
     session.shake_hands();
 
     for nothing in [

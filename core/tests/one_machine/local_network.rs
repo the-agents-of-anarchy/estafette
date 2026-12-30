@@ -1,9 +1,9 @@
 use std::ffi::OsString;
-use std::fs::{self, Permissions};
-use std::os::unix::fs::PermissionsExt;
+use std::fs::{self};
 #[cfg(feature = "relay")]
 use std::path::Path;
 use std::path::PathBuf;
+use std::process::Stdio;
 
 use estafette::config::NetworkConfig;
 use estafette::crypto::{NetworkKeys, NetworkSecret};
@@ -20,13 +20,16 @@ use iroh::RelayUrl;
 use iroh::{EndpointId, SecretKey};
 use iroh_gossip::TopicId;
 
+use crate::bounded_lines::first_lines_within;
 use crate::held_connections_of_a_dialer::HeldConnections;
 use crate::mcp_server::{PRESENCE_WAIT, here};
 use crate::member::Member;
 use crate::payload_placeholders::UNSET_MAC;
 use crate::real_keeper::real_keeper;
-use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
-use crate::scratch_machine::{Card, KeptFilesPolicy, ScratchMachine, asking, printed_by};
+use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, wait_with_output_within};
+#[cfg(feature = "relay")]
+use crate::scratch_machine::printed_by;
+use crate::scratch_machine::{Card, KeptFilesPolicy, ScratchMachine, asking};
 use crate::scripted_node::ScriptedNode;
 
 /// The name of the network every local test creates.
@@ -55,6 +58,7 @@ pub struct MetPair {
     pub bob_inbox_socket: PathBuf,
 }
 
+#[cfg(feature = "relay")]
 impl ScratchMachine {
     /// Runs the binary to completion on this machine, requiring success, and returns what it printed.
     pub fn run(&self, arguments: &[&str]) -> String {
@@ -63,24 +67,27 @@ impl ScratchMachine {
 }
 
 impl LocalNetwork {
-    /// The cause that a session of the arguments and given the name of amy tells the person at its start, serving until its standard input ends.
+    /// The cause that a session of the arguments and given the name of amy tells the person at its start as the first line of its standard error, its standard input held open until then.
     pub fn cause_told_at_a_start_as_amy(&self, arguments: &[&str]) -> String {
-        let ended = self
+        let mut session = self
             .machine()
             .member_command(0)
             .args(["mcp", "--no-debug", "--name", AMY])
             .args(arguments)
-            .output_within(COMMAND_ENDS_WITHIN)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
             .unwrap();
+        let told = first_lines_within(session.stderr.take().unwrap(), 1, COMMAND_ENDS_WITHIN);
+        drop(session.stdin.take());
+        let ended = wait_with_output_within(session, COMMAND_ENDS_WITHIN).unwrap();
         assert!(ended.status.success(), "{ended:?}");
-        String::from_utf8(ended.stderr)
-            .unwrap()
-            .lines()
-            .find_map(|line| {
-                line.strip_prefix("did not join as amy at the start: This session did not join: ")?
-                    .strip_suffix('.')
-            })
-            .unwrap()
+        let told = told.unwrap().concat();
+        told.trim_end()
+            .strip_prefix("did not join as amy at the start: This session did not join: ")
+            .and_then(|cause| cause.strip_suffix('.'))
+            .unwrap_or_else(|| panic!("no cause of the start stands in: {told}"))
             .to_owned()
     }
 
@@ -117,12 +124,6 @@ impl LocalNetwork {
     #[track_caller]
     pub fn start_member_of_the_keeper(&self, keeper: &Path) -> Member {
         self.start_member_told(&asking(keeper))
-    }
-
-    /// Starts a member as `start_member` does, but on the files of this machine itself.
-    #[track_caller]
-    pub fn start_member_on_the_files(&self) -> Member {
-        self.start_member_told(&[NETWORK])
     }
 
     /// Starts the binary's MCP server with the arguments after `mcp`, handshaken.
@@ -213,15 +214,6 @@ impl LocalNetwork {
         let text = fs::read_to_string(&card_file).unwrap();
         assert!(text.contains(&lower), "the card file does not hold {lower}");
         fs::write(card_file, text.replace(&lower, &lower.to_uppercase())).unwrap();
-    }
-
-    /// Sets the permission bits of the card's sidecar.
-    pub fn set_sidecar_mode(&self, card: &Card, mode: u32) {
-        let sidecar = self
-            .machine
-            .directories()
-            .card_sidecar_file(&NETWORK.parse().unwrap(), &card.name.parse().unwrap());
-        fs::set_permissions(sidecar, Permissions::from_mode(mode)).unwrap();
     }
 
     /// Starts a node standing in for a bootstrap host: it holds the network secret and links the members it admits.

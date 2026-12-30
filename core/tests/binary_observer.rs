@@ -74,7 +74,6 @@ use telling_ps::{CORE_LIMIT_TOLD_FILE, search_path_to_a_telling_ps};
 const SCRATCH_PREFIX: &str = "estafette-binary-observer";
 const BINARY: &str = env!("CARGO_BIN_EXE_estafette");
 const NETWORK: &str = "lab";
-const ABSENT_NETWORK: &str = "absent";
 /// A path at which no keeper stands.
 const NO_KEEPER: &str = "/nowhere/estafette-keeper";
 const HANDLE: &str = "bob";
@@ -86,7 +85,6 @@ const RELAY_BIND_ADDRESS: &str = "127.0.0.1";
 #[cfg(feature = "relay")]
 const RELAY_DOMAIN: &str = "relay.example";
 const BODY: &str = "hello";
-const READ_AND_SEARCH_ONLY_MODE: u32 = 0o500;
 const OWNER_ONLY_DIRECTORY_MODE: u32 = 0o700;
 const INTERRUPTED_COMMAND_ENDS_WITHIN: Duration = Duration::from_millis(1500);
 const SIGINT_NUMBER: i32 = 2;
@@ -127,12 +125,6 @@ const PROFILES_THAT_REFUSE_A_LIMIT_CALL: [&str; 2] = [
 const EXECUTABLE_MODE: u32 = 0o755;
 const NOT_EXECUTABLE_MODE: u32 = 0o644;
 const UNSEARCHABLE_MODE: u32 = 0o000;
-/// A directory whose files can be opened by name and not listed.
-const UNLISTABLE_DIRECTORY_MODE: u32 = 0o300;
-/// Listed by its owner, never entered.
-const UNENTERABLE_DIRECTORY_MODE: u32 = 0o600;
-/// The number the operating system gives for a refused permission, `EACCES` of errno(2).
-const PERMISSION_DENIED: i32 = 13;
 /// A shell that waits for one line of its input, then becomes the program its arguments name, under the same process id.
 const RUN_AFTER_ONE_LINE: &str = "read -r go; exec \"$0\" \"$@\"";
 const FAILURE_CODE: i32 = 1;
@@ -273,51 +265,6 @@ fn binary_run_infrastructure_refused_for_want_of_a_certificate_with_no_debug_wri
     .unwrap();
 }
 
-/// Requires a refusal that says how to get the absent network, after the trace files' announcement and alone.
-fn assert_refused_with_the_commands_that_get_the_network(root: &Path, output: &Output) {
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(output.stdout, Vec::<u8>::new());
-    let announcement = trace_files::announcement_of_one_run(&root.join(DATA_HOME));
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    assert!(
-        stderr.starts_with(&announcement),
-        "{announcement:?}: {stderr}"
-    );
-    assert_eq!(
-        stderr.strip_prefix(&announcement).unwrap_or_default(),
-        format!(
-            "there is no network {ABSENT_NETWORK} here: `estafette network create {ABSENT_NETWORK}` makes it, `estafette network join '<invitation>'` joins one\n"
-        )
-    );
-}
-
-#[test]
-fn binary_show_peers_on_a_network_without_configuration_is_refused_of_spec_3_13() {
-    let root = common::scratch_root(SCRATCH_PREFIX, "show_peers_absent").unwrap();
-
-    let output = run_binary(&root, &["show-peers", ABSENT_NETWORK]).unwrap();
-
-    assert_refused_with_the_commands_that_get_the_network(&root, &output);
-}
-
-#[test]
-fn binary_tail_on_a_network_without_configuration_is_refused_of_spec_3_13() {
-    let root = common::scratch_root(SCRATCH_PREFIX, "tail_absent").unwrap();
-
-    let output = run_binary(&root, &["tail", ABSENT_NETWORK]).unwrap();
-
-    assert_refused_with_the_commands_that_get_the_network(&root, &output);
-}
-
-#[test]
-fn binary_test_send_on_a_network_without_configuration_is_refused_of_spec_3_13() {
-    let root = common::scratch_root(SCRATCH_PREFIX, "test_send_absent").unwrap();
-
-    let output = run_binary(&root, &["test-send", ABSENT_NETWORK, HANDLE, BODY]).unwrap();
-
-    assert_refused_with_the_commands_that_get_the_network(&root, &output);
-}
-
 #[test]
 fn binary_show_peers_on_a_network_without_members_prints_nothing_and_exits_zero_of_spec_3_15() {
     let root = common::scratch_root(SCRATCH_PREFIX, "show_peers_empty").unwrap();
@@ -377,207 +324,6 @@ fn binary_test_send_creates_the_operator_card_and_reports_an_unknown_handle_of_s
         )
     );
     assert!(type_to_the_keeper(&root, &["list"]).starts_with("operator\t"));
-    remove_scratch::remove_scratch(&root).unwrap();
-}
-
-#[test]
-fn binary_test_send_names_the_listing_command_with_its_own_cards_directory_of_spec_3_13() {
-    let root = short_scratch_root("send_cards_dir").unwrap();
-    create_network(&root, NETWORK);
-    let cards_directory = root.join("ana's cards");
-
-    let output = run_binary(
-        &root,
-        &[
-            "test-send",
-            NETWORK,
-            HANDLE,
-            BODY,
-            "--cards-dir",
-            cards_directory.to_str().unwrap(),
-        ],
-    )
-    .unwrap();
-
-    assert_eq!(
-        String::from_utf8(output.stderr).unwrap(),
-        format!(
-            "{}the message was not delivered: No present member has that name, so nothing was sent. `estafette show-peers lab --cards-dir '{}/ana'\\''s cards'` lists who is in the network now.\n",
-            trace_files::announcement_of_one_run(&root.join(DATA_HOME)),
-            root.display()
-        )
-    );
-    remove_scratch::remove_scratch(&root).unwrap();
-}
-
-#[test]
-fn binary_every_command_that_looks_for_sessions_says_once_that_the_cards_could_not_be_read() {
-    let root = short_scratch_root("unlistable").unwrap();
-    create_network(&root, NETWORK);
-    run_binary(&root, &["test-send", NETWORK, HANDLE, BODY]).unwrap();
-    let cards = root.join(DATA_HOME).join("estafette/cards").join(NETWORK);
-    std::fs::set_permissions(&cards, Permissions::from_mode(UNLISTABLE_DIRECTORY_MODE)).unwrap();
-
-    let said: Vec<String> = [
-        &["show-peers", NETWORK, NO_DEBUG][..],
-        &["doctor", NETWORK, NO_DEBUG],
-        &["test-send", NETWORK, HANDLE, BODY, NO_DEBUG],
-    ]
-    .iter()
-    .map(|command| String::from_utf8(run_binary(&root, command).unwrap().stderr).unwrap())
-    .collect();
-
-    let unread = format!(
-        "the members kept here could not be read, and none were read before, so no session of this machine is looked for: the card registry at {} could not be read: {}\n",
-        cards.display(),
-        io::Error::from_raw_os_error(PERMISSION_DENIED)
-    );
-    assert_eq!(
-        said,
-        [
-            unread.clone(),
-            unread.clone(),
-            format!(
-                "{unread}the message was not delivered: No present member has that name, so nothing was sent. `estafette show-peers lab` lists who is in the network now.\n"
-            )
-        ]
-    );
-    std::fs::set_permissions(&cards, Permissions::from_mode(OWNER_ONLY_DIRECTORY_MODE)).unwrap();
-    remove_scratch::remove_scratch(&root).unwrap();
-}
-
-#[test]
-fn binary_no_command_that_looks_for_sessions_tells_of_unread_cards_where_the_way_to_them_cannot_be_entered()
- {
-    let root = short_scratch_root("unenterable").unwrap();
-    create_network(&root, NETWORK);
-    run_binary(&root, &["test-send", NETWORK, HANDLE, BODY]).unwrap();
-    let on_the_way = root.join(DATA_HOME).join("estafette/cards");
-    std::fs::set_permissions(
-        &on_the_way,
-        Permissions::from_mode(UNENTERABLE_DIRECTORY_MODE),
-    )
-    .unwrap();
-
-    let said: Vec<String> = [
-        &["show-peers", NETWORK, NO_DEBUG][..],
-        &["doctor", NETWORK, NO_DEBUG],
-        &["test-send", NETWORK, HANDLE, BODY, NO_DEBUG],
-    ]
-    .iter()
-    .map(|command| String::from_utf8(run_binary(&root, command).unwrap().stderr).unwrap())
-    .collect();
-    std::fs::set_permissions(
-        &on_the_way,
-        Permissions::from_mode(OWNER_ONLY_DIRECTORY_MODE),
-    )
-    .unwrap();
-
-    let cards_of_the_network = on_the_way.join(NETWORK);
-    assert_eq!(
-        said,
-        [
-            String::new(),
-            String::new(),
-            format!(
-                "cannot create {}: {}; open {} to the user of this session; or give the cards another directory through ESTAFETTE_CARDS_DIR\n",
-                cards_of_the_network.display(),
-                io::Error::from_raw_os_error(PERMISSION_DENIED),
-                on_the_way.display()
-            )
-        ]
-    );
-    remove_scratch::remove_scratch(&root).unwrap();
-}
-
-#[test]
-fn binary_test_send_refuses_an_operator_card_of_another_network_as_the_cards_command_does_of_spec_3_13()
- {
-    let root = short_scratch_root("test_send_card_of_another_network").unwrap();
-    create_network(&root, NETWORK);
-    let cards_directory = root.join("cards");
-    let cards_directory_argument = cards_directory.display().to_string();
-    let created = run_binary(
-        &root,
-        &[
-            "create-card",
-            NETWORK,
-            "operator",
-            "--cards-dir",
-            &cards_directory_argument,
-        ],
-    )
-    .unwrap();
-    assert_eq!(created.status.code(), Some(0));
-    let card_file = cards_directory.join(NETWORK).join("operator.yaml");
-    let mut card_text = std::fs::read_to_string(&card_file).unwrap();
-    card_text.push_str("network: another\n");
-    std::fs::write(&card_file, card_text).unwrap();
-
-    let output = run_binary(
-        &root,
-        &[
-            "test-send",
-            NETWORK,
-            HANDLE,
-            BODY,
-            "--cards-dir",
-            &cards_directory_argument,
-        ],
-    )
-    .unwrap();
-
-    assert_eq!(output.status.code(), Some(1));
-    let message = String::from_utf8(output.stderr).unwrap();
-    assert!(
-        message.contains(&format!("{} is not usable here: ", card_file.display())),
-        "{message}"
-    );
-    remove_scratch::remove_scratch(&root).unwrap();
-}
-
-#[test]
-fn binary_test_send_names_a_cards_directory_it_cannot_create_as_the_cards_command_does_of_spec_3_13()
- {
-    let root = short_scratch_root("test_send_cards_directory_blocked").unwrap();
-    create_network(&root, NETWORK);
-    let unwritable = root.join("unwritable");
-    std::fs::create_dir(&unwritable).unwrap();
-    std::fs::set_permissions(
-        &unwritable,
-        Permissions::from_mode(READ_AND_SEARCH_ONLY_MODE),
-    )
-    .unwrap();
-    let cards_directory = unwritable.join("cards");
-    let cards_directory_argument = cards_directory.display().to_string();
-
-    let output = run_binary(
-        &root,
-        &[
-            "test-send",
-            NETWORK,
-            HANDLE,
-            BODY,
-            "--cards-dir",
-            &cards_directory_argument,
-        ],
-    );
-    std::fs::set_permissions(
-        &unwritable,
-        Permissions::from_mode(OWNER_ONLY_DIRECTORY_MODE),
-    )
-    .unwrap();
-    let output = output.unwrap();
-
-    assert_eq!(output.status.code(), Some(1));
-    let message = String::from_utf8(output.stderr).unwrap();
-    assert!(
-        message.contains(&format!(
-            "cannot create {}: ",
-            cards_directory.join(NETWORK).display()
-        )),
-        "{message}"
-    );
     remove_scratch::remove_scratch(&root).unwrap();
 }
 
@@ -674,7 +420,7 @@ fn status_after_sigint(
 fn binary_test_send_interrupted_by_sigint_ends_at_once_by_that_signal_of_spec_3_13() {
     let ended = status_after_sigint(
         "test_send_sigint",
-        &["test-send", NETWORK, HANDLE, BODY],
+        &["test-send", HANDLE, BODY],
         wait_for_the_node_start_snapshot,
     )
     .unwrap();
@@ -1067,7 +813,6 @@ fn binary_help_describes_each_observer_command_and_leaves_the_program_descriptio
     let root = common::scratch_root(SCRATCH_PREFIX, "help").unwrap();
 
     let help = run_binary(&root, &["--help"]).unwrap();
-    let tail_help = run_binary(&root, &["tail", "--help"]).unwrap();
 
     let help_text = String::from_utf8_lossy(&help.stdout).into_owned();
     let described = |name: &str, words: &str| {
@@ -1077,15 +822,9 @@ fn binary_help_describes_each_observer_command_and_leaves_the_program_descriptio
     };
     assert!(described(
         "show-peers",
-        "List who is in the network: a line each with name, status, whether messages appear by themselves, and what the member says of itself, its description among it, as JSON. Takes a few seconds, prints nothing when nobody was seen, and refuses a network that has no file here and no invitation; with `--keeper` the network is the one that the invitation in `ESTAFETTE_INVITATION` names, else the keeper's, who makes `local` where it keeps none"
+        "List who is in the network: a line each with name, status, whether messages appear by themselves, and what the member says of itself, its description among it, as JSON"
     ));
     assert!(described("tail", "print each gossip payload"));
-    assert!(described(
-        "test-send",
-        "Send one test message to a member, from the card `operator`, which is made when missing, here or by the keeper, and print a line with the message's id once it is delivered. Refuses a card `operator` that another process holds, and a network that has no file here and no invitation; with `--keeper` the network is the one that the invitation in `ESTAFETTE_INVITATION` names, else the keeper's, who makes `local` where it keeps none"
-    ));
+    assert!(described("test-send", "Send one test message to a member"));
     assert!(!help_text.contains("The operator commands"));
-    assert!(
-        String::from_utf8_lossy(&tail_help.stdout).contains("The network whose gossip to print")
-    );
 }

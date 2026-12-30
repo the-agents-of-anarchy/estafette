@@ -63,7 +63,7 @@ const FILE_EXISTS: &str = "File exists";
 /// What a refusal of a setup line that is not whole here says to do.
 const PUT_THE_WHOLE_LINE_IN: &str = ". Put the whole setup line in it, from where you keep it";
 /// What every refusal of a setup line ends with.
-const WHAT_A_LOST_LINE_LEAVES: &str = ". If it is lost, a host that has run starts from its own files, where it ran: `estafette run-infrastructure <network> <bind IP> <domain>`, with `--behind-proxy <port>` if it had that. Those are its key and its certificate, so where the network has no file there, first join it with `estafette network join '<invitation>'`. With neither line nor files, make a line for a domain that has had no host: `estafette network prepare-host <network> <domain>`, where the network's owner key is kept\n";
+const WHAT_A_LOST_LINE_LEAVES: &str = ". If it is lost, a host that has run starts from its own files, where it ran: `ESTAFETTE_NETWORK=<network> estafette-keeper run run-infrastructure <bind IP> <domain>`, with `--behind-proxy <port>` if it had that. Those are its key and its certificate, so where the network has no file there, first join it with `estafette network join '<invitation>'`. With neither line nor files, make a line for a domain that has had no host: `estafette network prepare-host <network> <domain>`, where the network's owner key is kept\n";
 
 /// A network on its owner's machine with one host prepared for it, and the fresh machine that host is to run on.
 struct PreparedHost {

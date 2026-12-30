@@ -159,7 +159,7 @@ impl From<io::Error> for CreationError {
 
 /// A validated sidecar whose exclusive lock lives as long as this value.
 pub struct HeldSidecar {
-    locked_file: File,
+    _locked_file: File,
     secret_key: SecretKey,
 }
 
@@ -168,14 +168,6 @@ impl HeldSidecar {
     #[must_use]
     pub const fn secret_key(&self) -> &SecretKey {
         &self.secret_key
-    }
-
-    /// Gives the lock up, so another process can claim the card at once.
-    ///
-    /// # Errors
-    /// The failure to unlock the file, which is closed then, and so unlocked all the same.
-    pub(crate) fn release(self) -> io::Result<()> {
-        self.locked_file.unlock()
     }
 }
 
@@ -194,7 +186,7 @@ pub async fn claim(
     require_public_key_matches(&secret_key, card_public_key)?;
     lock_within_the_retry_window(&file, clock).await?;
     Ok(HeldSidecar {
-        locked_file: file,
+        _locked_file: file,
         secret_key,
     })
 }

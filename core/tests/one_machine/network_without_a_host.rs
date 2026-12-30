@@ -8,16 +8,17 @@ use std::time::{Duration, Instant};
 use estafette::net::loopback::loopback_address_of;
 
 use crate::datagram_sender::came_from_one_of;
-use crate::local_network::{AMY, BOB, CAROL, LocalNetwork, NETWORK};
+use crate::local_network::{AMY, BOB, CAROL, LocalNetwork};
 use crate::mcp_server::{
     JOIN_TOOL, PRESENCE_WAIT, PendingCall, call_succeeded, here, join_arguments,
 };
 use crate::member::{Member, internet_sockets_of, ipv4_udp_ports_of};
+use crate::real_keeper::real_keeper;
 use crate::scratch_machine::bounded_command::{
     COMMAND_ENDS_WITHIN, OutputWithinBound, SIGNAL_COMMAND,
 };
 use crate::scratch_machine::owned_process::OwnedProcess;
-use crate::scratch_machine::{Card, KeptFilesPolicy};
+use crate::scratch_machine::{Card, KeptFilesPolicy, asking};
 
 /// The name of the member dave.
 const DAVE: &str = "dave";
@@ -209,9 +210,9 @@ fn senders_waiting_at(silent: &UdpSocket) -> Vec<SocketAddr> {
 }
 
 #[test]
-fn network_on_one_machine_decision_6_a_port_or_an_announced_address_is_refused_naming_the_command_adding_a_host()
+fn network_on_one_machine_decision_6_a_port_or_an_announced_address_is_refused_naming_the_guide_to_a_host()
  {
-    const REFUSAL: &str = "--udp-port and --announce serve members of other machines, and the network acme names no host, so nobody elsewhere can meet its sessions: leave them out, or give the network a host first: set one up as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows, and add it with `estafette network add-host acme '<host address line>'`";
+    const REFUSAL: &str = "--udp-port and --announce serve members of other machines, and the network that the keeper keeps names no host, so nobody elsewhere can meet its sessions: leave them out, or give the network a host first, as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows";
     let network = LocalNetwork::create("n6", &KeptFilesPolicy::from_environment());
     for flags in [
         &["--udp-port", "4242"][..],
@@ -219,7 +220,7 @@ fn network_on_one_machine_decision_6_a_port_or_an_announced_address_is_refused_n
         &["--udp-port", "4242", "--announce", "203.0.113.7:4242"][..],
     ] {
         assert_eq!(
-            network.cause_told_at_a_start_as_amy(&[&[NETWORK], flags].concat()),
+            network.cause_told_at_a_start_as_amy(&[&asking(&real_keeper()), flags].concat()),
             REFUSAL,
             "{flags:?}"
         );
@@ -440,27 +441,6 @@ fn network_on_one_machine_decision_12_test_send_delivers_to_a_session_of_a_netwo
     bob.wait_for_inbox_body(OPERATOR_BODY, INBOX_WAIT);
 }
 
-#[test]
-fn network_on_one_machine_decisions_12_and_13_the_doctor_passes_every_check_of_a_network_without_a_host_whose_sessions_met()
- {
-    let network = LocalNetwork::create("n12d", &KeptFilesPolicy::from_environment());
-    let (_amy, _bob) = amy_and_bob_met_on(&network);
-
-    let printed = network.machine().run(&["doctor", NETWORK, "--no-debug"]);
-
-    let config = network
-        .machine()
-        .directories()
-        .network_config_file(&NETWORK.parse().unwrap());
-    assert_eq!(
-        printed,
-        format!(
-            "config\tpass\t{} has permissions 0600\ncards\tpass\tcards valid: 2\nsidecars\tpass\tkey files matching: 2\nrelays\tpass\tthe network names no host, so its sessions meet only here. To meet sessions elsewhere, join their network by its invitation (`ESTAFETTE_INVITATION`, or `estafette network join '<invitation>'`), or give this one a host\npeers\tpass\tpeers seen by the observer: 2\n",
-            config.display()
-        )
-    );
-}
-
 /// Suspends the member's process, which goes on holding its card and answers nobody.
 #[track_caller]
 fn suspend(member: &Member) {
@@ -481,55 +461,19 @@ fn told_at_a_refusal_decision_9_the_doctor_of_a_network_without_a_host_keeps_its
     let diagnosed = network
         .machine()
         .command()
-        .args(["doctor", NETWORK, "--no-debug"])
+        .args(["doctor", "--no-debug"])
+        .args(asking(&real_keeper()))
         .output_within(COMMAND_ENDS_WITHIN)
         .unwrap();
 
     let printed = String::from_utf8(diagnosed.stdout).unwrap();
-    let relays_and_peers: Vec<&str> = printed.lines().skip(3).collect();
+    let relays_and_peers: Vec<&str> = printed.lines().skip(1).collect();
     assert_eq!(
         relays_and_peers,
         [
-            "relays\tpass\tthe network names no host, so its sessions meet only here. To meet sessions elsewhere, join their network by its invitation (`ESTAFETTE_INVITATION`, or `estafette network join '<invitation>'`), or give this one a host",
+            "relays\tpass\tthe network names no host, so its sessions meet only here. To meet sessions elsewhere, join their network by its invitation (`ESTAFETTE_INVITATION`, or `estafette-keeper network join '<invitation>'`), or give this one a host",
             "peers\tfail\tnobody else was seen in the network: this passes once an agent has joined and can be reached",
         ]
-    );
-}
-
-#[test]
-fn network_on_one_machine_decision_12_show_peers_finds_sessions_whose_cards_another_directory_holds()
- {
-    let network = LocalNetwork::create("n12c", &KeptFilesPolicy::from_environment());
-    let (_amy, _bob) = amy_and_bob_met_on(&network);
-    let cards = network
-        .machine()
-        .directories()
-        .cards_directory(&NETWORK.parse().unwrap());
-    let elsewhere = network.machine().root.join("elsewhere");
-    let show_peers = |place: &dyn Fn(&mut Command)| {
-        let mut command = network.machine().command();
-        command
-            .args(["show-peers", NETWORK, "--no-debug"])
-            .env("XDG_DATA_HOME", &elsewhere);
-        place(&mut command);
-        let shown = command.output_within(COMMAND_ENDS_WITHIN).unwrap();
-        String::from_utf8(shown.stdout).unwrap()
-    };
-
-    let by_the_variable = show_peers(&|command| {
-        command.env("ESTAFETTE_CARDS_DIR", cards.parent().unwrap());
-    });
-    let by_the_flag = show_peers(&|command| {
-        command.arg("--cards-dir").arg(cards.parent().unwrap());
-    });
-
-    let both = [(AMY, "online"), (BOB, "online")];
-    assert_eq!(
-        (
-            members_listed(&by_the_variable),
-            members_listed(&by_the_flag)
-        ),
-        (both.to_vec(), both.to_vec())
     );
 }
 

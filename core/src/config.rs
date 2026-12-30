@@ -43,8 +43,6 @@ const NEWLINE: u8 = b'\n';
 pub(crate) const HELD_BY_ANOTHER: &str = "another program holds the file";
 /// How long a command waits in all for a network's file whose lock another program holds.
 pub const COMMAND_LOCK_WAIT: Duration = Duration::from_millis(1000);
-/// How long a session waits for such a file: not at all, since it saves again.
-pub(crate) const SESSION_LOCK_WAIT: Duration = Duration::ZERO;
 /// The pause between two tries for the lock of a network's file.
 const LOCK_RETRY_PAUSE: Duration = Duration::from_millis(10);
 
@@ -1053,6 +1051,8 @@ pub(crate) mod tests {
     const OWNER_READ_ONLY_FILE_MODE: u32 = 0o400;
     /// How long a test's writers at once may wait for their turn before the test says so.
     const WRITERS_AT_ONCE_WAIT: Duration = Duration::from_secs(60);
+    /// How long a writer waits that tries once and again at its next save.
+    const NO_WAIT: Duration = Duration::ZERO;
     /// A wait short enough for a test to see it end, for a file that is replaced at every look.
     const SHORT_WAIT: Duration = Duration::from_millis(50);
     /// More looks than any save makes within the short wait, each replacing the file on disk.
@@ -1664,7 +1664,7 @@ pub(crate) mod tests {
     fn save_as_sessions_do(saver: &NetworkConfig, path: &Path) {
         let began = Instant::now();
         loop {
-            match saver.rewrite(&files(), path, NOW_SECONDS, SESSION_LOCK_WAIT) {
+            match saver.rewrite(&files(), path, NOW_SECONDS, NO_WAIT) {
                 Ok(_saved) => return,
                 Err(ConfigError::FileHeld { .. }) if began.elapsed() < WRITERS_AT_ONCE_WAIT => {
                     std::thread::yield_now();
@@ -1994,7 +1994,7 @@ pub(crate) mod tests {
         let clock = ClockMovedByPauses::doing(&|| panic!("a session waited"));
 
         let refusal = network(Vec::new())
-            .rewrite(&FilesOnClock(&clock), &path, NOW_SECONDS, SESSION_LOCK_WAIT)
+            .rewrite(&FilesOnClock(&clock), &path, NOW_SECONDS, NO_WAIT)
             .unwrap_err();
 
         assert!(
@@ -2103,7 +2103,7 @@ pub(crate) mod tests {
     fn spec_3_3_a_file_replaced_at_every_look_is_given_up_as_a_held_one() {
         let (_directory, path) = written_network_file("replaced-at-every-look");
 
-        for wait in [SESSION_LOCK_WAIT, SHORT_WAIT] {
+        for wait in [NO_WAIT, SHORT_WAIT] {
             let looks = Cell::new(0_u32);
             let replace = || {
                 looks.set(looks.get().saturating_add(1));
@@ -2129,7 +2129,7 @@ pub(crate) mod tests {
                 "{}",
                 told(&refusal)
             );
-            assert!(wait != SESSION_LOCK_WAIT || looks.get() == 1, "{wait:?}");
+            assert!(wait != NO_WAIT || looks.get() == 1, "{wait:?}");
             assert_eq!(NetworkConfig::load(&path).unwrap(), network(Vec::new()));
         }
     }

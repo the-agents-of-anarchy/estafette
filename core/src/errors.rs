@@ -188,71 +188,41 @@ struct ErrorView {
     message: Cow<'static, str>,
 }
 
-/// The network a session serves, as its agent is told of it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NetworkServed {
-    /// By the name it has on this machine.
-    Named(Handle),
-    /// As the one of a session that names a keeper, by no name, since the agent has no use for the one that the keeper tells.
-    OfAKeeper,
-}
-
-impl fmt::Display for NetworkServed {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Named(network) => write!(formatter, "the network {}", network.as_str()),
-            Self::OfAKeeper => formatter.write_str("its network"),
-        }
-    }
-}
-
-/// The command that checks a network from where this run has it.
+/// The command that checks the network of a session or a command from where it has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctorCommand {
-    network: NetworkServed,
     typed: String,
 }
 
 impl DoctorCommand {
-    /// The command of the program for the network and the cards directory of this run.
+    /// The keeper's own command for the network and the directories of this run.
     #[must_use]
-    pub fn of(program: Program, network: &Handle, directories: &Directories) -> Self {
+    pub fn of_the_keeper(network: &Handle, directories: &Directories) -> Self {
         Self {
-            network: NetworkServed::Named(network.clone()),
-            typed: match program {
-                Program::Estafette => format!(
-                    "{program} doctor {}{}",
-                    network.as_str(),
-                    directories.cards_directory_option()
-                ),
-                Program::Keeper => {
-                    format!(
-                        "{}{program} doctor",
-                        directories.settings_for_the_keeper(network)
-                    )
-                }
-            },
+            typed: format!(
+                "`{}{} doctor`",
+                directories.settings_for_the_keeper(network),
+                Program::Keeper
+            ),
         }
     }
 
-    /// The command for the network that the keeper keeps.
+    /// The command for a network handed over, which asks the keeper where one is named.
     #[must_use]
-    pub fn asking(keeper: &Keeper) -> Self {
+    pub fn asking(keeper: Option<&Keeper>) -> Self {
+        let command = format!("{} doctor", Program::Estafette);
         Self {
-            network: NetworkServed::OfAKeeper,
-            typed: format!("{} doctor {}", Program::Estafette, keeper.option()),
+            typed: keeper.map_or_else(
+                || format!("`{command}`"),
+                |keeper| format!("`{command} {}`", keeper.option()),
+            ),
         }
-    }
-
-    /// The network the command checks.
-    pub(crate) const fn network(&self) -> &NetworkServed {
-        &self.network
     }
 }
 
 impl fmt::Display for DoctorCommand {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "`{}`", self.typed)
+        formatter.write_str(&self.typed)
     }
 }
 
@@ -516,28 +486,15 @@ pub mod tests {
     use crate::net::placement::HeldPort;
     use crate::refused_join::{NameInUse, NoMember, PortNotHad};
     use crate::shown_card::CardFault;
-    use serde_json::{Value, json};
+    use serde_json::json;
 
-    /// The command for the network of that name in a run that keeps its cards in the default directory.
-    pub fn doctor_of_the_default_cards(network: &str) -> DoctorCommand {
-        DoctorCommand {
-            network: NetworkServed::Named(network.parse().unwrap()),
-            typed: format!("estafette doctor {network}"),
-        }
+    /// The command of a session that a keeper serves.
+    pub fn doctor_beside_a_keeper() -> DoctorCommand {
+        DoctorCommand::asking(Some(&Keeper::at("/keeper".into())))
     }
 
     /// What a session reads that has left the network to a later one of its key, as part 7 of spec/what-estafette-is-handed.md words it.
     pub const SPEC_SUPERSEDED: &str = "This key is in use by a session that joined after this one, so this one has left the network. If that session is not you, tell your user. Once it has ended, this session can join again when its estafette server is started anew.";
-
-    /// What an agent reads of a name that no member kept has, with the sentence on the names near it, empty where none is.
-    pub fn told_that_no_member_is_kept(name: &str, near: &str) -> Value {
-        json!({
-            "code": "name_unknown",
-            "message": format!(
-                "No member named `{name}` is kept.{near} If {name} was a member before, tell your user, and do not join as {name}. If the name is new, call `join` again with `new: true`."
-            )
-        })
-    }
 
     /// Asserts the code and the message an agent reads of the error.
     fn assert_renders(error: &ErrorCode, code: &str, message: &str) {
@@ -576,19 +533,17 @@ pub mod tests {
     #[test]
     fn member_wishes_decision_7_a_held_port_keeps_the_code_of_a_failed_join_and_names_the_port_and_both_ways_out()
      {
-        let network: Handle = "acme".parse().unwrap();
-        let held = Lack::Port(PortNotHad::HeldByAnother {
-            network: NetworkServed::Named(network.clone()),
-            held: HeldPort(NonZeroU16::new(4242).unwrap()),
-        });
+        let held = Lack::Port(PortNotHad::HeldByAnother(HeldPort(
+            NonZeroU16::new(4242).unwrap(),
+        )));
         let failed_join = Lack::OpenNetwork {
-            doctor: doctor_of_the_default_cards(network.as_str()),
+            doctor: doctor_beside_a_keeper(),
         };
 
         assert_eq!(held.code(), failed_join.code());
         assert_eq!(
             held.to_string(),
-            "This session did not join the network acme: another process holds UDP port 4242. If your own session on it just ended, call `join` again, without `new`, in 10 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`."
+            "This session did not join its network: another process holds UDP port 4242. If your own session on it just ended, call `join` again, without `new`, in 10 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`."
         );
     }
 
@@ -724,10 +679,10 @@ pub mod tests {
             ),
             (
                 RefusedJoin::from(NoMember::CardInvalid {
-                    doctor: doctor_of_the_default_cards("acme"),
+                    doctor: doctor_beside_a_keeper(),
                 }),
                 "card_invalid",
-                "What is kept under that name cannot be used. Tell your user: `estafette doctor acme` names the fault.",
+                "What is kept under that name cannot be used. Tell your user: `estafette doctor --keeper '/keeper'` names the fault.",
             ),
             (
                 RefusedJoin::from(NoMember::NotMade {
@@ -738,17 +693,17 @@ pub mod tests {
             ),
             (
                 RefusedJoin::from(NoMember::SidecarInvalid {
-                    doctor: doctor_of_the_default_cards("acme"),
+                    doctor: doctor_beside_a_keeper(),
                 }),
                 "sidecar_invalid",
-                "What is kept under that name cannot be used. Tell your user: `estafette doctor acme` names the fault.",
+                "What is kept under that name cannot be used. Tell your user: `estafette doctor --keeper '/keeper'` names the fault.",
             ),
             (
                 RefusedJoin::from(Lack::OpenNetwork {
-                    doctor: doctor_of_the_default_cards("acme"),
+                    doctor: doctor_beside_a_keeper(),
                 }),
                 "unreachable",
-                "This session could not join the network acme. Tell your user: `estafette doctor acme` tells why.",
+                "This session could not join its network. Tell your user: `estafette doctor --keeper '/keeper'` tells why.",
             ),
         ];
         for (refusal, code, message) in expected {
@@ -787,10 +742,10 @@ pub mod tests {
      {
         assert_renders(
             &ErrorCode::NoHostAnswers(NoHostAnswers {
-                doctor: doctor_of_the_default_cards("acme"),
+                doctor: doctor_beside_a_keeper(),
             }),
             ErrorCode::NameUnknown.code(),
-            "Nothing was sent: no host of this network answers this session, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; `estafette doctor acme` in a shell tells more.",
+            "Nothing was sent: no host of this network answers this session, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; `estafette doctor --keeper '/keeper'` in a shell tells more.",
         );
     }
 

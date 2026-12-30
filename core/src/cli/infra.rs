@@ -21,20 +21,18 @@ use tokio::time::Instant;
 
 use super::debug::DebugArgs;
 use super::host_setup::RUN_PREPARED_HOST_COMMAND;
-use super::keeper::{HandedBy, NetworkFrom, network_described, network_handed_over};
-use super::network::{
-    HandedInvitation, NetworkFilesystem, NetworkToServeError, read_network_config,
+use super::keeper::{
+    CommandOfAKeeper, HandedBy, KeeperArg, NetworkHandedOver, NoNetworkHandedOver, WHICH_NETWORK,
+    network_handed_over,
 };
+use super::network::{HandedInvitation, NetworkFilesystem};
 use super::own_relay::OwnRelay;
 use crate::cli::lines::HOST_LINE_PLACEHOLDER;
 use crate::clock::{MILLIS_PER_SECOND, MonotonicClock, MonotonicTime, deadline_reached, later_by};
-use crate::config::{ConfigError, NetworkConfig};
 use crate::crypto::{
     GateKey, HOST_CERTIFICATE_HEX_CHARS, KEY_LEN, parse_host_certificate, verify_host_certificate,
 };
-use crate::dirs::{
-    Directories, OperatingSystemFilesystem, network_config_file_name, owner_key_file_name,
-};
+use crate::dirs::{Directories, OperatingSystemFilesystem};
 use crate::event::{ExitStatus, ProcessEvent, RunRecord, TransportEvent};
 use crate::handle::Handle;
 use crate::invite::{InviteError, render_host_line};
@@ -56,13 +54,13 @@ use crate::node::{
     snapshot_due_after, taken_without_a_row_record,
 };
 use crate::payload::{DescribedPayload, OpenedPayload, ZERO_MAC, ZERO_SIGNATURE};
-use crate::program::{Program, ToldByAProgram};
+use crate::program::Program;
 use crate::session_start::SessionNetwork;
 use crate::wire::{
     self, Addr, HostAddr, Infrastructure, IntroduceAck, MAX_RELAY_URL_BYTES, Message, Payload,
     SignatureBytes, Version,
 };
-use estafette_private_entry::{shell_word, write_atomically};
+use estafette_private_entry::write_atomically;
 use estafette_trace::Variable;
 
 /// The name the command line parses the infrastructure command by and its trace writes.
@@ -80,15 +78,15 @@ const LETS_ENCRYPT_PRODUCTION_DIRECTORY: bool = true;
 pub(super) const NETWORK_PLACEHOLDER: &str = "<network>";
 pub(super) const DOMAIN_PLACEHOLDER: &str = "<domain>";
 pub(super) const CERTIFYING_PLACE: &str = "where the network's owner key is kept";
-const NETWORK_INPUT_HELP: &str = "The network whose configuration file this host reads and joins";
 const RUN_ABOUT: &str = "Run this host's relay and bootstrap node for a network";
 pub(super) const BEHIND_PROXY_SUMMARY: &str = "Serve the relay as plain HTTP on this TCP port of the bind address, behind a reverse proxy that holds the certificate";
 
 /// The command that starts a host of the network at the domain again from the files it wrote when it ran.
 pub(super) fn start_from_the_hosts_files(network: &str, domain: &str) -> String {
     format!(
-        "`{} {RUN_INFRASTRUCTURE_COMMAND} {network} <bind IP> {domain}`, with `--behind-proxy <port>` if it had that",
-        Program::Estafette
+        "`{}={network} {} run {RUN_INFRASTRUCTURE_COMMAND} <bind IP> {domain}`, with `--behind-proxy <port>` if it had that",
+        Variable::Network,
+        Program::Keeper
     )
 }
 
@@ -101,7 +99,7 @@ pub(super) fn behind_proxy_long_help() -> String {
 
 /// The command that certifies the host of that address line for the network, as it is typed.
 fn certify_command(network: &str, host_line: &str) -> String {
-    Program::Estafette.network_command(&format!("certify {network} '{host_line}'"))
+    Program::Keeper.network_command(&format!("certify {network} '{host_line}'"))
 }
 
 /// Reads the port a proxy is told to send to, which is never 0.
@@ -114,8 +112,7 @@ pub(super) fn proxy_port_parser() -> impl TypedValueParser<Value = NonZeroU16> {
 /// The long help of the run command.
 fn run_long_about() -> String {
     format!(
-        "Run this host's embedded relay and bootstrap node for a network until interrupted.\n\nReads: the network, from its configuration file or, with --keeper, from the keeper or, with --keeper beside an invitation in {}, the network it invites to, with the hosts that the keeper has of that one; the host key, created on the first run, the host certificate, written from the output of {}, and the last record counter, which are files of this machine under the network's name either way.\nProduces: the host address line on stdout at start; HTTPS on TCP {HTTPS_PORT}, which also answers the ACME challenge, and QUIC address discovery on UDP {QUIC_ADDRESS_DISCOVERY_PORT} of the bind address, and an ephemeral loopback HTTP port for the relay library's captive-portal check, with a Let's Encrypt certificate for the domain, or, with --behind-proxy, plain HTTP on that TCP port of the bind address alone, with no certificate ordered; this host's signed record on the network when it joins and every {} seconds after; the hosts it learns, saved to the configuration file or, with --keeper, handed to the keeper, and nowhere where the keeper does not have the network of the invitation; the run record on stderr.\nRefuses: a network with no configuration file here or, with --keeper, an invitation that cannot be read and, where none is set, a network that the keeper refuses or tells without its name; a missing certificate, or one the owner key did not sign for this host, after printing the host address line; a domain {RelayDomainRefused}.",
-        Variable::Invitation,
+        "Run this host's embedded relay and bootstrap node for a network until interrupted.\n\nReads: the network handed over: {WHICH_NETWORK}; the host key, created on the first run, the host certificate, written from the output of {}, and the last record counter, which are files of this machine under the network's name.\nProduces: the host address line on stdout at start; HTTPS on TCP {HTTPS_PORT}, which also answers the ACME challenge, and QUIC address discovery on UDP {QUIC_ADDRESS_DISCOVERY_PORT} of the bind address, and an ephemeral loopback HTTP port for the relay library's captive-portal check, with a Let's Encrypt certificate for the domain, or, with --behind-proxy, plain HTTP on that TCP port of the bind address alone, with no certificate ordered; this host's signed record on the network when it joins and every {} seconds after; the hosts it learns, handed to the keeper where that has the network, and else kept nowhere; the run record on stderr.\nRefuses: no network handed over, an invitation that cannot be read and, where none is set, a network that the keeper refuses or tells without its name; a missing certificate, or one the owner key did not sign for this host, after printing the host address line; a domain {RelayDomainRefused}.",
         certify_command(NETWORK_PLACEHOLDER, HOST_LINE_PLACEHOLDER),
         INFRASTRUCTURE_RECORD_INTERVAL.as_secs()
     )
@@ -151,10 +148,10 @@ type StartRelay = Box<
 /// The infrastructure command of spec 3.13.
 #[derive(Debug, Clone, Subcommand)]
 pub enum InfrastructureCommand {
-    #[command(name = RUN_INFRASTRUCTURE_COMMAND, about = RUN_ABOUT, long_about = run_long_about(), mut_args(network_described(NETWORK_INPUT_HELP)))]
+    #[command(name = RUN_INFRASTRUCTURE_COMMAND, about = RUN_ABOUT, long_about = run_long_about())]
     RunInfrastructure {
         #[command(flatten)]
-        network: NetworkFrom<Handle>,
+        keeper: KeeperArg,
         /// The IP address the embedded relay binds for HTTPS (which also answers the ACME challenge) and QUIC address discovery, or for plain HTTP alone with --behind-proxy
         bind_address: IpAddr,
         /// The domain name of the relay, whose Let's Encrypt certificate it obtains, unless --behind-proxy is given, and whose URL https://<domain>/ it announces
@@ -175,11 +172,11 @@ impl InfrastructureCommand {
         debug
     }
 
-    /// The keeper the command was told of, none where the host reads the network's file.
+    /// The keeper the command was told of, none where the invitation alone tells the network.
     #[must_use]
     pub const fn keeper(&self) -> Option<&Keeper> {
-        let Self::RunInfrastructure { network, .. } = self;
-        network.keeper()
+        let Self::RunInfrastructure { keeper, .. } = self;
+        keeper.keeper.as_ref()
     }
 }
 
@@ -304,13 +301,8 @@ impl InfrastructureFilesystem for OperatingSystemFilesystem {
 /// Why the host command failed, printed as its message alone.
 #[derive(Debug)]
 enum Failure {
-    NetworkNotConfigured {
-        network: Handle,
-        config_file: PathBuf,
-    },
-    NetworkToServe(NetworkToServeError),
+    NoNetworkHandedOver(NoNetworkHandedOver),
     NetworkWithoutAName,
-    Config(ConfigError),
     Node(NodeError),
     Io {
         path: PathBuf,
@@ -353,22 +345,10 @@ impl fmt::Display for TopicClosed {
 impl fmt::Display for Failure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NetworkNotConfigured {
-                network,
-                config_file,
-            } => write!(
-                formatter,
-                "network {} has no configuration file here: run `mkdir -p -m 700 {}` and copy {} there from where the network was made, leaving {} where it is",
-                network.as_str(),
-                shell_word(config_file.parent().unwrap_or(config_file)),
-                network_config_file_name(network),
-                owner_key_file_name(network)
-            ),
-            Self::NetworkToServe(source) => source.tell(Program::Estafette, formatter),
+            Self::NoNetworkHandedOver(source) => write!(formatter, "{source}"),
             Self::NetworkWithoutAName => formatter.write_str(
                 "the keeper told a network without its name, by which this host finds its own key, certificate and record counter, so the host was not started",
             ),
-            Self::Config(source) => source.tell(Program::Estafette, formatter),
             Self::Node(source) => write!(formatter, "{source}"),
             Self::Io { path, source } => write!(formatter, "{}: {source}", path.display()),
             Self::HostKeyUnreadable { path, source } => write!(
@@ -447,10 +427,8 @@ impl InfrastructureCommandError {
     #[must_use]
     pub const fn exit_status(&self) -> ExitStatus {
         match &self.0 {
-            Failure::NetworkToServe(source) => source.exit_status(),
-            Failure::NetworkNotConfigured { .. }
-            | Failure::NetworkWithoutAName
-            | Failure::Config(_)
+            Failure::NoNetworkHandedOver(source) => source.exit_status(),
+            Failure::NetworkWithoutAName
             | Failure::Node(_)
             | Failure::Io { .. }
             | Failure::HostKeyUnreadable { .. }
@@ -466,7 +444,7 @@ impl InfrastructureCommandError {
     }
 }
 
-/// Runs this host's relay and bootstrap node until stopped, printing its address line to `result` at start (spec 3.14) and taking the invitation handed over beside a keeper alone.
+/// Runs this host's relay and bootstrap node until stopped, printing its address line to `result` at start (spec 3.14), on the network handed over.
 ///
 /// # Errors
 ///
@@ -475,22 +453,20 @@ pub async fn run(
     command: InfrastructureCommand,
     directories: &Directories,
     filesystem: &impl InfrastructureFilesystem,
-    handed: Option<HandedInvitation>,
+    handed: Option<&HandedInvitation>,
     mut effects: InfrastructureEffects,
     result: &mut (impl Write + Send),
 ) -> Result<(), InfrastructureCommandError> {
     let InfrastructureCommand::RunInfrastructure {
-        network,
+        keeper,
         bind_address,
         domain,
         behind_proxy,
         ..
     } = command;
     let told = network_to_host(
-        network,
+        keeper.keeper.as_ref(),
         handed,
-        directories,
-        filesystem,
         &*effects.monotonic,
         &effects.report,
     );
@@ -561,54 +537,36 @@ pub(super) struct HostNetwork {
     pub(super) kept: SessionNetwork,
 }
 
-/// The network a host is told of: the one handed over where the command line names a keeper, else the one of the name whose file stands here.
-async fn network_to_host(
-    network: NetworkFrom<Handle>,
-    handed: Option<HandedInvitation>,
-    directories: &Directories,
-    filesystem: &impl InfrastructureFilesystem,
-    clock: &dyn MonotonicTime,
-    record: &RunRecord,
-) -> Result<HostNetwork, Failure> {
-    match network {
-        NetworkFrom::FilesHere(name) => network_of_the_file(name, directories, filesystem),
-        NetworkFrom::AKeeper(keeper) => {
-            let handed_over = network_handed_over(handed, &keeper, clock, record)
-                .await
-                .map_err(|refused| Failure::NetworkToServe(refused.into()))?;
-            handed_over.record_hosts_not_moved(&**record);
-            let name = match &handed_over.by {
-                HandedBy::TheInvitation(name)
-                | HandedBy::Both { name, .. }
-                | HandedBy::TheKeeper {
-                    name: Some(name), ..
-                } => name.clone(),
-                HandedBy::TheKeeper { name: None, .. } => {
-                    return Err(Failure::NetworkWithoutAName);
-                }
-            };
-            Ok(HostNetwork {
-                name,
-                kept: handed_over.into(),
-            })
-        }
+impl HostNetwork {
+    /// The network handed over, refusing one that was told without its name.
+    fn of(handed_over: NetworkHandedOver) -> Result<Self, Failure> {
+        let name = match &handed_over.by {
+            HandedBy::TheInvitation(name)
+            | HandedBy::Both { name, .. }
+            | HandedBy::TheKeeper {
+                name: Some(name), ..
+            } => name.clone(),
+            HandedBy::TheKeeper { name: None, .. } => return Err(Failure::NetworkWithoutAName),
+        };
+        Ok(Self {
+            name,
+            kept: handed_over.into(),
+        })
     }
 }
 
-/// The network of the name whose file stands here.
-fn network_of_the_file(
-    name: Handle,
-    directories: &Directories,
-    filesystem: &impl NetworkFilesystem,
+/// The network handed over to a host, with the name it was told by.
+async fn network_to_host(
+    keeper: Option<&Keeper>,
+    handed: Option<&HandedInvitation>,
+    clock: &dyn MonotonicTime,
+    record: &RunRecord,
 ) -> Result<HostNetwork, Failure> {
-    let config_file = directories.network_config_file(&name);
-    Ok(HostNetwork {
-        kept: SessionNetwork {
-            config: load_configured_network(&name, &config_file, filesystem)?,
-            keeping: config_file.into(),
-        },
-        name,
-    })
+    let handed_over = network_handed_over(CommandOfAKeeper::Host, handed, keeper, clock, record)
+        .await
+        .map_err(Failure::NoNetworkHandedOver)?;
+    handed_over.record_hosts_not_moved(&**record);
+    HostNetwork::of(handed_over)
 }
 
 /// Reads the host's files, starts the relay and the bootstrap node, and serves until stopped.
@@ -654,7 +612,7 @@ async fn serve_host(
     )
     .await?;
     let outcome = node.serve_until(effects.stopped, filesystem).await;
-    match (outcome, node.stop(filesystem, relay).await) {
+    match (outcome, node.stop(relay).await) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(closed), Ok(())) => Err(Failure::TopicClosed(closed)),
         (Ok(()), Err(relay)) => Err(Failure::RelayNotShutDown(relay)),
@@ -765,23 +723,6 @@ fn read_host_files(
         network: network_keys,
         other_hosts,
         last_record,
-    })
-}
-
-/// The network's configuration, refusing a network with no configuration file here.
-fn load_configured_network(
-    network: &Handle,
-    config_file: &Path,
-    filesystem: &impl NetworkFilesystem,
-) -> Result<NetworkConfig, Failure> {
-    read_network_config(filesystem, config_file).map_err(|refusal| match refusal {
-        ConfigError::Read { source, .. } if source.kind() == io::ErrorKind::NotFound => {
-            Failure::NetworkNotConfigured {
-                network: network.clone(),
-                config_file: config_file.to_owned(),
-            }
-        }
-        refusal => Failure::Config(refusal),
     })
 }
 
@@ -1099,7 +1040,7 @@ impl BootstrapNode {
         loop {
             match self.next_wake(&mut stopped).await {
                 Wake::Stopped => return Ok(()),
-                Wake::Topic(event) => self.take_topic_event(event, filesystem)?,
+                Wake::Topic(event) => self.take_topic_event(event)?,
                 Wake::RecordDue => self.broadcast_record(filesystem).await,
                 Wake::SnapshotDue => self.record_counters(),
                 Wake::ToldOfOwnRelay(told) => (self.report)(told.into()),
@@ -1125,7 +1066,6 @@ impl BootstrapNode {
     fn take_topic_event(
         &mut self,
         event: Option<Result<GossipEvent, GossipError>>,
-        filesystem: &impl InfrastructureFilesystem,
     ) -> Result<(), TopicClosed> {
         match event {
             None => return Err(TopicClosed),
@@ -1134,7 +1074,7 @@ impl BootstrapNode {
             }
             Some(Ok(GossipEvent::Joined)) => self.records_due = Some(self.monotonic.now()),
             Some(Ok(GossipEvent::Payload(payload))) => {
-                self.take_payload(*payload, filesystem);
+                self.take_payload(*payload);
             }
             Some(Ok(
                 GossipEvent::JoinTimedOut
@@ -1153,7 +1093,7 @@ impl BootstrapNode {
     }
 
     /// Learns from another host's record, its own relay staying alone in its relay map (spec 3.14), and records every other payload as taken without a row, since a host holds no peer table.
-    fn take_payload(&self, payload: OpenedPayload, filesystem: &impl InfrastructureFilesystem) {
+    fn take_payload(&self, payload: OpenedPayload) {
         let now_ms = (self.clock)();
         match payload {
             OpenedPayload::Infrastructure(record) if record.record().host != self.host() => {
@@ -1162,7 +1102,6 @@ impl BootstrapNode {
                     now_ms,
                     &self.endpoint,
                     &SavesWith {
-                        files: filesystem,
                         monotonic: &self.monotonic,
                         report: &self.report,
                     },
@@ -1213,14 +1152,10 @@ impl BootstrapNode {
     }
 
     /// Ends the host's part in the network, while the known hosts are kept once more where a held record is newer than the kept one, so that whoever keeps them slowly holds up neither, and says how the relay's shutdown ended.
-    async fn stop(
-        self,
-        filesystem: &impl InfrastructureFilesystem,
-        relay: RunningRelay,
-    ) -> Result<(), RelayFailure> {
+    async fn stop(self, relay: RunningRelay) -> Result<(), RelayFailure> {
         let ((), relay_ended) = tokio::join!(
             biased;
-            self.keep_newer_known_hosts(filesystem),
+            self.keep_newer_known_hosts(),
             async {
                 self.shut_router_down().await;
                 shut_relay_down_within_bound(relay).await
@@ -1230,16 +1165,12 @@ impl BootstrapNode {
     }
 
     /// Has the known hosts kept when a held record is newer than the kept one.
-    async fn keep_newer_known_hosts(&self, filesystem: &impl InfrastructureFilesystem) {
+    async fn keep_newer_known_hosts(&self) {
         self.known_hosts
-            .save_if_newer_than_kept(
-                (self.clock)(),
-                SavesWith {
-                    files: filesystem,
-                    monotonic: &self.monotonic,
-                    report: &self.report,
-                },
-            )
+            .save_if_newer_than_kept(SavesWith {
+                monotonic: &self.monotonic,
+                report: &self.report,
+            })
             .await;
     }
 
@@ -1356,6 +1287,8 @@ mod tests {
     };
     use crate::inbox::socket::{InboxSocket, ProcessTable};
     use crate::invite::render_host_line;
+    use crate::keeper::REFUSED_STATUS;
+    use crate::keeper::tests::keeper_that_does;
     use crate::keys::{render_public_key, render_secret_key};
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, PAYLOAD_ACCEPTED, SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS,
@@ -1376,8 +1309,10 @@ mod tests {
     use crate::net::relay_check::CertificateFault;
     use crate::net::relay_check::{RelayAnswer, relay_check_as_a_member};
     use crate::net::way_to_relays::{WayOut, WayToRelays};
+    use crate::network_told::NetworkTold;
     use crate::node::{Identity, MembersHere, Node, NodeEffects};
     use crate::received_files::ReceivedFiles;
+    use crate::session_start::NetworkKeeping;
     use crate::test_clocks::{ShiftedClock, StandingClock};
     #[cfg(feature = "relay")]
     use crate::test_relays::RelayBehindAPort;
@@ -1455,7 +1390,6 @@ mod tests {
     const THIRD_HOST_SEED: u8 = 130;
     const MEMBER_HANDLE: &str = "mia";
     const MEMBER_PUBLIC: &[u8] = br#"{"role":"member"}"#;
-    const MEMBER_CONFIG_FILE: &str = "member-network.toml";
     const KNOWN_HOSTS_NOT_SAVED: &str = "gossip.known_hosts_not_saved";
     const REPLAYED_OWN_TS: u64 = FROZEN_CLOCK_SECONDS + 100;
     const SECOND_RUN_TS: u64 = FROZEN_CLOCK_SECONDS + 1;
@@ -1467,7 +1401,6 @@ mod tests {
     const SPEC_OWNER_ONLY_MODE: u32 = 0o600;
     const FILE_MODE_BITS: u32 = 0o777;
     const FROZEN_CLOCK_MS: u64 = 1_800_000_000_000;
-    const NETWORK_INPUT_HELP: &str = "The network whose configuration file this host reads and joins; with `--keeper` the network is the one that the invitation in `ESTAFETTE_INVITATION` names, else the keeper's, who makes `local` where it keeps none, and is not named";
     const BIND_ADDRESS_INPUT_HELP: &str = "The IP address the embedded relay binds for HTTPS (which also answers the ACME challenge) and QUIC address discovery, or for plain HTTP alone with --behind-proxy";
     const DOMAIN_INPUT_HELP: &str = "The domain name of the relay, whose Let's Encrypt certificate it obtains, unless --behind-proxy is given, and whose URL https://<domain>/ it announces";
     /// What decision 7 of `spec/host-behind-a-proxy.md` has the help say of the option and of the proxy.
@@ -1482,18 +1415,18 @@ mod tests {
         "A path below the root cannot work, since iroh always connects to /relay",
     ];
 
-    /// What the help says of a host that is told of its network by its file, by a keeper or by an invitation.
-    const HELP_ON_EACH_WAY_TO_THE_NETWORK: [&str; 5] = [
-        "from its configuration file or, with --keeper, from the keeper",
-        "or, with --keeper beside an invitation in ESTAFETTE_INVITATION, the network it invites to, with the hosts that the keeper has of that one",
-        "which are files of this machine under the network's name either way",
-        "saved to the configuration file or, with --keeper, handed to the keeper, and nowhere where the keeper does not have the network of the invitation",
-        "a network with no configuration file here or, with --keeper, an invitation that cannot be read and, where none is set, a network that the keeper refuses or tells without its name",
+    /// What the help says of a host that is handed its network by a keeper or by an invitation.
+    const HELP_ON_EACH_WAY_TO_THE_NETWORK: [&str; 4] = [
+        "the network is the one that the invitation in `ESTAFETTE_INVITATION` names, else, with `--keeper`, the keeper's, who makes `local` where it keeps none",
+        "which are files of this machine under the network's name",
+        "handed to the keeper where that has the network, and else kept nowhere",
+        "no network handed over, an invitation that cannot be read and, where none is set, a network that the keeper refuses or tells without its name",
     ];
 
     struct Scratch {
         root: PathBuf,
         directories: Directories,
+        network: NetworkConfig,
     }
 
     impl Scratch {
@@ -1515,33 +1448,46 @@ mod tests {
                 CardsDirectoryOverride::Offered(None),
             )
             .unwrap();
-            Self { root, directories }
-        }
-
-        fn configure_network(&self) {
-            self.configure_network_with(Vec::new());
-        }
-
-        fn configure_network_with(&self, hosts: Vec<Host>) {
-            let path = self.config_file();
-            create_private_directory_of_this_process(path.parent().unwrap()).unwrap();
-            NetworkConfig {
-                secret: data_encoding::HEXLOWER.encode(&NETWORK_SECRET),
-                owner: render_public_key(&secret_key(OWNER_SEED).public()),
-                hosts,
+            Self {
+                root,
+                directories,
+                network: NetworkConfig {
+                    secret: data_encoding::HEXLOWER.encode(&NETWORK_SECRET),
+                    owner: render_public_key(&secret_key(OWNER_SEED).public()),
+                    hosts: Vec::new(),
+                },
             }
-            .write_over(&path);
         }
 
-        fn config_file(&self) -> PathBuf {
-            self.directories
-                .network_config_file(&NETWORK.parse().unwrap())
+        /// The machine whose host is handed a network that names the hosts.
+        fn naming(mut self, hosts: Vec<Host>) -> Self {
+            self.network.hosts = hosts;
+            self
         }
 
-        fn saved_host(&self, host_seed: u8) -> Option<Host> {
+        /// The network as a keeper hands it over that keeps what it is handed, or refuses it once `refuses-the-network` stands beside it.
+        fn network_of_a_keeper(&self) -> NetworkHandedOver {
+            let keeper = keeper_that_does(
+                &self.root,
+                &format!(
+                    "[ -e \"${{0%/*}}/refuses-the-network\" ] && {{ echo 'The safe is closed.' >&2; exit {REFUSED_STATUS}; }}\ncat > \"$0.new\" && mv \"$0.new\" \"${{0%/*}}/kept.toml\""
+                ),
+            );
+            NetworkHandedOver {
+                config: self.network.clone(),
+                by: HandedBy::TheKeeper {
+                    keeper,
+                    name: Some(NETWORK.parse().unwrap()),
+                },
+            }
+        }
+
+        fn kept_host(&self, host_seed: u8) -> Option<Host> {
+            let kept = self.root.join("kept.toml");
             let id = crate::wire::WirePublicKey::from(secret_key(host_seed).public());
-            NetworkConfig::load(&self.config_file())
-                .unwrap()
+            NetworkTold::from_read(&kept, fs::read_to_string(&kept))
+                .ok()?
+                .config
                 .hosts
                 .into_iter()
                 .find(|host| host.id == id)
@@ -1575,13 +1521,13 @@ mod tests {
         }
     }
 
-    fn command_for(domain: &str) -> InfrastructureCommand {
-        InfrastructureCommand::RunInfrastructure {
-            network: NetworkFrom::FilesHere(NETWORK.parse().unwrap()),
-            bind_address: BIND_ADDRESS,
+    /// The host of the domain on the network that its machine's keeper hands over.
+    fn host_at(scratch: &Scratch, domain: &str) -> HostToServe {
+        HostToServe {
+            network: HostNetwork::of(scratch.network_of_a_keeper()).unwrap(),
             domain: parse_relay_domain(domain).unwrap(),
+            bind_address: BIND_ADDRESS,
             behind_proxy: None,
-            debug: DebugArgs::default(),
         }
     }
 
@@ -1785,11 +1731,10 @@ mod tests {
         seen: &Seen,
     ) -> (String, Result<(), InfrastructureCommandError>) {
         let mut printed = Vec::new();
-        let outcome = run(
-            command_for(plan.domain),
+        let outcome = serve_until_stopped(
+            host_at(scratch, plan.domain),
             &scratch.directories,
             &OperatingSystemFilesystem::of_this_process().unwrap(),
-            None,
             plan.effects(seen),
             &mut printed,
         )
@@ -2020,7 +1965,6 @@ mod tests {
     async fn spec_3_14_the_record_sent_at_the_join_carries_a_ts_written_first_and_increasing_across_runs()
      {
         let scratch = Scratch::new("record-counter");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let counter_file = scratch
             .directories
@@ -2058,7 +2002,6 @@ mod tests {
     #[tokio::test]
     async fn spec_3_14_the_first_run_creates_the_host_key_owner_only_and_a_later_run_keeps_it() {
         let scratch = Scratch::new("first-run");
-        scratch.configure_network();
         let seen = Seen::default();
 
         let (first_line, first) = run_once(&scratch, HOST_SEED, &seen).await;
@@ -2087,11 +2030,10 @@ mod tests {
     async fn spec_3_14_without_a_valid_certificate_the_host_line_is_printed_and_the_run_fails_before_serving()
      {
         let filled_certify_command = format!(
-            "`estafette network certify lab '{}'`",
+            "`estafette-keeper network certify lab '{}'`",
             spec_host_line(HOST_SEED).trim_end()
         );
         let scratch = Scratch::new("invalid-certificate");
-        scratch.configure_network();
         let seen = Seen::default();
         let refusal_of_another_hosts_certificate = format!(
             "the certificate is not the network owner's signature of this host's node id. If the host ran with another key before, put {} back from your backup, or move both files away and start the host from its setup line with `estafette run-prepared-host <bind IP>`: with the key it has now it is a new host to the members. To go on with this key, run `",
@@ -2155,7 +2097,6 @@ mod tests {
     async fn spec_3_14_a_certified_host_serves_its_relay_on_443_and_7842_with_a_private_cache_and_binds_with_its_own_relay_alone()
      {
         let scratch = Scratch::new("serving");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let seen = Seen::default();
 
@@ -2191,7 +2132,6 @@ mod tests {
     async fn spec_3_3_a_certificate_cache_granting_access_to_group_or_other_refuses_the_start_before_the_relay_starts_or_the_endpoint_binds()
      {
         let scratch = Scratch::new("loose-cache");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let cache = scratch.certificate_cache();
         fs::create_dir_all(&cache).unwrap();
@@ -2215,7 +2155,6 @@ mod tests {
     async fn spec_3_3_a_certificate_cache_granting_access_to_group_or_other_refuses_a_first_start_before_the_host_line_is_printed_or_a_host_key_made()
      {
         let scratch = Scratch::new("loose-cache-first-start");
-        scratch.configure_network();
         let cache = scratch.certificate_cache();
         create_private_directory_of_this_process(cache.parent().unwrap()).unwrap();
         fs::create_dir(&cache).unwrap();
@@ -2240,7 +2179,6 @@ mod tests {
     #[tokio::test]
     async fn spec_3_3_a_certificate_cache_already_private_is_used_as_it_stands() {
         let scratch = Scratch::new("private-cache");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         create_private_directory_of_this_process(&scratch.certificate_cache()).unwrap();
         let seen = Seen::default();
@@ -2279,7 +2217,6 @@ mod tests {
     #[tokio::test]
     async fn spec_3_14_a_relay_that_fails_to_shut_down_fails_the_run_naming_why() {
         let scratch = Scratch::new("relay-shutdown");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let seen = Seen::default();
         let plan = Plan {
@@ -2300,7 +2237,6 @@ mod tests {
     async fn spec_3_14_a_host_whose_relay_shutdown_never_ends_ends_its_run_at_the_bound_and_fails_naming_the_bound()
      {
         let scratch = Scratch::new("hung-relay-stop");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let (relay_shutdown_began, began) = tokio::sync::oneshot::channel();
         let plan = Plan {
@@ -2339,7 +2275,6 @@ mod tests {
     async fn spec_3_14_a_host_whose_record_counter_cannot_be_saved_goes_on_sending_records_and_says_so_once()
      {
         let scratch = Scratch::new("unsaved-counter");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         fs::write(
             scratch.key_file(),
@@ -2420,7 +2355,6 @@ mod tests {
     #[tokio::test]
     async fn spec_3_14_a_record_is_broadcast_once_its_counter_stands_in_the_file() {
         let scratch = Scratch::new("counter-before-record");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let counter_file = scratch
             .directories
@@ -2475,7 +2409,6 @@ mod tests {
     async fn spec_3_14_a_relay_that_fails_to_shut_down_after_the_run_failed_is_named_beside_that_failure()
      {
         let scratch = Scratch::new("topic-closed-and-relay-shutdown");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let seen = Seen::default();
         let (stop, stopped) = stopped_on_signal();
@@ -2584,7 +2517,6 @@ mod tests {
     #[tokio::test]
     async fn spec_3_14_a_host_answers_a_presence_request_with_nothing_but_its_records() {
         let scratch = Scratch::new("presence-request");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let seen = Seen::default();
         let (stop, stopped) = stopped_on_signal();
@@ -2682,7 +2614,6 @@ mod tests {
     async fn spec_3_14_a_joined_host_broadcasts_its_record_again_every_infrastructure_record_interval()
      {
         let scratch = Scratch::new("record-interval");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let seen = Seen::default();
         let (stop, stopped) = stopped_on_signal();
@@ -2718,7 +2649,6 @@ mod tests {
     #[tokio::test]
     async fn observability_decision_9_the_host_records_a_members_gossip_connection_as_accepted() {
         let scratch = Scratch::new("connection-accepted");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let seen = Seen::default();
         let (stop, stopped) = stopped_on_signal();
@@ -2793,7 +2723,6 @@ mod tests {
     async fn spec_3_14_a_host_alone_past_the_join_timeout_neither_rebinds_nor_gives_up_and_announces_at_the_first_join()
      {
         let scratch = Scratch::new("no-join-timeout");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let seen = Seen::default();
         let (stop, stopped) = stopped_on_signal();
@@ -2860,7 +2789,6 @@ mod tests {
     async fn spec_3_14_the_host_refuses_every_message_answers_probe_and_answers_introduce_without_a_handle()
      {
         let scratch = Scratch::new("direct");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let seen = Seen::default();
         let (stop, stopped) = stopped_on_signal();
@@ -3024,7 +2952,6 @@ mod tests {
     async fn observability_decision_14_a_reporting_host_hands_its_broadcast_its_connection_and_its_gate_closing_to_its_record()
      {
         let scratch = Scratch::new("reporting-host");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let seen = Seen::default();
         let (stop, stopped) = stopped_on_signal();
@@ -3061,7 +2988,6 @@ mod tests {
     async fn observability_decision_14_a_reporting_peer_hands_what_it_joins_hears_and_refuses_to_its_record()
      {
         let scratch = Scratch::new("reporting-peer");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let seen = Seen::default();
         let (stop, stopped) = stopped_on_signal();
@@ -3103,7 +3029,6 @@ mod tests {
     async fn observability_decision_14_a_reporting_peer_hands_the_close_of_its_topic_to_its_record_once()
      {
         let scratch = Scratch::new("closed-topic");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let seen = Seen::default();
         let (stop, stopped) = stopped_on_signal();
@@ -3141,7 +3066,6 @@ mod tests {
     async fn observability_decision_14_a_reporting_peer_hands_the_failure_of_its_topic_to_its_record()
      {
         let scratch = Scratch::new("failed-topic");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let seen = Seen::default();
         let (stop, stopped) = stopped_on_signal();
@@ -3179,7 +3103,6 @@ mod tests {
     async fn observability_decision_14_a_hearing_whose_closed_topic_never_brings_the_awaited_line_misses_it_by_name()
      {
         let scratch = Scratch::new("closed-before");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let seen = Seen::default();
         let (stop, stopped) = stopped_on_signal();
@@ -3251,7 +3174,6 @@ mod tests {
     async fn spec_3_8_a_host_goes_on_reaching_a_card_killed_and_started_again_after_its_introduce()
     {
         let scratch = Scratch::new("restarted");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let seen = Seen::default();
         let (stop, stopped) = stopped_on_signal();
@@ -3345,15 +3267,15 @@ mod tests {
         is_a_record_of(fields, SECOND_HOST_SEED)
     }
 
-    async fn saved_within(
+    async fn kept_within(
         scratch: &Scratch,
         host_seed: u8,
         within: Duration,
     ) -> Result<Host, WaitMissed> {
         found_within(
             within,
-            &format!("host of seed {host_seed} in the host's network file"),
-            async || scratch.saved_host(host_seed),
+            &format!("host of seed {host_seed} with the host's keeper"),
+            async || scratch.kept_host(host_seed),
         )
         .await
     }
@@ -3362,10 +3284,9 @@ mod tests {
     async fn spec_3_14_a_host_learns_a_host_joining_through_it_saves_it_and_keeps_its_relay_map_to_its_own_relay()
      {
         let first_scratch = Scratch::new("first-host");
-        first_scratch.configure_network();
         first_scratch.certify(HOST_SEED);
-        let second_scratch = Scratch::new("second-host");
-        second_scratch.configure_network_with(vec![configured_host(HOST_SEED, SPEC_RELAY_URL)]);
+        let second_scratch =
+            Scratch::new("second-host").naming(vec![configured_host(HOST_SEED, SPEC_RELAY_URL)]);
         second_scratch.certify(SECOND_HOST_SEED);
         let (first_seen, second_seen) = (Seen::default(), Seen::default());
         let (stop_first, first_stopped) = stopped_on_signal();
@@ -3391,7 +3312,7 @@ mod tests {
                     run_planned(&second_scratch, second_plan, &second_seen),
                     async {
                         let learned =
-                            saved_within(&first_scratch, SECOND_HOST_SEED, HOST_LEARNED_WAIT).await;
+                            kept_within(&first_scratch, SECOND_HOST_SEED, HOST_LEARNED_WAIT).await;
                         let second_record_due = Instant::now() + SPEC_RECORD_INTERVAL_LATEST;
                         for _ in 0..SECOND_RECORD {
                             next_recorded_meeting(
@@ -3431,7 +3352,7 @@ mod tests {
         assert!(first_holds_own);
         assert!(!first_holds_second);
         assert_eq!(looked_up, vec![SPEC_SECOND_RELAY_URL]);
-        let kept = second_scratch.saved_host(HOST_SEED).unwrap();
+        let kept = second_scratch.kept_host(HOST_SEED).unwrap();
         assert_eq!(kept.origin, HostOrigin::Configured);
         assert!(kept.ts.is_some_and(|ts| ts >= FROZEN_CLOCK_SECONDS));
     }
@@ -3538,10 +3459,9 @@ mod tests {
     /// Runs two hosts, the second of which names the first in its file, and has the test do what it does with them.
     async fn with_two_hosts(tag: &str, test: impl AsyncFnOnce(&mut TwoHosts)) {
         let first_scratch = Scratch::new(&format!("{tag}-first"));
-        first_scratch.configure_network();
         first_scratch.certify(HOST_SEED);
-        let second_scratch = Scratch::new(&format!("{tag}-second"));
-        second_scratch.configure_network_with(vec![configured_host(HOST_SEED, SPEC_RELAY_URL)]);
+        let second_scratch = Scratch::new(&format!("{tag}-second"))
+            .naming(vec![configured_host(HOST_SEED, SPEC_RELAY_URL)]);
         second_scratch.certify(SECOND_HOST_SEED);
         let (first_seen, second_seen) = (Seen::default(), Seen::default());
         let (stop_first, first_stopped) = stopped_on_signal();
@@ -3696,8 +3616,7 @@ mod tests {
         tag: &str,
         test: impl AsyncFnOnce(&mut HostBesideAnother),
     ) {
-        let scratch = Scratch::new(tag);
-        scratch.configure_network_with(named);
+        let scratch = Scratch::new(tag).naming(named);
         scratch.certify(HOST_SEED);
         let seen = Seen::default();
         let (stop, stopped) = stopped_on_signal();
@@ -3897,18 +3816,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_3_a_host_leaves_a_replaced_networks_file_as_it_stands_and_says_so_once() {
-        let first_scratch = Scratch::new("replaced-under-first");
-        first_scratch.configure_network();
+    async fn spec_3_3_a_host_whose_keeper_does_not_keep_the_hosts_it_learns_goes_on_and_says_so_once()
+     {
+        let first_scratch = Scratch::new("refused-to-first");
         first_scratch.certify(HOST_SEED);
-        let second_scratch = Scratch::new("replaced-under-second");
-        second_scratch.configure_network_with(vec![configured_host(HOST_SEED, SPEC_RELAY_URL)]);
+        let second_scratch = Scratch::new("refused-to-second")
+            .naming(vec![configured_host(HOST_SEED, SPEC_RELAY_URL)]);
         second_scratch.certify(SECOND_HOST_SEED);
-        let another_network = NetworkConfig {
-            secret: data_encoding::HEXLOWER.encode(&OTHER_NETWORK_SECRET),
-            owner: render_public_key(&secret_key(OWNER_SEED).public()),
-            hosts: Vec::new(),
-        };
         let (first_seen, second_seen) = (Seen::default(), Seen::default());
         let (stop_first, first_stopped) = stopped_on_signal();
         let (first_record, mut first_recorded) = recorded_events();
@@ -3922,7 +3836,7 @@ mod tests {
             run_planned(&first_scratch, first_plan, &first_seen),
             async {
                 let first = bound_host(&first_seen, 0).await;
-                another_network.write_over(&first_scratch.config_file());
+                fs::write(first_scratch.root.join("refuses-the-network"), []).unwrap();
                 let (stop_second, second_stopped) = stopped_on_signal();
                 let second_plan = Plan {
                     domain: SECOND_DOMAIN,
@@ -3954,10 +3868,6 @@ mod tests {
             .filter(|(name, _fields)| *name == KNOWN_HOSTS_NOT_SAVED)
             .count();
         assert_eq!(told_again, 0);
-        assert_eq!(
-            NetworkConfig::load(&first_scratch.config_file()).unwrap(),
-            another_network
-        );
     }
 
     struct EveryProcessRuns;
@@ -4006,10 +3916,9 @@ mod tests {
                 requested_handle: MEMBER_HANDLE.parse().unwrap(),
                 public: crate::card::PublicMapping::of(MEMBER_PUBLIC),
             },
-            Network::new(config, scratch.root.join(MEMBER_CONFIG_FILE)).unwrap(),
+            Network::new(config, NetworkKeeping::InThisProcessAlone).unwrap(),
             MembersHere::default(),
             NodeEffects {
-                network_files: OperatingSystemFilesystem::of_this_process().unwrap(),
                 clock: Arc::new(|| FROZEN_CLOCK_MS),
                 monotonic: Arc::new(RuntimeClock),
                 fill_probe_nonce: Arc::new(|nonce: &mut wire::Nonce| *nonce = PROBE_NONCE),
@@ -4020,7 +3929,7 @@ mod tests {
                     OperatingSystemFilesystem::of_this_process().unwrap(),
                 ),
                 probe_relay: every_relay_answers(),
-                doctor: crate::errors::tests::doctor_of_the_default_cards(NETWORK),
+                doctor: crate::errors::tests::doctor_beside_a_keeper(),
             },
         )
         .await
@@ -4045,7 +3954,6 @@ mod tests {
     async fn spec_3_14_a_member_in_process_receives_the_hosts_record_and_learns_its_relay_and_address()
      {
         let scratch = Scratch::new("node");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let seen = Seen::default();
         let (stop, stopped) = stopped_on_signal();
@@ -4092,7 +4000,6 @@ mod tests {
     #[tokio::test]
     async fn spec_3_14_a_host_hearing_its_own_earlier_record_learns_no_host_from_it() {
         let scratch = Scratch::new("own-record");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let seen = Seen::default();
         let (stop, stopped) = stopped_on_signal();
@@ -4119,15 +4026,14 @@ mod tests {
                     )
                     .await
                     .unwrap();
-                let other_learned =
-                    saved_within(&scratch, OTHER_HOST_SEED, HOST_LEARNED_WAIT).await;
+                let other_learned = kept_within(&scratch, OTHER_HOST_SEED, HOST_LEARNED_WAIT).await;
                 stop.send(()).unwrap();
                 other_learned
             });
 
         outcome.unwrap();
         assert_eq!(other_learned.or_fail_the_test().relay, OTHER_HOST_RELAY_URL);
-        assert_eq!(scratch.saved_host(HOST_SEED), None);
+        assert_eq!(scratch.kept_host(HOST_SEED), None);
     }
 
     const PEER_PRESENCE_SEQ: u64 = FROZEN_CLOCK_MS + 3;
@@ -4178,7 +4084,6 @@ mod tests {
     async fn observability_decision_9_the_host_records_its_join_its_neighbor_each_payload_taken_or_dropped_by_rule_and_each_record_it_broadcasts()
      {
         let scratch = Scratch::new("gossip-recorded");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let seen = Seen::default();
         let (stop, stopped) = stopped_on_signal();
@@ -4287,8 +4192,7 @@ mod tests {
         let domain = parse_relay_domain(DOMAIN).unwrap();
         let filesystem = OperatingSystemFilesystem::of_this_process().unwrap();
         let files = read_host_files(
-            network_of_the_file(NETWORK.parse().unwrap(), &scratch.directories, &filesystem)
-                .unwrap(),
+            HostNetwork::of(scratch.network_of_a_keeper()).unwrap(),
             &domain.wire_url,
             &scratch.directories,
             &filesystem,
@@ -4322,7 +4226,6 @@ mod tests {
     async fn spec_3_14_a_host_whose_router_shutdown_never_ends_ends_its_stop_at_the_bound_and_records_the_failed_shutdown()
      {
         let scratch = Scratch::new("hung-router-stop");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let (report, kept) = events_kept();
         let mut host = host_with_its_loop_not_running(&scratch, report).await;
@@ -4330,16 +4233,12 @@ mod tests {
         tokio::time::pause();
         let started = Instant::now();
 
-        timeout(
-            STOP_ENDS_WITHIN,
-            host.stop(
-                &OperatingSystemFilesystem::of_this_process().unwrap(),
-                relay_that_shuts_down_at_once(),
-            ),
-        )
-        .await
-        .unwrap_or_else(|_elapsed| panic!("no end of the host's stop within {STOP_ENDS_WITHIN:?}"))
-        .unwrap();
+        timeout(STOP_ENDS_WITHIN, host.stop(relay_that_shuts_down_at_once()))
+            .await
+            .unwrap_or_else(|_elapsed| {
+                panic!("no end of the host's stop within {STOP_ENDS_WITHIN:?}")
+            })
+            .unwrap();
 
         assert_ended_at_the_shutdown_bound(started.elapsed());
         let failed_shutdowns: Vec<KeptEvent> = kept
@@ -4363,7 +4262,6 @@ mod tests {
     async fn observability_decision_9_a_host_whose_topic_lagged_records_the_failure_and_goes_on_taking_payloads_with_no_rejoin()
      {
         let scratch = Scratch::new("lagged-topic");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let (report, mut recorded) = recorded_events();
         let mut host = host_with_its_loop_not_running(&scratch, report).await;
@@ -4409,12 +4307,7 @@ mod tests {
                 stop.send(()).unwrap();
                 taken
             });
-        host.stop(
-            &OperatingSystemFilesystem::of_this_process().unwrap(),
-            relay_that_shuts_down_at_once(),
-        )
-        .await
-        .unwrap();
+        host.stop(relay_that_shuts_down_at_once()).await.unwrap();
 
         outcome.unwrap();
         assert_eq!(accepted_marker, marker_fields);
@@ -4429,7 +4322,6 @@ mod tests {
     async fn observability_decisions_9_and_13_the_host_records_its_socket_and_gossip_counters_every_60_s_while_it_serves()
      {
         let scratch = Scratch::new("counters");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let seen = Seen::default();
         let (stop, stopped) = stopped_on_signal();
@@ -4465,7 +4357,6 @@ mod tests {
     async fn observability_decisions_9_and_13_the_host_records_its_counters_once_its_handed_clock_reads_60_s_past_its_join_and_again_60_s_past_that_reading()
      {
         let scratch = Scratch::new("counters-on-the-clock");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let seen = Seen::default();
         let (stop, stopped) = stopped_on_signal();
@@ -4588,7 +4479,6 @@ mod tests {
     async fn told_after_an_update_decisions_10_and_14_a_host_that_has_not_reached_its_own_relay_30_s_after_its_start_says_so_with_the_fault_of_its_certificate()
      {
         let scratch = Scratch::new("unreached-at-its-start");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let seen = Seen::default();
         let (stop, stopped) = stopped_on_signal();
@@ -4636,7 +4526,6 @@ mod tests {
     async fn told_after_an_update_decision_10_a_host_whose_own_relay_leaves_it_waiting_says_so_5_s_after_it_asked()
      {
         let scratch = Scratch::new("left-waiting");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let seen = Seen::default();
         let (stop, stopped) = stopped_on_signal();
@@ -4692,7 +4581,6 @@ mod tests {
             (Some(DOMAIN), ASKED_DIRECTLY),
         ] {
             let scratch = Scratch::new("asked-through-a-web-proxy");
-            scratch.configure_network();
             scratch.certify(HOST_SEED);
             let seen = Seen::default();
             let (stop, stopped) = stopped_on_signal();
@@ -4823,7 +4711,6 @@ mod tests {
         test: impl AsyncFnOnce(&HostAtItsRelay),
     ) -> Vec<(&'static str, Option<String>)> {
         let scratch = Scratch::new(tag);
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let relay = RelayBehindAPort::stalled().await;
         relay.answer();
@@ -4979,20 +4866,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_3_a_network_with_no_configuration_file_here_is_refused_before_any_key_is_made()
-    {
-        let scratch = Scratch::new("unconfigured");
-        let seen = Seen::default();
+    async fn the_program_keeps_no_identity_file_point_2_a_host_without_a_network_is_told_how_one_is_handed_over_before_any_key_is_made()
+     {
+        let scratch = Scratch::new("no-network");
+        let mut printed = Vec::new();
 
-        let (printed, outcome) = run_once(&scratch, HOST_SEED, &seen).await;
+        let outcome = run(
+            InfrastructureCommand::RunInfrastructure {
+                keeper: KeeperArg { keeper: None },
+                bind_address: BIND_ADDRESS,
+                domain: parse_relay_domain(DOMAIN).unwrap(),
+                behind_proxy: None,
+                debug: DebugArgs::default(),
+            },
+            &scratch.directories,
+            &OperatingSystemFilesystem::of_this_process().unwrap(),
+            None,
+            Plan::new(HOST_SEED).effects(&Seen::default()),
+            &mut printed,
+        )
+        .await;
 
-        assert_eq!(printed, "");
+        assert_eq!(printed, b"");
         assert_eq!(
             outcome.unwrap_err().to_string(),
-            format!(
-                "network {NETWORK} has no configuration file here: run `mkdir -p -m 700 '{directory}'` and copy {NETWORK}.toml there from where the network was made, leaving {NETWORK}.owner.key where it is",
-                directory = scratch.config_file().parent().unwrap().display()
-            )
+            "No network was handed to estafette. Set `ESTAFETTE_INVITATION`, or start it through your harness's estafette plugin. In a shell, `estafette-keeper run run-infrastructure` asks the keeper of this machine for it."
         );
         assert!(!scratch.key_file().exists());
     }
@@ -5014,18 +4912,16 @@ mod tests {
     async fn spec_3_14_a_host_whose_address_line_standard_output_does_not_take_says_so_and_goes_on()
     {
         let scratch = Scratch::new("address-line-not-taken");
-        scratch.configure_network();
         let (report, kept) = events_kept();
         let plan = Plan {
             report,
             ..Plan::new(HOST_SEED)
         };
 
-        let outcome = run(
-            command_for(DOMAIN),
+        let outcome = serve_until_stopped(
+            host_at(&scratch, DOMAIN),
             &scratch.directories,
             &OperatingSystemFilesystem::of_this_process().unwrap(),
-            None,
             plan.effects(&Seen::default()),
             &mut OutputOnAFullDisk,
         )
@@ -5054,7 +4950,6 @@ mod tests {
     async fn spec_3_3_a_record_counter_file_that_is_not_a_decimal_integer_and_one_newline_is_refused_before_serving()
      {
         let scratch = Scratch::new("bad-counter");
-        scratch.configure_network();
         scratch.certify(HOST_SEED);
         let counter_file = scratch
             .directories
@@ -5087,7 +4982,6 @@ mod tests {
         InfrastructureArguments::try_parse_from([
             "estafette",
             SPEC_COMMAND_NAME,
-            NETWORK,
             SPEC_BIND_ADDRESS_TEXT,
             domain,
         ])
@@ -5131,7 +5025,7 @@ mod tests {
     }
 
     #[test]
-    fn spec_3_13_the_help_of_run_infrastructure_says_what_each_of_its_three_inputs_is() {
+    fn spec_3_13_the_help_of_run_infrastructure_says_what_each_of_its_two_inputs_is() {
         use clap::CommandFactory;
         let mut arguments = InfrastructureArguments::command();
         let command = arguments.find_subcommand_mut(SPEC_COMMAND_NAME).unwrap();
@@ -5150,7 +5044,6 @@ mod tests {
         assert_eq!(
             described,
             [
-                ("network".to_owned(), NETWORK_INPUT_HELP.to_owned()),
                 (
                     "bind_address".to_owned(),
                     BIND_ADDRESS_INPUT_HELP.to_owned()

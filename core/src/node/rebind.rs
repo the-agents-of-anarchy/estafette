@@ -892,6 +892,7 @@ pub(super) mod tests {
     use crate::peers::{Effect, Status, WordsTaken};
     use crate::port_for_one_test::port_for_one_test;
     use crate::seeded_draws::Draws;
+    use crate::session_start::NetworkKeeping;
     use crate::test_clocks::{ShiftedClock, StandingClock};
     use crate::test_relays::{
         LOOPBACK_NAME, answered_by, every_relay_answers, web_server_certified_for,
@@ -1705,7 +1706,7 @@ pub(super) mod tests {
                 configured_host_of(live_id, LIVE_RELAY),
                 configured_host_of(live_id, NOT_A_RELAY_URL),
             ]),
-            std::path::PathBuf::new(),
+            NetworkKeeping::InThisProcessAlone,
         ));
 
         let flow = presence_loop.rebind(RebindCause::Deaf).await;
@@ -1753,7 +1754,7 @@ pub(super) mod tests {
                 configured_host_of(live_id, PLAIN_HTTP_RELAY),
                 configured_host_of(live_id, &over_length_relay),
             ]),
-            std::path::PathBuf::new(),
+            NetworkKeeping::InThisProcessAlone,
         ));
 
         let flow = presence_loop.rebind(RebindCause::Deaf).await;
@@ -4370,7 +4371,7 @@ pub(super) mod tests {
                 configured_host_of(card(DEAD_HOST_SEED), DEAD_RELAY),
                 configured_host_of(card(LIVE_HOST_SEED), LIVE_RELAY),
             ]),
-            std::path::PathBuf::new(),
+            NetworkKeeping::InThisProcessAlone,
         ));
         let direct_address = LOOPBACK_ANY_PORT.parse().unwrap();
         let both_relays = [DEAD_RELAY.to_owned(), LIVE_RELAY.to_owned()];
@@ -4473,7 +4474,7 @@ pub(super) mod tests {
                 configured_host_of(card(DEAD_HOST_SEED), DEAD_RELAY),
                 configured_host_of(card(LIVE_HOST_SEED), LIVE_RELAY),
             ]),
-            std::path::PathBuf::new(),
+            NetworkKeeping::InThisProcessAlone,
         ));
         presence_loop
     }
@@ -5249,7 +5250,7 @@ pub(super) mod tests {
                     .map(|(seed, relay)| configured_host_of(card(*seed), relay))
                     .collect(),
             ),
-            std::path::PathBuf::new(),
+            NetworkKeeping::InThisProcessAlone,
         ));
         presence_loop.have_the_relay_map_follow_the_hosts().await;
         presence_loop
@@ -5930,7 +5931,7 @@ pub(super) mod tests {
         .await;
         presence_loop.known_hosts = Arc::new(KnownHosts::new(
             config_with_hosts(vec![configured_host_of(card(LIVE_HOST_SEED), LIVE_RELAY)]),
-            std::path::PathBuf::new(),
+            NetworkKeeping::InThisProcessAlone,
         ));
         member_neighbor_of(&mut presence_loop).await;
         clock.move_forward(SPEC_DEAF_TIMEOUT);
@@ -6286,7 +6287,7 @@ pub(super) mod tests {
                 let mut listing = LoopListingAPeer::asking_the_peer_back(&scratch).await;
                 listing.presence_loop.known_hosts = Arc::new(KnownHosts::new(
                     config_with_hosts(vec![configured_host_of(card(LIVE_HOST_SEED), LIVE_RELAY)]),
-                    std::path::PathBuf::new(),
+                    NetworkKeeping::InThisProcessAlone,
                 ));
                 if differs_again_while_it_is_out {
                     assert!(!listing.asks_back_at(THIRD_PUBLIC), "two questions are out");
@@ -6324,7 +6325,7 @@ pub(super) mod tests {
         let mut listing = LoopListingAPeer::holding_the_peer_by_a_presence(&scratch).await;
         listing.presence_loop.known_hosts = Arc::new(KnownHosts::new(
             config_with_hosts(vec![configured_host_of(card(LIVE_HOST_SEED), LIVE_RELAY)]),
-            std::path::PathBuf::new(),
+            NetworkKeeping::InThisProcessAlone,
         ));
         let earlier_introduce_failed = listing.failed_question();
         assert!(listing.asks_back_at(SECOND_PUBLIC));
@@ -6374,7 +6375,7 @@ pub(super) mod tests {
         let presence_loop = &mut listing.presence_loop;
         presence_loop.known_hosts = Arc::new(KnownHosts::new(
             config_with_hosts(vec![configured_host_of(card(LIVE_HOST_SEED), LIVE_RELAY)]),
-            std::path::PathBuf::new(),
+            NetworkKeeping::InThisProcessAlone,
         ));
         presence_loop.have_the_relay_map_follow_the_hosts().await;
         let left = presence_loop.state.rows.words_taken();
@@ -6419,7 +6420,6 @@ pub(super) mod tests {
             fill_random_bytes: Arc::clone(&presence_loop.fill_probe_nonce),
             own_handle: FIRST_HANDLE.parse().unwrap(),
             known_hosts: Arc::clone(&presence_loop.known_hosts),
-            network_files: presence_loop.network_files,
             report: Arc::clone(&presence_loop.report),
             kept_members: None,
             keeps_to_this_machine: false,
@@ -7293,7 +7293,7 @@ pub(super) mod tests {
             });
             presence_loop.known_hosts = Arc::new(KnownHosts::new(
                 config_with_hosts(vec![configured_host_of(card(LIVE_HOST_SEED), LIVE_RELAY)]),
-                std::path::PathBuf::new(),
+                NetworkKeeping::InThisProcessAlone,
             ));
             presence_loop.neighbors.up(secret_key(PEER_SEED).public());
             clock.move_forward(SPEC_DEAF_TIMEOUT);
@@ -7379,7 +7379,7 @@ pub(super) mod tests {
     fn falls_deaf(listing: &mut LoopListingAPeer) {
         listing.presence_loop.known_hosts = Arc::new(KnownHosts::new(
             config_with_hosts(vec![configured_host_of(card(LIVE_HOST_SEED), LIVE_RELAY)]),
-            std::path::PathBuf::new(),
+            NetworkKeeping::InThisProcessAlone,
         ));
         listing.clock.move_forward(SPEC_DEAF_TIMEOUT);
     }
@@ -7858,7 +7858,7 @@ pub(super) mod tests {
         .await;
         presence_loop.known_hosts = Arc::new(KnownHosts::new(
             config_with_hosts(vec![configured_host_of(card(LIVE_HOST_SEED), LIVE_RELAY)]),
-            std::path::PathBuf::new(),
+            NetworkKeeping::InThisProcessAlone,
         ));
         let witness =
             Witness::joined_through(WITNESS_SEED, None, presence_loop.endpoint.endpoint()).await;

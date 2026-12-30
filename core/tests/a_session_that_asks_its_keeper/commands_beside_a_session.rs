@@ -284,8 +284,6 @@ fn assert_doctor_goes_by_the_invitation_alone(home: &Home) {
     assert_eq!(told_beside_the_usual_line(&told), "");
 }
 
-/// The refusal of more words than a message to a member takes beside a keeper.
-const WORDS_BESIDE_THE_KEEPER: &str = "error: beside a keeper the network is the one that the invitation in ESTAFETTE_INVITATION names, else the keeper's, so its name is left out of the call, and a message of several words stands in quotes";
 /// What a keeper does that prints the network written beside it.
 const PRINTS_THE_NETWORK: &str = "cat \"$STAND_IN/network.text\"";
 
@@ -607,7 +605,10 @@ fn a_session_refuses_an_invitation_that_cannot_be_read_at_its_join_as_without_a_
     let home =
         Home::empty("uninvited-mcp").with_variable(INVITATION_VARIABLE, "come in, all of you");
     let mut beside_a_keeper = home.session("beside", &[NO_DEBUG]);
-    let mut without_one = home.session_without_a_keeper("without");
+    let mut without_one = home.started(
+        "without",
+        home.command(Path::new(ESTAFETTE), &["mcp", NO_DEBUG]),
+    );
 
     let [told, told_without_one] = [&mut beside_a_keeper, &mut without_one]
         .map(|session| session.call("join", &json!({"name": "anna"})));
@@ -656,12 +657,8 @@ fn take_their_keeper_however_it_is_typed_and_no_word_after_the_options_end_for_o
     );
     assert_eq!(home.times_asked("network"), 1);
 
-    home.make_a_network_beside_the_stand_in();
-    let sent = home.estafette(&[TEST_SEND, NO_DEBUG, "local", "ben", "--", KEEPER_OPTION]);
-    assert!(
-        told_by(&sent).1.contains("`estafette show-peers local`"),
-        "{sent:?}"
-    );
+    let sent = home.estafette(&[TEST_SEND, NO_DEBUG, "ben", "--", KEEPER_OPTION]);
+    assert_eq!(sent.status.code(), Some(1), "{sent:?}");
     assert_eq!(home.times_asked("network"), 1);
 }
 
@@ -776,57 +773,4 @@ fn tell_once_of_a_keeper_that_gives_no_list_of_members_that_no_session_is_looked
     assert!(told_of_the_send.starts_with(&unread), "{told_of_the_send}");
     assert_eq!(told_of_the_send.matches("could not be read").count(), 1);
     assert_eq!(of_the_members(&tail.told_at_its_end()), unread);
-}
-
-#[test]
-fn are_refused_the_name_of_a_network_or_a_cards_directory_beside_their_keeper() {
-    let home = Home::empty("beside-named");
-    for (command, words, refusal) in [
-        (DOCTOR, &["local"][..], NAME_BESIDE_THE_KEEPER),
-        (SHOW_PEERS, &["local"], NAME_BESIDE_THE_KEEPER),
-        (TAIL, &["local"], NAME_BESIDE_THE_KEEPER),
-        (
-            TEST_SEND,
-            &["local", "ben", "hello"],
-            WORDS_BESIDE_THE_KEEPER,
-        ),
-        (
-            TEST_SEND,
-            &["ben", "hello", "anna"],
-            WORDS_BESIDE_THE_KEEPER,
-        ),
-        (
-            TEST_SEND,
-            &["ben", "hello", "from", "anna"],
-            WORDS_BESIDE_THE_KEEPER,
-        ),
-        (
-            DOCTOR,
-            &["--cards-dir", "/tmp"],
-            CARDS_DIRECTORY_BESIDE_THE_KEEPER,
-        ),
-        (
-            SHOW_PEERS,
-            &["--cards-dir", "/tmp"],
-            CARDS_DIRECTORY_BESIDE_THE_KEEPER,
-        ),
-        (
-            TAIL,
-            &["--cards-dir", "/tmp"],
-            CARDS_DIRECTORY_BESIDE_THE_KEEPER,
-        ),
-        (
-            TEST_SEND,
-            &["ben", "hello", "--cards-dir", "/tmp"],
-            CARDS_DIRECTORY_BESIDE_THE_KEEPER,
-        ),
-    ] {
-        let refused = home.asking(command, words);
-
-        assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{refused:?}");
-        let (output, told) = told_by(&refused);
-        assert_eq!(output, "");
-        assert_eq!(told.lines().next(), Some(refusal), "{command}: {told}");
-    }
-    assert_eq!(home.asked(), Vec::<String>::new());
 }

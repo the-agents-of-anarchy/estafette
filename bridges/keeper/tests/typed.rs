@@ -938,21 +938,17 @@ mod typed_to_the_keeper {
     const ESTAFETTE_TELLS: &str = "Program::Estafette";
     const ARM_OF_WHO_TELLS: &str = "Program::Estafette =>";
     /// Where estafette alone tells a sentence, and how often: a new place is one that the keeper never prints, or takes the program from its caller.
-    const TOLD_BY_ESTAFETTE_ALONE: [(&str, usize); 17] = [
+    const TOLD_BY_ESTAFETTE_ALONE: [(&str, usize); 13] = [
         ("bridges/keeper/src/main.rs", 1),
         ("bridges/keeper/src/run.rs", 3),
         ("core/src/cli/cards.rs", 1),
-        ("core/src/cli/doctor.rs", 4),
         ("core/src/cli/host_setup.rs", 2),
-        ("core/src/cli/infra.rs", 5),
+        ("core/src/cli/infra.rs", 1),
         ("core/src/cli/keeper.rs", 1),
         ("core/src/cli/network.rs", 2),
-        ("core/src/cli/network/handed_invitation.rs", 1),
-        ("core/src/cli/observer.rs", 7),
-        ("core/src/cli/placement.rs", 3),
+        ("core/src/cli/observer.rs", 1),
         ("core/src/errors.rs", 1),
-        ("core/src/event/gossip.rs", 1),
-        ("core/src/main.rs", 7),
+        ("core/src/main.rs", 3),
         ("core/src/session_keys.rs", 1),
         ("core/src/trace/mod.rs", 1),
         ("core/trace/src/run.rs", 1),

@@ -171,7 +171,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::errors::tests::doctor_of_the_default_cards;
+    use crate::errors::tests::doctor_beside_a_keeper;
     use crate::mcp::tests::NOTE_WITHOUT_A_HOST;
     use crate::session_start::reach_of_a_handed_key_without_a_host;
     use crate::shown_card::CardFault;
@@ -197,7 +197,7 @@ mod tests {
                 reach: NOTE_WITHOUT_A_HOST.to_owned(),
             }),
             Note::NetworkWithoutAHost { .. } => Some(Note::NoHostAnswers(NoHostAnswers {
-                doctor: doctor_of_the_default_cards("acme"),
+                doctor: doctor_beside_a_keeper(),
             })),
             Note::NoHostAnswers(_) => Some(Note::MessagesWentUnread {
                 count: SOME_WENT_UNREAD,

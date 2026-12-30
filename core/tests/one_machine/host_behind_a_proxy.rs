@@ -524,7 +524,7 @@ fn session_from_what_it_is_handed_decision_7_a_test_send_handed_the_invitation_a
         .borrow_mut()
         .push((INVITATION_VARIABLE, invitation.trim_end().into()));
 
-    let printed = elsewhere.run(&["test-send", NETWORK, BOB, BODY]);
+    let printed = elsewhere.run(&["test-send", BOB, BODY]);
 
     assert!(printed.starts_with("delivered\t"), "{printed}");
     bob.wait_for_inbox_body(BODY, DELIVERED_WITHIN);

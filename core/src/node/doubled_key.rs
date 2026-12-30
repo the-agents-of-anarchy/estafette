@@ -1009,7 +1009,7 @@ pub(super) mod tests {
             let clock = StandingClock::standing_an_hour_ahead();
             let (record, events) = recorded_events();
             let session = Session::new(record, clock.monotonic());
-            let (_sidecar, lock) = scratch.locked_card(FIRST_SEED).await;
+            let lock = scratch.key_locks().taken_here(FIRST_SEED).await;
             session.claim("card".parse().unwrap(), node, lock).unwrap();
             let (input_ended, end_of_input) = tokio::sync::oneshot::channel();
             input_ended.send(()).unwrap();

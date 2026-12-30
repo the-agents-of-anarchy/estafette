@@ -168,11 +168,6 @@ mod a_session_that_asks_its_keeper {
     const ENDS_WITHIN: Duration = Duration::from_secs(8);
     /// What a session writes where its keeper gives no key of a member and none was read before.
     const NO_MEMBER_READ: &str = "the members kept here could not be read, and none were read before, so no session of this machine is looked for: ";
-    /// The refusal of a network's name typed beside a keeper.
-    const NAME_BESIDE_THE_KEEPER: &str = "error: beside a keeper the network is the one that the invitation in ESTAFETTE_INVITATION names, else the keeper's, so its name is left out of the call";
-    /// The refusal of a cards directory beside a keeper.
-    const CARDS_DIRECTORY_BESIDE_THE_KEEPER: &str =
-        "error: the argument '--keeper <PATH>' cannot be used with '--cards-dir <CARDS_DIR>'";
     /// What a keeper does that gives the key written beside it, and holds it as long as it is asked to.
     const GIVES_THE_KEY_WRITTEN_THERE: &str = "cat \"$STAND_IN/key.text\"\nexec cat > /dev/null";
 
@@ -431,9 +426,16 @@ mod a_session_that_asks_its_keeper {
 
         /// A session of the real keeper, started by its own path, which keeps its files in this home.
         fn session_of_the_real_keeper(&self, label: &str) -> Session {
+            self.started(label, self.server_beside_the_real_keeper())
+        }
+
+        /// The server beside the real keeper, started by its own path, which keeps its files in this home.
+        fn server_beside_the_real_keeper(&self) -> Command {
             let keeper = real_keeper();
-            let arguments = ["mcp", NO_DEBUG, KEEPER_OPTION, keeper.to_str().unwrap()];
-            self.started(label, self.command(Path::new(ESTAFETTE), &arguments))
+            self.command(
+                Path::new(ESTAFETTE),
+                &["mcp", NO_DEBUG, KEEPER_OPTION, keeper.to_str().unwrap()],
+            )
         }
 
         /// A session that asks the real keeper of the files which the stand-in works on, past the stand-in.
@@ -450,9 +452,7 @@ mod a_session_that_asks_its_keeper {
 
         /// The server that asks the real keeper of the files which the stand-in works on, handed no key.
         fn server_past_the_stand_in(&self) -> Command {
-            let keeper = real_keeper();
-            let arguments = ["mcp", NO_DEBUG, KEEPER_OPTION, keeper.to_str().unwrap()];
-            let mut command = self.command(Path::new(ESTAFETTE), &arguments);
+            let mut command = self.server_beside_the_real_keeper();
             command
                 .env("HOME", self.of_the_keeper())
                 .env_remove(KEY_VARIABLE);
@@ -649,20 +649,5 @@ mod a_session_that_asks_its_keeper {
             .collect();
 
         assert_eq!(naming, [tests.join("binary_session_keeper.rs")]);
-    }
-
-    #[test]
-    fn meets_as_the_member_its_keeper_makes_a_session_that_reads_the_same_files_itself() {
-        let home = Home::empty("made");
-
-        let mut anna = home.session_of_the_real_keeper("anna");
-        anna.take_a_new_card_as("anna");
-        let mut ben = home.started(
-            "ben",
-            home.command(Path::new(ESTAFETTE), &["mcp", NO_DEBUG]),
-        );
-        ben.take_a_new_card_as("ben");
-
-        assert_deliver_both_ways((&mut ben, "ben"), (&mut anna, "anna"));
     }
 }

@@ -91,7 +91,6 @@ mod observability {
     const DEBUG_CONFIGURATION_FIELD: &str = "debug = false\n";
     const NETWORKS_UNDER_CONFIG_HOME: &str = "estafette/networks";
     const TOML_EXTENSION: &str = "toml";
-    const CARD: &str = "alice";
     const KILLED_AFTER_ANSWERS: usize = 50;
     const FIRST_TOOL_CALL_ID: usize = 2;
     const COMMAND_FAILED_EVENT: &str = "process.command_failed";
@@ -659,28 +658,6 @@ mod observability {
             String::from_utf8(initialized.stderr).unwrap(),
             announcement_of_one_run(&root.join(DATA_HOME))
         );
-        remove_scratch(&root).unwrap();
-    }
-
-    #[test]
-    fn observability_decision_4_commands_that_start_no_endpoint_write_no_trace() {
-        let root = machine_with_network("no-endpoint");
-
-        for (arguments, exit_code) in [
-            (&["create-card", NETWORK, CARD][..], 0),
-            (&["list-cards", NETWORK], 0),
-            (&["network", "create", "other"], 0),
-            (&["network", "show-invitation", NETWORK], 1),
-            (&["network", "add-host", NETWORK, "not a host line"], 2),
-        ] {
-            let ran = binary(&root)
-                .args(arguments)
-                .output_within(COMMAND_ENDS_WITHIN)
-                .unwrap();
-            assert_eq!(ran.status.code(), Some(exit_code), "{arguments:?}: {ran:?}");
-        }
-
-        assert!(!traces_directory(&root.join(DATA_HOME)).exists());
         remove_scratch(&root).unwrap();
     }
 

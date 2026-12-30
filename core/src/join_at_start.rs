@@ -77,7 +77,8 @@ impl MayPass {
             RefusedJoin::NameInUse(NameInUse::WithoutAMember { .. })
             | RefusedJoin::ForLackOf(
                 Lack::Network(
-                    KeptOut::KeyInvalid(_)
+                    KeptOut::NothingHandedOver
+                    | KeptOut::KeyInvalid(_)
                     | KeptOut::NoNetwork { .. }
                     | KeptOut::NetworkRefused { .. }
                     | KeptOut::CannotJoin { .. },
@@ -532,12 +533,11 @@ mod tests {
     use super::*;
     use crate::clock::RuntimeClock;
     use crate::errors::PortNotLetGo;
-    use crate::errors::tests::doctor_of_the_default_cards;
+    use crate::errors::tests::doctor_beside_a_keeper;
     use crate::net::placement::HeldPort;
     use crate::refused_join::{NoMember, PortNotHad};
     use crate::session_keys::HandedKeyInvalid;
 
-    const NETWORK: &str = "acme";
     const TOLD: &str = "The key of anna lies in the other safe.";
 
     fn anna() -> Handle {
@@ -547,8 +547,7 @@ mod tests {
     /// The cause that follows in a list of every one there is but the two that a disk makes, which a new one does not compile without.
     fn next_cause(refusal: &RefusedJoin) -> Option<RefusedJoin> {
         let told = || TOLD.to_owned();
-        let doctor = || doctor_of_the_default_cards(NETWORK);
-        let network = || doctor().network().clone();
+        let doctor = || doctor_beside_a_keeper();
         match refusal {
             RefusedJoin::NameInUse(in_use) => Some(match in_use {
                 NameInUse::Here(KeySource::NotHanded) => NameInUse::Here(KeySource::Handed).into(),
@@ -556,9 +555,10 @@ mod tests {
                     NameInUse::WithoutAMember { name: anna() }.into()
                 }
                 NameInUse::WithoutAMember { .. } => NameInUse::AtTheKeeper { told: told() }.into(),
-                NameInUse::AtTheKeeper { .. } => KeptOut::KeyInvalid(HandedKeyInvalid).into(),
+                NameInUse::AtTheKeeper { .. } => KeptOut::NothingHandedOver.into(),
             }),
             RefusedJoin::ForLackOf(Lack::Network(cause)) => Some(match cause {
+                KeptOut::NothingHandedOver => KeptOut::KeyInvalid(HandedKeyInvalid).into(),
                 KeptOut::KeyInvalid(_) => KeptOut::NoNetwork { cause: told() }.into(),
                 KeptOut::NoNetwork { .. } => KeptOut::NetworkRefused { told: told() }.into(),
                 KeptOut::NetworkRefused { .. } => KeptOut::NetworkHeld { told: told() }.into(),
@@ -587,20 +587,12 @@ mod tests {
                 NoMember::CardInvalid { .. } => NoMember::NotMade { reason: told() }.into(),
                 NoMember::NotMade { .. } => NoMember::SidecarInvalid { doctor: doctor() }.into(),
                 NoMember::SidecarInvalid { .. } | NoMember::CardsOutOfReach { .. } => {
-                    Lack::Port(PortNotHad::HeldByAnother {
-                        network: network(),
-                        held: HeldPort(NonZeroU16::MAX),
-                    })
-                    .into()
+                    Lack::Port(PortNotHad::HeldByAnother(HeldPort(NonZeroU16::MAX))).into()
                 }
             }),
-            RefusedJoin::ForLackOf(Lack::Port(PortNotHad::HeldByAnother { .. })) => Some(
-                Lack::Port(PortNotHad::NotLetGo {
-                    network: network(),
-                    port: PortNotLetGo(NonZeroU16::MAX),
-                })
-                .into(),
-            ),
+            RefusedJoin::ForLackOf(Lack::Port(PortNotHad::HeldByAnother { .. })) => {
+                Some(Lack::Port(PortNotHad::NotLetGo(PortNotLetGo(NonZeroU16::MAX))).into())
+            }
             RefusedJoin::ForLackOf(Lack::Port(PortNotHad::NotLetGo { .. })) => {
                 Some(Lack::OpenNetwork { doctor: doctor() }.into())
             }

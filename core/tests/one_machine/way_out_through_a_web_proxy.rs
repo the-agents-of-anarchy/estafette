@@ -20,7 +20,7 @@ use crate::chosen_port_of_a_member::{REBOUND_MOMENT, shares_a_port};
 use crate::driven_runtime::DrivenRuntime;
 use crate::events_lines::KIND_FIELD;
 use crate::host_behind_a_proxy::NEIGHBOR_UP_EVENT;
-use crate::local_network::{AMY, BOB, LocalNetwork, NETWORK};
+use crate::local_network::{AMY, BOB, LocalNetwork};
 use crate::mcp_server::{JOIN_TOOL, PRESENCE_WAIT, call_succeeded, here, join_arguments};
 use crate::member::Member;
 use crate::message_body::BODY;
@@ -156,20 +156,15 @@ fn passed_over_line(variable: &str) -> String {
     )
 }
 
-/// Runs the doctor with the arguments on the machine of the network and returns what it wrote.
-fn diagnosed_with(network: &LocalNetwork, arguments: &[&str]) -> Output {
+/// Runs the doctor beside the keeper of the machine's files and returns what it wrote.
+fn diagnosed_on(network: &LocalNetwork) -> Output {
     network
         .machine()
         .command()
         .arg("doctor")
-        .args(arguments)
+        .args(asking(&real_keeper()))
         .output_within(COMMAND_ENDS_WITHIN)
         .unwrap()
-}
-
-/// Runs the doctor as `NetworkBehindAWebProxy::diagnosed` does, but on the files of the machine itself.
-fn diagnosed_on_the_files(network: &LocalNetwork) -> Output {
-    diagnosed_with(network, &[NETWORK])
 }
 
 /// The line of the check in what a doctor run wrote.
@@ -270,7 +265,7 @@ impl NetworkBehindAWebProxy {
 
     /// Runs the doctor beside the keeper of the machine's files and returns what it wrote.
     fn diagnosed(&self) -> Output {
-        diagnosed_with(&self.network, &asking(&real_keeper()))
+        diagnosed_on(&self.network)
     }
 
     /// The relays line of a doctor run on the machine.
@@ -1056,86 +1051,6 @@ fn session_from_what_it_is_handed_decisions_8_and_10_the_doctor_tries_a_relay_di
 
 /// What the doctor says of a network in which it met nobody.
 const NOBODY_ELSE_SEEN: &str = "peers\tfail\tnobody else was seen in the network: this passes once an agent has joined and can be reached";
-/// What the doctor says where a host answers and it met nobody, though a session here holds amy's card.
-const NOBODY_SEEN_BESIDE_A_HELD_CARD: &str = "peers\tfail\tnobody else was seen in the network, though running sessions here hold its cards: amy. One that was started before the network had its first host keeps to this machine until it is started again; any other joins by itself once it reaches a host, so run this again in half a minute";
-
-#[test]
-fn told_at_a_refusal_decision_9_the_doctor_names_the_card_of_a_session_from_before_the_first_host_and_both_acts()
- {
-    let network = NetworkBehindAWebProxy::start_reached_directly("wp30");
-    let config_file = network
-        .network
-        .machine()
-        .directories()
-        .network_config_file(&NETWORK.parse().unwrap());
-    let with_its_host = fs::read_to_string(&config_file).unwrap();
-    let (above_the_host, _host) = with_its_host.split_once("[[hosts]]").unwrap();
-    fs::write(&config_file, format!("{above_the_host}hosts = []\n")).unwrap();
-    let amy_card = network.network.create_card(AMY);
-    let mut amy = network.network.start_member();
-    let claimed = amy
-        .server_mut()
-        .call(JOIN_TOOL, &join_arguments(&amy_card.name));
-    assert!(call_succeeded(&claimed), "{claimed}");
-    fs::write(&config_file, &with_its_host).unwrap();
-
-    let beside_amy = diagnosed_on_the_files(&network.network);
-    amy.server_mut().kill();
-    amy.server_mut().wait_for_exit();
-    let with_no_session = diagnosed_on_the_files(&network.network);
-
-    assert_eq!(
-        line_of_check(&beside_amy, "peers"),
-        NOBODY_SEEN_BESIDE_A_HELD_CARD
-    );
-    assert_eq!(line_of_check(&with_no_session, "peers"), NOBODY_ELSE_SEEN);
-    assert_eq!(beside_amy.status.code(), with_no_session.status.code());
-}
-
-#[test]
-fn told_at_a_refusal_decision_9_the_doctor_says_the_same_of_a_session_that_joined_through_a_host_since_restarted()
- {
-    let network = NetworkBehindAWebProxy::start_reached_directly("wp33");
-    let amy_card = network.network.create_card(AMY);
-    let amy = network.member_claiming(&amy_card);
-    amy.wait_for_event(NEIGHBOR_UP_EVENT, HOME_RELAY_CONNECTED_WITHIN);
-    let (network, ()) = network.with_its_host_stopped(|_network| ());
-
-    let diagnosed = diagnosed_on_the_files(&network.network);
-
-    assert!(line_of_check(&diagnosed, "relays").starts_with("relays\tpass\t"));
-    assert_eq!(
-        line_of_check(&diagnosed, "peers"),
-        NOBODY_SEEN_BESIDE_A_HELD_CARD
-    );
-}
-
-#[test]
-fn told_at_a_refusal_decision_9_the_doctor_names_the_held_card_where_one_host_answers_and_another_does_not()
- {
-    let network = NetworkBehindAWebProxy::start_reached_directly("wp35");
-    let amy_card = network.network.create_card(AMY);
-    let _amy = network.member_claiming(&amy_card);
-    let host_nobody_runs = network
-        .network
-        .stand_in_host_at_relay(SecretKey::generate(), network.relay.url_beside_it());
-    network
-        .network
-        .add_stand_in_host_reached_at(&host_nobody_runs, DEAD_RELAY);
-    drop(host_nobody_runs);
-
-    let diagnosed = diagnosed_on_the_files(&network.network);
-
-    let relays = line_of_check(&diagnosed, "relays");
-    assert!(
-        relays.starts_with(&format!("relays\tfail\t{DEAD_RELAY} does not answer")),
-        "{relays}"
-    );
-    assert_eq!(
-        line_of_check(&diagnosed, "peers"),
-        NOBODY_SEEN_BESIDE_A_HELD_CARD
-    );
-}
 
 #[test]
 fn told_at_a_refusal_decision_9_the_doctor_keeps_its_words_beside_a_session_whose_host_does_not_answer()
@@ -1154,7 +1069,7 @@ fn told_at_a_refusal_decision_9_the_doctor_keeps_its_words_beside_a_session_whos
     drop(host);
     drop(relay);
 
-    let diagnosed = diagnosed_on_the_files(&network);
+    let diagnosed = diagnosed_on(&network);
 
     assert!(line_of_check(&diagnosed, "relays").starts_with("relays\tfail\t"));
     assert_eq!(line_of_check(&diagnosed, "peers"), NOBODY_ELSE_SEEN);

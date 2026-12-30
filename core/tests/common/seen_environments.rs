@@ -1,21 +1,21 @@
 use std::fs::{self, Permissions};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 
 /// A process id past every one that macOS and Linux give out.
 const ID_OF_NO_PROCESS: u32 = 4_194_305;
 const EXECUTABLE_MODE: u32 = 0o700;
+const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
 
-/// Leaves the inbox socket of a process that no longer runs in the runtime directory, where a command has made the directory of sockets, so that the next session asks the process table of it.
+/// Leaves the inbox socket of a process that no longer runs in the user's directory of sockets beneath the runtime directory, so that the next session asks the process table of it.
 pub fn leave_a_dead_socket_in(runtime_directory: &Path) {
-    let sockets = fs::read_dir(runtime_directory)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| {
-            path.file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with("estafette-"))
-        })
+    let user_id = fs::metadata(runtime_directory).unwrap().uid();
+    let sockets = runtime_directory.join(format!("estafette-{user_id}"));
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(PRIVATE_DIRECTORY_MODE)
+        .create(&sockets)
         .unwrap();
     drop(UnixListener::bind(sockets.join(format!("{ID_OF_NO_PROCESS}.sock"))).unwrap());
 }

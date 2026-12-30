@@ -124,11 +124,9 @@ fn see_and_reach_the_members_that_it_keeps_wherever_their_cards_are_and_name_it_
             network,
             "network\tpass\thanded over by the keeper; hosts named: 0"
         );
-        assert!(
-            relays.starts_with(
-                "relays\tpass\tthe network names no host, so its sessions meet only here. "
-            ),
-            "{relays}"
+        assert_eq!(
+            relays,
+            "relays\tpass\tthe network names no host, so its sessions meet only here. To meet sessions elsewhere, join their network by its invitation (`ESTAFETTE_INVITATION`, or `estafette-keeper network join '<invitation>'`), or give this one a host"
         );
         assert_eq!(peers, "peers\tpass\tpeers seen by the observer: 1");
     }

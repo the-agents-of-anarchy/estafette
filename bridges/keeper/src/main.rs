@@ -14,8 +14,8 @@ use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use estafette::argument_shown::refusal_without_secrets;
 use estafette::cli::keeper::CommandOfAKeeper;
 use estafette::cli::network::{
-    MachineAtHand, NetworkCommand, NetworkCommandError, NetworkNamed, ServingCommand,
-    directories_of_typed, helped_by, run_typed,
+    MachineAtHand, NetworkCommand, NetworkCommandError, NetworkNamed, directories_of_typed,
+    helped_by, run_typed,
 };
 use estafette::clock::RuntimeClock;
 use estafette::crypto::KEY_LEN;
@@ -206,7 +206,7 @@ fn end_of_doctor(
     files_checked: ExitStatus,
     environment: fn(Variable) -> Option<OsString>,
 ) -> ExitCode {
-    let doctor = CommandTyped::alone(CommandOfAKeeper::Serving(ServingCommand::Doctor));
+    let doctor = CommandTyped::alone(CommandOfAKeeper::Doctor);
     match files_checked {
         ExitStatus::Success => end_of_run(&doctor, environment),
         ExitStatus::Failure | ExitStatus::UsageError | ExitStatus::DoctorFoundFailedCheck => {

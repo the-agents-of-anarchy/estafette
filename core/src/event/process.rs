@@ -2,13 +2,11 @@ use std::fmt;
 use std::io;
 use std::num::NonZeroU64;
 use std::panic::Location;
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use estafette_trace::{TraceRefused, VERSION_FIELD, Variable};
 use iroh::RelayUrl;
 use serde_json::Value;
-use tokio::task::JoinError;
 
 use super::{AreaEvent, Event, EventFields, HANDLE_FIELD, OUTCOME_FIELD, STATUS_FIELD, answered};
 use crate::config::InvitedHostsNotMoved;
@@ -18,7 +16,7 @@ use crate::handle::Handle;
 use crate::keeper::{KeeperEnd, KeeperRefusal, KeeperVerb};
 use crate::net::placement::EndpointNotBound;
 use crate::node::{ClaimedCard, NodeError, ShutdownSignal};
-use crate::refused_join::{Lack, NoMember, PortNotHad, RefusedJoin};
+use crate::refused_join::{Lack, PortNotHad, RefusedJoin};
 
 /// What the run record says when the machine's clock reads a time before the Unix epoch.
 pub const CLOCK_BEFORE_UNIX_EPOCH: &str =
@@ -67,11 +65,8 @@ super::event_names! {
         NetworkCreated => "process.network_created",
         HostPrepared => "process.host_prepared",
         HostLineNotWritten => "process.host_line_not_written",
-        NetworkServedFromMemory => "process.network_served_from_memory",
         InvitedHostsNotMoved => "process.invited_hosts_not_moved",
-        FirstHostInvited => "process.first_host_invited",
         ClockBeforeUnixEpoch => "process.clock_before_unix_epoch",
-        ClaimLockTaskFailed => "process.claim_lock_task_failed",
         ClaimNetworkRefused => "process.claim_network_refused",
         ClaimEndpointUnbound => "process.claim_endpoint_unbound",
         ClaimNodeNotStarted => "process.claim_node_not_started",
@@ -97,17 +92,6 @@ super::event_names! {
         HeldConnectionsDropped => "process.held_connections_dropped",
         DepartureWaitOver => "process.departure_wait_over",
     }
-}
-
-/// What a process alone holds of a network whose file the disk could not take.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HeldInMemory {
-    /// The network, where no file of it stands.
-    Network,
-    /// The hosts that its invitation adds to the file that stands.
-    AddedHosts,
-    /// The hosts that its invitation adds to a file that another program holds.
-    AddedHostsOfAHeldFile,
 }
 
 /// What the running sessions of a network must do to reach its first host, after the words that name the network.
@@ -149,7 +133,7 @@ impl LeftToDo {
 pub enum ProcessEvent {
     /// The command ended in failure, stated for whoever ran it.
     CommandFailed(Box<dyn std::error::Error + Send + Sync>),
-    /// `network create`, or a session on a machine with no network, made the network, which names no host yet.
+    /// `network create` made the network, which names no host yet.
     NetworkCreated { network: Handle },
     /// `network prepare-host` added a host of that relay, whose setup line goes into the variable at the place.
     HostPrepared {
@@ -161,17 +145,8 @@ pub enum ProcessEvent {
     },
     /// Standard output did not take the address line of the host being run.
     HostLineNotWritten(io::Error),
-    /// The disk could not take the file of the network an invitation names, so the process alone holds what the file lacks.
-    NetworkServedFromMemory {
-        network: Handle,
-        held: HeldInMemory,
-        path: PathBuf,
-        source: io::Error,
-    },
     /// The invitation names hosts of the network at other relays than those they stay at.
     InvitedHostsNotMoved(InvitedHostsNotMoved),
-    /// The invitation gave the network's file, which named no host, its first.
-    FirstHostInvited { network: Handle },
     /// The machine's clock read a time before the Unix epoch.
     ClockBeforeUnixEpoch,
     /// A join answered with the failure's own code.
@@ -275,16 +250,14 @@ impl PanicLocation {
     }
 }
 
-/// Why a join failed once it held or tried the card's sidecar lock, each cause answering its own code.
+/// Why a join failed once it had its member's key, each cause answering its own code.
 pub enum ClaimFailure {
-    /// The sidecar lock task ended without a result.
-    LockTaskFailed(DoctorCommand, JoinError),
     /// The network configuration was refused.
     NetworkRefused(DoctorCommand, NodeError),
     /// The endpoint was not bound.
     EndpointUnbound(DoctorCommand, EndpointNotBound),
     /// The endpoint was not bound, its chosen port still held by an endpoint of this server's own earlier join.
-    OwnPortNotLetGo(DoctorCommand, PortNotLetGo),
+    OwnPortNotLetGo(PortNotLetGo),
     /// The node did not start.
     NodeNotStarted(DoctorCommand, NodeError),
 }
@@ -293,19 +266,10 @@ impl ClaimFailure {
     /// What the join that failed so lacked.
     pub(crate) fn lack(&self) -> Lack {
         match self {
-            Self::LockTaskFailed(doctor, _) => Lack::Member(NoMember::SidecarInvalid {
-                doctor: doctor.clone(),
-            }),
-            Self::EndpointUnbound(doctor, EndpointNotBound::PortHeld(held)) => {
-                Lack::Port(PortNotHad::HeldByAnother {
-                    network: doctor.network().clone(),
-                    held: *held,
-                })
+            Self::EndpointUnbound(_, EndpointNotBound::PortHeld(held)) => {
+                Lack::Port(PortNotHad::HeldByAnother(*held))
             }
-            Self::OwnPortNotLetGo(doctor, port) => Lack::Port(PortNotHad::NotLetGo {
-                network: doctor.network().clone(),
-                port: *port,
-            }),
+            Self::OwnPortNotLetGo(port) => Lack::Port(PortNotHad::NotLetGo(*port)),
             Self::NetworkRefused(doctor, _)
             | Self::EndpointUnbound(
                 doctor,
@@ -348,37 +312,6 @@ const fn trace_file_word(file: TraceFileKind) -> &'static str {
     }
 }
 
-/// What is said of the part of a network that one process alone holds, with what would keep it.
-fn served_from_memory_line(
-    network: &Handle,
-    held: HeldInMemory,
-    path: &Path,
-    source: &io::Error,
-) -> String {
-    let network = network.as_str();
-    let added_hosts = || format!("the hosts that the invitation adds to network {network} are");
-    let kept_by_a_written_disk = |kept: &str| {
-        format!(
-            "each start reads the invitation again, and a disk that can be written there keeps {kept}"
-        )
-    };
-    let (held_alone, what_follows) = match held {
-        HeldInMemory::Network => (
-            format!("network {network} is"),
-            kept_by_a_written_disk("the network"),
-        ),
-        HeldInMemory::AddedHosts => (added_hosts(), kept_by_a_written_disk("them")),
-        HeldInMemory::AddedHostsOfAHeldFile => (
-            added_hosts(),
-            "the next start that finds the file free writes them".to_owned(),
-        ),
-    };
-    format!(
-        "{held_alone} held in memory alone, since its file cannot be written: {}: {source}; {what_follows}. Every host learned from now on is held in memory too.",
-        path.display()
-    )
-}
-
 /// What is said of a session whose keeper ended while it held the key.
 fn key_held_no_more_line(verb: KeeperVerb, end: KeeperEnd) -> String {
     format!(
@@ -396,13 +329,8 @@ impl AreaEvent for ProcessEvent {
             Self::NetworkCreated { .. } => ProcessEventName::NetworkCreated,
             Self::HostPrepared { .. } => ProcessEventName::HostPrepared,
             Self::HostLineNotWritten(_) => ProcessEventName::HostLineNotWritten,
-            Self::NetworkServedFromMemory { .. } => ProcessEventName::NetworkServedFromMemory,
             Self::InvitedHostsNotMoved(_) => ProcessEventName::InvitedHostsNotMoved,
-            Self::FirstHostInvited { .. } => ProcessEventName::FirstHostInvited,
             Self::ClockBeforeUnixEpoch => ProcessEventName::ClockBeforeUnixEpoch,
-            Self::ClaimFailed(ClaimFailure::LockTaskFailed(..)) => {
-                ProcessEventName::ClaimLockTaskFailed
-            }
             Self::ClaimFailed(ClaimFailure::NetworkRefused(..)) => {
                 ProcessEventName::ClaimNetworkRefused
             }
@@ -479,17 +407,7 @@ impl AreaEvent for ProcessEvent {
             Self::ProxyPassedOver { variable } => Some(format!(
                 "estafette cannot use the proxy in {variable}, whose address names another kind of proxy than http://, and goes on without it: through the next proxy variable, or directly"
             )),
-            Self::NetworkServedFromMemory {
-                network,
-                held,
-                path,
-                source,
-            } => Some(served_from_memory_line(network, *held, path, source)),
             Self::InvitedHostsNotMoved(not_moved) => Some(not_moved.to_string()),
-            Self::FirstHostInvited { network } => Some(told_of_the_first_host(&format!(
-                "network {}:",
-                network.as_str()
-            ))),
             Self::ClockBeforeUnixEpoch => Some(CLOCK_BEFORE_UNIX_EPOCH.to_owned()),
             Self::ClaimFailed(failure) => {
                 let code = failure.answered_code();
@@ -500,16 +418,12 @@ impl AreaEvent for ProcessEvent {
                     )
                 };
                 Some(match failure {
-                    ClaimFailure::LockTaskFailed(_, source) => format!(
-                        "join answered {}: the task that locks the card's key file did not finish: {source}",
-                        code.code()
-                    ),
                     ClaimFailure::NetworkRefused(_, source)
                     | ClaimFailure::NodeNotStarted(_, source) => {
                         format!("join answered {}: {source}", code.code())
                     }
                     ClaimFailure::EndpointUnbound(_, source) => unbound(source),
-                    ClaimFailure::OwnPortNotLetGo(_, port) => unbound(port),
+                    ClaimFailure::OwnPortNotLetGo(port) => unbound(port),
                 })
             }
             Self::TraceNotStarted(refused) => Some(format!(
@@ -538,9 +452,7 @@ impl AreaEvent for ProcessEvent {
             | Self::NetworkCreated { .. }
             | Self::HostPrepared { .. }
             | Self::HostLineNotWritten(_)
-            | Self::NetworkServedFromMemory { .. }
             | Self::InvitedHostsNotMoved(_)
-            | Self::FirstHostInvited { .. }
             | Self::ClockBeforeUnixEpoch
             | Self::TraceNotStarted(_)
             | Self::TraceNotDrained { .. }
@@ -607,10 +519,8 @@ fn whole_milliseconds(span: Duration) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::errors::tests::doctor_of_the_default_cards;
-    use crate::event::test_fixtures::{
-        bind_failure_on_a_taken_socket, cancelled_task_failure, run_record_of,
-    };
+    use crate::errors::tests::doctor_beside_a_keeper;
+    use crate::event::test_fixtures::{bind_failure_on_a_taken_socket, run_record_of};
 
     #[test]
     fn exit_codes_are_those_of_spec_3_13() {
@@ -626,27 +536,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn observability_decision_8_a_failed_lock_task_renders_the_join_line_with_its_code() {
-        let event: Event = ProcessEvent::ClaimFailed(ClaimFailure::LockTaskFailed(
-            doctor_of_the_default_cards("acme"),
-            cancelled_task_failure().await,
-        ))
-        .into();
-
-        let line = run_record_of(&event);
-
-        assert!(
-            line.starts_with(
-                "join answered sidecar_invalid: the task that locks the card's key file did not finish: "
-            ),
-            "{line}"
-        );
-    }
-
-    #[tokio::test]
     async fn observability_decision_8_an_unbound_endpoint_renders_the_join_line_with_its_code() {
         let event: Event = ProcessEvent::ClaimFailed(ClaimFailure::EndpointUnbound(
-            doctor_of_the_default_cards("acme"),
+            doctor_beside_a_keeper(),
             bind_failure_on_a_taken_socket().await,
         ))
         .into();

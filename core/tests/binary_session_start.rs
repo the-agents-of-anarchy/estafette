@@ -95,19 +95,16 @@ mod a_session_that_names_no_network {
     use super::real_keeper::real_keeper;
     use super::remove_scratch::remove_scratch;
     use super::usual_line::told_beside_the_usual_line;
-    use estafette::config::NetworkConfig;
     use estafette::invite::render_host_line;
     use estafette::keeper::KEEPER_FLAG;
     use estafette::keys::{parse_secret_key, render_public_key};
     use estafette::wire::{HostAddr, Version, WirePublicKey, WireRelayUrl};
-    use iroh::{PublicKey, SecretKey};
+    use iroh::SecretKey;
 
     const BINARY: &str = env!("CARGO_BIN_EXE_estafette");
     const SCRATCH_PREFIX: &str = "es";
     const DEBUG: &str = "--debug";
     const NO_DEBUG: &str = "--no-debug";
-    /// How many times two sessions start together on an empty home: chosen, not measured, so that their starts interleave in many ways.
-    const STARTS_TOGETHER: usize = 60;
     const FAILURE_CODE: i32 = 1;
     const USAGE_ERROR_CODE: i32 = 2;
     const LOCAL: &str = "local";
@@ -115,17 +112,12 @@ mod a_session_that_names_no_network {
     const NETWORK_VARIABLE: &str = estafette_trace::Variable::Network.name();
     /// An address of the documentation range, which nothing answers at.
     const ANNOUNCED_ADDRESS: &str = "203.0.113.7:4242";
-    /// The mode of a directory its owner can write in but not list.
-    const UNLISTABLE_MODE: u32 = 0o300;
     const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
-    /// The hexadecimal text of 32 bytes that are no Ed25519 public key.
-    const NO_PUBLIC_KEY: &str = "0200000000000000000000000000000000000000000000000000000000000000";
     /// The mode of a directory whose owner may neither list it nor reach anything in it, as nobody may in another user's.
     const CLOSED_DIRECTORY_MODE: u32 = 0o000;
     const LOOSE_DIRECTORY_MODE: u32 = 0o755;
     /// The mode of a file its owner may not read.
     const CLOSED_FILE_MODE: u32 = 0o000;
-    const LOCAL_CREATED: &str = "created network local: sessions here can join it now. For sessions elsewhere, set up a host first; then it has an invitation\n";
 
     mod given_its_card_at_the_start;
     mod given_its_name_at_the_start;
@@ -146,18 +138,14 @@ mod a_session_that_names_no_network {
     /// The relay of a host that no process runs.
     const SILENT_RELAY: &str = "https://relay.estafette.invalid/";
 
-    /// How every refusal of a port or an address to announce begins.
-    const SERVES_OTHER_MACHINES: &str = "--udp-port and --announce serve members of other machines";
-    const HOST_LINE_PLACEHOLDER: &str = "'<host address line>'";
+    /// What the help of a command says of the network it works on.
+    const WHICH_NETWORK: &str = "the network is the one that the invitation in `ESTAFETTE_INVITATION` names, else, with `--keeper`, the keeper's, who makes `local` where it keeps none";
+    /// What a session and every command say where nobody handed them a network.
+    const NO_NETWORK_HANDED_OVER: &str = "No network was handed to estafette. Set `ESTAFETTE_INVITATION`, or start it through your harness's estafette plugin.";
 
     /// What `join` says before the cause that keeps it from finding or making the member of the name.
     fn before_the_cause(name: &str) -> String {
         format!("No member named {name} can be found or made until a person mends this: ")
-    }
-
-    /// What `join` says of a member that nobody can find or make before a person has ended the cause.
-    fn told_of_no_member(name: &str, cause_and_act: &str) -> String {
-        format!("{}{cause_and_act}.", before_the_cause(name))
     }
 
     /// What a session that joined as anna answers a `join` under another name.
@@ -166,20 +154,6 @@ mod a_session_that_names_no_network {
             "code": "bad_request",
             "message": "This server has joined as anna and keeps that name until it ends. If that is your name, go on. If you have another, you need a server started for your own session, which your user can do."
         })
-    }
-
-    /// What a session says when it is given a port or an address to announce on a machine that has no network yet.
-    fn flags_refused_without_a_network() -> String {
-        format!(
-            "{SERVES_OTHER_MACHINES}, and no network `{LOCAL}` is here yet: leave them out, or make it with a host first: `estafette network create {LOCAL}`, then set up a host as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows, and add it with `estafette network add-host {LOCAL} {HOST_LINE_PLACEHOLDER}`"
-        )
-    }
-
-    /// What a session says when it is given a port or an address to announce in a network that names no host.
-    fn flags_refused_without_a_host(network: &str) -> String {
-        format!(
-            "{SERVES_OTHER_MACHINES}, and the network {network} names no host, so nobody elsewhere can meet its sessions: leave them out, or give the network a host first: set one up as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows, and add it with `estafette network add-host {network} {HOST_LINE_PLACEHOLDER}`"
-        )
     }
 
     /// The address line of a host that no process runs.
@@ -355,11 +329,6 @@ mod a_session_that_names_no_network {
             ]);
         }
 
-        /// Makes the base directories, as every command does before its own work.
-        fn make_base_directories(&self) {
-            self.run(&["show-peers", NO_DEBUG]);
-        }
-
         /// Every path under this home, in order.
         fn paths(&self) -> Vec<PathBuf> {
             let mut unread = vec![self.root.clone()];
@@ -380,43 +349,6 @@ mod a_session_that_names_no_network {
         /// The directory of the network files.
         fn networks_directory(&self) -> PathBuf {
             self.root.join(NETWORKS_FROM_HOME)
-        }
-
-        /// The key file of the member of the network.
-        fn key_file(&self, network: &str, member: &str) -> PathBuf {
-            self.root
-                .join(CARDS_OF_LOCAL_FROM_HOME)
-                .with_file_name(network)
-                .join(format!("{member}.key"))
-        }
-
-        /// The file of the network.
-        fn network_file(&self, network: &str) -> PathBuf {
-            self.networks_directory().join(format!("{network}.toml"))
-        }
-
-        /// The owner key file of the network.
-        fn owner_key_file(&self, network: &str) -> PathBuf {
-            self.networks_directory()
-                .join(format!("{network}.owner.key"))
-        }
-
-        /// Requires the network's file to name the owner whose key stands beside it.
-        fn assert_owner_key_belongs_to(&self, network: &str) {
-            let key = parse_secret_key(&fs::read_to_string(self.owner_key_file(network)).unwrap())
-                .unwrap();
-            let config = NetworkConfig::load(&self.network_file(network)).unwrap();
-            assert_eq!(config.owner, render_public_key(&key.public()));
-        }
-
-        /// The names of the network files, in order.
-        fn network_file_names(&self) -> Vec<String> {
-            let mut names: Vec<String> = fs::read_dir(self.networks_directory())
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-                .collect();
-            names.sort();
-            names
         }
 
         /// Every path beneath the configuration and the data of estafette, in order.
@@ -451,7 +383,7 @@ mod a_session_that_names_no_network {
             )
         }
 
-        /// Starts a session on the files of this home itself with the arguments, its standard error kept in a file under the label.
+        /// Starts a session without a keeper with the arguments, its standard error kept in a file under the label.
         fn start_session(&self, label: &str, arguments: &[&str]) -> Session {
             Session::start(
                 self.command(&["mcp", NO_DEBUG]).args(arguments),
@@ -472,118 +404,65 @@ mod a_session_that_names_no_network {
     fn call_succeeded(answer: &Value) -> bool {
         answer.get("code").is_none()
     }
-
     #[test]
-    fn on_a_machine_with_no_network_gets_a_new_local_one_and_is_told_so_in_one_line_decision_8() {
-        let home = Home::empty("none");
-        let mut session = home.start_session("session", &[]);
-
-        session.shake_hands();
-        let refused = session.call("join", &json!({"name": "ana"}));
-
-        assert_eq!(refused["code"], json!("name_unknown"), "{refused}");
-        assert_eq!(session.standard_error(), LOCAL_CREATED);
-        assert_eq!(home.network_file_names(), ["local.owner.key", "local.toml"]);
-        home.assert_owner_key_belongs_to(LOCAL);
-    }
-    #[test]
-    fn on_a_machine_with_one_network_of_another_name_serves_that_one_and_makes_none_decision_8() {
-        let home = Home::empty("only");
-        home.create_network_told_by_its_card("garden");
-        for no_network in ["work.txt", "local.toml.0.tmp", "work"] {
-            fs::write(home.networks_directory().join(no_network), "").unwrap();
-        }
-        let files_before = home.network_file_names();
-        let mut session = home.start_session("session", &[]);
-
-        session.shake_hands();
-
-        session.join_as("garden");
-        assert_eq!(told_beside_the_usual_line(&session.standard_error()), "");
-        assert_eq!(home.network_file_names(), files_before);
-    }
-    #[test]
-    fn on_a_machine_with_several_networks_serves_the_one_named_local_decision_8() {
-        let home = Home::empty("local-among");
-        for network in ["garden", LOCAL, "work"] {
-            home.create_network_told_by_its_card(network);
-        }
-        let mut session = home.start_session("session", &[]);
-
-        session.shake_hands();
-
-        session.join_as(LOCAL);
-        assert_eq!(told_beside_the_usual_line(&session.standard_error()), "");
-    }
-    #[test]
-    fn on_a_machine_with_several_networks_and_no_local_is_told_of_them_and_of_the_command_at_its_join_decision_8()
+    fn is_told_at_its_join_that_no_network_was_handed_over_though_one_is_kept_here_the_program_keeps_no_identity_file_point_2()
      {
-        let home = Home::empty("several");
-        for network in ["work", "garden", "society"] {
-            home.create_network_told_by_its_card(network);
-        }
-        let files_before = home.network_file_names();
+        let home = Home::empty("nothing-handed");
+        home.create_network_told_by_its_card(LOCAL);
+        let kept = home.paths_of_what_is_kept();
+        let mut session = home.start_session("session", &[]);
+        session.shake_hands();
+
+        let told = session.call("join", &json!({"name": LOCAL}));
 
         assert_eq!(
-            home.cause_told_at_a_join("no_network", &[]),
-            "there are several networks here and none is named local: garden, society, work; name one, as in `estafette mcp garden`. A session started without a name serves `local` once you make it with `estafette network create local`; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#use-more-than-one-network shows how to have it serve another"
+            told,
+            json!({"code": "no_network", "message": NO_NETWORK_HANDED_OVER})
         );
-        assert_eq!(home.network_file_names(), files_before);
+        assert_eq!(session.standard_error(), "");
+        assert_eq!(home.paths_of_what_is_kept(), kept);
     }
+
     #[test]
-    fn on_a_machine_with_several_networks_and_no_local_shows_the_setting_that_serves_the_first_with_an_invitation()
+    fn ends_every_command_that_a_person_types_where_no_network_was_handed_over_though_one_is_kept_here_the_program_keeps_no_identity_file_point_2()
      {
-        let home = Home::empty("several-hosted");
-        for network in ["damaged", "garden", "society", "work"] {
-            home.create_network_told_by_its_card(network);
-        }
-        for network in ["society", "work"] {
-            home.add_host_nobody_runs(network);
-        }
-        fs::write(home.network_file("damaged"), "hosts =").unwrap();
+        let home = Home::empty("typed-nothing-handed");
+        home.create_network_told_by_its_card(LOCAL);
+        let kept = home.paths_of_what_is_kept();
 
-        assert_eq!(
-            home.cause_told_at_a_join("no_network", &[]),
-            "there are several networks here and none is named local: damaged, garden, society, work; name one, as in `estafette mcp damaged`. Where the environment of a session started without a name holds the invitation, it serves society: `export ESTAFETTE_INVITATION=\"$(estafette network show-invitation society)\"` puts it there for a session started from the same shell; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#use-more-than-one-network shows how to set that"
-        );
-    }
-    #[test]
-    fn on_a_machine_with_several_networks_and_no_local_shows_a_setting_that_serves_the_network() {
-        let home = Home::empty("several-served");
-        for network in ["garden", "work"] {
-            home.create_network_told_by_its_card(network);
-            home.add_host_nobody_runs(network);
+        for typed in [
+            &["show-peers", NO_DEBUG][..],
+            &["tail", NO_DEBUG],
+            &["test-send", LOCAL, "hello", NO_DEBUG],
+        ] {
+            let refused = home.run(typed);
+
+            assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
+            assert_eq!(refused.stdout, b"", "{typed:?}");
+            let told = String::from_utf8(refused.stderr).unwrap();
+            assert!(
+                told.starts_with(NO_NETWORK_HANDED_OVER),
+                "{typed:?}: {told}"
+            );
         }
-        let garden = fs::read_to_string(home.network_file("garden")).unwrap();
-        let mut config_of_garden: toml::Table = garden.parse().unwrap();
-        config_of_garden["hosts"][0]["id"] = NO_PUBLIC_KEY.into();
-        fs::write(home.network_file("garden"), config_of_garden.to_string()).unwrap();
-
-        let refused = home.cause_told_at_a_join("no_network", &[]);
-        let then_a_program = refused.replace("\"`", &format!("\"\n{BINARY} doctor {NO_DEBUG}`"));
-        let served = run_as_pasted(&home, &then_a_program, "export ESTAFETTE_INVITATION=");
-
-        let told = String::from_utf8(served.stdout).unwrap();
+        let (code, report) = home.diagnosed();
+        assert_eq!(code, Some(FAILED_CHECK_CODE), "{report}");
         assert!(
-            told.starts_with(&format!(
-                "config\tpass\t{} ",
-                home.network_file("work").display()
-            )),
-            "{refused}\n{told}"
+            report.starts_with(&format!("network\tfail\t{NO_NETWORK_HANDED_OVER}")),
+            "{report}"
         );
+        assert_eq!(report.lines().count(), 1, "{report}");
+        assert_eq!(home.paths_of_what_is_kept(), kept);
     }
+
     /// The exit code of a doctor that found a failed check.
     const FAILED_CHECK_CODE: i32 = 3;
 
     impl Home {
-        /// What the doctor printed when run with the arguments, with its exit code.
-        fn diagnosed(&self, arguments: &[&str]) -> (Option<i32>, String) {
-            let diagnosed = self.run(&[&["doctor", NO_DEBUG], arguments].concat());
-            assert_eq!(
-                String::from_utf8(diagnosed.stderr).unwrap(),
-                "",
-                "{arguments:?}"
-            );
+        /// What the doctor printed with what this home's variables hand it, with its exit code.
+        fn diagnosed(&self) -> (Option<i32>, String) {
+            let diagnosed = self.run(&["doctor", NO_DEBUG]);
+            assert_eq!(String::from_utf8(diagnosed.stderr).unwrap(), "");
             (
                 diagnosed.status.code(),
                 String::from_utf8(diagnosed.stdout).unwrap(),
@@ -599,301 +478,30 @@ mod a_session_that_names_no_network {
                 String::from_utf8(diagnosed.stdout).unwrap(),
             )
         }
-
-        /// How the doctor's first line begins when it checked the network's file and passed it.
-        fn passed_configuration_of(&self, network: &str) -> String {
-            format!(
-                "config\tpass\t{}/{network}.toml has permissions 0600\n",
-                self.networks_directory().display()
-            )
-        }
     }
 
     #[test]
-    fn the_doctor_passes_and_says_that_no_network_is_here_yet_before_the_first_session_decision_16()
-    {
-        let home = Home::empty("doctor-first");
-
-        for arguments in [&[LOCAL][..], &[]] {
-            assert_eq!(
-                home.diagnosed(arguments),
-                (
-                    Some(0),
-                    String::from(
-                        "config\tpass\tno network is here yet: the first session that joins makes `local`\n"
-                    )
-                ),
-                "{arguments:?}"
-            );
-        }
-        assert!(!home.networks_directory().exists());
-    }
-
-    #[test]
-    fn the_doctor_fails_a_name_that_does_not_stand_and_names_the_networks_that_do_decision_16() {
-        let home = Home::empty("doctor-missing");
-        let missing = |network: &str| {
-            format!(
-                "config\tfail\tthere is no network {network} here: `estafette network create {network}` makes it, `estafette network join '<invitation>'` joins one"
-            )
-        };
-
-        let (code_of_none, of_none) = home.diagnosed(&["garden"]);
-        for network in ["work", "society"] {
-            home.create_network_told_by_its_card(network);
-        }
-        let (code_beside_two, beside_two) = home.diagnosed(&[LOCAL]);
-
-        assert_eq!(
-            (code_of_none, of_none.lines().next()),
-            (Some(FAILED_CHECK_CODE), Some(missing("garden").as_str()))
-        );
-        assert_eq!(
-            (code_beside_two, beside_two.lines().next()),
-            (
-                Some(FAILED_CHECK_CODE),
-                Some(format!("{}; networks here: society, work", missing(LOCAL)).as_str())
-            )
-        );
-    }
-
-    #[test]
-    fn the_doctor_fails_where_it_cannot_tell_whether_a_network_is_here_decision_16() {
-        let home = Home::empty("doctor-unlistable");
-        home.create_network_told_by_its_card("garden");
-        let networks = home.networks_directory();
-        fs::set_permissions(&networks, fs::Permissions::from_mode(UNLISTABLE_MODE)).unwrap();
-
-        let named = home.run(&["doctor", LOCAL, NO_DEBUG]);
-        let unnamed = home.run(&["doctor", NO_DEBUG]);
-
-        fs::set_permissions(
-            &networks,
-            fs::Permissions::from_mode(PRIVATE_DIRECTORY_MODE),
-        )
-        .unwrap();
-        let unlistable = format!("{}: Permission denied (os error 13)", networks.display());
-        assert_eq!(named.status.code(), Some(FAILED_CHECK_CODE), "{named:?}");
-        assert_eq!(
-            String::from_utf8(named.stdout).unwrap().lines().next(),
-            Some(
-                format!(
-                    "config\tfail\tthere is no network {LOCAL} here: `estafette network create {LOCAL}` makes it, `estafette network join '<invitation>'` joins one; {unlistable}"
-                )
-                .as_str()
-            )
-        );
-        assert_eq!(unnamed.status.code(), Some(FAILURE_CODE), "{unnamed:?}");
-        assert_eq!(
-            String::from_utf8(unnamed.stderr).unwrap(),
-            format!("{unlistable}\n")
-        );
-    }
-
-    #[test]
-    fn the_doctor_without_a_name_checks_the_network_a_session_without_one_serves_decision_16() {
-        let home = Home::empty("doctor-unnamed");
-
-        home.create_network_told_by_its_card("garden");
-        let (_, beside_none) = home.diagnosed(&[]);
-        home.create_network_told_by_its_card("work");
-        let of_several = home.run(&["doctor", NO_DEBUG]);
-        home.create_network_told_by_its_card(LOCAL);
-        let (_, beside_local) = home.diagnosed(&[]);
-
-        assert!(
-            beside_none.starts_with(&home.passed_configuration_of("garden")),
-            "{beside_none}"
-        );
-        assert_eq!(
-            (
-                of_several.status.code(),
-                String::from_utf8(of_several.stderr).unwrap().as_str(),
-                of_several.stdout.as_slice()
-            ),
-            (
-                Some(USAGE_ERROR_CODE),
-                "there are several networks here and none is named local: garden, work; name one, as in `estafette doctor garden`\n",
-                &[][..]
-            )
-        );
-        assert!(
-            beside_local.starts_with(&home.passed_configuration_of(LOCAL)),
-            "{beside_local}"
-        );
-    }
-
-    #[test]
-    fn on_a_machine_whose_networks_cannot_be_listed_is_told_of_their_directory_at_its_join_and_makes_none_decision_8()
+    fn reads_in_the_help_of_each_command_which_network_it_gets_the_program_keeps_no_identity_file_point_2()
      {
-        let home = Home::empty("unlistable");
-        home.create_network_told_by_its_card("garden");
-        let networks = home.networks_directory();
-        fs::set_permissions(&networks, fs::Permissions::from_mode(UNLISTABLE_MODE)).unwrap();
-
-        let refused = home.cause_told_at_a_join("no_network", &[]);
-
-        fs::set_permissions(
-            &networks,
-            fs::Permissions::from_mode(PRIVATE_DIRECTORY_MODE),
-        )
-        .unwrap();
-        assert_eq!(
-            refused,
-            format!("{}: Permission denied (os error 13)", networks.display())
-        );
-        assert!(!home.network_file(LOCAL).exists());
-    }
-
-    #[test]
-    fn whose_command_names_a_missing_network_makes_nothing_whatever_the_machine_has_decision_8() {
-        let networks_of_each_home: [&[&str]; 3] = [&[], &["society"], &["society", "work"]];
-        for (index, networks) in networks_of_each_home.into_iter().enumerate() {
-            let home = Home::empty(&format!("mistyped-{index}"));
-            for network in networks {
-                home.create_network_told_by_its_card(network);
-            }
-            for (missing, told) in [
-                (
-                    "societty",
-                    "there is no network societty here: `estafette network create societty` makes it, `estafette network join '<invitation>'` joins one",
-                ),
-                (
-                    LOCAL,
-                    "there is no network local here: `estafette network create local` makes it, `estafette network join '<invitation>'` joins one",
-                ),
-            ] {
-                assert_eq!(home.cause_told_at_a_join("no_network", &[missing]), told);
-                assert!(!home.network_file(missing).exists());
-                assert!(!home.owner_key_file(missing).exists());
-            }
-        }
-    }
-
-    #[test]
-    fn whose_network_names_an_owner_that_is_no_key_is_refused_with_the_field_at_fault() {
-        let home = Home::empty("owner-no-key");
-        home.create_network_told_by_its_card(LOCAL);
-        let mut config: toml::Table = fs::read_to_string(home.network_file(LOCAL))
-            .unwrap()
-            .parse()
-            .unwrap();
-        config["owner"] = NO_PUBLIC_KEY.into();
-        fs::write(home.network_file(LOCAL), config.to_string()).unwrap();
-
-        assert_eq!(
-            home.cause_told_at_a_join("no_network", &[]),
-            "the network configuration's owner is refused: the 32 bytes are not an Ed25519 public key"
-        );
-    }
-
-    #[test]
-    fn reads_in_the_help_of_mcp_which_network_it_gets_decision_8() {
         let home = Home::empty("help");
 
-        let help = home.run(&["mcp", "--help"]);
-
-        let words: Vec<String> = String::from_utf8(help.stdout)
-            .unwrap()
-            .split_whitespace()
-            .map(str::to_owned)
-            .collect();
-        let help = words.join(" ");
-        assert!(
-            help.contains("Usage: estafette mcp [OPTIONS] [NETWORK]"),
-            "{help}"
-        );
-        for told in [
-            "Serve one network to an agent over MCP, on standard input and output",
-            "The network to serve, which must exist. Without a name: `local`, else the only network here, else a new network `local`. With several and none named `local`, name one",
-        ] {
-            assert!(help.contains(told), "{told}: {help}");
-        }
-    }
-
-    #[test]
-    fn leaves_the_help_of_the_doctor_and_show_peers_to_say_which_network_they_look_into() {
-        let home = Home::empty("help-of-lookers");
-
-        for (command, told) in [
-            (
-                "doctor",
-                "The network to check, which must exist. Without a name: `local`, else the only network here. With several and none named `local`, name one. Where no network is here yet, `local` or no name passes and says so",
-            ),
-            (
-                "show-peers",
-                "The network to look into, which must exist. Without a name: `local`, else the only network here. With several and none named `local`, name one",
-            ),
+        for (command, usage) in [
+            ("mcp", "[OPTIONS]"),
+            ("doctor", "[OPTIONS]"),
+            ("show-peers", "[OPTIONS]"),
+            ("tail", "[OPTIONS]"),
+            ("test-send", "[OPTIONS] <NAME> <BODY>"),
         ] {
             let help = String::from_utf8(home.run(&[command, "--help"]).stdout).unwrap();
+            let words = help.split_whitespace().collect::<Vec<_>>().join(" ");
 
-            let words: Vec<&str> = help.split_whitespace().collect();
-            assert!(words.join(" ").contains(told), "{command}: {help}");
-        }
-    }
-
-    #[test]
-    fn that_starts_together_with_another_on_a_machine_with_no_network_shares_one_network_with_it_decision_9()
-     {
-        for round in 0..STARTS_TOGETHER {
-            let home = Home::empty(&format!("together-{round}"));
-            let mut sessions = ["first", "second"].map(|label| home.start_session(label, &[]));
-
-            let files_each_session_met = sessions.each_mut().map(|session| {
-                session.shake_hands();
-                fs::read(home.network_file(LOCAL)).unwrap()
-            });
-
-            let [first, second] = &files_each_session_met;
             assert!(
-                first == second,
-                "round {round}: the network's file changed after a session had read it"
+                words.contains(&format!("Usage: estafette {command} {usage} Options:"))
+                    || words.contains(&format!("Usage: estafette {command} {usage} Arguments:")),
+                "{command}: {help}"
             );
-            let told = sessions.each_ref().map(Session::standard_error);
-            assert!(
-                told == [LOCAL_CREATED, ""] || told == ["", LOCAL_CREATED],
-                "round {round}: exactly one session makes the network: {told:?}"
-            );
-            assert_eq!(
-                home.network_file_names(),
-                ["local.owner.key", "local.toml"],
-                "round {round}"
-            );
-            home.assert_owner_key_belongs_to(LOCAL);
+            assert!(words.contains(WHICH_NETWORK), "{command}: {help}");
         }
-    }
-    #[test]
-    fn after_a_start_that_ended_between_the_owner_key_and_the_file_completes_that_network_decision_9()
-     {
-        let home = Home::empty("left-owner-key");
-        home.create_network_told_by_its_card(LOCAL);
-        remove_scratch(&home.network_file(LOCAL)).unwrap();
-        let left_key = fs::read(home.owner_key_file(LOCAL)).unwrap();
-        let mut session = home.start_session("session", &[]);
-
-        session.shake_hands();
-
-        assert_eq!(session.standard_error(), LOCAL_CREATED);
-        assert!(
-            fs::read(home.owner_key_file(LOCAL)).unwrap() == left_key,
-            "the owner key left behind was replaced"
-        );
-        home.assert_owner_key_belongs_to(LOCAL);
-    }
-    #[test]
-    fn after_a_start_that_left_an_owner_key_its_user_cannot_read_is_refused_and_makes_no_network_decision_9()
-     {
-        let home = Home::empty("left-owner-key-closed");
-        home.create_network_told_by_its_card(LOCAL);
-        remove_scratch(&home.network_file(LOCAL)).unwrap();
-        let owner_key = home.owner_key_file(LOCAL);
-        fs::set_permissions(&owner_key, Permissions::from_mode(CLOSED_FILE_MODE)).unwrap();
-
-        assert_eq!(
-            home.cause_told_at_a_join("no_network", &[]),
-            format!("{}: Permission denied (os error 13)", owner_key.display())
-        );
-        assert!(!home.network_file(LOCAL).exists());
     }
 
     #[test]
@@ -1099,385 +707,6 @@ mod a_session_that_names_no_network {
         );
     }
 
-    /// Runs in a shell, over this binary, the one command of estafette the text quotes that starts with the words.
-    fn run_as_pasted(home: &Home, text: &str, words: &str) -> Output {
-        let quoted = text
-            .split('`')
-            .find(|quoted| quoted.starts_with(words))
-            .unwrap_or_else(|| panic!("no command {words} in: {text}"));
-        let mut shell = Command::new("/bin/sh");
-        shell
-            .args(["-c", &quoted.replacen("estafette", BINARY, 1)])
-            .env_clear()
-            .env("HOME", &home.root)
-            .env("XDG_RUNTIME_DIR", &home.root);
-        shell.output_within(COMMAND_ENDS_WITHIN).unwrap()
-    }
-
-    #[test]
-    fn given_a_cards_directory_of_its_own_names_the_doctor_run_that_finds_the_damaged_file() {
-        let home = Home::empty("own-cards");
-        let cards = home.root.join("ana's cards");
-        let mut session = home.start_session("session", &["--cards-dir", cards.to_str().unwrap()]);
-        session.shake_hands();
-        home.run(&[
-            "create-card",
-            LOCAL,
-            "ben",
-            "--cards-dir",
-            cards.to_str().unwrap(),
-        ]);
-        let key_file = cards.join("local/ben.key");
-        let card_file = cards.join("local/ben.yaml");
-        fs::rename(&key_file, home.root.join("ben.key")).unwrap();
-
-        let mut checks_named_by_the_refusal = |code: &str| {
-            let refused = session.call("join", &json!({"name": "ben"}));
-            assert_eq!(refused["code"], json!(code), "{refused}");
-            let message = refused["message"].as_str().unwrap();
-            let found = run_as_pasted(&home, message, "estafette doctor local --cards-dir ");
-            String::from_utf8(found.stdout).unwrap()
-        };
-
-        let keyless = checks_named_by_the_refusal("sidecar_invalid");
-        fs::write(&card_file, "handle: [unclosed").unwrap();
-        let damaged = checks_named_by_the_refusal("card_invalid");
-
-        assert!(
-            keyless.contains(&format!("sidecars\tfail\t{}: ", key_file.display())),
-            "{keyless}"
-        );
-        assert!(
-            damaged.contains(&format!("cards\tfail\t{} is ", card_file.display())),
-            "{damaged}"
-        );
-    }
-
-    /// Runs in a shell the one `chmod` the text quotes, which must succeed.
-    #[track_caller]
-    fn run_the_chmod_in(text: &str) {
-        let chmod = text
-            .split('`')
-            .find(|quoted| quoted.starts_with("chmod "))
-            .unwrap_or_else(|| panic!("no chmod in: {text}"));
-        let changed = Command::new("/bin/sh")
-            .args(["-c", chmod])
-            .output_within(COMMAND_ENDS_WITHIN)
-            .unwrap();
-        assert!(changed.status.success(), "{changed:?}");
-    }
-
-    #[test]
-    fn the_doctor_fails_a_network_s_file_that_others_can_read_with_the_command_after_which_it_passes()
-     {
-        let home = Home::empty("ana's file");
-        home.create_network_told_by_its_card(LOCAL);
-        fs::set_permissions(home.network_file(LOCAL), Permissions::from_mode(0o644)).unwrap();
-
-        let (_, failed) = home.diagnosed(&[]);
-        assert!(failed.starts_with("config\tfail\t"), "{failed}");
-        run_the_chmod_in(failed.lines().next().unwrap());
-
-        let (_, mended) = home.diagnosed(&[]);
-        assert!(
-            mended.starts_with(&home.passed_configuration_of(LOCAL)),
-            "{mended}"
-        );
-    }
-
-    /// How a session is given a cards directory of its own.
-    #[derive(Clone, Copy, Debug)]
-    enum CardsGiven {
-        ByFlag,
-        ByVariable,
-    }
-
-    impl CardsGiven {
-        const EVERY_WAY: [Self; 2] = [Self::ByFlag, Self::ByVariable];
-
-        /// Starts a session of the home that is given this way a cards directory whose name a shell takes only in quotes.
-        fn start_session(self, home: &mut Home) -> Session {
-            let cards = home.root.join("ana's cards").to_str().unwrap().to_owned();
-            let mut session = match self {
-                Self::ByFlag => home.start_session("session", &["--cards-dir", &cards]),
-                Self::ByVariable => {
-                    home.variables.push(("ESTAFETTE_CARDS_DIR", cards));
-                    home.start_session("session", &[])
-                }
-            };
-            session.shake_hands();
-            session
-        }
-    }
-
-    /// Makes a card of the name in the home's own cards directory and gives its public key.
-    #[track_caller]
-    fn make_card_among_ones_own(home: &Home, name: &str) -> PublicKey {
-        let cards = home.root.join("ana's cards");
-        let cards = cards.to_str().unwrap();
-        let made = home.run(&["create-card", LOCAL, name, "--cards-dir", cards]);
-        let printed = String::from_utf8(made.stdout).unwrap();
-        printed.trim_end().parse().unwrap()
-    }
-
-    #[test]
-    fn given_a_cards_directory_of_its_own_and_a_host_it_cannot_use_names_the_doctor_run_that_tells_why_and_finds_its_card()
-     {
-        for given in CardsGiven::EVERY_WAY {
-            let mut home = Home::empty("own-cards-unopened");
-            home.type_to_the_keeper(&["network", "create", LOCAL]);
-            let network_file = home.network_file(LOCAL);
-            let without_a_host = fs::read_to_string(&network_file).unwrap();
-            let with_an_unusable_host = without_a_host.replace(
-                "hosts = []",
-                &format!("[[hosts]]\nid = \"{NO_PUBLIC_KEY}\"\nrelay = \"{SILENT_RELAY}\""),
-            );
-            fs::write(&network_file, with_an_unusable_host).unwrap();
-            let mut session = given.start_session(&mut home);
-            make_card_among_ones_own(&home, "ben");
-
-            let refused = session.call("join", &json!({"name": "ben"}));
-
-            assert_eq!(refused["code"], json!("unreachable"), "{refused}");
-            let message = refused["message"].as_str().unwrap();
-            let found = run_as_pasted(&home, message, "estafette doctor ");
-            let checks = String::from_utf8(found.stdout).unwrap();
-            assert!(
-                checks.contains("cards\tpass\tcards valid: 1\n"),
-                "{given:?}: {checks}"
-            );
-            assert!(
-                checks.contains(&format!("relays\tfail\tknown host {NO_PUBLIC_KEY} ")),
-                "{given:?}: {checks}"
-            );
-        }
-    }
-
-    #[test]
-    fn whose_host_does_not_answer_names_on_standard_error_the_doctor_run_that_finds_its_card_and_that_host_told_at_a_refusal_decision_5()
-     {
-        let mut home = Home::empty("own-cards-rebind");
-        home.type_to_the_keeper(&["network", "create", LOCAL]);
-        home.add_host_nobody_runs(LOCAL);
-        let mut session = CardsGiven::ByFlag.start_session(&mut home);
-        session.take_a_new_card_as("ben");
-        let standard_error = session.standard_error.clone();
-        let told = || fs::read_to_string(&standard_error).unwrap();
-        session.call_until("peers", "line of a rebind", |_listed| {
-            told().contains("connecting anew: ")
-        });
-
-        let found = run_as_pasted(&home, &told(), "estafette doctor ");
-
-        let checks = String::from_utf8(found.stdout).unwrap();
-        assert!(checks.contains("cards\tpass\tcards valid: 1\n"), "{checks}");
-        assert!(
-            checks.contains(&format!("relays\tfail\t{SILENT_RELAY} does not answer")),
-            "{checks}"
-        );
-    }
-
-    #[test]
-    fn has_the_doctor_say_in_a_sentence_what_is_wrong_with_each_card() {
-        let home = Home::empty("card-faults");
-        home.type_to_the_keeper(&["network", "create", LOCAL]);
-        home.create_member(LOCAL, "sound");
-        let cards = home.root.join(CARDS_OF_LOCAL_FROM_HOME);
-        let file_of = |name: &str| cards.join(name);
-        for name in ["Bad.yaml", "closed.yaml", "damaged.yaml"] {
-            fs::write(file_of(name), "[]").unwrap();
-        }
-        fs::set_permissions(file_of("closed.yaml"), Permissions::from_mode(0o000)).unwrap();
-        let of_garden = fs::read_to_string(file_of("sound.yaml")).unwrap() + "network: garden\n";
-        fs::write(file_of("garden.yaml"), of_garden).unwrap();
-
-        let diagnosed = home.run(&["doctor", LOCAL, NO_DEBUG]);
-
-        let shown = |name: &str| file_of(name).display().to_string();
-        let faults = [
-            format!(
-                "{} is not a valid card name: a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters",
-                shown("Bad.yaml")
-            ),
-            format!(
-                "cannot read {}: Permission denied (os error 13)",
-                shown("closed.yaml")
-            ),
-            format!(
-                "{} is not a valid card: card must be exactly one YAML document holding a mapping",
-                shown("damaged.yaml")
-            ),
-            format!(
-                "{} is not usable here: names network garden, not this one",
-                shown("garden.yaml")
-            ),
-        ];
-        let told = String::from_utf8(diagnosed.stdout).unwrap();
-        assert_eq!(
-            told.lines().nth(1).unwrap(),
-            format!("cards\tfail\t{}", faults.join("; "))
-        );
-    }
-
-    #[test]
-    fn given_a_relative_cards_directory_names_a_command_that_works_from_elsewhere() {
-        let home = Home::empty("relative-cards");
-        home.type_to_the_keeper(&["network", "create", LOCAL]);
-        let cards = home.root.join("cards");
-        fs::create_dir(&cards).unwrap();
-        let cards = cards.canonicalize().unwrap();
-        let from_the_home = |arguments: &[&str]| {
-            home.command(arguments)
-                .current_dir(&home.root)
-                .output_within(COMMAND_ENDS_WITHIN)
-                .unwrap()
-        };
-        from_the_home(&["create-card", LOCAL, "operator", "--cards-dir", "cards"]);
-        let key_file = cards.join("local/operator.key");
-        fs::rename(&key_file, home.root.join("operator.key")).unwrap();
-
-        let refused = first_line_told(&from_the_home(&[
-            "test-send",
-            LOCAL,
-            "ben",
-            "hi",
-            "--cards-dir",
-            "cards",
-            NO_DEBUG,
-        ]));
-
-        assert!(
-            refused.contains(&format!(" --cards-dir '{}'`", cards.display())),
-            "{refused}"
-        );
-        fs::rename(
-            cards.join("local/operator.yaml"),
-            home.root.join("operator.yaml"),
-        )
-        .unwrap();
-        let made = run_as_pasted(&home, &refused, "estafette create-card ");
-        assert!(made.status.success(), "{made:?}");
-        assert!(key_file.exists());
-    }
-
-    #[test]
-    fn a_test_send_without_the_operator_s_key_file_goes_on_after_the_act_it_names() {
-        let home = Home::empty("operator-key");
-        home.type_to_the_keeper(&["network", "create", LOCAL]);
-        home.create_member(LOCAL, "operator");
-        let cards = home.root.join(CARDS_OF_LOCAL_FROM_HOME);
-        fs::remove_file(cards.join("operator.key")).unwrap();
-        let test_send = ["test-send", LOCAL, "ben", "hi", NO_DEBUG];
-
-        let refused = first_line_told(&home.run(&test_send));
-        fs::rename(cards.join("operator.yaml"), home.root.join("operator.yaml")).unwrap();
-        let made = run_as_pasted(&home, &refused, "estafette create-card ");
-        let sent = first_line_told(&home.run(&test_send));
-
-        assert_eq!(
-            refused,
-            format!(
-                "{}: the card's key file is missing: restore it from your backup, or move `{}` to another place and make the card anew with `estafette create-card local operator`, which the others then see as a new member",
-                cards.join("operator.key").display(),
-                cards.join("operator.yaml").display()
-            )
-        );
-        assert!(made.status.success(), "{made:?}");
-        assert!(
-            sent.starts_with("the message was not delivered: No present member has that name"),
-            "{sent}"
-        );
-    }
-
-    #[test]
-    fn a_test_send_names_the_operator_s_key_file_once_whatever_is_wrong_with_it() {
-        let home = Home::empty("operator-key-damaged");
-        home.type_to_the_keeper(&["network", "create", LOCAL]);
-        home.create_member(LOCAL, "operator");
-        let key_file = home
-            .root
-            .join(CARDS_OF_LOCAL_FROM_HOME)
-            .join("operator.key");
-        let key = fs::read_to_string(&key_file).unwrap();
-        fs::write(&key_file, format!("{key}zz")).unwrap();
-
-        let refused = first_line_told(&home.run(&["test-send", LOCAL, "ben", "hi", NO_DEBUG]));
-
-        assert_eq!(
-            refused,
-            format!(
-                "{}: the card's key file holds 64 or more hexadecimal characters, but not a key's 64 alone: leave in it the 64 characters of its key and nothing else, with at most one newline after them",
-                key_file.display()
-            )
-        );
-    }
-
-    #[test]
-    fn given_a_port_or_an_address_to_announce_without_a_host_is_told_so_at_its_join_and_makes_no_network_decision_6()
-     {
-        for (tag, networks, refusal) in [
-            ("flags-none", &[][..], flags_refused_without_a_network()),
-            (
-                "flags-only",
-                &["garden"],
-                flags_refused_without_a_host("garden"),
-            ),
-            (
-                "flags-local",
-                &["garden", LOCAL],
-                flags_refused_without_a_host(LOCAL),
-            ),
-        ] {
-            let home = Home::empty(tag);
-            for network in networks {
-                home.create_network_told_by_its_card(network);
-            }
-            home.make_base_directories();
-            let kept_before = home.paths_of_what_is_kept();
-            for flags in [
-                &["--udp-port", "4242"][..],
-                &["--announce", ANNOUNCED_ADDRESS],
-                &["--udp-port", "4242", "--announce", ANNOUNCED_ADDRESS],
-            ] {
-                assert_eq!(
-                    home.cause_told_at_a_join("unreachable", flags),
-                    refusal,
-                    "{tag} {flags:?}"
-                );
-                assert_eq!(home.paths_of_what_is_kept(), kept_before, "{tag} {flags:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn refused_a_port_on_an_empty_home_starts_with_it_once_the_commands_of_the_refusal_are_typed_decision_6()
-     {
-        let home = Home::empty("flags-advice");
-        let port = port_for_one_test().to_string();
-        let refusal = home.cause_told_at_a_join("unreachable", &["--udp-port", &port]);
-        let commands: Vec<&str> = refusal
-            .split('`')
-            .filter_map(|quoted| quoted.strip_prefix("estafette "))
-            .collect();
-        let host_line = line_of_a_host_nobody_runs();
-
-        for command in &commands {
-            let (words, is_given_a_host) = command
-                .strip_suffix(HOST_LINE_PLACEHOLDER)
-                .map_or((*command, false), |words| (words, true));
-            let typed: Vec<&str> = words
-                .split_whitespace()
-                .chain(is_given_a_host.then_some(host_line.as_str()))
-                .collect();
-            let ran = home.run(&typed);
-            assert!(ran.status.success(), "{command}: {ran:?}");
-        }
-
-        assert_eq!(commands.len(), 2, "{refusal}");
-        let mut session = home.start_session("session", &["--udp-port", &port]);
-        session.shake_hands();
-    }
-
     #[test]
     fn joins_with_new_by_a_card_whose_key_no_other_machine_has_decision_10() {
         let public_keys = ["first-key", "second-key"].map(|tag| {
@@ -1489,19 +718,5 @@ mod a_session_that_names_no_network {
 
         let [first, second] = public_keys;
         assert_ne!(first, second);
-    }
-
-    #[test]
-    fn makes_a_network_whose_secret_no_other_machine_has_decision_8() {
-        let [first, second] = ["first-secret", "second-secret"].map(|tag| {
-            let home = Home::empty(tag);
-            let mut session = home.start_session("session", &[]);
-            session.shake_hands();
-            NetworkConfig::load(&home.network_file(LOCAL))
-                .unwrap()
-                .secret
-        });
-
-        assert!(first != second, "two machines made the same secret");
     }
 }

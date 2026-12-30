@@ -25,7 +25,7 @@ use estafette_trace::{MEMBER_KEY_PREFIX, Variable};
 
 const KEY_VARIABLE: &str = Variable::MemberKey.name();
 /// What the start says of a variable that holds something else than a key.
-const NO_KEY_REFUSAL: &str = "`ESTAFETTE_KEY` holds no key: `estafette-key-1:` and 64 hexadecimal digits are wanted, as `estafette make-key` prints them. A public key, as `estafette list-cards` prints it, is no key to join with.\n";
+const NO_KEY_REFUSAL: &str = "`ESTAFETTE_KEY` holds no key: `estafette-key-1:` and 64 hexadecimal digits are wanted, as `estafette make-key` prints them. A public key, as `estafette-keeper list` prints it, is no key to join with.\n";
 /// What a session is told whose handed key another session here lives by.
 const HANDED_KEY_IN_USE: &str = "Another running session here has the key that this one was handed, so another name does not help. Do not end it yourself: tell your user, and if you are to be somebody else, ask to be started with `env -u ESTAFETTE_KEY` before the command. A session that died has already freed its key.";
 
@@ -196,21 +196,6 @@ fn does_not_join_in_a_runtime_directory_where_no_lock_can_be_made_with_card_file
             told_of_no_lock_at(&trial)
         );
     }
-}
-
-#[test]
-fn looks_for_no_card_of_the_others_where_a_session_with_card_files_would_say_that_it_can_list_none()
-{
-    let home = Home::with_a_network_and_no_card("key-unlisted")
-        .with_the_key_variable_at(&handed_text_of(&SecretKey::generate()));
-    let cards = home.root.join(CARDS_OF_LOCAL_FROM_HOME);
-    let home = home.with_mode(cards, UNLISTABLE_MODE);
-    let mut session = home.start_session("session", &[]);
-    session.shake_hands();
-
-    session.join_as("anna");
-
-    assert_eq!(told_beside_the_usual_line(&session.standard_error()), "");
 }
 
 #[test]
@@ -614,31 +599,13 @@ fn is_told_by_the_doctor_of_no_card_where_a_damaged_one_stands_and_none_can_be_w
         .with_unwritable(cards)
         .with_the_key_variable_at(&handed_text_of(&SecretKey::generate()));
 
-    let (_, report) = home.diagnosed(&[]);
-
-    assert_eq!(checks_of(&report), ["config", "key", "relays"], "{report}");
-}
-
-#[test]
-fn is_told_by_the_doctor_with_the_words_of_join_that_it_meets_nobody_where_no_host_is_named() {
-    let home = Home::with_a_network_and_no_card("key-hostless")
-        .with_the_key_variable_at(&handed_text_of(&SecretKey::generate()));
-    let mut session = home.start_session("session", &[]);
-    session.shake_hands();
-    let joined = session.call("join", &json!({"name": "anna"}));
-    let said_by_join = joined["note"]
-        .as_str()
-        .unwrap()
-        .strip_suffix(". Nothing takes up your messages here: read `inbox` whenever you pause.")
-        .unwrap();
-
-    let (code, report) = home.diagnosed(&[]);
+    let (_, report) = home.diagnosed_beside_the_keeper();
 
     assert_eq!(
-        line_on(&report, "relays"),
-        Some(format!("relays\tfail\t{said_by_join}").as_str())
+        checks_of(&report),
+        ["network", "key", "relays", "peers"],
+        "{report}"
     );
-    assert_eq!(code, Some(FAILED_CHECK_CODE), "{report}");
 }
 
 #[test]
@@ -647,11 +614,11 @@ fn is_told_by_the_doctor_which_relay_does_not_answer_where_an_invitation_names_a
         .handed(&line_of(&invitation()))
         .with_the_key_variable_at(&handed_text_of(&SecretKey::generate()));
 
-    let (_, report) = home.diagnosed(&[]);
+    let (_, report) = home.diagnosed();
 
     assert_eq!(
         checks_of(&report),
-        ["config", "key", "relays", "peers"],
+        ["network", "key", "relays", "peers"],
         "{report}"
     );
     assert!(
@@ -663,24 +630,11 @@ fn is_told_by_the_doctor_which_relay_does_not_answer_where_an_invitation_names_a
 }
 
 #[test]
-fn is_told_by_the_doctor_of_no_peers_where_no_host_is_named_though_a_session_with_card_files_is_here()
- {
-    let home = Home::with_a_network_and_no_card("key-alone");
-    let mut ben = home.start_session_beside_the_keeper("ben", &[]);
-    ben.take_part_as("ben");
-    let home = home.with_the_key_variable_at(&handed_text_of(&SecretKey::generate()));
-
-    let (_, report) = home.diagnosed(&[]);
-
-    assert_eq!(checks_of(&report), ["config", "key", "relays"], "{report}");
-}
-
-#[test]
 fn has_the_doctor_fail_anything_else_than_a_key_in_the_words_of_the_start() {
     let key = handed_text_of(&SecretKey::generate());
     let (all_but_one, _) = key.split_at(key.len() - 1);
     let public_key = render_public_key(&SecretKey::generate().public());
-    let home = Home::empty("key-doctor-none");
+    let home = Home::with_a_network_and_no_card("key-doctor-none");
     for (case, text) in [&public_key, all_but_one, "anna", &line_of(&invitation())]
         .map(OsStr::new)
         .into_iter()
@@ -688,7 +642,7 @@ fn has_the_doctor_fail_anything_else_than_a_key_in_the_words_of_the_start() {
         .enumerate()
     {
         let diagnosed = home
-            .command(&["doctor", NO_DEBUG])
+            .command_beside_the_keeper("doctor", &[NO_DEBUG])
             .env(KEY_VARIABLE, text)
             .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
@@ -701,29 +655,27 @@ fn has_the_doctor_fail_anything_else_than_a_key_in_the_words_of_the_start() {
         );
         assert_eq!(diagnosed.stderr, b"", "text {case}");
         assert_eq!(
-            report,
-            format!(
-                "config\tpass\tno network is here yet: the first session that joins makes `local`\nkey\tfail\t{NO_KEY_REFUSAL}"
-            ),
+            line_on(&report, "key"),
+            Some(format!("key\tfail\t{}", NO_KEY_REFUSAL.trim_end()).as_str()),
             "text {case}"
         );
     }
 }
 
 #[test]
-fn has_the_doctor_say_of_relays_and_peers_what_it_says_with_card_files_where_the_variable_holds_no_key()
+fn has_the_doctor_say_of_relays_and_peers_what_it_says_of_a_kept_member_where_the_variable_holds_no_key()
  {
     let home = Home::with_a_network_and_no_card("key-doctor-on");
     let mut ben = home.start_session_beside_the_keeper("ben", &[]);
     ben.take_part_as("ben");
-    let (_, unset) = home.diagnosed(&[]);
+    let (_, unset) = home.diagnosed_beside_the_keeper();
     let home = home.with_the_key_variable_at("anna");
 
-    let (_, report) = home.diagnosed(&[]);
+    let (_, report) = home.diagnosed_beside_the_keeper();
 
     assert_eq!(
         checks_of(&report),
-        ["config", "key", "relays", "peers"],
+        ["network", "key", "relays", "peers"],
         "{report}"
     );
     assert_eq!(
@@ -745,16 +697,16 @@ fn invitation_to_a_host_at(relay: &str) -> Invitation {
 }
 
 #[test]
-fn has_the_doctor_say_of_a_named_host_what_it_says_with_card_files_where_the_variable_holds_no_key()
-{
+fn has_the_doctor_say_of_a_named_host_what_it_says_of_a_kept_member_where_the_variable_holds_no_key()
+ {
     let never_answering = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let silent_relay = format!("https://{}/", never_answering.local_addr().unwrap());
     let home =
         Home::empty("key-none-hosted").handed(&line_of(&invitation_to_a_host_at(&silent_relay)));
-    let (_, unset) = home.diagnosed(&[]);
+    let (_, unset) = home.diagnosed();
     let home = home.with_the_key_variable_at("anna");
 
-    let (_, report) = home.diagnosed(&[]);
+    let (_, report) = home.diagnosed();
 
     let relays = line_on(&report, "relays");
     assert_eq!(relays, line_on(&unset, "relays"));
@@ -765,37 +717,19 @@ fn has_the_doctor_say_of_a_named_host_what_it_says_with_card_files_where_the_var
 }
 
 #[test]
-fn is_told_by_the_doctor_of_its_key_and_that_it_meets_nobody_before_any_network_is_here() {
-    let key = SecretKey::generate();
-    let home = Home::empty("key-doctor-first").with_the_key_variable_at(&handed_text_of(&key));
-
-    let (code, report) = home.diagnosed(&[]);
-
-    assert_eq!(
-        report,
-        format!(
-            "config\tpass\tno network is here yet: the first session that joins makes `local`\nkey\tpass\ta session started here is handed its key by `ESTAFETTE_KEY`; its public key is {}\nrelays\tfail\tthis network names no host, and a session that was handed its key meets others through a host. To meet them, a person joins their network by its invitation, or gives this one a host; once a host is added, every session of this network must be started again\n",
-            render_public_key(&key.public())
-        )
-    );
-    assert_eq!(code, Some(FAILED_CHECK_CODE));
-    assert!(!home.networks_directory().exists());
-}
-
-#[test]
 fn is_told_by_the_doctor_that_no_key_was_handed_in_where_the_variable_holds_nothing_or_blanks_and_else_what_it_says_where_it_is_not_set()
  {
     for text in NO_KEY_HANDED {
         let home = Home::with_a_network_and_no_card("key-doctor-empty");
-        let (code_unset, unset) = home.diagnosed(&[]);
+        let (code_unset, unset) = home.diagnosed_beside_the_keeper();
         let home = home.with_the_key_variable_at(text);
 
-        let (code, report) = home.diagnosed(&[]);
+        let (code, report) = home.diagnosed_beside_the_keeper();
 
         assert_eq!(line_on(&report, "key"), Some(NO_KEY_HANDED_IN), "{text:?}");
         assert_eq!(
             checks_of(&report),
-            ["config", "key", "cards", "sidecars", "relays", "peers"],
+            ["network", "key", "relays", "peers"],
             "{text:?}"
         );
         assert_eq!(
@@ -804,25 +738,6 @@ fn is_told_by_the_doctor_that_no_key_was_handed_in_where_the_variable_holds_noth
             "{text:?}"
         );
         assert_eq!(code, code_unset, "{text:?}");
-    }
-}
-
-#[test]
-fn is_told_by_the_doctor_that_no_key_was_handed_in_before_any_network_is_here_and_fails_nothing_by_it()
- {
-    for text in NO_KEY_HANDED {
-        let home = Home::empty("key-doctor-first-empty").with_the_key_variable_at(text);
-
-        let (code, report) = home.diagnosed(&[]);
-
-        assert_eq!(
-            report,
-            format!(
-                "config\tpass\tno network is here yet: the first session that joins makes `local`\n{NO_KEY_HANDED_IN}\n"
-            ),
-            "{text:?}"
-        );
-        assert_eq!(code, Some(0), "{text:?}");
     }
 }
 

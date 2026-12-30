@@ -1,4 +1,4 @@
-//! A session handed its network, and neither a key nor a keeper, where the disk keeps no file of that network, point 3 of the specification "estafette keeps no file of who anybody is", through the shipped binary.
+//! A session handed its network, and neither a key nor a keeper, point 3 of the specification "estafette keeps no file of who anybody is", through the shipped binary.
 
 use super::handed_an_invitation::{invitation, line_of};
 use super::handed_its_key::line_on;
@@ -7,16 +7,14 @@ use crate::no_key_handed::NO_KEY_HANDED;
 use crate::runtime_directory_without_locks::runtime_directory_without_locks_in;
 
 /// What a session of the network `handed`, whose host nobody runs, is told as it joins.
-const NOTE_OF_ITS_JOIN: &str = "no host of this network answers this session, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; `estafette doctor handed` in a shell tells more. Nothing takes up your messages here: read `inbox` whenever you pause. You will be another member after a restart.";
+const NOTE_OF_ITS_JOIN: &str = "no host of this network answers this session, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; `estafette doctor` in a shell tells more. Nothing takes up your messages here: read `inbox` whenever you pause. You will be another member after a restart.";
 /// What each later list of the session says, whose messages no client takes up.
 const NOTE_OF_A_LIST: &str =
     "Nothing takes up your messages here: read `inbox` whenever you pause.";
 
-/// A home whose user may not write where the network's file belongs, with the invitation in the environment.
+/// A home with the invitation in the environment.
 pub fn home_that_keeps_no_network(tag: &str) -> Home {
-    let home = Home::empty(tag);
-    let config = home.root.join(".config");
-    home.with_unwritable(config).handed(&line_of(&invitation()))
+    Home::empty(tag).handed(&line_of(&invitation()))
 }
 
 #[test]

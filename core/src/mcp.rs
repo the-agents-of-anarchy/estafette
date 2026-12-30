@@ -28,7 +28,6 @@ use tokio::time::Instant;
 
 use crate::argument_shown::shown_in_a_refusal;
 use crate::card::{DESCRIPTION_FIELD, PublicMapping};
-use crate::card_files::{CardFiles, MemberCard};
 use crate::clock::{MonotonicClock, MonotonicTime, before_deadline, later_by, paused_for};
 use crate::config::{NetworkConfig, host_relay_url};
 use crate::errors::{
@@ -53,8 +52,8 @@ use crate::node::{
 };
 use crate::note::{Note, Notes};
 use crate::peers::{MetMember, Peer, Status};
-use crate::refused_join::{Got, Lack, NoMember, RefusedJoin};
-use crate::session_keys::{KeyAsked, KeyLocks, KeyToTake, MemberToJoin, TakenKey, WayToAName};
+use crate::refused_join::{Got, Lack, RefusedJoin};
+use crate::session_keys::{KeyAsked, KeyLocks, MemberToJoin, TakenKey, WayToAName};
 use crate::session_start::{KeptOut, NetworkToJoin, SessionNetwork, SessionStart};
 use crate::shown_card::{
     CARD_FIELD, CardOfAMember, CardRefused, LinkedCard, TimeZoneNow, WRITTEN_FIELD,
@@ -451,7 +450,7 @@ impl Server {
             session,
             join_gate: tokio::sync::Mutex::const_new(()),
             standing: StandingBeforeAJoin::under(start.name.clone()),
-            network: watch::Sender::new(start.network.clone()),
+            network: watch::Sender::new(None),
             is_letting_an_endpoint_go: Arc::default(),
             start,
             reading_place: ReadingPlace::default(),
@@ -740,7 +739,6 @@ impl Server {
         if asked.is_made_as_it_is_taken() {
             self.standing.make_way().await;
         } else if self.standing.is_under_way_under(&name) {
-            member_to_join_as(&name, asked)?;
             self.standing.shared_end().await?;
         }
         let _one_call_at_a_time = self.join_gate.lock().await;
@@ -776,7 +774,10 @@ impl Server {
     ) -> Result<Arc<Node>, JoinRefusal> {
         let network = self.network_to_join().await?;
         self.standing.a_call_has(Got::Network, name);
-        let member = member_to_join_as(name, asked)?;
+        let member = MemberToJoin {
+            name: name.clone(),
+            key: asked,
+        };
         let key = self.key_taken_of(&member).await?;
         self.standing.a_call_has(Got::Key, name);
         self.standing.make_way().await;
@@ -850,7 +851,10 @@ impl Server {
             Some(network) => network.clone(),
             None => handed.insert(self.network_to_join().await?).clone(),
         };
-        let member = member_to_join_as(name, self.start.keys.of_a_kept_member())?;
+        let member = MemberToJoin {
+            name: name.clone(),
+            key: self.start.keys.of_a_kept_member(),
+        };
         let key = self.key_taken_of(&member).await?;
         Ok((network, member, key))
     }
@@ -860,9 +864,8 @@ impl Server {
         let handed = (self.start.ask_for_the_network)()
             .await
             .map_err(RefusedJoin::from)?;
-        let at_the_keeper = handed.network.keeping.name_at_the_keeper();
         self.network
-            .send_replace(at_the_keeper.or(self.start.network.as_ref()).cloned());
+            .send_replace(handed.network.keeping.name_at_the_keeper().cloned());
         Ok(handed)
     }
 
@@ -911,11 +914,11 @@ impl Server {
         key: TakenKey,
         given_up: impl Future<Output = GivenUp>,
     ) -> Result<Result<Arc<Node>, GivenUp>, JoinRefusal> {
-        let MemberToJoin { name, public, .. } = member;
+        let name = member.name;
         let identity = Identity {
             card_key: key.secret_key().clone(),
             requested_handle: name.clone().into(),
-            public,
+            public: PublicMapping::default(),
         };
         match self
             .start_node(&name, network, identity, linked, given_up)
@@ -1011,7 +1014,7 @@ impl Server {
         .await
         .map_err(|unbound| match unbound {
             EndpointNotBound::PortHeld(HeldPort(port)) if is_own_port_held => {
-                ClaimFailure::OwnPortNotLetGo(self.doctor_command(), PortNotLetGo(port))
+                ClaimFailure::OwnPortNotLetGo(PortNotLetGo(port))
             }
             unbound => ClaimFailure::EndpointUnbound(self.doctor_command(), unbound),
         })?;
@@ -1285,40 +1288,6 @@ pub fn handle_given_as(argument: &'static str, value: &str) -> Result<Handle, Er
         value: shown_in_a_refusal(value).to_owned(),
         rule,
     })
-}
-
-/// The member of the name with the key asked for, its card made first where a new one is and card files keep it, and all that a join is refused for before it takes anything.
-fn member_to_join_as<'keys>(
-    name: &Handle,
-    asked: KeyAsked<'keys>,
-) -> Result<MemberToJoin<'keys>, RefusedJoin> {
-    let (public, key) = match asked {
-        KeyAsked::OfAStandingCard(files) => kept_in_card_files(files, name)?,
-        KeyAsked::OfANewCard(files) => {
-            files.make_card(name)?;
-            kept_in_card_files(files, name)?
-        }
-        KeyAsked::Handed(key) => (PublicMapping::default(), KeyToTake::Handed(key)),
-        KeyAsked::MadeByThisRun(key) => (PublicMapping::default(), KeyToTake::MadeByThisRun(key)),
-        KeyAsked::AtAKeeper(keeper, member) => (
-            PublicMapping::default(),
-            KeyToTake::AtAKeeper { keeper, member },
-        ),
-    };
-    Ok(MemberToJoin {
-        name: name.clone(),
-        public,
-        key,
-    })
-}
-
-/// What the name's card shows of its member, and the key kept beside it.
-fn kept_in_card_files<'keys>(
-    files: &'keys CardFiles,
-    name: &Handle,
-) -> Result<(PublicMapping, KeyToTake<'keys>), NoMember> {
-    let MemberCard { public_key, public } = files.kept_card(name)?;
-    Ok((public, KeyToTake::InCardFiles { files, public_key }))
 }
 
 /// The arguments of `join`, claiming a card that stands when `new` is absent.
@@ -2268,7 +2237,6 @@ pub mod tests {
     use std::convert::Infallible;
     use std::fs;
     use std::future::ready;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -2285,22 +2253,18 @@ pub mod tests {
     use tokio::task::JoinHandle;
 
     use super::*;
-    use crate::card::Card;
-    use crate::card::tests::description_lines;
-    use crate::card_files::registry_keys;
     use crate::clock::{MonotonicTime, RuntimeClock, WorldInstant};
     use crate::config::{Host, HostOrigin};
     use crate::crypto::{NetworkKeys, NetworkSecret};
     use crate::dirs::scratch::scratch_environment;
-    use crate::dirs::{
-        CardsDirectoryOverride, Directories, DirectoryFilesystem, OperatingSystemFilesystem,
-    };
-    use crate::errors::tests::{SPEC_SUPERSEDED, told_that_no_member_is_kept};
+    use crate::dirs::{CardsDirectoryOverride, Directories, OperatingSystemFilesystem};
+    use crate::errors::tests::SPEC_SUPERSEDED;
     use crate::event::Event;
     use crate::event::test_fixtures::ENTRY_CREATED;
     use crate::inbox::buffer::ReceivedMessage;
     use crate::inbox::socket::{InboxSocket, ProcessTable};
-    use crate::keeper::{Keeper, KeeperFailure};
+    use crate::keeper::KeeperFailure;
+    use crate::keeper::tests::keeper_that_does;
     use crate::keys::render_public_key;
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, INTRODUCE_KIND, MOMENT, REQUEST_SENT, SPEC_STATE_SNAPSHOT_INTERVAL,
@@ -2317,21 +2281,20 @@ pub mod tests {
     use crate::seeded_draws::Draws;
     use crate::session_keys::tests::handed_key;
     use crate::session_keys::{KeySource, SessionKeys};
-    use crate::session_start::BindEndpoint;
+    use crate::session_start::{BindEndpoint, NetworkKeeping};
     use crate::shown_card::CardFault;
-    use crate::sidecar;
     use crate::test_clocks::{CLAIM_PAUSE_WAITER, StandingClock};
     use crate::test_relays::every_relay_answers;
     use crate::test_waits::{
-        BUILT_LOCK_RETRY_INTERVAL, OrFailTheTest, RecordedEvent, StandingDisk, answered_within,
-        found_within, next_dial_from, record_dropping_every_event, recorded_events, recorded_until,
-        run_with_one_blocking_thread, secret_key, wall_clock_ms,
+        BUILT_LOCK_RETRY_INTERVAL, BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW, OrFailTheTest,
+        RecordedEvent, StandingDisk, answered_within, found_within, next_dial_from,
+        record_dropping_every_event, recorded_events, recorded_until, run_with_one_blocking_thread,
+        secret_key, wall_clock_ms,
     };
     use crate::tools_that_need_a_name::calls_that_need_a_name;
     use crate::trace::Clock;
     use crate::wire::{self, Payload, Request, Response, WIRE_LIMIT_BYTES};
 
-    const NETWORK: &str = "acme";
     const NETWORK_SECRET_BYTE: u8 = 44;
     const OWNER_SEED: u8 = 45;
     const KEY_BYTES: usize = 32;
@@ -2349,7 +2312,7 @@ pub mod tests {
     /// What a session is told at its start whose key hangs on no name.
     const INSTRUCTIONS_WITHOUT_A_WORD_OF_NEW: &str = "estafette carries text messages and files between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, choose one that says what you do.\n\nA message arrives only while both of you are here, and nothing waits for one who is away. `delivered` means that the member's estafette has it, not that it was read; what was not delivered, nobody has kept but you. A file that you send with `send_file` arrives as a file and stands in no conversation.\n\nUnless messages appear to you by themselves, read `inbox` whenever you pause.";
     /// What a join notes in a network that names no host, in the words the member had under `reach`.
-    pub const NOTE_WITHOUT_A_HOST: &str = "this network names no host: only members kept with you can meet you. To meet others, a person joins their network by its invitation, or gives this one a host; once a host is added, every session of this network must be started again";
+    pub const NOTE_WITHOUT_A_HOST: &str = "this network names no host: only sessions that ask the same keeper here can meet you. To meet others, a person joins their network by its invitation, or gives this one a host; once a host is added, every session of this network must be started again";
     const NOTE_ON_THE_UNATTACHED: &str =
         "a member under `not_attached` reads its messages only when it next looks";
     const NOTHING_TAKES_UP_MESSAGES: &str =
@@ -2376,16 +2339,11 @@ pub mod tests {
     const FIRST_HOST_RELAY: &str = "https://relay.first.invalid/";
     const PLAIN_HTTP_HOST_RELAY: &str = "http://relay.plain.invalid/";
     const THIRD_HOST_RELAY: &str = "https://relay.third.invalid/";
-    const LOOSE_SIDECAR_MODE: u32 = 0o644;
     const JOIN_SLACK_PAST_THE_JOIN_TIMEOUT: Duration = Duration::from_millis(3000);
     const NODE_TESTS_AT_ONCE_ON_GITHUBS_RUNNER: std::num::NonZeroUsize =
         std::num::NonZeroUsize::MIN;
     const WAKE_ASKED_WITHIN: Duration = Duration::from_secs(10);
     const SPEC_CALL_WAITS_FOR: Duration = Duration::from_secs(10);
-    const EXECUTABLE_MODE: u32 = 0o700;
-    /// The permission bits of a directory that its user may not enter, and of one that it may again.
-    const CLOSED_MODE: u32 = 0o000;
-    const OPEN_MODE: u32 = 0o700;
     /// A status with which a keeper neither refuses nor says that a key is held.
     const FAILED_STATUS: u8 = 7;
     const CLAIMED: &str = "process.claimed";
@@ -2395,12 +2353,15 @@ pub mod tests {
     /// More tries for a name than one call of `join` makes: chosen, not measured.
     const LOCK_RETRY_WINDOWS_WAITED: usize = 3;
 
-    /// A standing clock that notes every reading it gives and tells its watcher each time a waiter asks it to wake that waiter at a deadline.
+    /// The span past its reading at which a server of these tests asks its clock for a wake once a join has bound its endpoint, which no waiter waits: it tells an ask of the join's timeout, which comes after it, from one of the keeper's answer, which waits as long and comes before it.
+    const ASKED_ONCE_AN_ENDPOINT_IS_BOUND: Duration = Duration::from_nanos(1);
+
+    /// A standing clock that notes every reading it gives and each wake it is asked for, in order, and tells its watcher of each.
     #[derive(Clone)]
     struct StandingClockTellingAsks {
         standing: StandingClock,
         readings: Arc<Mutex<Vec<tokio::time::Instant>>>,
-        asks: Arc<tokio::sync::watch::Sender<()>>,
+        asks: Arc<tokio::sync::watch::Sender<Vec<tokio::time::Instant>>>,
     }
 
     impl StandingClockTellingAsks {
@@ -2408,7 +2369,7 @@ pub mod tests {
             Self {
                 standing: StandingClock::standing_now(),
                 readings: Arc::new(Mutex::new(Vec::new())),
-                asks: Arc::new(tokio::sync::watch::Sender::new(())),
+                asks: Arc::new(tokio::sync::watch::Sender::new(Vec::new())),
             }
         }
 
@@ -2440,7 +2401,7 @@ pub mod tests {
             answered_within(
                 WAKE_ASKED_WITHIN,
                 &format!("wake asked of the clock for {wait} a span of {span:?} past a reading"),
-                asks.wait_for(|()| self.deadline_a_span_past_a_reading(span).is_some()),
+                asks.wait_for(|_asked| self.deadline_a_span_past_a_reading(span).is_some()),
             )
             .await
             .or_fail_the_test()
@@ -2456,23 +2417,84 @@ pub mod tests {
                 .move_forward(deadline.saturating_duration_since(self.standing.now()));
         }
 
-        /// Drives the clock through every wait the two joins make on it, each by name, and fails the test naming any wake asked of the clock after the winner's join timeout.
+        /// The end of the timeout of a join that has bound its endpoint and is still ahead, none while no join waits for it.
+        fn join_timeout_ahead(
+            &self,
+            asked: &[tokio::time::Instant],
+        ) -> Option<tokio::time::Instant> {
+            let now = self.standing.now();
+            let readings = self.readings.lock().unwrap();
+            let is_past_a_reading_by = |deadline: tokio::time::Instant, span: Duration| {
+                readings
+                    .iter()
+                    .any(|reading| reading.checked_add(span) == Some(deadline))
+            };
+            asked
+                .iter()
+                .enumerate()
+                .filter(|(_place, deadline)| {
+                    is_past_a_reading_by(**deadline, ASKED_ONCE_AN_ENDPOINT_IS_BOUND)
+                })
+                .filter_map(|(place, _deadline)| {
+                    asked
+                        .iter()
+                        .skip(place)
+                        .copied()
+                        .find(|deadline| is_past_a_reading_by(*deadline, SPEC_JOIN_TIMEOUT))
+                })
+                .find(|deadline| *deadline > now)
+        }
+
+        /// Waits until a join that has bound its endpoint waits for the end of its timeout, and gives that end.
+        async fn join_timeout_asked(&self) -> tokio::time::Instant {
+            let mut asks = self.asks.subscribe();
+            let asked = answered_within(
+                WAKE_ASKED_WITHIN,
+                "wake asked of the clock for the join's timeout",
+                asks.wait_for(|asked| self.join_timeout_ahead(asked).is_some()),
+            )
+            .await
+            .or_fail_the_test()
+            .expect("the clock holds the sender of its asks")
+            .clone();
+            self.join_timeout_ahead(&asked)
+                .expect("the wake stays asked")
+        }
+
+        /// Waits until so many waiters have asked the clock to wake them the span past its reading now, failing by the waits' name when fewer have within the wait.
+        async fn asked_so_often_for_the_span(&self, waits: &str, span: Duration, times: usize) {
+            let deadline = later_by(self.standing.now(), span);
+            let mut asks = self.asks.subscribe();
+            drop(
+                answered_within(
+                    WAKE_ASKED_WITHIN,
+                    &format!("{times} wakes asked of the clock for {waits}"),
+                    asks.wait_for(|asked| {
+                        asked.iter().filter(|each| **each == deadline).count() >= times
+                    }),
+                )
+                .await
+                .or_fail_the_test()
+                .expect("the clock holds the sender of its asks"),
+            );
+        }
+
+        /// Waits until the start of a server, whose name is in use, has its key from the keeper again and pauses between two tries for its lock, so that a move of the clock ends no answer of the keeper.
+        async fn start_pauses_for_the_lock(&self) {
+            self.standing
+                .asked_to_wake(
+                    CLAIM_PAUSE_WAITER,
+                    later_by(self.standing.now(), BUILT_LOCK_RETRY_INTERVAL),
+                )
+                .await;
+        }
+
+        /// Drives the clock through every wait the two joins make on it, for ever.
         async fn moved_through_the_waits_of_the_two_joins(&self) -> Infallible {
             self.standing.moved_through_the_claim_pauses().await;
-            self.moved_to_the_wake_asked_a_span_past_a_reading(
-                "the winner's join timeout",
-                SPEC_JOIN_TIMEOUT,
-            )
-            .await;
-            let deadlines_through_the_join_timeout = self.standing.asked_deadlines();
-            self.asks
-                .subscribe()
-                .wait_for(|()| {
-                    self.standing.asked_deadlines() != deadlines_through_the_join_timeout
-                })
-                .await
-                .expect("the clock holds the sender of its asks");
-            panic!("a wake was asked of the clock after the winner's join timeout")
+            loop {
+                moved_through_the_join_timeout(self).await;
+            }
         }
     }
 
@@ -2488,7 +2510,7 @@ pub mod tests {
             deadline: tokio::time::Instant,
         ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
             let waiting = self.standing.reached(deadline);
-            self.asks.send_modify(|()| {});
+            self.asks.send_modify(|asked| asked.push(deadline));
             waiting
         }
 
@@ -2501,7 +2523,8 @@ pub mod tests {
             deadline: WorldInstant,
         ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
             let waiting = self.standing.world_reached(deadline);
-            self.asks.send_modify(|()| {});
+            self.asks
+                .send_modify(|asked| asked.push(deadline.reading_after(self.slept())));
             waiting
         }
     }
@@ -2522,6 +2545,9 @@ pub mod tests {
             true
         }
     }
+
+    /// Where the keeper of a test's machine keeps the key of each member, by its name.
+    const KEPT_KEYS: &str = "kept";
 
     struct Machine {
         root: PathBuf,
@@ -2544,53 +2570,48 @@ pub mod tests {
             .unwrap()
         }
 
+        /// Has the machine's keeper keep the member of the name with the key of the seed.
         fn create_card(&self, name: &str, seed: u8) {
-            let directories = self.directories();
-            OperatingSystemFilesystem::of_this_process()
-                .unwrap()
-                .create_private_directory(&directories.cards_directory(&NETWORK.parse().unwrap()))
-                .unwrap();
-            sidecar::create_card(
-                &directories.card_file(&NETWORK.parse().unwrap(), &name.parse().unwrap()),
-                &directories.card_sidecar_file(&NETWORK.parse().unwrap(), &name.parse().unwrap()),
-                &name.parse().unwrap(),
-                [seed; KEY_BYTES],
-            )
-            .unwrap();
+            fs::create_dir_all(self.root.join(KEPT_KEYS)).unwrap();
+            fs::write(self.kept_key_path(name), handed_key(seed).text()).unwrap();
         }
 
-        fn write_card_text(&self, name: &str, text: &str) {
-            fs::write(self.card_path(name), text).unwrap();
+        /// The file in which the machine's keeper keeps the key of the name.
+        fn kept_key_path(&self, name: &str) -> PathBuf {
+            self.root.join(KEPT_KEYS).join(name)
         }
 
-        fn card_path(&self, name: &str) -> PathBuf {
-            self.directories()
-                .card_file(&NETWORK.parse().unwrap(), &name.parse().unwrap())
+        /// The keys at the machine's own keeper, which hands out each that it keeps and makes a missing one of `MADE_CARD_SEED`.
+        fn keys_at_its_keeper(&self) -> SessionKeys {
+            self.keys_at_a_keeper_that_does(&format!(
+                "key=\"${{0%/*}}/{KEPT_KEYS}/$2\"
+refuse() {{ echo \"$1\" >&2; exit {refused}; }}
+case \"$1\" in
+    key) [ -f \"$key\" ] || refuse \"No member named $2 is kept.\" ;;
+    new-key)
+        [ -f \"$key\" ] && refuse \"A member named $2 is kept already.\"
+        mkdir -p \"${{key%/*}}\" && echo '{made}' > \"$key\" ;;
+    *) exit 0 ;;
+esac
+cat \"$key\" && echo && exec cat > /dev/null",
+                refused = crate::keeper::REFUSED_STATUS,
+                made = handed_key(MADE_CARD_SEED).text(),
+            ))
         }
 
         /// The keys at a keeper that is asked for the key of the name in its second argument and does what the lines of the shell say.
         fn keys_at_a_keeper_that_does(&self, lines: &str) -> SessionKeys {
-            let program = self.root.join("keeper");
-            fs::write(&program, format!("#!/bin/sh\n{lines}\n")).unwrap();
-            fs::set_permissions(&program, fs::Permissions::from_mode(EXECUTABLE_MODE)).unwrap();
-            SessionKeys::AtAKeeper(Keeper::at(program))
+            SessionKeys::AtAKeeper(keeper_that_does(&self.root, lines))
         }
 
-        fn sidecar_path(&self, name: &str) -> PathBuf {
-            self.directories()
-                .card_sidecar_file(&NETWORK.parse().unwrap(), &name.parse().unwrap())
-        }
-
-        async fn hold_card(&self, name: &str, seed: u8) -> sidecar::HeldSidecar {
-            sidecar::claim(
-                &self.sidecar_path(name),
-                SecretKey::from_bytes(&[seed; KEY_BYTES])
-                    .public()
-                    .as_bytes(),
-                &RuntimeClock,
-            )
-            .await
-            .unwrap()
+        /// Lives by the key of the seed as another session of this machine does, until the value is dropped.
+        fn hold_card(&self, seed: u8) -> fs::File {
+            let lock = self
+                .directories()
+                .key_lock_file(&SecretKey::from_bytes(&[seed; KEY_BYTES]).public());
+            let held = fs::File::create(lock).unwrap();
+            held.try_lock().unwrap();
+            held
         }
     }
 
@@ -2640,11 +2661,20 @@ pub mod tests {
         );
     }
 
-    /// Makes the name's card on the machine, with the description as its own.
-    fn create_described_card(machine: &Machine, name: &str, seed: u8, description: &str) {
+    /// Has the machine's keeper keep the member of the name, and gives the path of a card with the description alone for it.
+    fn create_described_card(
+        machine: &Machine,
+        name: &str,
+        seed: u8,
+        description: &str,
+    ) -> PathBuf {
         machine.create_card(name, seed);
-        let own = fs::read_to_string(machine.card_path(name)).unwrap();
-        machine.write_card_text(name, &format!("{own}{}", description_lines(description)));
+        write_linkable_card(machine, name, description)
+    }
+
+    /// What an agent is told of a name that the machine's keeper keeps no member under.
+    fn told_that_no_member_is_kept(name: &str) -> Value {
+        json!({ "code": "name_unknown", "message": format!("No member named {name} is kept.") })
     }
 
     /// A configured host of the network at the relay, never heard from.
@@ -2769,8 +2799,7 @@ pub mod tests {
 
     /// Where the server of a test gets its member's key, a key it has itself being the one of the seed.
     enum PlannedKeys {
-        /// From the machine's card files.
-        CardFiles,
+        AtTheMachinesKeeper,
         Handed(u8),
         OfThisRunAlone(u8),
     }
@@ -2786,7 +2815,7 @@ pub mod tests {
                 clock: Arc::new(wall_clock_ms),
                 name: None,
                 card: None,
-                keys: PlannedKeys::CardFiles,
+                keys: PlannedKeys::AtTheMachinesKeeper,
             }
         }
 
@@ -2811,7 +2840,7 @@ pub mod tests {
                 clock: Arc::new(wall_clock_ms),
                 name: None,
                 card: None,
-                keys: PlannedKeys::CardFiles,
+                keys: PlannedKeys::AtTheMachinesKeeper,
             }
         }
     }
@@ -2931,12 +2960,21 @@ pub mod tests {
         .await
     }
 
-    /// Amy, whose server is started by the plan, and bob, who has a card here, once each lists the other.
+    /// Amy, whose server is started by the plan, and bob, who shows a card of his description alone, once each lists the other.
     async fn claimed_pair_with_amys_plan(
         machine: &Machine,
         amys_plan: impl FnOnce(&Arc<Meeting>) -> ServerPlan,
     ) -> (Client, Client) {
-        create_described_card(machine, "bob", BOB_SEED, BOB_DESCRIPTION);
+        claimed_pair_with_bob_showing(machine, BOB_DESCRIPTION, amys_plan).await
+    }
+
+    /// Amy, whose server is started by the plan, and bob, who shows a card of the text, once each lists the other.
+    async fn claimed_pair_with_bob_showing(
+        machine: &Machine,
+        bobs_text: &str,
+        amys_plan: impl FnOnce(&Arc<Meeting>) -> ServerPlan,
+    ) -> (Client, Client) {
+        let bobs_card = create_described_card(machine, "bob", BOB_SEED, bobs_text);
         let meeting = Meeting::of(2);
         let mut amy = start_server(machine, amys_plan(&meeting));
         let mut bob = start_server(
@@ -2947,7 +2985,7 @@ pub mod tests {
         bob.initialize().await;
         let (amy_claim, bob_claim) = tokio::join!(
             amy.answer("join", json!({ "name": "amy" })),
-            bob.answer("join", json!({ "name": "bob" })),
+            bob.answer("join", json!({ "name": "bob", "card": bobs_card })),
         );
         assert!(call_succeeded(&amy_claim), "{amy_claim}");
         assert!(call_succeeded(&bob_claim), "{bob_claim}");
@@ -2962,6 +3000,18 @@ pub mod tests {
         next_id: u64,
         signals: mpsc::UnboundedSender<ShutdownSignal>,
         exit: JoinHandle<Exit>,
+    }
+
+    /// Binds as `bind` does and tells the clock once an endpoint is bound.
+    fn telling_the_clock_once_bound(bind: BindEndpoint) -> BindEndpoint {
+        Arc::new(move |card_key, gate_key, relays, monotonic| {
+            let binding = bind(card_key, gate_key, relays, Arc::clone(&monotonic));
+            Box::pin(async move {
+                let bound = binding.await?;
+                drop(monotonic.reached(later_by(monotonic.now(), ASKED_ONCE_AN_ENDPOINT_IS_BOUND)));
+                Ok(bound)
+            })
+        })
     }
 
     /// What a server of the plan starts with on the machine, and what it runs on.
@@ -2981,23 +3031,14 @@ pub mod tests {
         let to_join = NetworkToJoin {
             network: SessionNetwork {
                 config: plan.config,
-                keeping: machine
-                    .root
-                    .join(format!("{}-network.toml", plan.process_id))
-                    .into(),
+                keeping: NetworkKeeping::InThisProcessAlone,
             },
-            bind_endpoint: plan.bind_endpoint,
+            bind_endpoint: telling_the_clock_once_bound(plan.bind_endpoint),
             read_registry_keys: None,
         };
         let start = SessionStart {
             keys: match plan.keys {
-                PlannedKeys::CardFiles => SessionKeys::CardFiles(CardFiles::new(
-                    crate::program::Program::Estafette,
-                    directories,
-                    NETWORK.parse().unwrap(),
-                    OperatingSystemFilesystem::of_this_process().unwrap(),
-                    Arc::new(|seed| seed.fill(MADE_CARD_SEED)),
-                )),
+                PlannedKeys::AtTheMachinesKeeper => machine.keys_at_its_keeper(),
                 PlannedKeys::Handed(seed) => SessionKeys::Handed {
                     key: handed_key(seed),
                     keeper: None,
@@ -3005,14 +3046,12 @@ pub mod tests {
                 PlannedKeys::OfThisRunAlone(seed) => SessionKeys::OfThisRunAlone(secret_key(seed)),
             },
             ask_for_the_network: Arc::new(move || Box::pin(ready(Ok(to_join.clone())))),
-            network: Some(NETWORK.parse().unwrap()),
             mark: None,
             name: plan.name.map(|name| name.parse().unwrap()),
             card: plan.card,
         };
         let effects = ServerEffects {
             node: NodeEffects {
-                network_files: OperatingSystemFilesystem::of_this_process().unwrap(),
                 clock: plan.clock,
                 monotonic: plan.monotonic,
                 fill_probe_nonce: Arc::new(move |nonce: &mut crate::wire::Nonce| {
@@ -3028,7 +3067,7 @@ pub mod tests {
                     OperatingSystemFilesystem::of_this_process().unwrap(),
                 ),
                 probe_relay: every_relay_answers(),
-                doctor: crate::errors::tests::doctor_of_the_default_cards(NETWORK),
+                doctor: crate::errors::tests::doctor_beside_a_keeper(),
             },
             key_locks: KeyLocks::in_runtime_directory(
                 machine.directories(),
@@ -3404,11 +3443,11 @@ pub mod tests {
      {
         let _slot = node_slot().await;
         let machine = Machine::new("claimed-counters");
-        machine.create_card("amy", AMY_SEED);
         let (record, mut recorded) = recorded_events();
         let mut client = start_server(
             &machine,
             ServerPlan {
+                keys: PlannedKeys::Handed(AMY_SEED),
                 report: record,
                 ..ServerPlan::alone(FIRST_PROCESS_ID)
             },
@@ -3764,35 +3803,6 @@ pub mod tests {
         assert_eq!(result["isError"], json!(true));
     }
 
-    #[test]
-    fn network_on_one_machine_decision_3_the_registry_gives_the_key_of_every_card_a_join_would_take_and_no_other()
-     {
-        let machine = Machine::new("registry-keys");
-        machine.create_card("amy", AMY_SEED);
-        let key_text = render_public_key(&SecretKey::from_bytes(&[BOB_SEED; KEY_BYTES]).public());
-        machine.write_card_text("bob", &format!("public_key: {key_text}\nnetwork: other\n"));
-        machine.write_card_text("carol", NOT_A_KEY);
-        machine.write_card_text("dan", &format!("public_key: {NOT_A_KEY}\n"));
-        let whole = fs::read_to_string(machine.card_path("amy")).unwrap();
-        fs::write(
-            machine.card_path("amy").with_file_name("No Name.yaml"),
-            whole,
-        )
-        .unwrap();
-
-        let keys = registry_keys(
-            &machine.directories(),
-            &NETWORK.parse().unwrap(),
-            &OperatingSystemFilesystem::of_this_process().unwrap(),
-        )
-        .unwrap();
-
-        assert_eq!(
-            keys,
-            [SecretKey::from_bytes(&[AMY_SEED; KEY_BYTES]).public()]
-        );
-    }
-
     #[tokio::test]
     async fn spec_3_1_a_to_longer_than_74_characters_is_bad_request_and_74_is_not() {
         let machine = Machine::new("to-length");
@@ -3853,112 +3863,6 @@ pub mod tests {
 
         assert_eq!(response.get("result"), None);
         assert_eq!(response["error"]["code"], json!(METHOD_NOT_FOUND_CODE));
-    }
-
-    #[test]
-    fn spec_864_a_sidecar_that_is_a_fifo_fails_a_join_with_sidecar_invalid_and_the_server_answers_the_next_call()
-     {
-        let fifo = crate::test_waits::FifoWithNoWriter::made("join");
-        let fifo_path = fifo.path();
-
-        let (refused, listed) = crate::test_waits::ended_on_a_thread_within(
-            "end of a join whose sidecar is a FIFO and of the call after it",
-            crate::test_waits::FIFO_WORK_ENDS_WITHIN,
-            &fifo,
-            async move || {
-                let machine = Machine::new("fifo-sidecar");
-                machine.create_card("amy", AMY_SEED);
-                let sidecar = machine.sidecar_path("amy");
-                fs::rename(&sidecar, machine.root.join("sidecar-set-aside")).unwrap();
-                std::os::unix::fs::symlink(&fifo_path, &sidecar).unwrap();
-                let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
-                client.initialize().await;
-                let refused = client.answer("join", json!({ "name": "amy" })).await;
-                let listed = client.request("tools/list", json!({})).await;
-                (refused, listed)
-            },
-        );
-
-        assert_eq!(refused["code"], "sidecar_invalid", "{refused}");
-        assert!(listed["result"]["tools"].is_array(), "{listed}");
-    }
-
-    #[tokio::test]
-    async fn spec_3_15_test_16_a_sidecar_with_permissions_0644_fails_a_join_with_sidecar_invalid() {
-        let machine = Machine::new("test-16");
-        machine.create_card("amy", AMY_SEED);
-        fs::set_permissions(
-            machine.sidecar_path("amy"),
-            fs::Permissions::from_mode(LOOSE_SIDECAR_MODE),
-        )
-        .unwrap();
-        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
-        client.initialize().await;
-
-        let refused = client.answer("join", json!({ "name": "amy" })).await;
-
-        assert_eq!(
-            refused,
-            json!({
-                "code": "sidecar_invalid",
-                "message": "What is kept under that name cannot be used. Tell your user: `estafette doctor acme` names the fault."
-            })
-        );
-    }
-
-    #[tokio::test]
-    async fn spec_3_5_a_join_with_a_card_that_fails_validation_is_card_invalid() {
-        let machine = Machine::new("invalid");
-        machine.create_card("amy", AMY_SEED);
-        let key = render_public_key(&SecretKey::from_bytes(&[AMY_SEED; KEY_BYTES]).public());
-        let cases = [
-            ("unparsable", "handle: [amy\n".to_owned()),
-            ("not-a-key", "handle: amy\npublic_key: 00ff\n".to_owned()),
-            (
-                "other-network",
-                format!("handle: amy\npublic_key: {key}\nnetwork: other\n"),
-            ),
-        ];
-        for (name, text) in &cases {
-            machine.write_card_text(name, text);
-            fs::copy(machine.sidecar_path("amy"), machine.sidecar_path(name)).unwrap();
-        }
-        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
-        client.initialize().await;
-
-        for (name, _) in cases {
-            let refused = client.answer("join", json!({ "name": name })).await;
-
-            assert_eq!(
-                refused,
-                json!({
-                    "code": "card_invalid",
-                    "message": "What is kept under that name cannot be used. Tell your user: `estafette doctor acme` names the fault."
-                }),
-                "{name}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn five_tools_decision_19_a_session_goes_by_the_name_of_its_cards_file_whatever_handle_the_file_holds()
-     {
-        let _slot = node_slot().await;
-        let key = render_public_key(&SecretKey::from_bytes(&[AMY_SEED; KEY_BYTES]).public());
-        for (case, handle_line) in ["handle: someone-else\n", "handle: Not A Name\n", ""]
-            .into_iter()
-            .enumerate()
-        {
-            let machine = Machine::new(&format!("name-of-the-file-{case}"));
-            machine.create_card("amy", AMY_SEED);
-            machine.write_card_text("amy", &format!("{handle_line}public_key: {key}\n"));
-            let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
-            client.initialize().await;
-
-            let joined = client.answer("join", json!({ "name": "amy" })).await;
-
-            assert_eq!(joined["joined"], json!("amy"), "{handle_line}");
-        }
     }
 
     #[tokio::test]
@@ -4030,27 +3934,22 @@ pub mod tests {
             joined,
             read_by_nobody(&json!({
                 "joined": "amy",
-                "note": "no host of this network answers this session, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; `estafette doctor acme` in a shell tells more"
+                "note": "no host of this network answers this session, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; `estafette doctor --keeper '/keeper'` in a shell tells more"
             }))
         );
     }
 
     #[tokio::test]
-    async fn five_tools_decision_8_join_of_a_name_with_no_card_makes_none_and_names_those_near_it_and_no_other()
-     {
+    async fn five_tools_decision_8_join_of_a_name_that_no_member_has_is_told_so_and_makes_none() {
         let machine = Machine::new("name-unknown");
-        for (seed, name) in ["ben", "cleo", "eva"].into_iter().enumerate() {
-            machine.create_card(name, u8::try_from(seed).unwrap());
-        }
+        machine.create_card("ben", BOB_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
 
-        for (name, near) in [("bne", " Near it is: ben."), ("sarah", "")] {
-            let refused = client.answer("join", json!({ "name": name })).await;
+        let refused = client.answer("join", json!({ "name": "bne" })).await;
 
-            assert_eq!(refused, told_that_no_member_is_kept(name, near));
-            assert!(!machine.card_path(name).exists(), "{name}");
-        }
+        assert_eq!(refused, told_that_no_member_is_kept("bne"));
+        assert!(!machine.kept_key_path("bne").exists());
     }
 
     #[tokio::test]
@@ -4079,7 +3978,8 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn five_tools_decision_8_join_with_new_makes_the_card_under_the_name_and_joins_with_it() {
+    async fn five_tools_decision_8_join_with_new_has_the_keeper_make_the_member_and_joins_with_it()
+    {
         let _slot = node_slot().await;
         let machine = Machine::new("join-new");
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
@@ -4093,46 +3993,34 @@ pub mod tests {
             joined,
             read_by_nobody(&json!({ "joined": "amy", "note": NOTE_WITHOUT_A_HOST }))
         );
-        let card: Card = fs::read_to_string(machine.card_path("amy"))
-            .unwrap()
-            .parse()
-            .unwrap();
-        assert_eq!(
-            card.public_key(),
-            render_public_key(&SecretKey::from_bytes(&[MADE_CARD_SEED; KEY_BYTES]).public())
-        );
-        assert!(sidecar::is_held(&machine.sidecar_path("amy")).unwrap());
+        assert!(machine.kept_key_path("amy").exists());
+        let lock = fs::File::open(
+            machine
+                .directories()
+                .key_lock_file(&secret_key(MADE_CARD_SEED).public()),
+        )
+        .unwrap();
+        assert!(matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)));
     }
 
     #[tokio::test]
-    async fn five_tools_decision_8_join_with_new_refuses_a_name_that_has_a_card_held_or_not_and_leaves_it()
+    async fn five_tools_decision_8_join_with_new_of_a_name_that_has_a_member_is_told_what_the_keeper_says()
      {
         let machine = Machine::new("join-new-standing");
         machine.create_card("amy", AMY_SEED);
-        machine.create_card("ben", BOB_SEED);
-        let _held = machine.hold_card("amy", AMY_SEED).await;
-        let cards_before =
-            ["amy", "ben"].map(|name| fs::read_to_string(machine.card_path(name)).unwrap());
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
 
-        for name in ["amy", "ben"] {
-            let refused = client
-                .answer("join", json!({ "name": name, "new": true }))
-                .await;
-
-            assert_eq!(
-                refused,
-                json!({
-                    "code": "card_not_created",
-                    "message": format!("A member named {name} is kept already. If that is you, call `join` without `new`; if not, choose another name.")
-                })
-            );
-        }
+        let refused = client
+            .answer("join", json!({ "name": "amy", "new": true }))
+            .await;
 
         assert_eq!(
-            ["amy", "ben"].map(|name| fs::read_to_string(machine.card_path(name)).unwrap()),
-            cards_before
+            refused,
+            json!({
+                "code": "card_not_created",
+                "message": "A member named amy is kept already."
+            })
         );
     }
 
@@ -4140,7 +4028,7 @@ pub mod tests {
     async fn five_tools_decision_8_join_refuses_a_name_that_another_running_session_here_holds() {
         let machine = Machine::new("name-in-use");
         machine.create_card("amy", AMY_SEED);
-        let _held = machine.hold_card("amy", AMY_SEED).await;
+        let _held = machine.hold_card(AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
 
@@ -4204,11 +4092,11 @@ pub mod tests {
                 })
             );
         }
-        assert!(!machine.card_path("carol").exists());
+        assert!(!machine.kept_key_path("carol").exists());
     }
 
     #[tokio::test]
-    async fn five_tools_decision_8_a_second_join_is_answered_and_takes_a_card_though_the_file_of_the_name_is_gone()
+    async fn five_tools_decision_8_a_second_join_is_answered_and_takes_a_card_though_the_member_is_kept_no_more()
      {
         let _slot = node_slot().await;
         let machine = Machine::new("card-gone");
@@ -4218,8 +4106,8 @@ pub mod tests {
         client.initialize().await;
         let first = client.answer("join", json!({ "name": "amy" })).await;
         fs::rename(
-            machine.card_path("amy"),
-            machine.root.join("card-set-aside"),
+            machine.kept_key_path("amy"),
+            machine.root.join("key-set-aside"),
         )
         .unwrap();
 
@@ -4235,8 +4123,7 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn a_member_shows_a_card_decision_1_a_card_given_with_new_is_linked_and_not_written_beside_the_key()
-     {
+    async fn a_member_shows_a_card_decision_1_a_card_given_with_new_is_linked() {
         let _slot = node_slot().await;
         let machine = Machine::new("card-with-new");
         let linked = write_linkable_card(&machine, "amy", "amy, tests\n");
@@ -4251,11 +4138,6 @@ pub mod tests {
             .await;
 
         assert_eq!(made["joined"], json!("amy"), "{made}");
-        let card: Card = fs::read_to_string(machine.card_path("amy"))
-            .unwrap()
-            .parse()
-            .unwrap();
-        assert_eq!(card.into_public().json(), b"{}");
         assert_shows_the_card_at(&mut client, linked).await;
     }
 
@@ -4264,13 +4146,14 @@ pub mod tests {
      {
         let _slot = node_slot().await;
         let machine = Machine::new("named-at-start");
-        create_described_card(&machine, "amy", AMY_SEED, BOB_DESCRIPTION);
+        let card = create_described_card(&machine, "amy", AMY_SEED, BOB_DESCRIPTION);
         machine.create_card("bob", BOB_SEED);
         let meeting = Meeting::of(2);
         let mut amy = start_server(
             &machine,
             ServerPlan {
                 name: Some("amy"),
+                card: Some(card),
                 ..ServerPlan::meeting(FIRST_PROCESS_ID, BOB_SEED, &meeting)
             },
         );
@@ -4286,7 +4169,7 @@ pub mod tests {
         let met = bob.peer_listed_within("amy", PEER_LISTED_WITHIN).await;
 
         assert_eq!(met["status"], json!("here"));
-        assert_eq!(met["description"], json!(BOB_DESCRIPTION));
+        assert_eq!(met["card"], json!(BOB_DESCRIPTION));
         assert_eq!(amy.answer("peers", json!({})).await["you"], json!("amy"));
         assert_eq!(
             amy.answer("join", json!({ "name": "amy" })).await["joined"],
@@ -4299,9 +4182,9 @@ pub mod tests {
         machine: &Machine,
         clock: &StandingClockTellingAsks,
         plan: ServerPlan,
-    ) -> (Client, sidecar::HeldSidecar) {
+    ) -> (Client, fs::File) {
         machine.create_card("amy", AMY_SEED);
-        let held = machine.hold_card("amy", AMY_SEED).await;
+        let held = machine.hold_card(AMY_SEED);
         let mut client = start_server(
             machine,
             ServerPlan {
@@ -4316,9 +4199,10 @@ pub mod tests {
 
     /// Moves the clock to the end of a join that meets nobody.
     async fn moved_through_the_join_timeout(clock: &StandingClockTellingAsks) {
+        let ends = clock.join_timeout_asked().await;
         clock
-            .moved_to_the_wake_asked_a_span_past_a_reading("the join's timeout", SPEC_JOIN_TIMEOUT)
-            .await;
+            .standing
+            .move_forward(ends.saturating_duration_since(clock.standing.now()));
     }
 
     /// The lines that a run record writes on standard error.
@@ -4412,14 +4296,20 @@ pub mod tests {
 
     /// Moves the clock of a server that asks for a name in use, from its start until it asks no more, requiring that it still asks one look short of the 30 seconds.
     async fn moved_to_the_end_of_the_asking(clock: &StandingClockTellingAsks) {
-        const LEAP_TO_THE_LAST_WINDOW_THAT_ENDS_IN_TIME: Duration = Duration::from_millis(29_590);
+        const LEAP_ACROSS_THE_FIRST_PAUSE_OF_A_WINDOW: Duration = Duration::from_millis(29_600);
         const LAST_LOOK_IN_TIME: Duration = Duration::from_millis(29_990);
         let started = clock.standing.now();
         clock.standing.moved_through_the_claim_pauses().await;
+        clock.start_pauses_for_the_lock().await;
         clock
             .standing
-            .move_forward(LEAP_TO_THE_LAST_WINDOW_THAT_ENDS_IN_TIME);
-        clock.standing.moved_through_the_claim_pauses().await;
+            .move_forward(LEAP_ACROSS_THE_FIRST_PAUSE_OF_A_WINDOW);
+        for _pause_left_of_that_window in 1..BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW {
+            clock
+                .standing
+                .moved_by_the_span_a_waiter_waits(CLAIM_PAUSE_WAITER, BUILT_LOCK_RETRY_INTERVAL)
+                .await;
+        }
         assert_eq!(
             clock.standing.now().duration_since(started),
             LAST_LOOK_IN_TIME
@@ -4431,7 +4321,7 @@ pub mod tests {
     async fn server_that_gave_amy_up(
         machine: &Machine,
         clock: &StandingClockTellingAsks,
-    ) -> (Client, sidecar::HeldSidecar) {
+    ) -> (Client, fs::File) {
         let (record, mut recorded) = recorded_events();
         let (client, held) = server_asking_for_amy(
             machine,
@@ -4580,13 +4470,13 @@ pub mod tests {
         const ASKS_BY_THE_30TH_SECOND: usize = 3;
         let _slot = node_slot().await;
         let machine = Machine::new("network-late");
-        machine.create_card("amy", AMY_SEED);
         let clock = StandingClockTellingAsks::standing_now();
         let lines = LinesTold::default();
         let (mut start, effects) = start_of(
             &machine,
             ServerPlan {
                 name: Some("amy"),
+                keys: PlannedKeys::Handed(AMY_SEED),
                 monotonic: clock.monotonic(),
                 report: lines.recorded_before(record_dropping_every_event()),
                 ..ServerPlan::alone(FIRST_PROCESS_ID)
@@ -4702,6 +4592,14 @@ pub mod tests {
             .standing
             .moved_by_the_span_a_waiter_waits("a call's wait", SPEC_CALL_WAITS_FOR)
             .await;
+    }
+
+    /// Moves the clock past the wait of a call that needs a name, once the start of its server pauses for the lock of a name in use.
+    async fn moved_through_the_wait_of_a_call_beside_a_name_in_use(
+        clock: &StandingClockTellingAsks,
+    ) {
+        clock.start_pauses_for_the_lock().await;
+        moved_through_the_wait_of_a_call(clock).await;
     }
 
     /// Holds up the binding of an endpoint until the test lets it through.
@@ -4830,7 +4728,7 @@ pub mod tests {
         for refused_before in [None, Some("ami")] {
             let machine = Machine::new("in-use-once");
             machine.create_card("amy", AMY_SEED);
-            let _held = machine.hold_card("amy", AMY_SEED).await;
+            let _held = machine.hold_card(AMY_SEED);
             let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
             client.initialize().await;
             if let Some(name) = refused_before {
@@ -4868,14 +4766,11 @@ pub mod tests {
         let told = told_by_a_call(
             &mut client,
             "peers",
-            moved_through_the_wait_of_a_call(&clock),
+            moved_through_the_wait_of_a_call_beside_a_name_in_use(&clock),
         )
         .await;
 
-        assert_eq!(
-            refused,
-            told_that_no_member_is_kept("ami", " Near it is: amy.")
-        );
+        assert_eq!(refused, told_that_no_member_is_kept("ami"));
         assert_eq!(
             told,
             serde_json::to_value(ErrorCode::NameStillInUse {
@@ -4897,10 +4792,7 @@ pub mod tests {
         let refused = client.answer("join", json!({ "name": "ami" })).await;
         let answers = answers_of_the_tools_that_need_a_name(&mut client).await;
 
-        assert_eq!(
-            refused,
-            told_that_no_member_is_kept("ami", " Near it is: amy.")
-        );
+        assert_eq!(refused, told_that_no_member_is_kept("ami"));
         assert_eq!(answers, told_by_every_tool_that_needs_a_name(&refused));
         assert_eq!(
             whose_at(&machine, FIRST_PROCESS_ID).await,
@@ -4924,7 +4816,7 @@ pub mod tests {
             let machine = Machine::new(&format!("other-got-network-{case}"));
             machine.create_card("amy", AMY_SEED);
             machine.create_card("bob", BOB_SEED);
-            let _bob_held = machine.hold_card("bob", BOB_SEED).await;
+            let _bob_held = machine.hold_card(BOB_SEED);
             let clock = StandingClockTellingAsks::standing_now();
             let (mut start, effects) = start_of(
                 &machine,
@@ -4989,7 +4881,7 @@ pub mod tests {
         client.initialize().await;
         let refused = client.answer("join", json!({ "name": "amy" })).await;
         mend();
-        let held = machine.hold_card("amy", AMY_SEED).await;
+        let held = machine.hold_card(AMY_SEED);
         client
             .call_unawaited("join", &json!({ "name": "amy" }))
             .await;
@@ -5025,7 +4917,7 @@ pub mod tests {
         })
         .await;
 
-        assert_eq!(refused, told_that_no_member_is_kept("amy", ""));
+        assert_eq!(refused, told_that_no_member_is_kept("amy"));
     }
 
     #[tokio::test]
@@ -5082,9 +4974,7 @@ pub mod tests {
         gate.asked().await;
         let told_before = client.answer("peers", json!({})).await;
         gate.is_let_through.notify_one();
-        clock
-            .wake_asked_a_span_past_a_reading("the join's timeout", SPEC_JOIN_TIMEOUT)
-            .await;
+        clock.join_timeout_asked().await;
         clock.standing.move_forward(APART_FROM_EVERY_OTHER_WAKE);
         let told_after = told_by_a_call(&mut client, "peers", async {
             clock
@@ -5102,7 +4992,7 @@ pub mod tests {
             refused,
             json!({
                 "code": "unreachable",
-                "message": format!("This session did not join the network acme: another process holds UDP port {port}. If your own session on it just ended, call `join` again, without `new`, in 10 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`.")
+                "message": format!("This session did not join its network: another process holds UDP port {port}. If your own session on it just ended, call `join` again, without `new`, in 10 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`.")
             })
         );
         assert_eq!(told_before, refused);
@@ -5129,9 +5019,7 @@ pub mod tests {
         let joining = client
             .call_unawaited("join", &json!({ "name": "amy" }))
             .await;
-        clock
-            .wake_asked_a_span_past_a_reading("the join's timeout", SPEC_JOIN_TIMEOUT)
-            .await;
+        clock.join_timeout_asked().await;
 
         let told = client.answer("peers", json!({})).await;
         moved_through_the_join_timeout(&clock).await;
@@ -5165,7 +5053,7 @@ pub mod tests {
         assert_eq!(answers[0]["code"], json!("not_joined"), "{answers:?}");
         let message = answers[0]["message"].as_str().unwrap();
         assert!(
-            message.starts_with("This session was started to join as amy and did not: This session did not join the network acme: another process holds UDP port "),
+            message.starts_with("This session was started to join as amy and did not: This session did not join its network: another process holds UDP port "),
             "{message}"
         );
         assert_eq!(answers, told_by_every_tool_that_needs_a_name(&answers[0]));
@@ -5231,7 +5119,7 @@ pub mod tests {
                 let refused = client.answer("join", json!({ "name": name })).await;
                 let answers = answers_of_the_tools_that_need_a_name(&mut client).await;
 
-                assert_eq!(refused, told_that_no_member_is_kept(name, ""));
+                assert_eq!(refused, told_that_no_member_is_kept(name));
                 assert_eq!(answers, told_by_every_tool_that_needs_a_name(&refused));
             }
         }
@@ -5267,7 +5155,7 @@ pub mod tests {
         let _slot = node_slot().await;
         let machine = Machine::new("given-up-beside");
         machine.create_card("bob", BOB_SEED);
-        let _bob_held = machine.hold_card("bob", BOB_SEED).await;
+        let _bob_held = machine.hold_card(BOB_SEED);
         let clock = StandingClockTellingAsks::standing_now();
         let (mut client, _held) = server_that_gave_amy_up(&machine, &clock).await;
         client
@@ -5348,7 +5236,6 @@ pub mod tests {
     async fn one_plugin_a_harness_decision_18_what_the_start_met_at_its_keeper_is_told_on_after_a_join_of_another_name_whose_key_is_held()
      {
         const HELD_STATUS: u8 = crate::keeper::HELD_STATUS;
-        const FAILED_STATUS: u8 = 7;
         for (status, told_of_the_start) in [
             (
                 HELD_STATUS,
@@ -5442,9 +5329,7 @@ pub mod tests {
             });
             let mut client = start_server_from(start, effects);
             client.initialize().await;
-            clock
-                .wake_asked_a_span_past_a_reading("the join's timeout", SPEC_JOIN_TIMEOUT)
-                .await;
+            clock.join_timeout_asked().await;
             let joining = client
                 .call_unawaited("join", &json!({ "name": "bob" }))
                 .await;
@@ -5604,7 +5489,7 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn a_key_is_handed_in_point_1_a_server_handed_a_key_is_met_as_its_member_with_the_card_given_and_keeps_no_card_file()
+    async fn a_key_is_handed_in_point_1_a_server_handed_a_key_is_met_as_its_member_with_the_card_given()
      {
         let _slot = node_slot().await;
         let machine = Machine::new("key-handed");
@@ -5646,8 +5531,6 @@ pub mod tests {
         assert_eq!(bob_joined["joined"], json!("bob"), "{bob_joined}");
         assert_eq!(met["card"], json!(FIRST_LINE_OF_BENS_CARD), "{met}");
         assert_eq!(sent["delivered"], json!(true), "{sent}");
-        assert!(!machine.card_path("bob").exists());
-        assert!(!machine.sidecar_path("bob").exists());
     }
 
     #[tokio::test]
@@ -5700,7 +5583,7 @@ pub mod tests {
 
     /// The line of a client that looks at a server which the refusal keeps from joining.
     fn line_of(refusal: &Value) -> Value {
-        json!({ "not_joined": refusal["message"], "network": NETWORK, "attached": false })
+        json!({ "not_joined": refusal["message"], "attached": false })
     }
 
     /// The line of a client that looks at the first server of the machine once its start asks for no name any longer.
@@ -5753,7 +5636,7 @@ pub mod tests {
         (start, effects)
     }
 
-    /// A start of the plan as amy, who has a card here, whose first endpoint is not bound for the failure.
+    /// A start of the plan as amy, whom its keeper keeps, whose first endpoint is not bound for the failure.
     fn start_that_binds_nothing(
         machine: &Machine,
         plan: ServerPlan,
@@ -5770,15 +5653,8 @@ pub mod tests {
         )
     }
 
-    /// The cards directory of the machine's network.
-    fn cards_of(machine: &Machine) -> PathBuf {
-        machine
-            .directories()
-            .cards_directory(&NETWORK.parse().unwrap())
-    }
-
     /// Every cause for which a start can end at once or at its keeper; a name in use here has a test of its own, and what no start meets stands at the test of every cause beside the standing itself.
-    const REFUSED_STARTS: [RefusedStart; 13] = [
+    const REFUSED_STARTS: [RefusedStart; 9] = [
         RefusedStart {
             tag: "row-held-at-the-keeper",
             told_by: "did not: amy is held",
@@ -5845,47 +5721,6 @@ pub mod tests {
             },
         },
         RefusedStart {
-            tag: "row-name-unknown",
-            told_by: "No member named `amy` is kept.",
-            is_asked_again: false,
-            is_told_once: false,
-            start: start_of,
-        },
-        RefusedStart {
-            tag: "row-cards-closed",
-            told_by: "Permission denied",
-            is_asked_again: false,
-            is_told_once: false,
-            start: |machine, plan| {
-                machine.create_card("amy", AMY_SEED);
-                fs::set_permissions(cards_of(machine), fs::Permissions::from_mode(CLOSED_MODE))
-                    .unwrap();
-                start_of(machine, plan)
-            },
-        },
-        RefusedStart {
-            tag: "row-card-invalid",
-            told_by: "What is kept under that name cannot be used.",
-            is_asked_again: false,
-            is_told_once: false,
-            start: |machine, plan| {
-                machine.create_card("amy", AMY_SEED);
-                machine.write_card_text("amy", "no card");
-                start_of(machine, plan)
-            },
-        },
-        RefusedStart {
-            tag: "row-key-file-invalid",
-            told_by: "What is kept under that name cannot be used.",
-            is_asked_again: false,
-            is_told_once: false,
-            start: |machine, plan| {
-                machine.create_card("amy", AMY_SEED);
-                fs::write(machine.sidecar_path("amy"), "no key").unwrap();
-                start_of(machine, plan)
-            },
-        },
-        RefusedStart {
             tag: "row-lock-not-made",
             told_by: "This session did not join: cannot lock ",
             is_asked_again: false,
@@ -5909,7 +5744,7 @@ pub mod tests {
         },
         RefusedStart {
             tag: "row-network-not-opened",
-            told_by: "This session could not join the network acme.",
+            told_by: "This session could not join its network.",
             is_asked_again: false,
             is_told_once: false,
             start: |machine, plan| start_that_binds_nothing(machine, plan, not_told_of_ipv6()),
@@ -5939,7 +5774,7 @@ pub mod tests {
                     .await;
                 assert_eq!(
                     whose_at(&machine, FIRST_PROCESS_ID).await,
-                    json!({ "joining": "amy", "network": NETWORK, "attached": false }),
+                    json!({ "joining": "amy", "attached": false }),
                     "{tag}"
                 );
                 moved_to_the_end_of_the_asking_of_a_keeper(&clock).await;
@@ -5949,10 +5784,6 @@ pub mod tests {
             let answers = answers_of_the_tools_that_need_a_name(&mut client).await;
             let past_the_tools = whose_at(&machine, FIRST_PROCESS_ID).await;
             let past_a_look = whose_at(&machine, FIRST_PROCESS_ID).await;
-            if cards_of(&machine).exists() {
-                fs::set_permissions(cards_of(&machine), fs::Permissions::from_mode(OPEN_MODE))
-                    .unwrap();
-            }
 
             let mut told = told_by_every_tool_that_needs_a_name(&if refused.is_told_once {
                 told_to_join_first()
@@ -5983,7 +5814,7 @@ pub mod tests {
         for (tag, keys, told_by) in [
             (
                 "row-name-in-use",
-                PlannedKeys::CardFiles,
+                PlannedKeys::AtTheMachinesKeeper,
                 "Another running session has that name.",
             ),
             (
@@ -5994,9 +5825,7 @@ pub mod tests {
         ] {
             let machine = Machine::new(tag);
             machine.create_card("amy", AMY_SEED);
-            let locks =
-                KeyLocks::in_runtime_directory(machine.directories(), Arc::new(wall_clock_ms));
-            let _held = locks.taken_here(AMY_SEED).await;
+            let _held = machine.hold_card(AMY_SEED);
             let clock = StandingClockTellingAsks::standing_now();
             let mut client = start_server(
                 &machine,
@@ -6105,7 +5934,7 @@ pub mod tests {
 
         let told = told_before_the_drop_that_ends_all_of(server, &machine).await;
 
-        assert_eq!(told, json!({ "name": "amy", "network": NETWORK }));
+        assert_eq!(told, json!({ "name": "amy" }));
     }
 
     #[tokio::test]
@@ -6131,7 +5960,7 @@ pub mod tests {
      {
         let machine = Machine::new("row-first-in-use");
         machine.create_card("amy", AMY_SEED);
-        let _held = machine.hold_card("amy", AMY_SEED).await;
+        let _held = machine.hold_card(AMY_SEED);
         let clock = StandingClockTellingAsks::standing_now();
         let mut client = start_server(
             &machine,
@@ -6203,7 +6032,7 @@ pub mod tests {
 
         assert_eq!(
             whose,
-            json!({ "name": "amy", "known_as": "amy-2", "network": NETWORK, "attached": false })
+            json!({ "name": "amy", "known_as": "amy-2", "attached": false })
         );
     }
 
@@ -6301,9 +6130,7 @@ pub mod tests {
         for (tool, arguments) in calls_that_need_a_name() {
             let (told, ()) = tokio::join!(
                 client.answer(tool, arguments),
-                clock
-                    .standing
-                    .moved_by_the_span_a_waiter_waits("a call's wait", SPEC_CALL_WAITS_FOR),
+                moved_through_the_wait_of_a_call_beside_a_name_in_use(&clock),
             );
             assert_eq!(
                 told,
@@ -6358,18 +6185,18 @@ pub mod tests {
         let machine = Machine::new("name-call-early");
         machine.create_card("amy", AMY_SEED);
         let clock = StandingClockTellingAsks::standing_now();
+        let gate = Arc::new(BindGate::default());
         let mut client = start_server(
             &machine,
             ServerPlan {
                 name: Some("amy"),
                 monotonic: clock.monotonic(),
-                bind_endpoint: Arc::new(|_key, _gate, _relays, _clock| {
-                    Box::pin(std::future::pending())
-                }),
+                bind_endpoint: gate.binding_alone(),
                 ..ServerPlan::alone(FIRST_PROCESS_ID)
             },
         );
         client.initialize().await;
+        gate.asked().await;
 
         let (told, ()) = tokio::join!(
             client.answer("peers", json!({})),
@@ -6381,7 +6208,7 @@ pub mod tests {
         assert_eq!(told, told_that_the_start_joins_as_amy());
         assert_eq!(
             whose_at(&machine, FIRST_PROCESS_ID).await,
-            json!({ "joining": "amy", "network": NETWORK, "attached": false })
+            json!({ "joining": "amy", "attached": false })
         );
     }
 
@@ -6477,6 +6304,7 @@ pub mod tests {
             );
         }
 
+        clock.start_pauses_for_the_lock().await;
         drop(held);
         clock
             .standing
@@ -6492,7 +6320,7 @@ pub mod tests {
         let _slot = node_slot().await;
         let machine = Machine::new("card-while-asking");
         machine.create_card("amy", AMY_SEED);
-        let held = machine.hold_card("amy", AMY_SEED).await;
+        let held = machine.hold_card(AMY_SEED);
         let blank = write_linkable_card(&machine, "amy", " \n");
         let mut client = start_server(
             &machine,
@@ -6532,35 +6360,11 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn one_plugin_a_harness_decision_18_a_join_with_new_of_a_name_that_has_a_card_is_refused_at_once_and_the_asking_goes_on()
-     {
-        let machine = Machine::new("name-new-carded");
-        machine.create_card("bob", BOB_SEED);
-
-        assert_refused_at_once_while_amy_is_asked_for(
-            &machine,
-            &["amy", "bob"].map(|name| {
-                (
-                    json!({ "name": name, "new": true }),
-                    json!({
-                        "code": "card_not_created",
-                        "message": format!("A member named {name} is kept already. If that is you, call `join` without `new`; if not, choose another name.")
-                    }),
-                )
-            }),
-        )
-        .await;
-    }
-
-    #[tokio::test]
     async fn one_plugin_a_harness_decision_18_a_join_of_a_name_that_has_no_card_is_refused_at_once_and_the_asking_goes_on()
      {
         assert_refused_at_once_while_amy_is_asked_for(
             &Machine::new("name-cardless"),
-            &[(
-                json!({ "name": "ami" }),
-                told_that_no_member_is_kept("ami", " Near it is: amy."),
-            )],
+            &[(json!({ "name": "ami" }), told_that_no_member_is_kept("ami"))],
         )
         .await;
     }
@@ -6571,7 +6375,7 @@ pub mod tests {
         let _slot = node_slot().await;
         let machine = Machine::new("name-other-in-use");
         machine.create_card("bob", BOB_SEED);
-        let _bob_held = machine.hold_card("bob", BOB_SEED).await;
+        let _bob_held = machine.hold_card(BOB_SEED);
         let clock = StandingClockTellingAsks::standing_now();
         let (mut client, amy_held) =
             server_asking_for_amy(&machine, &clock, ServerPlan::alone(FIRST_PROCESS_ID)).await;
@@ -6597,7 +6401,7 @@ pub mod tests {
         let machine = Machine::new("name-other-late");
         machine.create_card("amy", AMY_SEED);
         machine.create_card("bob", BOB_SEED);
-        let bob_held = machine.hold_card("bob", BOB_SEED).await;
+        let bob_held = machine.hold_card(BOB_SEED);
         let clock = StandingClockTellingAsks::standing_now();
         let binds = Arc::new(AtomicUsize::new(0));
         let (record, mut recorded) = recorded_events();
@@ -6612,9 +6416,7 @@ pub mod tests {
             },
         );
         client.initialize().await;
-        let amy_joins_at = clock
-            .wake_asked_a_span_past_a_reading("the join's timeout", SPEC_JOIN_TIMEOUT)
-            .await;
+        let amy_joins_at = clock.join_timeout_asked().await;
         clock.standing.move_forward(
             amy_joins_at
                 .duration_since(clock.standing.now())
@@ -6697,7 +6499,7 @@ pub mod tests {
         let _slot = node_slot().await;
         let machine = Machine::new("start-card-overtaken");
         machine.create_card("ben", BOB_SEED);
-        let _held = machine.hold_card("ben", BOB_SEED).await;
+        let _held = machine.hold_card(BOB_SEED);
         let mut client = started_as_ben_with_no_good_card(&machine).await;
 
         let joined = client.answer("join", json!({ "name": "anna" })).await;
@@ -6712,11 +6514,14 @@ pub mod tests {
      {
         let _slot = node_slot().await;
         let machine = Machine::new("card-read");
-        let (mut amy, mut bob) = claimed_pair(&machine).await;
-        let card = write_linkable_card(&machine, "bob", "# bob, tests\n\nAsk me about: tests\n");
+        machine.create_card("amy", AMY_SEED);
+        let (mut amy, mut bob) = claimed_pair_with_bob_showing(
+            &machine,
+            "# bob, tests\n\nAsk me about: tests\n",
+            |meeting| ServerPlan::meeting(FIRST_PROCESS_ID, BOB_SEED, meeting),
+        )
+        .await;
 
-        bob.answer("join", json!({ "name": "bob", "card": card }))
-            .await;
         let here = amy
             .peer_meeting("bob", PEER_LISTED_WITHIN, |bob| bob.get("card").is_some())
             .await;
@@ -6931,7 +6736,7 @@ pub mod tests {
                 .unwrap()
             );
         }
-        assert!(!machine.card_path("ben").exists());
+        assert!(!machine.kept_key_path("ben").exists());
         assert_eq!(
             client.answer("peers", json!({})).await,
             told_to_join_first()
@@ -7007,7 +6812,7 @@ pub mod tests {
 
         assert_eq!(joined["joined"], json!("bob"), "{joined}");
         assert_eq!(client.answer("peers", json!({})).await["you"], json!("bob"));
-        drop(machine.hold_card("amy", AMY_SEED).await);
+        drop(machine.hold_card(AMY_SEED));
     }
 
     #[tokio::test]
@@ -7056,13 +6861,14 @@ pub mod tests {
             [Some("bob")]
         );
         assert_eq!(lines.so_far(), Vec::<String>::new());
-        drop(machine.hold_card("amy", AMY_SEED).await);
+        drop(machine.hold_card(AMY_SEED));
     }
 
     #[tokio::test]
     async fn one_plugin_a_harness_decision_18_a_chosen_port_this_server_has_not_let_go_is_told_as_its_own_and_one_another_holds_as_before()
      {
         const CLOSE_WAIT_WITH_A_CHOSEN_PORT: Duration = Duration::from_secs(5);
+        const WAITS_BEFORE_THE_PORT_IS_ASKED_FOR: usize = 2;
         const APART_FROM_THE_FIRST_JOINS_DEADLINES: Duration = Duration::from_secs(1);
         let _slot = node_slot().await;
         let machine = Machine::new("name-port-unended");
@@ -7083,26 +6889,27 @@ pub mod tests {
             },
         );
         client.initialize().await;
-        clock
-            .wake_asked_a_span_past_a_reading("the join's timeout", SPEC_JOIN_TIMEOUT)
-            .await;
+        clock.join_timeout_asked().await;
         clock
             .standing
             .move_forward(APART_FROM_THE_FIRST_JOINS_DEADLINES);
         let join_bob = json!({ "name": "bob" });
 
-        let (beside_its_own, ()) = tokio::join!(
-            client.answer("join", join_bob.clone()),
-            clock.standing.moved_by_the_span_a_waiter_waits(
-                "the close of the endpoint given up",
-                CLOSE_WAIT_WITH_A_CHOSEN_PORT
-            ),
-        );
+        let (beside_its_own, ()) = tokio::join!(client.answer("join", join_bob.clone()), async {
+            clock
+                .asked_so_often_for_the_span(
+                    "the keeper's answer and the close of the endpoint given up",
+                    CLOSE_WAIT_WITH_A_CHOSEN_PORT,
+                    WAITS_BEFORE_THE_PORT_IS_ASKED_FOR,
+                )
+                .await;
+            clock.standing.move_forward(CLOSE_WAIT_WITH_A_CHOSEN_PORT);
+        },);
         assert_eq!(
             beside_its_own,
             json!({
                 "code": "unreachable",
-                "message": format!("This session did not join the network acme: this server has not yet let UDP port {port} go from its earlier join; call `join` again, without `new`, in some seconds.")
+                "message": format!("This session did not join its network: this server has not yet let UDP port {port} go from its earlier join; call `join` again, without `new`, in some seconds.")
             })
         );
         let held_by_another = found_within(
@@ -7137,7 +6944,7 @@ pub mod tests {
             beside_another,
             json!({
                 "code": "unreachable",
-                "message": format!("This session did not join the network acme: another process holds UDP port {port}. If your own session on it just ended, call `join` again, without `new`, in 10 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`.")
+                "message": format!("This session did not join its network: another process holds UDP port {port}. If your own session on it just ended, call `join` again, without `new`, in 10 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`.")
             })
         );
         assert_eq!(joined["joined"], json!("bob"), "{joined}");
@@ -7174,9 +6981,7 @@ pub mod tests {
             },
         );
         client.initialize().await;
-        clock
-            .wake_asked_a_span_past_a_reading("the join's timeout", SPEC_JOIN_TIMEOUT)
-            .await;
+        clock.join_timeout_asked().await;
 
         let (joined, look) = tokio::join!(client.answer("join", json!({ "name": "bob" })), async {
             const CLOSE: &str = "the close of the endpoint given up";
@@ -7201,13 +7006,11 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn one_plugin_a_harness_decision_18_a_card_that_cannot_be_read_and_a_network_that_does_not_open_are_told_as_join_tells_them_in_one_line()
+    async fn one_plugin_a_harness_decision_18_a_member_that_is_not_kept_and_a_network_that_does_not_open_are_told_as_join_tells_them_in_one_line()
      {
         let _apart_from_child_spawns =
             crate::test_waits::kept_apart_from_child_spawns_across_awaits().await;
-        let unreadable = Machine::new("name-card-unread");
-        unreadable.create_card("amy", AMY_SEED);
-        unreadable.write_card_text("amy", "no card");
+        let unreadable = Machine::new("name-unknown-at-start");
         let unopened = Machine::new("name-network-shut");
         unopened.create_card("amy", AMY_SEED);
 
@@ -7215,7 +7018,7 @@ pub mod tests {
             (
                 unreadable,
                 network_config(Vec::new()).secret,
-                "did not join as amy at the start: What is kept under that name cannot be used. ",
+                "did not join as amy at the start: No member named amy is kept.",
             ),
             (
                 unopened,
@@ -7366,7 +7169,7 @@ pub mod tests {
             refused,
             json!({
                 "code": "unreachable",
-                "message": "This session could not join the network acme. Tell your user: `estafette doctor acme` tells why."
+                "message": "This session could not join its network. Tell your user: `estafette doctor --keeper '/keeper'` tells why."
             })
         );
         let records = records.lock().unwrap().clone();
@@ -7377,7 +7180,7 @@ pub mod tests {
             ),
             "{records:?}"
         );
-        drop(machine.hold_card("amy", AMY_SEED).await);
+        drop(machine.hold_card(AMY_SEED));
     }
 
     #[tokio::test]
@@ -7632,40 +7435,10 @@ pub mod tests {
                 "path": "direct",
                 "last_heard": last_heard,
                 "attached": false,
-                "description": BOB_DESCRIPTION
+                "card": BOB_DESCRIPTION,
+                "written": told["written"]
             })
         );
-    }
-
-    #[tokio::test]
-    async fn a_member_shows_a_card_decision_11_what_else_a_member_shows_stands_in_public_and_its_description_beside_it_alone()
-     {
-        let _slot = node_slot().await;
-        let machine = Machine::new("public-beside");
-        create_described_card(&machine, "amy", AMY_SEED, BOB_DESCRIPTION);
-        let own = fs::read_to_string(machine.card_path("amy")).unwrap();
-        machine.write_card_text("amy", &format!("{own}  role: builder\n"));
-        machine.create_card("bob", BOB_SEED);
-        let meeting = Meeting::of(2);
-        let mut amy = start_server(
-            &machine,
-            ServerPlan::meeting(FIRST_PROCESS_ID, BOB_SEED, &meeting),
-        );
-        let mut bob = start_server(
-            &machine,
-            ServerPlan::meeting(SECOND_PROCESS_ID, AMY_SEED, &meeting),
-        );
-        amy.initialize().await;
-        bob.initialize().await;
-        tokio::join!(
-            amy.answer("join", json!({ "name": "amy" })),
-            bob.answer("join", json!({ "name": "bob" })),
-        );
-
-        let told = bob.peer_listed_within("amy", PEER_LISTED_WITHIN).await;
-
-        assert_eq!(told["description"], json!(BOB_DESCRIPTION), "{told}");
-        assert_eq!(told["public"], json!({ "role": "builder" }), "{told}");
     }
 
     /// When the stand-ins for what a node holds of a member were last heard, 2023-11-15T03:43:20 in the test zone.
@@ -7747,6 +7520,25 @@ pub mod tests {
                 "public": { "role": "reviewer" }
             })
         );
+    }
+
+    #[test]
+    fn a_member_shows_a_card_decision_11_what_else_a_member_shows_stands_in_public_and_its_description_beside_it_alone()
+     {
+        let ben = ben_listed_showing(&json!({
+            "description": FIRST_LINE_OF_BENS_CARD,
+            "role": "reviewer"
+        }));
+
+        let told = KnownMember::listed(&ben, None, None, test_zone());
+
+        let told = read_by_an_agent(ToolResult::Member(told));
+        assert_eq!(
+            told["description"],
+            json!(FIRST_LINE_OF_BENS_CARD),
+            "{told}"
+        );
+        assert_eq!(told["public"], json!({ "role": "reviewer" }), "{told}");
     }
 
     #[test]
@@ -7923,7 +7715,7 @@ pub mod tests {
         let listed = amy.answer("peers", json!({})).await;
 
         assert_eq!(told["name"], json!("bob"));
-        assert_eq!(told["description"], json!(BOB_DESCRIPTION));
+        assert_eq!(told["card"], json!(BOB_DESCRIPTION));
         assert_eq!(told.get("attached"), None, "{told}");
         assert_eq!(
             listed,
@@ -8955,7 +8747,7 @@ pub mod tests {
             answer,
             json!({
                 "code": "unreachable",
-                "message": "This session could not join the network acme. Tell your user: `estafette doctor acme` tells why."
+                "message": "This session could not join its network. Tell your user: `estafette doctor --keeper '/keeper'` tells why."
             })
         );
         assert_eq!(
@@ -8994,7 +8786,7 @@ pub mod tests {
             answer,
             json!({
                 "code": "unreachable",
-                "message": "This session could not join the network acme. Tell your user: `estafette doctor acme` tells why."
+                "message": "This session could not join its network. Tell your user: `estafette doctor --keeper '/keeper'` tells why."
             })
         );
         assert_eq!(
@@ -9027,7 +8819,7 @@ pub mod tests {
             assert_eq!(
                 failed["message"],
                 json!(
-                    "This session could not join the network acme. Tell your user: `estafette doctor acme` tells why."
+                    "This session could not join its network. Tell your user: `estafette doctor --keeper '/keeper'` tells why."
                 )
             );
         }

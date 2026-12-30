@@ -9,7 +9,6 @@ mod announced_addresses_of_a_member;
 #[path = "common/asking_client.rs"]
 mod asking_client;
 #[cfg(test)]
-#[cfg(feature = "relay")]
 #[path = "common/bounded_lines.rs"]
 mod bounded_lines;
 #[cfg(test)]
@@ -89,8 +88,6 @@ mod member_options;
 #[path = "support/message_body.rs"]
 mod message_body;
 #[cfg(test)]
-#[path = "one_machine/network_replaced_under_a_session.rs"]
-mod network_replaced_under_a_session;
 #[cfg(test)]
 #[path = "one_machine/network_without_a_host.rs"]
 mod network_without_a_host;
@@ -1793,8 +1790,6 @@ mod spec_3_15_with_one_member {
     const SPEC_MEMBER_JOIN_WAIT_WITH_SLACK: Duration = Duration::from_secs(10);
     /// The moment of the counters a member records once its rebind's fresh endpoint is bound (spec/observability.md decision 9).
     const REBOUND_MOMENT: &str = "rebound";
-    /// The sidecar mode spec 3.15 test 16 gives a card, readable by group and others.
-    const LOOSE_SIDECAR_MODE: u32 = 0o644;
     /// The body of the Message sealed under another network's keys (spec 3.15 test 9).
     const FORGED_BODY: &str = "a message under a wrong mac";
     /// The body of the Message sealed under the network's keys, which reaches the inbox (spec 3.15 test 9).
@@ -2111,20 +2106,6 @@ mod spec_3_15_with_one_member {
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
         assert_eq!(names, SPEC_TOOL_NAMES);
-    }
-
-    #[test]
-    fn spec_3_15_test_16_a_card_whose_sidecar_has_permissions_0644_fails_to_join_with_sidecar_invalid()
-     {
-        let network = LocalNetwork::create("t16", &KeptFilesPolicy::from_environment());
-        let card = network.create_card(AMY);
-        network.set_sidecar_mode(&card, LOOSE_SIDECAR_MODE);
-        let mut amy = network.start_member_on_the_files();
-
-        let refused = amy.server_mut().call("join", &json!({"name": card.name }));
-
-        assert!(!call_succeeded(&refused), "{refused}");
-        assert_eq!(refused["code"], json!("sidecar_invalid"));
     }
 
     #[test]

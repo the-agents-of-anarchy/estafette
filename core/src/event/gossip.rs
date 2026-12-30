@@ -10,8 +10,7 @@ use crate::handle::LocalHandle;
 use crate::keeper::KeeperRefusal;
 use crate::net::gossip::GossipError;
 use crate::payload::{PayloadDropRule, PayloadFacts, PayloadStamp};
-use crate::program::{Program, ToldByAProgram};
-use crate::session_start::{HostsNotKept, RegistryUnread};
+use crate::session_start::HostsNotKept;
 
 const SEQ_FIELD: &str = "seq";
 const TS_FIELD: &str = "ts";
@@ -162,7 +161,7 @@ pub enum GossipEvent {
     TopicFailed(GossipError),
     /// The topic closed, so the node announces nothing more.
     TopicClosed,
-    /// The host records learned from the topic were not saved to the network configuration.
+    /// The host records learned from the topic were not kept with the network.
     KnownHostsNotSaved(HostsNotKept),
     /// The counter of this host's own record was not saved for its next start, where the one before it was.
     RecordCounterNotSaved { path: PathBuf, source: io::Error },
@@ -187,7 +186,7 @@ pub enum GossipEvent {
     PresenceDeferred { deferred_ms: u64 },
     /// The node could not read the members kept on its machine.
     RegistryUnreadable {
-        unread: RegistryUnread,
+        unread: KeeperRefusal,
         looked_for: SessionsLookedFor,
     },
     /// The keeper did not give the members met before, so the node knows of those met since its start alone.
@@ -227,10 +226,9 @@ impl AreaEvent for GossipEvent {
     fn run_record_line(&self) -> Option<String> {
         match self {
             Self::BroadcastFailed(source) => Some(format!("a gossip broadcast failed: {source}")),
-            Self::KnownHostsNotSaved(source) => Some(format!(
-                "the known hosts were not saved: {}",
-                source.told_by(Program::Estafette)
-            )),
+            Self::KnownHostsNotSaved(source) => {
+                Some(format!("the known hosts were not saved: {source}"))
+            }
             Self::RecordCounterNotSaved { path, source } => Some(format!(
                 "the record counter was not saved: {}: {source}; the host goes on, and tries again with its next record",
                 path.display()
@@ -310,7 +308,6 @@ impl AreaEvent for GossipEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ConfigError;
     use crate::event::{Event, write_run_record};
     use crate::wire;
 
@@ -353,8 +350,6 @@ mod tests {
         }
     }
 
-    const NOT_SAVED_REASON: &str = "disk full";
-    const NOT_SAVED_PATH: &str = "/etc/net.toml";
     const NOT_KEPT_SENTENCE: &str = "The safe is full.";
 
     #[test]
@@ -376,12 +371,8 @@ mod tests {
                 "the gossip topic closed, so this node announces nothing more\n".to_owned(),
             ),
             (
-                GossipEvent::KnownHostsNotSaved(HostsNotKept::InFile(ConfigError::Write {
-                    path: NOT_SAVED_PATH.into(),
-                    source: std::io::Error::other(NOT_SAVED_REASON),
-                }))
-                .into(),
-                format!("the known hosts were not saved: {NOT_SAVED_PATH}: {NOT_SAVED_REASON}\n"),
+                GossipEvent::KnownHostsNotSaved(HostsNotKept::AtTheKeeper(refused())).into(),
+                format!("the known hosts were not saved: {NOT_KEPT_SENTENCE}\n"),
             ),
             (
                 GossipEvent::MembersMetUnread(refused()).into(),

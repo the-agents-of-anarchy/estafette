@@ -16,10 +16,10 @@ use super::gossip_neighbors::GossipNeighbors;
 use crate::clock::{MonotonicClock, later_by};
 use crate::crypto::NetworkKeys;
 use crate::event::{Event, GossipEvent, SessionsLookedFor};
+use crate::keeper::KeeperRefusal;
 use crate::net::endpoint::BoundEndpoint;
 use crate::net::gossip::NetworkTopic;
 use crate::peers::Status;
-use crate::session_start::RegistryUnread;
 
 /// The time from one round of dials to the next while no member is a neighbor.
 const ROUND_INTERVAL: Duration = Duration::from_millis(3000);
@@ -31,7 +31,7 @@ pub type ReadRegistryKeys = Arc<dyn Fn() -> RegistryReading + Send + Sync>;
 /// A reading of the registry under way.
 pub type RegistryReading = Pin<Box<dyn Future<Output = RegistryRead> + Send>>;
 /// What a reading of the registry ended with.
-pub type RegistryRead = Result<Vec<EndpointId>, RegistryUnread>;
+pub type RegistryRead = Result<Vec<EndpointId>, KeeperRefusal>;
 
 /// The rounds of dials to the registry's cards of one network: when the next is due to a node without a neighbor, the reading of the registry that the last one began with, the cards of the last reading that gave any answer, whether the registry was told unreadable since then, and the dials of the last round, which end at the dials of the next or when this is dropped.
 pub struct RegistryMeeting {
@@ -334,7 +334,6 @@ impl PresenceLoop {
 #[cfg(test)]
 pub(super) mod tests {
     use std::collections::BTreeSet;
-    use std::fs;
     use std::net::{SocketAddr, UdpSocket};
     use std::num::NonZeroU16;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -350,11 +349,8 @@ pub(super) mod tests {
     use tokio::time::Instant;
 
     use super::{PresenceLoop, ReadRegistryKeys, RegistryMeeting, RoundNews, news_of_the_round};
-    use crate::card_files::registry_keys;
     use crate::clock::{MonotonicClock, MonotonicTime, RuntimeClock, later_by};
     use crate::datagram_sender::came_from_one_of;
-    use crate::dirs::OperatingSystemFilesystem;
-    use crate::handle::Handle;
     use crate::keeper::KeeperRefusal;
     use crate::net::contested_ports::{ContestedPorts, HeldPorts, dial_of};
     use crate::net::direct::tests::{
@@ -382,7 +378,6 @@ pub(super) mod tests {
     };
     use crate::payload::{ZERO_MAC, ZERO_SIGNATURE};
     use crate::peers::Status;
-    use crate::session_start::RegistryUnread;
     use crate::test_clocks::{ShiftedClock, StandingClock};
     use crate::test_waits::{
         LOOPBACK_ANY_PORT, OrFailTheTest, RecordedEvent, TOPIC_FAILED, WaitMissed, answered_within,
@@ -446,7 +441,7 @@ pub(super) mod tests {
             Arc::new(move || {
                 if was_read.swap(true, Ordering::SeqCst) {
                     let refusal = KeeperRefusal::Refused(sentence.to_owned());
-                    Box::pin(std::future::ready(Err(refusal.into())))
+                    Box::pin(std::future::ready(Err(refusal)))
                 } else {
                     read()
                 }
@@ -2031,14 +2026,11 @@ pub(super) mod tests {
     #[tokio::test]
     async fn network_on_one_machine_decision_3_a_registry_that_cannot_be_read_is_said_once_until_it_was_read_in_between_and_read_again_at_every_round()
      {
+        const SENTENCE: &str = "The safe is closed.";
         let scratch = Scratch::new("unreadable").await;
         let clock = StandingClock::standing_an_hour_ahead();
-        let network: Handle = "acme".parse().unwrap();
-        let cards = scratch.directories.cards_directory(&network);
-        fs::create_dir_all(cards.parent().unwrap()).unwrap();
-        fs::write(&cards, []).unwrap();
-        let directories = scratch.directories.clone();
-        let filesystem = OperatingSystemFilesystem::of_this_process().unwrap();
+        let is_readable = Arc::new(AtomicBool::new(false));
+        let looked_at = Arc::clone(&is_readable);
         let (record, events) = events_kept();
 
         let _member = tokio::spawn(
@@ -2047,8 +2039,12 @@ pub(super) mod tests {
                 MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
                     .placed(EndpointPlacement::OnLoopbackAlone)
                     .with_registry(Arc::new(move || {
-                        let read = registry_keys(&directories, &network, &filesystem);
-                        Box::pin(std::future::ready(read.map_err(RegistryUnread::from)))
+                        Box::pin(std::future::ready(
+                            looked_at
+                                .load(Ordering::Relaxed)
+                                .then(Vec::new)
+                                .ok_or_else(|| KeeperRefusal::Refused(SENTENCE.to_owned())),
+                        ))
                     }))
                     .with_report(record)
                     .with_monotonic(clock.monotonic()),
@@ -2068,20 +2064,16 @@ pub(super) mod tests {
         };
         next_round("the second round, of an unreadable registry").await;
         round_over("the third round").await;
-        fs::remove_file(&cards).unwrap();
-        fs::create_dir(&cards).unwrap();
+        is_readable.store(true, Ordering::Relaxed);
         next_round("the third round, of a readable registry").await;
         round_over("the fourth round").await;
-        fs::remove_dir(&cards).unwrap();
-        fs::write(&cards, []).unwrap();
+        is_readable.store(false, Ordering::Relaxed);
         next_round("the fourth round, of an unreadable registry").await;
         next_round("the fifth round, of an unreadable registry").await;
         round_over("the sixth round").await;
 
         let said = format!(
-            "the members kept here could not be read, and none were read before, so no session of this machine is looked for: the card registry at {} could not be read: {}",
-            cards.display(),
-            std::io::Error::from_raw_os_error(NOT_A_DIRECTORY)
+            "the members kept here could not be read, and none were read before, so no session of this machine is looked for: {SENTENCE}"
         );
         let kept: Vec<_> = events
             .lock()
@@ -2174,7 +2166,4 @@ pub(super) mod tests {
         assert_eq!(read_until_then, 1);
         drop(scratch);
     }
-
-    /// The number the operating system gives for a file read as a directory, `ENOTDIR` of errno(2).
-    const NOT_A_DIRECTORY: i32 = 20;
 }

@@ -7,8 +7,8 @@ use std::path::PathBuf;
 
 use super::handed_invitation::{InvitedNetwork, NameGiven, standing_configuration};
 use super::{
-    HandedInvitation, InvitationRefused, NetworkFilesystem, NetworkToServeError, ServingCommand,
-    SettledNetwork, network_of_this_machine,
+    HandedInvitation, InvitationRefused, NetworkFilesystem, NetworkToServeError,
+    network_of_this_machine,
 };
 use crate::cli::cards::CardRegistryReader;
 use crate::cli::handed::INVITATION_VARIABLE;
@@ -142,7 +142,7 @@ impl NetworkFound {
     }
 }
 
-/// Looks for the network that is named, else for the one that `estafette mcp` serves without a name, and makes nothing.
+/// Looks for the network that is named, else for the one of this machine, and makes nothing.
 ///
 /// # Errors
 ///
@@ -159,26 +159,10 @@ pub fn network_found(
         }
         Namer::Variable(network) => Ok(named_network_found(network, directories, filesystem)),
         Namer::Nobody => Ok(NetworkFound::ToWorkOn(
-            network_that_came(directories, filesystem)?
+            network_of_this_machine(directories, filesystem)?
                 .map_or(WorkedOn::NoneYet, WorkedOn::Standing),
         )),
     }
-}
-
-/// The network here that a verb works on where nobody named one, none where none is here.
-///
-/// # Errors
-///
-/// Returns [`NetworkToServeError`] where several networks stand and none is `local`, and where the networks here cannot be listed.
-pub fn network_that_came(
-    directories: &Directories,
-    filesystem: &(impl NetworkFilesystem + CardRegistryReader),
-) -> Result<Option<Handle>, NetworkToServeError> {
-    let settled = network_of_this_machine(ServingCommand::Mcp, directories, filesystem)?;
-    Ok(match settled {
-        SettledNetwork::Existing(standing) => Some(standing.network().clone()),
-        SettledNetwork::New(_) => None,
-    })
 }
 
 /// The invited network, refused where a file of its name holds another; a file that holds no network stands all the same.

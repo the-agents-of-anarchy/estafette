@@ -703,13 +703,6 @@ impl BoundStart {
     }
 }
 
-/// What the wait for the held thing ends with, the bound having started once it was held.
-pub async fn begun_once_held<Held>(bound: BoundStart, held: impl Future<Output = Held>) -> Held {
-    let held = held.await;
-    bound.begins();
-    held
-}
-
 /// As `ended_on_a_thread_within`, with the bound starting when the work calls `begins` on the signal it is given, not when the thread is spawned; a worker that panics or ends before it begins is judged at once.
 pub fn ended_on_a_thread_within_once_begun<Output: Send + 'static>(
     awaited: &str,

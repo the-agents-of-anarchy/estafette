@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use iroh::{PublicKey, RelayUrl, SecretKey};
 
-use crate::card_files::{CardFiles, RegistryFailure};
 use crate::clock::{MonotonicClock, MonotonicTime};
 use crate::config::{ConfigError, NetworkConfig};
 use crate::crypto::GateKey;
@@ -20,6 +19,8 @@ use crate::node::ReadRegistryKeys;
 use crate::program::{Program, ToldByAProgram};
 use crate::session_keys::{HandedKeyInvalid, SessionKeys};
 
+/// What is told where neither the environment nor a keeper hands a network over.
+pub(crate) const NO_NETWORK_HANDED_OVER: &str = "No network was handed to estafette. Set `ESTAFETTE_INVITATION`, or start it through your harness's estafette plugin.";
 /// The code of a keeper that gave neither what it was asked for nor a refusal of a member.
 pub(crate) const KEEPER_FAILED: &str = "keeper_failed";
 /// A session that was handed its key and knows no member of its machine, as its reach is told.
@@ -33,8 +34,6 @@ pub struct SessionStart {
     pub keys: SessionKeys,
     /// Asks for the network the session joins, once for each join.
     pub ask_for_the_network: AskForTheNetwork,
-    /// The name under which the files of this machine keep that network, none where none of them does.
-    pub network: Option<Handle>,
     /// The mark by which whoever started the server knows the session again.
     pub mark: Option<SessionMark>,
     /// The name the session joins under at its start, none where its agent chooses one.
@@ -48,18 +47,18 @@ impl SessionStart {
     pub(crate) fn reach_without_a_host(&self) -> String {
         match &self.keys {
             SessionKeys::OfThisRunAlone(_) => reach_through_a_host_alone(ONE_THAT_NOBODY_KEEPS),
-            SessionKeys::CardFiles(_) | SessionKeys::Handed { .. } | SessionKeys::AtAKeeper(_) => {
-                self.keys
-                    .member_key_source()
-                    .map_or_else(reach_of_a_handed_key_without_a_host, |source| {
-                        source.reach_without_a_host()
-                    })
+            SessionKeys::Handed { .. } | SessionKeys::AtAKeeper(_) => {
+                self.keys.member_key_source().map_or_else(
+                    || reach_through_a_host_alone(ONE_HANDED_ITS_KEY),
+                    |_keeper| MemberKeySource::reach_without_a_host().to_owned(),
+                )
             }
         }
     }
 }
 
-/// What `join` and the doctor say of a session that was handed its key and knows no member of its machine, in a network that names no host.
+#[cfg(test)]
+/// What an agent handed its key alone is told of a network without a host.
 pub(crate) fn reach_of_a_handed_key_without_a_host() -> String {
     reach_through_a_host_alone(ONE_HANDED_ITS_KEY)
 }
@@ -71,53 +70,23 @@ fn reach_through_a_host_alone(session: &str) -> String {
     )
 }
 
-/// Where the public keys of the members kept on this machine are read, by which the sessions of a network without a host meet.
+/// The keeper of whom the public keys of the members kept on this machine are asked, by which the sessions of a network without a host meet.
 #[derive(Clone)]
-pub enum MemberKeySource {
-    /// In the card files of this machine.
-    InCardFiles(CardFiles),
-    /// By the keeper that the session names.
-    AtAKeeper(Keeper),
-}
-
-/// Why the members of this machine were not read.
-#[derive(Debug)]
-pub enum RegistryUnread {
-    InCardFiles(RegistryFailure),
-    AtAKeeper(KeeperRefusal),
-}
-
-impl fmt::Display for RegistryUnread {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InCardFiles(failure) => failure.fmt(formatter),
-            Self::AtAKeeper(refusal) => refusal.fmt(formatter),
-        }
-    }
-}
-
-impl From<RegistryFailure> for RegistryUnread {
-    fn from(failure: RegistryFailure) -> Self {
-        Self::InCardFiles(failure)
-    }
-}
-
-impl From<KeeperRefusal> for RegistryUnread {
-    fn from(refusal: KeeperRefusal) -> Self {
-        Self::AtAKeeper(refusal)
-    }
-}
+pub struct MemberKeySource(Keeper);
 
 impl MemberKeySource {
+    /// The keeper as the source of the keys.
+    #[must_use]
+    pub const fn of(keeper: Keeper) -> Self {
+        Self(keeper)
+    }
+
     /// The key of every member kept here, read afresh.
     ///
     /// # Errors
-    /// `RegistryUnread` where the card files cannot be read or the keeper gives no answer.
-    pub async fn read(&self, clock: &dyn MonotonicTime) -> Result<Vec<PublicKey>, RegistryUnread> {
-        match self {
-            Self::InCardFiles(files) => Ok(files.keys_of_every_member()?),
-            Self::AtAKeeper(keeper) => Ok(keeper.members(clock).await?),
-        }
+    /// `KeeperRefusal` where the keeper gives no answer.
+    pub async fn read(&self, clock: &dyn MonotonicTime) -> Result<Vec<PublicKey>, KeeperRefusal> {
+        self.0.members(clock).await
     }
 
     /// What reads the key of every member kept here, afresh at each call.
@@ -131,14 +100,8 @@ impl MemberKeySource {
     }
 
     /// Whom a session that reads the members here can meet in a network that names no host.
-    fn reach_without_a_host(&self) -> String {
-        let whom = match self {
-            Self::InCardFiles(_) => "members kept with you",
-            Self::AtAKeeper(_) => "sessions that ask the same keeper here",
-        };
-        format!(
-            "this network names no host: only {whom} can meet you. To meet others, a person joins their network by its invitation, or gives this one a host; once a host is added, every session of this network must be started again"
-        )
+    const fn reach_without_a_host() -> &'static str {
+        "this network names no host: only sessions that ask the same keeper here can meet you. To meet others, a person joins their network by its invitation, or gives this one a host; once a host is added, every session of this network must be started again"
     }
 }
 
@@ -165,7 +128,9 @@ pub struct NetworkToJoin {
 pub enum KeptOut {
     /// The variable for a member's key holds something else.
     KeyInvalid(HandedKeyInvalid),
-    /// Nothing handed over gives a network that a session can join, for the cause.
+    /// Neither the environment nor a keeper handed a network over.
+    NothingHandedOver,
+    /// The invitation handed over gives no network that a session can join, for the cause.
     NoNetwork { cause: String },
     /// The keeper refused the network, in its own sentence.
     NetworkRefused { told: String },
@@ -182,7 +147,7 @@ impl KeptOut {
     pub(crate) const fn code(&self) -> &'static str {
         match self {
             Self::KeyInvalid(_) => "key_invalid",
-            Self::NoNetwork { .. } => "no_network",
+            Self::NothingHandedOver | Self::NoNetwork { .. } => "no_network",
             Self::NetworkRefused { .. } | Self::NetworkHeld { .. } | Self::KeeperFailed(_) => {
                 KEEPER_FAILED
             }
@@ -195,6 +160,7 @@ impl fmt::Display for KeptOut {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::KeyInvalid(refused) => refused.fmt(formatter),
+            Self::NothingHandedOver => formatter.write_str(NO_NETWORK_HANDED_OVER),
             Self::NetworkRefused { told } | Self::NetworkHeld { told } => formatter.write_str(told),
             Self::KeeperFailed(failure) => failure.fmt(formatter),
             Self::NoNetwork { cause } | Self::CannotJoin { cause } => {
@@ -230,11 +196,9 @@ pub struct SessionNetwork {
 /// Where a network is kept with the hosts that a session learns.
 #[derive(Debug, Clone)]
 pub enum NetworkKeeping {
-    /// In the network's file at the path.
-    InFile(PathBuf),
     /// By the keeper that handed the network over.
     AtAKeeper(Keeper),
-    /// In this process alone, which runs a host from its setup line, or was handed an invitation and has no keeper that keeps that network, and no file, or one that it could not write or found another program holding.
+    /// In this process alone, which runs a host from its setup line, or was handed an invitation and has no keeper that keeps that network.
     InThisProcessAlone,
 }
 
@@ -243,41 +207,24 @@ impl NetworkKeeping {
     pub(crate) fn name_at_the_keeper(&self) -> Option<&Handle> {
         match self {
             Self::AtAKeeper(keeper) => keeper.network_asked_about(),
-            Self::InFile(_) | Self::InThisProcessAlone => None,
+            Self::InThisProcessAlone => None,
         }
-    }
-}
-
-impl From<PathBuf> for NetworkKeeping {
-    fn from(config_file: PathBuf) -> Self {
-        Self::InFile(config_file)
     }
 }
 
 /// Why the hosts that a session learned were not kept.
 #[derive(Debug)]
 pub enum HostsNotKept {
-    InFile(ConfigError),
-    AtAKeeper(KeeperRefusal),
+    /// They make no text of a network.
+    NotWritten(ConfigError),
+    AtTheKeeper(KeeperRefusal),
 }
 
-impl ToldByAProgram for HostsNotKept {
-    fn tell(&self, program: Program, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl fmt::Display for HostsNotKept {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InFile(refusal) => refusal.tell(program, formatter),
-            Self::AtAKeeper(refusal) => write!(formatter, "{refusal}"),
+            Self::NotWritten(refusal) => refusal.tell(Program::Keeper, formatter),
+            Self::AtTheKeeper(refusal) => refusal.fmt(formatter),
         }
-    }
-}
-
-impl From<ConfigError> for HostsNotKept {
-    fn from(refusal: ConfigError) -> Self {
-        Self::InFile(refusal)
-    }
-}
-
-impl From<KeeperRefusal> for HostsNotKept {
-    fn from(refusal: KeeperRefusal) -> Self {
-        Self::AtAKeeper(refusal)
     }
 }

@@ -145,24 +145,6 @@ fn takes_up_a_member_its_keeper_was_told_to_make_and_one_whose_card_file_has_a_d
 }
 
 #[test]
-fn is_refused_the_name_of_a_network_or_a_cards_directory_beside_its_keeper_before_it_does_anything()
-{
-    let home = Home::empty("beside");
-    for (beside, refusal) in [
-        (&["local"][..], NAME_BESIDE_THE_KEEPER),
-        (&["--cards-dir", "/tmp"], CARDS_DIRECTORY_BESIDE_THE_KEEPER),
-    ] {
-        let refused = home.estafette(&[&["mcp", KEEPER_OPTION, STAND_IN], beside].concat());
-
-        assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{refused:?}");
-        assert_eq!(refused.stdout, b"");
-        let told = String::from_utf8(refused.stderr).unwrap();
-        assert_eq!(told.lines().next(), Some(refusal), "{told}");
-        assert_eq!(home.asked(), Vec::<String>::new());
-    }
-}
-
-#[test]
 fn takes_a_path_that_is_not_whole_from_the_directory_it_is_started_in() {
     let home = Home::empty("relative");
     let stand_in = Path::new(STAND_IN);

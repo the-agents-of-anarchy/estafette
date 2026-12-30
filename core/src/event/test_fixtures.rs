@@ -1,7 +1,7 @@
 use tokio::task::JoinError;
 
 use super::{Event, TransportEvent, write_run_record};
-use crate::errors::tests::doctor_of_the_default_cards;
+use crate::errors::tests::doctor_beside_a_keeper;
 use crate::net::endpoint::RebindCause;
 use crate::net::placement::EndpointNotBound;
 use crate::test_waits::LOOPBACK_ANY_PORT;
@@ -29,7 +29,7 @@ pub fn run_record_of(event: &Event) -> String {
 pub fn rebinding(cause: RebindCause) -> Event {
     TransportEvent::Rebinding {
         cause,
-        doctor: doctor_of_the_default_cards("garden"),
+        doctor: doctor_beside_a_keeper(),
     }
     .into()
 }

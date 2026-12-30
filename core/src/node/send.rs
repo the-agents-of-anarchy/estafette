@@ -298,7 +298,7 @@ mod tests {
     use crate::clock::{MonotonicTime, later_by};
     use crate::crypto::CryptoError;
     use crate::errors::CardsKeptAway;
-    use crate::errors::tests::doctor_of_the_default_cards;
+    use crate::errors::tests::doctor_beside_a_keeper;
     use crate::event::test_fixtures::ENCODE_FAILURE_ONE_BYTE_PAST_THE_WIRE_LIMIT;
     use crate::net::direct::tests::{SPEC_CONNECT_TIMEOUT, closed_within_the_documented_latency};
     use crate::net::direct::{ClientTimeouts, DirectClient, DirectServer};
@@ -1514,7 +1514,7 @@ mod tests {
             })
             .into(),
             RefusedJoin::from(NoMember::CardInvalid {
-                doctor: doctor_of_the_default_cards("acme"),
+                doctor: doctor_beside_a_keeper(),
             })
             .into(),
             RefusedJoin::from(NoMember::NotMade {
@@ -1522,7 +1522,7 @@ mod tests {
             })
             .into(),
             RefusedJoin::from(NoMember::SidecarInvalid {
-                doctor: doctor_of_the_default_cards("acme"),
+                doctor: doctor_beside_a_keeper(),
             })
             .into(),
             ErrorCode::NameUnknown,

@@ -828,9 +828,23 @@ fn sentence_in(told: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
     use super::*;
     use crate::test_waits::{OrFailTheTest, answered_within};
+
+    const EXECUTABLE_MODE: u32 = 0o700;
+
+    /// A keeper in the directory that does at each verb, its first argument, what the lines of the shell say.
+    pub fn keeper_that_does(directory: &Path, lines: &str) -> Keeper {
+        let program = directory.join("keeper");
+        fs::write(&program, format!("#!/bin/sh\n{lines}\n")).unwrap();
+        fs::set_permissions(&program, Permissions::from_mode(EXECUTABLE_MODE)).unwrap();
+        Keeper::at(program)
+    }
 
     /// How many groups stay beside each other, enough that a wait for each in turn shows.
     const GROUPS_THAT_STAY: u32 = 4;

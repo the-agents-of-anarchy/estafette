@@ -1,7 +1,6 @@
 //! Two sessions handed one key, each with a card of its own, among members of a network with a host: decisions 8 and 11 of "A key is handed in" beside decisions 2 and 6 of "A member shows a card", through the shipped binary.
 
-use std::fs::{self, Permissions};
-use std::os::unix::fs::PermissionsExt;
+use std::fs::{self};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -25,15 +24,12 @@ use crate::mcp_server::{JOIN_TOOL, PRESENCE_WAIT, call_succeeded, here, join_arg
 use crate::member::Member;
 use crate::member_options::{CARD_OPTION, NAME_OPTION};
 use crate::payload_placeholders::{UNSET_MAC, UNSIGNED, wall_clock_ms};
-use crate::real_keeper::real_keeper;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use crate::scratch_machine::{Card, ScratchMachine};
 use crate::way_out_through_a_web_proxy::NetworkBehindAWebProxy;
 
 /// The variable that hands a session its member's key.
 const KEY_VARIABLE: &str = Variable::MemberKey.name();
-/// The mode of a program that its owner alone may start.
-const EXECUTABLE_BY_ITS_OWNER: u32 = 0o700;
 /// The name both sessions join under.
 const ANNA: &str = "anna";
 /// The first lines of the cards the two sessions show.
@@ -261,41 +257,6 @@ fn assert_says_that_it_left(earlier: &mut Member) {
         earlier.server_mut().send(CAROL, "am I here?"),
         json!({ "code": "superseded", "message": SUPERSEDED })
     );
-}
-
-/// A keeper of the machine's own files that hands a key out and holds it from nobody, as one on another machine holds it from nobody here.
-fn keeper_that_holds_no_key(machine: &ScratchMachine) -> PathBuf {
-    let keeper = machine.root.join("holds-no-key");
-    let real = real_keeper();
-    let real = real.to_str().unwrap();
-    let lines = format!(
-        "#!/bin/sh\nif [ \"$1\" = key ]; then\n'{real}' \"$@\" < /dev/null\nexec cat > /dev/null\nfi\nexec '{real}' \"$@\"\n"
-    );
-    fs::write(&keeper, lines).unwrap();
-    fs::set_permissions(&keeper, Permissions::from_mode(EXECUTABLE_BY_ITS_OWNER)).unwrap();
-    keeper
-}
-
-#[test]
-fn a_key_is_handed_in_point_8_of_two_sessions_the_earlier_one_of_a_keeper_leaves_to_the_one_that_opened_the_key_file()
- {
-    let network = NetworkBehindAWebProxy::start_reached_directly("keptfile");
-    let mut carol = network.member_claiming(&network.network.create_card(CAROL));
-    let anna = network.network.create_card(ANNA);
-    let keeper = keeper_that_holds_no_key(network.network.machine());
-    let asking = network.network.start_member_of_the_keeper(&keeper);
-    let (mut earlier, _claim) = network.member_joined(asking, &anna);
-    carol.server_mut().peer_within(ANNA, PRESENCE_WAIT, here);
-
-    network.network.move_to_another_runtime_directory();
-    let (mut later, _claim) =
-        network.member_joined(network.network.start_member_on_the_files(), &anna);
-    earlier.wait_for_event(SUPERSEDED_EVENT, LEFT_WITHIN);
-
-    assert_says_that_it_left(&mut earlier);
-    let sent = carol.server_mut().send(ANNA, "is it you?");
-    assert!(call_succeeded(&sent), "{sent}");
-    later.wait_for_inbox_body("is it you?", PRESENCE_WAIT);
 }
 
 #[test]

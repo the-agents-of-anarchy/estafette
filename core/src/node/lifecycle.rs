@@ -378,7 +378,6 @@ async fn write_queued(
 mod tests {
     use std::path::PathBuf;
     use std::pin::Pin;
-    use std::sync::Mutex;
     use std::task::{Context, Poll};
     use std::time::Instant;
 
@@ -388,8 +387,8 @@ mod tests {
 
     use super::*;
     use crate::clock::{MILLIS_PER_SECOND, MonotonicClock, MonotonicTime, RuntimeClock, later_by};
-    use crate::config::{Host, HostOrigin};
-    use crate::event::{Event, RunRecord};
+    use crate::config::{Host, HostOrigin, NetworkConfig};
+    use crate::event::RunRecord;
     use crate::net::direct::tests::{INTRODUCE_KIND, REQUEST_SENT, SPEC_DEAF_TIMEOUT};
     use crate::net::direct::{ClientTimeouts, DirectClient, GONE_PROCESS_SILENCE, HeldConnections};
     use crate::net::endpoint::{BoundEndpoint, DIRECT_ALPN, NodeEndpoint, TransportRecord};
@@ -405,13 +404,12 @@ mod tests {
         UNREACHABLE_KIND, UnansweredDial, WITNESS_HANDLE, WITNESS_SEED, Witness, bind,
         bind_holding, card, client_asking_for_every_frame, entry_held_now, inbox_frames_at,
         infrastructure_of, joined_and_asked_for_presence, keys, listed_within, member_reaching,
-        moved_to_the_next_try, saved_host, settable_clock, short_peer_id, start_members,
-        start_pair, start_witnessed, status_within,
+        moved_to_the_next_try, settable_clock, short_peer_id, start_members, start_pair,
+        start_witnessed, status_within,
     };
     use crate::node::{Delivery, Undelivered};
     use crate::peers::{Peer, Status};
     use crate::port_for_one_test::port_for_one_test;
-    use crate::sidecar;
     use crate::stream_items::join_all;
     use crate::test_clocks::{CLAIM_LOOK_WAITER, StandingClock};
     use crate::test_relays::answered_by;
@@ -494,7 +492,6 @@ mod tests {
         session: Arc<Session>,
         endpoint: BoundEndpoint,
         inbox_path: PathBuf,
-        sidecar_path: PathBuf,
     }
 
     /// The pair started and the second member's card claimed in a session that records nothing and times its departure wait on a clock standing until the test moves it, once the first lists the second.
@@ -532,7 +529,7 @@ mod tests {
         listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
             .await
             .or_fail_the_test();
-        let (sidecar_path, lock) = scratch.locked_card(SECOND_SEED).await;
+        let lock = scratch.key_locks().taken_here(SECOND_SEED).await;
         let session = Arc::new(Session::new(record, monotonic));
         session
             .claim(card_named(SECOND_CARD), second.node, lock)
@@ -542,7 +539,6 @@ mod tests {
             session,
             endpoint: second.endpoint,
             inbox_path: second.inbox_path,
-            sidecar_path,
         }
     }
 
@@ -702,8 +698,8 @@ mod tests {
      {
         let scratch = Scratch::new("claim-events").await;
         let (first, second) = start_pair(&scratch).await;
-        let (_, first_lock) = scratch.locked_card(FIRST_SEED).await;
-        let (_, second_lock) = scratch.locked_card(SECOND_SEED).await;
+        let first_lock = scratch.key_locks().taken_here(FIRST_SEED).await;
+        let second_lock = scratch.key_locks().taken_here(SECOND_SEED).await;
         let (record, mut recorded) = recorded_events();
         let session = session_on_a_standing_clock(record);
         let claimed_handle = first.node.own_handle().as_str().to_owned();
@@ -787,8 +783,8 @@ mod tests {
     async fn spec_3_9_a_claim_in_claimed_is_bad_request_and_the_first_claim_stays() {
         let scratch = Scratch::new("claimed-twice").await;
         let (first, second) = start_pair(&scratch).await;
-        let (_, first_lock) = scratch.locked_card(FIRST_SEED).await;
-        let (_, second_lock) = scratch.locked_card(SECOND_SEED).await;
+        let first_lock = scratch.key_locks().taken_here(FIRST_SEED).await;
+        let second_lock = scratch.key_locks().taken_here(SECOND_SEED).await;
         let session = session_on_a_standing_clock(record_dropping_every_event());
 
         let claimed = session
@@ -1365,7 +1361,7 @@ mod tests {
             placed_on_a_chosen_port(),
         )
         .await;
-        let (_, lock) = scratch.locked_card(FIRST_SEED).await;
+        let lock = scratch.key_locks().taken_here(FIRST_SEED).await;
         let session = Arc::new(session_on_a_standing_clock(record));
         session
             .claim(card_named(FIRST_CARD), held.member.node, lock)
@@ -1499,13 +1495,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_8_the_sidecar_lock_is_released_while_the_departure_wait_runs() {
+    async fn spec_3_8_the_lock_of_the_key_is_released_while_the_departure_wait_runs() {
         let scratch = Scratch::new("lock-released").await;
         let _apart_from_child_spawns =
             crate::test_waits::kept_apart_from_child_spawns_across_awaits().await;
         let (record, mut recorded) = recorded_events();
         let (second, _clock) = claimed_second_recording_to(&scratch, record).await;
-        assert!(sidecar::is_held(&second.sidecar_path).unwrap());
+        let lock = std::fs::File::open(
+            scratch
+                .directories
+                .key_lock_file(&secret_key(SECOND_SEED).public()),
+        )
+        .unwrap();
+        assert!(matches!(
+            lock.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
         let stopping = run(&second.session, TEST_DEPARTURE_WAIT);
 
         stopping.input_ended.send(()).unwrap();
@@ -1518,7 +1523,6 @@ mod tests {
         .await
         .or_fail_the_test();
 
-        assert!(!sidecar::is_held(&second.sidecar_path).unwrap());
         assert!(!stopping.exit.is_finished());
         scratch.key_locks().taken_here(SECOND_SEED).await;
         drop(scratch);
@@ -1600,63 +1604,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_key_is_handed_in_point_1a_a_stopping_session_takes_a_lock_on_the_key_file_of_its_card_for_no_claim_of_its_key()
-     {
-        let scratch = Scratch::new("key-file-lock").await;
-        let _apart_from_child_spawns =
-            crate::test_waits::kept_apart_from_child_spawns_across_awaits().await;
-        let (record, mut recorded) = recorded_events();
-        let (second, clock) = claimed_second_recording_to(&scratch, record).await;
-        let stopping = run(&second.session, TEST_DEPARTURE_WAIT);
-        stopping.input_ended.send(()).unwrap();
-        let _taken_by_an_older_version = sidecar::claim(
-            &second.sidecar_path,
-            card(SECOND_SEED).as_bytes(),
-            &RuntimeClock,
-        )
-        .await
-        .unwrap();
-
-        clock.moved_through_the_looks_that_tell_a_claim().await;
-        clock
-            .asked_to_wake(
-                CLAIM_LOOK_WAITER,
-                later_by(clock.now(), BUILT_CLAIM_LOOK_INTERVAL),
-            )
-            .await;
-        clock.move_forward(TEST_DEPARTURE_WAIT);
-        stopping.exit.await.unwrap();
-
-        assert_eq!(
-            recorded_so_far(&mut recorded).pop(),
-            Some((
-                DEPARTURE_WAIT_OVER,
-                vec![(
-                    "wait_ms",
-                    serde_json::Value::from(
-                        u64::try_from(TEST_DEPARTURE_WAIT.as_millis()).unwrap()
-                    )
-                )]
-            ))
-        );
-        drop(scratch);
-    }
-
-    #[tokio::test]
-    async fn spec_3_3_stopping_rewrites_the_configuration_when_a_held_record_is_newer_than_the_file()
+    async fn spec_3_3_stopping_hands_the_keeper_the_network_when_a_held_record_is_newer_than_the_kept_one()
      {
         let scratch = Scratch::new("config-on-stop").await;
+        let kept = scratch.kept_network_file();
         let (node_record, mut node_events) = recorded_events();
         let (member, witness) = start_witnessed(
             &scratch,
             MemberPlan::new(FIRST_SEED, SECOND_HANDLE, FIRST_MEMBER_PUBLIC)
                 .with_hosts(&[HOST_SEED])
+                .kept_by(scratch.keeper_that_keeps_the_network())
                 .with_report(node_record),
             None,
         )
         .await;
         let record_ts = wall_clock_ms() / 1000;
-        let (_, lock) = scratch.locked_card(FIRST_SEED).await;
+        let lock = scratch.key_locks().taken_here(FIRST_SEED).await;
         let session = Arc::new(session_on_a_standing_clock(record_dropping_every_event()));
         session
             .claim(card_named(FIRST_CARD), member.node, lock)
@@ -1682,7 +1645,7 @@ mod tests {
         )
         .await
         .or_fail_the_test();
-        let before_stop = saved_host(&member.config_path, HOST_SEED);
+        let was_kept_before_the_stop = kept.exists();
 
         let stopping = run(&session, TEST_DEPARTURE_WAIT);
         stopping.input_ended.send(()).unwrap();
@@ -1695,8 +1658,8 @@ mod tests {
         .await
         .or_fail_the_test();
 
-        assert_eq!(before_stop.and_then(|host| host.ts), None);
-        let saved = saved_host(&member.config_path, HOST_SEED).unwrap();
+        assert!(!was_kept_before_the_stop);
+        let saved = kept_host(&kept).unwrap();
         assert_eq!(saved.ts, Some(moved_record_ts));
         assert!(matches!(saved.origin, HostOrigin::Configured));
         drop(witness);
@@ -1704,20 +1667,24 @@ mod tests {
     }
 
     const CONFIGURATION_REWRITE_DECIDED: &str = "process.configuration_rewrite_decided";
-    const WRITABLE_DIRECTORY_MODE: u32 = 0o755;
-    const READ_ONLY_DIRECTORY_MODE: u32 = 0o555;
+    const TAKES_WHAT_IT_IS_HANDED: &str = "exec cat > /dev/null";
+    const REFUSES: &str = "exit 1";
 
-    /// Sets the directory's permission bits to the mode.
-    fn set_mode(directory: &std::path::Path, mode: u32) {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(mode)).unwrap();
+    /// The host of `HOST_SEED` in the network's text that a keeper keeps at the path.
+    fn kept_host(kept: &std::path::Path) -> Option<Host> {
+        let id = crate::wire::WirePublicKey::from(secret_key(HOST_SEED).public());
+        NetworkConfig::from_read(kept, std::fs::read_to_string(kept))
+            .ok()?
+            .hosts
+            .into_iter()
+            .find(|host| host.id == id)
     }
 
-    /// Every configuration rewrite a member's node records while its session stops, once the node heard a record of its configured host stamped at the ts given, if any, the file's directory set to the mode while it stops.
+    /// Every configuration rewrite a member's node records while its session stops, once the node heard a record of its configured host stamped at the ts given, if any, its keeper doing with the network what the lines of the shell say.
     async fn rewrites_recorded_when_stopping(
         tag: &str,
         host_record_ts_heard: Option<u64>,
-        directory_mode_while_stopping: u32,
+        keeper_does: &str,
     ) -> Vec<RecordedEvent> {
         let scratch = Scratch::new(tag).await;
         let (node_record, mut node_events) = recorded_events();
@@ -1725,11 +1692,12 @@ mod tests {
             &scratch,
             MemberPlan::new(FIRST_SEED, SECOND_HANDLE, FIRST_MEMBER_PUBLIC)
                 .with_hosts(&[HOST_SEED])
+                .kept_by(scratch.keeper_that_does(keeper_does))
                 .with_report(node_record),
             None,
         )
         .await;
-        let (_, lock) = scratch.locked_card(FIRST_SEED).await;
+        let lock = scratch.key_locks().taken_here(FIRST_SEED).await;
         let session_clock = StandingClock::standing_now();
         let session = Arc::new(Session::new(
             record_dropping_every_event(),
@@ -1754,8 +1722,6 @@ mod tests {
             .await
             .or_fail_the_test();
         }
-        let config_directory = member.config_path.parent().unwrap().to_owned();
-        set_mode(&config_directory, directory_mode_while_stopping);
 
         let stopping = run(&session, TEST_DEPARTURE_WAIT);
         stopping.input_ended.send(()).unwrap();
@@ -1770,7 +1736,6 @@ mod tests {
         let first_rewrite = (CONFIGURATION_REWRITE_DECIDED, first_rewrite_fields);
         pass_the_departure_wait(&session_clock, TEST_DEPARTURE_WAIT).await;
         stopping.exit.await.unwrap();
-        set_mode(&config_directory, WRITABLE_DIRECTORY_MODE);
         drop(witness);
         drop(scratch);
         std::iter::once(first_rewrite)
@@ -1794,7 +1759,7 @@ mod tests {
     async fn observability_decision_9_a_stop_whose_node_heard_no_newer_host_record_records_its_rewrite_once_as_not_needed_spec_3_3()
      {
         let rewrites =
-            rewrites_recorded_when_stopping("rewrite-not-needed", None, WRITABLE_DIRECTORY_MODE)
+            rewrites_recorded_when_stopping("rewrite-not-needed", None, TAKES_WHAT_IT_IS_HANDED)
                 .await;
 
         assert_eq!(rewrites, rewritten_once("not_needed"));
@@ -1806,7 +1771,7 @@ mod tests {
         let rewrites = rewrites_recorded_when_stopping(
             "rewrite-saved",
             Some(wall_clock_ms() / MILLIS_PER_SECOND),
-            WRITABLE_DIRECTORY_MODE,
+            TAKES_WHAT_IT_IS_HANDED,
         )
         .await;
 
@@ -1814,12 +1779,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn observability_decision_9_a_stop_whose_rewrite_the_file_system_refuses_records_it_once_as_failed_spec_3_3()
+    async fn observability_decision_9_a_stop_whose_keeper_refuses_the_network_records_it_once_as_failed_spec_3_3()
      {
         let rewrites = rewrites_recorded_when_stopping(
             "rewrite-failed",
             Some(wall_clock_ms() / MILLIS_PER_SECOND),
-            READ_ONLY_DIRECTORY_MODE,
+            REFUSES,
         )
         .await;
 
@@ -1870,6 +1835,7 @@ mod tests {
                 scratch,
                 MemberPlan::new(FIRST_SEED, SECOND_HANDLE, FIRST_MEMBER_PUBLIC)
                     .with_hosts(&[HOST_SEED])
+                    .kept_by(scratch.keeper_that_keeps_the_network())
                     .placed(placement)
                     .with_clock(wall_clock)
                     .with_monotonic(clock.monotonic())
@@ -1929,20 +1895,6 @@ mod tests {
         }
     }
 
-    /// A run record that hands every event to the record given and, when the drop of held connections is recorded, reads the host of the network file into the cell.
-    fn record_reading_the_file_at_the_drop(
-        record: RunRecord,
-        config_path: PathBuf,
-        read_at_drop: Arc<Mutex<Option<Host>>>,
-    ) -> RunRecord {
-        Arc::new(move |event: Event| {
-            if event.name() == HELD_CONNECTIONS_DROPPED {
-                *read_at_drop.lock().unwrap() = saved_host(&config_path, HOST_SEED);
-            }
-            record(event);
-        })
-    }
-
     /// Whether the node loop of a stopped member runs free or is held in a rebind.
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum NodeLoop {
@@ -1950,8 +1902,8 @@ mod tests {
         HeldInARebind,
     }
 
-    /// The lock, rewrite and drop events a stop records in order, and the host the network file held when the drop was recorded, for a node that heard a newer host record, its loop held in a rebind or not.
-    async fn lock_rewrite_and_drop_events_with_the_file_at_the_drop(
+    /// The lock, drop and rewrite events that a stop records in order while the clock of its departure wait stands, and the host the keeper has then, for a node that heard a newer host record, its loop held in a rebind or not.
+    async fn lock_drop_and_rewrite_events_with_the_kept_host_while_the_departure_waits(
         tag: &str,
         node_loop: NodeLoop,
     ) -> (Vec<&'static str>, Option<Host>) {
@@ -1965,17 +1917,9 @@ mod tests {
             placed_on_a_chosen_port(),
         )
         .await;
-        let read_at_drop = Arc::new(Mutex::new(None));
         let session_clock = StandingClock::standing_now();
-        let session = Arc::new(Session::new(
-            record_reading_the_file_at_the_drop(
-                Arc::clone(&record),
-                held.member.config_path.clone(),
-                Arc::clone(&read_at_drop),
-            ),
-            session_clock.monotonic(),
-        ));
-        let (_, lock) = scratch.locked_card(FIRST_SEED).await;
+        let session = Arc::new(Session::new(Arc::clone(&record), session_clock.monotonic()));
+        let lock = scratch.key_locks().taken_here(FIRST_SEED).await;
         session
             .claim(card_named(FIRST_CARD), held.member.node, lock)
             .unwrap();
@@ -2006,65 +1950,67 @@ mod tests {
 
         let stopping = run(&session, TEST_DEPARTURE_WAIT);
         stopping.input_ended.send(()).unwrap();
-        let (before_drop, _fields) = recorded_until(
+        let (before_rewrite, _fields) = recorded_until(
             &mut recorded,
-            HELD_CONNECTIONS_DROPPED,
+            CONFIGURATION_REWRITE_DECIDED,
             |_fields| true,
             CONNECTION_WAIT,
         )
         .await
         .or_fail_the_test();
+        let host_while_waiting = kept_host(&scratch.kept_network_file());
         pass_the_departure_wait(&session_clock, TEST_DEPARTURE_WAIT).await;
         stopping.exit.await.unwrap();
         drop(held.witness);
         drop(scratch);
-        let names = before_drop
+        let names = before_rewrite
             .into_iter()
             .map(|(name, _fields)| name)
-            .filter(|name| [LOCK_RELEASED, CONFIGURATION_REWRITE_DECIDED].contains(name))
-            .chain([HELD_CONNECTIONS_DROPPED])
+            .filter(|name| [LOCK_RELEASED, HELD_CONNECTIONS_DROPPED].contains(name))
+            .chain([CONFIGURATION_REWRITE_DECIDED])
             .collect();
-        let host_at_drop = read_at_drop.lock().unwrap().take();
-        (names, host_at_drop)
+        (names, host_while_waiting)
     }
 
-    /// Asserts the network file held the host with the relay of the newer record when the drop was recorded.
-    fn assert_holds_the_moved_host_relay(host_at_drop: Option<Host>) {
+    /// Asserts that the host is kept with the relay of the newer record.
+    fn assert_holds_the_moved_host_relay(kept: Option<Host>) {
         assert_eq!(
-            host_at_drop.map(|host| host.relay),
+            kept.map(|host| host.relay),
             Some(MOVED_HOST_RELAY.to_owned())
         );
     }
 
-    const LOCK_REWRITE_AND_DROP_IN_ORDER: [&str; 3] = [
+    const LOCK_DROP_AND_REWRITE_IN_ORDER: [&str; 3] = [
         LOCK_RELEASED,
-        CONFIGURATION_REWRITE_DECIDED,
         HELD_CONNECTIONS_DROPPED,
+        CONFIGURATION_REWRITE_DECIDED,
     ];
 
     #[tokio::test]
-    async fn spec_3_8_a_stop_rewrites_the_configuration_before_it_drops_the_held_connections() {
-        let (names, host_at_drop) = lock_rewrite_and_drop_events_with_the_file_at_the_drop(
-            "rewrite-before-drop",
-            NodeLoop::Free,
-        )
-        .await;
+    async fn spec_3_8_a_stop_rewrites_the_configuration_while_its_departure_waits() {
+        let (names, kept) =
+            lock_drop_and_rewrite_events_with_the_kept_host_while_the_departure_waits(
+                "rewrite-before-drop",
+                NodeLoop::Free,
+            )
+            .await;
 
-        assert_eq!(names, LOCK_REWRITE_AND_DROP_IN_ORDER);
-        assert_holds_the_moved_host_relay(host_at_drop);
+        assert_eq!(names, LOCK_DROP_AND_REWRITE_IN_ORDER);
+        assert_holds_the_moved_host_relay(kept);
     }
 
     #[tokio::test]
-    async fn spec_3_8_a_stop_rewrites_the_configuration_before_the_drop_while_the_node_loop_is_held_in_a_rebind()
+    async fn spec_3_8_a_stop_rewrites_the_configuration_while_its_departure_waits_and_the_node_loop_is_held_in_a_rebind()
      {
-        let (names, host_at_drop) = lock_rewrite_and_drop_events_with_the_file_at_the_drop(
-            "rewrite-loop-held",
-            NodeLoop::HeldInARebind,
-        )
-        .await;
+        let (names, kept) =
+            lock_drop_and_rewrite_events_with_the_kept_host_while_the_departure_waits(
+                "rewrite-loop-held",
+                NodeLoop::HeldInARebind,
+            )
+            .await;
 
-        assert_eq!(names, LOCK_REWRITE_AND_DROP_IN_ORDER);
-        assert_holds_the_moved_host_relay(host_at_drop);
+        assert_eq!(names, LOCK_DROP_AND_REWRITE_IN_ORDER);
+        assert_holds_the_moved_host_relay(kept);
     }
 
     async fn stopping_closes_the_connection_held_to_a_witness(
@@ -2078,7 +2024,7 @@ mod tests {
             witness_handle,
         )
         .await;
-        let (_, lock) = scratch.locked_card(SECOND_SEED).await;
+        let lock = scratch.key_locks().taken_here(SECOND_SEED).await;
         let session = Arc::new(session_on_a_standing_clock(record_dropping_every_event()));
         session
             .claim(card_named(FIRST_CARD), member.node, lock)
@@ -2133,7 +2079,7 @@ mod tests {
             None,
         )
         .await;
-        let (_, lock) = scratch.locked_card(SECOND_SEED).await;
+        let lock = scratch.key_locks().taken_here(SECOND_SEED).await;
         let clock = StandingClock::standing_now();
         let session = Arc::new(Session::new(record, clock.monotonic()));
         session
@@ -2257,7 +2203,7 @@ mod tests {
         }
         let session_clock = StandingClock::standing_now();
         let session = Arc::new(Session::new(record, session_clock.monotonic()));
-        let (_, lock) = scratch.locked_card(FIRST_SEED).await;
+        let lock = scratch.key_locks().taken_here(FIRST_SEED).await;
         session
             .claim(card_named(FIRST_CARD), held.member.node, lock)
             .unwrap();
@@ -2332,7 +2278,7 @@ mod tests {
             .or_fail_the_test();
         let session_clock = StandingClock::standing_now();
         let session = Arc::new(Session::new(record, session_clock.monotonic()));
-        let (_, lock) = scratch.locked_card(FIRST_SEED).await;
+        let lock = scratch.key_locks().taken_here(FIRST_SEED).await;
         let node = session
             .claim(card_named(FIRST_CARD), held.member.node, lock)
             .unwrap();
@@ -2389,7 +2335,7 @@ mod tests {
             .await;
         let session_clock = StandingClock::standing_now();
         let session = Arc::new(Session::new(record, session_clock.monotonic()));
-        let (_, lock) = scratch.locked_card(FIRST_SEED).await;
+        let lock = scratch.key_locks().taken_here(FIRST_SEED).await;
         let node = session
             .claim(card_named(FIRST_CARD), member.node, lock)
             .unwrap();
@@ -2460,7 +2406,7 @@ mod tests {
                 record_dropping_every_event(),
                 session_clock.monotonic(),
             ));
-            let (_, lock) = scratch.locked_card(FIRST_SEED).await;
+            let lock = scratch.key_locks().taken_here(FIRST_SEED).await;
             let sender = session
                 .claim(card_named(FIRST_CARD), member.node, lock)
                 .unwrap();
@@ -2568,7 +2514,7 @@ mod tests {
                 ReplacedByAStranger::beside_a_member(&scratch, Arc::clone(&record)).await;
             let session_clock = StandingClock::standing_now();
             let session = Arc::new(Session::new(record, session_clock.monotonic()));
-            let (_, lock) = scratch.locked_card(FIRST_SEED).await;
+            let lock = scratch.key_locks().taken_here(FIRST_SEED).await;
             let node = session
                 .claim(card_named(FIRST_CARD), member.node, lock)
                 .unwrap();
@@ -2612,7 +2558,7 @@ mod tests {
     ) {
         let session_clock = StandingClock::standing_now();
         let session = Arc::new(Session::new(record, session_clock.monotonic()));
-        let (_, lock) = scratch.locked_card(FIRST_SEED).await;
+        let lock = scratch.key_locks().taken_here(FIRST_SEED).await;
         let node = session
             .claim(card_named(FIRST_CARD), member.node, lock)
             .unwrap();
@@ -2919,7 +2865,7 @@ mod tests {
         wall_clock.store(stop_ms, std::sync::atomic::Ordering::SeqCst);
         let session_clock = StandingClock::standing_now();
         let session = Arc::new(Session::new(record, session_clock.monotonic()));
-        let (_, lock) = scratch.locked_card(FIRST_SEED).await;
+        let lock = scratch.key_locks().taken_here(FIRST_SEED).await;
         let node = session
             .claim(card_named(FIRST_CARD), member.node, lock)
             .unwrap();
@@ -3038,7 +2984,7 @@ mod tests {
         let _apart_from_child_spawns =
             crate::test_waits::kept_apart_from_child_spawns_across_awaits().await;
         let scratch = Scratch::new("look-fails").await;
-        let (_, lock) = scratch.locked_card(FIRST_SEED).await;
+        let lock = scratch.key_locks().taken_here(FIRST_SEED).await;
         let clock = StandingClock::standing_now();
         let session = Session::new(record_dropping_every_event(), clock.monotonic());
         let mut waiting = Box::pin(
@@ -3147,7 +3093,7 @@ mod tests {
             None,
         )
         .await;
-        let (_, lock) = scratch.locked_card(SECOND_SEED).await;
+        let lock = scratch.key_locks().taken_here(SECOND_SEED).await;
         let session = Arc::new(session_on_a_standing_clock(record));
         session
             .claim(card_named(FIRST_CARD), member.node, lock)
@@ -3217,7 +3163,7 @@ mod tests {
         .await
         .or_fail_the_test();
         let session = Arc::new(session_on_a_standing_clock(record));
-        let (_, lock) = scratch.locked_card(FIRST_SEED).await;
+        let lock = scratch.key_locks().taken_here(FIRST_SEED).await;
         session
             .claim(card_named(FIRST_CARD), held.member.node, lock)
             .unwrap();

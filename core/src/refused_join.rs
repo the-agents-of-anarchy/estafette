@@ -2,9 +2,7 @@
 
 use std::fmt;
 
-use crate::errors::{
-    CardsKeptAway, DoctorCommand, NetworkServed, PortNotLetGo, kept_from_a_member_message,
-};
+use crate::errors::{CardsKeptAway, DoctorCommand, PortNotLetGo, kept_from_a_member_message};
 use crate::handle::Handle;
 use crate::keeper::KeeperFailure;
 use crate::net::placement::HeldPort;
@@ -92,15 +90,9 @@ pub enum NoMember {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PortNotHad {
     /// Another process.
-    HeldByAnother {
-        network: NetworkServed,
-        held: HeldPort,
-    },
+    HeldByAnother(HeldPort),
     /// This server's own earlier join, whose endpoint has not ended yet.
-    NotLetGo {
-        network: NetworkServed,
-        port: PortNotLetGo,
-    },
+    NotLetGo(PortNotLetGo),
 }
 
 /// What a join under way has had of what it needs.
@@ -199,8 +191,7 @@ impl fmt::Display for Lack {
             Self::Port(not_had) => not_had.fmt(formatter),
             Self::OpenNetwork { doctor } => write!(
                 formatter,
-                "This session could not join {}. Tell your user: {doctor} tells why.",
-                doctor.network()
+                "This session could not join its network. Tell your user: {doctor} tells why."
             ),
         }
     }
@@ -238,13 +229,13 @@ impl fmt::Display for NoMember {
 impl fmt::Display for PortNotHad {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::HeldByAnother { network, held } => write!(
+            Self::HeldByAnother(held) => write!(
                 formatter,
-                "This session did not join {network}: {held}. If your own session on it just ended, call `join` again, without `new`, in {} seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`.",
+                "This session did not join its network: {held}. If your own session on it just ended, call `join` again, without `new`, in {} seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`.",
                 PORT_LET_GO_WITHIN.as_secs()
             ),
-            Self::NotLetGo { network, port } => {
-                write!(formatter, "This session did not join {network}: {port}.")
+            Self::NotLetGo(port) => {
+                write!(formatter, "This session did not join its network: {port}.")
             }
         }
     }

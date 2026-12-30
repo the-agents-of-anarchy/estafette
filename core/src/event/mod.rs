@@ -54,8 +54,8 @@ pub use gossip::{GossipEvent, SessionsLookedFor};
 pub use inbox::InboxEvent;
 pub use peer_table::{CauseWord, PeerTableEvent, StatusWord};
 pub use process::{
-    CLOCK_BEFORE_UNIX_EPOCH, ClaimFailure, ConfigurationRewrite, ExitStatus, HeldInMemory,
-    LeftToDo, PanicLocation, ProcessEvent,
+    CLOCK_BEFORE_UNIX_EPOCH, ClaimFailure, ConfigurationRewrite, ExitStatus, LeftToDo,
+    PanicLocation, ProcessEvent,
 };
 pub(crate) use process::{LOSS_OF_AN_UNRECORDED_LINE, told_of_the_first_host};
 pub(crate) use short_id::ShortId;
@@ -259,16 +259,13 @@ mod tests {
 
     const RELAY_PORT: u16 = 443;
     const DEFERRED_MS: u64 = 2000;
-    const PINNED_EVENT_NAMES: [&str; 92] = [
+    const PINNED_EVENT_NAMES: [&str; 89] = [
         "process.command_failed",
         "process.network_created",
         "process.host_prepared",
         "process.host_line_not_written",
-        "process.network_served_from_memory",
         "process.invited_hosts_not_moved",
-        "process.first_host_invited",
         "process.clock_before_unix_epoch",
-        "process.claim_lock_task_failed",
         "process.claim_network_refused",
         "process.claim_endpoint_unbound",
         "process.claim_node_not_started",

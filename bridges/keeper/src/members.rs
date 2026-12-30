@@ -81,12 +81,12 @@ impl Members {
         clock: &RuntimeClock,
         runtime: &Runtime,
     ) -> Result<HeldSidecar, MemberRefused> {
-        let card = self
+        let public_key = self
             .0
-            .kept_card(name)
+            .kept_key(name)
             .map_err(|refusal| MemberRefused(refusal.into()))?;
         runtime
-            .block_on(self.0.hold_key(name, &card.public_key, clock))
+            .block_on(self.0.hold_key(name, &public_key, clock))
             .map_err(MemberRefused)
     }
 

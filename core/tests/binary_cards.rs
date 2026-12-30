@@ -31,7 +31,6 @@ use common::this_process_directory;
 use files_under_a_root::{
     beside_the_keeper, binary, create_network, program_under, type_to_the_keeper,
 };
-use real_keeper::real_keeper;
 
 const SCRATCH_PREFIX: &str = "estafette-binary-cards";
 const BINARY: &str = env!("CARGO_BIN_EXE_estafette");
@@ -52,20 +51,18 @@ fn tolerate_failed_cleanup_only_while_panicking(cleanup: io::Result<()>, what: &
 }
 const NO_DEBUG: &str = "--no-debug";
 const USAGE_ERROR_CODE: i32 = 2;
-const PUBLIC_KEY_HEX_LINE_LENGTH: usize = 65;
 const PERMISSION_BITS: u32 = 0o777;
 const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
-const CARD_FILE_MODE: u32 = 0o644;
 const KEY_FILE_MODE: u32 = 0o600;
-/// A umask that clears every permission bit of group and others.
-const RESTRICTIVE_UMASK: &str = "077";
 /// A umask that clears the owner's read bit, which a file written with the default mode would lose.
+#[cfg(feature = "relay")]
 const READ_BLOCKING_UMASK: &str = "0400";
 /// A umask that clears the owner's search bit, which a directory made with the default mode would lose.
 const SEARCH_BLOCKING_UMASK: &str = "0100";
 /// A umask that clears nothing.
 const PERMISSIVE_UMASK: &str = "0000";
 /// The umasks a key file must come out of owner read-write alone (spec 3.3).
+#[cfg(feature = "relay")]
 const KEY_FILE_UMASKS: [&str; 2] = [READ_BLOCKING_UMASK, PERMISSIVE_UMASK];
 /// The umasks a program directory must come out of owner-only (spec 3.3).
 const DIRECTORY_UMASKS: [&str; 2] = [SEARCH_BLOCKING_UMASK, PERMISSIVE_UMASK];
@@ -123,113 +120,6 @@ fn binary_tells_its_version_with_no_environment_and_writes_nothing_of_release_de
     assert_eq!(told.status.code(), Some(0));
     assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
     remove_scratch::remove_scratch(&empty).unwrap();
-}
-
-#[test]
-fn binary_create_card_takes_one_name_and_the_card_holds_it_as_its_handle_of_five_tools_decision_19()
-{
-    let root = common::scratch_root(SCRATCH_PREFIX, "one_name").unwrap();
-    let created = run_binary(&root, &["create-card", NETWORK, "ana"]).unwrap();
-    assert_eq!(created.status.code(), Some(0), "{}", stderr_text(&created));
-    let printed_key = String::from_utf8(created.stdout).unwrap();
-    assert_eq!(
-        std::fs::read_to_string(cards_directory_of(&root).join("ana.yaml")).unwrap(),
-        format!("handle: ana\npublic_key: {printed_key}")
-    );
-}
-
-#[test]
-fn binary_create_card_refuses_a_second_name_in_one_sentence_that_shows_the_call_and_writes_nothing_of_five_tools_decision_19()
- {
-    for (case, second_name) in ["reviewer", "ana"].into_iter().enumerate() {
-        let root = common::scratch_root(SCRATCH_PREFIX, &format!("second_name_{case}")).unwrap();
-
-        let refused = run_binary(&root, &["create-card", NETWORK, "ana", second_name]).unwrap();
-
-        assert_eq!(
-            refused.status.code(),
-            Some(USAGE_ERROR_CODE),
-            "{second_name}"
-        );
-        assert_eq!(refused.stdout, Vec::<u8>::new(), "{second_name}");
-        assert_eq!(
-            stderr_text(&refused),
-            "a member has one name, so give it once: `estafette create-card acme ana`\n",
-            "{second_name}"
-        );
-        assert_eq!(
-            std::fs::read_dir(&root).unwrap().count(),
-            0,
-            "{second_name}"
-        );
-    }
-}
-
-#[test]
-fn binary_create_card_refusing_a_second_name_shows_a_call_that_makes_the_card_in_the_directory_it_was_given_of_spec_3_3()
- {
-    let root = common::scratch_root(SCRATCH_PREFIX, "second_name_flagged").unwrap();
-    let flagged = root.join("ana's cards");
-    let flag = flagged.to_str().unwrap();
-
-    let refused = run_binary(
-        &root,
-        &[
-            "create-card",
-            NETWORK,
-            "ana",
-            "reviewer",
-            "--cards-dir",
-            flag,
-        ],
-    )
-    .unwrap();
-
-    let told = stderr_text(&refused);
-    let shown = told.split('`').nth(1).unwrap();
-    let made = program_under(&root, "sh")
-        .args(["-c", &shown.replacen("estafette", BINARY, 1)])
-        .output_within(COMMAND_ENDS_WITHIN)
-        .unwrap();
-    assert_eq!(
-        made.status.code(),
-        Some(0),
-        "{shown}: {}",
-        stderr_text(&made)
-    );
-    assert!(flagged.join("acme/ana.yaml").is_file(), "{shown}");
-}
-
-#[test]
-fn binary_help_of_create_card_speaks_of_one_name_and_of_join_long_and_short_of_five_tools_decision_19()
- {
-    let root = common::scratch_root(SCRATCH_PREFIX, "one_name_help").unwrap();
-    let help_told = |arguments: &[&str]| {
-        String::from_utf8(run_binary(&root, arguments).unwrap().stdout).unwrap()
-    };
-
-    let listed_among_commands = help_told(&["--help"]);
-    let short = help_told(&["create-card", "-h"]);
-    let long = help_told(&["create-card", "--help"]);
-
-    let about = "Create the card and key file of a name, which a session passes to join";
-    assert!(
-        listed_among_commands.contains(about),
-        "{listed_among_commands}"
-    );
-    assert!(short.starts_with(about), "{short}");
-    assert!(
-        long.starts_with("Create the card of a name, which is a member's only one: a session passes it to `join`. Its key is fresh unless its key file already stands.\n"),
-        "{long}"
-    );
-    for help in [&short, &long] {
-        assert!(help.contains("<NETWORK> <NAME>\n"), "{help}");
-        assert!(
-            help.contains("The member's one name, which a session joins under\n"),
-            "{help}"
-        );
-        assert!(!help.contains("SECOND_NAME"), "{help}");
-    }
 }
 
 const MAKE_KEY: &str = "make-key";
@@ -356,61 +246,9 @@ fn binary_help_of_make_key_says_who_holds_the_key_and_where_it_goes_and_lists_it
 }
 
 #[test]
-fn binary_create_card_then_list_cards_round_trips_of_spec_3_13() {
-    let root = common::scratch_root(SCRATCH_PREFIX, "round_trip").unwrap();
-    let created = run_binary(&root, &["create-card", NETWORK, "ana-card"]).unwrap();
-    assert_eq!(created.status.code(), Some(0), "{}", stderr_text(&created));
-    let printed_key = String::from_utf8(created.stdout).unwrap();
-    assert_eq!(printed_key.len(), PUBLIC_KEY_HEX_LINE_LENGTH);
-    assert_eq!(created.stderr, Vec::<u8>::new());
-
-    let listed = run_binary(&root, &["list-cards", NETWORK]).unwrap();
-    assert_eq!(listed.status.code(), Some(0), "{}", stderr_text(&listed));
-    assert_eq!(
-        String::from_utf8(listed.stdout).unwrap(),
-        format!("ana-card\t{printed_key}")
-    );
-}
-
-#[test]
-fn binary_create_card_twice_exits_one_with_the_message_alone_of_spec_3_13() {
-    let root = common::scratch_root(SCRATCH_PREFIX, "twice").unwrap();
-    run_binary(&root, &["create-card", NETWORK, "ana-card"]).unwrap();
-    let second = run_binary(&root, &["create-card", NETWORK, "ana-card"]).unwrap();
-    assert_eq!(second.status.code(), Some(1), "{}", stderr_text(&second));
-    assert_eq!(second.stdout, Vec::<u8>::new());
-    assert_eq!(
-        String::from_utf8(second.stderr).unwrap(),
-        format!(
-            "{} already exists and was left as it is\n",
-            cards_directory_of(&root).join("ana-card.yaml").display()
-        )
-    );
-}
-
-#[test]
-fn binary_cards_dir_flag_places_the_card_there_of_spec_3_3() {
-    let root = common::scratch_root(SCRATCH_PREFIX, "flag").unwrap();
-    let flagged = root.join("flagged");
-    let created = run_binary(
-        &root,
-        &[
-            "create-card",
-            NETWORK,
-            "ana-card",
-            "--cards-dir",
-            flagged.to_str().unwrap(),
-        ],
-    )
-    .unwrap();
-    assert_eq!(created.status.code(), Some(0), "{}", stderr_text(&created));
-    assert!(flagged.join("acme/ana-card.yaml").is_file());
-}
-
-#[test]
 fn binary_usage_error_exits_two_of_spec_3_13() {
     let root = common::scratch_root(SCRATCH_PREFIX, "usage").unwrap();
-    let missing_arguments = run_binary(&root, &["create-card", NETWORK]).unwrap();
+    let missing_arguments = run_binary(&root, &["test-send", "ben"]).unwrap();
     assert_eq!(
         missing_arguments.status.code(),
         Some(USAGE_ERROR_CODE),
@@ -425,171 +263,6 @@ fn binary_usage_error_exits_two_of_spec_3_13() {
         "{}",
         stderr_text(&unknown_command)
     );
-}
-
-#[test]
-fn binary_names_outside_the_handle_grammar_are_usage_errors_before_any_write_of_spec_3_3() {
-    let root = common::scratch_root(SCRATCH_PREFIX, "bad_names").unwrap();
-    let refused_arguments: [&[&str]; 4] = [
-        &["create-card", NETWORK, "Ana"],
-        &["create-card", NETWORK, "../up"],
-        &["create-card", "Net", "ana"],
-        &["list-cards", "Net"],
-    ];
-    for arguments in refused_arguments {
-        let refused = run_binary(&root, arguments).unwrap();
-        assert_eq!(
-            refused.status.code(),
-            Some(USAGE_ERROR_CODE),
-            "{arguments:?}: {}",
-            stderr_text(&refused)
-        );
-        assert_eq!(refused.stdout, Vec::<u8>::new());
-    }
-    assert!(!root.join("data").exists());
-}
-
-#[test]
-fn binary_help_of_each_card_command_states_what_it_does_reads_produces_and_refuses_of_spec_3_13() {
-    let root = common::scratch_root(SCRATCH_PREFIX, "help").unwrap();
-    let help_sentences: [(&str, &[&str]); 2] = [
-        (
-            "create-card",
-            &[
-                "Create the card of a name",
-                "Reads: ",
-                "Produces: the configuration, data and runtime directories of this program, readable by you alone, when missing; the card file <name>.yaml with mode 0644 and the key file <name>.key, readable by you alone",
-                "a key file of that name whose card is missing is kept and given its card, and one that holds no key is replaced",
-                "Refuses: a network or a name that breaks this rule: ",
-                "; a second name; a card of that name that already exists, never overwriting it; a key file whose card is missing and that is no regular file, cannot be read, has another mode than 0600, holds 64 or more hexadecimal characters that are not a key alone, or is 4096 bytes long or longer, leaving it as it is.",
-            ],
-        ),
-        (
-            "list-cards",
-            &[
-                "List the cards",
-                "Reads: ",
-                "Produces: the configuration, data and runtime directories of this program, readable by you alone, when missing; one line per card on stdout, in card name order: the name and the public key, separated by a tab; nothing more when the cards directory does not exist.",
-                "Refuses: a network or a card file name that breaks this rule: ",
-                "; a card file whose content is not a valid card; a directory that cannot be read.",
-            ],
-        ),
-    ];
-    for (subcommand, stated) in help_sentences {
-        let output = run_binary(&root, &[subcommand, "--help"]).unwrap();
-        let help = String::from_utf8(output.stdout).unwrap();
-        for sentence in stated {
-            assert!(help.contains(sentence), "{subcommand}: {help}");
-        }
-        assert!(
-            !help.contains("override every card command takes"),
-            "{help}"
-        );
-    }
-}
-
-#[test]
-fn binary_create_card_creates_the_program_directories_and_two_files_with_the_modes_its_help_states()
-{
-    let root = common::scratch_root(SCRATCH_PREFIX, "created").unwrap();
-    let created = run_binary(&root, &["create-card", NETWORK, "ana-card"]).unwrap();
-    assert_eq!(created.status.code(), Some(0), "{}", stderr_text(&created));
-    assert_eq!(
-        mode_of(&root.join("config/estafette")).unwrap(),
-        PRIVATE_DIRECTORY_MODE
-    );
-    assert_eq!(
-        mode_of(&root.join("data/estafette")).unwrap(),
-        PRIVATE_DIRECTORY_MODE
-    );
-    let runtime_directories: Vec<_> = std::fs::read_dir(root.join("runtime"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
-    assert_eq!(runtime_directories.len(), 1);
-    assert_eq!(
-        mode_of(&runtime_directories[0]).unwrap(),
-        PRIVATE_DIRECTORY_MODE
-    );
-    let cards = cards_directory_of(&root);
-    assert_eq!(
-        mode_of(&cards.join("ana-card.yaml")).unwrap(),
-        CARD_FILE_MODE
-    );
-    assert_eq!(mode_of(&cards.join("ana-card.key")).unwrap(), KEY_FILE_MODE);
-}
-
-#[test]
-fn binary_list_cards_creates_the_program_directories_as_its_help_states() {
-    let root = common::scratch_root(SCRATCH_PREFIX, "list_creates_directories").unwrap();
-    let listed = run_binary(&root, &["list-cards", NETWORK]).unwrap();
-    assert_eq!(listed.status.code(), Some(0), "{}", stderr_text(&listed));
-    assert_eq!(listed.stdout, Vec::<u8>::new());
-    for created in ["config/estafette", "data/estafette"] {
-        assert_eq!(
-            mode_of(&root.join(created)).unwrap(),
-            PRIVATE_DIRECTORY_MODE,
-            "{created}"
-        );
-    }
-    assert_eq!(std::fs::read_dir(root.join("runtime")).unwrap().count(), 1);
-}
-
-#[test]
-fn binary_create_card_sets_exact_file_modes_under_a_restrictive_umask_of_spec_3_5() {
-    let root = common::scratch_root(SCRATCH_PREFIX, "restrictive_umask").unwrap();
-    let created = run_binary_under_umask(
-        &root,
-        RESTRICTIVE_UMASK,
-        &["create-card", NETWORK, "ana-card"],
-    )
-    .unwrap();
-    assert_eq!(created.status.code(), Some(0), "{}", stderr_text(&created));
-    let cards = cards_directory_of(&root);
-    assert_eq!(
-        mode_of(&cards.join("ana-card.yaml")).unwrap(),
-        CARD_FILE_MODE
-    );
-    assert_eq!(mode_of(&cards.join("ana-card.key")).unwrap(), KEY_FILE_MODE);
-}
-
-#[test]
-fn binary_create_card_whose_key_cannot_be_written_leaves_no_file_of_session_handed_decision_19() {
-    let root = common::scratch_root(SCRATCH_PREFIX, "key_write_fails").unwrap();
-    let refused = program_under(&root, "sh")
-        .args(["-c", RUN_WITH_EVERY_FILE_WRITE_FAILING, BINARY])
-        .args(["create-card", NETWORK, "ana-card"])
-        .output_within(COMMAND_ENDS_WITHIN)
-        .unwrap();
-    assert_eq!(refused.status.code(), Some(1), "{}", stderr_text(&refused));
-    let left: Vec<PathBuf> = std::fs::read_dir(cards_directory_of(&root))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
-    assert_eq!(left, Vec::<PathBuf>::new());
-
-    let made = run_binary(&root, &["create-card", NETWORK, "ana-card"]).unwrap();
-    assert_eq!(made.status.code(), Some(0), "{}", stderr_text(&made));
-}
-
-#[test]
-fn binary_owner_key_is_owner_read_write_under_any_umask_of_spec_3_3() {
-    for umask in KEY_FILE_UMASKS {
-        let root = common::scratch_root(SCRATCH_PREFIX, &format!("key_modes_{umask}")).unwrap();
-        let network =
-            run_binary_under_umask(&root, umask, &["network", "create", NETWORK]).unwrap();
-        assert_eq!(
-            network.status.code(),
-            Some(0),
-            "umask {umask}: {}",
-            stderr_text(&network)
-        );
-        assert_eq!(
-            mode_of(&root.join("config/estafette/networks/acme.owner.key")).unwrap(),
-            KEY_FILE_MODE,
-            "owner key, umask {umask}"
-        );
-    }
 }
 
 const LEFTOVER_PREFIX: &str = "estafette-scratch-root-leftover";
@@ -892,111 +565,6 @@ fn binary_host_key_whose_link_is_refused_ends_the_start_with_the_system_error_an
     );
 }
 
-const CARDS_DIRECTORY_VARIABLE: &str = "ESTAFETTE_CARDS_DIR";
-const CARDS_CHECK_LINE: &str = "cards\tpass\tcards valid: 1";
-
-fn create_network_and_card_in(root: &Path, cards_directory: &str) -> io::Result<()> {
-    create_network(root, NETWORK);
-    let card = program_under(root, real_keeper())
-        .args(["create", "ana"])
-        .env(CARDS_DIRECTORY_VARIABLE, cards_directory)
-        .output_within(COMMAND_ENDS_WITHIN)?;
-    require_success(&card)
-}
-
-#[test]
-fn binary_doctor_reads_the_cards_of_the_cards_dir_flag_of_spec_3_3() {
-    let root = common::scratch_root(SCRATCH_PREFIX, "doctor_flag").unwrap();
-    let flagged = root.join("flagged");
-    create_network_and_card_in(&root, flagged.to_str().unwrap()).unwrap();
-
-    let diagnosed = run_binary(
-        &root,
-        &["doctor", NETWORK, "--cards-dir", flagged.to_str().unwrap()],
-    )
-    .unwrap();
-
-    let report = String::from_utf8(diagnosed.stdout).unwrap();
-    assert!(report.contains(CARDS_CHECK_LINE), "{report}");
-}
-
-#[test]
-fn binary_doctor_reads_the_cards_of_the_cards_dir_flag_over_the_variable_of_spec_3_3() {
-    let root = common::scratch_root(SCRATCH_PREFIX, "doctor_flag_over_variable").unwrap();
-    let flagged = root.join("flagged");
-    let cardless = root.join("cardless");
-    create_network_and_card_in(&root, flagged.to_str().unwrap()).unwrap();
-
-    let diagnosed = binary(&root)
-        .args(["doctor", NETWORK, "--cards-dir", flagged.to_str().unwrap()])
-        .env(CARDS_DIRECTORY_VARIABLE, &cardless)
-        .output_within(COMMAND_ENDS_WITHIN)
-        .unwrap();
-
-    let report = String::from_utf8(diagnosed.stdout).unwrap();
-    assert!(report.contains(CARDS_CHECK_LINE), "{report}");
-}
-
-#[test]
-fn binary_doctor_reads_the_cards_of_the_cards_dir_variable_without_the_flag_of_spec_3_3() {
-    let root = common::scratch_root(SCRATCH_PREFIX, "doctor_variable_alone").unwrap();
-    let variable_directory = root.join("variable");
-    create_network_and_card_in(&root, variable_directory.to_str().unwrap()).unwrap();
-
-    let diagnosed = binary(&root)
-        .args(["doctor", NETWORK])
-        .env(CARDS_DIRECTORY_VARIABLE, &variable_directory)
-        .output_within(COMMAND_ENDS_WITHIN)
-        .unwrap();
-
-    let report = String::from_utf8(diagnosed.stdout).unwrap();
-    assert!(report.contains(CARDS_CHECK_LINE), "{report}");
-}
-
-#[test]
-fn binary_test_send_creates_its_operator_card_in_the_cards_dir_of_spec_3_3() {
-    let root = common::scratch_root(SCRATCH_PREFIX, "test_send_flag").unwrap();
-    let flagged = root.join("flagged");
-    create_network_and_card_in(&root, flagged.to_str().unwrap()).unwrap();
-
-    run_binary(
-        &root,
-        &[
-            "test-send",
-            NETWORK,
-            "ana",
-            "hello",
-            "--cards-dir",
-            flagged.to_str().unwrap(),
-        ],
-    )
-    .unwrap();
-
-    assert!(
-        flagged
-            .join(NETWORK)
-            .join(OPERATOR_CARD_FILE_NAME)
-            .is_file()
-    );
-    assert!(
-        !cards_directory_of(&root)
-            .join(OPERATOR_CARD_FILE_NAME)
-            .exists()
-    );
-}
-
-const COMMANDS_THAT_READ_CARDS: [&str; 4] = ["show-peers", "tail", "test-send", "doctor"];
-
-#[test]
-fn binary_help_names_the_cards_dir_flag_of_the_commands_that_read_cards_of_spec_3_3() {
-    let root = common::scratch_root(SCRATCH_PREFIX, "observer_help").unwrap();
-    for subcommand in COMMANDS_THAT_READ_CARDS {
-        let output = run_binary(&root, &[subcommand, "--help"]).unwrap();
-        let help = String::from_utf8(output.stdout).unwrap();
-        assert!(help.contains("--cards-dir"), "{subcommand}: {help}");
-    }
-}
-
 /// The commands that the help of a command lists, but the one that prints help.
 fn commands_listed_in(help: &str) -> impl Iterator<Item = &str> {
     help.split_once("Commands:\n")
@@ -1056,98 +624,6 @@ fn binary_test_send_refuses_a_name_outside_the_grammar_calling_it_a_name_of_five
     assert!(!told.to_lowercase().contains("handle"), "{told}");
 }
 
-const CARD_FILE_NAME: &str = "ana-card.yaml";
-const REFUSED_CARD_EXIT_CODE: i32 = 1;
-const NESTING_DEPTHS: [usize; 3] = [3000, 10_000, 100_000];
-/// The block mapping stops at 10000 levels: its indentation grows quadratically, about 5 GB of text at 100000.
-const BLOCK_MAPPING_DEPTHS: [usize; 2] = [3000, 10_000];
-
-/// A scratch root named for the test holding the network and in it the card `ana-card` the keeper created, its file extended by the YAML text.
-fn root_with_card_extended_by(name: &str, extra_yaml: &str) -> io::Result<PathBuf> {
-    let root = common::scratch_root(SCRATCH_PREFIX, name)?;
-    create_network(&root, NETWORK);
-    type_to_the_keeper(&root, &["create", "ana-card"]);
-    let card_file = cards_directory_of(&root).join(CARD_FILE_NAME);
-    let mut text = std::fs::read_to_string(&card_file)?;
-    text.push_str(extra_yaml);
-    std::fs::write(&card_file, text)?;
-    Ok(root)
-}
-
-type DeepPublicShape = (&'static str, fn(usize) -> String, &'static [usize]);
-
-fn block_mapping_public(depth: usize) -> String {
-    let mut text = String::from("public:\n");
-    for level in 1..=depth {
-        text.push_str(&" ".repeat(level));
-        text.push_str("a:\n");
-    }
-    text.push_str(&" ".repeat(depth.saturating_add(1)));
-    text.push_str("1\n");
-    text
-}
-
-fn block_sequence_public(depth: usize) -> String {
-    format!("public:\n{}1\n", "- ".repeat(depth))
-}
-
-fn flow_mapping_public(depth: usize) -> String {
-    format!("public: {}1{}\n", "{a: ".repeat(depth), "}".repeat(depth))
-}
-
-fn flow_sequence_public(depth: usize) -> String {
-    format!("public: {}1{}\n", "[".repeat(depth), "]".repeat(depth))
-}
-
-const DEEP_PUBLIC_SHAPES: [DeepPublicShape; 4] = [
-    ("block mapping", block_mapping_public, &BLOCK_MAPPING_DEPTHS),
-    ("block sequence", block_sequence_public, &NESTING_DEPTHS),
-    ("flow mapping", flow_mapping_public, &NESTING_DEPTHS),
-    ("flow sequence", flow_sequence_public, &NESTING_DEPTHS),
-];
-
-#[test]
-fn binary_list_cards_refuses_a_public_nested_too_deep_for_the_parser_as_an_invalid_card_of_spec_3_5()
- {
-    for (shape, public_at, depths) in DEEP_PUBLIC_SHAPES {
-        for &depth in depths {
-            let root = root_with_card_extended_by(
-                &format!("deep_{}_{depth}", shape.replace(' ', "_")),
-                &public_at(depth),
-            )
-            .unwrap();
-
-            let listed = run_binary(&root, &["list-cards", NETWORK]).unwrap();
-
-            let refusal = stderr_text(&listed);
-            assert_eq!(
-                listed.status.code(),
-                Some(REFUSED_CARD_EXIT_CODE),
-                "{shape} {depth}: {refusal}"
-            );
-            assert!(
-                refusal.contains("is not a valid card"),
-                "{shape} {depth}: {refusal}"
-            );
-        }
-    }
-}
-
-/// The start of the doctor's line for a cards check that fails (spec 3.13).
-const CARDS_CHECK_FAILED: &str = "cards\tfail\t";
-
-#[test]
-fn binary_doctor_fails_the_cards_check_for_a_public_nested_too_deep_for_the_parser_of_spec_3_5() {
-    let root = root_with_card_extended_by("doctor_deep", &block_sequence_public(NESTING_DEPTHS[2]))
-        .unwrap();
-
-    let diagnosed = run_binary(&root, &["doctor", NETWORK]).unwrap();
-
-    let report = String::from_utf8(diagnosed.stdout).unwrap();
-    assert!(report.contains(CARDS_CHECK_FAILED), "{report}");
-    assert!(report.contains(CARD_FILE_NAME), "{report}");
-}
-
 const MCP_COMMAND: &str = "mcp";
 /// The name of the runtime directory the MCP server needs, which binds its inbox socket there.
 const SHORT_RUNTIME_NAME: &str = "ebc-mcp-runtime";
@@ -1161,8 +637,6 @@ const MCP_INITIALIZED_NOTIFICATION: &str = "notifications/initialized";
 const MCP_TOOL_CALL_METHOD: &str = "tools/call";
 const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 const MCP_STANDARD_ERROR_FILE: &str = "mcp-standard-error";
-const CARD_INVALID_CODE: &str = "card_invalid";
-
 /// A directory removed when this value drops, whether the test passed or failed, a removal that fails failing the test unless it is already failing.
 struct RemovedOnDrop {
     path: PathBuf,
@@ -1248,28 +722,6 @@ fn mcp_answer_to_a_join_of(
 }
 
 #[test]
-fn binary_mcp_join_refuses_a_public_nested_too_deep_for_the_parser_as_card_invalid_of_spec_3_5() {
-    let root =
-        root_with_card_extended_by("mcp_deep", &block_mapping_public(BLOCK_MAPPING_DEPTHS[1]))
-            .unwrap();
-    let short_runtime = RemovedOnDrop {
-        path: fresh_root_for_a_socket::fresh_root_for_a_socket(SHORT_RUNTIME_NAME).unwrap(),
-    };
-
-    let answer = mcp_answer_to_a_join_of(
-        &root,
-        &short_runtime.path,
-        &[MCP_COMMAND, NETWORK],
-        "ana-card",
-    )
-    .unwrap();
-    let text = answer["result"]["content"][0]["text"].as_str().unwrap();
-    let told: serde_json::Value = serde_json::from_str(text).unwrap();
-
-    assert_eq!(told["code"], CARD_INVALID_CODE, "{answer}");
-}
-
-#[test]
 fn binary_make_key_prints_the_key_that_the_variable_takes_of_a_key_is_handed_in_decision_4() {
     let root = common::scratch_root(SCRATCH_PREFIX, "make_key_handed").unwrap();
     let made = run_binary(&root, &[MAKE_KEY]).unwrap();
@@ -1329,80 +781,6 @@ fn binary_make_key_prints_a_key_whose_digits_a_key_file_holds_and_a_session_join
     let told: Value =
         serde_json::from_str(answer["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(told["joined"], "anna", "{answer}");
-}
-
-const OPERATOR_CARD_FILE_NAME: &str = "operator.yaml";
-
-#[test]
-fn binary_test_send_refuses_an_operator_card_whose_public_nests_too_deep_for_the_parser_as_an_invalid_card_of_spec_3_5()
- {
-    let root =
-        root_with_card_extended_by("test_send_deep", &block_sequence_public(NESTING_DEPTHS[2]))
-            .unwrap();
-    let cards_directory = cards_directory_of(&root);
-    std::fs::copy(
-        cards_directory.join(CARD_FILE_NAME),
-        cards_directory.join(OPERATOR_CARD_FILE_NAME),
-    )
-    .unwrap();
-
-    let sent = run_binary(&root, &["test-send", NETWORK, "ana", "hello"]).unwrap();
-
-    let refusal = stderr_text(&sent);
-    assert_eq!(
-        sent.status.code(),
-        Some(REFUSED_CARD_EXIT_CODE),
-        "{refusal}"
-    );
-    assert!(
-        refusal.contains(&format!("{OPERATOR_CARD_FILE_NAME} is not a valid card")),
-        "{refusal}"
-    );
-}
-
-const DEEPEST_IGNORED_KEY_DEPTH: usize = 2000;
-const IGNORED_KEY_DEPTHS: [usize; 2] = [300, DEEPEST_IGNORED_KEY_DEPTH];
-
-#[test]
-fn binary_list_cards_lists_a_card_whose_ignored_key_nests_beyond_the_parser_bound_of_spec_3_5() {
-    for depth in IGNORED_KEY_DEPTHS {
-        let root = root_with_card_extended_by(
-            &format!("ignored_{depth}"),
-            &format!("ignored:\n{}1\n", "- ".repeat(depth)),
-        )
-        .unwrap();
-
-        let listed = run_binary(&root, &["list-cards", NETWORK]).unwrap();
-
-        assert_eq!(
-            listed.status.code(),
-            Some(0),
-            "depth {depth}: {}",
-            stderr_text(&listed)
-        );
-        assert!(
-            String::from_utf8_lossy(&listed.stdout).starts_with("ana-card\t"),
-            "depth {depth}"
-        );
-    }
-}
-
-#[test]
-fn binary_list_cards_lists_a_card_whose_public_aliases_a_container_anchored_beyond_the_parser_bound_of_spec_3_5()
- {
-    let root = root_with_card_extended_by(
-        "alias_beyond_bound",
-        &format!(
-            "ignored:\n{}&anchor [7]\npublic:\n  seen: *anchor\n",
-            "- ".repeat(DEEPEST_IGNORED_KEY_DEPTH)
-        ),
-    )
-    .unwrap();
-
-    let listed = run_binary(&root, &["list-cards", NETWORK]).unwrap();
-
-    assert_eq!(listed.status.code(), Some(0), "{}", stderr_text(&listed));
-    assert!(String::from_utf8_lossy(&listed.stdout).starts_with("ana-card\t"));
 }
 
 const GROUP_OTHER_READABLE_DIRECTORY_MODE: u32 = 0o755;
