@@ -286,10 +286,10 @@ impl BoundEndpoint {
         )
     }
 
-    /// Dials the address under the ALPN, anew and once alone when every connection on the path that the dial went to has closed before an answer came, since iroh repeats a dial's flights ever more rarely and dials by another path at once.
+    /// Dials the address under the ALPN, and once more beside that dial when every connection on the path it went to has closed before it was answered, since iroh repeats a dial's flights ever more rarely and sends a new one by another path at once; the first of the two that connects is returned.
     ///
     /// # Errors
-    /// The iroh connect error when the dial, or the one begun anew, fails.
+    /// The iroh connect error of the dial, or of the second one where that was begun.
     pub async fn connect(
         &self,
         target: impl Into<EndpointAddr>,
@@ -297,10 +297,16 @@ impl BoundEndpoint {
     ) -> Result<Connection, ConnectError> {
         let target = target.into();
         let path_left = self.connections.path_left_of(target.id.into());
+        let mut dial = Box::pin(self.iroh.connect(target.clone(), alpn));
         tokio::select! {
             biased;
-            connected = self.iroh.connect(target.clone(), alpn) => connected,
-            () = path_left => self.iroh.connect(target, alpn).await,
+            connected = &mut dial => return connected,
+            () = path_left => {}
+        }
+        tokio::select! {
+            biased;
+            Ok(connection) = dial => Ok(connection),
+            connected = self.iroh.connect(target, alpn) => connected,
         }
     }
 
@@ -1944,6 +1950,29 @@ pub(crate) mod tests {
                 FIRST_STREAM_BYTES
             );
         }
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_dial_that_has_reached_its_peer_is_answered_though_the_connection_on_its_path_closed_meanwhile()
+     {
+        let dialer = bind_node(MEMBER_SEED, MEMBER_SECRET).await;
+        let peer = bind_node(SECOND_MEMBER_SEED, MEMBER_SECRET).await;
+        let (earlier, _earlier_at_the_peer) =
+            dial_bound(&dialer.endpoint, &peer.endpoint, DIRECT_ALPN).await;
+        let earlier = earlier.unwrap();
+        let dialed_from = dialer.endpoint.sockets_dialed_from();
+
+        let (connected, _at_the_peer) = tokio::join!(
+            dialer.endpoint.connect(peer.endpoint.addr(), DIRECT_ALPN),
+            async {
+                let first = peer.endpoint.next_dial_from(&dialed_from).await.unwrap();
+                earlier.close(VarInt::from_u32(0), b"");
+                let begun_anew = peer.endpoint.next_dial_from(&dialed_from).await.unwrap();
+                (first.await, begun_anew)
+            }
+        );
+
+        assert!(connected.is_ok(), "{:?}", connected.err());
     }
 
     fn dial_is_locally_rejected(outcome: &Result<Connection, ConnectError>) -> bool {
