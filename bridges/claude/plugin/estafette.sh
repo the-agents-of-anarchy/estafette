@@ -507,7 +507,7 @@ tell_a_session_that_it_is_led_to_another_network() {
     kept_network='the network of an earlier `ESTAFETTE_INVITATION`' is_or_may_be='may be' way_back='with that invitation again'
   fi
   printf 'This conversation was `%s` in %s, and %s; ' "$name" "$kept_network" "$(where_the_person_leads_the_member "$name" "$is_or_may_be" "$(said_of network "$2")")"
-  if [ "$(said_of joined "$2")" = "$name" ]; then
+  if [ -n "$(said_of joined "$2")" ]; then
     printf 'you are that one here now; if the user wants the former one, ask the user to start Claude Code %s.\n' "$way_back"
   else
     printf 'call `join` or `send` here only if the user wants you to be that one; else ask the user to start Claude Code %s; after a `join` here this conversation stays in the network it joins.\n' "$way_back"
@@ -520,7 +520,8 @@ the_server_names_the_kept_network() {
 }
 
 that_a_join_here_would_be_elsewhere() {
-  the_person_leaves_the_member_in_its_network "$1" || the_server_names_the_kept_network "$1" "$2" || printf ' %s' "$(tell_a_session_that_it_is_led_to_another_network "$1" "$2")"
+  the_person_leaves_the_member_in_its_network "$1" || the_server_names_the_kept_network "$1" "$2" ||
+    printf ' %s' "$(tell_a_session_that_it_is_led_to_another_network "$1" "${end_of_line}network $(said_of network "$2")")"
 }
 
 tell_a_named_session_to_join_as() {
