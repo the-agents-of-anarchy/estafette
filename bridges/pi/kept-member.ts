@@ -108,7 +108,7 @@ export class KeptMember {
     const isFormerStillKept = isSameMember(now, member);
     const joinedUnder = this.#joinedByCallAs ?? (isFormerStillKept ? undefined : now.name);
     if (joinedUnder !== undefined && joinedUnder !== member.name) return undefined;
-    return { by: "network", member, person: this.#handed, served, isJoinedHere: joinedUnder !== undefined && this.#isInANetwork, isFormerStillKept };
+    return { by: "network", member, person: this.#handed, served, isJoinedHere: this.#isInANetwork, isFormerStillKept };
   }
 
   /** Whether the session is in a network by the last that was heard: that its server was started under its name, what that server said, or a call of `join` that was answered. */
