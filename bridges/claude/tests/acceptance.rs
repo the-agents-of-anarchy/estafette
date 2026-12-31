@@ -2441,16 +2441,20 @@ fn the_program_keeps_no_identity_file_2_the_bridge_makes_no_configuration_direct
     let fixture = Fixture::new().unwrap();
     let harness_pid = exited_harness_pid().unwrap();
 
-    for arguments in [&["run", &harness_pid][..], &["doctor"]] {
+    for (arguments, status) in [
+        (&["run", &harness_pid][..], 0),
+        (&["doctor"], EXIT_CHECK_FAILED_CODE),
+    ] {
         for is_named in [true, false] {
             let mut bridge = fixture.bridge();
             if !is_named {
                 bridge.env_remove("XDG_CONFIG_HOME");
             }
-            bridge
+            let ended = bridge
                 .args(arguments)
                 .output_within(COMMAND_ENDS_WITHIN)
                 .unwrap();
+            assert_eq!(ended.status.code(), Some(status), "{ended:?}");
         }
     }
 

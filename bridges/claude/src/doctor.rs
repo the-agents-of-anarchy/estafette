@@ -80,7 +80,7 @@ enum Check {
 enum Verdict {
     Passed,
     PassedBy(String),
-    /// The session's server has joined under the name, in the network where it names one.
+    /// The session's server has joined, as whom and in which network the text says.
     JoinedAs(String),
     Failed(String),
     Unverified(String),
@@ -171,7 +171,9 @@ impl fmt::Display for DoctorReport {
             match verdict {
                 Verdict::Passed => writeln!(formatter, "ok    {check}")?,
                 Verdict::PassedBy(source) => writeln!(formatter, "ok    {check}: by {source}")?,
-                Verdict::JoinedAs(name) => writeln!(formatter, "ok    {check}: joined as {name}")?,
+                Verdict::JoinedAs(as_whom) => {
+                    writeln!(formatter, "ok    {check}: joined as {as_whom}")?;
+                }
                 Verdict::Failed(reason) => writeln!(formatter, "FAIL  {check}: {reason}")?,
                 Verdict::Unverified(reason) => {
                     writeln!(formatter, "UNVERIFIED {check}: {reason}")?;
@@ -566,10 +568,10 @@ fn judge_servers(
         match look_whose(socket) {
             Ok(whose) => {
                 let named = whose.network_to_look_at().map(str::to_owned);
-                match name_of_a_reached_member(whose) {
-                    Ok(member) => {
+                match as_whom_a_member_is_reached(whose) {
+                    Ok(as_whom) => {
                         return JudgedServers {
-                            verdict: Verdict::JoinedAs(member),
+                            verdict: Verdict::JoinedAs(as_whom),
                             network: named,
                         };
                     }
@@ -586,8 +588,8 @@ fn judge_servers(
     }
 }
 
-/// Gives the name by which a server is in its network, with the network's where it knows one, where its messages are taken up, or else what is amiss with it.
-fn name_of_a_reached_member(whose: Whose) -> Result<String, String> {
+/// Says as whom a server is in its network, by the network's name too where it knows one, where its messages are taken up, or else what is amiss with it.
+fn as_whom_a_member_is_reached(whose: Whose) -> Result<String, String> {
     let in_its_network = whose
         .network
         .map_or_else(String::new, |network| format!(" in the network {network}"));
