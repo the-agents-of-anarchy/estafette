@@ -8046,10 +8046,19 @@ impl PluginMachine {
         Ok(self.joined(session, &asked.to_string(), &answer.to_string())?)
     }
 
-    /// Takes the session's conversation up as `claude --resume` does, and asks its server who is here.
-    fn taken_up(&self, session: &str) -> Result<TakenUp, Box<dyn std::error::Error>> {
+    /// What the session is told as `claude --resume` takes it up, and what its server answers to who is here.
+    fn told_at_a_resume_and_answered_who_is_here(
+        &self,
+        session: &str,
+    ) -> Result<(String, Value), Box<dyn std::error::Error>> {
         let told = self.told_at_the_start_of(session, "resume")?;
         let who_is_here = self.server_of(session)?.call(PEERS_TOOL, &json!({}))?;
+        Ok((told, who_is_here))
+    }
+
+    /// Takes the session's conversation up as `claude --resume` does, and asks its server who is here.
+    fn taken_up(&self, session: &str) -> Result<TakenUp, Box<dyn std::error::Error>> {
+        let (told, who_is_here) = self.told_at_a_resume_and_answered_who_is_here(session)?;
         Ok(TakenUp {
             told,
             who_is_here,
@@ -9425,14 +9434,16 @@ fn the_server_says_as_whom_4a_the_network_joined_in_goes_with_the_name_unless_th
 const NETWORKS_OF_INVITATIONS_FILE: &str = "networks-of-invitations";
 /// What stands in the place of the network of a server that is told of two.
 const REFUSED_SINCE_TWO_ARE_NAMED: &str = "no network, since two are named";
-/// Adds its arguments to a file in the home directory, a line a start, and says there which network it is in: the one that the environment names, by an invitation where it knows its network, or none where it names two, as the program refuses them.
+/// Adds its arguments to a file in the home directory, a line a start, and says there which network it is in: beside a keeper the one that the environment names, by an invitation where it knows its network, or none where it names two, as the program refuses them, and without a keeper that of the invitation alone.
 const ESTAFETTE_THAT_TELLS_ITS_NETWORK: &str = r#"#!/bin/sh
 [ "$*" != "help mcp" ] || exec printf '      --keeper <PATH>\n          unless `ESTAFETTE_KEY` hands the key\n'
 invited=
 [ ! -f "$HOME/networks-of-invitations" ] || while read -r invitation network; do
   [ "$invitation" != "${ESTAFETTE_INVITATION:-}" ] || invited=$network
 done <"$HOME/networks-of-invitations"
-network=${ESTAFETTE_NETWORK:-${invited:-none}}
+named=
+case " $* " in *' --keeper '*) named=${ESTAFETTE_NETWORK:-} ;; esac
+network=${named:-${invited:-none}}
 [ "$network" = "${invited:-$network}" ] || network='no network, since two are named'
 printf '%s\n' "$* in $network" >>"$HOME/estafette-arguments"
 "#;
@@ -9963,6 +9974,64 @@ fn the_server_says_as_whom_4a_a_member_that_came_by_an_invitation_beside_its_net
         &led_elsewhere,
         "This conversation was `ben` in the network of an earlier `ESTAFETTE_INVITATION`, and `ESTAFETTE_NETWORK` leads this Claude Code to the network `local`, where `ben` may be another member; call `join` or `send` here only if the user wants you to be that one; else ask the user to start Claude Code with that invitation again and without `ESTAFETTE_NETWORK`; after a `join` here this conversation stays in the network it joins.",
     );
+}
+
+/// Decision 4a, with the real programs, a handed key and an invitation to `lab`: once no keeper can be run any more, ben of `lab` is himself again though `ESTAFETTE_NETWORK` names `local`, and ben of `local` does not become ben of `lab`.
+#[test]
+fn the_server_says_as_whom_4a_without_a_keeper_ben_is_himself_by_his_own_invitation_and_nobody_by_another()
+ {
+    let ben_of_local_is_led_to_lab = one_line(&[
+        "This conversation was `ben` in the network `local`, and the shell of this Claude Code now holds an `ESTAFETTE_INVITATION` that this conversation did not last join by, in whose network `ben` may be another member; call `join` or `send` here only if the user wants you to be that one; else ask the user to start Claude Code with `ESTAFETTE_NETWORK` set to `local` and without `ESTAFETTE_INVITATION`; after a `join` here this conversation stays in the network it joins.",
+    ]);
+    for (joined_in, told, answered) in [
+        (NETWORK, "", ("you", BENS_NAME)),
+        (
+            LOCAL_NETWORK,
+            &*ben_of_local_is_led_to_lab,
+            ("code", NOT_JOINED_CODE),
+        ),
+    ] {
+        let mut machine = PluginMachine::with_the_built_program().unwrap();
+        let cards_of_the_owner = machine.fixture.root.join("cards-of-the-owner");
+        let invitation = invitation_with_a_card_in(&cards_of_the_owner).unwrap();
+        let invitation = invitation.trim_end();
+        machine
+            .fixture
+            .type_to_the_keeper(&["network", "join", invitation])
+            .unwrap();
+        let key = machine.made_key().unwrap();
+        machine.hands_the_key(Some(&key));
+        machine.persons_variables.push(if joined_in == NETWORK {
+            (INVITATION_VARIABLE, invitation.into())
+        } else {
+            (Variable::Network.name(), joined_in.into())
+        });
+        machine.joins(SESSION, &json!({"name": BENS_NAME})).unwrap();
+        let kept = machine.record_of_the_session(SESSION).unwrap();
+        machine.hands_the_key(Some(&key));
+        machine.persons_variables.extend([
+            (Variable::Network.name(), LOCAL_NETWORK.into()),
+            (INVITATION_VARIABLE, invitation.into()),
+        ]);
+        machine.has_no(KEEPER_PROGRAM).unwrap();
+
+        let (told_at_the_resume, who_is_here) = machine
+            .told_at_a_resume_and_answered_who_is_here(SESSION)
+            .unwrap();
+
+        assert!(
+            kept.contains(&format!("\nnetwork-{joined_in}\n")),
+            "ben joined elsewhere than in {joined_in}"
+        );
+        assert_eq!(told_at_the_resume, told, "{joined_in}");
+        let (field, value) = answered;
+        assert_eq!(who_is_here[field], value, "{joined_in}: {who_is_here}");
+        assert_eq!(
+            machine.record_of_the_session(SESSION).unwrap(),
+            kept,
+            "{joined_in}"
+        );
+    }
 }
 
 /// Point 13: a `join` cut by Escape is the session's own however the session came beside its server, and its name goes on like any other.

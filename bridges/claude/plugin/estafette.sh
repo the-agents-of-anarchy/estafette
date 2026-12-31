@@ -96,6 +96,10 @@ a_keeper_can_be_run_at() {
   [ -f "$1" ] && [ -x "$1" ]
 }
 
+a_keeper_can_be_run_beside_the_program() {
+  a_keeper_can_be_run_at "$(path_of_the_keeper_beside_the_program)"
+}
+
 holds_more_than_blanks() {
   case $1 in *[![:space:]]*) return 0 ;; esac
   return 1
@@ -514,9 +518,14 @@ where_the_person_leads_the_member() {
   fi
 }
 
+the_kept_network_leads_back_by_its_name() {
+  [ -n "$(network_in_record "$1")" ] &&
+    { a_keeper_can_be_run_beside_the_program || [ -z "$(mark_in_record "$beginning_of_an_invitation_mark" "$1")" ]; }
+}
+
 tell_a_session_that_it_is_led_to_another_network() {
   name=$(name_in "$1") kept_network=$(network_in_record "$1")
-  if [ -n "$kept_network" ]; then
+  if the_kept_network_leads_back_by_its_name "$1"; then
     way_back="with \`ESTAFETTE_NETWORK\` set to \`$kept_network\` and without \`ESTAFETTE_INVITATION\`"
     kept_network="the network \`$kept_network\`" is_or_may_be='is'
   else
@@ -747,6 +756,8 @@ refuse_to_start_the_server() {
   print_as_one_line "$1" >&2
   exit 1
 }
+
+a_keeper_can_be_run_beside_the_program || unset ESTAFETTE_NETWORK
 
 if [ "$1" = server ]; then
   why_told=$(tell_why_no_server_starts)

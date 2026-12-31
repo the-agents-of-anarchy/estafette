@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 use super::{
     AN_INVITATION, ANOTHERS_NAME, BRIDGE_PROGRAM, Beside, CLEARED_SESSION, DIGEST_OF_AN_INVITATION,
     DIGEST_OF_THE_MEMBER_KEY, ESTAFETTE_PROGRAM, ESTAFETTE_THAT_TELLS_ITS_NETWORK,
-    INVITATION_VARIABLE, JOIN_TOOL, NETWORKS_OF_INVITATIONS_FILE, NEW_SESSION, OTHER_SESSION,
-    OWN_NAME, PluginMachine, REFUSAL_OF_A_NAME, REFUSED_SINCE_TWO_ARE_NAMED,
+    INVITATION_VARIABLE, JOIN_TOOL, KEEPER_PROGRAM, NETWORKS_OF_INVITATIONS_FILE, NEW_SESSION,
+    OTHER_SESSION, OWN_NAME, PluginMachine, REFUSAL_OF_A_NAME, REFUSED_SINCE_TWO_ARE_NAMED,
     SAID_BY_A_WAITING_SERVER, SESSION, SESSION_START, SHIPPED_PLUGIN_HOOKS, SHOWN_AND_ANSWERED,
     TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES, TOLD_THAT_THE_CONVERSATION_GOES_ON,
     TOLD_WHAT_A_COMPACTION_LOST, TOOL_SUCCEEDED, Variable, fields_of_an_answered_join,
@@ -235,6 +235,20 @@ impl Kept {
         }
     }
 
+    const fn came_by_an_invitation(self) -> bool {
+        match self {
+            Self::AName {
+                held: Held::NameByAnInvitation | Held::NameInTeamByAnInvitation,
+                ..
+            } => true,
+            Self::Nothing
+            | Self::AName {
+                held: Held::Name | Held::NameInTeam,
+                ..
+            } => false,
+        }
+    }
+
     const fn names_the_network(self) -> bool {
         match self {
             Self::AName {
@@ -429,7 +443,7 @@ impl Standing {
         &STANDINGS[&(kept.name(), person.name())]
     }
 
-    /// Whether a server of the session can be in a network, which one that refuses both the network and the invitation that the person names is not.
+    /// Whether a server of the session can be in a network, which one beside a keeper that refuses both the network and the invitation that the person names is not.
     const fn can_be_in_a_network(&self) -> bool {
         !self.networks_of_its_own.is_empty()
     }
@@ -469,6 +483,7 @@ struct Cell {
     says: Says,
     network: Network,
     moment: Moment,
+    a_keeper_can_be_run: bool,
 }
 
 /// Every crossing of what is kept and what the person says that makes the standing.
@@ -478,7 +493,7 @@ fn crossings_of(standing: &str) -> impl Iterator<Item = (Kept, Person)> {
         .filter(move |&(kept, person)| Standing::of(kept, person).name == standing)
 }
 
-/// Every cell of a session of that standing, by every crossing that makes it, those that cannot be among them but for an answered `join` where no server can be in a network.
+/// Every cell of a session of that standing beside a keeper, by every crossing that makes it, those left out of the walk among them, but for an answered `join` where no server can be in a network.
 fn cells_of(standing: &str) -> Vec<Cell> {
     let mut cells = Vec::new();
     for (kept, person) in crossings_of(standing) {
@@ -499,6 +514,7 @@ fn cells_of(standing: &str) -> Vec<Cell> {
                                 says,
                                 network,
                                 moment,
+                                a_keeper_can_be_run: true,
                             }),
                     );
                 }
@@ -652,7 +668,9 @@ impl Cell {
         network: Option<&str>,
         what_to_do: fn(&str) -> String,
     ) -> String {
-        let (kept_in, is_or_may_be, way_back) = if self.kept.names_the_network() {
+        let leads_back_by_name = self.kept.names_the_network()
+            && (self.a_keeper_can_be_run || !self.kept.came_by_an_invitation());
+        let (kept_in, is_or_may_be, way_back) = if leads_back_by_name {
             (
                 "the network `team`",
                 "is",
@@ -879,6 +897,16 @@ impl PluginMachine {
         Ok(machine)
     }
 
+    /// A machine of the table on which the person names a network beside the invitation, and no keeper can be run.
+    fn of_the_table_without_a_keeper(kept: Kept, invited: Person, named: &str) -> io::Result<Self> {
+        let mut machine = Self::of_the_table(kept, invited)?;
+        machine.has_no(KEEPER_PROGRAM)?;
+        machine
+            .persons_variables
+            .push((Variable::Network.name(), named.into()));
+        Ok(machine)
+    }
+
     /// Has the server of this machine know which network each invitation leads to.
     fn knows_the_networks_of(&self, invitations: &[(&str, &str)]) -> io::Result<()> {
         let lines: Vec<String> = invitations
@@ -1073,13 +1101,11 @@ impl PluginMachine {
         Ok(())
     }
 
-    /// The machine at a compaction of the cell, with what the session reads there.
-    fn at_the_compaction_of(cell: Cell) -> io::Result<(Self, String)> {
-        let machine = Self::of_the_table(cell.kept, cell.person)?;
-        machine.start_of_the_server_of(cell.session_of_the_server())?;
-        let before = machine.before_the_moments_of(cell, &machine.files_kept()?)?;
-        let told = machine.told_at_the_moment(cell, &before)?;
-        Ok((machine, told))
+    /// What the session reads at a compaction of the cell on this machine.
+    fn told_at_the_compaction_of(&self, cell: Cell) -> io::Result<String> {
+        self.start_of_the_server_of(cell.session_of_the_server())?;
+        let before = self.before_the_moments_of(cell, &self.files_kept()?)?;
+        self.told_at_the_moment(cell, &before)
     }
 }
 
@@ -1104,7 +1130,8 @@ fn cells_told_the_way_back(standing: &str, says: &[Says]) -> Vec<Cell> {
 #[test]
 fn the_server_says_as_whom_4a_the_way_back_that_is_told_leads_to_the_former_member() {
     for cell in cells_told_the_way_back(LED_ELSEWHERE, &[Says::Waits, Says::JoinedAsAnna]) {
-        let (mut machine, told) = PluginMachine::at_the_compaction_of(cell).unwrap();
+        let mut machine = PluginMachine::of_the_table(cell.kept, cell.person).unwrap();
+        let told = machine.told_at_the_compaction_of(cell).unwrap();
 
         machine.is_started_as_told(&told, AN_INVITATION).unwrap();
 
@@ -1122,7 +1149,8 @@ fn the_server_says_as_whom_4a_the_way_back_that_is_told_leads_to_the_former_memb
 fn the_server_says_as_whom_4a_the_way_back_of_a_new_key_leads_to_the_network_and_to_the_word_on_the_key()
  {
     for cell in cells_told_the_way_back(OF_A_NEW_KEY_AND_LED, &[Says::Waits]) {
-        let (mut machine, told) = PluginMachine::at_the_compaction_of(cell).unwrap();
+        let mut machine = PluginMachine::of_the_table(cell.kept, cell.person).unwrap();
+        let told = machine.told_at_the_compaction_of(cell).unwrap();
 
         machine.is_started_as_told(&told, AN_INVITATION).unwrap();
 
@@ -1146,7 +1174,8 @@ fn the_server_says_as_whom_4a_the_way_back_of_a_new_key_leads_to_the_network_and
 fn the_server_says_as_whom_4a_the_way_back_taken_after_a_join_here_leads_to_the_network_and_to_a_join()
  {
     for cell in cells_told_the_way_back(LED_ELSEWHERE, &[Says::Waits]) {
-        let (mut machine, told) = PluginMachine::at_the_compaction_of(cell).unwrap();
+        let mut machine = PluginMachine::of_the_table(cell.kept, cell.person).unwrap();
+        let told = machine.told_at_the_compaction_of(cell).unwrap();
         let joined_here = Cell {
             says: Says::JoinedAsAnna,
             network: Network::Another,
@@ -1173,6 +1202,116 @@ fn the_server_says_as_whom_4a_the_way_back_taken_after_a_join_here_leads_to_the_
             "{cell:?}: {told_there}"
         );
     }
+}
+
+/// What a network beside an invitation is named on a machine without a keeper, the kept one or another.
+const NETWORKS_NAMED: [&str; 2] = [TEAM, WORK];
+
+/// Every crossing of the table with a key and an invitation at hand and no network named.
+fn crossings_with_a_key_and_an_invitation() -> impl Iterator<Item = (Kept, Person)> {
+    Kept::all()
+        .filter(|kept| kept.digest_of_the_key_at_hand().is_some())
+        .flat_map(|kept| {
+            [Person::Invites, Person::InvitesElsewhere].map(move |invited| (kept, invited))
+        })
+}
+
+/// Each cell of the crossing on a machine without a keeper, as it starts, at a compaction and at an answered `join`, beside its own server or one with no name noted that waits, asks or has joined as anna.
+fn cells_without_a_keeper(kept: Kept, invited: Person) -> Vec<Cell> {
+    cells_of(Standing::of(kept, invited).name)
+        .into_iter()
+        .filter(|cell| {
+            (cell.kept, cell.person) == (kept, invited)
+                && matches!(cell.server, Server::ItsOwn | Server::Unnamed)
+                && matches!(cell.says, Says::Waits | Says::Asks | Says::JoinedAsAnna)
+                && matches!(
+                    cell.moment,
+                    Moment::Start | Moment::Compaction | Moment::Join
+                )
+                && cell.told_and_written().is_some()
+        })
+        .map(|cell| Cell {
+            a_keeper_can_be_run: false,
+            ..cell
+        })
+        .collect()
+}
+
+/// Decision 4a where no keeper can be run: a server started there passes `ESTAFETTE_NETWORK` over, so whatever that names beside an invitation, the session is given and told what the page has for the invitation alone.
+#[test]
+fn the_server_says_as_whom_4a_without_a_keeper_a_network_named_beside_an_invitation_changes_nothing()
+ {
+    let mut departures = Vec::new();
+    for (kept, invited) in crossings_with_a_key_and_an_invitation() {
+        let cells = cells_without_a_keeper(kept, invited);
+        for named in NETWORKS_NAMED {
+            let machine =
+                PluginMachine::of_the_table_without_a_keeper(kept, invited, named).unwrap();
+            let given = machine.all_arguments_of_the_server_of(SESSION).unwrap();
+            let by_the_page =
+                start_of_a_server_given(Standing::of(kept, invited).given, kept, invited);
+            if given != by_the_page {
+                departures.push(format!(
+                    "{kept:?} {invited:?} beside {named}: given {given:?} and not {by_the_page:?}"
+                ));
+            }
+        }
+        for named in NETWORKS_NAMED {
+            for server in [Server::ItsOwn, Server::Unnamed] {
+                let beside_the_server: Vec<Cell> = cells
+                    .iter()
+                    .copied()
+                    .filter(|cell| cell.server == server)
+                    .collect();
+                let machine =
+                    PluginMachine::of_the_table_without_a_keeper(kept, invited, named).unwrap();
+                departures.extend(
+                    departures_in(&machine, &beside_the_server, &mut BTreeSet::new())
+                        .unwrap()
+                        .into_iter()
+                        .map(|departure| format!("beside {named}: {departure}")),
+                );
+            }
+        }
+    }
+
+    assert_eq!(departures, Vec::<String>::new());
+}
+
+/// Decision 4a where no keeper can be run: a member that came by an invitation is led back by it, since a server that is started there comes to a network by nothing else.
+#[test]
+fn the_server_says_as_whom_4a_the_way_back_without_a_keeper_is_the_invitation_of_the_member() {
+    let mut ways_followed = 0;
+    for (kept, invited) in crossings_with_a_key_and_an_invitation() {
+        if !kept.came_by_an_invitation() || Standing::of(kept, invited).name != LED_ELSEWHERE {
+            continue;
+        }
+        for named in NETWORKS_NAMED {
+            for cell in cells_without_a_keeper(kept, invited)
+                .into_iter()
+                .filter(|cell| {
+                    (cell.server, cell.says, cell.moment)
+                        == (Server::Unnamed, Says::Waits, Moment::Compaction)
+                })
+            {
+                let mut machine =
+                    PluginMachine::of_the_table_without_a_keeper(kept, invited, named).unwrap();
+                let told = machine.told_at_the_compaction_of(cell).unwrap();
+
+                machine.is_started_as_told(&told, AN_INVITATION).unwrap();
+
+                let network = kept.network_of_the_way_back();
+                assert_eq!(
+                    machine.all_arguments_of_the_server_of(SESSION).unwrap(),
+                    format!("mcp --name {OWN_NAME} in {network}\n"),
+                    "{cell:?} beside {named}: {told}"
+                );
+                ways_followed += 1;
+            }
+        }
+    }
+
+    assert_eq!(ways_followed, 4);
 }
 
 /// The words of a server's start by which the page has it given a member, a network or nobody.
@@ -1238,8 +1377,9 @@ fn departure_of_what_is_given(kept: Kept, person: Person) -> io::Result<Option<S
         .then(|| format!("{kept:?} {person:?}: given {given:?} and not {by_the_page:?}")))
 }
 
-/// Each way in which the script departs from the page in the cells, which are of one crossing beside one server, each taken from those never walked as its hooks have run.
+/// Each way in which the script departs from the page in the cells on their machine, which are of one crossing beside one server, each taken from those never walked as its hooks have run.
 fn departures_in(
+    machine: &PluginMachine,
     cells: &[Cell],
     never_walked: &mut BTreeSet<CrossingAtAMoment>,
 ) -> io::Result<Vec<String>> {
@@ -1247,7 +1387,6 @@ fn departures_in(
     let Some(first) = cells.first() else {
         return Ok(departures);
     };
-    let machine = PluginMachine::of_the_table(first.kept, first.person)?;
     machine.start_of_the_server_of(first.session_of_the_server())?;
     let started = machine.files_kept()?;
     let mut before_by_entry = BTreeMap::new();
@@ -1296,7 +1435,12 @@ fn departures_of(standing: &str) -> io::Result<Vec<String>> {
                 .copied()
                 .filter(|cell| (cell.kept, cell.person, cell.server) == (kept, person, server))
                 .collect();
-            departures.extend(departures_in(&beside_the_server, &mut never_walked)?);
+            let machine = PluginMachine::of_the_table(kept, person)?;
+            departures.extend(departures_in(
+                &machine,
+                &beside_the_server,
+                &mut never_walked,
+            )?);
         }
     }
     departures.extend(
