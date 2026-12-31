@@ -1359,7 +1359,7 @@ fn the_server_says_as_whom_4a_the_way_back_without_a_keeper_is_the_invitation_of
 /// A server that runs while the keeper beside its program comes or goes, and what a session reads beside it afterwards.
 struct KeeperMoved {
     state: &'static str,
-    held: Held,
+    kept: Kept,
     person: Person,
     server_of: &'static str,
     is_started_with_a_keeper: bool,
@@ -1368,6 +1368,18 @@ struct KeeperMoved {
     told: String,
 }
 
+const ANNA_OF_TEAM: Kept = Kept::AName {
+    held: Held::NameInTeam,
+    by: KeptBy::TheKeyAtHand,
+};
+const ANNA_OF_TEAM_BY_X: Kept = Kept::AName {
+    held: Held::NameInTeamByAnInvitation,
+    by: KeptBy::TheKeyAtHand,
+};
+const ANNA_OF_TEAM_BEFORE_A_KEY_CAME: Kept = Kept::AName {
+    held: Held::NameInTeam,
+    by: KeptBy::NoKeyBeforeOneCame,
+};
 const LED_BY_AN_INVITATION: &str = "This conversation was `anna` in the network `team`, and the shell of this Claude Code now holds an `ESTAFETTE_INVITATION` that may lead to another network, where `anna` may be another member; ";
 const LED_BY_THE_NETWORK_NAMED: &str = "This conversation was `anna` in the network `team`, and `ESTAFETTE_NETWORK` leads this Claude Code to the network `work`, where `anna` is another member; ";
 const BACK_TO_TEAM: &str =
@@ -1376,11 +1388,7 @@ const BACK_TO_TEAM: &str =
 impl PluginMachine {
     /// The machine with that server started, once the keeper has come or gone.
     fn since_the_keeper_moved(moved: &KeeperMoved) -> io::Result<Self> {
-        let kept = Kept::AName {
-            held: moved.held,
-            by: KeptBy::TheKeyAtHand,
-        };
-        let machine = Self::of_the_table(kept, moved.person)?;
+        let machine = Self::of_the_table(moved.kept, moved.person)?;
         if !moved.is_started_with_a_keeper {
             machine.has_no(KEEPER_PROGRAM)?;
         }
@@ -1436,6 +1444,13 @@ impl PluginMachine {
     }
 }
 
+/// How a session is told to reconnect beside the server of ben.
+fn told_to_reconnect_beside_ben() -> String {
+    told_that_the_server_is_anothers(": until a reconnect, messages shown and sent are `ben`'s")
+        .trim_end()
+        .to_owned()
+}
+
 /// What the session reads otherwise than each state has it, by the state.
 fn departures_since_the_keeper_moved(states: &[KeeperMoved]) -> io::Result<Vec<String>> {
     let mut departures = Vec::new();
@@ -1449,14 +1464,14 @@ fn departures_since_the_keeper_moved(states: &[KeeperMoved]) -> io::Result<Vec<S
     Ok(departures)
 }
 
-/// Decision 4a: a server that was started without a keeper passes `ESTAFETTE_NETWORK` over as long as it runs, so a keeper that came since leads no session by it.
+/// Decision 4a: a server that was started without a keeper passes `ESTAFETTE_NETWORK` over as long as it runs, so a keeper that came since leads no session by it but one that is told to reconnect, whose next server is given that keeper.
 #[test]
-fn the_server_says_as_whom_4a_a_keeper_that_came_since_changes_nothing_for_a_server_that_runs() {
+fn the_server_says_as_whom_4a_a_keeper_that_came_since_counts_for_a_reconnect_alone() {
     let waits = || SAID_BY_A_WAITING_SERVER.to_owned();
     let states = [
         KeeperMoved {
             state: "a keeper came, entered beside another session's server",
-            held: Held::NameInTeam,
+            kept: ANNA_OF_TEAM,
             person: Person::NamesTeamAndInvitesElsewhere,
             server_of: OTHER_SESSION,
             is_started_with_a_keeper: false,
@@ -1466,13 +1481,69 @@ fn the_server_says_as_whom_4a_a_keeper_that_came_since_changes_nothing_for_a_ser
         },
         KeeperMoved {
             state: "a keeper came, at a compaction",
-            held: Held::NameInTeam,
+            kept: ANNA_OF_TEAM,
             person: Person::NamesTeamAndInvitesElsewhere,
             server_of: SESSION,
             is_started_with_a_keeper: false,
             said: waits(),
             reads: PluginMachine::told_at_a_compaction,
             told: LED_BY_AN_INVITATION.to_owned() + &to_join_only_if_wanted(BACK_TO_TEAM),
+        },
+        KeeperMoved {
+            state: "a keeper came, a key too, at a compaction",
+            kept: ANNA_OF_TEAM_BEFORE_A_KEY_CAME,
+            person: Person::NamesTeamAndInvitesElsewhere,
+            server_of: SESSION,
+            is_started_with_a_keeper: false,
+            said: waits(),
+            reads: PluginMachine::told_at_a_compaction,
+            told: format!(
+                "{} {LED_BY_AN_INVITATION}{}",
+                told_of_a_conversation_without_a_handed_key(
+                    OWN_NAME,
+                    Beside::AServerThatMayJoin,
+                    None
+                ),
+                to_join_only_if_wanted(BACK_TO_TEAM)
+            ),
+        },
+        KeeperMoved {
+            state: "a keeper came, a key too, entered beside ben's server",
+            kept: ANNA_OF_TEAM_BEFORE_A_KEY_CAME,
+            person: Person::NamesTeamAndInvitesElsewhere,
+            server_of: OTHER_SESSION,
+            is_started_with_a_keeper: false,
+            said: said_by_a_member(ANOTHERS_NAME),
+            reads: PluginMachine::told_as_it_is_entered_after_the_other,
+            told: told_of_a_conversation_without_a_handed_key(
+                OWN_NAME,
+                Beside::AnothersServer,
+                None,
+            ),
+        },
+        KeeperMoved {
+            state: "a keeper came, entered beside ben's server, home by a reconnect",
+            kept: ANNA_OF_TEAM,
+            person: Person::NamesTeamAndInvitesElsewhere,
+            server_of: OTHER_SESSION,
+            is_started_with_a_keeper: false,
+            said: said_by_a_member(ANOTHERS_NAME),
+            reads: PluginMachine::told_as_it_is_entered_after_the_other,
+            told: told_to_reconnect_beside_ben(),
+        },
+        KeeperMoved {
+            state: "a keeper came, entered beside ben's server, led to work by a reconnect",
+            kept: ANNA_OF_TEAM,
+            person: Person::NamesWorkAndInvitesElsewhere,
+            server_of: OTHER_SESSION,
+            is_started_with_a_keeper: false,
+            said: said_by_a_member(ANOTHERS_NAME),
+            reads: PluginMachine::told_as_it_is_entered_after_the_other,
+            told: format!(
+                "{} {LED_BY_THE_NETWORK_NAMED}{}",
+                told_to_reconnect_beside_ben(),
+                to_join_only_if_wanted(BACK_TO_TEAM)
+            ),
         },
     ];
 
@@ -1482,14 +1553,14 @@ fn the_server_says_as_whom_4a_a_keeper_that_came_since_changes_nothing_for_a_ser
     );
 }
 
-/// Decision 4a: a server that was started with a keeper goes by `ESTAFETTE_NETWORK` as long as it runs, so a session is told so though the keeper went since.
+/// Decision 4a: a server that was started with a keeper goes by `ESTAFETTE_NETWORK` as long as it runs, so a session is told so though the keeper went since, but for one that is told to reconnect, whose next server is given none.
 #[test]
-fn the_server_says_as_whom_4a_a_keeper_that_went_since_changes_nothing_for_a_server_that_runs() {
+fn the_server_says_as_whom_4a_a_keeper_that_went_since_is_missing_for_a_reconnect_alone() {
     let waits = || SAID_BY_A_WAITING_SERVER.to_owned();
     let states = [
         KeeperMoved {
             state: "the keeper of a server that refused the pair went, at a compaction",
-            held: Held::NameInTeamByAnInvitation,
+            kept: ANNA_OF_TEAM_BY_X,
             person: Person::NamesWorkAndInvites,
             server_of: SESSION,
             is_started_with_a_keeper: true,
@@ -1500,7 +1571,7 @@ fn the_server_says_as_whom_4a_a_keeper_that_went_since_changes_nothing_for_a_ser
         },
         KeeperMoved {
             state: "the keeper of a server in the network named went, at a compaction",
-            held: Held::NameInTeam,
+            kept: ANNA_OF_TEAM,
             person: Person::NamesWork,
             server_of: SESSION,
             is_started_with_a_keeper: true,
@@ -1510,7 +1581,7 @@ fn the_server_says_as_whom_4a_a_keeper_that_went_since_changes_nothing_for_a_ser
         },
         KeeperMoved {
             state: "the keeper of a server in the network named went, after a clear",
-            held: Held::NameInTeam,
+            kept: ANNA_OF_TEAM,
             person: Person::NamesWork,
             server_of: SESSION,
             is_started_with_a_keeper: true,
@@ -1520,7 +1591,7 @@ fn the_server_says_as_whom_4a_a_keeper_that_went_since_changes_nothing_for_a_ser
         },
         KeeperMoved {
             state: "the keeper went, at a compaction after a clear",
-            held: Held::NameInTeam,
+            kept: ANNA_OF_TEAM,
             person: Person::NamesWork,
             server_of: SESSION,
             is_started_with_a_keeper: true,
@@ -1530,7 +1601,7 @@ fn the_server_says_as_whom_4a_a_keeper_that_went_since_changes_nothing_for_a_ser
         },
         KeeperMoved {
             state: "the keeper went, entered beside another session's server after a join there",
-            held: Held::NameInTeam,
+            kept: ANNA_OF_TEAM,
             person: Person::NamesWork,
             server_of: OTHER_SESSION,
             is_started_with_a_keeper: true,
@@ -1540,7 +1611,7 @@ fn the_server_says_as_whom_4a_a_keeper_that_went_since_changes_nothing_for_a_ser
         },
         KeeperMoved {
             state: "the keeper went, entered beside another session's server that waits in the kept network",
-            held: Held::NameInTeam,
+            kept: ANNA_OF_TEAM,
             person: Person::NamesTeam,
             server_of: OTHER_SESSION,
             is_started_with_a_keeper: true,
@@ -1550,13 +1621,27 @@ fn the_server_says_as_whom_4a_a_keeper_that_went_since_changes_nothing_for_a_ser
         },
         KeeperMoved {
             state: "the keeper went, entered beside another session's mute server in the kept network",
-            held: Held::NameInTeam,
+            kept: ANNA_OF_TEAM,
             person: Person::NamesTeam,
             server_of: OTHER_SESSION,
             is_started_with_a_keeper: true,
             said: String::new(),
             reads: PluginMachine::told_as_it_is_entered_after_the_other,
             told: told_to_join_as(OWN_NAME).trim_end().to_owned(),
+        },
+        KeeperMoved {
+            state: "the keeper went, entered beside ben's server, led by the invitation at a reconnect",
+            kept: ANNA_OF_TEAM,
+            person: Person::NamesWorkAndInvitesElsewhere,
+            server_of: OTHER_SESSION,
+            is_started_with_a_keeper: true,
+            said: said_by_a_member(ANOTHERS_NAME),
+            reads: PluginMachine::told_as_it_is_entered_after_the_other,
+            told: format!(
+                "{} {LED_BY_AN_INVITATION}{}",
+                told_to_reconnect_beside_ben(),
+                to_join_only_if_wanted(BACK_TO_TEAM)
+            ),
         },
     ];
 
@@ -1590,11 +1675,7 @@ fn the_server_says_as_whom_4a_a_join_is_kept_in_the_network_named_to_its_server_
 fn the_server_says_as_whom_4a_beside_the_note_of_an_older_plugin_the_keeper_of_now_counts() {
     let led_by_nothing = "This conversation was `anna` in the network `team`, and the shell of this Claude Code now holds none, so that `anna` may be another member here; ";
     for (a_keeper_stands_now, led) in [(true, LED_BY_THE_NETWORK_NAMED), (false, led_by_nothing)] {
-        let kept = Kept::AName {
-            held: Held::NameInTeam,
-            by: KeptBy::TheKeyAtHand,
-        };
-        let machine = PluginMachine::of_the_table(kept, Person::NamesWork).unwrap();
+        let machine = PluginMachine::of_the_table(ANNA_OF_TEAM, Person::NamesWork).unwrap();
         machine.start_of_the_server_of(SESSION).unwrap();
         machine.the_server_says(SAID_BY_A_WAITING_SERVER).unwrap();
         machine.has_the_note_of_an_older_plugin().unwrap();
