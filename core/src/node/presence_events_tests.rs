@@ -25,7 +25,8 @@ use crate::clock::{MILLIS_PER_SECOND, RuntimeClock};
 use crate::crypto::{KEY_LEN, NetworkKeys, NetworkSecret};
 use crate::event::{EventFields, RunRecord};
 use crate::net::direct::tests::{
-    closed_within_the_documented_latency, test_salt, unrecorded_register,
+    UNANSWERED_RESET_CODE_ON_THE_WIRE, closed_within_the_documented_latency, test_salt,
+    unrecorded_register,
 };
 use crate::net::direct::{ClientTimeouts, DirectClient, HeldConnections};
 use crate::net::endpoint::{
@@ -1644,7 +1645,6 @@ async fn observability_decision_9_a_member_records_the_lookup_it_seeds_with_the_
     );
     drop(scratch);
 }
-const UNANSWERED_RESET_CODE: u32 = 3;
 const OVERSIZED_ACK_BYTES: usize = WIRE_LIMIT_BYTES + 1;
 const NOT_AN_ACK: &[u8] = b"not a sealed response";
 
@@ -1699,7 +1699,8 @@ impl ProtocolHandler for ScriptedDirectHost {
                         send.finish().unwrap();
                     }
                     DirectAnswer::Reset => {
-                        send.reset(VarInt::from_u32(UNANSWERED_RESET_CODE)).unwrap();
+                        send.reset(VarInt::from_u32(UNANSWERED_RESET_CODE_ON_THE_WIRE))
+                            .unwrap();
                     }
                     DirectAnswer::Silence => std::future::pending().await,
                 }

@@ -5690,6 +5690,7 @@ pub(crate) mod tests {
                         message_to(card_of(SERVER_SEED), BODY),
                     )
                     .await;
+                assert!(sent.is_ok(), "{sent:?}");
                 let selected = selected_path_reported_by_each_held_of(
                     &live_card.register,
                     card_of(CLIENT_SEED),
@@ -5702,7 +5703,6 @@ pub(crate) mod tests {
                 )
                 .await
                 .or_fail_the_test();
-                assert!(sent.is_ok(), "{sent:?}");
                 (selected.last() == Some(&false)).then_some(served)
             },
         )
@@ -7984,7 +7984,6 @@ pub(crate) mod tests {
     const ACK_REFUSALS_APART: usize = 4;
     const SERVED_OUTCOMES_APART: usize = 2;
     const ACK_READ_FAILURES_APART: usize = 3;
-    const UNANSWERED_RESET_CODE: u32 = 3;
 
     fn message_ack(accepted: bool, reason: Option<&str>) -> MessageAck {
         MessageAck {
@@ -8122,7 +8121,7 @@ pub(crate) mod tests {
     fn member_wishes_decision_2_a_request_that_did_not_leave_whole_is_unreachable() {
         let not_written = [
             WriteError::ConnectionLost(ConnectionError::Reset),
-            WriteError::Stopped(VarInt::from_u32(UNANSWERED_RESET_CODE)),
+            WriteError::Stopped(VarInt::from_u32(UNANSWERED_RESET_CODE_ON_THE_WIRE)),
             WriteError::ClosedStream,
             WriteError::ZeroRttRejected,
         ];
@@ -8142,7 +8141,9 @@ pub(crate) mod tests {
         let cases = [
             (ReadToEndError::TooLong, DirectError::OversizedAck),
             (
-                ReadToEndError::Read(ReadError::Reset(VarInt::from_u32(UNANSWERED_RESET_CODE))),
+                ReadToEndError::Read(ReadError::Reset(VarInt::from_u32(
+                    UNANSWERED_RESET_CODE_ON_THE_WIRE,
+                ))),
                 DirectError::Refused,
             ),
             (
