@@ -7327,7 +7327,7 @@ fn a_member_shows_a_card_1_what_a_server_was_given_is_forgotten_once_its_claude_
     assert_eq!(fs::read_dir(&records).unwrap().count(), 0);
 }
 
-/// A session whose telling Claude Code did not take is told of its card at the next `join`.
+/// A subagent's `join` tells nothing of the card, so its session is told at its own next `join`.
 #[test]
 fn a_member_shows_a_card_1_a_subagents_join_does_not_count_its_session_as_told_of_its_card() {
     let (machine, annas) =
@@ -7345,6 +7345,7 @@ fn a_member_shows_a_card_1_a_subagents_join_does_not_count_its_session_as_told_o
     );
 }
 
+/// A subagent is told nothing beside its `join`, also where the plugin has no directory of its own.
 #[test]
 fn one_plugin_a_harness_21_a_subagent_is_told_nothing_beside_its_join_where_nothing_can_be_kept() {
     let machine = PluginMachine {
@@ -7364,6 +7365,7 @@ fn one_plugin_a_harness_21_a_subagent_is_told_nothing_beside_its_join_where_noth
     );
 }
 
+/// A session whose telling Claude Code did not take is told of its card at the next `join`.
 #[test]
 fn a_member_shows_a_card_1_a_session_counts_as_told_of_its_card_once_the_telling_was_taken() {
     let (machine, annas) =

@@ -1464,9 +1464,9 @@ fn departures_since_the_keeper_moved(states: &[KeeperMoved]) -> io::Result<Vec<S
     Ok(departures)
 }
 
-/// Decision 4a: a server that was started without a keeper passes `ESTAFETTE_NETWORK` over as long as it runs, so a keeper that came since leads no session by it but one that is told to reconnect, whose next server is given that keeper.
+/// Decision 4a: a server that was started without a keeper passes `ESTAFETTE_NETWORK` over as long as it runs, so a keeper that came since leads no session by it but in what is said of the next start, by a reconnect or a new Claude Code.
 #[test]
-fn the_server_says_as_whom_4a_a_keeper_that_came_since_counts_for_a_reconnect_alone() {
+fn the_server_says_as_whom_4a_a_keeper_that_came_since_counts_for_the_next_server_alone() {
     let waits = || SAID_BY_A_WAITING_SERVER.to_owned();
     let states = [
         KeeperMoved {
@@ -1553,9 +1553,9 @@ fn the_server_says_as_whom_4a_a_keeper_that_came_since_counts_for_a_reconnect_al
     );
 }
 
-/// Decision 4a: a server that was started with a keeper goes by `ESTAFETTE_NETWORK` as long as it runs, so a session is told so though the keeper went since, but for one that is told to reconnect, whose next server is given none.
+/// Decision 4a: a server that was started with a keeper goes by `ESTAFETTE_NETWORK` as long as it runs, so a session is told so though the keeper went since, but for what is said of the next start, by a reconnect or a new Claude Code.
 #[test]
-fn the_server_says_as_whom_4a_a_keeper_that_went_since_is_missing_for_a_reconnect_alone() {
+fn the_server_says_as_whom_4a_a_keeper_that_went_since_is_missing_for_the_next_server_alone() {
     let waits = || SAID_BY_A_WAITING_SERVER.to_owned();
     let states = [
         KeeperMoved {
