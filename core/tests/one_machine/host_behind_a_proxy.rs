@@ -16,7 +16,7 @@ use iroh::SecretKey;
 use crate::local_network::{AMY, BOB, LocalNetwork, NETWORK};
 use crate::mcp_server::{JOIN_TOOL, call_succeeded, join_arguments};
 use crate::member::{
-    LOOPBACK, LSOF_NAME_FIELD, OPEN_FILES_COMMAND, ipv4_udp_ports_of, terminate,
+    LOOPBACK, LSOF_NAME_FIELD, Member, OPEN_FILES_COMMAND, ipv4_udp_ports_of, terminate,
     wait_for_first_line_named,
 };
 use crate::member_events::MemberEvents;
@@ -477,24 +477,47 @@ pub fn web_proxy_every_run_goes_through(machine: &ScratchMachine, port: u16) -> 
     proxy
 }
 
+/// A host behind a web proxy and amy, who has it as a neighbor, each ended when this is dropped.
+struct HostWithAmyBesideIt {
+    _amy: Member,
+    _host: RunningHost,
+    _proxy: WebProxy,
+}
+
+impl CertifiedHost {
+    /// Names this host in its machine's network, starts it behind a web proxy that every run goes through, and has amy join through it.
+    #[track_caller]
+    fn started_with_amy_beside_it(&self) -> HostWithAmyBesideIt {
+        let machine = self.network.machine();
+        machine.type_to_the_keeper(&["network", "add-host", NETWORK, self.address_line.trim_end()]);
+        let port = free_tcp_port();
+        let proxy = web_proxy_every_run_goes_through(machine, port);
+        let host = self.started_behind_a_proxy(LOOPBACK, port);
+        let card = self.network.create_card(AMY);
+        let mut amy = self.network.start_member();
+        let claim = amy
+            .server_mut()
+            .call(JOIN_TOOL, &join_arguments(&card.name));
+        assert!(call_succeeded(&claim), "{claim}");
+        amy.wait_for_event(NEIGHBOR_UP_EVENT, NEIGHBOR_GAINED_WITHIN);
+        HostWithAmyBesideIt {
+            _amy: amy,
+            _host: host,
+            _proxy: proxy,
+        }
+    }
+}
+
 #[test]
 fn session_from_what_it_is_handed_decision_8_a_host_and_an_observer_reach_the_relay_through_the_web_proxy_too()
  {
     let host = CertifiedHost::on_a_fresh_machine("p10");
-    let machine = host.network.machine();
-    machine.type_to_the_keeper(&["network", "add-host", NETWORK, host.address_line.trim_end()]);
-    let port = free_tcp_port();
-    let _proxy = web_proxy_every_run_goes_through(machine, port);
-    let _running = host.started_behind_a_proxy(LOOPBACK, port);
-    let card = host.network.create_card(AMY);
-    let mut amy = host.network.start_member();
-    let claim = amy
-        .server_mut()
-        .call(JOIN_TOOL, &join_arguments(&card.name));
-    assert!(call_succeeded(&claim), "{claim}");
-    amy.wait_for_event(NEIGHBOR_UP_EVENT, NEIGHBOR_GAINED_WITHIN);
+    let _running = host.started_with_amy_beside_it();
 
-    let listed = machine.type_to_the_keeper(&["run", "show-peers"]);
+    let listed = host
+        .network
+        .machine()
+        .type_to_the_keeper(&["run", "show-peers"]);
 
     assert!(listed.starts_with(&format!("{AMY}\t")), "{listed}");
 }
@@ -503,24 +526,15 @@ fn session_from_what_it_is_handed_decision_8_a_host_and_an_observer_reach_the_re
 fn a_host_is_given_up_decision_1_the_keepers_doctor_passes_a_network_with_a_living_and_a_dead_host_and_names_the_dead_one()
  {
     let host = CertifiedHost::on_a_fresh_machine("g1");
-    let machine = host.network.machine();
-    machine.type_to_the_keeper(&["network", "add-host", NETWORK, host.address_line.trim_end()]);
     host.network.add_host_named(
         WirePublicKey::from(SecretKey::generate().public()),
         DEAD_RELAY,
     );
-    let port = free_tcp_port();
-    let _proxy = web_proxy_every_run_goes_through(machine, port);
-    let _running = host.started_behind_a_proxy(LOOPBACK, port);
-    let card = host.network.create_card(AMY);
-    let mut amy = host.network.start_member();
-    let claim = amy
-        .server_mut()
-        .call(JOIN_TOOL, &join_arguments(&card.name));
-    assert!(call_succeeded(&claim), "{claim}");
-    amy.wait_for_event(NEIGHBOR_UP_EVENT, NEIGHBOR_GAINED_WITHIN);
+    let _running = host.started_with_amy_beside_it();
 
-    let diagnosed = machine
+    let diagnosed = host
+        .network
+        .machine()
         .keeper_command()
         .arg("doctor")
         .output_within(COMMAND_ENDS_WITHIN)
