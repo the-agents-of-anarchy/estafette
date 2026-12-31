@@ -30,7 +30,7 @@ use crate::wall_clock::wall_clock_ms;
 pub const FIRST_RELAY: &str = "https://relay-one.estafette.invalid/";
 pub const SECOND_RELAY: &str = "https://relay-two.estafette.invalid/";
 /// What the trace's line of a rebind that has ended holds.
-const REBOUND: [&str; 2] = ["state.counters", "\"rebound\""];
+pub const REBOUND: [&str; 2] = ["state.counters", "\"rebound\""];
 /// What the trace's line of a host that the session took holds.
 pub const TAKEN_HOST: [&str; 2] = ["gossip.payload_accepted", "infrastructure"];
 /// What the trace's line of a member that asks everybody who is here holds.
@@ -151,7 +151,7 @@ impl Host {
     }
 
     /// Tells the topic that a member of the name stands here too, by this host's own key.
-    fn announces_itself_as(&self, member: &str) {
+    pub fn announces_itself_as(&self, member: &str) {
         let presence = Payload::Presence(Presence {
             v: Version::CURRENT,
             card: WirePublicKey::from(self.key.public()),
@@ -202,7 +202,7 @@ impl Home {
     }
 
     /// Has the network of the name, as the keeper has it, name the host of the key at the relay beside those it names.
-    fn have_the_kept_network_name(&self, network: &str, host: &SecretKey, relay: &str) {
+    pub fn have_the_kept_network_name(&self, network: &str, host: &SecretKey, relay: &str) {
         let mut kept = self.kept_network_named(network);
         kept.hosts.push(KeptHost {
             id: WirePublicKey::from(host.public()),
@@ -253,7 +253,7 @@ impl Home {
     }
 
     /// The key of the member whom the keeper made in the network of the name.
-    fn kept_key_in(&self, network: &str, name: &str) -> SecretKey {
+    pub fn kept_key_in(&self, network: &str, name: &str) -> SecretKey {
         let members = self.of_the_keeper().join(CARDS_FROM_HOME).join(network);
         key_in(&members.join(format!("{name}.key")))
     }

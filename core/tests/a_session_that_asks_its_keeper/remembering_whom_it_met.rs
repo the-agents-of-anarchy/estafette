@@ -201,12 +201,12 @@ fn tells_of_everyone_that_two_other_sessions_of_its_keeper_met_apart() {
 
 impl Home {
     /// How many members met the keeper of this home keeps.
-    fn lines_kept(&self) -> usize {
+    pub(super) fn lines_kept(&self) -> usize {
         self.members_kept().len()
     }
 
     /// The members met that the keeper of this home keeps.
-    fn members_kept(&self) -> Vec<Value> {
+    pub(super) fn members_kept(&self) -> Vec<Value> {
         let printed = self
             .command(&real_keeper(), &[CARDS])
             .env("HOME", self.of_the_keeper())
@@ -264,13 +264,13 @@ impl Home {
     }
 
     /// The mark of the network that the keeper of this home keeps, `local`, which it makes where none stands.
-    fn mark_of_its_network(&self) -> String {
+    pub(super) fn mark_of_its_network(&self) -> String {
         self.type_to_the_keeper(&["network"]);
         mark_of(&self.kept_network())
     }
 
     /// This home, whose keeper prints the lines, and nothing else, when it is asked for the members met.
-    fn with_lines_of_cards(self, lines: &[Value]) -> Self {
+    pub(super) fn with_lines_of_cards(self, lines: &[Value]) -> Self {
         let lines: Vec<String> = lines.iter().map(Value::to_string).collect();
         fs::write(self.of_the_keeper().join("cards.text"), lines.join("\n")).unwrap();
         self.with_keeper_doing(CARDS, "cat \"$STAND_IN/cards.text\"")
@@ -278,7 +278,13 @@ impl Home {
 }
 
 /// The line of a member that nobody runs, met in the network of the mark and heard at the time as it showed the description.
-fn line_of(mark: &str, key: &str, name: &str, heard_at: u64, description: &str) -> Value {
+pub(super) fn line_of(
+    mark: &str,
+    key: &str,
+    name: &str,
+    heard_at: u64,
+    description: &str,
+) -> Value {
     json!({
         "key": key,
         "handle": name,
@@ -289,7 +295,7 @@ fn line_of(mark: &str, key: &str, name: &str, heard_at: u64, description: &str) 
 }
 
 /// The mark by which a line tells that its member was met in the network: 16 bytes derived from the network's secret alone, in lowercase hexadecimal digits.
-fn mark_of(network: &NetworkConfig) -> String {
+pub(super) fn mark_of(network: &NetworkConfig) -> String {
     const MARK_CONTEXT: &str = "messaging network mark v1";
     const MARK_BYTES: usize = 16;
     let secret = parse_network_secret(&network.secret).unwrap();
@@ -298,7 +304,7 @@ fn mark_of(network: &NetworkConfig) -> String {
 }
 
 /// The public key of a member that nobody runs, as a line holds it.
-fn key_of_nobody() -> String {
+pub(super) fn key_of_nobody() -> String {
     render_public_key(&SecretKey::generate().public())
 }
 
