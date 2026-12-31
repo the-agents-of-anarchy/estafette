@@ -761,4 +761,26 @@ mod a_session_that_names_no_network {
         let [first, second] = public_keys;
         assert_ne!(first, second);
     }
+
+    /// How many numbers a message counts up to so that its line takes several reads of standard input, of 8192 bytes at the most.
+    const NUMBERS_OF_A_LONG_MESSAGE: u32 = 5_000;
+
+    #[test]
+    fn spec_3_10_sends_a_message_whole_whose_line_is_longer_than_one_read_of_standard_input() {
+        let home = Home::empty("long-line");
+        let mut anna = home.start_session_beside_the_keeper("anna", &[]);
+        let mut ben = home.start_session_beside_the_keeper("ben", &[]);
+        anna.take_part_as("anna");
+        ben.take_part_as("ben");
+        anna.wait_until_here("ben");
+        let numbers: Vec<String> = (0..NUMBERS_OF_A_LONG_MESSAGE)
+            .map(|number| number.to_string())
+            .collect();
+        let counted = numbers.join(" ");
+
+        let sent = anna.call("send", &json!({"to": "ben", "message": counted}));
+
+        assert_eq!(sent["delivered"], json!(true), "{sent}");
+        ben.wait_until_received(&counted);
+    }
 }
