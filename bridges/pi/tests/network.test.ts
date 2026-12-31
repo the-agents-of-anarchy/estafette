@@ -188,7 +188,7 @@ for (const [where, variables, network] of [
 const SERVERS_WORDS = "Words of the server.";
 const BEN_OF_TEAM = "This conversation was `ben` in the network `team`, and";
 const BEN_OF_AN_INVITATION = "This conversation was `ben` in the network of an earlier `ESTAFETTE_INVITATION`, and";
-const HOLDS_ANOTHER_INVITATION = "the shell of this pi now holds an `ESTAFETTE_INVITATION` that this `ben` did not join by, in whose network `ben` may be another member";
+const HOLDS_ANOTHER_INVITATION = "the shell of this pi now holds an `ESTAFETTE_INVITATION` that this `ben` did not last join by, in whose network `ben` may be another member";
 const JOIN_ONLY_IF_WANTED = "call `join` or `send` here only if the user wants you to be that one; else ask the user to start pi ";
 const STAYS_WHERE_IT_JOINS = "; after a `join` here this conversation stays in the network it joins.";
 
