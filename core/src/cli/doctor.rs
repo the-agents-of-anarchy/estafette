@@ -260,7 +260,7 @@ async fn known_relays_verdict(
 /// What the relays check says to do of a host that does not answer in a network that works through another.
 fn what_a_silent_host_asks_for() -> String {
     format!(
-        "the network works through the others. If the reason names a fault that can be mended, such as one of a certificate, mend it. If the host is away for a while, do nothing. If it is gone for good, take it out with {} on each machine that keeps the network, then give whoever was handed an invitation a new one, which {} prints",
+        "the network works through the others. If the reason names a fault that can be mended, such as one of a certificate, mend it, or tell whoever runs the host. If a host is away for a while, do nothing. If one is gone for good, take it out with {} on each machine that keeps the network, then give whoever was handed an invitation a new one, which {} prints",
         network_command("remove-host '<network>' '<domain>'"),
         show_invitation_command("'<network>'")
     )
@@ -719,7 +719,7 @@ mod tests {
         assert_eq!(
             detail_of_check(&lines, "relays"),
             format!(
-                "relays answering: 1 of 2; {SECOND_RELAY} does not answer within {BUILT_RELAY_ANSWER_DEADLINE:?}; tried directly; the network works through the others. If the reason names a fault that can be mended, such as one of a certificate, mend it. If the host is away for a while, do nothing. If it is gone for good, take it out with `estafette-keeper network remove-host '<network>' '<domain>'` on each machine that keeps the network, then give whoever was handed an invitation a new one, which `estafette-keeper network show-invitation '<network>'` prints"
+                "relays answering: 1 of 2; {SECOND_RELAY} does not answer within {BUILT_RELAY_ANSWER_DEADLINE:?}; tried directly; the network works through the others. If the reason names a fault that can be mended, such as one of a certificate, mend it, or tell whoever runs the host. If a host is away for a while, do nothing. If one is gone for good, take it out with `estafette-keeper network remove-host '<network>' '<domain>'` on each machine that keeps the network, then give whoever was handed an invitation a new one, which `estafette-keeper network show-invitation '<network>'` prints"
             )
         );
         assert_eq!(verdict_word_of_check(&lines, "peers"), "pass");
