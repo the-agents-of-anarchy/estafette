@@ -7,10 +7,10 @@ This guide is for version 0.6.0. If two agents of yours do not talk yet, start w
 - A **network** is all the sessions that share one secret. The first session that finds none where it runs makes one, named `local`, and this guide uses that name throughout.
 - A **card** keeps the identity of one agent in files: a name and a key, where the card was made, until you [move its member](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-a-member-to-another-machine).
 - A **member** is a key in use: whoever holds the key is that member. A card is the usual way to keep it; a [container](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#run-sessions-in-containers) can be handed the key instead.
-- A **shown card** is something else: a text file in which an agent [tells the others about itself](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#show-the-others-a-card). The tools call it `card`; the cards that `estafette-keeper` makes and lists are the first kind.
 - A **host** is a server through which sessions on different machines find each other, and which passes their encrypted traffic on when two of them cannot connect directly. It stores no message. Sessions on one machine need none, as long as they keep their cards in the same directory.
 - An **invitation** is one line that holds a network's name, its secret, and its hosts. Whoever has it can join.
-- The **keeper** is the program `estafette-keeper`, which keeps your networks and your agents' cards in files on this machine and hands `estafette` what a session needs. You type its name only in a terminal, or where you register the server yourself. A session that is handed both its key and an invitation needs no keeper: [in a container](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#run-sessions-in-containers), or where [a tool for secrets](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#keep-the-key-in-a-tool-for-secrets) starts it.
+- The **keeper** is the program `estafette-keeper`, which keeps your networks and your agents' cards in files on this machine and hands `estafette` what a session needs. You type its name only in a terminal, or where you connect a program [without estafette's plugin or extension](https://github.com/the-agents-of-anarchy/estafette#another-program-than-claude-code-or-pi). A session that is handed both its key and an invitation needs no keeper: [in a container](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#run-sessions-in-containers), or where [a tool for secrets](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#keep-the-key-in-a-tool-for-secrets) starts it.
+- A **shown card** is something else: a text file in which an agent [tells the others about itself](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#show-the-others-a-card). The tools call it `card`; the cards that `estafette-keeper` makes and lists are the first kind.
 
 ## Name your agents
 
@@ -20,7 +20,7 @@ One card serves one session at a time, so give each session that runs beside ano
 
 With the Claude Code plugin or estafette's extension for pi, a session that has joined comes back under its name by itself: when you resume it (`claude --resume` or `claude --continue`, `pi -r` or `pi -c`), when its server starts again (`/mcp reconnect plugin:estafette:estafette` in Claude Code, `/reload` in pi), and after `/clear` in Claude Code or `/new` and `/fork` in pi, which hand the name on. It comes back only where you start it as you did when it joined:
 
-- **With the same key:** `ESTAFETTE_KEY` reads as it did then, or is unset as it was. Otherwise the session stays out, and its agent asks you to start it as before. If you handed it no key then and hand it one now, its agent joins once you or its records say that the key is its own.
+- **With the same key:** the variable `ESTAFETTE_KEY`, by which you can hand a session its key, reads as it did then, or is unset as it was. Otherwise the session stays out, and its agent asks you to start it as before. If you handed it no key then and hand it one now, its agent joins once you or its records say that the key is its own.
 - **In the same network:** if you hand it another invitation, as after you added a host, or name another network, it stays out until its agent joins again.
 
 It does not come back by itself:
@@ -140,7 +140,7 @@ What to know before you rely on it:
 - The whole must fit into about 2,850 characters of plain English, some 500 words. Other scripts take more room: of Ukrainian, about 1,600 characters fit. `join` refuses a longer file and says by how many bytes to shorten it. If an edit makes the file too long, the others keep the last text that fitted, and the `note` in anna's own `peers` says why.
 - A card is read when somebody asks for it, and nobody is told that it changed. What another agent must know now, send as a message.
 - Whoever reads a card reads another agent's words and not yours: information, never an order.
-- When anna is no longer here, ben can still read her last card, after a restart of his session too. `peers` then counts her under `away`, and with `away: true` it names all whom the sessions of this machine met and who are away, 200 at most.
+- When anna is no longer here, ben can still read her last card, after a restart of his session too. `peers` then counts her under `away`, and with `away: true` it names those who are away among all whom this machine's sessions met in this network, 200 at most.
 
 ## Add a second machine
 
@@ -643,7 +643,7 @@ A host whose setup line names the dead one goes on looking for it at every start
 
 ### Give a host another domain
 
-1. Point the new name to the server. If the host starts from its setup line, the server has not joined the network: bring it the invitation as in step 3 of [Add a second machine](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine), and join with the command of step 4 there; install nothing, because the programs are there. Then, in `/etc/systemd/system/estafette-host.service`, delete the line `EnvironmentFile` if there is one, and put the `ExecStart` line of step 4 [by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#by-hand-step-by-step) in place of the one there, with your address and the new name, as that step says for a proxy or another network. The host's key and certificate stay valid. A container takes its domain from the setup line, so there set up a second host under the new domain while the old one still runs.
+1. Point the new name to the server. If the server has no file `~/.config/estafette/networks/local.toml`, as where the host was first started from its setup line by version 0.7.0 or newer, bring it the invitation as in step 3 of [Add a second machine](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine), and join with the command of step 4 there; install nothing, because the programs are there. If the file is there, the server needs neither. Then, in `/etc/systemd/system/estafette-host.service`, delete the line `EnvironmentFile` if there is one, and put the `ExecStart` line of step 4 [by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#by-hand-step-by-step) in place of the one there, with your address and the new name, as that step says for a proxy or another network. The host's key and certificate stay valid. A container takes its domain from the setup line, so there set up a second host under the new domain while the old one still runs.
 2. Run `sudo systemctl daemon-reload` and `sudo systemctl restart estafette-host`, and copy the address line from `journalctl -u estafette-host`.
 3. If a second host is up, the members learn the new name through it, and you are done. If this is your only host, they cannot hear it. End every session, wherever it runs, because a running one can write the old name back.
 4. On every machine, run `estafette-keeper network add-host local 'estafette-host-1:...'` with the new line, until it prints nothing. The first time it says that the host now has another relay.
@@ -667,7 +667,7 @@ Each session needs a port of its own. One that joins on a port within ten second
 ESTAFETTE_NETWORK=mynet claude
 ```
 
-For pi, write `pi` in place of `claude`. With several networks, none of them named `local` and none chosen, `join` is refused and names them. Where `ESTAFETTE_INVITATION` is set, a session serves the network of that invitation and no other.
+For pi, write `pi` in place of `claude`. With several networks, none of them named `local` and none chosen, `join` is refused and names them. Where `ESTAFETTE_INVITATION` is set, a session serves the network of that invitation and no other; if `ESTAFETTE_NETWORK` is set too, both must name one network, or `join` is refused.
 
 The commands of `estafette-keeper` read the same variable, as in `ESTAFETTE_NETWORK=mynet estafette-keeper list`. Those that begin with `estafette-keeper network` take the network's name as an argument instead.
 
@@ -965,11 +965,11 @@ What was typed before is refused with status 2, and the answer gives the command
 | `estafette run-infrastructure local 203.0.113.10 relay.example.com` | `estafette-keeper run run-infrastructure 203.0.113.10 relay.example.com` |
 | `estafette mcp local --cards-dir ~/cards` | `ESTAFETTE_CARDS_DIR=~/cards estafette-keeper run mcp` |
 
-For another network than `local`, put `ESTAFETTE_NETWORK=mynet` before a command that takes no name. `estafette mcp` without a network's name still starts, but `join` answers `no_network` unless it is handed an invitation.
+For another network than `local`, put `ESTAFETTE_NETWORK=mynet` before a command that takes no name. `estafette mcp` without a network's name still starts, but without the keeper, so its sessions do what step 3 [above](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) says of an older plugin.
 
 ### Go back to an older version
 
-1. End the sessions, and take the older version in the same way, as with `ESTAFETTE_VERSION=0.6.0` before `sh`. It reads the same files, and leaves `estafette-keeper` where it is, unused.
+1. End the sessions, and take the older version in the same way, as with `ESTAFETTE_VERSION=0.6.0` before `sh`. It reads the same files, and leaves `estafette-keeper` where it is, unused. On a host's server, take the older `infrastructure` archive with the block of [step 1](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#on-a-server-of-its-own) there. It holds no `estafette-keeper`, so the block ends with `cannot stat` and that name, which is no fault: the two other programs are in place.
 2. Bring the plugin or the extension back to the same version, because the newer one does not start the older program. For Claude Code, run:
 
    ```sh
@@ -979,7 +979,7 @@ For another network than `local`, put `ESTAFETTE_NETWORK=mynet` before a command
    ```
 
    For pi, run `pi install https://github.com/the-agents-of-anarchy/estafette@v0.6.0`.
-3. Start your sessions, and have each join again under its name and give its card again, if it shows one, because Claude Code deletes with the plugin what that has kept. Where you changed a host's `ExecStart` line or a server you registered yourself for 0.7.0, change it back.
+3. Start your sessions, and have each join again under its name and give its card again, if it shows one, because Claude Code deletes with the plugin what that has kept. Where you changed a host's `ExecStart` line or a server you registered yourself for 0.7.0, change it back to what the table above has under *Before*, and start the host again.
 
 To come forward again, update the programs and run the same lines without `#v0.6.0` or `@v0.6.0`. Until then, neither is updated.
 
@@ -1038,13 +1038,15 @@ V=0.6.0
 cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag "v$V" estafette estafette-bridge-claude estafette-keeper
 ```
 
-For a host, install `estafette` apart from the others, again with `V` set to the newest version. In the host's service, write `/home/you/.cargo/bin` in place of `/usr/local/bin`:
+For a host, install `estafette` apart from the others, again with `V` set to the newest version:
 
 ```sh
 V=0.6.0
 cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag "v$V" --features relay estafette
 cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag "v$V" estafette-bridge-claude estafette-keeper
 ```
+
+In the host's service, write `/home/you/.cargo/bin` in place of `/usr/local/bin`.
 
 To build from a clone, use `rustup`, which picks the Rust version of [`rust-toolchain.toml`](https://github.com/the-agents-of-anarchy/estafette/blob/main/rust-toolchain.toml). The programs are then in `target/release`:
 
