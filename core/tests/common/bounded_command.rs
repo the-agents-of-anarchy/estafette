@@ -21,22 +21,27 @@ const REPORT_AFTER_THE_SIGNAL_WITHIN: Duration = Duration::from_secs(1);
 const WAITER_ENDED_UNANSWERED: &str = "the thread waiting for the child ended without an answer";
 
 /// What a stream's reader thread sends once its pipe closes: every byte it read, or why it could not read.
-type StreamRead = io::Result<Vec<u8>>;
+pub type StreamRead = io::Result<Vec<u8>>;
 
 /// A command whose output a test reads once it ends, with the end held to a bound.
 pub trait OutputWithinBound {
     /// Runs the command with no standard input and both output streams captured, failing naming the process and the bound, and ending the process, when it outlives the bound.
     fn output_within(&mut self, within: Duration) -> io::Result<Output>;
+
+    /// Runs the command on the streams it was given, whose bytes are in the output where they are piped, with the end of `output_within`.
+    fn ended_within(&mut self, within: Duration) -> io::Result<Output>;
 }
 
 impl OutputWithinBound for Command {
     fn output_within(&mut self, within: Duration) -> io::Result<Output> {
-        let child = self
-            .stdin(Stdio::null())
+        self.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()?;
-        wait_with_output_within(child, within)
+            .ended_within(within)
+    }
+
+    fn ended_within(&mut self, within: Duration) -> io::Result<Output> {
+        wait_with_output_within(self.spawn()?, within)
     }
 }
 
@@ -150,7 +155,7 @@ pub fn sent_kill_signal(process_id: u32) -> io::Result<()> {
 }
 
 /// A thread that reads the pipe to its close, none standing for a stream the child was not given a pipe for.
-fn read_on_a_thread(pipe: Option<impl Read + Send + 'static>) -> Receiver<StreamRead> {
+pub fn read_on_a_thread(pipe: Option<impl Read + Send + 'static>) -> Receiver<StreamRead> {
     let (closed, close_seen) = mpsc::channel();
     std::thread::spawn(move || {
         let mut written = Vec::new();
@@ -161,7 +166,7 @@ fn read_on_a_thread(pipe: Option<impl Read + Send + 'static>) -> Receiver<Stream
 }
 
 /// Every byte the stream held once its pipe closed within the bound counted from the start of the wait, or what the stream had not done by the bound when it stays open.
-fn closed_by(
+pub fn closed_by(
     stream: &Receiver<StreamRead>,
     named: &str,
     process_id: u32,

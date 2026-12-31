@@ -26,6 +26,9 @@ mod mcp_session;
 #[path = "common/nobody_has_that_name.rs"]
 mod nobody_has_that_name;
 #[cfg(test)]
+#[path = "common/output_of_a_started_program.rs"]
+mod output_of_a_started_program;
+#[cfg(test)]
 #[path = "common/real_keeper.rs"]
 mod real_keeper;
 #[cfg(test)]
@@ -46,15 +49,15 @@ use started_program::test_home::remove_scratch;
 /// The trace seam of spec/observability.md, decisions 3, 4, 5 and 12, through the shipped binary.
 #[cfg(test)]
 mod observability {
-    use std::ffi::OsStr;
     use std::fmt::Write as _;
     use std::fs;
-    use std::io::{ErrorKind, Read, Write};
+    use std::io::{BufRead, BufReader, ErrorKind, Write};
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
-    use std::process::{ExitStatus, Output, Stdio};
+    use std::process::{Output, Stdio};
+    use std::sync::mpsc;
 
-    use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
+    use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
     use super::bounded_lines::first_lines_within;
     use super::close_standard_input::close_standard_input;
     use super::files_under_a_root::{
@@ -64,6 +67,7 @@ mod observability {
     use super::fresh_root_for_a_socket::fresh_root_for_a_socket;
     use super::mcp_session::Session;
     use super::nobody_has_that_name::nobody_has_that_name;
+    use super::output_of_a_started_program::output_of_a_started_program;
     use super::started_program::StartedProgram;
     use super::started_program::test_home::TestHome;
     use super::trace_files::{
@@ -165,37 +169,43 @@ mod observability {
         .unwrap()
     }
 
-    /// The first line that a server with the words answers a handshake with, its exit once its input has closed, and what it wrote to standard error.
-    fn answer_and_end_of_a_server(home: &TestHome, words: &[&str]) -> (String, ExitStatus, String) {
+    /// Everything that a server with the words writes until its end, its input closed once it has answered a handshake.
+    fn server_that_answers_a_handshake(home: &TestHome, words: &[&str]) -> Output {
         let mut server = started_server(home, words);
         server.write_all(INITIALIZE_REQUEST.as_bytes()).unwrap();
-        let answers = server.standard_output.take().unwrap();
-        let answered = first_lines_within(answers, 1, COMMAND_ENDS_WITHIN).unwrap();
-        let mut standard_error = server.standard_error.take().unwrap();
+        let mut output = BufReader::new(server.standard_output.take().unwrap());
+        let (printed, printing) = mpsc::channel();
+        let reading = std::thread::spawn(move || {
+            let mut line = String::new();
+            while output.read_line(&mut line).unwrap() > 0 {
+                printed.send(std::mem::take(&mut line)).unwrap();
+            }
+        });
+        let answer = printing.recv_timeout(COMMAND_ENDS_WITHIN).unwrap();
         close_standard_input(&mut server);
-        let exit = server.exit_within(COMMAND_ENDS_WITHIN).unwrap().unwrap();
-        let mut told = String::new();
-        standard_error.read_to_string(&mut told).unwrap();
-        (answered.concat(), exit, told)
+        let ended = output_of_a_started_program(server, COMMAND_ENDS_WITHIN).unwrap();
+        reading.join().unwrap();
+        Output {
+            stdout: printing
+                .iter()
+                .fold(answer, |all, line| all + &line)
+                .into_bytes(),
+            ..ended
+        }
     }
 
-    /// Runs the binary with `input` on its standard input until it exits, a binary that exits before reading it all not failing the run.
-    fn run_with_input(root: &Path, arguments: &[impl AsRef<OsStr>], input: &[u8]) -> Output {
-        let mut child = binary(root)
-            .args(arguments)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        if let Err(failure) = child.stdin.take().unwrap().write_all(input) {
+    /// Everything that a server with the words writes until its end, the input being all that it is told, one that exits before it has read it all not failing this.
+    fn server_told_alone(home: &TestHome, words: &[&str], input: &[u8]) -> Output {
+        let mut server = started_server(home, words);
+        if let Err(failure) = server.write_all(input) {
             assert_eq!(
                 failure.kind(),
                 ErrorKind::BrokenPipe,
-                "writing the input failed other than by the binary exiting unread"
+                "writing the input failed other than by the server exiting unread"
             );
         }
-        wait_with_output_within(child, COMMAND_ENDS_WITHIN).unwrap()
+        close_standard_input(&mut server);
+        output_of_a_started_program(server, COMMAND_ENDS_WITHIN).unwrap()
     }
 
     /// The mode bits of a path.
@@ -207,7 +217,7 @@ mod observability {
     fn observability_decision_3_by_default_standard_error_gains_one_first_line_naming_both_files() {
         let root = machine_with_network("first-line");
 
-        let output = run_with_input(&root, &beside_the_keeper("mcp", &[]), NOT_JSON);
+        let output = server_told_alone(&root, &[], NOT_JSON);
 
         assert_eq!(output.status.code(), Some(0));
         assert_eq!(output.stdout, Vec::<u8>::new());
@@ -284,7 +294,7 @@ mod observability {
      {
         let root = machine_with_network("names");
 
-        let output = run_with_input(&root, &beside_the_keeper("mcp", &[]), NOT_JSON);
+        let output = server_told_alone(&root, &[], NOT_JSON);
 
         assert!(output.status.success(), "{output:?}");
         let (events, raw) = trace_files_of_one_run(&root.join(DATA_HOME));
@@ -336,7 +346,7 @@ mod observability {
     fn observability_decision_5_the_raw_file_holds_one_header_line_saying_it_is_not_safe_to_post() {
         let root = machine_with_network("raw-line");
 
-        let output = run_with_input(&root, &beside_the_keeper("mcp", &[]), NOT_JSON);
+        let output = server_told_alone(&root, &[], NOT_JSON);
 
         assert!(output.status.success(), "{output:?}");
         let (events, raw) = trace_files_of_one_run(&root.join(DATA_HOME));
@@ -407,7 +417,7 @@ mod observability {
             .args(beside_the_keeper("test-send", &[UNKNOWN_HANDLE, BODY]))
             .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
-        let handshake = run_with_input(&root, &beside_the_keeper("mcp", &[]), NOT_JSON);
+        let handshake = server_told_alone(&root, &[], NOT_JSON);
 
         assert_eq!(sent.status.code(), Some(1));
         assert!(handshake.status.success(), "{handshake:?}");
@@ -477,8 +487,8 @@ mod observability {
      {
         let root = machine_with_network("no-debug-mcp");
 
-        let refused = run_with_input(&root, &beside_the_keeper("mcp", &[NO_DEBUG]), NOT_JSON);
-        let (response, exit, told) = answer_and_end_of_a_server(&root, &[NO_DEBUG]);
+        let refused = server_told_alone(&root, &[NO_DEBUG], NOT_JSON);
+        let served = server_that_answers_a_handshake(&root, &[NO_DEBUG]);
 
         assert_eq!(refused.status.code(), Some(0));
         assert_eq!(refused.stdout, Vec::<u8>::new());
@@ -486,9 +496,12 @@ mod observability {
             String::from_utf8(refused.stderr).unwrap(),
             BASE_HANDSHAKE_FAILURE
         );
-        assert_eq!(exit.code(), Some(0));
-        assert_eq!(response, BASE_INITIALIZE_RESPONSE);
-        assert_eq!(told, "");
+        assert_eq!(served.status.code(), Some(0));
+        assert_eq!(
+            String::from_utf8(served.stdout).unwrap(),
+            BASE_INITIALIZE_RESPONSE
+        );
+        assert_eq!(String::from_utf8(served.stderr).unwrap(), "");
         assert!(!traces_directory(&root.join(DATA_HOME)).exists());
     }
 
@@ -636,11 +649,17 @@ mod observability {
     fn observability_decision_3_under_debug_standard_output_is_what_the_base_printed() {
         let root = machine_with_network("debug-stdout");
 
-        let (response, exit, told) = answer_and_end_of_a_server(&root, &[]);
+        let served = server_that_answers_a_handshake(&root, &[]);
 
-        assert_eq!(exit.code(), Some(0));
-        assert_eq!(response, BASE_INITIALIZE_RESPONSE);
-        assert_eq!(told, announcement_of_one_run(&root.join(DATA_HOME)));
+        assert_eq!(served.status.code(), Some(0));
+        assert_eq!(
+            String::from_utf8(served.stdout).unwrap(),
+            BASE_INITIALIZE_RESPONSE
+        );
+        assert_eq!(
+            String::from_utf8(served.stderr).unwrap(),
+            announcement_of_one_run(&root.join(DATA_HOME))
+        );
     }
 
     #[test]
