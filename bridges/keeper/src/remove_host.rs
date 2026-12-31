@@ -6,11 +6,10 @@ use std::io::Write;
 use std::path::Path;
 
 use estafette::cli::handed_invitation::{prepare_host_command, show_invitation_command};
-use estafette::cli::lines::add_host_command;
+use estafette::cli::lines::{add_host_command, remove_host_command};
 use estafette::config::{NetworkConfig, host_relay_url};
 use estafette::handle::Handle;
 use estafette::keys::{HEX_CHARS_PER_KEY, parse_public_key, render_key_bytes};
-use estafette::program::network_command;
 use estafette::wire::WirePublicKey;
 use iroh::{EndpointAddr, TransportAddr};
 
@@ -166,7 +165,7 @@ impl fmt::Display for HostNotRemoved {
                 write!(
                     formatter,
                     ". Take out the one that is gone by its id: {}",
-                    network_command(&format!("remove-host {} '<id>'", network.as_str()))
+                    remove_host_command(network.as_str(), "<id>")
                 )
             }
             Self::TheOnlyOne { network } => write!(

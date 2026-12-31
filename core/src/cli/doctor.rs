@@ -9,6 +9,7 @@ use crate::cli::handed_invitation::show_invitation_command;
 use crate::cli::keeper::{
     HandedBy, InvitedBesideTheKept, NetworkHandedOver, NoNetworkHandedOver, which_network,
 };
+use crate::cli::lines::remove_host_command;
 use crate::cli::observer::{self, Interruption, ObservationStart, ObserverEffects};
 use crate::clock::MonotonicTime;
 use crate::config::{Host, NetworkConfig};
@@ -18,7 +19,7 @@ use crate::keys::render_public_key;
 use crate::net::relay_check::{RelayCheck, answer_in_time, relay_failure};
 use crate::net::way_to_relays::WayToRelays;
 use crate::node::known_host_addresses;
-use crate::program::{KEEPER, join_network_command, network_command};
+use crate::program::{KEEPER, join_network_command};
 use crate::session_keys::{HandedKey, HandedKeyInvalid, MembersKept};
 use crate::stream_items::join_all;
 use estafette_trace::INVITATION_VARIABLE;
@@ -261,7 +262,7 @@ async fn known_relays_verdict(
 fn what_a_silent_host_asks_for() -> String {
     format!(
         "the network works through the others. If the reason names a fault that can be mended, such as one of a certificate, mend it, or tell whoever runs the host. If a host is away for a while, do nothing. If one is gone for good, take it out with {} on each machine that keeps the network, then give whoever was handed an invitation a new one, which {} prints",
-        network_command("remove-host '<network>' '<domain>'"),
+        remove_host_command("'<network>'", "<domain>"),
         show_invitation_command("'<network>'")
     )
 }

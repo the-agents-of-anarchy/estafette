@@ -1,5 +1,5 @@
 use crate::handle::Handle;
-use crate::program::KEEPER;
+use crate::program::{KEEPER, network_command};
 
 const FIELD_SEPARATOR: char = '\t';
 const LINE_END: &str = "\n";
@@ -13,6 +13,12 @@ pub fn add_host_command(network: &Handle) -> String {
         "{KEEPER} network add-host {} '{HOST_LINE_PLACEHOLDER}'",
         network.as_str()
     )
+}
+
+/// The keeper's command that takes a host out of the network's file by its domain or its id, as it is typed.
+#[must_use]
+pub fn remove_host_command(network: &str, host_named: &str) -> String {
+    network_command(&format!("remove-host {network} '{host_named}'"))
 }
 
 /// Joins the fields into one tab-separated line.
