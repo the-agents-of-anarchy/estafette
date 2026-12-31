@@ -24,7 +24,7 @@ const MAY_WAIT: Exempt = {
   files: {
     [THIS_FILE]: "it names what it looks for",
     "bounded.ts": "it is the home of waits; what each starts is ended at its bound",
-    "json-lines.ts": "it is the home of a program that speaks in lines, which its owner ends by endProcess or killProcess",
+    "json-lines.ts": "it is the home of a program that speaks in lines, which it ends as a StartedProgram",
   },
   lines: [
     ['bounded.test.ts: import { spawn } from "node:child_process";', "for the next line"],

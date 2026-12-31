@@ -2,7 +2,7 @@ import { type ChildProcess, spawn, type SpawnOptions } from "node:child_process"
 import { EventEmitter } from "node:events";
 import { createInterface } from "node:readline";
 
-import { commandLineOf, endProcess, killProcess, seenAtAnEvent } from "./bounded.ts";
+import { commandLineOf, seenAtAnEvent, StartedProgram } from "./bounded.ts";
 
 const RECORDS_CHANGED = "change";
 
@@ -12,15 +12,16 @@ export type JsonRecord = Record<string, unknown>;
 export class JsonLines {
   readonly records: JsonRecord[] = [];
   readonly #process: ChildProcess;
+  readonly #program: StartedProgram;
   readonly #milliseconds: number;
   readonly #output = new EventEmitter();
   #isOutputOver = false;
-  #endOfWhatAKillLeft = async (): Promise<void> => {};
 
   constructor(milliseconds: number, [program, ...parameters]: readonly [string, ...string[]], options: Pick<SpawnOptions, "env" | "cwd"> & { errors: "ignore" | "inherit" }) {
     const { errors, ...rest } = options;
     this.#milliseconds = milliseconds;
     this.#process = spawn(program, parameters, { ...rest, stdio: ["pipe", "pipe", errors] });
+    this.#program = new StartedProgram(this.#process, milliseconds);
     this.#process.stdin!.on("error", () => this.#output.emit(RECORDS_CHANGED));
     createInterface({ input: this.#process.stdout! })
       .on("line", (line) => {
@@ -54,13 +55,12 @@ export class JsonLines {
   }
 
   /** Ends the program by closing its input, with each program that it had started, those among them that a kill of it left behind. */
-  async end(): Promise<void> {
-    await endProcess(this.#process, this.#milliseconds);
-    await this.#endOfWhatAKillLeft();
+  end(): Promise<void> {
+    return this.#program.end();
   }
 
   /** Kills the program as a crash does, leaving it no time to end anything. */
-  async kill(): Promise<void> {
-    this.#endOfWhatAKillLeft = await killProcess(this.#process, this.#milliseconds);
+  kill(): Promise<void> {
+    return this.#program.kill();
   }
 }

@@ -3,6 +3,7 @@ import { type ChildProcess, execFile, type ExecFileOptions } from "node:child_pr
 import { type EventEmitter, once } from "node:events";
 import { rename } from "node:fs/promises";
 import { createServer } from "node:net";
+import { basename } from "node:path";
 import { setImmediate as nextTurnOfTheLoop } from "node:timers/promises";
 import { promisify } from "node:util";
 
@@ -10,8 +11,8 @@ const KILLED = "SIGKILL";
 const ASKS_WHETHER_IT_RUNS = 0;
 const NO_SUCH_PROCESS = "ESRCH";
 const WRITES_ITS_INPUT_INTO_A_FILE = 'process.stdin.pipe(require("node:fs").createWriteStream(process.argv[1]))';
-/** How many times the bound of one wait an ending may take, which may wait for an exit, for the list of what the process started and for the end of these, with one to spare so that the wait inside names itself first. */
-const WAITS_OF_AN_ENDING = 4;
+/** How many times the bound of one wait an ending may take, which may wait for the list of what the program started, for its exit, and for the end of what it left, and in each of the last two for the list again and for the end by a kill, with one to spare so that the wait inside names itself first. */
+const WAITS_OF_AN_ENDING = 8;
 
 /** One thing that a test started, by the words that name it where it does not end. */
 export interface Ending {
@@ -136,48 +137,80 @@ export async function writeIntoPipe(milliseconds: number, description: string, p
   await run(milliseconds, description, [process.execPath, "-e", WRITES_ITS_INPUT_INTO_A_FILE, pipe], { input: text });
 }
 
-/** Ends a process by closing its input, waits until each program that it had started has ended too, and kills it with all it started and fails naming what does not end in time. */
-export async function endProcess(child: ChildProcess, milliseconds: number): Promise<void> {
-  const endOfTheRest = await exitedBy(() => child.stdin!.end(), child, milliseconds);
-  await endOfTheRest();
-}
+/** The one way to end a program that a test started: with each program that it had started, waited for and told by its name where it runs on. */
+export class StartedProgram {
+  readonly #process: ChildProcess;
+  readonly #milliseconds: number;
+  /** Each program that it had started, as the look before its end saw them. */
+  readonly #left: Listed[] = [];
 
-/** Kills a process as a crash does, waits until it has ended, and gives the wait for the end of each program that it had started, which a kill leaves behind. */
-export function killProcess(child: ChildProcess, milliseconds: number): Promise<() => Promise<void>> {
-  return exitedBy(() => child.kill(KILLED), child, milliseconds);
-}
+  constructor(process: ChildProcess, milliseconds: number) {
+    this.#process = process;
+    this.#milliseconds = milliseconds;
+  }
 
-/** Waits until a process has exited by an act, and gives the wait for the end of each program that it had started before, which is none where it had exited already. */
-async function exitedBy(act: () => unknown, child: ChildProcess, milliseconds: number): Promise<() => Promise<void>> {
-  const started = hasExited(child) ? [] : await descendantsOf(milliseconds, child.pid!);
-  if (!hasExited(child)) {
+  /** Kills the program as a crash does and waits until it has exited, what it had started running on until the end of this. */
+  async kill(): Promise<void> {
+    await this.#exitedBy(() => this.#process.kill(KILLED));
+  }
+
+  /** Closes the program's input where it still runs, waits until it and each program that it had started have ended, and kills with all it started and fails naming each that does not end in time. */
+  async end(): Promise<void> {
+    const [exited] = await Promise.allSettled([this.#exitedBy(() => this.#process.stdin!.end())]);
+    failWithEach([exited, ...(await Promise.allSettled(this.#left.map((each) => endOf(this.#milliseconds, each))))]);
+  }
+
+  /** Notes what the program has started, and waits until it has exited by an act, which is done though the look failed. */
+  async #exitedBy(act: () => unknown): Promise<void> {
+    if (hasExited(this.#process)) return;
+    const [seen] = await Promise.allSettled([descendantsOf(this.#milliseconds, this.#process.pid!)]);
+    if (seen.status === "fulfilled") this.#left.push(...seen.value);
+    const [exited] = await Promise.allSettled([this.#exitAfter(act)]);
+    failWithEach([seen, exited]);
+  }
+
+  /** Does the act unless the program has exited meanwhile, and waits for its exit, killing it with all it started and failing by its command line where that does not come in time. */
+  async #exitAfter(act: () => unknown): Promise<void> {
+    if (hasExited(this.#process)) return;
     act();
-    await nextEvent(milliseconds, `the exit of ${commandLineOf(child)}, which is killed`, child, "exit").catch((failure: Error) =>
-      giveUpOn(milliseconds, child.pid!, failure),
+    await nextEvent(this.#milliseconds, `the exit of ${commandLineOf(this.#process)}, which is killed`, this.#process, "exit").catch((failure: Error) =>
+      giveUpOn(this.#milliseconds, this.#process.pid!, failure),
     );
   }
-  return async () => {
-    await Promise.all(started.map((pid) => endOfProcess(milliseconds, pid)));
-  };
 }
 
 /** Waits until a process that may be no child of this one has ended, and kills it with all it started and fails naming it where it does not end in time. */
 export async function endOfProcess(milliseconds: number, pid: number): Promise<void> {
-  await until(milliseconds, `process ${pid} has ended, which is killed`, () => hasEnded(pid)).catch((failure: Error) => giveUpOn(milliseconds, pid, failure));
+  await endOf(milliseconds, { pid, named: `process ${pid}` });
+}
+
+/** Waits until a process has ended, and kills it with all it started and fails by its name where it does not end in time. */
+async function endOf(milliseconds: number, { pid, named }: Listed): Promise<void> {
+  await until(milliseconds, `${named} has ended, which is killed`, () => hasEnded(pid)).catch((failure: Error) => giveUpOn(milliseconds, pid, failure));
 }
 
 /** Kills a process with all it started and waits until each has ended, tries each though one fails, and tells of every one that did. */
 export async function killWithAllItStarted(milliseconds: number, pid: number): Promise<void> {
   const [listed] = await Promise.allSettled([descendantsOf(milliseconds, pid)]);
-  const family = [pid, ...(listed.status === "fulfilled" ? listed.value : [])];
+  const family = [{ pid, named: `process ${pid}` }, ...(listed.status === "fulfilled" ? listed.value : [])];
   const ended = await Promise.allSettled(
     family.map(async (each) => {
-      signalReaches(each, KILLED);
-      await until(milliseconds, `process ${each} has ended by a kill`, () => hasEnded(each));
+      signalReaches(each.pid, KILLED);
+      await until(milliseconds, `${each.named} has ended by a kill`, () => hasEnded(each.pid));
     }),
   );
-  const failures = [listed, ...ended].flatMap((step) => (step.status === "rejected" ? [(step.reason as Error).message] : []));
+  failWithEach([listed, ...ended]);
+}
+
+/** Fails with the words of every step that failed, and passes where none did. */
+function failWithEach(steps: readonly PromiseSettledResult<unknown>[]): void {
+  const failures = steps.flatMap((step) => (step.status === "rejected" ? [withItsCause((step.reason as Error).message, step.reason)] : []));
   if (failures.length > 0) throw new Error(failures.join("; "));
+}
+
+/** Adds to the words of a failure what failed while it was dealt with. */
+function withItsCause(words: string, { cause }: Error): string {
+  return cause === undefined ? words : `${words}, and meanwhile: ${cause}`;
 }
 
 /** Ends the process whose wait gave up, and goes on with the failure of that wait, to which what failed meanwhile is added as its cause. */
@@ -191,7 +224,7 @@ export async function failuresOfEndings(milliseconds: number, endings: readonly 
   const failures: string[] = [];
   for (const { of, end } of endings.toReversed()) {
     await within(WAITS_OF_AN_ENDING * milliseconds, `the end of ${of}`, async () => end()).catch((failure: Error) =>
-      failures.push(failure.cause === undefined ? String(failure) : `${failure}, and meanwhile: ${failure.cause}`),
+      failures.push(withItsCause(String(failure), failure)),
     );
   }
   return failures;
@@ -207,15 +240,24 @@ export function commandLineOf({ spawnargs }: ChildProcess): string {
   return `\`${spawnargs.join(" ")}\``;
 }
 
-/** Gives the ids of the processes that a process started and that those started, a parent before its children. */
-async function descendantsOf(milliseconds: number, pid: number): Promise<number[]> {
+/** A process by its id, with the name that a failure tells it by. */
+interface Listed {
+  readonly pid: number;
+  readonly named: string;
+}
+
+/** Gives the processes that a process started and that those started, a parent before its children. */
+async function descendantsOf(milliseconds: number, pid: number): Promise<Listed[]> {
   const { stdout } = await within(milliseconds, "the list of processes", (givenUp) =>
-    promisify(execFile)("ps", ["-A", "-o", "pid=,ppid="], { signal: givenUp, killSignal: KILLED }),
+    promisify(execFile)("ps", ["-A", "-o", "pid=,ppid=,comm="], { signal: givenUp, killSignal: KILLED }),
   );
-  const processes = stdout.trim().split("\n").map((line) => line.trim().split(/\s+/).map(Number));
-  const family = [pid];
-  for (const parent of family) family.push(...processes.filter(([, startedBy]) => startedBy === parent).map(([id]) => id!));
-  return family.slice(1);
+  const processes = stdout.trim().split("\n").map((line) => {
+    const [id, startedBy, ...program] = line.trim().split(/\s+/);
+    return { pid: Number(id), startedBy: Number(startedBy), named: `${basename(program.join(" "))} (process ${id})` };
+  });
+  const started = processes.filter(({ startedBy }) => startedBy === pid);
+  for (const parent of started) started.push(...processes.filter(({ startedBy }) => startedBy === parent.pid));
+  return started;
 }
 
 /** Tells `true` once there is no process of this id, and nothing before. */

@@ -4,7 +4,8 @@ import { constants } from "node:fs";
 import { mkdtemp, open, rm } from "node:fs/promises";
 import { type TestContext, test } from "node:test";
 
-import { endOfProcess, endProcess, failuresOfEndings, Happening, hasExited, killProcess, killWithAllItStarted, makePipe, nextEvent, run, undefinedAt, until, wantFailure, within, writeIntoPipe } from "./bounded.ts";
+import { endOfProcess, failuresOfEndings, Happening, hasExited, killWithAllItStarted, makePipe, nextEvent, run, StartedProgram, undefinedAt, until, wantFailure, within, writeIntoPipe } from "./bounded.ts";
+import { JsonLines } from "./json-lines.ts";
 
 const SOON_MS = 300;
 const LATER_MS = 2_000;
@@ -112,16 +113,16 @@ test("a long text goes through a pipe whole", async (t) => {
 test("a process that outlives the end of its input is killed, and the failure names its command line", async (t) => {
   const child = await stubborn(t);
 
-  await assert.rejects(endProcess(child, SOON_MS), ({ message }: Error) => message.startsWith(`not within ${SOON_MS} ms: the exit of \`${process.execPath} -e `));
+  await assert.rejects(new StartedProgram(child, SOON_MS).end(), ({ message }: Error) => message.startsWith(`not within ${SOON_MS} ms: the exit of \`${process.execPath} -e `));
   assert.equal(child.signalCode, "SIGKILL");
 });
 
 test("a process that was killed has ended by the time the kill is over, and a second kill waits for nothing", async (t) => {
   const child = await stubborn(t);
 
-  await killProcess(child, LONG_ENOUGH_MS);
+  await new StartedProgram(child, LONG_ENOUGH_MS).kill();
   assert.equal(child.signalCode, "SIGKILL");
-  await killProcess(child, SOON_MS);
+  await new StartedProgram(child, SOON_MS).kill();
 });
 
 test("the end of a process is over once each program that it had started has ended, which goes on past it", async (t) => {
@@ -130,7 +131,7 @@ test("the end of a process is over once each program that it had started has end
   let isOver = false;
 
   const exited = nextEvent(LONG_ENOUGH_MS, "the exit of the process", child, "exit");
-  const ending = endProcess(child, LONG_ENOUGH_MS).then(() => (isOver = true));
+  const ending = new StartedProgram(child, LONG_ENOUGH_MS).end().then(() => (isOver = true));
   await exited;
   await wantLeftWith(pipe);
   assert.ok(!isOver);
@@ -140,16 +141,41 @@ test("the end of a process is over once each program that it had started has end
   await wantNoneLeftWith(pipe);
 });
 
-test("a kill leaves what the process had started, and gives the wait for its end", async (t) => {
+test("a program that was killed leaves what it had started, whose end the end of that program waits for", async (t) => {
   const pipe = await pipeOf(t);
-  const child = await started(t, LEAVES_A_READER_OF(pipe));
+  const [program, ...parameters] = LEAVES_A_READER_OF(pipe);
+  const lines = new JsonLines(LONG_ENOUGH_MS, [program, ...parameters], { errors: "ignore" });
+  t.after(() => lines.end());
+  await lines.next("the program has started another", 0, () => true);
+  let isOver = false;
 
-  const endOfWhatIsLeft = await killProcess(child, LONG_ENOUGH_MS);
+  await lines.kill();
+  const ending = lines.end().then(() => (isOver = true));
   await wantLeftWith(pipe);
+  assert.ok(!isOver);
 
   await writeIntoPipe(LONG_ENOUGH_MS, "the program that was left reads", pipe, "a word");
-  await endOfWhatIsLeft();
+  await ending;
   await wantNoneLeftWith(pipe);
+});
+
+test("what a program had started and runs on past the bound is killed, and each is told by its name", async (t) => {
+  const pipe = await pipeOf(t);
+  const child = await started(t, ["sh", "-c", 'cat "$0" & cat "$0" & echo started; exec cat > /dev/null', pipe]);
+
+  await assert.rejects(new StartedProgram(child, SOON_MS).end(), /^Error: (?:not within \d+ ms: cat \(process \d+\) has ended, which is killed(?:; |$)){2}$/);
+  await wantNoneLeftWith(pipe);
+});
+
+test("a look for what a program had started that fails is told, and the program is ended all the same", async (t) => {
+  const child = await stubborn(t);
+  const path = process.env["PATH"];
+  t.after(() => (process.env["PATH"] = path));
+  process.env["PATH"] = "/nowhere";
+
+  await assert.rejects(new StartedProgram(child, LONG_ENOUGH_MS).kill(), { message: "spawn ps ENOENT" });
+
+  assert.equal(child.signalCode, "SIGKILL");
 });
 
 test("a process that goes on is killed by the wait for its end, which still names it", async (t) => {
@@ -163,7 +189,7 @@ test("what a process started goes with it where it has to be killed", async (t) 
   const pipe = await pipeOf(t);
   const child = await started(t, ["sh", "-c", 'cat "$0" & echo "$!"; wait', pipe]);
 
-  await assert.rejects(endProcess(child, SOON_MS), /the exit of `sh -c /);
+  await assert.rejects(new StartedProgram(child, SOON_MS).end(), /the exit of `sh -c /);
   await wantNoneLeftWith(pipe);
 });
 
