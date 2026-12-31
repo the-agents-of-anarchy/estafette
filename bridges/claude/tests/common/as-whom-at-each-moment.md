@@ -187,13 +187,13 @@ The server is the session's own, or another session's: one with no name noted, a
 | at home | unnamed, ben's | waits again, refused | kept | start, switch, clear, compaction | join | stays |
 | at home | joined before the entry | refused | kept | clear, compaction | join | stays |
 | at home | joined before the entry | refused | another | clear, compaction | reconnect | stays |
-| at home | unnamed, ben's | refused | unsaid | start, switch, clear, compaction | reconnect | stays |
+| at home | unnamed, anna's, ben's | refused | unsaid | start, switch, clear, compaction | reconnect | stays |
 | at home by name, at home by the person | anna's | waits again, refused | any | start | nothing | stays |
-| at home | anna's | waits again, refused | kept, unsaid | start | nothing | stays |
+| at home | anna's | waits again, refused | kept | start | nothing | stays |
 | at home by name, at home by the person | anna's | waits again | any | switch, clear, compaction | join | stays |
 | at home | anna's | waits again | kept | switch, clear, compaction | join | stays |
 | at home by name, at home by the person | anna's | refused | any | switch, clear, compaction | refusal | stays |
-| at home | anna's | refused | kept, unsaid | switch, clear, compaction | refusal | stays |
+| at home | anna's | refused | kept | switch, clear, compaction | refusal | stays |
 | at home | unnamed, anna's, ben's | waits again, refused | another | start, switch, clear, compaction | reconnect | stays |
 | at home | anna's | asks | another | start, switch, clear, compaction | reconnect | stays |
 | at home | unnamed, anna's, ben's | anna | another | start, switch, clear, compaction | reconnect | stays |

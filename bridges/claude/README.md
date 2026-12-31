@@ -68,7 +68,7 @@ A name kept in another network than the one the person leads to comes next, at a
 |---|---|---|---|---|---|
 | a new session | nothing | nothing | nothing | cannot be: its server is its own | nothing |
 | a forked session | reconnect: a fork has no name, so its source's server is another's | reconnect | goes on | reconnect | reconnect where the server was given a name, else goes on |
-| a resumed session | nothing | nothing | join; reconnect where another session's server names no network, a network was kept and the person names none | reconnect | nothing; where the server was given no name, reconnect if a network was kept and the person names none, else join |
+| a resumed session | nothing | nothing | join; reconnect where another session's server answers and names no network, a network was kept and the person names none | reconnect | nothing; where the server was given no name, reconnect if a network was kept and the person names none, else join |
 | an answered `join` | answering, card | nothing appears, answering `inbox`, card | | reconnect | |
 | a refused `join` | nothing | nothing | nothing | nothing | nothing |
 | after `/clear` | answering | nothing appears, answering `inbox` | as at a resume | reconnect | answering `inbox` |

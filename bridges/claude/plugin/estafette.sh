@@ -367,7 +367,7 @@ the_server_names_another_network() {
 }
 
 the_server_was_never_told_the_kept_network() {
-  [ -n "$(network_in_record "$1")" ] && ! the_person_says_which_network_to_serve && [ "$(name_in "$2")" != "$(name_in "$1")" ] &&
+  [ -n "$(network_in_record "$1")" ] && ! the_person_says_which_network_to_serve && ! the_server_runs_for "$2" "$CLAUDE_CODE_SESSION_ID" &&
     [ -z "$(said_of network "$3")" ] && [ -n "$(said_of waiting "$3")$(said_of kept-out "$3")" ]
 }
 
