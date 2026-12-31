@@ -1009,7 +1009,8 @@ fn a_key_is_handed_in_point_5_what_the_bridge_starts_gets_no_member_key_and_the_
         "the bridge ran no ps within {BRIDGE_START_DEADLINE:?}"
     );
     close_standard_input(&mut harness);
-    harness.exit_within(COMMAND_ENDS_WITHIN).unwrap();
+    let harness_ended = harness.exit_within(COMMAND_ENDS_WITHIN).unwrap();
+    assert!(harness_ended.is_some(), "the harness outlived its input");
     let served = wait_with_output_within(bridge, COMMAND_ENDS_WITHIN).unwrap();
     let doctor = bridge_handed_the_key(&["doctor"])
         .output_within(COMMAND_ENDS_WITHIN)
