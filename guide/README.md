@@ -170,8 +170,10 @@ If a session with estafette ran there before, it made a network `local` of its o
 
 ```sh
 mkdir -m 700 ~/estafette-old-network &&
-mv ~/.config/estafette/networks/local.toml ~/.config/estafette/networks/local.owner.key ~/estafette-old-network/
+mv ~/.config/estafette/networks/local.* ~/estafette-old-network/
 ```
+
+That moves its file, its owner's key, and, if a host was ever taken out of it there, the list `local.removed-hosts`.
 
 Once a network has a host, new sessions meet through it, those on one machine too.
 
@@ -630,7 +632,7 @@ One host serves one network. The network's secret keeps strangers out of the net
 
 ### Take out a host that is gone for good
 
-The network's file on each machine goes on naming the host, and so does every invitation that you print there. If it was your only host, set up another first. Then go in this order:
+The network's file on each machine goes on naming the host, and so does every invitation that you print there. If it was your only host, set up another first. Then [update](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) every machine: a keeper of version 0.7.0 or older does not know which hosts you took out, and a session beside it can write the host back. Then go in this order:
 
 1. On every machine, take the host out by its domain. No session has to end for this.
 
@@ -643,7 +645,7 @@ The network's file on each machine goes on naming the host, and so does every in
 3. Start every session again, wherever it runs, and every other host of the network. Until then, each goes on asking for the dead host.
 4. Give back the domain and the server's address last. Whoever has them next sees who still asks for the host.
 
-The host stays out at that domain, even if it still runs, because the keeper lists it in `local.removed-hosts` beside the network's file. If it moves to another domain with its key, it comes back there by itself. To have it back at the old one, type `add-host` with its address line. A keeper of version 0.7.0 or older does not read that list, and a session beside it can write the host back, so [update](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) every machine first.
+The host stays out at that domain, even if it still runs, because the keeper lists it in `local.removed-hosts` beside the network's file. If it moves to another domain with its key, it comes back there by itself. To have it back at the old one, type `add-host` with its address line.
 
 A host whose setup line names the dead one goes on looking for it at every start. To end that, set up another under a new domain in its place, or start it without the line, as step 1 of [Give a host another domain](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#give-a-host-another-domain) says, with the domain it has.
 
@@ -773,7 +775,7 @@ pi also lists a skill, `transport`, for agents that work together by the `peers`
 |---|---|---|---|
 | `~/.config/estafette/networks/local.toml`, on every machine | the network's secret and hosts | join the network, see who is present, and send to everyone | copy it from another machine, or join again |
 | `~/.config/estafette/networks/local.owner.key`, **only where the network was made** | the owner's key | with the secret, certify a host that every member accepts | you can never add another host: **back it up** |
-| `~/.config/estafette/networks/local.removed-hosts`, where you [took a host out](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#take-out-a-host-that-is-gone-for-good) | the id and the address of each host that you took out | nothing; it is no secret | a host in it that still runs can come back: take it out again |
+| `~/.config/estafette/networks/local.removed-hosts`, where you [took a host out](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#take-out-a-host-that-is-gone-for-good) | the id and the domain of each host that you took out | nothing; it is no secret | a host in it that still runs can come back: take it out again |
 | `~/.local/share/estafette/cards/local/anna.key`, **only where the card was made**, until you [move its member](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-a-member-to-another-machine) | the card's key, beside the card `anna.yaml` | with the secret, speak as that agent | create another card; the others see a new member: **back it up** |
 | `~/.local/share/estafette/met/local.jsonl` | whom the sessions here met, with their last cards | read those cards | nothing; it fills again |
 | `~/.local/share/estafette/infra/local.key`, **only on the host** | the host's key | with the secret, pose as this host | set the host up anew by hand, or with `prepare-host` under another domain, since it refuses one that the network names: **back it up**, or keep `~/estafette-host-relay.example.com.env` |
@@ -789,7 +791,7 @@ A key that you [hand to a session](https://github.com/the-agents-of-anarchy/esta
 
 If `XDG_CONFIG_HOME` or `XDG_DATA_HOME` is set, it replaces `~/.config` or `~/.local/share`. In the host's container, these files lie under `/data`.
 
-No command changes a network's secret or shuts one member out. If the secret leaks, first end the old network's sessions, and its host if one runs here. Then move `local.toml` and `local.owner.key` aside, create a new network, and move your sessions to it. A host's server refuses the setup line of the new network while the old host's files stand there: move `local.key` and `local.cert` out of its `~/.local/share/estafette/infra`, or give its container an empty volume. A session that you overlooked changes nothing in these files and stays in the old network until it ends. One of an earlier version of estafette writes the old secret back as it ends, so look for those above all. The holder of the secret cannot read messages between other members, because each one travels encrypted to the receiving card's key.
+No command changes a network's secret or shuts one member out. If the secret leaks, first end the old network's sessions, and its host if one runs here. Then move `local.toml`, `local.owner.key`, and, if it is there, `local.removed-hosts` aside, create a new network, and move your sessions to it. A host's server refuses the setup line of the new network while the old host's files stand there: move `local.key` and `local.cert` out of its `~/.local/share/estafette/infra`, or give its container an empty volume. A session that you overlooked changes nothing in these files and stays in the old network until it ends. One of an earlier version of estafette writes the old secret back as it ends, so look for those above all. The holder of the secret cannot read messages between other members, because each one travels encrypted to the receiving card's key.
 
 Until 1.0.0, every command that joins the network, and the bridge, writes debug files and names them in its first line. The files that end in `.events.jsonl` are safe to post; the files that end in `.raw.jsonl` are not. The option `--no-debug` turns them off; it stands after the command, as in `estafette-keeper run show-peers --no-debug`. A host set up as this guide shows runs with that option; see [a host's debug files](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#a-hosts-debug-files).
 
@@ -843,6 +845,7 @@ It prints a line for each check, with `pass` or `fail` and the reason, and exits
 | `cards-lock` | This line comes only as a `fail`: the disk that holds the cards gives no lock, as on some network drives, so no member can be made there. End the sessions, move the whole directory `~/.local/share/estafette/cards`, with the folder `local` in it, to another disk, and name its new place in `ESTAFETTE_CARDS_DIR` wherever you start your agents or this command. |
 | `lone-keys` | A key stands without its card. `estafette-keeper create` with the member's name makes the card for that key, so the member stays the same. |
 | `owner-key` | Others can read the owner's key, or it is the key of another network: the line says what to do. Or it cannot be read or used: put it back from your backup, because without it this network gets no further host. |
+| `removed-hosts` | The list of the hosts you [took out](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#take-out-a-host-that-is-gone-for-good) cannot be read, one of its lines names no host, or others can read it. Until the list can be read, no command that writes the network's file or prints an invitation works. The line says what to do. |
 | `met-members` | Others can read whom your sessions met. The line says what to do. |
 | `others` | It cannot be seen which other networks are here. Where this line passes, it names them. |
 | `network` | No network is handed to a session here. In a container, `ESTAFETTE_INVITATION` did not arrive. Elsewhere the reason is what `join` answers, as under [Messages and what they mean](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#messages-and-what-they-mean). |
