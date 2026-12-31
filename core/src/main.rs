@@ -97,12 +97,6 @@ const PROGRAM_PURPOSE: &str =
     "estafette lets AI agents send each other text messages and files, from one session to another";
 /// How long a thread that serves a session waits for work before it ends: for ever, since the system may refuse the process another one by then.
 const NEVER_ENDS_FOR_WANT_OF_WORK: Duration = Duration::MAX;
-/// The name of the interrupt signal, which a failure to listen for it names.
-const INTERRUPT_SIGNAL: &str = "SIGINT";
-/// The name of the terminate signal, which a failure to listen for it names.
-const TERMINATE_SIGNAL: &str = "SIGTERM";
-/// The name of the hangup signal, which a failure to listen for it names.
-const HANGUP_SIGNAL: &str = "SIGHUP";
 /// Each signal that ends a session.
 const ENDING_SIGNALS: [ShutdownSignal; 3] = [
     ShutdownSignal::Terminate,
@@ -433,7 +427,7 @@ enum ProcessEnd {
     Signal(ShutdownSignal),
 }
 
-/// Ends this process at once by the signal's own default, whoever listens for it, and gives a failure to exit with where the system does not know the signal.
+/// Ends this process at once by the signal's own default, whoever listens for it, and gives a failure to exit with where `signal-hook` does not know the signal, as it knows each of these.
 fn end_this_process_by(signal: ShutdownSignal) -> ExitCode {
     drop(emulate_default_handler(kind_of(signal).as_raw_value()));
     ExitCode::from(u8::from(ExitStatus::Failure))
@@ -1413,12 +1407,7 @@ fn forward_signals(
 ) -> Result<mpsc::UnboundedReceiver<ShutdownSignal>, CommandLineFailure> {
     let (signals, received) = mpsc::unbounded_channel();
     for &listened in listened_for {
-        let name = match listened {
-            ShutdownSignal::Terminate => TERMINATE_SIGNAL,
-            ShutdownSignal::Interrupt => INTERRUPT_SIGNAL,
-            ShutdownSignal::Hangup => HANGUP_SIGNAL,
-        };
-        let mut arriving = listen_for(kind_of(listened), name)?;
+        let mut arriving = listen_for(kind_of(listened), listened)?;
         let signals = signals.clone();
         tokio::spawn(async move {
             while arriving.recv().await.is_some() && signals.send(listened).is_ok() {}
@@ -1872,7 +1861,7 @@ fn infrastructure_effects(
     })
 }
 
-/// The interrupt a command waits for: SIGINT heard from now on, or never, leaving SIGINT its default.
+/// The interrupt a command waits for: SIGINT heard from now on, or never, where SIGINT ends its process.
 fn interrupt_for(
     interruption: Interruption,
 ) -> Result<Pin<Box<dyn Future<Output = ()> + Send>>, CommandLineFailure> {
@@ -1886,7 +1875,7 @@ fn interrupt_for(
 fn interrupt_requested(
     kind: SignalKind,
 ) -> Result<Pin<Box<dyn Future<Output = ()> + Send>>, CommandLineFailure> {
-    let mut interrupt = listen_for(kind, INTERRUPT_SIGNAL)?;
+    let mut interrupt = listen_for(kind, ShutdownSignal::Interrupt)?;
     Ok(Box::pin(async move {
         interrupt.recv().await;
     }))
@@ -1895,8 +1884,8 @@ fn interrupt_requested(
 /// Listens for the interrupt and terminate signals now, refusing to start when either cannot be heard, and resolves at the first of them.
 #[cfg(feature = "relay")]
 fn stop_requested() -> Result<StopRequested, CommandLineFailure> {
-    let mut interrupt = listen_for(SignalKind::interrupt(), INTERRUPT_SIGNAL)?;
-    let mut terminate = listen_for(SignalKind::terminate(), TERMINATE_SIGNAL)?;
+    let mut interrupt = listen_for(SignalKind::interrupt(), ShutdownSignal::Interrupt)?;
+    let mut terminate = listen_for(SignalKind::terminate(), ShutdownSignal::Terminate)?;
     Ok(Box::pin(async move {
         tokio::select! {
             _interrupted = interrupt.recv() => {}
@@ -1905,10 +1894,10 @@ fn stop_requested() -> Result<StopRequested, CommandLineFailure> {
     }))
 }
 
-/// The stream of one signal, refusing a signal this process cannot listen for.
-fn listen_for(kind: SignalKind, name: &'static str) -> Result<Signal, CommandLineFailure> {
+/// The stream of one signal, refusing by its name a signal this process cannot listen for.
+fn listen_for(kind: SignalKind, named: ShutdownSignal) -> Result<Signal, CommandLineFailure> {
     signal(kind).map_err(|source| CommandLineFailure::SignalNotHeard {
-        signal: name,
+        signal: named.name(),
         source,
     })
 }
@@ -1924,6 +1913,11 @@ mod fresh_root_for_a_socket;
 #[cfg(test)]
 #[path = "../tests/common/remove_scratch.rs"]
 mod remove_scratch;
+
+#[cfg(test)]
+#[cfg(feature = "relay")]
+#[path = "../tests/common/runtime_directory.rs"]
+mod runtime_directory;
 
 #[cfg(test)]
 #[path = "../tests/common/this_process_directory.rs"]
@@ -3730,13 +3724,12 @@ mod tests {
     #[cfg(feature = "relay")]
     #[test]
     fn spec_3_3_a_host_whose_runtime_directory_others_can_enter_is_refused_before_it_serves() {
-        use estafette::dirs::DirectoryFilesystem;
+        use super::runtime_directory::runtime_directory_beneath;
 
         const SCRATCH_PREFIX: &str = "estafette-host-with-an-open-runtime-directory";
 
         let run = host_run_with_a_runtime_base(SCRATCH_PREFIX, |runtime_base| {
-            let user_id = filesystem_of_this_process().user_id();
-            let standing = runtime_base.join(format!("estafette-{user_id}"));
+            let standing = runtime_directory_beneath(runtime_base);
             std::fs::create_dir(&standing).unwrap();
             set_mode(&standing, 0o755);
         });

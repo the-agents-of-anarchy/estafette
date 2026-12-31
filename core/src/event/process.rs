@@ -139,7 +139,7 @@ pub enum ProcessEvent {
     JoinAtStartRefused { name: Handle, code: ErrorCode },
     /// Standard input ended, which starts Stopping.
     InputEnded,
-    /// A signal arrived: the first starts Stopping, a second exits at once.
+    /// A signal arrived: the first starts the Stopping of a session, which a second ends at once, and ends a command that a person typed beside a keeper.
     SignalReceived { signal: ShutdownSignal },
     /// The stopping session, which refuses every Message from here on, handed its stop to the presence loop, which sends the Departure unless a later session of the key was heard.
     DepartureHandedOver,
@@ -244,12 +244,15 @@ impl From<ClaimFailure> for Event {
     }
 }
 
-/// The name of a signal as the events file writes it.
-const fn signal_name(signal: ShutdownSignal) -> &'static str {
-    match signal {
-        ShutdownSignal::Terminate => "SIGTERM",
-        ShutdownSignal::Interrupt => "SIGINT",
-        ShutdownSignal::Hangup => "SIGHUP",
+impl ShutdownSignal {
+    /// The name of the signal, as the events file and a failure to listen for it tell it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Terminate => "SIGTERM",
+            Self::Interrupt => "SIGINT",
+            Self::Hangup => "SIGHUP",
+        }
     }
 }
 
@@ -425,7 +428,7 @@ impl AreaEvent for ProcessEvent {
                 vec![(OUTCOME_FIELD, Value::from(rewrite.word()))]
             }
             Self::SignalReceived { signal } => {
-                vec![(SIGNAL_FIELD, Value::from(signal_name(*signal)))]
+                vec![(SIGNAL_FIELD, Value::from(signal.name()))]
             }
             Self::DepartureWaitOver { waited } => vec![(WAIT_FIELD, whole_milliseconds(*waited))],
             Self::Superseded {

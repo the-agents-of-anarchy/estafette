@@ -85,7 +85,7 @@ type Interrupted = Pin<Box<dyn Future<Output = ()> + Send>>;
 pub enum Interruption {
     /// The command listens for SIGINT and ends its own run when it arrives.
     EndsTheCommand,
-    /// SIGINT keeps its default and ends the process, for a command that never waits for it.
+    /// SIGINT ends the process, for a command that never waits for it: by its default, or, beside a keeper, once the runs of the keeper were ended.
     EndsTheProcess,
 }
 
