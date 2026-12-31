@@ -275,6 +275,21 @@ mod a_started_program {
         assert!(!listed.iter().any(|one| one.process_id == process_id));
     }
 
+    #[test]
+    fn harness_what_a_kill_saw_once_the_program_was_stopped_is_waited_for() {
+        let home = fresh_home();
+        let mut program = started("exec cat", &home);
+        let other = started(&format!("exec {RUNS_UNTIL_KILLED}"), &home);
+        let started_since_the_first_look = other.id();
+
+        program.kill_looking_by(|_process_id| Ok(vec![started_since_the_first_look]));
+        let ended =
+            program.exit_within_by(started_by, SEEN_WITHIN, sent_kill_signal, RUNS_OUT_AT_ONCE);
+
+        let failure = ended.unwrap_err().to_string();
+        assert!(failure.contains("still ran"), "{failure}");
+    }
+
     /// Whether the process is stopped, so that it can start nothing more.
     fn is_stopped(process_id: u32) -> bool {
         listed_processes(PROCESS_STATUS_PROGRAM)

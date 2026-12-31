@@ -1021,7 +1021,7 @@ fn started_stand_in_of(home: &Home, output: Stdio) -> Child {
     stand_in_of(home, output).spawn().unwrap()
 }
 
-/// Starts a stand-in of the home that leads a group of its own and is to live on until the home that outlives it goes, and waits until it is at work, echoing its input.
+/// Starts a stand-in of the home that leads a group of its own, held by a home that outlives it, and waits until it is at work, echoing its input.
 fn echoing_stand_in_of(home: &Home, outliving: &TestHome) -> StartedProgram {
     const SAYS_IT_IS_UP_THEN_ECHOES: &str = "echo > \"$STAND_IN/up\"\nexec cat";
     home.have_the_keeper_do(MEMBERS, SAYS_IT_IS_UP_THEN_ECHOES);

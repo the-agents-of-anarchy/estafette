@@ -148,7 +148,7 @@ impl StartedProgram {
         self.kill_looking_by(started_by);
     }
 
-    /// The kill of `kill`, what the program had started seen by the look handed in, which is given its process id once it is stopped.
+    /// The kill of `kill`, what the program has started seen while it runs, and once more by the look handed in, which is given its process id once it is stopped.
     pub fn kill_looking_by(&mut self, look: impl FnOnce(u32) -> io::Result<Vec<u32>>) {
         let Some(running) = self.running.as_mut() else {
             return;
