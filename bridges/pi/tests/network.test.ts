@@ -419,6 +419,22 @@ test("a name that an older version kept without a network comes back with its ca
   assert.deepEqual(startedWith(scene), { member: [...BEN, "--card", BENS_CARD], network: "team" });
 });
 
+test("a name that an older version kept without a network keeps its card though the first server goes before it has joined", async (t) => {
+  const scene = await keptByAnOlderVersion(t, { STAND_IN_ONLY_NETWORK: "team" });
+  const first = await scene.startServer();
+  first.become({ not_joined: "not yet" });
+  await scene.look();
+  await first.tells("clientSince");
+  await scene.taken(first);
+  await first.end();
+  await scene.look();
+
+  await scene.taken(await scene.connectServer());
+  await scene.reload();
+
+  assert.deepEqual(startedWith(scene), { member: [...BEN, "--card", BENS_CARD], network: "team" });
+});
+
 for (const [what, variables] of [
   ["a network", { ESTAFETTE_NETWORK: "local" }],
   ["an invitation", { ESTAFETTE_INVITATION: INVITATION }],

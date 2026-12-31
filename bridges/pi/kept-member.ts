@@ -29,10 +29,11 @@ interface HandedOnEntry extends CustomEntry {
   readonly data: { readonly ids: readonly string[] };
 }
 
-/** The card that the server was started with or a call of `join` has named, and that is not known to be linked or refused, with whether the server had joined by then, whose line says nothing new of such a call. */
+/** The card that the server was started with or a call of `join` has named, and that is not known to be linked or refused, with whether that call is unanswered and whether the next first word of a server that it has joined keeps the card. */
 interface CardAsked {
   readonly path: string;
-  readonly hadJoined: boolean;
+  readonly isUnanswered: boolean;
+  readonly isForTheNextWord: boolean;
 }
 
 /** The name that a session joined under last, and whether it is what its own server says while connected, or else what a call of `join` was answered or a server said before. */
@@ -94,7 +95,7 @@ export class KeptMember {
     const kept = this.#memberOf(session);
     const member = kept !== undefined && goesOnUnder(this.#handed, kept) ? kept : undefined;
     this.#ledAway = member === undefined && kept?.keyMark === this.#handed.keyMark ? kept : undefined;
-    this.#cardAsked = member?.card === undefined ? undefined : { path: member.card, hadJoined: false };
+    this.#cardAsked = member?.card === undefined ? undefined : { path: member.card, isUnanswered: false, isForTheNextWord: true };
     this.#isInANetwork = member !== undefined;
     this.#serverStartedWith = variablesInto({ network: member?.network }, this.#handed);
     return { member, variables: this.#serverStartedWith, hadAName: kept !== undefined, messages: left?.messages ?? [] };
@@ -141,10 +142,10 @@ export class KeptMember {
   /** Notes the card that a call of `join` names, before the server has the call. */
   hearCallOfJoin({ input }: Pick<ToolCallEvent, "input">): void {
     const path = (input as { readonly card?: string | null }).card ?? undefined;
-    this.#cardAsked = path === undefined ? undefined : { path, hadJoined: this.#joinedUnder?.isSaidNow === true };
+    this.#cardAsked = path === undefined ? undefined : { path, isUnanswered: true, isForTheNextWord: this.#joinedUnder?.isSaidNow !== true };
   }
 
-  /** Keeps the card of a call of `join` that was answered, at once where the server is known to have joined and else at its next word, and forgets that of a call that was refused; of a call that was cut the server's word is still to come, and never comes where it had joined before, so that its card is not kept there. */
+  /** Keeps the card of a call of `join` that was answered, at once where the server is known to have joined and else at its next word, and forgets that of a call that was refused; of a call that was cut the server's word is still to come, and never comes where it had joined before or is gone since, so that its card is not kept there. */
   hearAnswerOfJoin({ content, input }: Pick<ToolResultEvent, "content" | "input">, session: SessionRecord): void {
     const answer = answerIn(content);
     if (answer === "refused") this.#cardAsked = undefined;
@@ -155,11 +156,12 @@ export class KeptMember {
       return;
     }
     this.#joinedUnder = { name: (input as { readonly name: string }).name, isSaidNow: false };
-    if (this.#cardAsked !== undefined) this.#cardAsked = { ...this.#cardAsked, hadJoined: false };
+    if (this.#cardAsked !== undefined) this.#cardAsked = { ...this.#cardAsked, isUnanswered: false, isForTheNextWord: true };
   }
 
   /** Takes what the session's own server says of its place in a network, or that it is connected no more, and keeps whom it has joined as, at its first such word with the card that made it join. */
   hearOwnServer(whose: Whose | undefined, session: SessionRecord): void {
+    if (whose === undefined && this.#cardAsked?.isUnanswered) this.#cardAsked = { ...this.#cardAsked, isForTheNextWord: false };
     if (whose !== undefined) {
       this.#networkServed = whose.network;
       this.#isInANetwork = whose.membership.kind !== "not joined";
@@ -171,7 +173,7 @@ export class KeptMember {
     const isNews = this.#joinedUnder?.isSaidNow !== true;
     this.#joinedUnder = { name: whose.membership.name, isSaidNow: true };
     const joinedAs = this.identityOf({ name: whose.membership.name, network: whose.network });
-    if (isNews && this.#cardAsked?.hadJoined !== true) this.#keepWithTheCardAsked(joinedAs, session);
+    if (isNews && this.#cardAsked?.isForTheNextWord !== false) this.#keepWithTheCardAsked(joinedAs, session);
     else this.#keep(joinedAs, undefined, session);
   }
 
