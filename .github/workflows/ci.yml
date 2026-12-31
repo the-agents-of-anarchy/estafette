@@ -46,6 +46,7 @@ jobs:
             - run: rustup toolchain install
             - run: just gate::install-audit
             - run: just check-light
+            - run: just gate::clippy-lab
             - run: just check-installer
             - run: just gate::audit
             - run: just gate::check-bridges
