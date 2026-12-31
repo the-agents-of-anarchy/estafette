@@ -188,7 +188,7 @@ for (const [where, variables, network] of [
 const SERVERS_WORDS = "Words of the server.";
 const BEN_OF_TEAM = "This conversation was `ben` in the network `team`, and";
 const BEN_OF_AN_INVITATION = "This conversation was `ben` in the network of an earlier `ESTAFETTE_INVITATION`, and";
-const HOLDS_ANOTHER_INVITATION = "the shell of this pi now holds an `ESTAFETTE_INVITATION` that this conversation did not last join by, in whose network `ben` may be another member";
+const HOLDS_ANOTHER_INVITATION = "the shell of this pi now holds an `ESTAFETTE_INVITATION` that this `ben` did not join by, in whose network `ben` may be another member";
 const JOIN_ONLY_IF_WANTED = "call `join` or `send` here only if the user wants you to be that one; else ask the user to start pi ";
 const STAYS_WHERE_IT_JOINS = "; after a `join` here this conversation stays in the network it joins.";
 
@@ -437,7 +437,7 @@ test("once the conversation has joined under another name, the model is told no 
   assert.doesNotMatch((await sectionOfARun(scene))!, /This conversation was/);
 });
 
-test("under an invitation printed anew to ben's own network the model is told that he may be another member until a join, and nothing of it from then on", async (t) => {
+test("under an invitation printed anew to ben's own network the model is told that he may be another member until a join, and nothing of it from then on, also once the server stands anew", async (t) => {
   const scene = await benOfTeam(t);
   await takeUpWith(scene, { ESTAFETTE_INVITATION: "renewed", STAND_IN_NETWORK_OF_THE_INVITATION: "team" });
   const server = await scene.startServer();
@@ -445,6 +445,13 @@ test("under an invitation printed anew to ben's own network the model is told th
 
   await server.join({ name: "ben" });
   await scene.taken(server);
+  assert.doesNotMatch((await sectionOfARun(scene))!, /This conversation was/);
+
+  await server.end();
+  await scene.look();
+  const anew = await scene.startServer();
+  await scene.look();
+  await anew.tells("clientSince");
 
   assert.doesNotMatch((await sectionOfARun(scene))!, /This conversation was/);
 });

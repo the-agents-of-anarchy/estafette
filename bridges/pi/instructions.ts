@@ -54,7 +54,7 @@ function whereThePersonLeads({ member: { name, network }, person, served }: LedA
   if (person.network !== undefined) return leadsTo(NETWORK_VARIABLE, person.network);
   if (person.invitationMark === undefined) return `the shell of this pi now holds none, so that \`${name}\` may be another member here`;
   if (served !== undefined) return leadsTo(INVITATION_VARIABLE, served);
-  return `the shell of this pi now holds an \`${INVITATION_VARIABLE}\` that this conversation did not last join by, in whose network \`${name}\` may be another member`;
+  return `the shell of this pi now holds an \`${INVITATION_VARIABLE}\` that this \`${name}\` did not join by, in whose network \`${name}\` may be another member`;
 }
 
 /** Words how a person starts pi to lead to the former member again: by the name of its network, or else by its invitation, without the variable that would lead elsewhere. */

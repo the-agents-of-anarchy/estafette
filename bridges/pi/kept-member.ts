@@ -109,6 +109,7 @@ export class KeptMember {
     const served = this.#networkServed;
     if (member === undefined || now === undefined) return undefined;
     if (member.network !== undefined && served === member.network) return undefined;
+    if (isSameMember(now, member) && goesOnUnder(this.#handed, now)) return undefined;
     if (this.#joinedUnder !== undefined && this.#joinedUnder.name !== member.name) return undefined;
     return { by: "network", member, person: this.#handed, served, isJoinedHere: this.#isInANetwork, isFormerStillKept: isSameMember(now, member) };
   }
