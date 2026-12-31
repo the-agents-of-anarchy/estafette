@@ -2,11 +2,11 @@
 
 ## 0.7.0
 
-At the upgrade: [update the programs and the plugin or the extension](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) together, on every machine, then start each running session again. With one of the two alone, a session joins no network or, handed an invitation and no key, joins as another member; the [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) says what to do then.
+At the upgrade: [update the programs and the plugin or the extension](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) together, on every machine, then start each running session again. With one of the two alone, a session joins no network or joins as another member; beside an older plugin or extension, one that is handed both its key and an invitation joins as itself. The [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) says which does what, and what to do then.
 
 Then, where it concerns you:
 
-- If you set a host up by hand, so that the `ExecStart` line of its service has `run-infrastructure`, put a new line in its place, as step 5 of the [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) says, or the new program does not start. A host set up with `prepare-host` needs no change.
+- If the `ExecStart` line of a host's service has `run-infrastructure`, as in one that you set up by hand or gave another domain, put a new line in its place, as step 5 of the [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) says, or the new program does not start. No other host needs a change.
 - If you registered the server yourself, its command is now `estafette-keeper run mcp`. Take the old entry out first; in pi, `pi mcp remove estafette` and `/reload` are enough, and the extension's own server runs. Codex and every other program without a plugin need the new command too.
 
 Your networks, cards, and keys stay in the same files, which 0.6.0 reads too. To go back, take the older program and the older plugin or extension, as the [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#go-back-to-an-older-version) says.
