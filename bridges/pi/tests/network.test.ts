@@ -456,6 +456,15 @@ test("under an invitation printed anew to ben's own network the model is told th
   assert.doesNotMatch((await sectionOfARun(scene))!, /This conversation was/);
 });
 
+test("a conversation of another key that has since joined as ben by the key at hand, its server never seen, is told of the other key no more", async (t) => {
+  const scene = await benOfTeam(t, { ESTAFETTE_KEY: `${BEFORE_THE_DIGITS}${"1e".repeat(32)}` });
+  await takeUpWith(scene, { ESTAFETTE_KEY: `${BEFORE_THE_DIGITS}${"0f".repeat(32)}` });
+
+  await joinsUnseen(scene, "ben");
+
+  assert.doesNotMatch((await sectionOfARun(scene))!, /This conversation was/);
+});
+
 test("where the key at hand keeps ben's name back and the network would too, the model is told of the key alone", async (t) => {
   const scene = await benOfTeam(t);
   await takeUpWith(scene, { ESTAFETTE_NETWORK: "local", ESTAFETTE_KEY: `${BEFORE_THE_DIGITS}${"0f".repeat(32)}` });

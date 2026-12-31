@@ -104,7 +104,7 @@ export class KeptMember {
   /** Gives the name of the conversation that is kept from the session, and by what, or nothing, as once the conversation has joined under another name. */
   keptBack(session: SessionRecord): KeptBack | undefined {
     const now = this.#memberOf(session);
-    if (now !== undefined && now.keyMark !== this.#handed.keyMark) return { by: "key", member: now };
+    if (now !== undefined && now.keyMark !== this.#handed.keyMark) return this.#joinedUnder === undefined ? { by: "key", member: now } : undefined;
     const member = this.#ledAway;
     const served = this.#networkServed;
     if (member === undefined || now === undefined) return undefined;
