@@ -316,7 +316,7 @@ impl HostToRemove<'_> {
 fn write_what_still_names_it(network: &str, record: &mut impl Write) -> Result<(), Failure> {
     writeln!(
         record,
-        "network {network}: each session and each host of it that runs now goes on asking the host that was taken out until it is started again, and a host whose setup line names it at every start\nnetwork {network}: an invitation printed before now still names the host that was taken out; {} prints one without it",
+        "network {network}: each session and each host of it that runs now goes on asking the host that was taken out until it is started again, and a host whose setup line names it asks at every start\nnetwork {network}: an invitation printed before now still names the host that was taken out; {} prints one without it",
         show_invitation_command(network)
     )
     .map_err(Failure::Output)
