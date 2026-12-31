@@ -25,6 +25,7 @@ const NETWORKS_SUBDIRECTORY: &str = "networks";
 const MET_SUBDIRECTORY: &str = "met";
 const NETWORK_CONFIG_EXTENSION: &str = "toml";
 const OWNER_KEY_EXTENSION: &str = "owner.key";
+const REMOVED_HOSTS_EXTENSION: &str = "removed-hosts";
 pub const CARD_EXTENSION: &str = "yaml";
 const MET_MEMBERS_EXTENSION: &str = "jsonl";
 /// The name of a network's configuration file.
@@ -200,6 +201,13 @@ impl KeptDirectories {
     #[must_use]
     pub fn owner_key_file(&self, network: &Handle) -> PathBuf {
         self.networks_directory().join(owner_key_file_name(network))
+    }
+
+    /// The file that lists the hosts taken out of a network.
+    #[must_use]
+    pub fn removed_hosts_file(&self, network: &Handle) -> PathBuf {
+        self.networks_directory()
+            .join(format!("{}.{REMOVED_HOSTS_EXTENSION}", network.as_str()))
     }
 
     /// The data directory where the cards stand beneath it, none where they are kept in a directory of their own.

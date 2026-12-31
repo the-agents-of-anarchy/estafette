@@ -86,7 +86,7 @@ fn key_about(beginning: &str) -> String {
 /// What the help says of `keep-network`.
 fn keep_network_about() -> String {
     format!(
-        "Merge the text that `network` prints, read from the standard input with or without its first line, with the file kept here, or write it as `{LOCAL_NETWORK}` where no network is here and none is named: the newer record of each host decides, a host that a person added stays, and one that a session learned goes once nobody has heard it for {LEARNED_HOST_EXPIRY_DAYS} days; a text of another network is refused"
+        "Merge the text that `network` prints, read from the standard input with or without its first line, with the file kept here, or write it as `{LOCAL_NETWORK}` where no network is here and none is named: the newer record of each host decides, a host that a person added stays, and one that a session learned goes once nobody has heard it for {LEARNED_HOST_EXPIRY_DAYS} days; one that a person took out stays out at the address it had; a text of another network is refused"
     )
 }
 

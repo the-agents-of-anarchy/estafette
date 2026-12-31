@@ -33,13 +33,17 @@ use estafette::keys::{
 };
 use estafette::program::{KEEPER, join_network_command};
 use estafette::wire::{self, HostAddr, Invitation, Version};
-use estafette_private_entry::{LeftBehind, OWNER_ONLY_FILE_MODE, write_new_file_atomically};
+use estafette_private_entry::{
+    LeftBehind, OWNER_ONLY_FILE_MODE, write_atomically, write_new_file_atomically,
+};
 use estafette_trace::{INVITATION_VARIABLE, OWNER_KEY_VARIABLE, OWNER_LINE_PREFIX, Variable};
 use iroh::{RelayUrl, SecretKey};
 
+use crate::card_files::a_session_holds_a_key_in;
 use crate::cards::{CardRegistryReader, NETWORK_HELP};
 use crate::free_directory::{FreeDirectory, LockedDirectory, Locking};
 use crate::handed::{HandedRefused, HandedValues, NetworkSources, owner_line_of};
+use crate::host_answers::WhoAnswers;
 use crate::in_the_way::{FileTextReader, LinkToNothing, told_with_its_act};
 use crate::invited::InvitationNotTaken;
 use crate::kept_directories::{
@@ -57,6 +61,11 @@ use crate::prepare_host::{
     record_prepared_host, write_setup_line,
 };
 use crate::refusal::{A_RUNNING_SERVER_TOO, Refusal};
+use crate::remove_host::{
+    HostNamed, HostNotRemoved, HostToRemove, REMOVE_HOST_ABOUT, REMOVE_HOST_LONG_ABOUT,
+    parse_host_named,
+};
+use crate::removed_hosts::RemovedHosts;
 
 const CREATE_ABOUT: &str = "Create a network on this machine";
 const JOIN_ABOUT: &str = "Join a network from an invitation";
@@ -89,19 +98,19 @@ fn create_long_about() -> String {
 /// The long help of the join command.
 fn join_long_about() -> String {
     format!(
-        "Join a network from an invitation string.\n\nReads: the invitation argument.\nProduces: the network configuration file, readable by you alone, with the hosts the invitation names; on stderr, where another network is here already and {INVITATION_VARIABLE} is not set, {SESSIONS_HERE_ARE_TOLD_OF}.\nRefuses: text that does not start with `{INVITATION_PREFIX}` followed by lowercase hexadecimal; an invitation naming no host; an invitation whose owner or a host node id is not an Ed25519 public key; a network that already has a configuration file here."
+        "Join a network from an invitation string.\n\nReads: the invitation argument.\nProduces: the network configuration file, readable by you alone, with the hosts the invitation names but for those taken out of that network here; on stderr, where another network is here already and {INVITATION_VARIABLE} is not set, {SESSIONS_HERE_ARE_TOLD_OF}.\nRefuses: text that does not start with `{INVITATION_PREFIX}` followed by lowercase hexadecimal; an invitation naming no host, or none but those taken out here; an invitation whose owner or a host node id is not an Ed25519 public key; a network that already has a configuration file here."
     )
 }
 
 /// The long help of the add-host command.
 fn add_host_long_about() -> String {
     format!(
-        "Add a host to the hosts of a network already configured here.\n\nReads: the network configuration file and the host address line argument.\nProduces: the configuration file rewritten with the host added as configured by you; a host the file already names takes the relay of the line; on stderr, for such a host and for the network's first, what the running sessions of the network need.\nRefuses: a line that does not start with `{HOST_LINE_PREFIX}` followed by lowercase hexadecimal; a node id that is not an Ed25519 public key; a network with no configuration file here; a relay that is not {}.",
+        "Add a host to the hosts of a network already configured here.\n\nReads: the network configuration file and the host address line argument.\nProduces: the configuration file rewritten with the host added as configured by you; a host the file already names takes the relay of the line; one that `network remove-host` took out at that relay is taken off the list of those; on stderr, for such a host and for the network's first, what the running sessions of the network need.\nRefuses: a line that does not start with `{HOST_LINE_PREFIX}` followed by lowercase hexadecimal; a node id that is not an Ed25519 public key; a network with no configuration file here; a relay that is not {}.",
         AcceptedValue::RelayUrl
     )
 }
 
-const SHOW_INVITATION_LONG_ABOUT: &str = "Print the invitation string of a network configured here.\n\nReads: the network configuration file.\nProduces: one invitation string on stdout.\nRefuses: a network with no configuration file here; a network whose configuration names no host.";
+const SHOW_INVITATION_LONG_ABOUT: &str = "Print the invitation string of a network configured here.\n\nReads: the network configuration file and the list of the hosts taken out.\nProduces: one invitation string on stdout, which names none of those.\nRefuses: a network with no configuration file here; a network whose configuration names no host.";
 
 /// The long help of the show-owner-key command.
 fn show_owner_key_long_about() -> String {
@@ -158,6 +167,14 @@ pub enum NetworkCommand {
         #[arg(help = host_line_help(), value_parser = parse_host_line)]
         host_line: HostAddr,
     },
+    #[command(about = REMOVE_HOST_ABOUT, long_about = REMOVE_HOST_LONG_ABOUT)]
+    RemoveHost {
+        #[arg(help = NETWORK_HELP)]
+        network: Handle,
+        /// The domain of the host, such as `relay.example.com`; where several hosts stand there, the id of the one that is gone, as the refusal of the domain names it
+        #[arg(value_parser = parse_host_named)]
+        domain: HostNamed,
+    },
     #[command(about = SHOW_INVITATION_ABOUT, long_about = SHOW_INVITATION_LONG_ABOUT)]
     ShowInvitation {
         #[arg(help = NETWORK_HELP)]
@@ -194,6 +211,13 @@ pub trait NetworkFilesystem: StandingNetworkFiles {
     /// Fails with `AlreadyExists` when the path exists, with the operating system's error when the file cannot be written or linked, and with a `LeftBehind` error naming the temporary file when its removal fails too.
     fn create_new_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()>;
 
+    /// Writes the contents whole in the place of a file, readable by its owner alone, through a temporary file beside it.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the operating system's error when the file cannot be written or renamed.
+    fn replace_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()>;
+
     /// Removes a file.
     ///
     /// # Errors
@@ -210,13 +234,18 @@ impl NetworkFilesystem for OperatingSystemFilesystem {
         })
     }
 
+    /// Replaces the file atomically with the owner-only mode.
+    fn replace_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()> {
+        write_atomically(path, contents)
+    }
+
     /// Removes the file with `fs::remove_file`.
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         fs::remove_file(path)
     }
 }
 
-/// Writes the configuration whole, without the learned hosts that expired, as the file of a network that has none here.
+/// Writes the configuration whole, without the removed hosts and the learned ones that expired, as the file of a network that has none here.
 ///
 /// # Errors
 ///
@@ -224,18 +253,20 @@ impl NetworkFilesystem for OperatingSystemFilesystem {
 pub fn write_first_file_of_network(
     network: &Handle,
     config: &NetworkConfig,
+    removed: &RemovedHosts,
     alone: &LockedDirectory,
     config_file: &Path,
     now: UnixSeconds,
     filesystem: &impl NetworkFilesystem,
 ) -> Result<(), NetworkToServeError> {
     let kept = NetworkConfig {
-        hosts: hosts_merged_into(config, config, now),
+        hosts: hosts_merged_into(config, config, removed, now),
         ..config.clone()
     };
     Ok(write_new_network_file(
         network,
         &kept,
+        removed,
         alone,
         config_file,
         filesystem,
@@ -269,6 +300,11 @@ pub enum Failure {
     },
     NetworkHasNoHost {
         network: Handle,
+    },
+    HostNotRemoved(Box<HostNotRemoved>),
+    EveryInvitedHostRemoved {
+        network: Handle,
+        list: PathBuf,
     },
     RelayAlreadyNamed {
         network: Handle,
@@ -404,6 +440,13 @@ impl fmt::Display for Failure {
                 write_no_network_here(formatter, network.as_str())
             }
             Self::NetworkHasNoHost { network } => write_no_host(formatter, network),
+            Self::HostNotRemoved(refusal) => write!(formatter, "{refusal}"),
+            Self::EveryInvitedHostRemoved { network, list } => write!(
+                formatter,
+                "every host that the invitation names was taken out of network {} here, so nothing was written. Use an invitation that names another host, or, if one of these is to be reached again, move {} to another place and run this again",
+                network.as_str(),
+                list.display()
+            ),
             Self::RelayAlreadyNamed { network, domain } => {
                 write_relay_already_named(formatter, network, domain)
             }
@@ -542,6 +585,12 @@ impl From<NetworkFileError> for Failure {
     }
 }
 
+impl From<HostNotRemoved> for Failure {
+    fn from(refusal: HostNotRemoved) -> Self {
+        Self::HostNotRemoved(Box::new(refusal))
+    }
+}
+
 impl From<InvitationUnusable> for Failure {
     fn from(refusal: InvitationUnusable) -> Self {
         Self::InvitationUnusable(refusal)
@@ -553,6 +602,7 @@ pub struct MachineAtHand<'machine, Filesystem, FillFromSecureSource> {
     pub directories: &'machine KeptDirectories,
     pub filesystem: &'machine Filesystem,
     pub fill_from_secure_source: FillFromSecureSource,
+    pub who_answers: &'machine WhoAnswers<'machine>,
 }
 
 /// A command with all that its refusals rest on, the only way to its running: for one that writes the lock on the networks' directory, and for one that makes a network the names that were found free under it.
@@ -571,6 +621,7 @@ pub enum JudgedCommand<'typed> {
         alone: LockedDirectory,
         now: UnixSeconds,
     },
+    RemoveHost(HostToRemove<'typed>),
     ShowInvitation {
         network: &'typed Handle,
     },
@@ -637,6 +688,16 @@ impl<'typed> JudgedCommand<'typed> {
                 alone: alone_where_they_stand()?.ok_or_else(|| not_configured(network))?,
                 now,
             },
+            NetworkCommand::RemoveHost {
+                network,
+                domain: named,
+            } => Self::RemoveHost(HostToRemove {
+                network,
+                named,
+                alone: alone_where_they_stand()?.ok_or_else(|| not_configured(network))?,
+                now,
+                a_session_runs: a_session_holds_a_key_in(directories, network, &filesystem),
+            }),
             NetworkCommand::ShowInvitation { network } => Self::ShowInvitation { network },
             NetworkCommand::ShowOwnerKey { network } => Self::ShowOwnerKey { network },
             NetworkCommand::PrepareHost { network, domain } => Self::PrepareHost {
@@ -690,6 +751,7 @@ pub fn run_typed(
         },
         machine.filesystem,
         machine.fill_from_secure_source,
+        machine.who_answers,
         result,
         record,
     )
@@ -1047,6 +1109,7 @@ fn run_command(
     sources: &NetworkSources<'_>,
     filesystem: &impl NetworkFilesystem,
     fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
+    who_answers: &WhoAnswers<'_>,
     result: &mut impl Write,
     record: &mut impl Write,
 ) -> Result<(), Failure> {
@@ -1076,6 +1139,9 @@ fn run_command(
             now,
             record,
         ),
+        JudgedCommand::RemoveHost(gone) => {
+            gone.removed(directories, filesystem, who_answers, record)
+        }
         JudgedCommand::ShowInvitation { network } => {
             show_invitation(network, directories, filesystem, result)
         }
@@ -1385,11 +1451,12 @@ pub fn io_failure(path: &Path) -> impl FnOnce(io::Error) -> Failure {
 pub struct NetworkToJoin {
     network: Handle,
     config: NetworkConfig,
+    removed: RemovedHosts,
     change: ChangeForTheUnnamed,
 }
 
 impl NetworkToJoin {
-    /// The network of the invitation, refused where one of its name already exists here and where nobody can join by the invitation.
+    /// The network of the invitation, refused where one of its name already exists here, where nobody can join by the invitation and where every host it names was removed here.
     fn looked_for(
         invitation: &Invitation,
         directories: &KeptDirectories,
@@ -1400,11 +1467,19 @@ impl NetworkToJoin {
         refuse_existing_network(filesystem, &network, &config_file)?;
         let config = configuration_of_invitation(invitation)?;
         config.validate(Path::new(THE_INVITATION))?;
+        let removed = RemovedHosts::of_network(&network, directories, filesystem)?;
+        if config.hosts.iter().all(|host| removed.holds(host)) {
+            return Err(Failure::EveryInvitedHostRemoved {
+                list: directories.removed_hosts_file(&network),
+                network,
+            });
+        }
         let standing = configured_networks(directories, filesystem)?;
         Ok(Self {
             change: ChangeForTheUnnamed::by(&network, standing),
             network,
             config,
+            removed,
         })
     }
 }
@@ -1414,6 +1489,7 @@ fn join_network(
     NetworkToJoin {
         network,
         config,
+        removed,
         change,
     }: &NetworkToJoin,
     alone: &LockedDirectory,
@@ -1422,7 +1498,7 @@ fn join_network(
     record: &mut impl Write,
 ) -> Result<(), Failure> {
     let config_file = sources.directories.network_config_file(network);
-    write_new_network_file(network, config, alone, &config_file, filesystem)?;
+    write_new_network_file(network, config, removed, alone, &config_file, filesystem)?;
     let is_told = sources.handed.invitation.is_none()
         && !matches!(change, ChangeForTheUnnamed::ServesTheFirst);
     if is_told {
@@ -1447,15 +1523,16 @@ fn write_network_joined_line(
     .map_err(Failure::Output)
 }
 
-/// Writes the configuration whole as the file of a network that has none here.
+/// Writes the configuration whole, without the removed hosts, as the file of a network that has none here.
 fn write_new_network_file(
     network: &Handle,
     config: &NetworkConfig,
+    removed: &RemovedHosts,
     alone: &LockedDirectory,
     config_file: &Path,
     filesystem: &impl NetworkFilesystem,
 ) -> Result<(), Failure> {
-    let text = config.validated_text(config_file)?;
+    let text = removed.left_out_of(config).validated_text(config_file)?;
     write_new_owner_only_file(
         filesystem,
         alone,
@@ -1466,7 +1543,7 @@ fn write_new_network_file(
     )
 }
 
-/// Adds the host as configured to the network's configuration and rewrites it, saying so when it is the network's first or a named host took another relay.
+/// Adds the host as configured to the network's configuration, removed at its relay no longer, and rewrites it, saying so when it is the network's first or a named host took another relay.
 fn add_host(
     network: &Handle,
     host_line: &HostAddr,
@@ -1478,10 +1555,13 @@ fn add_host(
 ) -> Result<(), Failure> {
     let (config_file, mut config) = load_configured_network(network, directories, filesystem)?;
     let added = configured_host(host_line)?;
+    let removed = RemovedHosts::of_network(network, directories, filesystem)?
+        .without(&added, alone, filesystem)?;
     let is_first_host = config.hosts.is_empty();
     let change = record_host(&mut config, added, now);
     rewrite(
         &config,
+        &removed,
         alone,
         filesystem,
         &config_file,
@@ -1550,7 +1630,8 @@ fn show_invitation(
     result: &mut impl Write,
 ) -> Result<(), Failure> {
     let (config_file, config) = load_configured_network(network, directories, filesystem)?;
-    let line = invitation_line(network, &config, &config_file)?;
+    let removed = RemovedHosts::of_network(network, directories, filesystem)?;
+    let line = invitation_line(network, &config, &removed, &config_file)?;
     writeln!(result, "{line}").map_err(Failure::Output)
 }
 
@@ -1588,33 +1669,27 @@ pub fn load_configured_network(
     }
 }
 
-/// The one line that invites to the network of the configuration.
+/// The one line that invites to the network of the configuration, refused where that names no host but removed ones.
 fn invitation_line(
     network: &Handle,
     config: &NetworkConfig,
+    removed: &RemovedHosts,
     config_file: &Path,
 ) -> Result<String, Failure> {
-    render_invitation(&invitation_of(network, config, config_file)?).map_err(Failure::Invitation)
-}
-
-/// The invitation of a configuration that names at least one host.
-fn invitation_of(
-    network: &Handle,
-    config: &NetworkConfig,
-    config_file: &Path,
-) -> Result<Invitation, Failure> {
-    if config.hosts.is_empty() {
+    let invitation = invitation_of_its_hosts(network, config, removed, config_file)?;
+    if invitation.hosts.is_empty() {
         return Err(Failure::NetworkHasNoHost {
             network: network.clone(),
         });
     }
-    invitation_naming_every_host(network, config, config_file)
+    render_invitation(&invitation).map_err(Failure::Invitation)
 }
 
-/// What the configuration says of its network in an invitation's shape, with however many hosts it names.
-pub fn invitation_naming_every_host(
+/// What the configuration says of its network in an invitation's shape, with however many hosts it names but for the removed ones.
+pub fn invitation_of_its_hosts(
     network: &Handle,
     config: &NetworkConfig,
+    removed: &RemovedHosts,
     config_file: &Path,
 ) -> Result<Invitation, Failure> {
     let secret = parse_network_secret(&config.secret)
@@ -1625,6 +1700,7 @@ pub fn invitation_naming_every_host(
         .hosts
         .iter()
         .enumerate()
+        .filter(|(_index_in_hosts, host)| !removed.holds(host))
         .map(|(index_in_hosts, host)| host_address_of(host, index_in_hosts, config_file))
         .collect::<Result<_, _>>()?;
     Ok(Invitation {

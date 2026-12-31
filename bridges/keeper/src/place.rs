@@ -21,6 +21,7 @@ use crate::network_commands::{
 };
 use crate::network_file::{COMMAND_LOCK_WAIT, NetworkFileError, UnixSeconds, rewrite};
 use crate::refusal::Refusal;
+use crate::removed_hosts::RemovedHosts;
 use crate::verbs::{Machine, lines_kept_in};
 
 use self::first_network::HomeOfAFirstMember;
@@ -226,7 +227,7 @@ impl PlaceForANetwork {
     }
 }
 
-/// Merges the handed network with the file of the one worked on, or of one that came before the lock did, writes `local` where none is here, whatever name the text has for it, and refuses a text of another network than one that stands.
+/// Merges the handed network, but for the hosts removed from it here, with the file of the one worked on, or of one that came before the lock did, writes `local` where none is here, whatever name the text has for it, and refuses a text of another network than one that stands.
 pub fn keep_network(
     worked_on: WorkedOn,
     handed: &NetworkTold,
@@ -245,12 +246,14 @@ pub fn keep_network(
     if stands && handed.name.as_ref().is_some_and(|told| *told != network) {
         return Err(Refusal::OfAnotherNetwork(network));
     }
+    let removed = RemovedHosts::of_network(&network, &machine.directories, &machine.filesystem)?;
     #[expect(
         clippy::disallowed_methods,
         reason = "this is the one place where a network's file is written, by the files handed in"
     )]
     let merged = rewrite(
         &handed.config,
+        &removed,
         &alone,
         &machine.filesystem,
         &file,
@@ -265,6 +268,7 @@ pub fn keep_network(
         Err(NetworkFileError::FileGone { .. }) => Ok(write_first_file_of_network(
             &network,
             &handed.config,
+            &removed,
             &alone,
             &file,
             now,

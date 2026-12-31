@@ -22,6 +22,7 @@ use iroh::PublicKey;
 use crate::free_directory::LockedDirectory;
 use crate::in_the_way::{FileTextReader, LinkToNothing, told_with_its_act};
 use crate::refusal::Refusal;
+use crate::removed_hosts::RemovedHosts;
 
 /// The time by which a network's file is dated, in seconds since the Unix epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,14 +84,18 @@ pub const LEARNED_HOST_EXPIRY_DAYS: u64 = 30;
 const MILLIS_PER_DAY: u64 = 24 * 60 * 60 * MILLIS_PER_SECOND;
 const LEARNED_HOST_EXPIRY_MILLIS: u64 = LEARNED_HOST_EXPIRY_DAYS * MILLIS_PER_DAY;
 
-/// The hosts of the standing configuration and of the other, combined host by host, without the learned hosts that expired.
+/// The hosts of the standing configuration and of the other, combined host by host, without the removed ones, whose word counts on neither side, and without the learned hosts that expired.
 pub fn hosts_merged_into(
     standing: &NetworkConfig,
     config: &NetworkConfig,
+    removed: &RemovedHosts,
     UnixSeconds(now): UnixSeconds,
 ) -> Vec<Host> {
     let now_millis = now.saturating_mul(MILLIS_PER_SECOND);
-    let mut hosts = config.merged_with(Some(standing)).hosts;
+    let mut hosts = removed
+        .left_out_of(config)
+        .merged_with(Some(&removed.left_out_of(standing)))
+        .hosts;
     hosts.retain(|host| !is_expired_learned_host(host, now_millis));
     hosts
 }
@@ -198,7 +203,7 @@ impl NetworkIdentity {
         }
     }
 
-    /// Replaces, while the lock on the networks' directory is held, the standing file of this network by one with the hosts that `change` makes of it, none leaving it as it stands, in one step to every other writer of the file, standing by for them no longer than `wait` in all, and returns what the file then holds.
+    /// Replaces, while the lock on the networks' directory is held, the standing file of this network by one with the hosts that `change` makes of it but for the removed ones, none leaving it as it stands, in one step to every other writer of the file, standing by for them no longer than `wait` in all, and returns what the file then holds.
     ///
     /// # Errors
     /// Returns a `NetworkFileError` when the file is malformed, gone, held by another or of another network, or cannot be locked, read or written.
@@ -208,6 +213,7 @@ impl NetworkIdentity {
         files: &impl StandingNetworkFiles,
         path: &Path,
         wait: Duration,
+        removed: &RemovedHosts,
         change: impl Fn(&NetworkConfig) -> Option<Vec<Host>>,
     ) -> Result<NetworkConfig, NetworkFileError> {
         let clock = files.lock_clock();
@@ -222,7 +228,7 @@ impl NetworkIdentity {
                 let Some(hosts) = change(&standing) else {
                     return Ok(standing);
                 };
-                let replacing = NetworkConfig { hosts, ..standing };
+                let replacing = removed.left_out_of(&NetworkConfig { hosts, ..standing });
                 let replacement = OwnNetworkText(replacing.validated_text(path)?);
                 if files
                     .replace_file(path, &replacement, &lock)
@@ -377,6 +383,11 @@ pub enum NetworkFileError {
         key: StoredKey,
         source: KeyError,
     },
+    /// A line of the list of the hosts taken out names none.
+    NoHostOnALineOfTheRemoved {
+        path: PathBuf,
+        line: usize,
+    },
     Read {
         path: PathBuf,
         source: io::Error,
@@ -449,6 +460,7 @@ impl NetworkFileError {
             | Self::OutOfReach { .. }
             | Self::FileHeld { .. }
             | Self::KeyOfNoUse { .. }
+            | Self::NoHostOnALineOfTheRemoved { .. }
             | Self::Text(_) => false,
         }
     }
@@ -465,6 +477,11 @@ impl fmt::Display for NetworkFileError {
                 path.display(),
                 key.field(),
                 key.act()
+            ),
+            Self::NoHostOnALineOfTheRemoved { path, line } => write!(
+                formatter,
+                "{}: line {line} names no host that was taken out: a line holds a host's id, a space and its address. Mend that line, or move the file to another place, after which each host in it can come back by its own word",
+                path.display()
             ),
             Self::Read { path, source } if source.kind() == io::ErrorKind::NotFound => {
                 write_no_network_here(
@@ -513,6 +530,7 @@ impl NetworkFileError {
             | Self::FileOfAnotherNetwork { .. }
             | Self::FileHeld { .. }
             | Self::KeyOfNoUse { .. }
+            | Self::NoHostOnALineOfTheRemoved { .. }
             | Self::Text(_) => self.to_string(),
         }
     }
@@ -572,12 +590,13 @@ pub fn key_of_no_use(path: &Path, key: StoredKey) -> impl FnOnce(KeyError) -> Ne
     }
 }
 
-/// Merges, while the lock on the networks' directory is held, the configuration into the standing file of its secret and owner, standing by no longer than `wait` for other writers, drops expired learned hosts, writes the result whole, and returns it.
+/// Merges, while the lock on the networks' directory is held, the configuration into the standing file of its secret and owner, standing by no longer than `wait` for other writers, drops the removed hosts and the expired learned ones, writes the result whole, and returns it.
 ///
 /// # Errors
 /// Returns a `NetworkFileError` when the configuration or the file is malformed, the file is gone, held by another or of another network, or it cannot be locked, read or written.
 pub fn rewrite(
     config: &NetworkConfig,
+    removed: &RemovedHosts,
     alone: &LockedDirectory,
     files: &impl StandingNetworkFiles,
     path: &Path,
@@ -585,9 +604,14 @@ pub fn rewrite(
     wait: Duration,
 ) -> Result<NetworkConfig, NetworkFileError> {
     config.validate(path)?;
-    NetworkIdentity::of(config).replace_standing_file(alone, files, path, wait, |standing| {
-        Some(hosts_merged_into(standing, config, now))
-    })
+    NetworkIdentity::of(config).replace_standing_file(
+        alone,
+        files,
+        path,
+        wait,
+        removed,
+        |standing| Some(hosts_merged_into(standing, config, removed, now)),
+    )
 }
 
 #[cfg(test)]
@@ -663,7 +687,15 @@ mod tests {
         now: u64,
         wait: Duration,
     ) -> Result<NetworkConfig, NetworkFileError> {
-        super::rewrite(config, &shared_lock(), files, path, UnixSeconds(now), wait)
+        super::rewrite(
+            config,
+            &RemovedHosts::none(),
+            &shared_lock(),
+            files,
+            path,
+            UnixSeconds(now),
+            wait,
+        )
     }
 
     const NOW_SECONDS: u64 = 1_800_000_000;
@@ -1239,7 +1271,12 @@ mod tests {
     ) -> impl Fn(&NetworkConfig) -> Option<Vec<Host>> {
         move |standing| {
             replace();
-            Some(hosts_merged_into(standing, &adds, UnixSeconds(NOW_SECONDS)))
+            Some(hosts_merged_into(
+                standing,
+                &adds,
+                &RemovedHosts::none(),
+                UnixSeconds(NOW_SECONDS),
+            ))
         }
     }
 
@@ -1357,6 +1394,7 @@ mod tests {
                 &files(),
                 &path,
                 COMMAND_LOCK_WAIT,
+                &RemovedHosts::none(),
                 adding_after(replace, network_that_learned(b'a')),
             )
             .unwrap_err();
@@ -1387,6 +1425,7 @@ mod tests {
                 &files(),
                 &path,
                 COMMAND_LOCK_WAIT,
+                &RemovedHosts::none(),
                 adding_after(replace_once, network_that_learned(b'a')),
             )
             .unwrap();
@@ -1418,6 +1457,7 @@ mod tests {
                     &files(),
                     &path,
                     wait,
+                    &RemovedHosts::none(),
                     adding_after(replace, network_that_learned(b'a')),
                 )
                 .unwrap_err();

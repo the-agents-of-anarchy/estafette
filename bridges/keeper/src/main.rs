@@ -32,6 +32,7 @@ use iroh::SecretKey;
 use tokio::runtime::Builder;
 
 use crate::free_directory::Locking;
+use crate::host_answers::hosts_that_answer;
 use crate::kept_directories::{KeeperFilesystem, KeptDirectories};
 use crate::kept_here::NetworkNamed;
 use crate::network_commands::{
@@ -79,6 +80,7 @@ mod fresh_directory;
 #[path = "../../../core/tests/common/fresh_root_for_a_socket.rs"]
 mod fresh_root_for_a_socket;
 mod handed;
+mod host_answers;
 #[expect(
     clippy::disallowed_methods,
     reason = "it reads whether a directory stands in the way"
@@ -111,9 +113,15 @@ mod place;
 )]
 mod prepare_host;
 mod refusal;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "it writes a network's file without the host that is gone"
+)]
+mod remove_host;
 #[cfg(test)]
 #[path = "../../../core/tests/common/remove_scratch.rs"]
 mod remove_scratch;
+mod removed_hosts;
 #[cfg(test)]
 mod rerun_under_umask;
 mod run;
@@ -168,7 +176,7 @@ struct KeeperArguments {
 enum Asked {
     #[command(flatten)]
     Verb(Verb),
-    /// Print the network's name in a first line and then the text of its file, making the network `local` where none is here and none is named; with a command: create or join a network, add a host to it, print its invitation, or certify a host
+    /// Print the network's name in a first line and then the text of its file, making the network `local` where none is here and none is named; with a command: create or join a network, add a host to it or take one out, print its invitation, or certify a host
     #[command(name = NETWORK_WORD, after_help = WITHOUT_A_COMMAND)]
     Network {
         #[command(subcommand)]
@@ -389,6 +397,9 @@ fn run_typed_network_command(
             directories: &directories,
             filesystem: &filesystem,
             fill_from_secure_source: fill_with_secure_random_bytes,
+            who_answers: &|hosts| {
+                hosts_that_answer(hosts, environment, fill_with_secure_random_bytes)
+            },
         },
         &mut io::stdout(),
         &mut io::stderr(),

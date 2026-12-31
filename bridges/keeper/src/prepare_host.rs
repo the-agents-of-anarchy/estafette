@@ -22,12 +22,13 @@ use iroh::RelayUrl;
 use crate::free_directory::LockedDirectory;
 use crate::handed::{HandedNetwork, NetworkSources, handed_network, handed_owner_key};
 use crate::network_commands::{
-    Failure, NetworkFilesystem, invitation_naming_every_host, not_configured, require_owner_of,
+    Failure, NetworkFilesystem, invitation_of_its_hosts, not_configured, require_owner_of,
     told_of_the_first_host,
 };
 use crate::network_file::{
     COMMAND_LOCK_WAIT, NetworkFileError, NetworkIdentity, UnixSeconds, rewrite,
 };
+use crate::removed_hosts::RemovedHosts;
 
 /// Where the setup line of a prepared host goes.
 fn place_of_a_setup_line() -> String {
@@ -47,6 +48,8 @@ pub fn prepare_host_long_about() -> String {
 pub struct AddedHost {
     config_file: PathBuf,
     network_of_file: NetworkIdentity,
+    /// The hosts that this rewriting too leaves out.
+    removed: RemovedHosts,
     /// The lock under which it was added, and under which it is taken out again.
     alone: LockedDirectory,
     id: WirePublicKey,
@@ -94,6 +97,7 @@ impl AddedHost {
                 filesystem,
                 &self.config_file,
                 COMMAND_LOCK_WAIT,
+                &self.removed,
                 |standing| {
                     let mut hosts = standing.hosts.clone();
                     hosts.retain(|host| host.id != self.id);
@@ -230,7 +234,7 @@ pub fn add_prepared_host(
     let directories = sources.directories;
     let HandedNetwork {
         config_file,
-        mut config,
+        config,
         stands,
     } = handed_network(
         network,
@@ -238,6 +242,8 @@ pub fn add_prepared_host(
         filesystem,
         sources.handed.invitation.as_ref(),
     )?;
+    let removed = RemovedHosts::of_network(network, directories, filesystem)?;
+    let mut config = removed.left_out_of(&config);
     refuse_named_relay(network, &config, domain)?;
     let (owner, origin) = handed_owner_key(
         network,
@@ -245,7 +251,7 @@ pub fn add_prepared_host(
         filesystem,
         sources.handed.owner_key.as_deref(),
     )?;
-    let mut others = invitation_naming_every_host(network, &config, &config_file)?;
+    let mut others = invitation_of_its_hosts(network, &config, &removed, &config_file)?;
     require_owner_of(network, &config, &owner, origin)?;
     let key = generate_secret_key(fill_from_secure_source);
     let added = if stands {
@@ -254,6 +260,7 @@ pub fn add_prepared_host(
         config.hosts.push(Host::configured(id, domain.wire_url()));
         let saved = rewrite(
             &config,
+            &removed,
             &alone,
             filesystem,
             &config_file,
@@ -266,6 +273,7 @@ pub fn add_prepared_host(
         Some(AddedHost {
             config_file,
             network_of_file: NetworkIdentity::of(&saved),
+            removed,
             alone,
             id,
             relay: domain.url().clone(),

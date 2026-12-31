@@ -352,6 +352,21 @@ fn card_files_in(
         .map_err(|source| RegistryFailure::of(directories, network, source))
 }
 
+/// Whether a living session holds the key of a member kept here, a key that cannot be looked at being taken for free.
+pub fn a_session_holds_a_key_in(
+    directories: &KeptDirectories,
+    network: &Handle,
+    registry: &(dyn CardRegistryReader + Send + Sync),
+) -> bool {
+    card_files_in(directories, network, registry)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|card_file| card_name_of(card_file).ok())
+        .any(|name| {
+            sidecar::is_held(&directories.card_sidecar_file(network, &name)).unwrap_or(false)
+        })
+}
+
 /// The key of every card of the network's registry whose name and text are valid.
 ///
 /// # Errors

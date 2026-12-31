@@ -1,23 +1,26 @@
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use estafette::cli::infra::RUN_INFRASTRUCTURE_COMMAND;
 use estafette::config::Host;
+use estafette::invite::parse_host_line;
+use estafette::keys::render_key_bytes;
 use iroh::EndpointId;
 
 use crate::events_lines::{is_accepted_payload_of, short_id_of_node};
 use crate::host_behind_a_proxy::{
-    ADDRESS_LINE_WITHIN, BEHIND_PROXY_OPTION, CertifiedHost, DOMAIN_LEADING_NOWHERE, HOST_LABEL,
-    NEIGHBOR_GAINED_WITHIN, NEIGHBOR_UP_EVENT, RunningHost, free_tcp_port,
-    web_proxy_every_run_goes_through,
+    ADDRESS_LINE_WITHIN, BEHIND_PROXY_OPTION, CertifiedHost, DOMAIN_LEADING_NOWHERE,
+    FAILURE_EXIT_CODE, HOST_LABEL, NEIGHBOR_GAINED_WITHIN, NEIGHBOR_UP_EVENT, RunningHost,
+    free_tcp_port, web_proxy_every_run_goes_through,
 };
 use crate::host_from_one_line::{INFRASTRUCTURE_KIND, RECORD_HEARD_WITHIN, prepared_host_command};
 use crate::local_network::{AMY, NETWORK};
 use crate::mcp_server::{JOIN_TOOL, call_succeeded, join_arguments};
 use crate::member::{LOOPBACK, wait_for_first_line_named};
 use crate::real_keeper::real_keeper;
+use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use crate::scratch_machine::network_in_file::network_in_file;
 use crate::scratch_machine::{KeptFilesPolicy, ScratchMachine, asking};
 use crate::way_out_through_a_web_proxy::RELAY_PROBED_EVENT;
@@ -27,6 +30,8 @@ const OWN_RELAY_UNREACHED_EVENT: &str = "transport.own_relay_unreached";
 /// How long a host may take to tell so: chosen, not measured, far above its 30 seconds.
 const OWN_RELAY_UNREACHED_WITHIN: Duration = Duration::from_secs(60);
 const OWNERS_PROGRAM_MODE: u32 = 0o700;
+/// How long a host may take from its address line to its first answer through its relay: chosen, not measured, far above a start.
+const HOST_ANSWERS_WITHIN: Duration = Duration::from_secs(60);
 
 impl CertifiedHost {
     /// What the files hold by which the others know this host: its key and its certificate.
@@ -177,4 +182,50 @@ fn each_host_is_known_by_itself_6_a_host_beside_a_keeper_joins_through_the_silen
         [vec![named[0].id], vec![named[0].id]]
     );
     assert!(kept[0].ts > named[0].ts, "{:?}", kept[0].ts);
+}
+
+/// The refusal to take out a host at the domain once it tells that one there answers, which a host does from the moment at which it has reached its own relay.
+#[track_caller]
+fn refusal_once_a_host_answers(machine: &ScratchMachine) -> String {
+    let asked_first = Instant::now();
+    loop {
+        let refused = machine
+            .keeper_command()
+            .args(["network", "remove-host", NETWORK, DOMAIN_LEADING_NOWHERE])
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap();
+        assert_eq!(refused.status.code(), Some(FAILURE_EXIT_CODE));
+        let told = String::from_utf8(refused.stderr).unwrap();
+        if told.contains("Answering there now: ") {
+            return told;
+        }
+        assert!(
+            asked_first.elapsed() < HOST_ANSWERS_WITHIN,
+            "no host answers at the domain within {HOST_ANSWERS_WITHIN:?}"
+        );
+    }
+}
+
+/// Decision 2 of spec/a-host-is-given-up.md: of two hosts at one domain, one of which was made anew, the refusal tells which answers there now, as the relay of the living one shows it.
+#[test]
+fn a_host_is_given_up_2_of_two_hosts_at_one_domain_the_one_that_runs_is_told_as_answering() {
+    let host = CertifiedHost::on_a_fresh_machine("k7");
+    let machine = host.network.machine();
+    machine.type_to_the_keeper(&["network", "prepare-host", NETWORK, DOMAIN_LEADING_NOWHERE]);
+    machine.type_to_the_keeper(&["network", "add-host", NETWORK, host.address_line.trim_end()]);
+    let port = free_tcp_port();
+    let _proxy = web_proxy_every_run_goes_through(machine, port);
+    let _running = host.started_behind_a_proxy(LOOPBACK, port);
+    let id_of_the_running = parse_host_line(host.address_line.trim_end()).unwrap().id;
+    let id_of_the_running = render_key_bytes(id_of_the_running.as_bytes());
+
+    let told = refusal_once_a_host_answers(machine);
+
+    assert!(told.contains(&format!(
+        " names 2 hosts at {DOMAIN_LEADING_NOWHERE}, so none was taken out: "
+    )));
+    assert!(
+        told.contains(&format!(". Answering there now: {id_of_the_running}. ")),
+        "the running host is not the one that is told as answering"
+    );
 }

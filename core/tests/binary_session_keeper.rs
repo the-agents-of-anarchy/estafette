@@ -127,6 +127,7 @@ mod a_session_that_asks_its_keeper {
 
     #[cfg(feature = "relay")]
     mod a_host_beside_a_keeper;
+    mod after_a_host_was_taken_out;
     mod asked_once_for_each_thing;
     mod asking_as_it_joins;
     mod commands_beside_a_session;

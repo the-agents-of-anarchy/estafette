@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
@@ -150,6 +150,10 @@ impl NetworkFilesystem for ReplacesOnce {
         self.filesystem.create_new_owner_only_file(path, contents)
     }
 
+    fn replace_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()> {
+        self.filesystem.replace_owner_only_file(path, contents)
+    }
+
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.filesystem.remove_file(path)
     }
@@ -240,6 +244,10 @@ impl NetworkFilesystem for OwnerKeyNameTakenAndTemporaryUnremovable {
         write_new_file_atomically(path, contents, OWNER_ONLY_FILE_MODE, |_temporary| {
             Err(io::Error::other(TEMPORARY_REMOVAL_REFUSAL))
         })
+    }
+
+    fn replace_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()> {
+        self.filesystem.replace_owner_only_file(path, contents)
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
@@ -345,6 +353,10 @@ impl NetworkFilesystem for ConfigWriteBlockedAfterOwnerKey {
         fs::create_dir(&self.config_file)
     }
 
+    fn replace_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()> {
+        self.filesystem.replace_owner_only_file(path, contents)
+    }
+
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.filesystem.remove_file(path)
     }
@@ -408,6 +420,7 @@ fn run_judged(
             directories: &directories_of(machine),
             filesystem,
             fill_from_secure_source: |bytes: &mut [u8; KEY_LEN]| bytes.fill(random_byte),
+            who_answers: &|_hosts| Ok(BTreeSet::new()),
         },
         result,
         &mut Vec::new(),
@@ -551,6 +564,7 @@ fn machine_holding_the_host(
     });
     rewrite(
         &config,
+        &RemovedHosts::none(),
         &shared_lock(),
         &OperatingSystemFilesystem::of_this_process().unwrap(),
         &config_file,
@@ -594,6 +608,7 @@ fn host_behind_a_proxy_decision_8_a_session_holding_the_ts_the_file_held_does_no
         .unwrap();
         rewrite(
             &held_by_a_session,
+            &RemovedHosts::none(),
             &shared_lock(),
             &OperatingSystemFilesystem::of_this_process().unwrap(),
             &config_file,
@@ -721,6 +736,10 @@ impl NetworkFilesystem for SessionStartsOnceTheOwnerKeyIsWritten<'_> {
             network_made_by_a_session(&directories, &self.filesystem).map_err(io::Error::other)?;
         }
         Ok(())
+    }
+
+    fn replace_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()> {
+        self.filesystem.replace_owner_only_file(path, contents)
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
@@ -887,6 +906,12 @@ impl NetworkFilesystem for TurnTaking<'_> {
         if self.files.text(path).is_some() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
+        self.files.put(path, contents);
+        Ok(())
+    }
+
+    fn replace_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()> {
+        self.wait_for_the_turn();
         self.files.put(path, contents);
         Ok(())
     }
@@ -1272,6 +1297,10 @@ impl StandingNetworkFiles for WatchedDisk<'_> {
 impl NetworkFilesystem for WatchedDisk<'_> {
     fn create_new_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()> {
         self.filesystem.create_new_owner_only_file(path, contents)
+    }
+
+    fn replace_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()> {
+        self.filesystem.replace_owner_only_file(path, contents)
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {

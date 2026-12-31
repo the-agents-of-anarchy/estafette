@@ -857,6 +857,7 @@ dependencies = [
  "estafette-trace",
  "iroh",
  "nix",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "tokio",
