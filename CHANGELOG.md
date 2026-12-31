@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.1 - 2026-12-31
+
+At the upgrade: [update the programs and the plugin or the extension](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) together, on every machine, then start each running session again, all of it before you take a host out; nothing that you type has changed.
+
+### Added
+
+- `estafette-keeper network remove-host local relay.example.com` takes a host that is gone for good out of your network. It stays out at that domain, also where a session that still knows it ends later, until you add it again. New invitations no longer name it. [The guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#take-out-a-host-that-is-gone-for-good) gives the order: update every machine first, and give the domain back last.
+
+### Changed
+
+- `estafette doctor` no longer fails a network that works through one host while another is gone. Its line `relays` names each host that does not answer and says what to do. Until now one dead host of several failed the check, and a script that asked the doctor took a working network for none.
+- `estafette doctor local` is answered with `estafette-keeper doctor`, which checks your files too, and no longer with `estafette-keeper run doctor`.
+- `estafette run-infrastructure local …`, typed to the `estafette` that the installer brings, is answered with the archive that runs a host and the command to type there. Until now it said `unrecognized subcommand`.
+- `estafette-keeper doctor` checks the list of the hosts that you took out, in a new line, `removed-hosts`.
+
 ## 0.7.0
 
 At the upgrade: [update the programs and the plugin or the extension](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) together, on every machine, then start each running session again. With one of the two alone, a session joins no network or joins as another member; beside an older plugin or extension, one that is handed both its key and an invitation joins as itself. The [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) says which does what, and what to do then.
