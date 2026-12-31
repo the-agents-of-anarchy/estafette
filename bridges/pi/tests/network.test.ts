@@ -297,23 +297,27 @@ const BEN_OF_TEAM_AGAIN = { ledBy: { network: "team", invitation: undefined }, n
 const BEN_OF_THE_INVITATION_AGAIN = { ledBy: { network: undefined, invitation: INVITATION }, network: undefined, membership: JOINED_AS_BEN };
 const BY_THE_INVITATION_ALONE = { ESTAFETTE_INVITATION: INVITATION };
 
+/** The `join` that the way back asks for: none where what the conversation keeps is still the former ben. */
+const A_JOIN_AS_BEN = { name: "ben" };
+const NO_JOIN = undefined;
+
 const staysAsNobody = async () => {};
 const joinsThere = async (scene: Scene) => void (await scene.joins({ name: "ben" }));
 
-for (const [state, before, takenUpWith, there, former] of [
-  ["joined as ben in the network that the shell names", {}, { ESTAFETTE_NETWORK: "local" }, joinsThere, BEN_OF_TEAM_AGAIN],
-  ["joined there and been replaced since", {}, { ESTAFETTE_NETWORK: "local" }, joinsAndIsReplaced, BEN_OF_TEAM_AGAIN],
-  ["joined there, its server gone since", {}, { ESTAFETTE_NETWORK: "local" }, joinsAndItsServerGoes, BEN_OF_TEAM_AGAIN],
-  ["joined there, where its server cannot be seen", {}, { ESTAFETTE_NETWORK: "local" }, joinsUnseen, BEN_OF_TEAM_AGAIN],
-  ["not joined in the network that the shell names", {}, { ESTAFETTE_NETWORK: "local" }, staysAsNobody, BEN_OF_TEAM_AGAIN],
-  ["not joined, in a shell that names a network beside an invitation", {}, { ESTAFETTE_NETWORK: "local", ESTAFETTE_INVITATION: "another" }, staysAsNobody, BEN_OF_TEAM_AGAIN],
-  ["not joined, in a shell that holds another invitation", {}, { ESTAFETTE_INVITATION: "another" }, staysAsNobody, BEN_OF_TEAM_AGAIN],
-  ["joined by another invitation", {}, { ESTAFETTE_INVITATION: "another", STAND_IN_NETWORK_OF_THE_INVITATION: "office" }, joinsThere, BEN_OF_TEAM_AGAIN],
-  ["not joined where the shell names a network, after an invitation alone", BY_THE_INVITATION_ALONE, { ESTAFETTE_INVITATION: undefined, ESTAFETTE_NETWORK: "local" }, staysAsNobody, BEN_OF_THE_INVITATION_AGAIN],
-  ["joined where the shell names a network, after an invitation alone", BY_THE_INVITATION_ALONE, { ESTAFETTE_INVITATION: undefined, ESTAFETTE_NETWORK: "local" }, joinsThere, BEN_OF_THE_INVITATION_AGAIN],
-  ["not joined where the shell holds nothing, after an invitation alone", BY_THE_INVITATION_ALONE, { ESTAFETTE_INVITATION: undefined }, staysAsNobody, BEN_OF_THE_INVITATION_AGAIN],
-  ["joined where the shell holds nothing, after an invitation alone", BY_THE_INVITATION_ALONE, { ESTAFETTE_INVITATION: undefined }, joinsThere, BEN_OF_THE_INVITATION_AGAIN],
-  ["joined by another invitation, after an invitation alone", BY_THE_INVITATION_ALONE, { ESTAFETTE_INVITATION: "another" }, joinsThere, BEN_OF_THE_INVITATION_AGAIN],
+for (const [state, before, takenUpWith, there, former, asked] of [
+  ["joined as ben in the network that the shell names", {}, { ESTAFETTE_NETWORK: "local" }, joinsThere, BEN_OF_TEAM_AGAIN, A_JOIN_AS_BEN],
+  ["joined there and been replaced since", {}, { ESTAFETTE_NETWORK: "local" }, joinsAndIsReplaced, BEN_OF_TEAM_AGAIN, A_JOIN_AS_BEN],
+  ["joined there, its server gone since", {}, { ESTAFETTE_NETWORK: "local" }, joinsAndItsServerGoes, BEN_OF_TEAM_AGAIN, A_JOIN_AS_BEN],
+  ["joined there, where its server cannot be seen", {}, { ESTAFETTE_NETWORK: "local" }, joinsUnseen, BEN_OF_TEAM_AGAIN, NO_JOIN],
+  ["not joined in the network that the shell names", {}, { ESTAFETTE_NETWORK: "local" }, staysAsNobody, BEN_OF_TEAM_AGAIN, NO_JOIN],
+  ["not joined, in a shell that names a network beside an invitation", {}, { ESTAFETTE_NETWORK: "local", ESTAFETTE_INVITATION: "another" }, staysAsNobody, BEN_OF_TEAM_AGAIN, NO_JOIN],
+  ["not joined, in a shell that holds another invitation", {}, { ESTAFETTE_INVITATION: "another" }, staysAsNobody, BEN_OF_TEAM_AGAIN, NO_JOIN],
+  ["joined by another invitation", {}, { ESTAFETTE_INVITATION: "another", STAND_IN_NETWORK_OF_THE_INVITATION: "office" }, joinsThere, BEN_OF_TEAM_AGAIN, A_JOIN_AS_BEN],
+  ["not joined where the shell names a network, after an invitation alone", BY_THE_INVITATION_ALONE, { ESTAFETTE_INVITATION: undefined, ESTAFETTE_NETWORK: "local" }, staysAsNobody, BEN_OF_THE_INVITATION_AGAIN, NO_JOIN],
+  ["joined where the shell names a network, after an invitation alone", BY_THE_INVITATION_ALONE, { ESTAFETTE_INVITATION: undefined, ESTAFETTE_NETWORK: "local" }, joinsThere, BEN_OF_THE_INVITATION_AGAIN, A_JOIN_AS_BEN],
+  ["not joined where the shell holds nothing, after an invitation alone", BY_THE_INVITATION_ALONE, { ESTAFETTE_INVITATION: undefined }, staysAsNobody, BEN_OF_THE_INVITATION_AGAIN, NO_JOIN],
+  ["joined where the shell holds nothing, after an invitation alone", BY_THE_INVITATION_ALONE, { ESTAFETTE_INVITATION: undefined }, joinsThere, BEN_OF_THE_INVITATION_AGAIN, A_JOIN_AS_BEN],
+  ["joined by another invitation, after an invitation alone", BY_THE_INVITATION_ALONE, { ESTAFETTE_INVITATION: "another" }, joinsThere, BEN_OF_THE_INVITATION_AGAIN, A_JOIN_AS_BEN],
 ] as const) {
   test(`whoever does what the model is told is the former ben again, where the conversation has ${state}`, async (t) => {
     const scene = await benOfTeam(t, before);
@@ -330,6 +334,7 @@ for (const [state, before, takenUpWith, there, former] of [
     }
 
     assert.deepEqual(await servedBy(scene, server), former);
+    assert.deepEqual(join, asked);
   });
 }
 
