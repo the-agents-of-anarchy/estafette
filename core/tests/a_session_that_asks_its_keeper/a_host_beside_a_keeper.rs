@@ -129,6 +129,18 @@ impl Home {
         })
     }
 
+    /// Waits until no run of the keeper that wrote itself down is left, whatever it was asked.
+    fn wait_until_every_run_of_the_keeper_ended(&self) {
+        let runs = self.of_the_keeper().join(STAND_IN_RUNS);
+        found_in_time("end of every run of the keeper", || {
+            fs::read_dir(&runs)
+                .unwrap()
+                .map(|run| run.unwrap().file_name().into_string().unwrap())
+                .all(|run| has_nothing_that_runs(Pid::from_raw(run.parse().unwrap())))
+                .then_some(())
+        });
+    }
+
     /// Another host of the network of the name beside the running one of the id.
     fn host_beside_the_host(&self, running: &Session, network: &str, id: PublicKey) -> Host {
         self.host_beside_the_one_at(network, address_of_the_host(running.child.id(), id))
@@ -191,6 +203,7 @@ fn serves_the_network_that_was_told_by_its_own_files_of_that_name_and_hands_a_ho
     let kept = found_in_time("host in the file of the network", || {
         home.kept_network_named(OFFICE).hosts.pop()
     });
+    home.wait_until_every_run_of_the_keeper_ended();
     drop(another);
     send_signal(host.child.id(), Signal::SIGTERM);
     let exit = host.exit_in_time();
