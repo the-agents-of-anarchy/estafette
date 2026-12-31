@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::started_program::StartedProgram;
-use super::started_program::programs_of_a_home::ProgramsOfAHome;
+use super::started_program::test_home::ProgramsOfAHome;
 
 /// How long a session may take to answer: chosen, not measured, far above any answer of its.
 const ANSWERS_WITHIN: Duration = Duration::from_secs(20);
@@ -34,7 +34,7 @@ impl Session {
             home,
         )
         .unwrap();
-        let output = BufReader::new(child.stdout.take().unwrap());
+        let output = BufReader::new(child.standard_output.take().unwrap());
         let (forward, answers) = mpsc::channel();
         std::thread::spawn(move || {
             for line in output.lines().map_while(Result::ok) {

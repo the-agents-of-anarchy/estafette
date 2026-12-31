@@ -13,10 +13,9 @@ use crate::mcp_server::{NAME_ARGUMENT, PEERS_TOOL, SEND_TOOL, call_succeeded, se
 use crate::member_events::MemberEvents;
 use crate::scratch_machine::recipe_run::recipe_failure;
 use crate::scratch_machine::server_member_end::{ServerMemberStep, TestSoFar, ended_server_member};
+use crate::scratch_machine::started_program::fail_unless_already_failing;
 use crate::scratch_machine::this_process_directory::fresh_directory_of_this_process_in;
-use crate::scratch_machine::{
-    KeptSecrets, TIMELINE_HEADING, fail_unless_panicking, print_to_standard_error,
-};
+use crate::scratch_machine::{KeptSecrets, TIMELINE_HEADING, print_to_standard_error};
 
 /// The recipe that writes the lab network's configuration on a server from its standard input.
 const NETWORK_ON_SERVER_RECIPE: &str = "remote::network-on-server";
@@ -230,7 +229,7 @@ impl Drop for ServerMember<'_> {
             self.print_timeline(timeline);
         }
         if !ended.failures.is_empty() {
-            fail_unless_panicking(&ended.failures.join("\n"));
+            fail_unless_already_failing(&ended.failures.join("\n"));
         }
     }
 }

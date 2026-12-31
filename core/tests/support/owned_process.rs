@@ -10,8 +10,9 @@ use std::time::Duration;
 use super::bounded_command::sent_kill_signal;
 use super::close_standard_input::close_standard_input;
 use super::print_to_standard_error;
-use super::started_program::StartedProgram;
-use super::started_program::programs_of_a_home::ProgramsOfAHome;
+use super::started_program::test_home::{ProgramsOfAHome, TestHome};
+use super::started_program::{StartedProgram, started_by};
+use super::this_process_directory::fresh_directory_of_this_process_in;
 
 /// The extension of the file that marks a process whose kill or wait failed, beside the run records its machine keeps.
 pub const END_FAILED_EXTENSION: &str = "end-failed";
@@ -31,7 +32,6 @@ const OUTLIVED_ITS_OUTPUT: &str = "closed its standard output and had not exited
 /// A started program whose failed end is held and marked beside the run records of its machine.
 pub struct OwnedProcess {
     program: StartedProgram,
-    process_id: u32,
     label: String,
     end_marks: EndMarks,
 }
@@ -42,7 +42,7 @@ pub struct EndMarks {
     directory: PathBuf,
     failed: Arc<Mutex<Vec<FailedEnd>>>,
     /// The processes that mark a failed end here and whose end was not seen yet.
-    pub(super) programs: ProgramsOfAHome,
+    programs: ProgramsOfAHome,
 }
 
 /// A process whose kill or wait failed: the label it was spawned under and its process id.
@@ -53,12 +53,12 @@ pub struct FailedEnd {
 }
 
 impl EndMarks {
-    /// Marks written in the directory, no failed end met yet.
-    pub fn in_directory(directory: &Path) -> Self {
+    /// Marks written in the directory for the programs of a home, no failed end met yet.
+    pub fn in_directory(directory: &Path, programs: &ProgramsOfAHome) -> Self {
         Self {
             directory: directory.to_path_buf(),
             failed: Arc::default(),
-            programs: ProgramsOfAHome::default(),
+            programs: programs.clone(),
         }
     }
 
@@ -123,7 +123,6 @@ impl OwnedProcess {
     pub fn spawned(command: &mut Command, end_marks: &EndMarks, label: &str) -> Self {
         let program = StartedProgram::spawned(command, label, &end_marks.programs).unwrap();
         Self {
-            process_id: program.id(),
             program,
             label: label.to_owned(),
             end_marks: end_marks.clone(),
@@ -141,7 +140,7 @@ impl OwnedProcess {
         within: Duration,
         end_child: impl FnOnce(u32) -> io::Result<()>,
     ) -> io::Result<Option<ExitStatus>> {
-        let reaped = self.program.exit_within_ending_by(within, end_child);
+        let reaped = self.program.exit_within_by(within, started_by, end_child);
         if let Err(failure) = &reaped {
             self.marked_failed_end(failure);
         }
@@ -180,7 +179,7 @@ impl OwnedProcess {
     fn marked_failed_end(&self, failure: &io::Error) {
         let failed = FailedEnd {
             label: self.label.clone(),
-            process_id: self.process_id,
+            process_id: self.program.id(),
         };
         self.end_marks.mark(failed, failure);
     }
@@ -216,16 +215,20 @@ pub fn fixture_run_within(
     ran_within(fixture_run, &format!("the fixture {fixture}"), within)
 }
 
+/// A home for a program that keeps no file, in the temporary directory.
+pub fn home_of_a_stand_in() -> TestHome {
+    TestHome::at(
+        fresh_directory_of_this_process_in(&std::env::temp_dir(), "estafette-stand-in").unwrap(),
+    )
+}
+
 /// Spawns the command, its standard output on a pipe only the child holds, requires the child to close that pipe within the bound and then to exit within the bound, ending it and failing the test when it does not, and returns how it ended.
 #[track_caller]
 fn ran_within(mut command: Command, named: &str, within: Duration) -> FixtureRun {
     let (only_the_child_writes, child_output) = io::pipe().unwrap();
-    let child = StartedProgram::spawned(
-        command.stdout(child_output),
-        named,
-        &ProgramsOfAHome::default(),
-    )
-    .unwrap();
+    let home = home_of_a_stand_in();
+    let child =
+        StartedProgram::spawned(command.stdout(child_output), named, &home.programs).unwrap();
     drop(command);
     let after = format!("{named} started");
     let standard_output =
@@ -318,20 +321,21 @@ mod tests {
     /// A directory no mark can be written in, so a failed end the test plants leaves no file.
     const UNWRITABLE_DIRECTORY: &str = "/dev/null";
 
-    fn waited_for(script: &str, input: Stdio) -> OwnedProcess {
+    fn waited_for(home: &TestHome, script: &str, input: Stdio) -> OwnedProcess {
         OwnedProcess::spawned(
             Command::new(SHELL)
                 .args(["-c", script])
                 .stdin(input)
                 .stderr(Stdio::null()),
-            &EndMarks::in_directory(&std::env::temp_dir()),
+            &EndMarks::in_directory(home, &home.programs),
             WAITED_FOR,
         )
     }
 
     #[test]
     fn harness_a_process_that_exits_is_waited_for_with_its_status() {
-        let mut exiting = waited_for(EXIT_WITH_THREE, Stdio::null());
+        let home = home_of_a_stand_in();
+        let mut exiting = waited_for(&home, EXIT_WITH_THREE, Stdio::null());
 
         assert_eq!(exiting.exit_within(EXIT_BOUND).code(), Some(THREE));
     }
@@ -339,7 +343,12 @@ mod tests {
     #[test]
     fn harness_a_process_that_outlives_the_bound_fails_the_test_naming_it_and_the_bound() {
         let (child_input, only_the_test_writes) = io::pipe().unwrap();
-        let mut outliving = waited_for(CLOSE_OUTPUT_THEN_READ_INPUT, Stdio::from(child_input));
+        let home = home_of_a_stand_in();
+        let mut outliving = waited_for(
+            &home,
+            CLOSE_OUTPUT_THEN_READ_INPUT,
+            Stdio::from(child_input),
+        );
 
         let failure = catch_unwind(AssertUnwindSafe(|| outliving.exit_within(RUNS_OUT_AT_ONCE)))
             .unwrap_err()
@@ -356,7 +365,12 @@ mod tests {
     #[test]
     fn harness_a_wait_that_runs_out_leaves_no_process_running() {
         let (child_input, mut only_the_test_writes) = io::pipe().unwrap();
-        let mut outliving = waited_for(CLOSE_OUTPUT_THEN_READ_INPUT, Stdio::from(child_input));
+        let home = home_of_a_stand_in();
+        let mut outliving = waited_for(
+            &home,
+            CLOSE_OUTPUT_THEN_READ_INPUT,
+            Stdio::from(child_input),
+        );
 
         let reaped = outliving.reaped_within(RUNS_OUT_AT_ONCE).unwrap();
 
@@ -372,7 +386,8 @@ mod tests {
 
     #[test]
     fn harness_a_process_whose_exit_was_taken_is_closed_killed_and_ended_without_failing() {
-        let mut exiting = waited_for(EXIT_WITH_THREE, Stdio::piped());
+        let home = home_of_a_stand_in();
+        let mut exiting = waited_for(&home, EXIT_WITH_THREE, Stdio::piped());
         exiting.exit_within(EXIT_BOUND);
 
         exiting.close_standard_input();
@@ -382,14 +397,20 @@ mod tests {
 
     #[test]
     fn harness_the_end_of_an_owned_process_is_over_only_once_what_it_had_started_has_ended() {
-        let mut leaving = waited_for(&format!("{RUNS_UNTIL_KILLED} & exec cat"), Stdio::piped());
+        let home = home_of_a_stand_in();
+        let mut leaving = waited_for(
+            &home,
+            &format!("{RUNS_UNTIL_KILLED} & exec cat"),
+            Stdio::piped(),
+        );
 
         assert_over_after_what_it_started(leaving.child().id(), || leaving.end());
     }
 
     #[test]
     fn harness_a_kill_in_the_middle_of_a_test_whose_look_failed_is_held_and_marked_at_the_end() {
-        let end_marks = EndMarks::in_directory(Path::new(UNWRITABLE_DIRECTORY));
+        let home = home_of_a_stand_in();
+        let end_marks = EndMarks::in_directory(Path::new(UNWRITABLE_DIRECTORY), &home.programs);
         let mut killed = OwnedProcess::spawned(
             Command::new(SHELL)
                 .args(["-c", CLOSE_OUTPUT_THEN_READ_INPUT])
@@ -409,7 +430,8 @@ mod tests {
     #[test]
     fn harness_a_wait_whose_signal_cannot_be_sent_holds_and_marks_the_failed_end() {
         let (child_input, only_the_test_writes) = io::pipe().unwrap();
-        let end_marks = EndMarks::in_directory(Path::new(UNWRITABLE_DIRECTORY));
+        let home = home_of_a_stand_in();
+        let end_marks = EndMarks::in_directory(Path::new(UNWRITABLE_DIRECTORY), &home.programs);
         let mut outliving = OwnedProcess::spawned(
             Command::new(SHELL)
                 .args(["-c", CLOSE_OUTPUT_THEN_READ_INPUT])

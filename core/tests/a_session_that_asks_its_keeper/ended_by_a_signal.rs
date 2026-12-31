@@ -114,7 +114,7 @@ fn leaves_no_keeper_behind_whichever_signal_ends_a_start_and_whatever_it_asks() 
                             ],
                         ),
                         home.root.join("anna.stderr"),
-                        &home.programs,
+                        &home.root.programs,
                     );
                     home.wait_until_the_keeper_is_silent();
                     let signaled = Instant::now();
@@ -269,7 +269,7 @@ fn leaves_no_child_behind_that_its_keeper_starts_as_it_is_ended() {
                 ],
             ),
             home.root.join("anna.stderr"),
-            &home.programs,
+            &home.root.programs,
         );
         let group = found_in_time("group of the keeper", || {
             fs::read_to_string(home.of_the_keeper().join("group"))
@@ -423,7 +423,7 @@ mod beside_a_child_that_nobody_reaps {
             let mut ending = Session::start(
                 &mut home.taking_orphans_in(command, words),
                 home.root.join("ending.stderr"),
-                &home.programs,
+                &home.root.programs,
             );
             home.wait_until_the_keeper_is_silent();
             let process_id = ending.child.id();

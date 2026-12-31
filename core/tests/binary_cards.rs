@@ -23,8 +23,6 @@ mod fresh_root_for_a_socket;
 mod old_lines_of_the_guide;
 #[path = "common/real_keeper.rs"]
 mod real_keeper;
-#[path = "common/remove_scratch.rs"]
-mod remove_scratch;
 #[cfg(test)]
 #[path = "common/runtime_directory.rs"]
 mod runtime_directory;
@@ -42,7 +40,7 @@ use files_under_a_root::{
 };
 use old_lines_of_the_guide::old_lines_of_the_guide;
 use started_program::StartedProgram;
-use started_program::programs_of_a_home::ProgramsOfAHome;
+use started_program::test_home::{TestHome, remove_scratch};
 use words_near_a_secret::{HOST_LINE, NOT_SHOWN, WORDS_NEAR_A_SECRET};
 
 const SCRATCH_PREFIX: &str = "estafette-binary-cards";
@@ -758,12 +756,13 @@ fn programs_that_a_person_types(root: &Path) -> io::Result<PathBuf> {
 #[test]
 fn binary_answers_each_old_line_of_the_guide_with_the_command_that_the_guide_has_typed_in_its_place_of_a_host_is_given_up_decision_5()
  {
-    let root = common::scratch_root(SCRATCH_PREFIX, "old_lines_of_the_guide").unwrap();
+    let root =
+        TestHome::at(common::scratch_root(SCRATCH_PREFIX, "old_lines_of_the_guide").unwrap());
     let programs = programs_that_a_person_types(&root).unwrap();
     let typed_in_a_shell = |line: &str| {
         program_under(&root, "/bin/sh")
             .args(["-c", line])
-            .env("HOME", &root)
+            .env("HOME", root.as_os_str())
             .env("PATH", &programs)
             .output_within(COMMAND_ENDS_WITHIN)
             .unwrap()
@@ -1305,34 +1304,18 @@ const MCP_INITIALIZED_NOTIFICATION: &str = "notifications/initialized";
 const MCP_TOOL_CALL_METHOD: &str = "tools/call";
 const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 const MCP_STANDARD_ERROR_FILE: &str = "mcp-standard-error";
-/// A directory removed when this value drops, whether the test passed or failed, a removal that fails failing the test unless it is already failing.
-struct RemovedOnDrop {
-    path: PathBuf,
-    /// The programs that the test started here and holds.
-    programs: ProgramsOfAHome,
-}
-
-impl Drop for RemovedOnDrop {
-    fn drop(&mut self) {
-        let none_left = self.programs.none_left();
-        tolerate_failed_cleanup_only_while_panicking(
-            remove_scratch::remove_scratch(&self.path).and(none_left),
-            "directory not removed",
-        );
-    }
-}
 
 /// The answer of the MCP server started with the arguments to a join under the card's name, its inbox socket in the short runtime directory, read within `MCP_ANSWERS_WITHIN`, failing with the condition's name when the server ends or stays silent first.
 fn mcp_answer_to_a_join_of(
     root: &Path,
-    short_runtime: &RemovedOnDrop,
+    short_runtime: &TestHome,
     arguments: &[impl AsRef<OsStr>],
     card: &str,
 ) -> io::Result<Value> {
     let standard_error_file = root.join(MCP_STANDARD_ERROR_FILE);
     let mut server = StartedProgram::spawned(
         binary(root)
-            .env("XDG_RUNTIME_DIR", &short_runtime.path)
+            .env("XDG_RUNTIME_DIR", short_runtime)
             .args(arguments)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1342,7 +1325,7 @@ fn mcp_answer_to_a_join_of(
     )?;
     let answers = BufReader::new(
         server
-            .stdout
+            .standard_output
             .take()
             .ok_or_else(|| io::Error::other("the server's standard output is not piped"))?,
     );
@@ -1372,6 +1355,8 @@ fn mcp_answer_to_a_join_of(
             })??;
         let answer: Value = serde_json::from_str(&line).map_err(io::Error::other)?;
         if answer.get("id").and_then(Value::as_u64) == Some(MCP_JOIN_TOOL_CALL_ID) {
+            server.kill();
+            server.exit_within(MCP_ANSWERS_WITHIN)?;
             return Ok(answer);
         }
     }
@@ -1421,10 +1406,8 @@ fn binary_make_key_prints_a_key_whose_digits_a_key_file_holds_and_a_session_join
 
     create_network(&root, NETWORK);
     let carded = type_to_the_keeper(&root, &["create", "anna"]);
-    let short_runtime = RemovedOnDrop {
-        path: fresh_root_for_a_socket::fresh_root_for_a_socket(SHORT_RUNTIME_NAME).unwrap(),
-        programs: ProgramsOfAHome::default(),
-    };
+    let short_runtime =
+        TestHome::at(fresh_root_for_a_socket::fresh_root_for_a_socket(SHORT_RUNTIME_NAME).unwrap());
     let answer = mcp_answer_to_a_join_of(
         &root,
         &short_runtime,

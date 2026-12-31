@@ -23,9 +23,6 @@ mod nobody_has_that_name;
 #[path = "common/real_keeper.rs"]
 mod real_keeper;
 #[cfg(test)]
-#[path = "common/remove_scratch.rs"]
-mod remove_scratch;
-#[cfg(test)]
 #[path = "common/started_program.rs"]
 mod started_program;
 #[path = "common/this_process_directory.rs"]
@@ -37,12 +34,15 @@ mod trace_files;
 #[cfg(test)]
 #[path = "support/whole_trace_lines.rs"]
 mod whole_trace_lines;
+#[cfg(test)]
+use started_program::test_home::remove_scratch;
 
 /// iroh's own lines in the raw trace file of spec/observability.md decision 7, through the shipped binary.
 #[cfg(test)]
 mod raw_iroh_lines {
     use std::fs;
-    use std::path::{Path, PathBuf};
+    use std::os::unix::process::ExitStatusExt;
+    use std::path::Path;
     use std::process::Stdio;
 
     use estafette::event::{EventName, TraceLineName};
@@ -53,9 +53,8 @@ mod raw_iroh_lines {
     use super::files_under_a_root::{DATA_HOME, beside_the_keeper, binary, create_network};
     use super::fresh_root_for_a_socket::fresh_root_for_a_socket;
     use super::nobody_has_that_name::nobody_has_that_name;
-    use super::remove_scratch::remove_scratch;
     use super::started_program::StartedProgram;
-    use super::started_program::programs_of_a_home::ProgramsOfAHome;
+    use super::started_program::test_home::TestHome;
     use super::trace_files::{announcement_of_one_run, trace_files_of_one_run};
     use super::whole_trace_lines::{wait_for_whole_lines, whole_lines_of_a_run_file};
     use estafette_trace_reader::TraceLine;
@@ -73,10 +72,13 @@ mod raw_iroh_lines {
         "iroh_gossip::net",
     ];
     const TARGET_SEPARATOR: &str = "::";
+    /// The number of the signal that kills a process.
+    const SIGKILL_NUMBER: i32 = 9;
 
-    /// A scratch root for an inbox socket, with a network created in it.
-    fn machine_with_network(test_tag: &str) -> PathBuf {
-        let root = fresh_root_for_a_socket(&format!("{SCRATCH_PREFIX}-{test_tag}")).unwrap();
+    /// A home short enough for an inbox socket, with a network created in it.
+    fn machine_with_network(test_tag: &str) -> TestHome {
+        let root =
+            TestHome::at(fresh_root_for_a_socket(&format!("{SCRATCH_PREFIX}-{test_tag}")).unwrap());
         create_network(&root, NETWORK);
         root
     }
@@ -140,7 +142,6 @@ mod raw_iroh_lines {
                 "{target} is none of the four targets"
             );
         }
-        remove_scratch(&root).unwrap();
     }
 
     /// Whether the whole lines hold at least one line of iroh.
@@ -154,27 +155,29 @@ mod raw_iroh_lines {
     fn observability_decision_7_a_process_killed_after_it_bound_an_endpoint_and_wrote_lines_of_iroh_leaves_in_its_raw_file_only_whole_numbered_lines_its_own_unended_line_and_zero_bytes()
      {
         let root = machine_with_network("killed");
-        let programs = ProgramsOfAHome::default();
         let mut child = StartedProgram::spawned(
             binary(&root)
                 .args(beside_the_keeper("tail", &[]))
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped()),
             "tail",
-            &programs,
+            &root.programs,
         )
         .unwrap();
-        first_lines_within(child.stderr.take().unwrap(), 1, COMMAND_ENDS_WITHIN).unwrap();
+        first_lines_within(child.standard_error.take().unwrap(), 1, COMMAND_ENDS_WITHIN).unwrap();
         let (_events, raw) = trace_files_of_one_run(&root.join(DATA_HOME));
         let waited_for_a_line_of_iroh =
             wait_for_whole_lines(&raw, A_WHOLE_LINE_OF_IROH, hold_a_line_of_iroh);
 
-        assert!(
-            child.try_wait().unwrap().is_none(),
+        child.kill();
+        let exit = child.exit_within(COMMAND_ENDS_WITHIN).unwrap();
+
+        assert_eq!(
+            exit.map(|exit| exit.signal()),
+            Some(Some(SIGKILL_NUMBER)),
             "{}: tail ended by itself before the kill",
             raw.display()
         );
-        drop(child);
 
         if let Err(timeline) = waited_for_a_line_of_iroh {
             panic!("{timeline}");
@@ -184,7 +187,5 @@ mod raw_iroh_lines {
         let consecutive: Vec<u64> = (0..).take(numbers.len()).collect();
         assert_eq!(numbers, consecutive, "{}", raw.display());
         assert!(hold_a_line_of_iroh(&lines), "{}", raw.display());
-        programs.none_left().unwrap();
-        remove_scratch(&root).unwrap();
     }
 }

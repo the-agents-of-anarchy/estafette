@@ -418,7 +418,7 @@ fn does_not_join_by_anything_else_than_a_key_and_says_so_without_what_was_there(
                 home.command_beside_the_keeper("mcp", arguments)
                     .env(KEY_VARIABLE, text),
                 home.root.join("session.stderr"),
-                &home.programs,
+                &home.root.programs,
             );
             session.shake_hands();
             let before_a_join = session.call("peers", &json!({}));

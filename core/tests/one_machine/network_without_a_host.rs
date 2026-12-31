@@ -15,7 +15,7 @@ use crate::member::{Member, internet_sockets_of, ipv4_udp_ports_of};
 use crate::real_keeper::real_keeper;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use crate::scratch_machine::owned_process::OwnedProcess;
-use crate::scratch_machine::started_program::started_by_once_stopped;
+use crate::scratch_machine::started_program::stop;
 use crate::scratch_machine::{Card, KeptFilesPolicy, asking};
 
 /// The name of the member dave.
@@ -444,7 +444,7 @@ fn network_on_one_machine_decision_12_test_send_delivers_to_a_session_of_a_netwo
 /// Suspends the member's process, which goes on holding its card and answers nobody.
 #[track_caller]
 fn suspend(member: &Member) {
-    drop(started_by_once_stopped(member.process_id()).unwrap());
+    stop(member.process_id()).unwrap();
 }
 
 #[test]

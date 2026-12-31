@@ -35,8 +35,7 @@ use process_limits::{
 };
 use rust_sources::rust_sources_beneath;
 use serde_json::{Value, json};
-use started_program::StartedProgram;
-use started_program::programs_of_a_home::ProgramsOfAHome;
+use started_program::{StartedProgram, fail_unless_already_failing};
 #[cfg(target_os = "macos")]
 use telling_ps::{CORE_LIMIT_TOLD_FILE, search_path_to_a_telling_ps};
 use variables_with_another_rule::VARIABLES_WITH_ANOTHER_RULE;
@@ -328,7 +327,7 @@ fn the_server_says_as_whom_4b_the_doctors_tell_that_the_network_of_the_servers_s
         fixture
             .command_beside_the_keeper("mcp")
             .args(["--name", CARD]),
-        &fixture.programs,
+        &fixture.root.programs,
     )
     .unwrap();
     fixture.variables.clear();
@@ -448,7 +447,7 @@ fn a_look_asks_the_system_for_the_session_and_its_own_server_alone_beside_strang
             .args(["-c", STARTS_A_SERVER_AND_WAITS_FOR_IT])
             .arg(Fixture::binary_path())
             .arg(Fixture::keeper_path()),
-        &fixture.programs,
+        &fixture.root.programs,
     )
     .unwrap();
     let runtime = runtime_directory_of(&fixture).unwrap();
@@ -990,7 +989,7 @@ fn a_key_is_handed_in_point_5_what_the_bridge_starts_gets_no_member_key_and_the_
             .args(words);
         bridge
     };
-    let mut harness = live_harness().unwrap();
+    let mut harness = live_harness(&fixture).unwrap();
     let mut watch = GrowthWatch::of_path(&note).unwrap();
     let bridge = bridge_handed_the_key(&["run", &harness.id().to_string()])
         .stdin(Stdio::null())
@@ -1830,20 +1829,20 @@ fn runtime_directory_of(fixture: &Fixture) -> io::Result<PathBuf> {
 /// A program that ends with its standard input, standing in for a harness.
 const STAND_IN_HARNESS: &str = "cat";
 
-/// A program standing in for the harness in no home, alive while its standard input stays open and until it is dropped.
-fn live_harness() -> io::Result<StartedProgram> {
+/// A program standing in for the harness, alive while its standard input stays open and until it is dropped.
+fn live_harness(fixture: &Fixture) -> io::Result<StartedProgram> {
     StartedProgram::spawned(
         Command::new(STAND_IN_HARNESS)
             .stdin(Stdio::piped())
             .stdout(Stdio::null()),
         "the harness",
-        &ProgramsOfAHome::default(),
+        &fixture.root.programs,
     )
 }
 
 /// The output of a bridge serving a harness that stays alive, which must end by itself within the deadline.
 fn output_of_a_bridge_that_must_end_by_itself(fixture: &Fixture) -> io::Result<Output> {
-    let harness = live_harness()?;
+    let harness = live_harness(fixture)?;
     let mut bridge = fixture.started_bridge(
         fixture
             .bridge()
@@ -1852,7 +1851,7 @@ fn output_of_a_bridge_that_must_end_by_itself(fixture: &Fixture) -> io::Result<O
             .stderr(Stdio::piped()),
     )?;
     let mut standard_error = bridge
-        .stderr
+        .standard_error
         .take()
         .ok_or_else(|| io::Error::other("the bridge has no standard error"))?;
     let status = exit_status_of_a_bridge_that_must_end_by_itself(bridge)?;
@@ -1947,7 +1946,7 @@ fn dropped_frame_line_and_the_exit_of_the_bridge_once_its_harness_ends(
     fixture: &Fixture,
     temporary_directory: &Path,
 ) -> io::Result<(String, ExitStatus)> {
-    let harness = live_harness()?;
+    let harness = live_harness(fixture)?;
     let mut bridge = fixture.started_bridge(
         fixture
             .bridge()
@@ -1957,7 +1956,7 @@ fn dropped_frame_line_and_the_exit_of_the_bridge_once_its_harness_ends(
             .stderr(Stdio::piped()),
     )?;
     let standard_error = bridge
-        .stderr
+        .standard_error
         .take()
         .ok_or_else(|| io::Error::other("the bridge has no standard error"))?;
     let lines = lines_forwarded(standard_error);
@@ -1973,7 +1972,7 @@ fn claude_code_plugin_8_the_bridge_ends_with_its_session_where_ps_cannot_be_foun
     let fixture = Fixture::new().unwrap();
     let no_programs = directory_without_programs(&fixture).unwrap();
     let messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
-    let harness = live_harness().unwrap();
+    let harness = live_harness(&fixture).unwrap();
     let mut bridge = fixture
         .started_bridge(
             fixture
@@ -1984,7 +1983,7 @@ fn claude_code_plugin_8_the_bridge_ends_with_its_session_where_ps_cannot_be_foun
                 .stderr(Stdio::piped()),
         )
         .unwrap();
-    let lines = lines_forwarded(bridge.stderr.take().unwrap());
+    let lines = lines_forwarded(bridge.standard_error.take().unwrap());
     let cause = first_line_starting_with(&lines, "cannot run ps").unwrap();
 
     drop(messaging_socket);
@@ -2015,7 +2014,7 @@ fn a_ps_that_fails_without_a_word_is_told_and_not_taken_for_the_end_of_the_sessi
     fs::write(&ps, LISTS_ALL_AND_TELLS_OF_NONE_ALONE).unwrap();
     fs::set_permissions(&ps, fs::Permissions::from_mode(EXECUTABLE_FILE_MODE)).unwrap();
     let _messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
-    let harness = live_harness().unwrap();
+    let harness = live_harness(&fixture).unwrap();
     let mut bridge = fixture
         .started_bridge(
             fixture
@@ -2026,7 +2025,7 @@ fn a_ps_that_fails_without_a_word_is_told_and_not_taken_for_the_end_of_the_sessi
                 .stderr(Stdio::piped()),
         )
         .unwrap();
-    let lines = lines_forwarded(bridge.stderr.take().unwrap());
+    let lines = lines_forwarded(bridge.standard_error.take().unwrap());
 
     let told = first_line_starting_with(&lines, "ps failed");
     bridge.end().unwrap();
@@ -2058,7 +2057,7 @@ fn a_server_of_the_session_with_another_runtime_directory_than_the_bridge_is_tol
                 .stderr(Stdio::piped()),
         )
         .unwrap();
-    let lines = lines_forwarded(bridge.stderr.take().unwrap());
+    let lines = lines_forwarded(bridge.standard_error.take().unwrap());
 
     let socket = elsewhere
         .join(runtime_directory_of(&fixture).unwrap().file_name().unwrap())
@@ -2979,7 +2978,7 @@ impl StandInSession {
                     fixture.root.join(STANDARD_ERROR_OF_THE_SESSION),
                 )?),
             "the stand-in session",
-            &fixture.programs,
+            &fixture.root.programs,
         )?;
         Ok(Self {
             hooks_file: hooks_file.to_owned(),
@@ -3129,13 +3128,15 @@ impl StandInSession {
 
 impl Drop for StandInSession {
     fn drop(&mut self) {
-        let ended = self.process.end();
+        let ended = self.process.end().map_err(|failure| failure.to_string());
         let bridges_ended = self.wait_until_its_bridges_are(&BTreeSet::new());
-        assert!(ended.is_ok() || thread::panicking(), "{ended:?}");
-        assert!(
-            bridges_ended.is_ok() || thread::panicking(),
-            "{bridges_ended:?}"
-        );
+        let failures: Vec<String> = [ended, bridges_ended]
+            .into_iter()
+            .filter_map(Result::err)
+            .collect();
+        if !failures.is_empty() {
+            fail_unless_already_failing(&failures.join("; "));
+        }
     }
 }
 
@@ -8056,7 +8057,7 @@ impl PluginMachine {
         server.envs(self.variables_of(session));
         common::Member::over(
             &mut self.claude_code.running(&server),
-            &self.fixture.programs,
+            &self.fixture.root.programs,
         )
     }
 
@@ -8179,7 +8180,7 @@ fn member_handed_its_network_alone(
 ) -> Result<Member, Box<dyn std::error::Error>> {
     Member::over(
         fixture.program(Fixture::binary_path()).arg("mcp"),
-        &fixture.programs,
+        &fixture.root.programs,
     )
 }
 
@@ -9382,7 +9383,7 @@ fn the_server_says_as_whom_10_a_server_that_does_not_say_whose_it_is_is_no_answe
     let absent = Fixture::new().unwrap();
     answering_as_a_server(&absent, "").unwrap();
     let nobodys_process_id = {
-        let harness = live_harness().unwrap();
+        let harness = live_harness(&absent).unwrap();
         harness.id()
     };
 

@@ -5,15 +5,23 @@ mod bounded_command;
 #[path = "common/close_standard_input.rs"]
 mod close_standard_input;
 #[cfg(test)]
+#[path = "common/fresh_directory.rs"]
+mod fresh_directory;
+#[cfg(test)]
 #[path = "common/over_after_what_it_started.rs"]
 mod over_after_what_it_started;
 #[cfg(test)]
 #[path = "common/started_program.rs"]
 mod started_program;
+#[cfg(test)]
+#[path = "common/this_process_directory.rs"]
+mod this_process_directory;
 
 #[cfg(test)]
 mod a_started_program {
+    use std::fs;
     use std::io;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
@@ -25,8 +33,9 @@ mod a_started_program {
     use super::started_program::listed_processes::{
         ListedProcess, PROCESS_STATUS_PROGRAM, listed_processes,
     };
-    use super::started_program::programs_of_a_home::ProgramsOfAHome;
+    use super::started_program::test_home::TestHome;
     use super::started_program::{StartedProgram, started_by, until_nothing_is_wanting};
+    use super::this_process_directory::fresh_directory_of_this_process_in;
 
     /// What a failure calls the program that a test started.
     const LABEL: &str = "the program";
@@ -35,21 +44,30 @@ mod a_started_program {
     /// How long the program may take to be seen or to end by itself: chosen, not measured, far above each.
     const SEEN_WITHIN: Duration = Duration::from_secs(20);
     const PLANTED_FAILURE: &str = "the look was refused";
+    /// The number of the error by which a directory that is not there is told.
+    const NO_SUCH_DIRECTORY: i32 = 2;
+    /// A home of its own for the programs of one test.
+    fn fresh_home() -> TestHome {
+        TestHome::at(
+            fresh_directory_of_this_process_in(&std::env::temp_dir(), "estafette-started-program")
+                .unwrap(),
+        )
+    }
 
     /// The shell with the script, started in the home, its standard input in the test's hands.
-    fn started(script: &str, home: &ProgramsOfAHome) -> StartedProgram {
+    fn started(script: &str, home: &TestHome) -> StartedProgram {
         StartedProgram::spawned(
             Command::new("sh")
                 .args(["-c", script])
                 .stdin(Stdio::piped()),
             LABEL,
-            home,
+            &home.programs,
         )
         .unwrap()
     }
 
     /// A program that ends with its standard input, and the process id of the one that it had started, which runs until it is killed.
-    fn program_and_what_it_started(home: &ProgramsOfAHome) -> (StartedProgram, u32) {
+    fn program_and_what_it_started(home: &TestHome) -> (StartedProgram, u32) {
         let program = started(&format!("{RUNS_UNTIL_KILLED} & exec cat"), home);
         let left = left_running_by(program.id());
         (program, left)
@@ -57,7 +75,8 @@ mod a_started_program {
 
     #[test]
     fn harness_the_exit_of_a_program_is_over_only_once_what_it_had_started_has_ended() {
-        let (mut program, _left) = program_and_what_it_started(&ProgramsOfAHome::default());
+        let home = fresh_home();
+        let (mut program, _left) = program_and_what_it_started(&home);
 
         assert_over_after_what_it_started(program.id(), || {
             close_standard_input(&mut program);
@@ -81,14 +100,16 @@ mod a_started_program {
 
     #[test]
     fn harness_an_end_fails_naming_what_the_program_had_started_and_what_runs_on() {
-        let (mut program, left) = program_and_what_it_started(&ProgramsOfAHome::default());
+        let home = fresh_home();
+        let (mut program, left) = program_and_what_it_started(&home);
 
         assert_the_end_names_what_runs_on(&mut program, left);
     }
 
     #[test]
     fn harness_a_second_kill_forgets_nothing_of_what_the_first_had_left() {
-        let (mut program, left) = program_and_what_it_started(&ProgramsOfAHome::default());
+        let home = fresh_home();
+        let (mut program, left) = program_and_what_it_started(&home);
 
         program.kill();
         program.kill();
@@ -98,9 +119,10 @@ mod a_started_program {
 
     #[test]
     fn harness_what_a_killed_program_had_started_reads_the_end_of_its_input() {
+        let home = fresh_home();
         let mut program = started(
             &format!("exec 3<&0; cat <&3 & exec {RUNS_UNTIL_KILLED}"),
-            &ProgramsOfAHome::default(),
+            &home,
         );
         let process_id = program.id();
         until_nothing_is_wanting(SEEN_WITHIN, || {
@@ -116,7 +138,8 @@ mod a_started_program {
 
     #[test]
     fn harness_a_kill_whose_look_failed_is_told_at_the_end_and_the_program_is_gone() {
-        let mut program = started("exec cat", &ProgramsOfAHome::default());
+        let home = fresh_home();
+        let mut program = started("exec cat", &home);
         let process_id = program.id();
 
         program.kill_looking_by(|_process_id| Err(io::Error::other(PLANTED_FAILURE)));
@@ -141,7 +164,8 @@ mod a_started_program {
 
     #[test]
     fn harness_a_program_can_start_nothing_between_the_look_and_the_kill() {
-        let mut program = started("exec cat", &ProgramsOfAHome::default());
+        let home = fresh_home();
+        let mut program = started("exec cat", &home);
         let mut stopped_at_the_look = false;
 
         program.kill_looking_by(|process_id| {
@@ -155,11 +179,12 @@ mod a_started_program {
     #[test]
     fn harness_a_program_that_outlives_its_bound_can_start_nothing_before_the_signal_that_ends_it()
     {
-        let mut program = started("exec cat", &ProgramsOfAHome::default());
+        let home = fresh_home();
+        let mut program = started("exec cat", &home);
         let mut stopped_at_the_signal = false;
 
         let exit = program
-            .exit_within_ending_by(RUNS_OUT_AT_ONCE, |process_id| {
+            .exit_within_by(RUNS_OUT_AT_ONCE, started_by, |process_id| {
                 stopped_at_the_signal = is_stopped(process_id);
                 sent_kill_signal(process_id)
             })
@@ -170,17 +195,35 @@ mod a_started_program {
     }
 
     #[test]
-    fn harness_a_home_names_a_program_until_its_end_and_no_longer() {
-        let home = ProgramsOfAHome::default();
+    fn harness_a_home_that_goes_tells_what_its_owner_kept_each_program_left_and_its_own_failed_removal()
+     {
+        let mut home = fresh_home();
+        let path = home.display().to_string();
         let mut program = started("exec cat", &home);
+        fs::remove_dir(&home).unwrap();
+        home.keep_the_failure_of(Err(io::Error::other(PLANTED_FAILURE)));
 
-        let before = home.none_left();
+        let gone = catch_unwind(AssertUnwindSafe(|| drop(home)));
+
         program.end().unwrap();
-
+        let no_such_directory = io::Error::from_raw_os_error(NO_SUCH_DIRECTORY);
         assert_eq!(
-            before.unwrap_err().to_string(),
-            format!("the home goes before what was started in it has ended: {LABEL}")
+            *gone.unwrap_err().downcast::<String>().unwrap(),
+            format!(
+                "{PLANTED_FAILURE}; {path}: the home goes before what was started in it has ended: {LABEL}; {path}: {no_such_directory}"
+            )
         );
-        home.none_left().unwrap();
+    }
+
+    #[test]
+    fn harness_a_home_goes_whole_and_says_nothing_once_each_of_its_programs_has_ended() {
+        let home = fresh_home();
+        let path = home.to_path_buf();
+        fs::write(home.join("a file"), "").unwrap();
+        started("exec cat", &home).end().unwrap();
+
+        drop(home);
+
+        assert!(!path.exists());
     }
 }

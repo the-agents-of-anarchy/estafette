@@ -191,7 +191,7 @@ impl StartedAtOnce {
     /// Whether the host printed its address line, which it does once its files stand, and did not end before.
     #[track_caller]
     fn printed_its_address_line(&mut self) -> bool {
-        let printed = self.process.child_mut().stdout.take().unwrap();
+        let printed = self.process.child_mut().standard_output.take().unwrap();
         !first_lines_within(printed, 1, ADDRESS_LINE_WITHIN)
             .unwrap()
             .is_empty()

@@ -29,9 +29,6 @@ mod nobody_has_that_name;
 #[path = "common/real_keeper.rs"]
 mod real_keeper;
 #[cfg(test)]
-#[path = "common/remove_scratch.rs"]
-mod remove_scratch;
-#[cfg(test)]
 #[path = "common/started_program.rs"]
 mod started_program;
 #[path = "common/this_process_directory.rs"]
@@ -43,6 +40,8 @@ mod trace_files;
 #[cfg(test)]
 #[path = "support/whole_trace_lines.rs"]
 mod whole_trace_lines;
+#[cfg(test)]
+use started_program::test_home::remove_scratch;
 
 /// The trace seam of spec/observability.md, decisions 3, 4, 5 and 12, through the shipped binary.
 #[cfg(test)]
@@ -65,9 +64,8 @@ mod observability {
     use super::fresh_root_for_a_socket::fresh_root_for_a_socket;
     use super::mcp_session::Session;
     use super::nobody_has_that_name::nobody_has_that_name;
-    use super::remove_scratch::remove_scratch;
     use super::started_program::StartedProgram;
-    use super::started_program::programs_of_a_home::ProgramsOfAHome;
+    use super::started_program::test_home::TestHome;
     use super::trace_files::{
         EVENTS_SUFFIX, RAW_SUFFIX, announcement_of_one_run, trace_files_of_one_run,
         traces_directory,
@@ -140,9 +138,10 @@ mod observability {
         "\"},\"instructions\":\"estafette carries text messages and files between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, choose one that says what you do, and add `new: true`.\\n\\nA message arrives only while both of you are here, and nothing waits for one who is away. `delivered` means that the member's estafette has it, not that it was read; what was not delivered, nobody has kept but you. A file that you send with `send_file` arrives as a file and stands in no conversation.\\n\\nUnless messages appear to you by themselves, read `inbox` whenever you pause.\"}}\n"
     );
 
-    /// A scratch root for an inbox socket, with a network created in it.
-    fn machine_with_network(test_tag: &str) -> PathBuf {
-        let root = fresh_root_for_a_socket(&format!("{SCRATCH_PREFIX}-{test_tag}")).unwrap();
+    /// A home short enough for an inbox socket, with a network created in it.
+    fn machine_with_network(test_tag: &str) -> TestHome {
+        let root =
+            TestHome::at(fresh_root_for_a_socket(&format!("{SCRATCH_PREFIX}-{test_tag}")).unwrap());
         create_network(&root, NETWORK);
         root
     }
@@ -153,26 +152,26 @@ mod observability {
     }
 
     /// The server beside the keeper with the words, its three streams in this test's hands.
-    fn started_server(root: &Path, words: &[&str], home: &ProgramsOfAHome) -> StartedProgram {
+    fn started_server(home: &TestHome, words: &[&str]) -> StartedProgram {
         StartedProgram::spawned(
-            binary(root)
+            binary(home)
                 .args(beside_the_keeper("mcp", words))
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped()),
             "the server",
-            home,
+            &home.programs,
         )
         .unwrap()
     }
 
     /// The first line that a server with the words answers a handshake with, its exit once its input has closed, and what it wrote to standard error.
-    fn answer_and_end_of_a_server(root: &Path, words: &[&str]) -> (String, ExitStatus, String) {
-        let mut server = started_server(root, words, &ProgramsOfAHome::default());
+    fn answer_and_end_of_a_server(home: &TestHome, words: &[&str]) -> (String, ExitStatus, String) {
+        let mut server = started_server(home, words);
         server.write_all(INITIALIZE_REQUEST.as_bytes()).unwrap();
-        let answers = server.stdout.take().unwrap();
+        let answers = server.standard_output.take().unwrap();
         let answered = first_lines_within(answers, 1, COMMAND_ENDS_WITHIN).unwrap();
-        let mut standard_error = server.stderr.take().unwrap();
+        let mut standard_error = server.standard_error.take().unwrap();
         close_standard_input(&mut server);
         let exit = server.exit_within(COMMAND_ENDS_WITHIN).unwrap().unwrap();
         let mut told = String::new();
@@ -219,7 +218,6 @@ mod observability {
                 announcement_of_one_run(&root.join(DATA_HOME))
             )
         );
-        remove_scratch(&root).unwrap();
     }
 
     #[test]
@@ -255,7 +253,6 @@ mod observability {
         );
         assert_eq!(mode_of(&events), SPEC_FILE_MODE);
         assert_eq!(mode_of(&raw), SPEC_FILE_MODE);
-        remove_scratch(&root).unwrap();
     }
 
     #[test]
@@ -279,7 +276,6 @@ mod observability {
                 SPEC_DIRECTORY_MODE,
                 "umask {umask}"
             );
-            remove_scratch(&root).unwrap();
         }
     }
 
@@ -334,7 +330,6 @@ mod observability {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(runtime_entries, Vec::<std::ffi::OsString>::new());
-        remove_scratch(&root).unwrap();
     }
 
     #[test]
@@ -370,7 +365,6 @@ mod observability {
             events.to_str().unwrap().contains(&format!("-{run}-")),
             "{events:?} {run}"
         );
-        remove_scratch(&root).unwrap();
     }
 
     #[test]
@@ -402,7 +396,6 @@ mod observability {
             panic!("one claim: {lines:?}");
         };
         assert_eq!(claimed.value("card"), Some(&json!(SPEC_OPERATOR_CARD)));
-        remove_scratch(&root).unwrap();
     }
 
     #[test]
@@ -477,7 +470,6 @@ mod observability {
             );
             assert_eq!(line.value("v"), Some(&json!(SPEC_FORMAT_VERSION)));
         }
-        remove_scratch(&root).unwrap();
     }
 
     #[test]
@@ -498,7 +490,6 @@ mod observability {
         assert_eq!(response, BASE_INITIALIZE_RESPONSE);
         assert_eq!(told, "");
         assert!(!traces_directory(&root.join(DATA_HOME)).exists());
-        remove_scratch(&root).unwrap();
     }
 
     #[test]
@@ -521,7 +512,6 @@ mod observability {
             nobody_has_that_name()
         );
         assert!(!traces_directory(&root.join(DATA_HOME)).exists());
-        remove_scratch(&root).unwrap();
     }
 
     #[test]
@@ -547,13 +537,14 @@ mod observability {
             !root.join(RUNTIME_DIRECTORY).exists(),
             "the runtime base directory exists after the refusal"
         );
-        remove_scratch(&root).unwrap();
     }
 
     #[test]
     fn observability_decision_3_a_trace_that_cannot_start_refuses_before_any_base_directory_the_trace_does_not_need()
      {
-        let root = fresh_root_for_a_socket(&format!("{SCRATCH_PREFIX}-refused-first")).unwrap();
+        let root = TestHome::at(
+            fresh_root_for_a_socket(&format!("{SCRATCH_PREFIX}-refused-first")).unwrap(),
+        );
         let traces = traces_directory(&root.join(DATA_HOME));
         fs::create_dir_all(traces.parent().unwrap()).unwrap();
         fs::set_permissions(
@@ -579,7 +570,6 @@ mod observability {
             !root.join(RUNTIME_DIRECTORY).exists(),
             "the runtime base directory exists after the refusal"
         );
-        remove_scratch(&root).unwrap();
     }
 
     #[test]
@@ -607,14 +597,11 @@ mod observability {
         assert!(events.exists() && raw.exists());
         assert!(untraced.status.success(), "{untraced:?}");
         assert!(!traces_directory(&untraced_root.join(DATA_HOME)).exists());
-        remove_scratch(&traced_root).unwrap();
-        remove_scratch(&untraced_root).unwrap();
     }
 
     #[test]
     fn observability_decision_1_no_configuration_field_switches_the_trace() {
         let root = machine_with_network("configuration-field");
-        let programs = ProgramsOfAHome::default();
         let configuration = root
             .join(CONFIG_HOME)
             .join(NETWORKS_UNDER_CONFIG_HOME)
@@ -629,7 +616,7 @@ mod observability {
         let mut session = Session::start(
             binary(&root).args(beside_the_keeper("mcp", &[NO_DEBUG])),
             root.join("session.stderr"),
-            &programs,
+            &root.programs,
         );
         session.shake_hands();
         let told = session.call("join", &json!({"name": "anna"}));
@@ -643,8 +630,6 @@ mod observability {
                 .contains("at line 1, column 1: a key it does not know"),
             "{told}"
         );
-        programs.none_left().unwrap();
-        remove_scratch(&root).unwrap();
     }
 
     #[test]
@@ -656,7 +641,6 @@ mod observability {
         assert_eq!(exit.code(), Some(0));
         assert_eq!(response, BASE_INITIALIZE_RESPONSE);
         assert_eq!(told, announcement_of_one_run(&root.join(DATA_HOME)));
-        remove_scratch(&root).unwrap();
     }
 
     #[test]
@@ -687,7 +671,6 @@ mod observability {
         assert_eq!(first.node, second.node);
         assert!(first.node.is_some(), "{first:?}");
         assert_ne!(first.run, second.run);
-        remove_scratch(&root).unwrap();
     }
 
     const A_WHOLE_NUMBERED_LINE: &str = "whole numbered line";
@@ -701,7 +684,7 @@ mod observability {
     fn observability_decision_12_a_killed_process_leaves_in_its_trace_files_only_its_whole_numbered_lines_its_own_unended_line_and_zero_bytes()
      {
         let root = machine_with_network("killed");
-        let mut child = started_server(&root, &[], &ProgramsOfAHome::default());
+        let mut child = started_server(&root, &[]);
         let mut requests = format!("{INITIALIZE_REQUEST}{INITIALIZED_NOTIFICATION}");
         for id in FIRST_TOOL_CALL_ID..FIRST_TOOL_CALL_ID + KILLED_AFTER_ANSWERS {
             writeln!(
@@ -712,7 +695,7 @@ mod observability {
         }
         child.write_all(requests.as_bytes()).unwrap();
         let answered = first_lines_within(
-            child.stdout.take().unwrap(),
+            child.standard_output.take().unwrap(),
             KILLED_AFTER_ANSWERS + 1,
             COMMAND_ENDS_WITHIN,
         );
@@ -746,7 +729,6 @@ mod observability {
             .map(|line| line.event)
             .collect();
         assert_eq!(raw_events, [TraceLineName::RawFileOpened.as_str()]);
-        remove_scratch(&root).unwrap();
     }
 
     #[test]
@@ -770,6 +752,5 @@ mod observability {
             events_written.ends_with(&LAST_EVENTS_OF_A_FAILED_COMMAND),
             "the last event of the stopped process is not the last line of its events file: {lines:?}"
         );
-        remove_scratch(&root).unwrap();
     }
 }

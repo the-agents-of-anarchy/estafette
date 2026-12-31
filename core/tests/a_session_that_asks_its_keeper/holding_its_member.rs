@@ -237,7 +237,7 @@ fn leaves_its_name_free_within_a_second_of_its_close_though_it_waits_longer_to_d
         close_standard_input(&mut anna.child);
     });
 
-    assert!(anna.child.try_wait().unwrap().is_none(), "it had ended");
+    assert!(still_runs(&anna.child).unwrap(), "it had ended");
 }
 
 /// The home, in whose network a host is named, with a session there whose UDP port another process holds as long as the value lives, and that port.
@@ -272,7 +272,7 @@ fn leaves_its_name_free_within_a_second_of_a_join_that_did_not_come_about() {
         "{refused}"
     );
     home.assert_soon_free("anna");
-    assert!(anna.child.try_wait().unwrap().is_none(), "it had ended");
+    assert!(still_runs(&anna.child).unwrap(), "it had ended");
 }
 
 /// A host that no process runs.

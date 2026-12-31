@@ -138,7 +138,7 @@ fn that_never_joined_says_nothing_at_its_end_which_the_closed_connection_tells()
                 .args(arguments)
                 .env(SESSION_VARIABLE, mark),
             home.root.join("unjoined.stderr"),
-            &home.programs,
+            &home.root.programs,
         );
         session.shake_hands();
         let mut client = home.follower_of(&session);
@@ -738,7 +738,7 @@ fn names_in_a_message_the_name_it_asked_for_and_not_the_one_the_others_know_it_b
         home.command_beside_the_keeper("mcp", &[NO_DEBUG])
             .env(Variable::MemberKey.name(), key_of_ben),
         home.root.join("namesake.stderr"),
-        &home.programs,
+        &home.root.programs,
     );
     namesake.shake_hands();
     let joined = namesake.call("join", &json!({"name": "anna"}));

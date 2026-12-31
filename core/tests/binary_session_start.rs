@@ -59,9 +59,6 @@ mod port_for_one_test;
 #[path = "common/real_keeper.rs"]
 mod real_keeper;
 #[cfg(test)]
-#[path = "common/remove_scratch.rs"]
-mod remove_scratch;
-#[cfg(test)]
 #[path = "common/runtime_directory.rs"]
 mod runtime_directory;
 #[cfg(test)]
@@ -100,7 +97,6 @@ mod a_session_that_names_no_network {
     use std::fs::{self, File, Permissions};
     use std::net::{Ipv4Addr, UdpSocket};
     use std::os::unix::fs::PermissionsExt;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
 
@@ -117,8 +113,7 @@ mod a_session_that_names_no_network {
     use super::over_after_what_it_started::{RUNS_UNTIL_KILLED, assert_over_after_what_it_started};
     use super::port_for_one_test::port_for_one_test;
     use super::real_keeper::real_keeper;
-    use super::remove_scratch::remove_scratch;
-    use super::started_program::programs_of_a_home::ProgramsOfAHome;
+    use super::started_program::test_home::TestHome;
     use super::usual_line::told_beside_the_usual_line;
     use super::variables_read_once::VARIABLES_READ_ONCE;
     use estafette::invite::render_host_line;
@@ -200,11 +195,9 @@ mod a_session_that_names_no_network {
 
     /// The home of a person who may never have run estafette, with the variables beside it in the environment of every command there and the directories its user may not write in, removed when dropped.
     struct Home {
-        root: PathBuf,
+        root: TestHome,
         variables: Vec<(&'static str, String)>,
         unwritable: Vec<PathBuf>,
-        /// The programs that the test started here and holds.
-        programs: ProgramsOfAHome,
     }
 
     impl Drop for Home {
@@ -215,13 +208,6 @@ mod a_session_that_names_no_network {
                     Permissions::from_mode(PRIVATE_DIRECTORY_MODE),
                 ));
             }
-            let none_left = self.programs.none_left();
-            let removed = remove_scratch(&self.root);
-            assert!(
-                none_left.is_ok() || std::thread::panicking(),
-                "{none_left:?}"
-            );
-            assert!(removed.is_ok() || std::thread::panicking(), "{removed:?}");
         }
     }
 
@@ -234,27 +220,10 @@ mod a_session_that_names_no_network {
                 &["-c", &format!("{RUNS_UNTIL_KILLED} & exec cat")],
             ),
             home.root.join("leaving.stderr"),
-            &home.programs,
+            &home.root.programs,
         );
 
         assert_over_after_what_it_started(session.child.id(), || drop(session));
-    }
-
-    #[test]
-    fn harness_a_home_that_goes_before_a_session_started_in_it_fails_naming_that_session() {
-        let home = Home::empty("goes-early");
-        let session = Session::start(
-            &mut home.command_of(Path::new("/bin/cat"), &[]),
-            home.root.join("anna.stderr"),
-            &home.programs,
-        );
-
-        let dropped = catch_unwind(AssertUnwindSafe(|| drop(home)));
-
-        let failure = dropped.unwrap_err();
-        let told = failure.downcast_ref::<String>().unwrap();
-        assert!(told.contains("has ended: anna"), "{told}");
-        drop(session);
     }
 
     /// The cause that the session tells its agent at a join as `unreachable`, before the sentence that says what ends it, and nobody on standard error.
@@ -278,10 +247,9 @@ mod a_session_that_names_no_network {
         fn empty(tag: &str) -> Self {
             let root = fresh_root_for_a_socket(&format!("{SCRATCH_PREFIX}-{tag}")).unwrap();
             Self {
-                root,
+                root: TestHome::at(root),
                 variables: Vec::new(),
                 unwritable: Vec::new(),
-                programs: ProgramsOfAHome::default(),
             }
         }
 
@@ -403,7 +371,7 @@ mod a_session_that_names_no_network {
 
         /// Every path under this home, in order.
         fn paths(&self) -> Vec<PathBuf> {
-            let mut unread = vec![self.root.clone()];
+            let mut unread = vec![self.root.to_path_buf()];
             let mut paths = Vec::new();
             while let Some(directory) = unread.pop() {
                 for entry in fs::read_dir(directory).unwrap() {
@@ -457,7 +425,7 @@ mod a_session_that_names_no_network {
             Session::start(
                 &mut self.command_beside_the_keeper("mcp", &[&[NO_DEBUG], arguments].concat()),
                 self.root.join(format!("{label}.stderr")),
-                &self.programs,
+                &self.root.programs,
             )
         }
 
@@ -466,7 +434,7 @@ mod a_session_that_names_no_network {
             Session::start(
                 self.command(&["mcp", NO_DEBUG]).args(arguments),
                 self.root.join(format!("{label}.stderr")),
-                &self.programs,
+                &self.root.programs,
             )
         }
     }

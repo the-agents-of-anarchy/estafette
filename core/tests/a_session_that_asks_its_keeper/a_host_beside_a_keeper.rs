@@ -102,7 +102,7 @@ impl Home {
         Session::start(
             &mut self.host_command(trace_option),
             self.root.join("host.stderr"),
-            &self.programs,
+            &self.root.programs,
         )
     }
 

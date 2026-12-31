@@ -53,9 +53,6 @@ mod port_for_one_test;
 #[path = "common/real_keeper.rs"]
 mod real_keeper;
 #[cfg(test)]
-#[path = "common/remove_scratch.rs"]
-mod remove_scratch;
-#[cfg(test)]
 #[path = "common/runtime_directory.rs"]
 mod runtime_directory;
 #[cfg(test)]
@@ -76,6 +73,9 @@ mod session_meeting;
 #[cfg(test)]
 #[path = "common/started_program.rs"]
 mod started_program;
+#[cfg(test)]
+#[path = "common/still_runs.rs"]
+mod still_runs;
 #[cfg(test)]
 #[path = "common/this_process_directory.rs"]
 mod this_process_directory;
@@ -128,11 +128,11 @@ mod a_session_that_asks_its_keeper {
     use super::member_options::{CARD_OPTION, NAME_OPTION};
     use super::name_in_use::NAME_IN_USE;
     use super::real_keeper::real_keeper;
-    use super::remove_scratch::remove_scratch;
     use super::rust_sources::rust_sources_beneath;
     use super::started_program::StartedProgram;
     use super::started_program::listed_processes::{PROCESS_STATUS_PROGRAM, listed_processes};
-    use super::started_program::programs_of_a_home::ProgramsOfAHome;
+    use super::started_program::test_home::TestHome;
+    use super::still_runs::still_runs;
     use super::usual_line::told_beside_the_usual_line;
 
     #[cfg(feature = "relay")]
@@ -289,12 +289,10 @@ mod a_session_that_asks_its_keeper {
 
     /// The home of a person on a machine of its own, with that of the keeper apart from it, removed when dropped.
     struct Home {
-        root: PathBuf,
+        root: TestHome,
         variables: Vec<(&'static str, String)>,
         closed: Vec<PathBuf>,
         process_status_program: &'static str,
-        /// The programs that the test started here and holds.
-        programs: ProgramsOfAHome,
     }
 
     impl Drop for Home {
@@ -306,14 +304,7 @@ mod a_session_that_asks_its_keeper {
                     Permissions::from_mode(PRIVATE_DIRECTORY_MODE),
                 ));
             }
-            let none_left = self.programs.none_left();
-            let removed = remove_scratch(&self.root);
-            assert!(
-                none_left.is_ok() || std::thread::panicking(),
-                "{none_left:?}"
-            );
-            assert!(removed.is_ok() || std::thread::panicking(), "{removed:?}");
-            assert!(ended.is_ok() || std::thread::panicking(), "{ended:?}");
+            self.root.keep_the_failure_of(ended);
         }
     }
 
@@ -322,11 +313,10 @@ mod a_session_that_asks_its_keeper {
         fn empty(tag: &str) -> Self {
             let root = fresh_root_for_a_socket(&format!("sk-{tag}")).unwrap();
             let home = Self {
-                root,
+                root: TestHome::at(root),
                 variables: Vec::new(),
                 closed: Vec::new(),
                 process_status_program: PROCESS_STATUS_PROGRAM,
-                programs: ProgramsOfAHome::default(),
             };
             fs::create_dir_all(home.of_the_keeper().join(STAND_IN_RUNS)).unwrap();
             home
@@ -495,7 +485,7 @@ mod a_session_that_asks_its_keeper {
             let mut session = Session::start(
                 &mut command,
                 self.root.join(format!("{label}.stderr")),
-                &self.programs,
+                &self.root.programs,
             );
             session.shake_hands();
             session
@@ -529,7 +519,7 @@ mod a_session_that_asks_its_keeper {
 
         /// Requires that no network was made or joined, neither in this home nor at the keeper.
         fn assert_no_network_was_made(&self) {
-            for home in [&self.root, &self.of_the_keeper()] {
+            for home in [&*self.root, self.of_the_keeper().as_path()] {
                 assert!(!home.join(NETWORKS_FROM_HOME).exists());
             }
         }

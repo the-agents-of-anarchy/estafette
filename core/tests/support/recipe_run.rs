@@ -1,7 +1,8 @@
 use std::io;
 use std::process::Output;
 
-use super::{KeptAs, KeptSecrets, fail_unless_panicking};
+use super::started_program::fail_unless_already_failing;
+use super::{KeptAs, KeptSecrets};
 
 /// Why a recipe run did not succeed: it ran and exited in failure, or it could not run.
 pub enum RecipeFailure<'ran> {
@@ -64,6 +65,6 @@ pub fn fail_unless_succeeded(
     secrets: Option<&KeptSecrets>,
 ) {
     if let Err(failure) = succeeded(ran) {
-        fail_unless_panicking(&format!("{left_undone}: {}", failure.printed(secrets)));
+        fail_unless_already_failing(&format!("{left_undone}: {}", failure.printed(secrets)));
     }
 }

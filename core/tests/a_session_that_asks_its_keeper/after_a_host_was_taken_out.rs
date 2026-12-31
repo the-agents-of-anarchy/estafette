@@ -18,10 +18,10 @@ const RELAY_MOVED_TO: &str = "https://relay-moved.estafette.invalid/";
 
 /// A session that knows a host which was taken out at its keeper after the network's text or an invitation named it, beside another host that tells it whatever the test wants told.
 struct SessionThatKnowsTheHost {
-    home: Home,
     anna: Session,
     beside_anna: Host,
     taken_out: SecretKey,
+    home: Home,
 }
 
 /// Whence the session knows the host.
@@ -61,10 +61,10 @@ impl SessionThatKnowsTheHost {
         let beside_anna = home
             .host_beside_the_one_at(INVITED_NETWORK, EndpointAddr::from_parts(id, [at_its_port]));
         Self {
-            home,
             anna,
             beside_anna,
             taken_out,
+            home,
         }
     }
 

@@ -38,6 +38,9 @@ mod runtime_directory;
 #[cfg(test)]
 #[path = "common/started_program.rs"]
 mod started_program;
+#[cfg(test)]
+#[path = "common/still_runs.rs"]
+mod still_runs;
 #[path = "common/telling_ps.rs"]
 mod telling_ps;
 use runtime_directory::runtime_directory_beneath;
@@ -50,8 +53,6 @@ mod member_events;
 #[cfg(test)]
 #[path = "support/node_start.rs"]
 mod node_start;
-#[path = "common/remove_scratch.rs"]
-mod remove_scratch;
 #[path = "common/since_every_frame.rs"]
 mod since_every_frame;
 #[cfg(test)]
@@ -82,7 +83,8 @@ use process_limits::{
 use serde_json::json;
 use since_every_frame::SPEC_SINCE_EVERY_FRAME;
 use started_program::StartedProgram;
-use started_program::programs_of_a_home::ProgramsOfAHome;
+use started_program::test_home::{TestHome, remove_scratch};
+use still_runs::still_runs;
 use telling_ps::{CORE_LIMIT_TOLD_FILE, search_path_to_a_telling_ps};
 
 const SCRATCH_PREFIX: &str = "estafette-binary-observer";
@@ -155,33 +157,6 @@ fn short_scratch_root(test_name: &str) -> io::Result<PathBuf> {
     fresh_root_for_a_socket::fresh_root_for_a_socket(&format!("eo-{test_name}"))
 }
 
-/// A scratch root removed on every way out of the scope that holds it, a removal that fails failing the test unless it is already failing, and then reported on standard error.
-struct ScratchRemovedOnDrop {
-    path: PathBuf,
-    /// The programs that the test started here and holds.
-    programs: ProgramsOfAHome,
-}
-
-impl ScratchRemovedOnDrop {
-    fn of(path: PathBuf) -> Self {
-        Self {
-            path,
-            programs: ProgramsOfAHome::default(),
-        }
-    }
-}
-
-impl Drop for ScratchRemovedOnDrop {
-    fn drop(&mut self) {
-        let none_left = self.programs.none_left();
-        if let Err(failure) = remove_scratch::remove_scratch(&self.path).and(none_left) {
-            let report = format!("scratch not removed: {failure}");
-            assert!(std::thread::panicking(), "{report}");
-            drop(writeln!(io::stderr(), "{report}"));
-        }
-    }
-}
-
 /// Sends the signal to the process, failing with an error naming the signal and the process id when `kill` does not succeed.
 fn signal_process(signal: &str, process_id: u32) -> io::Result<()> {
     let sent = Command::new(SIGNAL_COMMAND)
@@ -244,8 +219,8 @@ fn require_default_run_adds_the_announcement_alone(
 
 /// Compares the command run with the debug flag off against the default run on one fresh network (spec/observability.md decision 3).
 fn compare_no_debug_with_the_default_run(test_name: &str, arguments: &[String]) -> io::Result<()> {
-    let scratch = ScratchRemovedOnDrop::of(short_scratch_root(test_name)?);
-    let root = scratch.path.as_path();
+    let scratch = TestHome::at(short_scratch_root(test_name)?);
+    let root: &Path = &scratch;
     create_network(root, NETWORK);
 
     let without_trace = run_with_no_debug_writing_no_trace(root, arguments)?;
@@ -306,7 +281,7 @@ fn binary_show_peers_on_a_network_without_members_prints_nothing_and_exits_zero_
 
 #[test]
 fn binary_tail_runs_until_interrupted_then_exits_zero_of_spec_3_13() {
-    let root = common::scratch_root(SCRATCH_PREFIX, "tail_interrupted").unwrap();
+    let root = TestHome::at(common::scratch_root(SCRATCH_PREFIX, "tail_interrupted").unwrap());
     create_network(&root, NETWORK);
     let mut tail = StartedProgram::spawned(
         binary(&root)
@@ -314,14 +289,14 @@ fn binary_tail_runs_until_interrupted_then_exits_zero_of_spec_3_13() {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped()),
         "tail",
-        &ProgramsOfAHome::default(),
+        &root.programs,
     )
     .unwrap();
-    let mut errors = BufReader::new(tail.stderr.take().unwrap());
-    let mut output = tail.stdout.take().unwrap();
+    let mut errors = BufReader::new(tail.standard_error.take().unwrap());
+    let mut output = tail.standard_output.take().unwrap();
 
     wait_for_the_node_start_snapshot(&root, &mut errors).unwrap();
-    assert!(tail.try_wait().unwrap().is_none());
+    assert!(still_runs(&tail).unwrap(), "tail ended by itself");
     tail.asked_to_end_by(|process_id, _input| {
         signal_process(INTERRUPT_SIGNAL_FLAG, process_id).unwrap();
     });
@@ -396,8 +371,8 @@ fn status_after_sigint(
     arguments: &[&str],
     node_runs: fn(&Path, &mut dyn BufRead) -> io::Result<()>,
 ) -> io::Result<Option<ExitStatus>> {
-    let scratch = ScratchRemovedOnDrop::of(short_scratch_root(test_name)?);
-    let root = scratch.path.as_path();
+    let scratch = TestHome::at(short_scratch_root(test_name)?);
+    let root: &Path = &scratch;
     let mut command = StartedProgram::spawned(
         binary(root)
             .args(arguments)
@@ -412,19 +387,13 @@ fn status_after_sigint(
     )?;
     let mut errors = BufReader::new(
         command
-            .stderr
+            .standard_error
             .take()
             .ok_or_else(|| io::Error::other("the command's standard error is not piped"))?,
     );
     node_runs(root, &mut errors)?;
-    if let Some(ended_first) = command.try_wait()? {
-        return Ok(Some(ended_first));
-    }
-    let mut sent = Ok(());
-    command.asked_to_end_by(|process_id, _input| {
-        sent = signal_process(INTERRUPT_SIGNAL_FLAG, process_id);
-    });
-    sent?;
+    command
+        .asked_to_end_by(|process_id, _input| signal_process(INTERRUPT_SIGNAL_FLAG, process_id))?;
     let ended = command.exit_within(INTERRUPTED_COMMAND_ENDS_WITHIN)?;
     drop(errors);
     Ok(ended)
@@ -464,12 +433,12 @@ fn binary_doctor_interrupted_by_sigint_ends_at_once_by_that_signal_of_spec_3_13(
 
 #[test]
 fn binary_doctor_whose_report_cannot_be_written_says_so_and_ends_as_a_failure_of_spec_3_13() {
-    let scratch = ScratchRemovedOnDrop::of(short_scratch_root("doctor_unwritten").unwrap());
-    create_network(&scratch.path, NETWORK);
+    let scratch = TestHome::at(short_scratch_root("doctor_unwritten").unwrap());
+    create_network(&scratch, NETWORK);
     let (closed_reader, standard_output) = io::pipe().unwrap();
     drop(closed_reader);
 
-    let doctor = binary(&scratch.path)
+    let doctor = binary(&scratch)
         .args(beside_the_keeper("doctor", &[NO_DEBUG]))
         .stdin(Stdio::null())
         .stdout(standard_output)
@@ -516,8 +485,8 @@ fn connect_once_listening(socket: &Path, within: Duration) -> io::Result<UnixStr
 
 #[test]
 fn binary_mcp_inbox_socket_accepts_a_client_before_any_card_is_claimed_of_spec_3_11() {
-    let scratch = ScratchRemovedOnDrop::of(short_scratch_root("mcp_inbox_before_join").unwrap());
-    let root = scratch.path.as_path();
+    let scratch = TestHome::at(short_scratch_root("mcp_inbox_before_join").unwrap());
+    let root: &Path = &scratch;
     create_network(root, NETWORK);
     let mut server = StartedProgram::spawned(
         binary(root)
@@ -529,7 +498,7 @@ fn binary_mcp_inbox_socket_accepts_a_client_before_any_card_is_claimed_of_spec_3
         &scratch.programs,
     )
     .unwrap();
-    let mut errors = BufReader::new(server.stderr.take().unwrap());
+    let mut errors = BufReader::new(server.standard_error.take().unwrap());
     let socket = inbox_socket_of(root, server.id());
 
     read_the_announcement(root, &mut errors).unwrap();
@@ -567,8 +536,8 @@ fn directory_holding_ps(root: &Path, name: &str, script: &str, mode: u32) -> io:
 
 #[test]
 fn binary_mcp_starts_where_a_killed_session_left_its_socket_and_the_process_table_does_not_tell() {
-    let scratch = ScratchRemovedOnDrop::of(short_scratch_root("mcp_no_ps").unwrap());
-    let root = scratch.path.as_path();
+    let scratch = TestHome::at(short_scratch_root("mcp_no_ps").unwrap());
+    let root: &Path = &scratch;
     create_network(root, NETWORK);
     let empty = root.join("empty");
     std::fs::create_dir(&empty).unwrap();
@@ -620,8 +589,8 @@ fn told_by_what_mcp_starts(
     told_file: &str,
     started: impl FnOnce(&Command) -> Command,
 ) -> io::Result<String> {
-    let scratch = ScratchRemovedOnDrop::of(short_scratch_root(test_name)?);
-    let root = scratch.path.as_path();
+    let scratch = TestHome::at(short_scratch_root(test_name)?);
+    let root: &Path = &scratch;
     create_network(root, NETWORK);
     let search_path = search_path_to_ps(root)?;
     drop(UnixListener::bind(inbox_socket_of(
@@ -759,8 +728,8 @@ fn binary_a_limit_of_open_files_the_system_will_not_tell_or_set_ends_no_command_
 
 #[test]
 fn binary_mcp_leaves_a_listening_socket_of_a_process_its_table_does_not_hold() {
-    let scratch = ScratchRemovedOnDrop::of(short_scratch_root("mcp_neighbor").unwrap());
-    let root = scratch.path.as_path();
+    let scratch = TestHome::at(short_scratch_root("mcp_neighbor").unwrap());
+    let root: &Path = &scratch;
     create_network(root, NETWORK);
     let neighbor = inbox_socket_of(root, PROCESS_ID_NOBODY_HAS);
     let _listening = UnixListener::bind(&neighbor).unwrap();
@@ -777,8 +746,8 @@ fn binary_mcp_leaves_a_listening_socket_of_a_process_its_table_does_not_hold() {
 
 #[test]
 fn binary_mcp_takes_no_place_of_a_session_listening_under_its_socket_name_and_tells_its_agent() {
-    let scratch = ScratchRemovedOnDrop::of(short_scratch_root("mcp_twin").unwrap());
-    let root = scratch.path.as_path();
+    let scratch = TestHome::at(short_scratch_root("mcp_twin").unwrap());
+    let root: &Path = &scratch;
     create_network(root, NETWORK);
     let mut waiting = program_under(root, "sh");
     waiting

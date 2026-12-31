@@ -86,7 +86,7 @@ impl McpServer {
             next_request_id: 1,
             events,
         };
-        let output = BufReader::new(server.process.child_mut().stdout.take().unwrap());
+        let output = BufReader::new(server.process.child_mut().standard_output.take().unwrap());
         std::thread::spawn(move || {
             for line in output.lines().map_while(Result::ok) {
                 if let Ok(message) = serde_json::from_str(&line)
@@ -326,7 +326,8 @@ mod tests {
     };
     use crate::member_events::MemberEvents;
     use crate::scratch_machine::owned_process::{
-        EndMarks, OwnedProcess, STAND_IN_ENDED_WITHIN, require_stand_in_ended_within,
+        EndMarks, OwnedProcess, STAND_IN_ENDED_WITHIN, home_of_a_stand_in,
+        require_stand_in_ended_within,
     };
 
     /// A command that runs until it is ended, reading nothing and printing nothing.
@@ -338,13 +339,14 @@ mod tests {
     fn harness_a_server_whose_handshake_fails_before_it_starts_is_ended_before_the_failure_reaches_its_machine()
      {
         let (only_the_stand_in_writes, stand_in_end) = io::pipe().unwrap();
+        let home = home_of_a_stand_in();
         let process = OwnedProcess::spawned(
             Command::new(RUNS_UNTIL_ENDED[0])
                 .args(&RUNS_UNTIL_ENDED[1..])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(stand_in_end),
-            &EndMarks::in_directory(&std::env::temp_dir()),
+            &EndMarks::in_directory(&home, &home.programs),
             STAND_IN_LABEL,
         );
         let events = MemberEvents::new("member with no output", Path::new("/nonexistent"));

@@ -273,7 +273,7 @@ fn are_found_beside_the_keeper_else_on_the_path_and_where_it_looked_is_told_wher
     let a_directory = Home::empty("run-directory");
     fs::create_dir(a_directory.root.join(ESTAFETTE_BESIDE_THE_KEEPER)).unwrap();
     let path = [
-        &empty.root,
+        &*empty.root,
         &not_startable.root,
         &a_directory.root,
         &elsewhere.directory,

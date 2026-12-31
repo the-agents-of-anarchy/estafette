@@ -17,9 +17,6 @@ mod home;
 #[path = "support/programs.rs"]
 mod programs;
 #[cfg(test)]
-#[path = "../../../core/tests/common/remove_scratch.rs"]
-mod remove_scratch;
-#[cfg(test)]
 #[path = "../../../core/tests/common/runtime_directory.rs"]
 mod runtime_directory;
 #[cfg(test)]
@@ -384,7 +381,7 @@ mod typed_to_the_keeper {
                 self.command(Path::new(KEEPER), &["keep-cards"])
                     .stdin(fs::File::open(line).unwrap()),
                 "the keeper",
-                &self.programs,
+                &self.root.programs,
             )
             .unwrap();
             let kept = keeping.exit_within(COMMAND_ENDS_WITHIN).unwrap();

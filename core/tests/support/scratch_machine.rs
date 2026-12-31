@@ -39,8 +39,6 @@ mod over_after_what_it_started;
 pub mod owned_process;
 #[path = "recipe_run.rs"]
 pub mod recipe_run;
-#[path = "../common/remove_scratch.rs"]
-pub mod remove_scratch;
 #[path = "server_member_end.rs"]
 pub mod server_member_end;
 #[path = "../common/started_program.rs"]
@@ -54,6 +52,8 @@ use estafette_trace_reader::{WritingProcess, timeline_read_as};
 use kept_files::KeptFiles;
 use owned_process::{END_FAILED_EXTENSION, EndMarks, FailedEnd, OwnedProcess};
 use recipe_run::succeeded;
+use started_program::test_home::TestHome;
+pub use started_program::test_home::remove_scratch;
 
 use crate::member_events::MemberEvents;
 use crate::real_keeper::real_keeper;
@@ -137,7 +137,7 @@ const UNNAMED_TEST: &str = "unnamed-test";
 
 /// One machine's worth of estafette state under a scratch root of its own, short enough for an inbox socket path, configured for one network, counting the MCP servers it started so each keeps its own run record, and giving every run of the binary the variables a test adds.
 pub struct ScratchMachine {
-    pub root: PathBuf,
+    pub root: TestHome,
     network: String,
     servers_started: Cell<u32>,
     pub given_variables: RefCell<Vec<(&'static str, OsString)>>,
@@ -407,17 +407,19 @@ pub fn asking(keeper: &Path) -> [&str; 2] {
 impl ScratchMachine {
     /// An empty scratch root named for the test and the machine, for the network of that name, its members' run records kept as the test asks.
     pub fn fresh(test_tag: &str, network: &str, kept_files_policy: &KeptFilesPolicy) -> Self {
-        let root = fresh_root_for_a_socket::fresh_root_for_a_socket(&format!(
-            "{SCRATCH_PREFIX}-{test_tag}"
-        ))
-        .unwrap();
+        let root = TestHome::at(
+            fresh_root_for_a_socket::fresh_root_for_a_socket(&format!(
+                "{SCRATCH_PREFIX}-{test_tag}"
+            ))
+            .unwrap(),
+        );
         Self {
             network: network.to_owned(),
             servers_started: Cell::new(0),
             given_variables: RefCell::default(),
             blocks_of_a_members_file: Cell::new(None),
             kept_files_policy: kept_files_policy.clone(),
-            end_marks: EndMarks::in_directory(&root),
+            end_marks: EndMarks::in_directory(&root, &root.programs),
             root,
         }
     }
@@ -576,7 +578,7 @@ impl ScratchMachine {
         let mut process = self.spawn_owned(command.stdout(Stdio::piped()), label);
         let (forward, lines) = mpsc::channel();
         let (announce_first_line, first_line) = mpsc::sync_channel(1);
-        let output = BufReader::new(process.child_mut().stdout.take().unwrap());
+        let output = BufReader::new(process.child_mut().standard_output.take().unwrap());
         std::thread::spawn(move || {
             let mut announce_first_line = Some(announce_first_line);
             for line in output.lines().map_while(Result::ok) {
@@ -781,30 +783,21 @@ impl Drop for ScratchMachine {
             .kept_in()
             .map(|directory| self.keep_records(directory))
             .unwrap_or_default();
-        let none_left = self.end_marks.programs.none_left();
-        let removed = remove_scratch::remove_scratch(&self.root);
-        let mut failures = Vec::new();
-        if let Err(left) = none_left {
-            failures.push(format!("{}: {left}", self.root.display()));
-        }
         if !keeping.failures.is_empty() {
-            failures.push(format!(
+            let not_kept = format!(
                 "records of {} not kept: {}",
                 self.root.display(),
                 each_failure(&keeping.failures)
-            ));
+            );
+            self.root
+                .keep_the_failure_of(Err(io::Error::other(not_kept)));
         }
-        if let Err(failure) = removed {
-            failures.push(failure.to_string());
-        }
-        failures.extend(
-            self.end_marks
-                .failed()
-                .iter()
-                .map(|failed| failed_end_reported(failed, &keeping.end_marks_kept)),
-        );
-        if !failures.is_empty() {
-            fail_unless_panicking(&failures.join("; "));
+        for failed in self.end_marks.failed() {
+            self.root
+                .keep_the_failure_of(Err(io::Error::other(failed_end_reported(
+                    &failed,
+                    &keeping.end_marks_kept,
+                ))));
         }
     }
 }
@@ -866,15 +859,6 @@ fn each_failure(failures: &[io::Error]) -> String {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("; ")
-}
-
-/// Fails the test with the message, or prints it when the test is already failing, so a cleanup failure never hides the failure that came first.
-pub fn fail_unless_panicking(failure: &str) {
-    if std::thread::panicking() {
-        print_to_standard_error(failure);
-    } else {
-        panic!("{failure}");
-    }
 }
 
 /// Writes the text and a line end straight to standard error, ignoring a write that fails, so a print a drop makes never panics, even while its thread unwinds.
@@ -1924,7 +1908,7 @@ mod tests {
         fs::create_dir_all(events_file.parent().unwrap()).unwrap();
         fs::write(&events_file, &holding_the_token).unwrap();
         let unread = make_unreadable(&machine);
-        let root = machine.root.clone();
+        let root = machine.root.to_path_buf();
 
         let dropped = catch_unwind(AssertUnwindSafe(move || drop(machine)));
 
@@ -2361,7 +2345,7 @@ mod tests {
         );
         failing_its_end.end_through(|_process| Err(io::Error::other(PLANTED_END_FAILURE)));
         drop(failing_its_end);
-        let root = machine.root.clone();
+        let root = machine.root.to_path_buf();
         let kept_mark = kept_in.join(machine.name()).join(&mark_name);
 
         let message = failure_of_dropping(machine);
@@ -2391,7 +2375,7 @@ mod tests {
         let mut failing_its_end =
             machine.spawn_owned(&mut Command::new(EXITS_IN_SUCCESS), FAILED_LABEL);
         let process_id = failing_its_end.child().id();
-        let root = machine.root.clone();
+        let root = machine.root.to_path_buf();
         fs::set_permissions(&root, fs::Permissions::from_mode(UNWRITABLE)).unwrap();
         failing_its_end.end_through(|_process| Err(io::Error::other(PLANTED_END_FAILURE)));
         fs::set_permissions(&root, fs::Permissions::from_mode(READABLE)).unwrap();
@@ -2576,7 +2560,7 @@ mod tests {
      {
         let kept_in = fresh_scratch_directory_in_temp("estafette-kept-unlisted-root-test");
         let machine = machine_keeping_in("unlisted-root", &kept_in);
-        let root = machine.root.clone();
+        let root = machine.root.to_path_buf();
         fs::set_permissions(&root, fs::Permissions::from_mode(UNLISTABLE)).unwrap();
 
         let message = failure_of_dropping(machine);

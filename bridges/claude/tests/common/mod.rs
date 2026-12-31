@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use crate::file_growth::GrowthWatch;
 use crate::started_program::StartedProgram;
-use crate::started_program::programs_of_a_home::ProgramsOfAHome;
+use crate::started_program::test_home::{ProgramsOfAHome, TestHome};
 
 pub const BRIDGE: &str = env!("CARGO_BIN_EXE_estafette-bridge-claude");
 /// Where a system keeps the programs of its own, so that a test finds none of estafette's that the person's machine has.
@@ -51,21 +51,15 @@ type MemberLine = Result<Value, String>;
 mod fresh_directory;
 #[path = "../../../../core/tests/common/fresh_root_for_a_socket.rs"]
 mod fresh_root_for_a_socket;
-#[path = "../../../../core/tests/common/remove_scratch.rs"]
-mod remove_scratch;
-#[path = "../../../../core/src/scratch_removal.rs"]
-mod scratch_removal;
 #[path = "../../../../core/tests/common/this_process_directory.rs"]
 mod this_process_directory;
 
 pub struct Fixture {
-    pub root: PathBuf,
+    pub root: TestHome,
     pub messaging_socket: PathBuf,
     pub messaging_token: String,
     /// The variables that every program of the fixture has beside or in place of its own.
     pub variables: Vec<(&'static str, OsString)>,
-    /// The programs that the test started here and holds.
-    pub programs: ProgramsOfAHome,
 }
 
 impl Fixture {
@@ -76,7 +70,9 @@ impl Fixture {
         {
             return Err(io::Error::new(io::ErrorKind::NotFound, PROGRAMS_NOT_BUILT));
         }
-        let root = fresh_root_for_a_socket::fresh_root_for_a_socket(SCRATCH_PREFIX)?;
+        let root = TestHome::at(fresh_root_for_a_socket::fresh_root_for_a_socket(
+            SCRATCH_PREFIX,
+        )?);
         let claude_directory = root.join(HOME_DIRECTORY).join(CLAUDE_DIRECTORY);
         for directory in [
             claude_directory.clone(),
@@ -90,7 +86,6 @@ impl Fixture {
             messaging_socket: root.join(MESSAGING_SOCKET_FILE),
             messaging_token: DEFAULT_MESSAGING_TOKEN.to_owned(),
             variables: Vec::new(),
-            programs: ProgramsOfAHome::default(),
             root,
         })
     }
@@ -192,7 +187,7 @@ impl Fixture {
         let mut member = Member::over(
             self.command_beside_the_keeper("mcp")
                 .env(DATA_HOME_VARIABLE, data_home),
-            &self.programs,
+            &self.root.programs,
         )?;
         member.claimed = member.call("join", &json!({"name": card}))?;
         Ok(member)
@@ -210,7 +205,7 @@ impl Fixture {
 
     /// Starts the command, which runs a bridge, in this fixture.
     pub fn started_bridge(&self, bridge: &mut Command) -> io::Result<StartedProgram> {
-        StartedProgram::spawned(bridge, "the bridge", &self.programs)
+        StartedProgram::spawned(bridge, "the bridge", &self.root.programs)
     }
 }
 
@@ -221,16 +216,6 @@ pub fn traces_directory_under(data_home: &Path) -> io::Result<PathBuf> {
     })
     .map(|directory| directory.path())
     .map_err(io::Error::other)
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let none_left = self.programs.none_left();
-        scratch_removal::remove_when_the_test_ends(&self.root);
-        if let Err(left) = none_left {
-            scratch_removal::fail_the_test_unless_already_failing(&left);
-        }
-    }
 }
 
 pub struct Member {
@@ -253,7 +238,7 @@ impl Member {
         )?;
         let mut member = Self {
             claimed: Value::Null,
-            answers: forward_json_lines(process.stdout.take().ok_or(MISSING_PIPE)?),
+            answers: forward_json_lines(process.standard_output.take().ok_or(MISSING_PIPE)?),
             next_request_id: FIRST_REQUEST_ID,
             process,
         };

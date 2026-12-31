@@ -81,7 +81,7 @@ impl Home {
                 .stdout(fs::File::create(&printed).unwrap())
                 .stderr(fs::File::create(&told).unwrap()),
             TAIL,
-            &self.programs,
+            &self.root.programs,
         )
         .unwrap();
         RunningTail {

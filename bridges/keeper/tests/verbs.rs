@@ -41,9 +41,6 @@ mod process_limits;
 #[path = "support/programs.rs"]
 mod programs;
 #[cfg(test)]
-#[path = "../../../core/tests/common/remove_scratch.rs"]
-mod remove_scratch;
-#[cfg(test)]
 #[path = "../../../core/tests/common/runtime_directory.rs"]
 mod runtime_directory;
 #[cfg(test)]
@@ -247,10 +244,10 @@ mod the_keeper {
             let mut keeper = StartedProgram::spawned(
                 &mut self.keeper_on_three_streams(arguments),
                 "the keeper that holds a key",
-                &self.programs,
+                &self.root.programs,
             )
             .unwrap();
-            let mut output = BufReader::new(keeper.stdout.take().unwrap());
+            let mut output = BufReader::new(keeper.standard_output.take().unwrap());
             let (forward, printed) = mpsc::channel();
             std::thread::spawn(move || {
                 let mut line = String::new();
@@ -276,7 +273,7 @@ mod the_keeper {
                     &["mcp", "--no-debug", KEEPER_FLAG, KEEPER],
                 ),
                 self.root.join("session.stderr"),
-                &self.programs,
+                &self.root.programs,
             );
             session.shake_hands();
             session
@@ -340,7 +337,7 @@ mod the_keeper {
     impl HoldingKeeper {
         /// Closes the keeper's standard input, after which it ends well and has printed nothing more.
         fn let_go(mut self) {
-            let mut told = self.keeper.stderr.take().unwrap();
+            let mut told = self.keeper.standard_error.take().unwrap();
             close_standard_input(&mut self.keeper);
             let status = self.keeper.exit_within(COMMAND_ENDS_WITHIN).unwrap();
             let mut ended = Output {

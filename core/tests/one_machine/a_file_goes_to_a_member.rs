@@ -350,7 +350,7 @@ fn a_file_goes_to_a_member_points_4_and_5_a_file_of_the_limit_an_empty_one_a_lin
 fn a_file_goes_to_a_member_points_3_to_6_what_is_no_file_to_send_is_refused_by_its_path_before_any_connection()
  {
     let (mut met, _inbox) = met_with_an_inbox_client("file-refused");
-    let root = met.network.machine().root.clone();
+    let root = met.network.machine().root.to_path_buf();
     let too_large = met.file_of(
         "too-large",
         &vec![0; usize::try_from(SPEC_FILE_LIMIT_BYTES).unwrap() + 1],

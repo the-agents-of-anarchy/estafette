@@ -9,7 +9,7 @@ use super::fresh_root_for_a_socket::fresh_root_for_a_socket;
 use super::home::{
     ESTAFETTE_BESIDE_THE_KEEPER, Home, KEEPER, assert_names_commands_of_the_keeper_alone,
 };
-use super::remove_scratch::remove_scratch;
+use super::started_program::test_home::remove_scratch::remove_scratch;
 
 const EXECUTABLE_BY_ITS_OWNER: u32 = 0o700;
 
