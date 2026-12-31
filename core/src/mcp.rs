@@ -5742,7 +5742,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
         },
         RefusedStart {
             tag: "row-lock-not-made",
-            told_by: "This session did not join: cannot lock ",
+            told_by: "and did not: cannot lock ",
             is_asked_again: false,
             is_told_once: false,
             start: |machine, plan| {
@@ -5764,7 +5764,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
         },
         RefusedStart {
             tag: "row-network-not-opened",
-            told_by: "This session could not join its network.",
+            told_by: "and did not: Tell your user: ",
             is_asked_again: false,
             is_told_once: false,
             start: |machine, plan| start_that_binds_nothing(machine, plan, not_told_of_ipv6()),
