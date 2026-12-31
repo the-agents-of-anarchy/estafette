@@ -66,10 +66,8 @@ mod a_started_program {
         });
     }
 
-    #[test]
-    fn harness_an_end_fails_naming_what_the_program_had_started_and_what_runs_on() {
-        let (mut program, left) = program_and_what_it_started(&ProgramsOfAHome::default());
-
+    /// Ends the program and requires that this fails naming the one it had started, which is given no time to end and is killed after it.
+    fn assert_the_end_names_what_runs_on(program: &mut StartedProgram, left: u32) {
         let ended = program.end_giving_what_it_started(RUNS_OUT_AT_ONCE);
 
         sent_kill_signal(left).unwrap();
@@ -82,14 +80,20 @@ mod a_started_program {
     }
 
     #[test]
-    fn harness_a_second_kill_forgets_nothing_of_what_the_first_had_left() {
-        let (mut program, _left) = program_and_what_it_started(&ProgramsOfAHome::default());
+    fn harness_an_end_fails_naming_what_the_program_had_started_and_what_runs_on() {
+        let (mut program, left) = program_and_what_it_started(&ProgramsOfAHome::default());
 
-        assert_over_after_what_it_started(program.id(), || {
-            program.kill();
-            program.kill();
-            program.end().unwrap();
-        });
+        assert_the_end_names_what_runs_on(&mut program, left);
+    }
+
+    #[test]
+    fn harness_a_second_kill_forgets_nothing_of_what_the_first_had_left() {
+        let (mut program, left) = program_and_what_it_started(&ProgramsOfAHome::default());
+
+        program.kill();
+        program.kill();
+
+        assert_the_end_names_what_runs_on(&mut program, left);
     }
 
     #[test]
