@@ -135,6 +135,76 @@ mod a_started_program {
         });
     }
 
+    /// Waits until the process has ended, whether or not it was reaped.
+    fn wait_until_ended(process_id: u32) {
+        until_nothing_is_wanting(SEEN_WITHIN, || {
+            Ok(listed_processes(PROCESS_STATUS_PROGRAM)?
+                .iter()
+                .find(|one| one.process_id == process_id && !one.has_ended())
+                .map(|one| format!("{} still ran", one.named())))
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn harness_what_a_program_had_started_is_seen_before_the_program_is_asked_to_end() {
+        let home = fresh_home();
+        let (mut program, _left) = program_and_what_it_started(&home);
+
+        assert_over_after_what_it_started(program.id(), || {
+            program.asked_to_end_by(|process_id, input| {
+                drop(input.take());
+                wait_until_ended(process_id);
+            });
+            let exit = program.exit_within(SEEN_WITHIN).unwrap();
+            assert!(exit.is_some_and(|exit| exit.success()), "{exit:?}");
+        });
+    }
+
+    #[test]
+    fn harness_a_wait_sees_first_what_a_program_had_started_that_ends_by_itself() {
+        let home = fresh_home();
+        let (its_input, held_by_the_test) = io::pipe().unwrap();
+        let mut program = StartedProgram::spawned(
+            Command::new("sh")
+                .args(["-c", &format!("{RUNS_UNTIL_KILLED} & exec cat")])
+                .stdin(its_input),
+            LABEL,
+            &home.programs,
+        )
+        .unwrap();
+
+        assert_over_after_what_it_started(program.id(), || {
+            let seen_then_ended = |process_id| {
+                let seen = started_by(process_id);
+                drop(held_by_the_test);
+                wait_until_ended(process_id);
+                seen
+            };
+            let exit = program
+                .exit_within_by(SEEN_WITHIN, seen_then_ended, sent_kill_signal)
+                .unwrap();
+            assert!(exit.is_some_and(|exit| exit.success()), "{exit:?}");
+        });
+    }
+
+    #[test]
+    fn harness_a_look_that_failed_before_a_program_was_asked_to_end_is_told_at_the_end() {
+        let home = fresh_home();
+        let mut program = started("exec cat", &home);
+
+        program.asked_to_end_looking_by(
+            |_process_id| Err(io::Error::other(PLANTED_FAILURE)),
+            |_process_id, input| drop(input.take()),
+        );
+        let ended = program.exit_within(SEEN_WITHIN);
+
+        assert_eq!(
+            ended.unwrap_err().to_string(),
+            format!("the end of {LABEL}: {PLANTED_FAILURE}")
+        );
+    }
+
     /// Ends the program and requires that this fails naming the one it had started, which is given no time to end and is killed after it.
     fn assert_the_end_names_what_runs_on(program: &mut StartedProgram, left: u32) {
         let ended = program.end_giving_what_it_started(RUNS_OUT_AT_ONCE);
