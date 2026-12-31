@@ -657,8 +657,16 @@ const WORDS_FOR_A_SHELL: &[TypedBefore] = &[
         "ESTAFETTE_NETWORK=acme ESTAFETTE_CARDS_DIR=/srv/cards estafette-keeper doctor --help",
     ),
     (
+        &["doctor", "acme", "--debug"],
+        "ESTAFETTE_NETWORK=acme estafette-keeper doctor",
+    ),
+    (
         &["doctor", "acme", "--no-debug", "--debug"],
-        "ESTAFETTE_NETWORK=acme estafette-keeper run doctor --debug",
+        "ESTAFETTE_NETWORK=acme estafette-keeper doctor",
+    ),
+    (
+        &["doctor", "acme", "--debug", "--no-debug"],
+        "ESTAFETTE_NETWORK=acme estafette-keeper run doctor --no-debug",
     ),
     (
         &["show-peers", "acme"],

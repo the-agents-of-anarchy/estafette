@@ -198,7 +198,7 @@ fn handed_key_shown(public_key: &PublicKey) -> Verdict {
     ))
 }
 
-/// Passes when the network names no host or at least one known relay answers, and fails when none does, naming in both each that does not, with the way taken.
+/// Passes when the network names no host, or when the entry of every host can be read and at least one relay answers, and fails otherwise, naming the entry that cannot be read or, passed or failed, each relay that does not answer, with the way taken.
 async fn known_relays_verdict(
     config: &NetworkConfig,
     way_to_relays: &WayToRelays,
@@ -259,8 +259,9 @@ async fn known_relays_verdict(
 /// What the relays check says to do of a host that does not answer in a network that works through another.
 fn what_a_silent_host_asks_for() -> String {
     format!(
-        "the network works through the others. Where a host is away for a while, do nothing; where it is gone for good, take it out with {} on each machine that keeps the network",
-        network_command("remove-host '<network>' '<domain>'")
+        "the network works through the others. If the reason names a fault that can be mended, such as one of a certificate, mend it. If the host is away for a while, do nothing. If it is gone for good, take it out with {} on each machine that keeps the network, then give whoever was handed an invitation a new one, which {} prints",
+        network_command("remove-host '<network>' '<domain>'"),
+        network_command("show-invitation '<network>'")
     )
 }
 
@@ -717,7 +718,7 @@ mod tests {
         assert_eq!(
             detail_of_check(&lines, "relays"),
             format!(
-                "relays answering: 1 of 2; {SECOND_RELAY} does not answer within {BUILT_RELAY_ANSWER_DEADLINE:?}; tried directly; the network works through the others. Where a host is away for a while, do nothing; where it is gone for good, take it out with `estafette-keeper network remove-host '<network>' '<domain>'` on each machine that keeps the network"
+                "relays answering: 1 of 2; {SECOND_RELAY} does not answer within {BUILT_RELAY_ANSWER_DEADLINE:?}; tried directly; the network works through the others. If the reason names a fault that can be mended, such as one of a certificate, mend it. If the host is away for a while, do nothing. If it is gone for good, take it out with `estafette-keeper network remove-host '<network>' '<domain>'` on each machine that keeps the network, then give whoever was handed an invitation a new one, which `estafette-keeper network show-invitation '<network>'` prints"
             )
         );
         assert_eq!(verdict_word_of_check(&lines, "peers"), "pass");

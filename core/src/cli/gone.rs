@@ -25,6 +25,8 @@ const HELP_LETTER: char = 'h';
 const NETWORK: &str = "network";
 /// The flag that a variable takes the place of: the directory of the cards that a command worked with.
 const CARDS_DIRECTORY: &str = "cards-dir";
+/// The option of a command that asks for what the command does by default.
+const DEBUG: &str = "debug";
 /// The flag that `estafette-keeper run` gives a command by itself.
 const KEEPER_NAMED: &str = "keeper";
 /// What stands for a network's name where none was typed.
@@ -134,7 +136,7 @@ impl Gone {
             Some(Self(format!(
                 "`{ESTAFETTE} {}` is a command of the keeper now: `{}`",
                 gone.typed,
-                line.for_the_keeper(gone.of_the_keeper)
+                line.for_the_keeper(gone.of_the_keeper, line.options_typed())
             )))
         })
     }
@@ -163,7 +165,7 @@ impl Gone {
         };
         let answer = format!(
             "no command of `{ESTAFETTE}` takes {went} any more, the keeper is told by a variable: `{}`",
-            line.for_the_keeper(&line.words_of_the_keeper(command))
+            line.for_the_keeper_in_place_of(command)
         );
         Some(Self(if in_this_build.is_some() {
             answer
@@ -342,26 +344,31 @@ impl TypedLine {
         })
     }
 
-    /// The options typed that are told again after the keeper's words.
-    fn options_told_again(&self) -> impl Iterator<Item = &Arg> {
+    /// The options typed that the keeper's words and the variables do not stand for.
+    fn options_typed(&self) -> impl Iterator<Item = &Arg> {
         self.arguments_told_again().filter(move |argument| {
             !argument.is_positional() && self.has(argument.get_id().as_str())
         })
     }
 
-    /// The keeper's words that do what the command did: its own doctor, which checks the files too and takes no option of this program's, or this program's command run by it.
-    fn words_of_the_keeper(&self, command: CommandOfAKeeper) -> String {
+    /// The keeper's command that does what this program's did: its own doctor, which checks the files too and takes no option, where none but the default was typed, or this program's command run by it.
+    fn for_the_keeper_in_place_of(&self, command: CommandOfAKeeper) -> String {
         let name = command.name();
-        if command == CommandOfAKeeper::Doctor && self.options_told_again().next().is_none() {
-            name.to_owned()
+        let asks_for_the_default = self.options_typed().all(|option| option.get_id() == DEBUG);
+        if command == CommandOfAKeeper::Doctor && asks_for_the_default {
+            self.for_the_keeper(name, [])
         } else {
-            format!("run {name}")
+            self.for_the_keeper(&format!("run {name}"), self.options_typed())
         }
     }
 
-    /// The keeper's command that does what the line asked for, with every word of it that the keeper needs.
-    fn for_the_keeper(&self, words: &str) -> String {
-        let options = self.options_told_again().flat_map(|option| {
+    /// The keeper's command of these words with these options, and with every other word of the line that the keeper needs.
+    fn for_the_keeper<'line>(
+        &self,
+        words: &str,
+        options: impl IntoIterator<Item = &'line Arg>,
+    ) -> String {
+        let options = options.into_iter().flat_map(|option| {
             let flag = format!("--{}", option.get_long().unwrap_or_default());
             if option.get_action().takes_values() {
                 self.words_of(option)
@@ -436,7 +443,7 @@ fn typed_again(argument: &Arg, value: &OsStr) -> String {
 mod tests {
     use super::*;
     use crate::cli::infra::RUN_INFRASTRUCTURE_COMMAND;
-    use crate::old_lines_of_the_guide::old_lines_of_the_guide;
+    use crate::old_lines_of_the_guide::{OldLine, old_lines_of_the_guide};
 
     #[test]
     fn a_host_is_given_up_decision_5_the_program_that_runs_no_host_says_so_and_gives_the_guides_command_with_the_network()
@@ -444,24 +451,27 @@ mod tests {
         let that_runs_no_host =
             Command::new(ESTAFETTE).subcommand(Command::new(CommandOfAKeeper::Mcp.name()));
         let beginning = format!("{ESTAFETTE} {RUN_INFRASTRUCTURE_COMMAND} ");
-        let line = old_lines_of_the_guide()
+        let of_a_host: Vec<OldLine> = old_lines_of_the_guide()
             .into_iter()
-            .find(|line| line.before.starts_with(&beginning))
-            .unwrap();
-        let typed: Vec<OsString> = line.before.split(' ').map(OsString::from).collect();
-        let refusal = that_runs_no_host
-            .clone()
-            .try_get_matches_from(&typed)
-            .unwrap_err();
+            .filter(|line| line.before.starts_with(&beginning))
+            .collect();
+        assert!(!of_a_host.is_empty(), "no row begins with {beginning}");
+        for line in of_a_host {
+            let typed: Vec<OsString> = line.before.split(' ').map(OsString::from).collect();
+            let refusal = that_runs_no_host
+                .clone()
+                .try_get_matches_from(&typed)
+                .unwrap_err();
 
-        let gone = Gone::argument_in(&typed[1..], &that_runs_no_host, &refusal).unwrap();
+            let gone = Gone::argument_in(&typed[1..], &that_runs_no_host, &refusal).unwrap();
 
-        assert_eq!(
-            gone.to_string(),
-            format!(
-                "this `estafette` runs no host: take the one of the `infrastructure` archive, as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows; no command of `estafette` takes a network's name any more, the keeper is told by a variable: `ESTAFETTE_NETWORK=local {}`",
-                line.now
-            )
-        );
+            assert_eq!(
+                gone.to_string(),
+                format!(
+                    "this `estafette` runs no host: take the one of the `infrastructure` archive, as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows; no command of `estafette` takes a network's name any more, the keeper is told by a variable: `ESTAFETTE_NETWORK=local {}`",
+                    line.now
+                )
+            );
+        }
     }
 }
