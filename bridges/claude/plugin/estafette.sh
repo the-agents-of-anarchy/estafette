@@ -517,7 +517,8 @@ where_the_person_leads_the_member() {
 tell_a_session_that_it_is_led_to_another_network() {
   name=$(name_in "$1") kept_network=$(network_in_record "$1")
   if [ -n "$kept_network" ]; then
-    kept_network="the network \`$kept_network\`" is_or_may_be='is' way_back='without that variable'
+    way_back="with \`ESTAFETTE_NETWORK\` set to \`$kept_network\` and without \`ESTAFETTE_INVITATION\`"
+    kept_network="the network \`$kept_network\`" is_or_may_be='is'
   else
     kept_network='the network of an earlier `ESTAFETTE_INVITATION`' is_or_may_be='may be' way_back='with that invitation again'
     [ -z "${ESTAFETTE_NETWORK:-}" ] || way_back="$way_back and without \`ESTAFETTE_NETWORK\`"

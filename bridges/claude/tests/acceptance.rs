@@ -9866,11 +9866,20 @@ fn the_server_says_as_whom_12_no_server_is_asked_at_a_resume_that_the_bridge_tel
     assert!(!machine.home().join(ASKED_FILE).exists());
 }
 
-/// Decision 4a, with the real programs: ben of `team`, taken up where the person names `local`, does not become ben of `local`, and is told why.
+/// Decision 4a, with the real programs: ben of `team`, taken up where the person names `local`, does not become ben of `local`, is told why, and is ben of `team` again once Claude Code is started as he was told.
 #[test]
 fn the_server_says_as_whom_4a_ben_of_team_does_not_become_ben_of_the_network_that_his_person_names()
 {
     let mut machine = PluginMachine::with_a_card_of_ben().unwrap();
+    let of_team = (Variable::Network.name(), TEAM_NETWORK.into());
+    machine.fixture.variables.push(of_team);
+    for typed in [
+        &["network", "create", TEAM_NETWORK][..],
+        &["create", BENS_NAME],
+    ] {
+        machine.fixture.type_to_the_keeper(typed).unwrap();
+    }
+    machine.fixture.variables.clear();
     machine
         .keeps_as_the_name_of(SESSION, &format!("{BENS_NAME}\nnetwork-{TEAM_NETWORK}\n"))
         .unwrap();
@@ -9878,9 +9887,21 @@ fn the_server_says_as_whom_4a_ben_of_team_does_not_become_ben_of_the_network_tha
         .persons_variables
         .push((Variable::Network.name(), LOCAL_NETWORK.into()));
 
+    let led_elsewhere = machine.taken_up(SESSION).unwrap();
+    machine.is_started_as_told(&led_elsewhere.told).unwrap();
+    let mut started_as_told = machine.server_of(SESSION).unwrap();
+    let who_is_here = started_as_told.call(PEERS_TOOL, &json!({})).unwrap();
+    let (_, process_id) = machine.noted_server().unwrap();
+    let whose = told_whose_is(process_id.parse().unwrap(), &machine.fixture).unwrap();
+
+    assert_eq!(who_is_here["you"], BENS_NAME, "{who_is_here}");
+    assert_eq!(
+        whose.1, "joined ben\nnetwork team\nattached no\n",
+        "{whose:?}"
+    );
     assert_taken_up_as_nobody(
-        &machine.taken_up(SESSION).unwrap(),
-        "This conversation was `ben` in the network `team`, and `ESTAFETTE_NETWORK` leads this Claude Code to the network `local`, where `ben` is another member; call `join` or `send` here only if the user wants you to be that one; else ask the user to start Claude Code without that variable; after a `join` here this conversation stays in the network it joins.",
+        &led_elsewhere,
+        "This conversation was `ben` in the network `team`, and `ESTAFETTE_NETWORK` leads this Claude Code to the network `local`, where `ben` is another member; call `join` or `send` here only if the user wants you to be that one; else ask the user to start Claude Code with `ESTAFETTE_NETWORK` set to `team` and without `ESTAFETTE_INVITATION`; after a `join` here this conversation stays in the network it joins.",
     );
 }
 

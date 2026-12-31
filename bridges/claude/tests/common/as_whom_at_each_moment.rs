@@ -96,6 +96,7 @@ column! {
         Invites = "X",
         InvitesElsewhere = "Y",
         NamesTeamAndInvites = "team by Y",
+        NamesWorkAndInvites = "work by Y",
     }
 }
 
@@ -214,7 +215,7 @@ impl Person {
     const fn network_named(self) -> Option<&'static str> {
         match self {
             Self::NamesTeam | Self::NamesTeamAndInvites => Some(TEAM),
-            Self::NamesWork => Some(WORK),
+            Self::NamesWork | Self::NamesWorkAndInvites => Some(WORK),
             Self::SaysNothing | Self::Invites | Self::InvitesElsewhere => None,
         }
     }
@@ -223,7 +224,7 @@ impl Person {
     const fn invitation(self) -> Option<(&'static str, &'static str)> {
         match self {
             Self::Invites => Some((AN_INVITATION, DIGEST_OF_AN_INVITATION)),
-            Self::InvitesElsewhere | Self::NamesTeamAndInvites => {
+            Self::InvitesElsewhere | Self::NamesTeamAndInvites | Self::NamesWorkAndInvites => {
                 Some((ANOTHER_INVITATION, DIGEST_OF_ANOTHER_INVITATION))
             }
             Self::SaysNothing | Self::NamesTeam | Self::NamesWork => None,
@@ -554,7 +555,11 @@ impl Cell {
         what_to_do: fn(&str) -> String,
     ) -> String {
         let (kept_in, is_or_may_be, way_back) = if self.kept.names_the_network() {
-            ("the network `team`", "is", "without that variable")
+            (
+                "the network `team`",
+                "is",
+                "with `ESTAFETTE_NETWORK` set to `team` and without `ESTAFETTE_INVITATION`",
+            )
         } else {
             (
                 "the network of an earlier `ESTAFETTE_INVITATION`",
@@ -916,6 +921,149 @@ impl PluginMachine {
     }
 }
 
+const LED_ELSEWHERE: &str = "led elsewhere";
+const OF_A_NEW_KEY_AND_LED: &str = "of a new key and led";
+/// The words before the way back in every sentence on another network.
+const BEFORE_THE_WAY_BACK: &str = "ask the user to start Claude Code ";
+
+impl PluginMachine {
+    /// Has the person's environment changed as the sentence asks for, which must be in words that the test can follow.
+    pub(super) fn is_started_as_told(&mut self, told: &str) -> io::Result<()> {
+        let not_followed = || io::Error::other(format!("no way back to follow: {told}"));
+        let (_, way_back) = told
+            .rsplit_once(BEFORE_THE_WAY_BACK)
+            .ok_or_else(not_followed)?;
+        let steps = way_back.split([';', '.']).next().ok_or_else(not_followed)?;
+        for step in steps.split(" and ") {
+            let named: Vec<&str> = step.split('`').skip(1).step_by(2).collect();
+            let (variable, value) = match (step.split(' ').next(), named.as_slice()) {
+                (Some("without"), [variable]) => (*variable, None),
+                (Some("with"), [variable, value]) => (*variable, Some(*value)),
+                (Some("with"), []) if step == "with that invitation again" => {
+                    (INVITATION_VARIABLE, Some(AN_INVITATION))
+                }
+                _ => return Err(not_followed()),
+            };
+            let variable = [Variable::Network.name(), INVITATION_VARIABLE]
+                .into_iter()
+                .find(|known| *known == variable)
+                .ok_or_else(not_followed)?;
+            self.persons_variables.retain(|(held, _)| *held != variable);
+            self.persons_variables
+                .extend(value.map(|value| (variable, value.into())));
+        }
+        Ok(())
+    }
+
+    /// The machine at a compaction of the cell, with what the session reads there.
+    fn at_the_compaction_of(cell: Cell) -> io::Result<(Self, String)> {
+        let machine = Self::of_the_table(cell.kept, cell.person)?;
+        machine.start_of_the_server_of(cell.session_of_the_server())?;
+        let before = machine.before_the_moments_of(cell, &machine.files_kept()?)?;
+        let told = machine.told_at_the_moment(cell, &before)?;
+        Ok((machine, told))
+    }
+}
+
+/// Every cell of that standing at a compaction, beside a server with no name noted, in which the session is told the way back, whether that server waits or has joined.
+fn cells_told_the_way_back(standing: &str) -> impl Iterator<Item = Cell> {
+    cells_of(standing).into_iter().filter(|cell| {
+        cell.moment == Moment::Compaction
+            && cell.server == Server::Unnamed
+            && matches!(cell.says, Says::Waits | Says::JoinedAsAnna)
+            && cell
+                .told_and_written()
+                .is_some_and(|(told, _)| told.contains("elsewhere") || told.contains("that one"))
+    })
+}
+
+/// Point 8 of the order of 31 December: whoever starts Claude Code as the sentence says has the former member back in its network, whether the server beside the session waited or had joined elsewhere.
+#[test]
+fn the_server_says_as_whom_4a_the_way_back_that_is_told_leads_to_the_former_member() {
+    for cell in cells_told_the_way_back(LED_ELSEWHERE) {
+        let (mut machine, told) = PluginMachine::at_the_compaction_of(cell).unwrap();
+
+        machine.is_started_as_told(&told).unwrap();
+
+        let network = if cell.kept.names_the_network() {
+            TEAM
+        } else {
+            NONE
+        };
+        assert_eq!(
+            machine.arguments_of_the_server_of(SESSION).unwrap(),
+            format!("mcp --name {OWN_NAME} in {network}\n"),
+            "{cell:?}: {told}"
+        );
+    }
+}
+
+/// The same where a key came to hand since: the way back leads to the network, and the sentence on the key says there who may join.
+#[test]
+fn the_server_says_as_whom_4a_the_way_back_of_a_new_key_leads_to_the_network_and_to_the_word_on_the_key()
+ {
+    for cell in cells_told_the_way_back(OF_A_NEW_KEY_AND_LED) {
+        let (mut machine, told) = PluginMachine::at_the_compaction_of(cell).unwrap();
+
+        machine.is_started_as_told(&told).unwrap();
+
+        let network = if cell.kept.names_the_network() {
+            TEAM
+        } else {
+            NONE
+        };
+        assert_eq!(
+            machine.arguments_of_the_server_of(SESSION).unwrap(),
+            format!("mcp in {network}\n"),
+            "{cell:?}: {told}"
+        );
+        machine.the_server_says("").unwrap();
+        assert_eq!(
+            machine.told_as_it_starts(SESSION, "resume").unwrap(),
+            cell.line("new key"),
+            "{cell:?}"
+        );
+    }
+}
+
+/// The same once the agent has joined here after it read the sentence, so that the member of this network is the one that is kept: the way back leads to the former network, and the session is told there to join if the user wants that member.
+#[test]
+fn the_server_says_as_whom_4a_the_way_back_taken_after_a_join_here_leads_to_the_network_and_to_a_join()
+ {
+    for cell in cells_told_the_way_back(LED_ELSEWHERE).filter(|cell| cell.says == Says::Waits) {
+        let (mut machine, told) = PluginMachine::at_the_compaction_of(cell).unwrap();
+        let joined_here = Cell {
+            says: Says::JoinedAsAnna,
+            network: Network::Another,
+            ..cell
+        };
+        machine.the_server_says(&joined_here.said()).unwrap();
+        machine
+            .told_as_a_join_is_answered(SESSION, OWN_NAME)
+            .unwrap();
+
+        machine.is_started_as_told(&told).unwrap();
+
+        let network = if cell.kept.names_the_network() {
+            TEAM
+        } else {
+            NONE
+        };
+        assert_eq!(
+            machine.arguments_of_the_server_of(SESSION).unwrap(),
+            format!("mcp in {network}\n"),
+            "{cell:?}: {told}"
+        );
+        machine.the_server_says(SAID_BY_A_WAITING_SERVER).unwrap();
+        let told_there = machine.told_as_it_starts(SESSION, "resume").unwrap();
+        assert!(
+            told_there
+                .contains("call `join` or `send` here only if the user wants you to be that one"),
+            "{cell:?}: {told_there}"
+        );
+    }
+}
+
 /// The words of a server's start by which the page has it given a member, a network or nobody.
 fn start_of_a_server_given(given: &str, person: Person) -> String {
     let (name, handed) = match given.split_once(" in ") {
@@ -934,20 +1082,21 @@ fn start_of_a_server_given(given: &str, person: Person) -> String {
 /// A crossing of what is kept and what the person says at a moment.
 type CrossingAtAMoment = (String, &'static str, &'static str);
 
-/// Every cell of that standing that can be, each brought about by that one of the crossings that make it which was walked the least at its moment.
+/// Every cell of that standing that can be, each brought about by that one of the crossings that make it which was walked the least at its moment, and one cell more for each crossing that is then left at a moment.
 fn cells_to_walk(standing: &str) -> Vec<Cell> {
     let mut crossings_of_each_cell: BTreeMap<[&str; 5], Vec<Cell>> = BTreeMap::new();
-    for cell in cells_of(standing)
+    let cells_that_can_be: Vec<Cell> = cells_of(standing)
         .into_iter()
         .filter(|cell| cell.told_and_written().is_some())
-    {
+        .collect();
+    for &cell in &cells_that_can_be {
         crossings_of_each_cell
             .entry(cell.name_on_the_page())
             .or_default()
             .push(cell);
     }
     let mut times_walked: BTreeMap<CrossingAtAMoment, usize> = BTreeMap::new();
-    crossings_of_each_cell
+    let mut walked: Vec<Cell> = crossings_of_each_cell
         .into_values()
         .filter_map(|crossings| {
             let next = crossings
@@ -959,7 +1108,14 @@ fn cells_to_walk(standing: &str) -> Vec<Cell> {
             *times = times.saturating_add(1);
             Some(next)
         })
-        .collect()
+        .collect();
+    for cell in cells_that_can_be {
+        if let Entry::Vacant(never) = times_walked.entry(cell.crossing_at_its_moment()) {
+            never.insert(1);
+            walked.push(cell);
+        }
+    }
+    walked
 }
 
 /// How the start of the session's own server departs from the page, where it does.
@@ -1041,7 +1197,7 @@ fn departures_of(standing: &str) -> io::Result<Vec<String>> {
 
 /// Every cell that can be of a session of each standing is brought about through the plugin's hooks and its server, one test a standing, and each departure from the page is told by its cell.
 macro_rules! walks {
-    ($($walk:ident = $standing:literal,)+) => {
+    ($($walk:ident = $standing:expr,)+) => {
         const STANDINGS_WALKED: &[&str] = &[$($standing,)+];
 
         $(#[test]
@@ -1056,10 +1212,10 @@ walks! {
     the_server_says_as_whom_each_cell_at_home_by_name_is_as_the_table_has_it = "at home by name",
     the_server_says_as_whom_each_cell_at_home_is_as_the_table_has_it = "at home",
     the_server_says_as_whom_each_cell_at_home_by_the_person_is_as_the_table_has_it = "at home by the person",
-    the_server_says_as_whom_each_cell_led_elsewhere_is_as_the_table_has_it = "led elsewhere",
+    the_server_says_as_whom_each_cell_led_elsewhere_is_as_the_table_has_it = LED_ELSEWHERE,
     the_server_says_as_whom_each_cell_of_another_key_is_as_the_table_has_it = "of another key",
     the_server_says_as_whom_each_cell_of_a_new_key_is_as_the_table_has_it = "of a new key",
-    the_server_says_as_whom_each_cell_of_a_new_key_and_led_is_as_the_table_has_it = "of a new key and led",
+    the_server_says_as_whom_each_cell_of_a_new_key_and_led_is_as_the_table_has_it = OF_A_NEW_KEY_AND_LED,
 }
 
 #[test]
