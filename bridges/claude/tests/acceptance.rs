@@ -5,16 +5,15 @@ use std::io::{self, BufRead, Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, ExitStatus, Output, Stdio};
+use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use bounded_command::{
-    COMMAND_ENDS_WITHIN, OutputWithinBound, reaped_within, wait_with_output_within,
-};
+use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
 use called_programs::programs_called_by;
+use close_standard_input::close_standard_input;
 use common::{
     BRIDGE, BRIDGE_ALIVE_EVENT, Fixture, KEEPER_PROGRAM, Member, SYSTEM_PROGRAMS_PATH,
     bridge_alive_line_stamped_from, bridge_events_lines, events_lines_of, watch_each_file_in,
@@ -30,11 +29,14 @@ use estafette_trace::{
 use estafette_trace_reader::{WritingProcess, parse_trace_lines};
 use file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
 use name_in_use::NAME_IN_USE;
+use over_after_what_it_started::{RUNS_UNTIL_KILLED, assert_over_after_what_it_started};
 use process_limits::{
     CORE_LIMIT_WITHOUT_A_DUMP, RAISED_CORE_LIMIT, UNRAISABLE_CORE_LIMIT, under_core_limit,
 };
 use rust_sources::rust_sources_beneath;
 use serde_json::{Value, json};
+use started_program::StartedProgram;
+use started_program::programs_of_a_home::ProgramsOfAHome;
 #[cfg(target_os = "macos")]
 use telling_ps::{CORE_LIMIT_TOLD_FILE, search_path_to_a_telling_ps};
 use variables_with_another_rule::VARIABLES_WITH_ANOTHER_RULE;
@@ -47,14 +49,18 @@ mod bounded_command;
 #[cfg(test)]
 #[path = "common/called_programs.rs"]
 mod called_programs;
+#[cfg(test)]
+#[path = "../../../core/tests/common/close_standard_input.rs"]
+mod close_standard_input;
 mod common;
 #[cfg(test)]
 #[path = "../../../core/tests/support/file_growth.rs"]
 mod file_growth;
-#[path = "../../../core/tests/common/killed_with_all_it_started.rs"]
-mod killed_with_all_it_started;
 #[path = "../../../core/tests/common/name_in_use.rs"]
 mod name_in_use;
+#[cfg(test)]
+#[path = "../../../core/tests/common/over_after_what_it_started.rs"]
+mod over_after_what_it_started;
 #[path = "../../../core/tests/common/process_limits.rs"]
 mod process_limits;
 #[cfg(test)]
@@ -62,6 +68,9 @@ mod process_limits;
 mod rust_sources;
 #[path = "../src/seeded.rs"]
 mod seeded;
+#[cfg(test)]
+#[path = "../../../core/tests/common/started_program.rs"]
+mod started_program;
 #[cfg(target_os = "macos")]
 #[path = "../../../core/tests/common/telling_ps.rs"]
 mod telling_ps;
@@ -319,6 +328,7 @@ fn the_server_says_as_whom_4b_the_doctors_tell_that_the_network_of_the_servers_s
         fixture
             .command_beside_the_keeper("mcp")
             .args(["--name", CARD]),
+        &fixture.programs,
     )
     .unwrap();
     fixture.variables.clear();
@@ -438,6 +448,7 @@ fn a_look_asks_the_system_for_the_session_and_its_own_server_alone_beside_strang
             .args(["-c", STARTS_A_SERVER_AND_WAITS_FOR_IT])
             .arg(Fixture::binary_path())
             .arg(Fixture::keeper_path()),
+        &fixture.programs,
     )
     .unwrap();
     let runtime = runtime_directory_of(&fixture).unwrap();
@@ -459,13 +470,14 @@ fn a_look_asks_the_system_for_the_session_and_its_own_server_alone_beside_strang
     drop([ended, PROCESS_OF_A_CONTAINER].map(listener_named_for));
     let mut watch = GrowthWatch::of_path(&note).unwrap();
     let _bridge = fixture
-        .bridge()
-        .env("PATH", &stand_ins)
-        .args(["run", &session.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(common::Spawned)
+        .started_bridge(
+            fixture
+                .bridge()
+                .env("PATH", &stand_ins)
+                .args(["run", &session.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        )
         .unwrap();
 
     let asked_by_now = || -> Vec<Option<u32>> {
@@ -525,13 +537,14 @@ fn spec_3_12_doctor_passes_every_check_on_linux_where_no_program_can_be_found() 
     let bridge_errors = fixture.root.join(common::BRIDGE_STDERR_FILE);
     let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let _bridge = fixture
-        .bridge()
-        .env("PATH", &no_programs)
-        .args(["run", &std::process::id().to_string()])
-        .stdout(Stdio::null())
-        .stderr(fs::File::create(&bridge_errors).unwrap())
-        .spawn()
-        .map(common::Spawned)
+        .started_bridge(
+            fixture
+                .bridge()
+                .env("PATH", &no_programs)
+                .args(["run", &std::process::id().to_string()])
+                .stdout(Stdio::null())
+                .stderr(fs::File::create(&bridge_errors).unwrap()),
+        )
         .unwrap();
 
     wait_until_the_bridge_has_started(&fixture).unwrap_or_else(|failure| {
@@ -619,12 +632,10 @@ fn core_limit_of_a_started_bridge(fixture: &Fixture) -> io::Result<String> {
     let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let mut run = fixture.bridge();
     run.args(["run", &std::process::id().to_string()]);
-    let bridge = under_core_limit(RAISED_CORE_LIMIT, &run)
-        .stdout(Stdio::null())
-        .spawn()
-        .map(common::Spawned)?;
+    let bridge =
+        fixture.started_bridge(under_core_limit(RAISED_CORE_LIMIT, &run).stdout(Stdio::null()))?;
     wait_until_the_bridge_has_started(fixture).map_err(io::Error::other)?;
-    let limits = fs::read_to_string(format!("/proc/{}/limits", bridge.0.id()))?;
+    let limits = fs::read_to_string(format!("/proc/{}/limits", bridge.id()))?;
     let core_line = limits
         .lines()
         .find_map(|line| line.strip_prefix(PROC_CORE_LIMIT_ROW))
@@ -926,9 +937,6 @@ fn session_from_what_it_is_handed_decision_6_a_secret_line_in_any_variable_is_to
 /// What the stand-in for `ps` notes where it was given a member key, whose value it writes nowhere.
 #[cfg(target_os = "macos")]
 const MARK_OF_A_GIVEN_KEY: &str = "key given";
-/// A program that runs until its standard input closes, standing for the harness.
-#[cfg(target_os = "macos")]
-const STAND_IN_HARNESS: &str = "cat";
 #[cfg(target_os = "macos")]
 const STAND_INS_DIRECTORY: &str = "stand-ins";
 /// The name under which the bridge looks for the program that lists processes, and where the system keeps it.
@@ -982,11 +990,7 @@ fn a_key_is_handed_in_point_5_what_the_bridge_starts_gets_no_member_key_and_the_
             .args(words);
         bridge
     };
-    let mut harness = Command::new(STAND_IN_HARNESS)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut harness = live_harness().unwrap();
     let mut watch = GrowthWatch::of_path(&note).unwrap();
     let bridge = bridge_handed_the_key(&["run", &harness.id().to_string()])
         .stdin(Stdio::null())
@@ -1005,8 +1009,8 @@ fn a_key_is_handed_in_point_5_what_the_bridge_starts_gets_no_member_key_and_the_
         noted.is_ok(),
         "the bridge ran no ps within {BRIDGE_START_DEADLINE:?}"
     );
-    drop(harness.stdin.take());
-    wait_with_output_within(harness, COMMAND_ENDS_WITHIN).unwrap();
+    close_standard_input(&mut harness);
+    harness.exit_within(COMMAND_ENDS_WITHIN).unwrap();
     let served = wait_with_output_within(bridge, COMMAND_ENDS_WITHIN).unwrap();
     let doctor = bridge_handed_the_key(&["doctor"])
         .output_within(COMMAND_ENDS_WITHIN)
@@ -1812,7 +1816,6 @@ fn observability_decision_13_the_bridge_lab_window_ends_exactly_when_the_bridge_
 
 const GROUP_OTHER_READABLE_DIRECTORY_MODE: u32 = 0o755;
 const REFUSED_RUNTIME_DIRECTORY_EXIT_CODE: i32 = 1;
-const KILL_PROGRAM: &str = "kill";
 const BRIDGE_EXIT_DEADLINE: Duration = Duration::from_secs(10);
 const DROPPED_FRAME_LINE_DEADLINE: Duration = Duration::from_secs(30);
 
@@ -1824,34 +1827,30 @@ fn runtime_directory_of(fixture: &Fixture) -> io::Result<PathBuf> {
         .join(format!("estafette-{user_id}")))
 }
 
-/// A process standing in for the harness, alive while its standard input stays open and until it is dropped.
-struct LiveHarness(Child);
+/// A program that ends with its standard input, standing in for a harness.
+const STAND_IN_HARNESS: &str = "cat";
 
-impl LiveHarness {
-    fn start() -> io::Result<Self> {
-        Command::new("cat")
+/// A program standing in for the harness in no home, alive while its standard input stays open and until it is dropped.
+fn live_harness() -> io::Result<StartedProgram> {
+    StartedProgram::spawned(
+        Command::new(STAND_IN_HARNESS)
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .spawn()
-            .map(Self)
-    }
-}
-
-impl Drop for LiveHarness {
-    fn drop(&mut self) {
-        end_and_reap(&mut self.0);
-    }
+            .stdout(Stdio::null()),
+        "the harness",
+        &ProgramsOfAHome::default(),
+    )
 }
 
 /// The output of a bridge serving a harness that stays alive, which must end by itself within the deadline.
 fn output_of_a_bridge_that_must_end_by_itself(fixture: &Fixture) -> io::Result<Output> {
-    let harness = LiveHarness::start()?;
-    let mut bridge = fixture
-        .bridge()
-        .args(["run", &harness.0.id().to_string(), "--no-debug"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()?;
+    let harness = live_harness()?;
+    let mut bridge = fixture.started_bridge(
+        fixture
+            .bridge()
+            .args(["run", &harness.id().to_string(), "--no-debug"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped()),
+    )?;
     let mut standard_error = bridge
         .stderr
         .take()
@@ -1866,33 +1865,15 @@ fn output_of_a_bridge_that_must_end_by_itself(fixture: &Fixture) -> io::Result<O
     })
 }
 
-/// The exit status of a bridge whose session has ended, which it must reach within the deadline or be killed by SIGKILL within a second deadline.
-fn exit_status_of_a_bridge_that_must_end_by_itself(mut bridge: Child) -> io::Result<ExitStatus> {
-    let bridge_pid = bridge.id();
-    let (exit_seen, bridge_exited) = mpsc::channel();
-    thread::spawn(move || {
-        if exit_seen.send(bridge.wait()).is_err() {
-            eprintln!("the bridge exited after its wait was given up");
-        }
-    });
-    match bridge_exited.recv_timeout(BRIDGE_EXIT_DEADLINE) {
-        Ok(status) => return status,
-        Err(RecvTimeoutError::Timeout) => {}
-        Err(RecvTimeoutError::Disconnected) => {
-            return Err(io::Error::other("the bridge waiter ended with no status"));
-        }
-    }
-    Command::new(KILL_PROGRAM)
-        .args(["-KILL", &bridge_pid.to_string()])
-        .status()?;
-    match bridge_exited.recv_timeout(BRIDGE_EXIT_DEADLINE) {
-        Ok(_) | Err(RecvTimeoutError::Disconnected) => Err(io::Error::other(format!(
+/// The exit status of a bridge whose session has ended, which it must reach within the deadline.
+fn exit_status_of_a_bridge_that_must_end_by_itself(
+    mut bridge: StartedProgram,
+) -> io::Result<ExitStatus> {
+    bridge.exit_within(BRIDGE_EXIT_DEADLINE)?.ok_or_else(|| {
+        io::Error::other(format!(
             "the bridge was still serving {BRIDGE_EXIT_DEADLINE:?} after it started"
-        ))),
-        Err(RecvTimeoutError::Timeout) => Err(io::Error::other(format!(
-            "the bridge was still serving {BRIDGE_EXIT_DEADLINE:?} after SIGKILL"
-        ))),
-    }
+        ))
+    })
 }
 
 #[test]
@@ -1961,32 +1942,26 @@ const NO_ROOM_FOR_A_PIPE: &str = "4";
 /// Closes the descriptors a test runner may leave open, such as the heavy gate's lock, which a process under so low a limit aborts on.
 const CLOSE_INHERITED_DESCRIPTORS: &str = "exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-";
 
-/// Ends a child process and reaps it, whether or not it had already ended.
-fn end_and_reap(child: &mut Child) {
-    drop(child.kill());
-    drop(child.wait());
-}
-
 /// Starts a bridge serving a live harness with the given temporary directory, waits for it to say that it cannot write its dropped-frame count, ends the harness, and says that line and the status the bridge then exits with.
 fn dropped_frame_line_and_the_exit_of_the_bridge_once_its_harness_ends(
     fixture: &Fixture,
     temporary_directory: &Path,
 ) -> io::Result<(String, ExitStatus)> {
-    let harness = LiveHarness::start()?;
-    let mut bridge = fixture
-        .bridge()
-        .env("TMPDIR", temporary_directory)
-        .args(["run", &harness.0.id().to_string(), "--no-debug"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()?;
+    let harness = live_harness()?;
+    let mut bridge = fixture.started_bridge(
+        fixture
+            .bridge()
+            .env("TMPDIR", temporary_directory)
+            .args(["run", &harness.id().to_string(), "--no-debug"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped()),
+    )?;
     let standard_error = bridge
         .stderr
         .take()
         .ok_or_else(|| io::Error::other("the bridge has no standard error"))?;
     let lines = lines_forwarded(standard_error);
-    let line = first_line_starting_with(&lines, DROPPED_FRAME_COUNT_NOT_WRITTEN)
-        .inspect_err(|_| end_and_reap(&mut bridge))?;
+    let line = first_line_starting_with(&lines, DROPPED_FRAME_COUNT_NOT_WRITTEN)?;
     drop(harness);
     let status = exit_status_of_a_bridge_that_must_end_by_itself(bridge)?;
     Ok((line, status))
@@ -1998,19 +1973,19 @@ fn claude_code_plugin_8_the_bridge_ends_with_its_session_where_ps_cannot_be_foun
     let fixture = Fixture::new().unwrap();
     let no_programs = directory_without_programs(&fixture).unwrap();
     let messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
-    let harness = LiveHarness::start().unwrap();
+    let harness = live_harness().unwrap();
     let mut bridge = fixture
-        .bridge()
-        .env("PATH", &no_programs)
-        .args(["run", &harness.0.id().to_string(), "--no-debug"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
+        .started_bridge(
+            fixture
+                .bridge()
+                .env("PATH", &no_programs)
+                .args(["run", &harness.id().to_string(), "--no-debug"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped()),
+        )
         .unwrap();
     let lines = lines_forwarded(bridge.stderr.take().unwrap());
-    let cause = first_line_starting_with(&lines, "cannot run ps")
-        .inspect_err(|_| end_and_reap(&mut bridge))
-        .unwrap();
+    let cause = first_line_starting_with(&lines, "cannot run ps").unwrap();
 
     drop(messaging_socket);
     fs::remove_file(&fixture.messaging_socket).unwrap();
@@ -2040,19 +2015,21 @@ fn a_ps_that_fails_without_a_word_is_told_and_not_taken_for_the_end_of_the_sessi
     fs::write(&ps, LISTS_ALL_AND_TELLS_OF_NONE_ALONE).unwrap();
     fs::set_permissions(&ps, fs::Permissions::from_mode(EXECUTABLE_FILE_MODE)).unwrap();
     let _messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
-    let harness = LiveHarness::start().unwrap();
+    let harness = live_harness().unwrap();
     let mut bridge = fixture
-        .bridge()
-        .env("PATH", &stand_ins)
-        .args(["run", &harness.0.id().to_string(), "--no-debug"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
+        .started_bridge(
+            fixture
+                .bridge()
+                .env("PATH", &stand_ins)
+                .args(["run", &harness.id().to_string(), "--no-debug"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped()),
+        )
         .unwrap();
     let lines = lines_forwarded(bridge.stderr.take().unwrap());
 
     let told = first_line_starting_with(&lines, "ps failed");
-    end_and_reap(&mut bridge);
+    bridge.end().unwrap();
 
     assert_eq!(told.unwrap(), "ps failed: exit status: 1");
 }
@@ -2072,12 +2049,14 @@ fn a_server_of_the_session_with_another_runtime_directory_than_the_bridge_is_tol
     let elsewhere = fixture.root.join("elsewhere");
     let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let mut bridge = fixture
-        .bridge()
-        .env("XDG_RUNTIME_DIR", &elsewhere)
-        .args(["run", &std::process::id().to_string(), "--no-debug"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
+        .started_bridge(
+            fixture
+                .bridge()
+                .env("XDG_RUNTIME_DIR", &elsewhere)
+                .args(["run", &std::process::id().to_string(), "--no-debug"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped()),
+        )
         .unwrap();
     let lines = lines_forwarded(bridge.stderr.take().unwrap());
 
@@ -2085,7 +2064,7 @@ fn a_server_of_the_session_with_another_runtime_directory_than_the_bridge_is_tol
         .join(runtime_directory_of(&fixture).unwrap().file_name().unwrap())
         .join(format!("{}.sock", server.pid));
     let told = first_line_starting_with(&lines, &socket.display().to_string());
-    end_and_reap(&mut bridge);
+    bridge.end().unwrap();
 
     assert!(
         told.unwrap()
@@ -2973,8 +2952,7 @@ const THE_FIRST_PROMPT: &str = "the first prompt";
 struct StandInSession {
     hooks_file: String,
     pid: Pid,
-    process: Option<Child>,
-    hooks: Option<ChildStdin>,
+    process: StartedProgram,
     fixture: Fixture,
     _messaging_socket: UnixListener,
 }
@@ -2987,24 +2965,26 @@ impl StandInSession {
             install_built_program(&fixture, name)?;
         }
         let messaging_socket = UnixListener::bind(&fixture.messaging_socket)?;
-        let mut process = plugin_command(&fixture, STAND_IN_FOR_CLAUDE_CODE)
-            .envs(fixture.own_directories())
-            .env("TMPDIR", fixture.temporary_directory())
-            .env(
-                "PATH",
-                format!("{}:{SYSTEM_PROGRAMS_PATH}", programs.display()),
-            )
-            .stdin(Stdio::piped())
-            .stdout(fs::File::create(fixture.root.join(WHAT_THE_MODEL_READS))?)
-            .stderr(fs::File::create(
-                fixture.root.join(STANDARD_ERROR_OF_THE_SESSION),
-            )?)
-            .spawn()?;
+        let process = StartedProgram::spawned(
+            plugin_command(&fixture, STAND_IN_FOR_CLAUDE_CODE)
+                .envs(fixture.own_directories())
+                .env("TMPDIR", fixture.temporary_directory())
+                .env(
+                    "PATH",
+                    format!("{}:{SYSTEM_PROGRAMS_PATH}", programs.display()),
+                )
+                .stdin(Stdio::piped())
+                .stdout(fs::File::create(fixture.root.join(WHAT_THE_MODEL_READS))?)
+                .stderr(fs::File::create(
+                    fixture.root.join(STANDARD_ERROR_OF_THE_SESSION),
+                )?),
+            "the stand-in session",
+            &fixture.programs,
+        )?;
         Ok(Self {
             hooks_file: hooks_file.to_owned(),
             pid: Pid(process.id()),
-            hooks: process.stdin.take(),
-            process: Some(process),
+            process,
             fixture,
             _messaging_socket: messaging_socket,
         })
@@ -3032,26 +3012,17 @@ impl StandInSession {
         input: &str,
         way_to_run: impl Fn(&ShippedHook) -> &'static str,
     ) -> io::Result<()> {
-        let hooks = self
-            .hooks
-            .as_mut()
-            .ok_or_else(|| io::Error::other("the session has ended"))?;
-        writeln!(hooks, "given\n{input}")?;
+        writeln!(self.process, "given\n{input}")?;
         for hook in shipped_hooks(&self.hooks_file, SESSION_START, start)? {
-            writeln!(hooks, "{}\n{}", way_to_run(&hook), hook.line)?;
+            writeln!(self.process, "{}\n{}", way_to_run(&hook), hook.line)?;
         }
         Ok(())
     }
 
     /// What the doctor, run in the session, says of the check.
     fn told_by_the_doctor_of(&mut self, check: &str) -> Result<String, String> {
-        self.hooks
-            .as_mut()
-            .ok_or("the session has ended")
-            .and_then(|hooks| {
-                writeln!(hooks, "waited-for\n{BRIDGE_PROGRAM} doctor")
-                    .map_err(|_closed| "the session is gone")
-            })?;
+        writeln!(self.process, "waited-for\n{BRIDGE_PROGRAM} doctor")
+            .map_err(|gone| gone.to_string())?;
         let read = self.read_by_the_model_up_to_the_first_prompt()?;
         read.lines()
             .find(|line| line.contains(check))
@@ -3063,12 +3034,7 @@ impl StandInSession {
     fn read_by_the_model_up_to_the_first_prompt(&mut self) -> Result<String, String> {
         let read_file = self.fixture.root.join(WHAT_THE_MODEL_READS);
         let mut watch = GrowthWatch::of_path(&read_file)?;
-        self.hooks
-            .as_mut()
-            .ok_or("the session has ended")
-            .and_then(|hooks| {
-                writeln!(hooks, "say\n{THE_FIRST_PROMPT}").map_err(|_closed| "the session is gone")
-            })?;
+        writeln!(self.process, "say\n{THE_FIRST_PROMPT}").map_err(|gone| gone.to_string())?;
         first_found_as_files_grow(
             &mut watch,
             COMMAND_ENDS_WITHIN,
@@ -3150,14 +3116,10 @@ impl StandInSession {
         }
     }
 
-    /// Ends the stand-in as a session ends, once every hook it waits for has, with nothing told to its bridge.
+    /// Ends the stand-in as a session ends, once every hook it waits for has, with nothing told to its bridge, and waits until the bridges beneath it have ended.
     fn ends(&mut self) -> io::Result<ExitStatus> {
-        drop(self.hooks.take());
-        let process = self
-            .process
-            .take()
-            .ok_or_else(|| io::Error::other("the session has ended"))?;
-        reaped_within(process, COMMAND_ENDS_WITHIN)?.ok_or_else(|| {
+        close_standard_input(&mut self.process);
+        self.process.exit_within(COMMAND_ENDS_WITHIN)?.ok_or_else(|| {
             io::Error::other(format!(
                 "a hook that the session waits for had not ended within {COMMAND_ENDS_WITHIN:?} of the session's end"
             ))
@@ -3167,12 +3129,13 @@ impl StandInSession {
 
 impl Drop for StandInSession {
     fn drop(&mut self) {
-        drop(self.hooks.take());
-        if let Some(mut process) = self.process.take() {
-            end_and_reap(&mut process);
-        }
-        let ended = self.wait_until_its_bridges_are(&BTreeSet::new());
+        let ended = self.process.end();
+        let bridges_ended = self.wait_until_its_bridges_are(&BTreeSet::new());
         assert!(ended.is_ok() || thread::panicking(), "{ended:?}");
+        assert!(
+            bridges_ended.is_ok() || thread::panicking(),
+            "{bridges_ended:?}"
+        );
     }
 }
 
@@ -3319,12 +3282,21 @@ fn a_bridge_ends_within_ten_seconds_of_its_session() {
         session.starts_by("resume").unwrap();
         session.wait_until_bridges_have_yielded(1).unwrap();
 
+        let told_to_end = Instant::now();
         session.ends().unwrap();
 
-        session
-            .wait_until_its_bridges_are(&BTreeSet::new())
-            .unwrap();
+        assert_eq!(session.bridges().unwrap(), BTreeSet::new());
+        let took = told_to_end.elapsed();
+        assert!(took < BRIDGE_EXIT_DEADLINE, "{took:?}");
     }
+}
+
+#[test]
+fn harness_a_stand_in_session_is_over_only_once_a_hook_that_it_does_not_wait_for_has_ended() {
+    let mut session = StandInSession::with_the_hooks_of(SHIPPED_PLUGIN_HOOKS).unwrap();
+    writeln!(session.process, "async\nexec {RUNS_UNTIL_KILLED}").unwrap();
+
+    assert_over_after_what_it_started(session.pid.0, || drop(session));
 }
 
 const ESTAFETTE_ARGUMENTS_FILE: &str = "estafette-arguments";
@@ -8082,7 +8054,10 @@ impl PluginMachine {
     fn server_of(&self, session: &str) -> Result<common::Member, Box<dyn std::error::Error>> {
         let mut server = plugin_server(&self.fixture)?;
         server.envs(self.variables_of(session));
-        common::Member::over(&mut self.claude_code.running(&server))
+        common::Member::over(
+            &mut self.claude_code.running(&server),
+            &self.fixture.programs,
+        )
     }
 
     /// Has the session's agent call `join` of a server of its own and tells the plugin the answer.
@@ -8202,7 +8177,10 @@ fn one_plugin_a_harness_18a_a_conversation_of_bens_card_file_taken_up_with_annas
 fn member_handed_its_network_alone(
     fixture: &Fixture,
 ) -> Result<Member, Box<dyn std::error::Error>> {
-    Member::over(fixture.program(Fixture::binary_path()).arg("mcp"))
+    Member::over(
+        fixture.program(Fixture::binary_path()).arg("mcp"),
+        &fixture.programs,
+    )
 }
 
 /// A member of one run alone had no card and no keeper, and is told of neither: the program made it beside an invitation where nothing could be written, and the plugin kept its name as any other.
@@ -9404,8 +9382,8 @@ fn the_server_says_as_whom_10_a_server_that_does_not_say_whose_it_is_is_no_answe
     let absent = Fixture::new().unwrap();
     answering_as_a_server(&absent, "").unwrap();
     let nobodys_process_id = {
-        let harness = LiveHarness::start().unwrap();
-        harness.0.id()
+        let harness = live_harness().unwrap();
+        harness.id()
     };
 
     for (fixture, process_id, why) in [
@@ -9709,18 +9687,20 @@ fn the_server_says_as_whom_shown_2_a_second_window_of_a_conversation_is_told_onc
         .unwrap();
     machine.claude_code = ClaudeCode::AnotherProcess;
     let second_window = machine.server_of(SESSION).unwrap();
-    let second_claude_code = second_window.process.0.id();
+    let second_claude_code = second_window.process.id();
     machine.claude_code = ClaudeCode::OfProcess(second_claude_code);
     let at_the_start = machine.told_at_the_start_of(SESSION, "resume").unwrap();
     let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let _bridge = machine
         .fixture
-        .bridge()
-        .args(["run", &second_claude_code.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(common::Spawned)
+        .started_bridge(
+            machine
+                .fixture
+                .bridge()
+                .args(["run", &second_claude_code.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        )
         .unwrap();
 
     let told = loop {

@@ -178,8 +178,7 @@ mod a_server_that_never_joined {
                 .stderr(Stdio::null()),
             UNREAD_SERVER,
         );
-        let mut requests = server.child_mut().stdin.take().unwrap();
-        requests.write_all(HANDSHAKE.as_bytes()).unwrap();
+        server.child_mut().write_all(HANDSHAKE.as_bytes()).unwrap();
         BufReader::new(&answers)
             .read_line(&mut String::new())
             .unwrap_or_else(|failure| {
@@ -187,7 +186,7 @@ mod a_server_that_never_joined {
             });
         let inbox_socket = standing_inbox_socket(machine, server.child().id());
         fill(&mut server_output);
-        requests.write_all(PEERS_CALL.as_bytes()).unwrap();
+        server.child_mut().write_all(PEERS_CALL.as_bytes()).unwrap();
         wait_for_first_line_named(
             &MemberEvents::new(
                 UNREAD_SERVER,
@@ -197,7 +196,7 @@ mod a_server_that_never_joined {
             ANSWERS_WITHIN,
         );
 
-        drop(requests);
+        server.close_standard_input();
         let exit = server.exit_within(SERVER_EXITS_WITHIN);
 
         assert_ended_at_once_leaving_nothing(&network, &inbox_socket, exit, INPUT_ENDED_EVENT);

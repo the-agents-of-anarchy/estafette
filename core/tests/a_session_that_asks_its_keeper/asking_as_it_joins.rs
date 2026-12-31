@@ -62,6 +62,6 @@ fn serves_with_its_socket_and_its_debug_file_while_its_keeper_is_silent() {
         any_runs(&home.processes_written_down()),
         "the keeper had ended"
     );
-    send_signal(anna.child.id(), Signal::SIGTERM);
+    ask_to_end(&mut anna.child, Signal::SIGTERM);
     assert!(anna.exit_in_time().is_some_and(|exit| exit.success()));
 }

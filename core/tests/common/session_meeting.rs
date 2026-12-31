@@ -1,11 +1,15 @@
+use std::process::ExitStatus;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::mcp_session::{ENDS_WITHIN, Session};
+use super::close_standard_input::close_standard_input;
+use super::mcp_session::Session;
 
 /// The longest two sessions of one machine take to list each other, or a delivered message to stand in its receiver's inbox.
 const MEETS_WITHIN: Duration = Duration::from_secs(20);
+/// How long a session may take to end once nothing keeps it: chosen, not measured, far above its wait to depart.
+const ENDS_WITHIN: Duration = Duration::from_secs(30);
 
 impl Session {
     /// Joins under the handle, whose card it makes.
@@ -69,9 +73,15 @@ impl Session {
         });
     }
 
+    /// How the session's process ended, none where it ran on past the bound and was killed.
+    #[track_caller]
+    pub fn exit_in_time(&mut self) -> Option<ExitStatus> {
+        self.child.exit_within(ENDS_WITHIN).unwrap()
+    }
+
     /// Closes the session's requests and requires it to end well within the bound, failing with its standard error.
     pub fn ends_well_once_its_requests_end(&mut self) {
-        self.requests = None;
+        close_standard_input(&mut self.child);
         let exit = self.exit_in_time();
         assert!(
             exit.is_some_and(|exit| exit.success()),

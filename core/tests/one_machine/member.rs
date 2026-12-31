@@ -185,21 +185,23 @@ impl Member {
 
     /// Sends the process the signal, one that starts the stop of its session.
     #[track_caller]
-    pub fn signal(&self, signal: ShutdownSignal) {
-        send_signal(self.process_id, signal);
+    pub fn signal(&mut self, signal: ShutdownSignal) {
+        ask_to_end(self.server_mut().process_mut(), signal);
     }
 
     /// Sends the process SIGTERM.
     #[track_caller]
-    pub fn terminate(&self) {
-        terminate(self.process_id);
+    pub fn terminate(&mut self) {
+        self.signal(ShutdownSignal::Terminate);
     }
 }
 
-/// Sends the process SIGTERM, failing the test naming the process when it cannot be sent.
+/// Asks the process to end by the signal, failing the test naming both when it cannot be sent.
 #[track_caller]
-pub fn terminate(process_id: u32) {
-    send_signal(process_id, ShutdownSignal::Terminate);
+pub fn ask_to_end(process: &mut OwnedProcess, signal: ShutdownSignal) {
+    process
+        .child_mut()
+        .asked_to_end_by(|process_id, _input| send_signal(process_id, signal));
 }
 
 /// Sends the process the signal, failing the test naming both when it cannot be sent.
@@ -362,7 +364,7 @@ mod stopping_a_claimed_member {
     #[test]
     fn spec_3_8_a_stopping_member_hands_over_its_departure_then_releases_its_lock_then_decides_the_configuration_rewrite_then_drops_its_held_connections()
      {
-        let (_network, member) = claimed_member("stopping-order");
+        let (_network, mut member) = claimed_member("stopping-order");
 
         member.terminate();
         let steps = member.wait_until("every stopping step", STEP_WAIT, |lines| {

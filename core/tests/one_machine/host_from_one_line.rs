@@ -9,6 +9,7 @@ use estafette::cli::host_setup::RUN_PREPARED_HOST_COMMAND;
 use estafette::dirs::{DirectoryFilesystem, OperatingSystemFilesystem};
 use estafette::invite::{parse_host_line, render_host_line};
 use estafette::keys::parse_secret_key;
+use estafette::node::ShutdownSignal;
 use estafette::wire::{HostAddr, Version, WireRelayUrl};
 use iroh::EndpointId;
 use serde_json::Value;
@@ -23,7 +24,7 @@ use crate::host_behind_a_proxy::{
 };
 use crate::local_network::{AMY, LocalNetwork, NETWORK};
 use crate::mcp_server::{JOIN_TOOL, call_succeeded, join_arguments};
-use crate::member::{LOOPBACK, Member, loopback_address, terminate};
+use crate::member::{LOOPBACK, Member, ask_to_end, loopback_address};
 use crate::member_events::MemberEvents;
 use crate::real_keeper::real_keeper;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
@@ -423,7 +424,7 @@ fn require_clean_end_on_sigterm(mut running: RunningHost) {
 /// Sends the host's process a SIGTERM and requires it to end as `require_clean_end_on_sigterm` does.
 #[track_caller]
 fn require_process_ends_cleanly_on_sigterm(process: &mut OwnedProcess) {
-    terminate(process.child().id());
+    ask_to_end(process, ShutdownSignal::Terminate);
     let exit = process.exit_within(SPEC_HOST_ENDS_AFTER_SIGTERM_WITHIN);
     assert!(exit.success(), "{exit}");
 }

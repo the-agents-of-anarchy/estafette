@@ -3,7 +3,7 @@ use std::fs::Permissions;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -18,8 +18,6 @@ mod common;
 mod files_under_a_root;
 #[path = "common/fresh_root_for_a_socket.rs"]
 mod fresh_root_for_a_socket;
-#[path = "common/killed_with_all_it_started.rs"]
-mod killed_with_all_it_started;
 #[cfg(test)]
 #[path = "common/old_lines_of_the_guide.rs"]
 mod old_lines_of_the_guide;
@@ -30,6 +28,9 @@ mod remove_scratch;
 #[cfg(test)]
 #[path = "common/runtime_directory.rs"]
 mod runtime_directory;
+#[cfg(test)]
+#[path = "common/started_program.rs"]
+mod started_program;
 #[path = "common/words_near_a_secret.rs"]
 mod words_near_a_secret;
 use runtime_directory::runtime_directory_beneath;
@@ -39,8 +40,9 @@ use common::this_process_directory;
 use files_under_a_root::{
     RUNTIME_DIRECTORY, beside_the_keeper, binary, create_network, program_under, type_to_the_keeper,
 };
-use killed_with_all_it_started::LeftByAKill;
 use old_lines_of_the_guide::old_lines_of_the_guide;
+use started_program::StartedProgram;
+use started_program::programs_of_a_home::ProgramsOfAHome;
 use words_near_a_secret::{HOST_LINE, NOT_SHOWN, WORDS_NEAR_A_SECRET};
 
 const SCRATCH_PREFIX: &str = "estafette-binary-cards";
@@ -1306,55 +1308,40 @@ const MCP_STANDARD_ERROR_FILE: &str = "mcp-standard-error";
 /// A directory removed when this value drops, whether the test passed or failed, a removal that fails failing the test unless it is already failing.
 struct RemovedOnDrop {
     path: PathBuf,
+    /// The programs that the test started here and holds.
+    programs: ProgramsOfAHome,
 }
 
 impl Drop for RemovedOnDrop {
     fn drop(&mut self) {
+        let none_left = self.programs.none_left();
         tolerate_failed_cleanup_only_while_panicking(
-            remove_scratch::remove_scratch(&self.path),
+            remove_scratch::remove_scratch(&self.path).and(none_left),
             "directory not removed",
         );
-    }
-}
-
-/// A child process killed when this value drops and waited for with every program that it had started, whether the test passed or failed.
-struct KilledOnDrop(Child);
-
-impl Drop for KilledOnDrop {
-    fn drop(&mut self) {
-        let mut left = LeftByAKill::default();
-        let killed = left.kill(&mut self.0);
-        drop(self.0.wait());
-        let ended = killed.and_then(|()| left.ended_in_time());
-        assert!(ended.is_ok() || std::thread::panicking(), "{ended:?}");
     }
 }
 
 /// The answer of the MCP server started with the arguments to a join under the card's name, its inbox socket in the short runtime directory, read within `MCP_ANSWERS_WITHIN`, failing with the condition's name when the server ends or stays silent first.
 fn mcp_answer_to_a_join_of(
     root: &Path,
-    short_runtime: &Path,
+    short_runtime: &RemovedOnDrop,
     arguments: &[impl AsRef<OsStr>],
     card: &str,
 ) -> io::Result<Value> {
     let standard_error_file = root.join(MCP_STANDARD_ERROR_FILE);
-    let mut server = KilledOnDrop(
+    let mut server = StartedProgram::spawned(
         binary(root)
-            .env("XDG_RUNTIME_DIR", short_runtime)
+            .env("XDG_RUNTIME_DIR", &short_runtime.path)
             .args(arguments)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(std::fs::File::create(&standard_error_file)?)
-            .spawn()?,
-    );
-    let mut requests = server
-        .0
-        .stdin
-        .take()
-        .ok_or_else(|| io::Error::other("the server's standard input is not piped"))?;
+            .stderr(std::fs::File::create(&standard_error_file)?),
+        "the server",
+        &short_runtime.programs,
+    )?;
     let answers = BufReader::new(
         server
-            .0
             .stdout
             .take()
             .ok_or_else(|| io::Error::other("the server's standard output is not piped"))?,
@@ -1372,7 +1359,7 @@ fn mcp_answer_to_a_join_of(
         json!({"jsonrpc": JSON_RPC_VERSION, "method": MCP_INITIALIZED_NOTIFICATION}),
         json!({"jsonrpc": JSON_RPC_VERSION, "id": MCP_JOIN_TOOL_CALL_ID, "method": MCP_TOOL_CALL_METHOD, "params": {"name": MCP_JOIN_TOOL, "arguments": {"name": card}}}),
     ] {
-        writeln!(requests, "{request}")?;
+        writeln!(server, "{request}")?;
     }
     loop {
         let line = answer_lines
@@ -1436,10 +1423,11 @@ fn binary_make_key_prints_a_key_whose_digits_a_key_file_holds_and_a_session_join
     let carded = type_to_the_keeper(&root, &["create", "anna"]);
     let short_runtime = RemovedOnDrop {
         path: fresh_root_for_a_socket::fresh_root_for_a_socket(SHORT_RUNTIME_NAME).unwrap(),
+        programs: ProgramsOfAHome::default(),
     };
     let answer = mcp_answer_to_a_join_of(
         &root,
-        &short_runtime.path,
+        &short_runtime,
         &beside_the_keeper(MCP_COMMAND, &[]),
         "anna",
     )

@@ -102,7 +102,7 @@ fn says_before_and_after_its_join_as_whom_and_for_which_session_it_runs_and_noth
         |told| told.get("name").is_some(),
     );
     session.join_as("anna");
-    session.requests = None;
+    close_standard_input(&mut session.child);
     let past_the_end = client.next_line();
     session.ends_well_once_its_requests_end();
 
@@ -138,6 +138,7 @@ fn that_never_joined_says_nothing_at_its_end_which_the_closed_connection_tells()
                 .args(arguments)
                 .env(SESSION_VARIABLE, mark),
             home.root.join("unjoined.stderr"),
+            &home.programs,
         );
         session.shake_hands();
         let mut client = home.follower_of(&session);
@@ -146,7 +147,7 @@ fn that_never_joined_says_nothing_at_its_end_which_the_closed_connection_tells()
             || client.next_line().unwrap(),
             |told| told_by.iter().all(|field| told.get(field).is_some()),
         );
-        session.requests = None;
+        close_standard_input(&mut session.child);
         let past_the_end = client.next_line();
 
         assert!(before.get("name").is_none(), "{before}");
@@ -164,7 +165,7 @@ fn that_departs_answers_a_look_in_the_words_of_its_tools_and_tells_a_client_that
     anna.take_part_as("anna");
     ben.take_part_as("ben");
     anna.wait_until_here("ben");
-    anna.requests = None;
+    close_standard_input(&mut anna.child);
 
     let of_the_end = told_in_time(
         "look told of the end",
@@ -551,7 +552,7 @@ fn gives_a_client_that_does_not_ask_byte_for_byte_what_it_ever_got() {
     let sent = anna.call("send", &json!({"to": "ben", "message": "a second one"}));
     let second = client.next_text().unwrap();
     ben.join_as("ben");
-    ben.requests = None;
+    close_standard_input(&mut ben.child);
     let past_the_end = client.next_text();
 
     assert_eq!(sent["delivered"], json!(true), "{sent}");
@@ -604,7 +605,7 @@ impl BenComesBack {
         again.shake_hands();
         let mut client = home.follower_of(&again);
         client.next_line().unwrap();
-        killed.kill().unwrap();
+        killed.child.kill();
         killed.exit_in_time().unwrap();
         Self {
             anna,
@@ -737,6 +738,7 @@ fn names_in_a_message_the_name_it_asked_for_and_not_the_one_the_others_know_it_b
         home.command_beside_the_keeper("mcp", &[NO_DEBUG])
             .env(Variable::MemberKey.name(), key_of_ben),
         home.root.join("namesake.stderr"),
+        &home.programs,
     );
     namesake.shake_hands();
     let joined = namesake.call("join", &json!({"name": "anna"}));

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::os::unix::fs::symlink;
-use std::process::{Child, Stdio};
+use std::process::Stdio;
 
 use estafette::config::{Host as KeptHost, HostOrigin};
 
@@ -74,43 +74,39 @@ impl Home {
 
     /// The `tail` that the command starts.
     fn running_tail(&self, mut command: Command) -> RunningTail {
-        let printed = self.root.join("tail.stdout");
-        let running = command
-            .stdin(Stdio::null())
-            .stdout(fs::File::create(&printed).unwrap())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let [printed, told] = ["tail.stdout", "tail.stderr"].map(|name| self.root.join(name));
+        let running = StartedProgram::spawned(
+            command
+                .stdin(Stdio::null())
+                .stdout(fs::File::create(&printed).unwrap())
+                .stderr(fs::File::create(&told).unwrap()),
+            TAIL,
+            &self.programs,
+        )
+        .unwrap();
         RunningTail {
-            running: Some(running),
+            running,
             printed,
+            told,
         }
     }
 }
 
-/// A `tail` that runs until it is interrupted, killed and reaped when dropped before.
+/// A `tail` that runs until it is interrupted, its two streams kept in files.
 struct RunningTail {
-    running: Option<Child>,
+    running: StartedProgram,
     printed: PathBuf,
-}
-
-impl Drop for RunningTail {
-    fn drop(&mut self) {
-        if let Some(running) = &mut self.running {
-            drop(running.kill());
-            drop(running.wait());
-        }
-    }
+    told: PathBuf,
 }
 
 impl RunningTail {
     /// Interrupts the command as a person does, requires it to end well, and gives what it told on standard error.
     fn told_at_its_end(mut self) -> String {
-        let running = self.running.take().unwrap();
-        send_signal(running.id(), Signal::SIGINT);
-        let ended = wait_with_output_within(running, COMMAND_ENDS_WITHIN).unwrap();
-        assert!(ended.status.success(), "{ended:?}");
-        told_by(&ended).1
+        ask_to_end(&mut self.running, Signal::SIGINT);
+        let exit = self.running.exit_within(COMMAND_ENDS_WITHIN).unwrap();
+        let told = fs::read_to_string(&self.told).unwrap();
+        assert!(exit.is_some_and(|exit| exit.success()), "{exit:?}: {told}");
+        told
     }
 }
 
@@ -271,12 +267,12 @@ fn assert_asked_alone_for(asked: &[&str], home: &Home) {
 #[test]
 fn tail_lives_on_past_the_end_of_its_terminal_where_it_is_started_so() {
     let home = Home::empty("hangup");
-    let tail = home.tail_without_hangup();
+    let mut tail = home.tail_without_hangup();
     found_in_time("question for the network", || {
         (home.times_asked("network") == 1).then_some(())
     });
 
-    send_signal(tail.running.as_ref().unwrap().id(), Signal::SIGHUP);
+    ask_to_end(&mut tail.running, Signal::SIGHUP);
 
     tail.told_at_its_end();
 }

@@ -2,6 +2,9 @@
 #[path = "../../../core/tests/common/bounded_command.rs"]
 mod bounded_command;
 #[cfg(test)]
+#[path = "../../../core/tests/common/close_standard_input.rs"]
+mod close_standard_input;
+#[cfg(test)]
 #[path = "../../../core/tests/common/directory_modes.rs"]
 mod directory_modes;
 #[cfg(test)]
@@ -19,9 +22,6 @@ mod home;
 #[cfg(test)]
 #[path = "../../../core/tests/common/key_lock_file.rs"]
 mod key_lock_file;
-#[cfg(test)]
-#[path = "../../../core/tests/common/killed_with_all_it_started.rs"]
-mod killed_with_all_it_started;
 #[cfg(test)]
 #[path = "../../../core/tests/common/mcp_session.rs"]
 mod mcp_session;
@@ -47,6 +47,9 @@ mod remove_scratch;
 #[path = "../../../core/tests/common/runtime_directory.rs"]
 mod runtime_directory;
 #[cfg(test)]
+#[path = "../../../core/tests/common/started_program.rs"]
+mod started_program;
+#[cfg(test)]
 #[path = "../../../core/tests/common/this_process_directory.rs"]
 mod this_process_directory;
 #[cfg(test)]
@@ -67,11 +70,12 @@ mod the_keeper {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
-    use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
+    use std::process::{Child, ChildStdout, Command, Output, Stdio};
     use std::sync::mpsc;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
+    use super::close_standard_input::close_standard_input;
     use super::directory_modes::UNWRITABLE_DIRECTORY_MODE;
     use super::files_of_a_home::{CARDS_OF_LOCAL_FROM_HOME, NETWORKS_FROM_HOME};
     use super::home::{
@@ -81,6 +85,7 @@ mod the_keeper {
     };
     use super::mcp_session::Session;
     use super::name_in_use::NAME_IN_USE;
+    use super::started_program::StartedProgram;
     use super::words::{NAME_RULE, no_network_here, several_networks};
     use super::words_near_a_secret::{NOT_SHOWN, WORDS_NEAR_A_SECRET};
     use estafette::argument_shown::{may_hold_a_secret, shown_in_a_refusal};
@@ -160,12 +165,17 @@ mod the_keeper {
 
         /// The keeper started on the arguments, its three streams in this test's hands.
         fn started_keeper(&self, arguments: &[&str]) -> Child {
-            self.command(&self.keeper, arguments)
+            self.keeper_on_three_streams(arguments).spawn().unwrap()
+        }
+
+        /// The keeper with the arguments, not yet started, its three streams to be in this test's hands.
+        fn keeper_on_three_streams(&self, arguments: &[&str]) -> Command {
+            let mut keeper = self.command(&self.keeper, arguments);
+            keeper
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap()
+                .stderr(Stdio::piped());
+            keeper
         }
 
         /// The keeper started on the verb, which has been handed the text whole unless it ended before it read that.
@@ -234,9 +244,13 @@ mod the_keeper {
 
         /// The keeper asked for a key, once it printed its first line within the bound.
         fn holding_keeper(&self, arguments: &[&str]) -> HoldingKeeper {
-            let mut child = self.started_keeper(arguments);
-            let input = child.stdin.take();
-            let mut output = BufReader::new(child.stdout.take().unwrap());
+            let mut keeper = StartedProgram::spawned(
+                &mut self.keeper_on_three_streams(arguments),
+                "the keeper that holds a key",
+                &self.programs,
+            )
+            .unwrap();
+            let mut output = BufReader::new(keeper.stdout.take().unwrap());
             let (forward, printed) = mpsc::channel();
             std::thread::spawn(move || {
                 let mut line = String::new();
@@ -248,8 +262,7 @@ mod the_keeper {
                 .expect("the keeper prints a line within the bound")
                 .unwrap();
             HoldingKeeper {
-                child: Some(child),
-                input,
+                keeper,
                 output,
                 printed: Unshown(line),
             }
@@ -263,6 +276,7 @@ mod the_keeper {
                     &["mcp", "--no-debug", KEEPER_FLAG, KEEPER],
                 ),
                 self.root.join("session.stderr"),
+                &self.programs,
             );
             session.shake_hands();
             session
@@ -316,30 +330,27 @@ mod the_keeper {
         Unshown(format!("estafette-key-1:{}\n", key_file.0.trim_end()))
     }
 
-    /// A keeper that printed a key and holds the lock on it, killed and reaped when dropped.
+    /// A keeper that printed a key and holds the lock on it.
     struct HoldingKeeper {
-        child: Option<Child>,
-        input: Option<ChildStdin>,
+        keeper: StartedProgram,
         output: BufReader<ChildStdout>,
         printed: Unshown,
-    }
-
-    impl Drop for HoldingKeeper {
-        fn drop(&mut self) {
-            if let Some(child) = &mut self.child {
-                drop(child.kill());
-                drop(child.wait());
-            }
-        }
     }
 
     impl HoldingKeeper {
         /// Closes the keeper's standard input, after which it ends well and has printed nothing more.
         fn let_go(mut self) {
-            drop(self.input.take());
-            let ended = wait_with_output_within(self.child.take().unwrap(), COMMAND_ENDS_WITHIN);
-            assert_eq!(printed_by(&ended.unwrap()), Unshown(String::new()));
-            assert_eq!(self.output.read_to_end(&mut Vec::new()).unwrap(), 0);
+            let mut told = self.keeper.stderr.take().unwrap();
+            close_standard_input(&mut self.keeper);
+            let status = self.keeper.exit_within(COMMAND_ENDS_WITHIN).unwrap();
+            let mut ended = Output {
+                status: status.unwrap(),
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            };
+            self.output.read_to_end(&mut ended.stdout).unwrap();
+            told.read_to_end(&mut ended.stderr).unwrap();
+            assert_eq!(printed_by(&ended), Unshown(String::new()));
         }
     }
 

@@ -21,6 +21,7 @@ use super::files_of_a_home::{CARDS_OF_LOCAL_FROM_HOME, NETWORKS_FROM_HOME};
 use super::fresh_root_for_a_socket::fresh_root_for_a_socket;
 use super::remove_scratch::remove_scratch;
 use super::runtime_directory::runtime_directory_beneath;
+use super::started_program::programs_of_a_home::ProgramsOfAHome;
 
 pub const KEEPER: &str = env!("CARGO_BIN_EXE_estafette-keeper");
 /// The program that keeps the same files today, which cargo builds beside the keeper.
@@ -74,11 +75,18 @@ pub struct Home {
     pub variables: Vec<(&'static str, String)>,
     /// The keeper that is asked here.
     pub keeper: PathBuf,
+    /// The programs that the test started here and holds.
+    pub programs: ProgramsOfAHome,
 }
 
 impl Drop for Home {
     fn drop(&mut self) {
+        let none_left = self.programs.none_left();
         let removed = remove_scratch(&self.root);
+        assert!(
+            none_left.is_ok() || std::thread::panicking(),
+            "{none_left:?}"
+        );
         assert!(removed.is_ok() || std::thread::panicking(), "{removed:?}");
     }
 }
@@ -91,6 +99,7 @@ impl Home {
             root,
             variables: Vec::new(),
             keeper: KEEPER.into(),
+            programs: ProgramsOfAHome::default(),
         }
     }
 

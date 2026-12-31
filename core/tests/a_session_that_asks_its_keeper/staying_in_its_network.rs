@@ -124,7 +124,7 @@ fn meets_the_others_of_its_network_and_nobody_else_though_another_one_is_made_th
     let local_is_unchanged = fs::read(home.kept_file("local.toml")).unwrap() == local_before;
     assert!(local_is_unchanged);
     assert_told_of_no_other_network_and_no_refusal(&[&anna, &ben, &carol]);
-    ben.requests = None;
+    close_standard_input(&mut ben.child);
     anna.ends_well_once_its_requests_end();
     ben.ends_well_once_its_requests_end();
 }

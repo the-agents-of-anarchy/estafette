@@ -228,12 +228,11 @@ fn spec_3_10_whose_client_interrupts_its_join_has_joined_for_every_later_call() 
     let home = home_that_keeps_no_network("alone-interrupted");
     let mut session = home.start_session("session", &[]);
     session.shake_hands();
-    let requests = session.requests.as_mut().unwrap();
     for message in [
         json!({"jsonrpc": "2.0", "id": INTERRUPTED, "method": "tools/call", "params": {"name": "join", "arguments": {"name": "anna"}}}),
         json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": INTERRUPTED}}),
     ] {
-        writeln!(requests, "{message}").unwrap();
+        writeln!(session.child, "{message}").unwrap();
     }
 
     session.join_as("anna");

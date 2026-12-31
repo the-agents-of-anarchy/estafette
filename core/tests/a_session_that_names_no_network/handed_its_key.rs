@@ -89,8 +89,7 @@ fn joins_under_a_name_that_has_no_card_and_makes_no_file_of_it_but_an_empty_lock
 
     assert_eq!(home.paths(), with_the_lock);
     assert_eq!(told_beside_the_usual_line(&session.standard_error()), "");
-    session.kill().unwrap();
-    session.child.wait().unwrap();
+    session.child.end().unwrap();
     assert_eq!(fs::read(lock_file).unwrap(), b"");
 }
 
@@ -149,14 +148,14 @@ fn comes_back_with_its_key_once_the_first_has_ended(tag: &str, end: impl FnOnce(
 #[test]
 fn is_met_with_the_key_of_a_session_that_was_killed() {
     comes_back_with_its_key_once_the_first_has_ended("key-killed", |first| {
-        first.kill().unwrap();
+        first.child.kill();
     });
 }
 
 #[test]
 fn is_met_with_the_key_of_a_session_that_was_closed() {
     comes_back_with_its_key_once_the_first_has_ended("key-closed", |first| {
-        first.requests = None;
+        close_standard_input(&mut first.child);
     });
 }
 
@@ -419,6 +418,7 @@ fn does_not_join_by_anything_else_than_a_key_and_says_so_without_what_was_there(
                 home.command_beside_the_keeper("mcp", arguments)
                     .env(KEY_VARIABLE, text),
                 home.root.join("session.stderr"),
+                &home.programs,
             );
             session.shake_hands();
             let before_a_join = session.call("peers", &json!({}));

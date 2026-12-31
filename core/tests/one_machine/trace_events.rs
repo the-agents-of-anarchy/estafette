@@ -91,7 +91,7 @@ fn observability_decision_16_each_member_starts_with_the_default_and_writes_its_
     let machine = network.machine();
     for _member in 0..MEMBERS_STARTED {
         let mut server = machine.spawn_mcp_server();
-        drop(server.child_mut().stdin.take());
+        server.close_standard_input();
         assert!(server.exit_within(SERVER_EXITS_WITHIN).success());
     }
 
@@ -342,10 +342,9 @@ fn forced_failure_after_two_members_for_the_timeline_print() {
     let network = LocalNetwork::create("f1", &KeptFilesPolicy::from_environment());
     let machine = network.machine();
     let mut first = machine.spawn_mcp_server();
-    drop(first.child_mut().stdin.take());
+    first.close_standard_input();
     assert!(first.exit_within(SERVER_EXITS_WITHIN).success());
     let mut second = machine.spawn_mcp_server();
-    second.child_mut().kill().unwrap();
-    second.child_mut().wait().unwrap();
+    second.end();
     panic!("{FORCED_FAILURE_MESSAGE}");
 }

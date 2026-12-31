@@ -5,6 +5,9 @@ mod bounded_command;
 #[path = "common/bounded_lines.rs"]
 mod bounded_lines;
 #[cfg(test)]
+#[path = "common/close_standard_input.rs"]
+mod close_standard_input;
+#[cfg(test)]
 #[path = "support/file_growth.rs"]
 mod file_growth;
 #[cfg(test)]
@@ -17,9 +20,6 @@ mod fresh_directory;
 #[path = "common/fresh_root_for_a_socket.rs"]
 mod fresh_root_for_a_socket;
 #[cfg(test)]
-#[path = "common/killed_with_all_it_started.rs"]
-mod killed_with_all_it_started;
-#[cfg(test)]
 #[path = "common/mcp_session.rs"]
 mod mcp_session;
 #[cfg(test)]
@@ -31,6 +31,9 @@ mod real_keeper;
 #[cfg(test)]
 #[path = "common/remove_scratch.rs"]
 mod remove_scratch;
+#[cfg(test)]
+#[path = "common/started_program.rs"]
+mod started_program;
 #[path = "common/this_process_directory.rs"]
 mod this_process_directory;
 #[cfg(test)]
@@ -47,22 +50,24 @@ mod observability {
     use std::ffi::OsStr;
     use std::fmt::Write as _;
     use std::fs;
-    use std::io::{self, ErrorKind, Write};
+    use std::io::{ErrorKind, Read, Write};
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
-    use std::process::{Child, Output, Stdio};
+    use std::process::{ExitStatus, Output, Stdio};
 
     use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
     use super::bounded_lines::first_lines_within;
+    use super::close_standard_input::close_standard_input;
     use super::files_under_a_root::{
         CONFIG_HOME, DATA_HOME, RUNTIME_DIRECTORY, beside_the_keeper, binary, create_network,
         program_under, type_to_the_keeper,
     };
     use super::fresh_root_for_a_socket::fresh_root_for_a_socket;
-    use super::killed_with_all_it_started::LeftByAKill;
     use super::mcp_session::Session;
     use super::nobody_has_that_name::nobody_has_that_name;
     use super::remove_scratch::remove_scratch;
+    use super::started_program::StartedProgram;
+    use super::started_program::programs_of_a_home::ProgramsOfAHome;
     use super::trace_files::{
         EVENTS_SUFFIX, RAW_SUFFIX, announcement_of_one_run, trace_files_of_one_run,
         traces_directory,
@@ -147,19 +152,32 @@ mod observability {
         stopped_trace_lines_of(path).unwrap_or_else(|failure| panic!("{failure}"))
     }
 
-    /// Kills and reaps the child and fails the test with the failure when the result is one, else the value.
-    fn ended_when_it_fails<Value>(child: &mut Child, result: io::Result<Value>) -> Value {
-        result.unwrap_or_else(|failure| {
-            drop(child.kill());
-            drop(child.wait());
-            panic!("{failure}")
-        })
+    /// The server beside the keeper with the words, its three streams in this test's hands.
+    fn started_server(root: &Path, words: &[&str], home: &ProgramsOfAHome) -> StartedProgram {
+        StartedProgram::spawned(
+            binary(root)
+                .args(beside_the_keeper("mcp", words))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+            "the server",
+            home,
+        )
+        .unwrap()
     }
 
-    /// The first line the child writes to standard output, the child ended and the test failed when it writes none within the bound.
-    fn first_line_of_the_answers(child: &mut Child) -> String {
-        let lines = first_lines_within(child.stdout.take().unwrap(), 1, COMMAND_ENDS_WITHIN);
-        ended_when_it_fails(child, lines).pop().unwrap_or_default()
+    /// The first line that a server with the words answers a handshake with, its exit once its input has closed, and what it wrote to standard error.
+    fn answer_and_end_of_a_server(root: &Path, words: &[&str]) -> (String, ExitStatus, String) {
+        let mut server = started_server(root, words, &ProgramsOfAHome::default());
+        server.write_all(INITIALIZE_REQUEST.as_bytes()).unwrap();
+        let answers = server.stdout.take().unwrap();
+        let answered = first_lines_within(answers, 1, COMMAND_ENDS_WITHIN).unwrap();
+        let mut standard_error = server.stderr.take().unwrap();
+        close_standard_input(&mut server);
+        let exit = server.exit_within(COMMAND_ENDS_WITHIN).unwrap().unwrap();
+        let mut told = String::new();
+        standard_error.read_to_string(&mut told).unwrap();
+        (answered.concat(), exit, told)
     }
 
     /// Runs the binary with `input` on its standard input until it exits, a binary that exits before reading it all not failing the run.
@@ -468,18 +486,7 @@ mod observability {
         let root = machine_with_network("no-debug-mcp");
 
         let refused = run_with_input(&root, &beside_the_keeper("mcp", &[NO_DEBUG]), NOT_JSON);
-        let mut child = binary(&root)
-            .args(beside_the_keeper("mcp", &[NO_DEBUG]))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut input = child.stdin.take().unwrap();
-        input.write_all(INITIALIZE_REQUEST.as_bytes()).unwrap();
-        let response = first_line_of_the_answers(&mut child);
-        drop(input);
-        let initialized = wait_with_output_within(child, COMMAND_ENDS_WITHIN).unwrap();
+        let (response, exit, told) = answer_and_end_of_a_server(&root, &[NO_DEBUG]);
 
         assert_eq!(refused.status.code(), Some(0));
         assert_eq!(refused.stdout, Vec::<u8>::new());
@@ -487,10 +494,9 @@ mod observability {
             String::from_utf8(refused.stderr).unwrap(),
             BASE_HANDSHAKE_FAILURE
         );
-        assert_eq!(initialized.status.code(), Some(0));
+        assert_eq!(exit.code(), Some(0));
         assert_eq!(response, BASE_INITIALIZE_RESPONSE);
-        assert_eq!(initialized.stdout, Vec::<u8>::new());
-        assert_eq!(initialized.stderr, Vec::<u8>::new());
+        assert_eq!(told, "");
         assert!(!traces_directory(&root.join(DATA_HOME)).exists());
         remove_scratch(&root).unwrap();
     }
@@ -608,6 +614,7 @@ mod observability {
     #[test]
     fn observability_decision_1_no_configuration_field_switches_the_trace() {
         let root = machine_with_network("configuration-field");
+        let programs = ProgramsOfAHome::default();
         let configuration = root
             .join(CONFIG_HOME)
             .join(NETWORKS_UNDER_CONFIG_HOME)
@@ -622,6 +629,7 @@ mod observability {
         let mut session = Session::start(
             binary(&root).args(beside_the_keeper("mcp", &[NO_DEBUG])),
             root.join("session.stderr"),
+            &programs,
         );
         session.shake_hands();
         let told = session.call("join", &json!({"name": "anna"}));
@@ -635,6 +643,7 @@ mod observability {
                 .contains("at line 1, column 1: a key it does not know"),
             "{told}"
         );
+        programs.none_left().unwrap();
         remove_scratch(&root).unwrap();
     }
 
@@ -642,26 +651,11 @@ mod observability {
     fn observability_decision_3_under_debug_standard_output_is_what_the_base_printed() {
         let root = machine_with_network("debug-stdout");
 
-        let mut child = binary(&root)
-            .args(beside_the_keeper("mcp", &[]))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut input = child.stdin.take().unwrap();
-        input.write_all(INITIALIZE_REQUEST.as_bytes()).unwrap();
-        let response = first_line_of_the_answers(&mut child);
-        drop(input);
-        let initialized = wait_with_output_within(child, COMMAND_ENDS_WITHIN).unwrap();
+        let (response, exit, told) = answer_and_end_of_a_server(&root, &[]);
 
-        assert_eq!(initialized.status.code(), Some(0));
+        assert_eq!(exit.code(), Some(0));
         assert_eq!(response, BASE_INITIALIZE_RESPONSE);
-        assert_eq!(initialized.stdout, Vec::<u8>::new());
-        assert_eq!(
-            String::from_utf8(initialized.stderr).unwrap(),
-            announcement_of_one_run(&root.join(DATA_HOME))
-        );
+        assert_eq!(told, announcement_of_one_run(&root.join(DATA_HOME)));
         remove_scratch(&root).unwrap();
     }
 
@@ -707,14 +701,7 @@ mod observability {
     fn observability_decision_12_a_killed_process_leaves_in_its_trace_files_only_its_whole_numbered_lines_its_own_unended_line_and_zero_bytes()
      {
         let root = machine_with_network("killed");
-        let mut child = binary(&root)
-            .args(beside_the_keeper("mcp", &[]))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut input = child.stdin.take().unwrap();
+        let mut child = started_server(&root, &[], &ProgramsOfAHome::default());
         let mut requests = format!("{INITIALIZE_REQUEST}{INITIALIZED_NOTIFICATION}");
         for id in FIRST_TOOL_CALL_ID..FIRST_TOOL_CALL_ID + KILLED_AFTER_ANSWERS {
             writeln!(
@@ -723,20 +710,17 @@ mod observability {
             )
             .unwrap();
         }
-        input.write_all(requests.as_bytes()).unwrap();
+        child.write_all(requests.as_bytes()).unwrap();
         let answered = first_lines_within(
             child.stdout.take().unwrap(),
             KILLED_AFTER_ANSWERS + 1,
             COMMAND_ENDS_WITHIN,
         );
-        let answers = ended_when_it_fails(&mut child, answered).len();
+        let answers = answered.unwrap().len();
         let (events, raw) = trace_files_of_one_run(&root.join(DATA_HOME));
         let waited_for_whole_lines = [&events, &raw].map(|path| wait_for_a_whole_line(path));
 
-        let mut left = LeftByAKill::default();
-        left.kill(&mut child).unwrap();
-        child.wait().unwrap();
-        drop(input);
+        child.end().unwrap();
         for waited in waited_for_whole_lines {
             if let Err(timeline) = waited {
                 panic!("{timeline}");
@@ -762,7 +746,6 @@ mod observability {
             .map(|line| line.event)
             .collect();
         assert_eq!(raw_events, [TraceLineName::RawFileOpened.as_str()]);
-        left.ended_in_time().unwrap();
         remove_scratch(&root).unwrap();
     }
 

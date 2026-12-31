@@ -1,6 +1,5 @@
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
-use std::process::Command;
 use std::sync::mpsc::Receiver;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -14,10 +13,9 @@ use crate::mcp_server::{
 };
 use crate::member::{Member, internet_sockets_of, ipv4_udp_ports_of};
 use crate::real_keeper::real_keeper;
-use crate::scratch_machine::bounded_command::{
-    COMMAND_ENDS_WITHIN, OutputWithinBound, SIGNAL_COMMAND,
-};
+use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use crate::scratch_machine::owned_process::OwnedProcess;
+use crate::scratch_machine::started_program::started_by_once_stopped;
 use crate::scratch_machine::{Card, KeptFilesPolicy, asking};
 
 /// The name of the member dave.
@@ -446,11 +444,7 @@ fn network_on_one_machine_decision_12_test_send_delivers_to_a_session_of_a_netwo
 /// Suspends the member's process, which goes on holding its card and answers nobody.
 #[track_caller]
 fn suspend(member: &Member) {
-    let sent = Command::new(SIGNAL_COMMAND)
-        .args(["-STOP", &member.process_id().to_string()])
-        .status()
-        .unwrap();
-    assert!(sent.success(), "the member was not suspended: {sent}");
+    drop(started_by_once_stopped(member.process_id()).unwrap());
 }
 
 #[test]

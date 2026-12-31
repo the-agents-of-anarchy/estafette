@@ -26,6 +26,9 @@ mod runtime_directory;
 #[path = "../../../core/tests/common/rust_sources.rs"]
 mod rust_sources;
 #[cfg(test)]
+#[path = "../../../core/tests/common/started_program.rs"]
+mod started_program;
+#[cfg(test)]
 #[path = "../../../core/tests/common/this_process_directory.rs"]
 mod this_process_directory;
 #[cfg(test)]
@@ -51,6 +54,7 @@ mod typed_to_the_keeper {
         assert_names_commands_of_the_keeper_alone, commands_taken, host_line, of_another_version,
     };
     use super::rust_sources::rust_sources_beneath;
+    use super::started_program::StartedProgram;
     use super::words::{NAME_RULE, OWNER_KEY_OF_ANOTHER, no_network_here, several_networks};
     use estafette::crypto::KEY_LEN;
     use estafette_trace::INVITATION_PREFIX;
@@ -376,13 +380,15 @@ mod typed_to_the_keeper {
         fn keep_a_member_met(&self) {
             let line = self.root.join("line");
             fs::write(&line, LINE_OF_A_MEMBER_MET).unwrap();
-            let keeping = self
-                .command(Path::new(KEEPER), &["keep-cards"])
-                .stdin(fs::File::open(line).unwrap())
-                .spawn()
-                .unwrap();
-            let kept = wait_with_output_within(keeping, COMMAND_ENDS_WITHIN).unwrap();
-            assert!(kept.status.success(), "{kept:?}");
+            let mut keeping = StartedProgram::spawned(
+                self.command(Path::new(KEEPER), &["keep-cards"])
+                    .stdin(fs::File::open(line).unwrap()),
+                "the keeper",
+                &self.programs,
+            )
+            .unwrap();
+            let kept = keeping.exit_within(COMMAND_ENDS_WITHIN).unwrap();
+            assert!(kept.is_some_and(|kept| kept.success()), "{kept:?}");
         }
 
         /// How the keeper's doctor ends, what it prints of the network's file, the cards and the keys beside them, and each line that follows, without the path of this home.

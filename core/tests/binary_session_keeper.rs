@@ -2,6 +2,9 @@
 #[path = "common/bounded_command.rs"]
 mod bounded_command;
 #[cfg(test)]
+#[path = "common/close_standard_input.rs"]
+mod close_standard_input;
+#[cfg(test)]
 #[path = "support/driven_runtime.rs"]
 mod driven_runtime;
 #[cfg(test)]
@@ -25,9 +28,6 @@ mod join_again_once_put_right;
 #[cfg(test)]
 #[path = "common/judged_once_at_the_start.rs"]
 mod judged_once_at_the_start;
-#[cfg(test)]
-#[path = "common/killed_with_all_it_started.rs"]
-mod killed_with_all_it_started;
 #[cfg(test)]
 #[path = "common/left_message.rs"]
 mod left_message;
@@ -74,6 +74,9 @@ mod seen_environments;
 #[path = "common/session_meeting.rs"]
 mod session_meeting;
 #[cfg(test)]
+#[path = "common/started_program.rs"]
+mod started_program;
+#[cfg(test)]
 #[path = "common/this_process_directory.rs"]
 mod this_process_directory;
 
@@ -118,6 +121,7 @@ mod a_session_that_asks_its_keeper {
     use serde_json::{Value, json};
 
     use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
+    use super::close_standard_input::close_standard_input;
     use super::files_of_a_home::{CARDS_OF_LOCAL_FROM_HOME, NETWORKS_FROM_HOME};
     use super::fresh_root_for_a_socket::fresh_root_for_a_socket;
     use super::mcp_session::Session;
@@ -126,6 +130,9 @@ mod a_session_that_asks_its_keeper {
     use super::real_keeper::real_keeper;
     use super::remove_scratch::remove_scratch;
     use super::rust_sources::rust_sources_beneath;
+    use super::started_program::StartedProgram;
+    use super::started_program::listed_processes::{PROCESS_STATUS_PROGRAM, listed_processes};
+    use super::started_program::programs_of_a_home::ProgramsOfAHome;
     use super::usual_line::told_beside_the_usual_line;
 
     #[cfg(feature = "relay")]
@@ -167,10 +174,6 @@ mod a_session_that_asks_its_keeper {
     /// The relay of a host that nobody runs.
     const RELAY_NOBODY_RUNS: &str = "https://relay.estafette.invalid/";
     const CARDS_FROM_HOME: &str = ".local/share/estafette/cards";
-    /// The program that lists the processes of this machine.
-    const PROCESS_STATUS_PROGRAM: &str = "ps";
-    /// The states in which `ps` shows a process that has ended: waiting to be reaped, or exiting.
-    const ENDED_STATES: [char; 2] = ['Z', 'E'];
     const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
     const CLOSED_DIRECTORY_MODE: u32 = 0o000;
     const HELD_BY_A_LIVING_SESSION: i32 = 4;
@@ -220,6 +223,11 @@ mod a_session_that_asks_its_keeper {
         kill(Pid::from_raw(i32::try_from(process_id).unwrap()), signal).unwrap();
     }
 
+    /// Asks the program that the test started to end by the signal.
+    fn ask_to_end(program: &mut StartedProgram, signal: Signal) {
+        program.asked_to_end_by(|process_id, _input| send_signal(process_id, signal));
+    }
+
     /// Sends the signal to the group that the process leads, as a terminal does to the command in front.
     fn send_signal_to_its_group(process_id: u32, signal: Signal) {
         killpg(Pid::from_raw(i32::try_from(process_id).unwrap()), signal).unwrap();
@@ -230,28 +238,18 @@ mod a_session_that_asks_its_keeper {
         HandedKey::of(key.clone()).text()
     }
 
-    /// The command line of every process that has not ended, by its id, as one listing by the program tells them.
+    /// The command line of every process that has not ended, set off by spaces, by its id, as one listing by the program tells them.
     fn running_processes(process_status_program: &str) -> io::Result<HashMap<Pid, String>> {
-        let listed = Command::new(process_status_program)
-            .args(["-axww", "-o", "pid=,stat=,command="])
-            .output_within(COMMAND_ENDS_WITHIN)?;
-        if !listed.status.success() {
-            return Err(io::Error::other(format!(
-                "{process_status_program} listed no processes: {}",
-                listed.status
-            )));
-        }
-        let lines = String::from_utf8_lossy(&listed.stdout);
-        Ok(lines.lines().filter_map(running_process_on).collect())
-    }
-
-    /// The id and the command line, set off by spaces, of the process on a line of `ps`, none once it has ended.
-    fn running_process_on(line: &str) -> Option<(Pid, String)> {
-        let mut fields = line.split_whitespace();
-        let process_id = Pid::from_raw(fields.next()?.parse().ok()?);
-        let ended = fields.next()?.contains(ENDED_STATES);
-        let command = fields.collect::<Vec<_>>().join(" ");
-        (!ended).then(|| (process_id, format!(" {command} ")))
+        Ok(listed_processes(process_status_program)?
+            .into_iter()
+            .filter(|process| !process.has_ended())
+            .map(|process| {
+                (
+                    Pid::from_raw(process.process_id.cast_signed()),
+                    format!(" {} ", process.command_line),
+                )
+            })
+            .collect())
     }
 
     /// Whether the refusal of a signal to a group says that nothing that runs is left of it: that there is no such group, or that the signal is not permitted, as macOS says of ended processes not yet reaped.
@@ -295,6 +293,8 @@ mod a_session_that_asks_its_keeper {
         variables: Vec<(&'static str, String)>,
         closed: Vec<PathBuf>,
         process_status_program: &'static str,
+        /// The programs that the test started here and holds.
+        programs: ProgramsOfAHome,
     }
 
     impl Drop for Home {
@@ -306,7 +306,12 @@ mod a_session_that_asks_its_keeper {
                     Permissions::from_mode(PRIVATE_DIRECTORY_MODE),
                 ));
             }
+            let none_left = self.programs.none_left();
             let removed = remove_scratch(&self.root);
+            assert!(
+                none_left.is_ok() || std::thread::panicking(),
+                "{none_left:?}"
+            );
             assert!(removed.is_ok() || std::thread::panicking(), "{removed:?}");
             assert!(ended.is_ok() || std::thread::panicking(), "{ended:?}");
         }
@@ -321,6 +326,7 @@ mod a_session_that_asks_its_keeper {
                 variables: Vec::new(),
                 closed: Vec::new(),
                 process_status_program: PROCESS_STATUS_PROGRAM,
+                programs: ProgramsOfAHome::default(),
             };
             fs::create_dir_all(home.of_the_keeper().join(STAND_IN_RUNS)).unwrap();
             home
@@ -486,8 +492,11 @@ mod a_session_that_asks_its_keeper {
 
         /// The session of the command once it has shaken hands.
         fn started(&self, label: &str, mut command: Command) -> Session {
-            let mut session =
-                Session::start(&mut command, self.root.join(format!("{label}.stderr")));
+            let mut session = Session::start(
+                &mut command,
+                self.root.join(format!("{label}.stderr")),
+                &self.programs,
+            );
             session.shake_hands();
             session
         }

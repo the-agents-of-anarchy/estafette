@@ -1,16 +1,18 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::Permissions;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::ExitStatusExt;
-use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::process::{Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 #[path = "common/bounded_command.rs"]
 mod bounded_command;
+#[cfg(test)]
+#[path = "common/close_standard_input.rs"]
+mod close_standard_input;
 mod common;
 #[cfg(test)]
 #[path = "common/files_under_a_root.rs"]
@@ -21,9 +23,6 @@ mod fresh_root_for_a_socket;
 #[cfg(test)]
 #[path = "common/judged_once_at_the_start.rs"]
 mod judged_once_at_the_start;
-#[cfg(test)]
-#[path = "common/killed_with_all_it_started.rs"]
-mod killed_with_all_it_started;
 #[cfg(test)]
 #[path = "common/mcp_session.rs"]
 mod mcp_session;
@@ -36,6 +35,9 @@ mod real_keeper;
 #[cfg(test)]
 #[path = "common/runtime_directory.rs"]
 mod runtime_directory;
+#[cfg(test)]
+#[path = "common/started_program.rs"]
+mod started_program;
 #[path = "common/telling_ps.rs"]
 mod telling_ps;
 use runtime_directory::runtime_directory_beneath;
@@ -57,8 +59,9 @@ mod since_every_frame;
 mod trace_files;
 
 use bounded_command::{
-    COMMAND_ENDS_WITHIN, OutputWithinBound, SIGNAL_COMMAND, reaped_within, wait_with_output_within,
+    COMMAND_ENDS_WITHIN, OutputWithinBound, SIGNAL_COMMAND, wait_with_output_within,
 };
+use close_standard_input::close_standard_input;
 use common::this_process_directory;
 use estafette::keeper::KEEPER_FLAG;
 use estafette_private_entry::OPEN_FILES_ENOUGH_FOR_A_LONG_SESSION;
@@ -78,6 +81,8 @@ use process_limits::{
 };
 use serde_json::json;
 use since_every_frame::SPEC_SINCE_EVERY_FRAME;
+use started_program::StartedProgram;
+use started_program::programs_of_a_home::ProgramsOfAHome;
 use telling_ps::{CORE_LIMIT_TOLD_FILE, search_path_to_a_telling_ps};
 
 const SCRATCH_PREFIX: &str = "estafette-binary-observer";
@@ -153,11 +158,23 @@ fn short_scratch_root(test_name: &str) -> io::Result<PathBuf> {
 /// A scratch root removed on every way out of the scope that holds it, a removal that fails failing the test unless it is already failing, and then reported on standard error.
 struct ScratchRemovedOnDrop {
     path: PathBuf,
+    /// The programs that the test started here and holds.
+    programs: ProgramsOfAHome,
+}
+
+impl ScratchRemovedOnDrop {
+    fn of(path: PathBuf) -> Self {
+        Self {
+            path,
+            programs: ProgramsOfAHome::default(),
+        }
+    }
 }
 
 impl Drop for ScratchRemovedOnDrop {
     fn drop(&mut self) {
-        if let Err(failure) = remove_scratch::remove_scratch(&self.path) {
+        let none_left = self.programs.none_left();
+        if let Err(failure) = remove_scratch::remove_scratch(&self.path).and(none_left) {
             let report = format!("scratch not removed: {failure}");
             assert!(std::thread::panicking(), "{report}");
             drop(writeln!(io::stderr(), "{report}"));
@@ -227,9 +244,7 @@ fn require_default_run_adds_the_announcement_alone(
 
 /// Compares the command run with the debug flag off against the default run on one fresh network (spec/observability.md decision 3).
 fn compare_no_debug_with_the_default_run(test_name: &str, arguments: &[String]) -> io::Result<()> {
-    let scratch = ScratchRemovedOnDrop {
-        path: short_scratch_root(test_name)?,
-    };
+    let scratch = ScratchRemovedOnDrop::of(short_scratch_root(test_name)?);
     let root = scratch.path.as_path();
     create_network(root, NETWORK);
 
@@ -293,26 +308,27 @@ fn binary_show_peers_on_a_network_without_members_prints_nothing_and_exits_zero_
 fn binary_tail_runs_until_interrupted_then_exits_zero_of_spec_3_13() {
     let root = common::scratch_root(SCRATCH_PREFIX, "tail_interrupted").unwrap();
     create_network(&root, NETWORK);
-    let mut tail = binary(&root)
-        .args(beside_the_keeper("tail", &[]))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut errors = BufReader::new(tail.stderr.take().unwrap());
-
-    ended_when_the_wait_fails(&mut tail, || {
-        wait_for_the_node_start_snapshot(&root, &mut errors)
-    })
+    let mut tail = StartedProgram::spawned(
+        binary(&root)
+            .args(beside_the_keeper("tail", &[]))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+        "tail",
+        &ProgramsOfAHome::default(),
+    )
     .unwrap();
-    assert!(tail.try_wait().unwrap().is_none());
-    let tail_id = tail.id();
-    ended_when_the_wait_fails(&mut tail, || signal_process(INTERRUPT_SIGNAL_FLAG, tail_id))
-        .unwrap();
-    let output = wait_with_output_within(tail, COMMAND_ENDS_WITHIN).unwrap();
+    let mut errors = BufReader::new(tail.stderr.take().unwrap());
+    let mut output = tail.stdout.take().unwrap();
 
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stdout, Vec::<u8>::new());
+    wait_for_the_node_start_snapshot(&root, &mut errors).unwrap();
+    assert!(tail.try_wait().unwrap().is_none());
+    tail.asked_to_end_by(|process_id, _input| {
+        signal_process(INTERRUPT_SIGNAL_FLAG, process_id).unwrap();
+    });
+    let exit = tail.exit_within(COMMAND_ENDS_WITHIN).unwrap();
+
+    assert_eq!(exit.map(|exit| exit.code()), Some(Some(0)));
+    assert_eq!(output.read_to_end(&mut Vec::new()).unwrap(), 0);
 }
 
 #[test]
@@ -334,19 +350,6 @@ fn binary_test_send_creates_the_operator_card_and_reports_an_unknown_handle_of_s
     );
     assert!(type_to_the_keeper(&root, &["list"]).starts_with("operator\t"));
     remove_scratch::remove_scratch(&root).unwrap();
-}
-
-/// Runs the wait, and when it fails, by an error or a panic, kills and reaps the command before the failure leaves the test.
-fn ended_when_the_wait_fails(
-    command: &mut Child,
-    wait: impl FnOnce() -> io::Result<()>,
-) -> io::Result<()> {
-    let waited = panic::catch_unwind(AssertUnwindSafe(wait));
-    if !matches!(waited, Ok(Ok(()))) {
-        drop(command.kill());
-        drop(command.wait());
-    }
-    waited.unwrap_or_else(|failure| panic::resume_unwind(failure))
 }
 
 /// Reads the first line the command writes on standard error and requires it to be the announcement naming its trace files, which exist once it is written (spec/observability.md decision 3).
@@ -393,34 +396,36 @@ fn status_after_sigint(
     arguments: &[&str],
     node_runs: fn(&Path, &mut dyn BufRead) -> io::Result<()>,
 ) -> io::Result<Option<ExitStatus>> {
-    let scratch = ScratchRemovedOnDrop {
-        path: short_scratch_root(test_name)?,
-    };
+    let scratch = ScratchRemovedOnDrop::of(short_scratch_root(test_name)?);
     let root = scratch.path.as_path();
-    let mut command = binary(root)
-        .args(arguments)
-        .env(
-            Variable::Invitation.name(),
-            invitation_to_a_network_with_a_host(root),
-        )
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()?;
+    let mut command = StartedProgram::spawned(
+        binary(root)
+            .args(arguments)
+            .env(
+                Variable::Invitation.name(),
+                invitation_to_a_network_with_a_host(root),
+            )
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped()),
+        test_name,
+        &scratch.programs,
+    )?;
     let mut errors = BufReader::new(
         command
             .stderr
             .take()
             .ok_or_else(|| io::Error::other("the command's standard error is not piped"))?,
     );
-    ended_when_the_wait_fails(&mut command, || node_runs(root, &mut errors))?;
+    node_runs(root, &mut errors)?;
     if let Some(ended_first) = command.try_wait()? {
         return Ok(Some(ended_first));
     }
-    let command_id = command.id();
-    ended_when_the_wait_fails(&mut command, || {
-        signal_process(INTERRUPT_SIGNAL_FLAG, command_id)
-    })?;
-    let ended = reaped_within(command, INTERRUPTED_COMMAND_ENDS_WITHIN)?;
+    let mut sent = Ok(());
+    command.asked_to_end_by(|process_id, _input| {
+        sent = signal_process(INTERRUPT_SIGNAL_FLAG, process_id);
+    });
+    sent?;
+    let ended = command.exit_within(INTERRUPTED_COMMAND_ENDS_WITHIN)?;
     drop(errors);
     Ok(ended)
 }
@@ -459,9 +464,7 @@ fn binary_doctor_interrupted_by_sigint_ends_at_once_by_that_signal_of_spec_3_13(
 
 #[test]
 fn binary_doctor_whose_report_cannot_be_written_says_so_and_ends_as_a_failure_of_spec_3_13() {
-    let scratch = ScratchRemovedOnDrop {
-        path: short_scratch_root("doctor_unwritten").unwrap(),
-    };
+    let scratch = ScratchRemovedOnDrop::of(short_scratch_root("doctor_unwritten").unwrap());
     create_network(&scratch.path, NETWORK);
     let (closed_reader, standard_output) = io::pipe().unwrap();
     drop(closed_reader);
@@ -513,41 +516,38 @@ fn connect_once_listening(socket: &Path, within: Duration) -> io::Result<UnixStr
 
 #[test]
 fn binary_mcp_inbox_socket_accepts_a_client_before_any_card_is_claimed_of_spec_3_11() {
-    let scratch = ScratchRemovedOnDrop {
-        path: short_scratch_root("mcp_inbox_before_join").unwrap(),
-    };
+    let scratch = ScratchRemovedOnDrop::of(short_scratch_root("mcp_inbox_before_join").unwrap());
     let root = scratch.path.as_path();
     create_network(root, NETWORK);
-    let mut server = binary(root)
-        .args(beside_the_keeper("mcp", &[]))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut server = StartedProgram::spawned(
+        binary(root)
+            .args(beside_the_keeper("mcp", &[]))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped()),
+        "the server",
+        &scratch.programs,
+    )
+    .unwrap();
     let mut errors = BufReader::new(server.stderr.take().unwrap());
     let socket = inbox_socket_of(root, server.id());
-    let mut events_when_connected = Vec::new();
 
-    ended_when_the_wait_fails(&mut server, || {
-        read_the_announcement(root, &mut errors)?;
-        let mut client = connect_once_listening(&socket, INBOX_SOCKET_BOUND_WITHIN)?;
-        client.write_all(SPEC_SINCE_EVERY_FRAME.as_bytes())?;
-        events_when_connected = MemberEvents::new(
-            COMMAND_LABEL,
-            &trace_files::traces_directory(&root.join(DATA_HOME)),
-        )
-        .wait_until(CLIENT_CONNECTED_EVENT, NODE_RUNS_WITHIN, |lines| {
-            lines
-                .iter()
-                .any(|line| line.event == CLIENT_CONNECTED_EVENT)
-                .then(|| lines.into_iter().map(|line| line.event).collect())
-        });
-        Ok(())
-    })
-    .unwrap();
-    drop(server.stdin.take());
-    let ended = reaped_within(server, UNCLAIMED_SERVER_ENDS_WITHIN).unwrap();
+    read_the_announcement(root, &mut errors).unwrap();
+    let mut client = connect_once_listening(&socket, INBOX_SOCKET_BOUND_WITHIN).unwrap();
+    client.write_all(SPEC_SINCE_EVERY_FRAME.as_bytes()).unwrap();
+    let events_when_connected: Vec<String> = MemberEvents::new(
+        COMMAND_LABEL,
+        &trace_files::traces_directory(&root.join(DATA_HOME)),
+    )
+    .wait_until(CLIENT_CONNECTED_EVENT, NODE_RUNS_WITHIN, |lines| {
+        lines
+            .iter()
+            .any(|line| line.event == CLIENT_CONNECTED_EVENT)
+            .then(|| lines.into_iter().map(|line| line.event).collect())
+    });
+    drop(client);
+    close_standard_input(&mut server);
+    let ended = server.exit_within(UNCLAIMED_SERVER_ENDS_WITHIN).unwrap();
 
     assert!(
         !events_when_connected.contains(&CLAIMED_EVENT.to_owned()),
@@ -567,9 +567,7 @@ fn directory_holding_ps(root: &Path, name: &str, script: &str, mode: u32) -> io:
 
 #[test]
 fn binary_mcp_starts_where_a_killed_session_left_its_socket_and_the_process_table_does_not_tell() {
-    let scratch = ScratchRemovedOnDrop {
-        path: short_scratch_root("mcp_no_ps").unwrap(),
-    };
+    let scratch = ScratchRemovedOnDrop::of(short_scratch_root("mcp_no_ps").unwrap());
     let root = scratch.path.as_path();
     create_network(root, NETWORK);
     let empty = root.join("empty");
@@ -622,9 +620,7 @@ fn told_by_what_mcp_starts(
     told_file: &str,
     started: impl FnOnce(&Command) -> Command,
 ) -> io::Result<String> {
-    let scratch = ScratchRemovedOnDrop {
-        path: short_scratch_root(test_name)?,
-    };
+    let scratch = ScratchRemovedOnDrop::of(short_scratch_root(test_name)?);
     let root = scratch.path.as_path();
     create_network(root, NETWORK);
     let search_path = search_path_to_ps(root)?;
@@ -763,9 +759,7 @@ fn binary_a_limit_of_open_files_the_system_will_not_tell_or_set_ends_no_command_
 
 #[test]
 fn binary_mcp_leaves_a_listening_socket_of_a_process_its_table_does_not_hold() {
-    let scratch = ScratchRemovedOnDrop {
-        path: short_scratch_root("mcp_neighbor").unwrap(),
-    };
+    let scratch = ScratchRemovedOnDrop::of(short_scratch_root("mcp_neighbor").unwrap());
     let root = scratch.path.as_path();
     create_network(root, NETWORK);
     let neighbor = inbox_socket_of(root, PROCESS_ID_NOBODY_HAS);
@@ -783,19 +777,17 @@ fn binary_mcp_leaves_a_listening_socket_of_a_process_its_table_does_not_hold() {
 
 #[test]
 fn binary_mcp_takes_no_place_of_a_session_listening_under_its_socket_name_and_tells_its_agent() {
-    let scratch = ScratchRemovedOnDrop {
-        path: short_scratch_root("mcp_twin").unwrap(),
-    };
+    let scratch = ScratchRemovedOnDrop::of(short_scratch_root("mcp_twin").unwrap());
     let root = scratch.path.as_path();
     create_network(root, NETWORK);
     let mut waiting = program_under(root, "sh");
     waiting
         .args(["-c", RUN_AFTER_ONE_LINE, BINARY])
         .args(beside_the_keeper("mcp", &[NO_DEBUG]));
-    let mut session = Session::start(&mut waiting, root.join("session.stderr"));
+    let mut session = Session::start(&mut waiting, root.join("session.stderr"), &scratch.programs);
     let name = inbox_socket_of(root, session.child.id());
     let other = UnixListener::bind(&name).unwrap();
-    writeln!(session.requests.as_mut().unwrap(), "go").unwrap();
+    writeln!(session.child, "go").unwrap();
 
     session.shake_hands();
     let told = session.call("join", &json!({"name": "anna"}));

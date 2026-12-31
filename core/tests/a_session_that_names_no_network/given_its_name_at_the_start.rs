@@ -76,13 +76,13 @@ fn comes_back_once_the_first_has_ended(tag: &str, end: impl FnOnce(&mut Session)
 #[test]
 fn is_met_under_the_name_of_a_session_that_was_killed_one_plugin_a_harness_decision_18() {
     comes_back_once_the_first_has_ended("named-killed", |first| {
-        first.kill().unwrap();
+        first.child.kill();
     });
 }
 
 #[test]
 fn is_met_under_the_name_of_a_session_that_was_closed_one_plugin_a_harness_decision_18() {
     comes_back_once_the_first_has_ended("named-closed", |first| {
-        first.requests = None;
+        close_standard_input(&mut first.child);
     });
 }

@@ -114,11 +114,12 @@ fn leaves_no_keeper_behind_whichever_signal_ends_a_start_and_whatever_it_asks() 
                             ],
                         ),
                         home.root.join("anna.stderr"),
+                        &home.programs,
                     );
                     home.wait_until_the_keeper_is_silent();
                     let signaled = Instant::now();
 
-                    send_signal(anna.child.id(), signal);
+                    ask_to_end(&mut anna.child, signal);
 
                     let exit = anna.exit_in_time();
                     let took = signaled.elapsed();
@@ -268,6 +269,7 @@ fn leaves_no_child_behind_that_its_keeper_starts_as_it_is_ended() {
                 ],
             ),
             home.root.join("anna.stderr"),
+            &home.programs,
         );
         let group = found_in_time("group of the keeper", || {
             fs::read_to_string(home.of_the_keeper().join("group"))
@@ -277,7 +279,7 @@ fn leaves_no_child_behind_that_its_keeper_starts_as_it_is_ended() {
                 .ok()
         });
 
-        send_signal(anna.child.id(), Signal::SIGTERM);
+        ask_to_end(&mut anna.child, Signal::SIGTERM);
 
         assert!(anna.exit_in_time().is_some_and(|exit| exit.success()));
         found_in_time("end of the keeper's group", || {
@@ -421,6 +423,7 @@ mod beside_a_child_that_nobody_reaps {
             let mut ending = Session::start(
                 &mut home.taking_orphans_in(command, words),
                 home.root.join("ending.stderr"),
+                &home.programs,
             );
             home.wait_until_the_keeper_is_silent();
             let process_id = ending.child.id();
@@ -430,7 +433,7 @@ mod beside_a_child_that_nobody_reaps {
                 "{command} {verb}"
             );
 
-            send_signal(process_id, Signal::SIGTERM);
+            ask_to_end(&mut ending.child, Signal::SIGTERM);
             let (waited, exit) = home.waited_and_ended_once_let_go(&mut ending, told_end);
 
             assert!(exit.is_some(), "{command} {verb}");
@@ -454,7 +457,7 @@ mod beside_a_child_that_nobody_reaps {
         assert!(home.holds_the_socket_of(anna.child.id()));
 
         let signaled = Instant::now();
-        send_signal(anna.child.id(), Signal::SIGTERM);
+        ask_to_end(&mut anna.child, Signal::SIGTERM);
         let (waited, exit) = home.waited_and_ended_once_let_go(&mut anna, ToldEnd::ByItself);
         let took = signaled.elapsed();
 

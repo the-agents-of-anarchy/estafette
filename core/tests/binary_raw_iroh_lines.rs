@@ -17,9 +17,6 @@ mod fresh_directory;
 #[path = "common/fresh_root_for_a_socket.rs"]
 mod fresh_root_for_a_socket;
 #[cfg(test)]
-#[path = "common/killed_with_all_it_started.rs"]
-mod killed_with_all_it_started;
-#[cfg(test)]
 #[path = "common/nobody_has_that_name.rs"]
 mod nobody_has_that_name;
 #[cfg(test)]
@@ -28,6 +25,9 @@ mod real_keeper;
 #[cfg(test)]
 #[path = "common/remove_scratch.rs"]
 mod remove_scratch;
+#[cfg(test)]
+#[path = "common/started_program.rs"]
+mod started_program;
 #[path = "common/this_process_directory.rs"]
 mod this_process_directory;
 #[cfg(test)]
@@ -43,7 +43,7 @@ mod whole_trace_lines;
 mod raw_iroh_lines {
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::process::{Child, Stdio};
+    use std::process::Stdio;
 
     use estafette::event::{EventName, TraceLineName};
     use serde_json::Value;
@@ -52,9 +52,10 @@ mod raw_iroh_lines {
     use super::bounded_lines::first_lines_within;
     use super::files_under_a_root::{DATA_HOME, beside_the_keeper, binary, create_network};
     use super::fresh_root_for_a_socket::fresh_root_for_a_socket;
-    use super::killed_with_all_it_started::LeftByAKill;
     use super::nobody_has_that_name::nobody_has_that_name;
     use super::remove_scratch::remove_scratch;
+    use super::started_program::StartedProgram;
+    use super::started_program::programs_of_a_home::ProgramsOfAHome;
     use super::trace_files::{announcement_of_one_run, trace_files_of_one_run};
     use super::whole_trace_lines::{wait_for_whole_lines, whole_lines_of_a_run_file};
     use estafette_trace_reader::TraceLine;
@@ -78,19 +79,6 @@ mod raw_iroh_lines {
         let root = fresh_root_for_a_socket(&format!("{SCRATCH_PREFIX}-{test_tag}")).unwrap();
         create_network(&root, NETWORK);
         root
-    }
-
-    /// A child process killed when this value drops and waited for with every program that it had started, whether the test passed or failed.
-    struct KilledOnDrop(Child);
-
-    impl Drop for KilledOnDrop {
-        fn drop(&mut self) {
-            let mut left = LeftByAKill::default();
-            let killed = left.kill(&mut self.0);
-            drop(self.0.wait());
-            let ended = killed.and_then(|()| left.ended_in_time());
-            assert!(ended.is_ok() || std::thread::panicking(), "{ended:?}");
-        }
     }
 
     /// Each line of a trace file as JSON.
@@ -166,21 +154,23 @@ mod raw_iroh_lines {
     fn observability_decision_7_a_process_killed_after_it_bound_an_endpoint_and_wrote_lines_of_iroh_leaves_in_its_raw_file_only_whole_numbered_lines_its_own_unended_line_and_zero_bytes()
      {
         let root = machine_with_network("killed");
-        let mut child = KilledOnDrop(
+        let programs = ProgramsOfAHome::default();
+        let mut child = StartedProgram::spawned(
             binary(&root)
                 .args(beside_the_keeper("tail", &[]))
                 .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap(),
-        );
-        first_lines_within(child.0.stderr.take().unwrap(), 1, COMMAND_ENDS_WITHIN).unwrap();
+                .stderr(Stdio::piped()),
+            "tail",
+            &programs,
+        )
+        .unwrap();
+        first_lines_within(child.stderr.take().unwrap(), 1, COMMAND_ENDS_WITHIN).unwrap();
         let (_events, raw) = trace_files_of_one_run(&root.join(DATA_HOME));
         let waited_for_a_line_of_iroh =
             wait_for_whole_lines(&raw, A_WHOLE_LINE_OF_IROH, hold_a_line_of_iroh);
 
         assert!(
-            child.0.try_wait().unwrap().is_none(),
+            child.try_wait().unwrap().is_none(),
             "{}: tail ended by itself before the kill",
             raw.display()
         );
@@ -194,6 +184,7 @@ mod raw_iroh_lines {
         let consecutive: Vec<u64> = (0..).take(numbers.len()).collect();
         assert_eq!(numbers, consecutive, "{}", raw.display());
         assert!(hold_a_line_of_iroh(&lines), "{}", raw.display());
+        programs.none_left().unwrap();
         remove_scratch(&root).unwrap();
     }
 }

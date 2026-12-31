@@ -463,7 +463,7 @@ fn keeps_a_host_that_its_slow_keeper_was_still_handed_as_it_ended() {
     drop(host);
 
     let asked_to_end = Instant::now();
-    anna.requests = None;
+    close_standard_input(&mut anna.child);
     home.wait_until_traced("stop of the session", STOPPING);
     told.write_all(b"go on\n").unwrap();
     anna.ends_well_once_its_requests_end();
@@ -511,8 +511,8 @@ fn says_that_a_host_was_not_kept_where_a_second_signal_ends_it_before_its_keeper
     home.wait_until_the_keeper_is_silent();
     drop(host);
 
-    send_signal(anna.child.id(), Signal::SIGTERM);
-    send_signal(anna.child.id(), Signal::SIGINT);
+    ask_to_end(&mut anna.child, Signal::SIGTERM);
+    ask_to_end(&mut anna.child, Signal::SIGINT);
     let exit = anna.exit_in_time();
 
     assert_eq!(exit.and_then(|exit| exit.code()), Some(1), "{exit:?}");
@@ -531,7 +531,7 @@ fn says_that_a_host_it_learned_while_it_departed_was_not_kept_and_ends_as_soon_a
     let host = home.host_beside_anna(&anna);
 
     let asked_to_end = Instant::now();
-    anna.requests = None;
+    close_standard_input(&mut anna.child);
     home.wait_until_traced("stop of the session", STOPPING);
     host.tells_of_a_host_at(FIRST_RELAY);
     home.wait_until_asked_to_keep_the_network(1);

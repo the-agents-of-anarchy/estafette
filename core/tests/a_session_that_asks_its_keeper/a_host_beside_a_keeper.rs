@@ -102,6 +102,7 @@ impl Home {
         Session::start(
             &mut self.host_command(trace_option),
             self.root.join("host.stderr"),
+            &self.programs,
         )
     }
 
@@ -178,7 +179,7 @@ fn address_of_the_host(process_id: u32, id: PublicKey) -> EndpointAddr {
 #[track_caller]
 fn assert_ends_well_with_its_keeper(home: &Home, host: &mut Session, signal: Signal) {
     let signaled = Instant::now();
-    send_signal(host.child.id(), signal);
+    ask_to_end(&mut host.child, signal);
     let exit = host.exit_in_time();
     let took = signaled.elapsed();
 
@@ -205,7 +206,7 @@ fn serves_the_network_that_was_told_by_its_own_files_of_that_name_and_hands_a_ho
     });
     home.wait_until_every_run_of_the_keeper_ended();
     drop(another);
-    send_signal(host.child.id(), Signal::SIGTERM);
+    ask_to_end(&mut host.child, Signal::SIGTERM);
     let exit = host.exit_in_time();
 
     assert!(exit.is_some_and(|exit| exit.success()), "{exit:?}");
@@ -335,7 +336,7 @@ fn hands_a_host_it_learns_to_its_keeper_beside_an_invitation_to_the_network_it_k
             .find(|kept| kept.relay == FIRST_RELAY)
     });
     drop(another);
-    send_signal(host.child.id(), Signal::SIGTERM);
+    ask_to_end(&mut host.child, Signal::SIGTERM);
 
     let exit = host.exit_in_time();
     assert!(exit.is_some_and(|exit| exit.success()), "{exit:?}");
@@ -419,7 +420,7 @@ fn leaves_the_network_beside_the_last_word_to_its_silent_keeper_and_not_after_it
     let (home, mut host, another) = Home::host_with_a_newer_word_to_keep("host-silent-end");
     home.have_the_keeper_do(KEEP_NETWORK, &never_answering());
 
-    send_signal(host.child.id(), Signal::SIGTERM);
+    ask_to_end(&mut host.child, Signal::SIGTERM);
     let exit = host.exit_in_time();
     drop(another);
 
@@ -449,7 +450,7 @@ fn has_its_last_word_kept_by_a_keeper_that_answers_once_its_relay_is_gone() {
         &format!("read told < \"$STAND_IN/told\"\n{AS_THE_REAL_KEEPER}"),
     );
 
-    send_signal(host.child.id(), Signal::SIGTERM);
+    ask_to_end(&mut host.child, Signal::SIGTERM);
     home.wait_until_asked_to_keep_the_network(2);
     found_in_time("end of the host's relay", || {
         sockets_of(host.child.id(), &["-iTCP", "-sTCP:LISTEN"])

@@ -47,7 +47,7 @@ impl Home {
 fn have_met_and_left([(mut first, first_name), (mut second, second_name)]: [(Session, &str); 2]) {
     first.wait_until_here(second_name);
     second.wait_until_here(first_name);
-    second.requests = None;
+    close_standard_input(&mut second.child);
     first.ends_well_once_its_requests_end();
     second.ends_well_once_its_requests_end();
 }

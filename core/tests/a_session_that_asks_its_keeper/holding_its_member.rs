@@ -204,7 +204,7 @@ fn lets_its_keeper_end_by_itself_while_it_departs() {
     let mut anna = home.session("anna", &["--debug"]);
     anna.join_as("anna");
 
-    anna.requests = None;
+    close_standard_input(&mut anna.child);
     home.wait_until_traced("key let go", LET_GO);
     let looked = home.typed_to_the_keeper(&[MEMBERS]);
     told.write_all(b"tidy\n").unwrap();
@@ -223,7 +223,7 @@ fn leaves_its_name_free_within_a_second_of_its_kill() {
     anna.take_a_new_card_as("anna");
 
     home.assert_free_within_a_second_of("anna", || {
-        anna.kill().unwrap();
+        anna.child.kill();
     });
 }
 
@@ -234,7 +234,7 @@ fn leaves_its_name_free_within_a_second_of_its_close_though_it_waits_longer_to_d
     anna.take_a_new_card_as("anna");
 
     home.assert_free_within_a_second_of("anna", || {
-        anna.requests = None;
+        close_standard_input(&mut anna.child);
     });
 
     assert!(anna.child.try_wait().unwrap().is_none(), "it had ended");

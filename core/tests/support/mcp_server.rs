@@ -204,6 +204,11 @@ impl McpServer {
         self.process.close_standard_input();
     }
 
+    /// The process owned, for the calls that change it.
+    pub const fn process_mut(&mut self) -> &mut OwnedProcess {
+        &mut self.process
+    }
+
     /// Kills the process with SIGKILL.
     pub fn kill(&mut self) {
         self.process.kill();
@@ -251,7 +256,7 @@ impl McpServer {
 
     /// Writes one JSON-RPC message as a line on the server's standard input.
     fn write(&mut self, message: &Value) {
-        let input = self.process.child_mut().stdin.as_mut().unwrap();
+        let input = self.process.child_mut();
         writeln!(input, "{message}").unwrap();
         input.flush().unwrap();
     }

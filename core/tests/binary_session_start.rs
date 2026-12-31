@@ -5,6 +5,9 @@ mod asking_client;
 #[path = "common/bounded_command.rs"]
 mod bounded_command;
 #[cfg(test)]
+#[path = "common/close_standard_input.rs"]
+mod close_standard_input;
+#[cfg(test)]
 #[path = "common/directory_modes.rs"]
 mod directory_modes;
 #[cfg(test)]
@@ -35,9 +38,6 @@ mod judged_once_at_the_start;
 #[path = "common/key_lock_file.rs"]
 mod key_lock_file;
 #[cfg(test)]
-#[path = "common/killed_with_all_it_started.rs"]
-mod killed_with_all_it_started;
-#[cfg(test)]
 #[path = "common/mcp_session.rs"]
 mod mcp_session;
 #[cfg(test)]
@@ -49,6 +49,9 @@ mod name_in_use;
 #[cfg(test)]
 #[path = "common/no_key_handed.rs"]
 mod no_key_handed;
+#[cfg(test)]
+#[path = "common/over_after_what_it_started.rs"]
+mod over_after_what_it_started;
 #[cfg(test)]
 #[path = "common/port_for_one_test.rs"]
 mod port_for_one_test;
@@ -73,6 +76,9 @@ mod seen_environments;
 #[cfg(test)]
 #[path = "common/session_meeting.rs"]
 mod session_meeting;
+#[cfg(test)]
+#[path = "common/started_program.rs"]
+mod started_program;
 #[path = "common/this_process_directory.rs"]
 mod this_process_directory;
 
@@ -94,21 +100,25 @@ mod a_session_that_names_no_network {
     use std::fs::{self, File, Permissions};
     use std::net::{Ipv4Addr, UdpSocket};
     use std::os::unix::fs::PermissionsExt;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
 
     use serde_json::{Value, json};
 
     use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
+    use super::close_standard_input::close_standard_input;
     use super::directory_modes::UNWRITABLE_DIRECTORY_MODE;
     use super::files_of_a_home::{CARDS_OF_LOCAL_FROM_HOME, NETWORKS_FROM_HOME};
     use super::fresh_root_for_a_socket::fresh_root_for_a_socket;
     use super::full_card;
     use super::mcp_session::Session;
     use super::member_options::{CARD_OPTION, NAME_OPTION};
+    use super::over_after_what_it_started::{RUNS_UNTIL_KILLED, assert_over_after_what_it_started};
     use super::port_for_one_test::port_for_one_test;
     use super::real_keeper::real_keeper;
     use super::remove_scratch::remove_scratch;
+    use super::started_program::programs_of_a_home::ProgramsOfAHome;
     use super::usual_line::told_beside_the_usual_line;
     use super::variables_read_once::VARIABLES_READ_ONCE;
     use estafette::invite::render_host_line;
@@ -193,6 +203,8 @@ mod a_session_that_names_no_network {
         root: PathBuf,
         variables: Vec<(&'static str, String)>,
         unwritable: Vec<PathBuf>,
+        /// The programs that the test started here and holds.
+        programs: ProgramsOfAHome,
     }
 
     impl Drop for Home {
@@ -203,9 +215,46 @@ mod a_session_that_names_no_network {
                     Permissions::from_mode(PRIVATE_DIRECTORY_MODE),
                 ));
             }
+            let none_left = self.programs.none_left();
             let removed = remove_scratch(&self.root);
+            assert!(
+                none_left.is_ok() || std::thread::panicking(),
+                "{none_left:?}"
+            );
             assert!(removed.is_ok() || std::thread::panicking(), "{removed:?}");
         }
+    }
+
+    #[test]
+    fn harness_a_session_is_over_only_once_what_it_had_started_has_ended() {
+        let home = Home::empty("leaves-one");
+        let session = Session::start(
+            &mut home.command_of(
+                Path::new("/bin/sh"),
+                &["-c", &format!("{RUNS_UNTIL_KILLED} & exec cat")],
+            ),
+            home.root.join("leaving.stderr"),
+            &home.programs,
+        );
+
+        assert_over_after_what_it_started(session.child.id(), || drop(session));
+    }
+
+    #[test]
+    fn harness_a_home_that_goes_before_a_session_started_in_it_fails_naming_that_session() {
+        let home = Home::empty("goes-early");
+        let session = Session::start(
+            &mut home.command_of(Path::new("/bin/cat"), &[]),
+            home.root.join("anna.stderr"),
+            &home.programs,
+        );
+
+        let dropped = catch_unwind(AssertUnwindSafe(|| drop(home)));
+
+        let failure = dropped.unwrap_err();
+        let told = failure.downcast_ref::<String>().unwrap();
+        assert!(told.contains("has ended: anna"), "{told}");
+        drop(session);
     }
 
     /// The cause that the session tells its agent at a join as `unreachable`, before the sentence that says what ends it, and nobody on standard error.
@@ -232,6 +281,7 @@ mod a_session_that_names_no_network {
                 root,
                 variables: Vec::new(),
                 unwritable: Vec::new(),
+                programs: ProgramsOfAHome::default(),
             }
         }
 
@@ -407,6 +457,7 @@ mod a_session_that_names_no_network {
             Session::start(
                 &mut self.command_beside_the_keeper("mcp", &[&[NO_DEBUG], arguments].concat()),
                 self.root.join(format!("{label}.stderr")),
+                &self.programs,
             )
         }
 
@@ -415,6 +466,7 @@ mod a_session_that_names_no_network {
             Session::start(
                 self.command(&["mcp", NO_DEBUG]).args(arguments),
                 self.root.join(format!("{label}.stderr")),
+                &self.programs,
             )
         }
     }

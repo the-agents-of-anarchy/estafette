@@ -309,15 +309,18 @@ impl Tail {
     /// Sends the command SIGINT and returns its exit status, requiring it to exit within the bound and naming the signal and the bound when it does not.
     #[track_caller]
     pub fn interrupted_exit(mut self) -> ExitStatus {
-        let process_id = self.process.child().id();
-        let sent = Command::new(SIGNAL_COMMAND)
-            .args([INTERRUPT_SIGNAL_FLAG, &process_id.to_string()])
-            .status()
-            .unwrap();
-        assert!(
-            sent.success(),
-            "{SIGNAL_COMMAND} {INTERRUPT_SIGNAL_FLAG} {process_id}: {sent}"
-        );
+        self.process
+            .child_mut()
+            .asked_to_end_by(|process_id, _input| {
+                let sent = Command::new(SIGNAL_COMMAND)
+                    .args([INTERRUPT_SIGNAL_FLAG, &process_id.to_string()])
+                    .status()
+                    .unwrap();
+                assert!(
+                    sent.success(),
+                    "{SIGNAL_COMMAND} {INTERRUPT_SIGNAL_FLAG} {process_id}: {sent}"
+                );
+            });
         self.process
             .reaped_within(INTERRUPTED_EXITS_WITHIN)
             .unwrap()

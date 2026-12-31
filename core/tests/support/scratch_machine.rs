@@ -22,16 +22,19 @@ use iroh::EndpointId;
 
 #[path = "../common/bounded_command.rs"]
 pub mod bounded_command;
+#[path = "../common/close_standard_input.rs"]
+pub mod close_standard_input;
 #[path = "../common/fresh_directory.rs"]
 pub mod fresh_directory;
 #[path = "../common/fresh_root_for_a_socket.rs"]
 pub mod fresh_root_for_a_socket;
 #[path = "kept_files.rs"]
 pub mod kept_files;
-#[path = "../common/killed_with_all_it_started.rs"]
-pub mod killed_with_all_it_started;
 #[path = "../common/network_in_file.rs"]
 pub mod network_in_file;
+#[cfg(test)]
+#[path = "../common/over_after_what_it_started.rs"]
+mod over_after_what_it_started;
 #[path = "owned_process.rs"]
 pub mod owned_process;
 #[path = "recipe_run.rs"]
@@ -40,6 +43,8 @@ pub mod recipe_run;
 pub mod remove_scratch;
 #[path = "server_member_end.rs"]
 pub mod server_member_end;
+#[path = "../common/started_program.rs"]
+pub mod started_program;
 #[path = "../common/this_process_directory.rs"]
 pub mod this_process_directory;
 
@@ -127,8 +132,6 @@ const TIMELINE_NOT_PRINTED: &str =
 const FAILED_END_REPORTED: &str = "the end of a process failed";
 /// What a machine's drop reports of a failed end no kept mark says, before the process it names.
 const FAILED_END_UNMARKED: &str = "and no mark of it is kept";
-/// What a machine's drop reports when a process started in its home is still owned, before which nobody may take that home away.
-const GOES_BEFORE_A_PROCESS: &str = "the home goes before a process that was started in it";
 /// The directory a test's records are kept under when the harness gave its thread no name.
 const UNNAMED_TEST: &str = "unnamed-test";
 
@@ -778,11 +781,11 @@ impl Drop for ScratchMachine {
             .kept_in()
             .map(|directory| self.keep_records(directory))
             .unwrap_or_default();
-        let goes_too_early = self.end_marks.has_a_process();
+        let none_left = self.end_marks.programs.none_left();
         let removed = remove_scratch::remove_scratch(&self.root);
         let mut failures = Vec::new();
-        if goes_too_early {
-            failures.push(format!("{}: {GOES_BEFORE_A_PROCESS}", self.root.display()));
+        if let Err(left) = none_left {
+            failures.push(format!("{}: {left}", self.root.display()));
         }
         if !keeping.failures.is_empty() {
             failures.push(format!(
@@ -1351,7 +1354,7 @@ mod tests {
         );
 
         let mut member = machine.spawn_mcp_server();
-        drop(member.child_mut().stdin.take());
+        member.close_standard_input();
         member
             .reaped_within(MEMBER_ENDED_WITHIN)
             .unwrap()
@@ -1755,7 +1758,7 @@ mod tests {
     }
 
     #[test]
-    fn harness_a_machine_dropped_before_a_process_that_was_started_in_it_fails_saying_so() {
+    fn harness_a_machine_dropped_before_a_process_that_was_started_in_it_fails_naming_it() {
         let machine = ScratchMachine::fresh(
             "early",
             NETWORK,
@@ -1768,7 +1771,10 @@ mod tests {
 
         let failure = failure_of_dropping(machine);
 
-        assert!(failure.contains(GOES_BEFORE_A_PROCESS), "{failure}");
+        assert!(
+            failure.ends_with(&format!("has ended: {ENDED_LABEL}")),
+            "{failure}"
+        );
         drop(outliving);
     }
 

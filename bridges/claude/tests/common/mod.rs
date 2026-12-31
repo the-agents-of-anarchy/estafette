@@ -2,7 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 
 use crate::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use crate::file_growth::GrowthWatch;
-use crate::killed_with_all_it_started::LeftByAKill;
+use crate::started_program::StartedProgram;
+use crate::started_program::programs_of_a_home::ProgramsOfAHome;
 
 pub const BRIDGE: &str = env!("CARGO_BIN_EXE_estafette-bridge-claude");
 /// Where a system keeps the programs of its own, so that a test finds none of estafette's that the person's machine has.
@@ -63,6 +64,8 @@ pub struct Fixture {
     pub messaging_token: String,
     /// The variables that every program of the fixture has beside or in place of its own.
     pub variables: Vec<(&'static str, OsString)>,
+    /// The programs that the test started here and holds.
+    pub programs: ProgramsOfAHome,
 }
 
 impl Fixture {
@@ -87,6 +90,7 @@ impl Fixture {
             messaging_socket: root.join(MESSAGING_SOCKET_FILE),
             messaging_token: DEFAULT_MESSAGING_TOKEN.to_owned(),
             variables: Vec::new(),
+            programs: ProgramsOfAHome::default(),
             root,
         })
     }
@@ -188,19 +192,25 @@ impl Fixture {
         let mut member = Member::over(
             self.command_beside_the_keeper("mcp")
                 .env(DATA_HOME_VARIABLE, data_home),
+            &self.programs,
         )?;
         member.claimed = member.call("join", &json!({"name": card}))?;
         Ok(member)
     }
 
     /// Starts the bridge for this test process's pid, its standard error written to `BRIDGE_STDERR_FILE` under the fixture's root.
-    pub fn spawn_bridge(&self) -> io::Result<Spawned> {
-        self.bridge()
-            .args(["run", &std::process::id().to_string()])
-            .stdout(Stdio::null())
-            .stderr(File::create(self.root.join(BRIDGE_STDERR_FILE))?)
-            .spawn()
-            .map(Spawned)
+    pub fn spawn_bridge(&self) -> io::Result<StartedProgram> {
+        self.started_bridge(
+            self.bridge()
+                .args(["run", &std::process::id().to_string()])
+                .stdout(Stdio::null())
+                .stderr(File::create(self.root.join(BRIDGE_STDERR_FILE))?),
+        )
+    }
+
+    /// Starts the command, which runs a bridge, in this fixture.
+    pub fn started_bridge(&self, bridge: &mut Command) -> io::Result<StartedProgram> {
+        StartedProgram::spawned(bridge, "the bridge", &self.programs)
     }
 }
 
@@ -215,7 +225,11 @@ pub fn traces_directory_under(data_home: &Path) -> io::Result<PathBuf> {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
+        let none_left = self.programs.none_left();
         scratch_removal::remove_when_the_test_ends(&self.root);
+        if let Err(left) = none_left {
+            scratch_removal::fail_the_test_unless_already_failing(&left);
+        }
     }
 }
 
@@ -223,22 +237,23 @@ pub struct Member {
     pub claimed: Value,
     answers: Receiver<MemberLine>,
     next_request_id: u64,
-    pub process: Spawned,
+    pub process: StartedProgram,
 }
 
 impl Member {
-    /// Starts the command as an MCP server and completes the handshake with it.
-    pub fn over(server: &mut Command) -> Outcome<Self> {
-        let mut process = Spawned(
+    /// Starts the command as an MCP server in the home and completes the handshake with it.
+    pub fn over(server: &mut Command, home: &ProgramsOfAHome) -> Outcome<Self> {
+        let mut process = StartedProgram::spawned(
             server
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()?,
-        );
+                .stderr(Stdio::null()),
+            "the member",
+            home,
+        )?;
         let mut member = Self {
             claimed: Value::Null,
-            answers: forward_json_lines(process.0.stdout.take().ok_or(MISSING_PIPE)?),
+            answers: forward_json_lines(process.stdout.take().ok_or(MISSING_PIPE)?),
             next_request_id: FIRST_REQUEST_ID,
             process,
         };
@@ -282,28 +297,9 @@ impl Member {
 
     /// Writes the message as one line to the standard input of the member's process.
     fn send_message(&mut self, message: &Value) -> Outcome<()> {
-        let input = self.process.0.stdin.as_mut().ok_or(MISSING_PIPE)?;
-        writeln!(input, "{message}")?;
-        input.flush()?;
+        writeln!(self.process, "{message}")?;
+        self.process.flush()?;
         Ok(())
-    }
-}
-
-pub struct Spawned(pub Child);
-
-impl Drop for Spawned {
-    fn drop(&mut self) {
-        let mut left = LeftByAKill::default();
-        for failure in [
-            left.kill(&mut self.0),
-            self.0.wait().map(drop),
-            left.ended_in_time(),
-        ]
-        .into_iter()
-        .filter_map(Result::err)
-        {
-            scratch_removal::fail_the_test_unless_already_failing(&failure);
-        }
     }
 }
 

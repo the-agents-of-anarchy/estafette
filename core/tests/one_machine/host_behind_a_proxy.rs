@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use estafette::cli::infra::RUN_INFRASTRUCTURE_COMMAND;
 use estafette::dirs::TraceDirectory;
+use estafette::node::ShutdownSignal;
 use estafette::wire::WirePublicKey;
 use estafette_trace::Variable;
 use estafette_trace_reader::events_files_in;
@@ -16,7 +17,7 @@ use iroh::SecretKey;
 use crate::local_network::{AMY, BOB, LocalNetwork, NETWORK};
 use crate::mcp_server::{JOIN_TOOL, call_succeeded, join_arguments};
 use crate::member::{
-    LOOPBACK, LSOF_NAME_FIELD, Member, OPEN_FILES_COMMAND, ipv4_udp_ports_of, terminate,
+    LOOPBACK, LSOF_NAME_FIELD, Member, OPEN_FILES_COMMAND, ask_to_end, ipv4_udp_ports_of,
     wait_for_first_line_named,
 };
 use crate::member_events::MemberEvents;
@@ -160,7 +161,7 @@ impl RunningHost {
     /// Tells the host to stop and returns its exit.
     #[track_caller]
     pub fn stopped(&mut self) -> ExitStatus {
-        terminate(self.process.child().id());
+        ask_to_end(&mut self.process, ShutdownSignal::Terminate);
         self.process.exit_within(HOST_ENDS_WITHIN)
     }
 
