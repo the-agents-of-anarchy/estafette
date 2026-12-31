@@ -347,6 +347,24 @@ test("the card of a join that is cut as its server ends is not kept with the nam
   assert.deepEqual(startedAs(scene), ["--name", "ben"]);
 });
 
+test("a join with a card that is cut before the server it started is first seen, which has not joined by then, keeps the card", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.startSession();
+  await scene.joins({ name: "ben" });
+  await scene.joinedBy.end();
+  await scene.look();
+  const server = await scene.startServer();
+  await scene.pi.callTool(JOIN, { name: "ben", card: CARD });
+  await scene.pi.answerCall(JOIN, { name: "ben", card: CARD }, "MCP request aborted", { isError: true });
+  await scene.look();
+  await server.tells("clientSince");
+  await server.join({ name: "ben", card: CARD });
+  await scene.taken(server);
+  await scene.reload();
+
+  assert.deepEqual(startedAs(scene), ["--name", "ben", "--card", CARD]);
+});
+
 test("a join with a card once the server was started anew keeps the card with the new name, though the answer comes before the server's word", async (t) => {
   const { scene, server } = await startedAnewAsNobody(t);
   await scene.pi.callTool(JOIN, { name: "carol", card: CARD });
