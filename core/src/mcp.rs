@@ -7040,7 +7040,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
                 network_config(Vec::new()).secret,
                 "did not join as amy at the start: No member named amy is kept.",
                 "No member named amy is kept.",
-                "No member named amy is kept. `join` is open to you.",
+                "No member named amy is kept. Once that is put right, call `join` again, without `new`; a changed variable counts only when this server is started again.",
             ),
             (
                 unopened,

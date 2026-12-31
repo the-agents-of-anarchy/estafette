@@ -7,6 +7,7 @@ use std::os::unix::ffi::OsStrExt;
 use super::handed_an_invitation::{FIRST_RELAY, invitation, line_of};
 use super::*;
 use crate::inbox_socket::assert_takes_a_client;
+use crate::join_again_once_put_right::JOIN_AGAIN_ONCE_PUT_RIGHT;
 use crate::judged_once_at_the_start::JUDGED_ONCE_AT_THE_START;
 use crate::key_lock_file::key_lock_file;
 use crate::name_in_use::NAME_IN_USE;
@@ -159,9 +160,6 @@ fn is_met_with_the_key_of_a_session_that_was_closed() {
     });
 }
 
-/// The last sentence of a server on a lock that a join could not make, which the next one tries anew.
-const JOIN_AGAIN_ONCE_PUT_RIGHT: &str = "Once that is put right, call `join` again, without `new`; a changed variable counts only when this server is started again.";
-
 #[test]
 fn is_told_at_its_join_of_a_lock_that_cannot_be_made_and_joins_in_the_same_server_once_it_can() {
     let key = SecretKey::generate();
@@ -191,7 +189,7 @@ fn is_told_at_its_join_of_a_lock_that_cannot_be_made_and_joins_in_the_same_serve
         named.call("peers", &json!({})),
         json!({
             "code": "not_joined",
-            "message": format!("This session was started to join as anna and did not: {cause} `join` is open to you.")
+            "message": format!("This session was started to join as anna and did not: {cause}")
         })
     );
     fs::remove_dir(&lock_file).unwrap();

@@ -535,6 +535,8 @@ mod tests {
 
     /// What a keeper says that ends its sentence without a full stop.
     const TOLD: &str = "there is no network team here: `network create team` makes it";
+    /// What a keeper says that tells itself how the next join goes.
+    const TOLD_OF_THE_NEXT_JOIN: &str = "No member named `anna` is kept. If anna was a member before, tell your user, and do not join as anna. If the name is new, call `join` again with `new: true`.";
 
     fn anna() -> Handle {
         "anna".parse().unwrap()
@@ -586,6 +588,12 @@ mod tests {
                 KeyNotHad::LockNotMade(_) => NoMember::RefusedByTheKeeper { told: told() }.into(),
             }),
             RefusedJoin::ForLackOf(Lack::Member(none)) => Some(match none {
+                NoMember::RefusedByTheKeeper { told } if told == TOLD => {
+                    NoMember::RefusedByTheKeeper {
+                        told: TOLD_OF_THE_NEXT_JOIN.to_owned(),
+                    }
+                    .into()
+                }
                 NoMember::RefusedByTheKeeper { .. } => NoMember::NotMade { reason: told() }.into(),
                 NoMember::NotMade { .. } => {
                     Lack::Port(PortNotHad::HeldByAnother(HeldPort(NonZeroU16::MAX))).into()
@@ -604,7 +612,7 @@ mod tests {
     /// The refusal as it goes on after the words that the session did not join, each cause in its own words, with what is told last of it.
     fn told_after_did_not_join(refusal: &RefusedJoin) -> String {
         const JOIN_IS_OPEN: &str = " `join` is open to you.";
-        const JOIN_AGAIN: &str = " Once that is put right, call `join` again, without `new`; a changed variable counts only when this server is started again. `join` is open to you.";
+        const JOIN_AGAIN: &str = " Once that is put right, call `join` again, without `new`; a changed variable counts only when this server is started again.";
         const VARIABLES_READ_ONCE: &str = " This server reads its variables once, as it starts: a changed one counts only when it is started again.";
         const STARTED_ANEW: &str = " Once that is put right, this server has to be started again, since it does not look a second time.";
         const LATE_NETWORK: &str = "The program that keeps your keys failed at network: it gave no answer within 5 seconds.";
@@ -623,14 +631,9 @@ mod tests {
                 ..
             })) => (NOT_HERE, STARTED_ANEW),
             RefusedJoin::NameInUse(NameInUse::AtTheKeeper { .. })
-            | RefusedJoin::ForLackOf(
-                Lack::Network(
-                    KeptOut::NetworkRefused { .. }
-                    | KeptOut::NetworkHeld { .. }
-                    | KeptOut::CannotJoin { .. },
-                )
-                | Lack::Member(NoMember::RefusedByTheKeeper { .. } | NoMember::NotMade { .. }),
-            ) => (NOT_HERE, JOIN_IS_OPEN),
+            | RefusedJoin::ForLackOf(Lack::Network(
+                KeptOut::NetworkHeld { .. } | KeptOut::CannotJoin { .. },
+            )) => (NOT_HERE, JOIN_IS_OPEN),
             RefusedJoin::ForLackOf(Lack::Network(KeptOut::NothingHandedOver)) => (
                 "No network was handed to estafette. Set `ESTAFETTE_INVITATION`, or start it through your harness's estafette plugin.",
                 VARIABLES_READ_ONCE,
@@ -649,6 +652,15 @@ mod tests {
                 "cannot lock /run/anna: it is broken; give the runtime directory another place through XDG_RUNTIME_DIR.",
                 JOIN_AGAIN,
             ),
+            RefusedJoin::ForLackOf(Lack::Member(NoMember::RefusedByTheKeeper { told }))
+                if told == TOLD_OF_THE_NEXT_JOIN =>
+            {
+                (TOLD_OF_THE_NEXT_JOIN, "")
+            }
+            RefusedJoin::ForLackOf(
+                Lack::Network(KeptOut::NetworkRefused { .. })
+                | Lack::Member(NoMember::RefusedByTheKeeper { .. } | NoMember::NotMade { .. }),
+            ) => (NOT_HERE, JOIN_AGAIN),
             RefusedJoin::ForLackOf(Lack::Port(PortNotHad::HeldByAnother(_))) => (
                 "another process holds UDP port 65535. If your own session on it just ended, call `join` again, without `new`, in 10 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`.",
                 JOIN_IS_OPEN,

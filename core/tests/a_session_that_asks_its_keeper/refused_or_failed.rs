@@ -9,6 +9,7 @@ use std::process::{Child, Stdio};
 use super::staying_in_its_network::MEMBERS_NOT_READ;
 use super::*;
 use crate::bounded_command::wait_with_output_within;
+use crate::join_again_once_put_right::JOIN_AGAIN_ONCE_PUT_RIGHT;
 use crate::tools_that_need_a_name::calls_that_need_a_name;
 
 /// A sentence that no program of estafette writes.
@@ -564,12 +565,12 @@ fn asks_again_at_its_start_for_a_network_and_a_key_that_are_late_fail_or_are_hel
     }
 }
 
-/// What the tools but `join` tell of a session whose join at its start as anna met the refusal.
+/// What the tools but `join` tell of a session whose join at its start as anna its keeper refused.
 fn told_of_a_start_refused(refusal: &str) -> Value {
     failure(
         "not_joined",
         &format!(
-            "This session was started to join as anna and did not: {refusal} `join` is open to you."
+            "This session was started to join as anna and did not: {refusal} {JOIN_AGAIN_ONCE_PUT_RIGHT}"
         ),
     )
 }

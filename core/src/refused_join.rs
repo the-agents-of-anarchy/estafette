@@ -12,6 +12,10 @@ use estafette_trace::KEY_VARIABLE;
 
 /// The code of a join that did not come about for want of something of this machine or of its network.
 const UNREACHABLE: &str = "unreachable";
+/// How a sentence names the call of `join` to an agent.
+const JOIN_TOLD_TO_AN_AGENT: &str = "`join`";
+/// What an agent is told last where a later `join` may end the refusal and nothing more is to be said of it.
+const JOIN_IS_OPEN: &str = "`join` is open to you.";
 
 /// How a refusal begins, before its cause.
 struct Opening {
@@ -126,16 +130,45 @@ impl RefusedJoin {
         let opening = self.opening().after_did_not_join;
         let cause = self.cause().to_string();
         let cause = cause.trim_end_matches('.');
-        let offer = if self.ended_by().may_be_a_later_join() {
-            " `join` is open to you."
-        } else {
-            ""
-        };
         let last_sentence = self
-            .ended_by()
-            .last_sentence()
+            .last_sentence_after_did_not_join()
             .map_or_else(String::new, |last_sentence| format!(" {last_sentence}"));
-        format!("{opening}{cause}.{last_sentence}{offer}")
+        format!("{opening}{cause}.{last_sentence}")
+    }
+
+    /// What tells last what ends the refusal of the join at the start, none where a keeper told an agent itself how the next one goes.
+    fn last_sentence_after_did_not_join(&self) -> Option<&'static str> {
+        match self.refused_by_the_keeper() {
+            Some(told) if told.contains(JOIN_TOLD_TO_AN_AGENT) => None,
+            Some(_) => EndedBy::ALaterJoinOrAnotherVariable.last_sentence(),
+            None => self.ended_by().last_sentence().or(Some(JOIN_IS_OPEN)),
+        }
+    }
+
+    /// The sentence in which the keeper refused what it was asked for, none where something else refused the join.
+    fn refused_by_the_keeper(&self) -> Option<&str> {
+        match self {
+            Self::ForLackOf(
+                Lack::Network(KeptOut::NetworkRefused { told })
+                | Lack::Member(
+                    NoMember::RefusedByTheKeeper { told } | NoMember::NotMade { reason: told },
+                ),
+            ) => Some(told),
+            Self::NameInUse(_)
+            | Self::ForLackOf(
+                Lack::Network(
+                    KeptOut::KeyInvalid(_)
+                    | KeptOut::NothingHandedOver
+                    | KeptOut::NoNetwork { .. }
+                    | KeptOut::NetworkHeld { .. }
+                    | KeptOut::KeeperFailed(_)
+                    | KeptOut::CannotJoin { .. },
+                )
+                | Lack::Key(_)
+                | Lack::Port(_)
+                | Lack::OpenNetwork { .. },
+            ) => None,
+        }
     }
 
     /// How the refusal begins.

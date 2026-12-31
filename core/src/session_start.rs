@@ -138,14 +138,6 @@ pub enum EndedBy {
 }
 
 impl EndedBy {
-    /// Whether a later `join` of the same server may end the refusal.
-    pub(crate) const fn may_be_a_later_join(self) -> bool {
-        match self {
-            Self::ALaterJoin | Self::ALaterJoinOrAnotherVariable | Self::WhatItSaysItself => true,
-            Self::AServerStartedAnew | Self::AnotherVariable => false,
-        }
-    }
-
     /// The sentence that tells it after the refusal, none where nothing is left to tell.
     pub(crate) const fn last_sentence(self) -> Option<&'static str> {
         match self {

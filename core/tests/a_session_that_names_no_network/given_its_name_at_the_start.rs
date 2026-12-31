@@ -44,7 +44,7 @@ fn whose_name_has_no_card_goes_on_unjoined_makes_none_and_says_why_in_one_line_a
         told,
         [(); 2].map(|()| json!({
             "code": "not_joined",
-            "message": format!("This session was started to join as ana and did not: {refusal} `join` is open to you.")
+            "message": format!("This session was started to join as ana and did not: {refusal}")
         }))
     );
     assert_eq!(
