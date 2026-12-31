@@ -604,7 +604,7 @@ impl BenComesBack {
         again.shake_hands();
         let mut client = home.follower_of(&again);
         client.next_line().unwrap();
-        killed.child.kill().unwrap();
+        killed.kill().unwrap();
         killed.exit_in_time().unwrap();
         Self {
             anna,

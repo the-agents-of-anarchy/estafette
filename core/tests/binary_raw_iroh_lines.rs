@@ -17,6 +17,9 @@ mod fresh_directory;
 #[path = "common/fresh_root_for_a_socket.rs"]
 mod fresh_root_for_a_socket;
 #[cfg(test)]
+#[path = "common/killed_with_all_it_started.rs"]
+mod killed_with_all_it_started;
+#[cfg(test)]
 #[path = "common/nobody_has_that_name.rs"]
 mod nobody_has_that_name;
 #[cfg(test)]
@@ -49,6 +52,7 @@ mod raw_iroh_lines {
     use super::bounded_lines::first_lines_within;
     use super::files_under_a_root::{DATA_HOME, beside_the_keeper, binary, create_network};
     use super::fresh_root_for_a_socket::fresh_root_for_a_socket;
+    use super::killed_with_all_it_started::LeftByAKill;
     use super::nobody_has_that_name::nobody_has_that_name;
     use super::remove_scratch::remove_scratch;
     use super::trace_files::{announcement_of_one_run, trace_files_of_one_run};
@@ -76,13 +80,16 @@ mod raw_iroh_lines {
         root
     }
 
-    /// A child process killed and reaped when this value drops, whether the test passed or failed.
+    /// A child process killed when this value drops and waited for with every program that it had started, whether the test passed or failed.
     struct KilledOnDrop(Child);
 
     impl Drop for KilledOnDrop {
         fn drop(&mut self) {
-            drop(self.0.kill());
+            let mut left = LeftByAKill::default();
+            let killed = left.kill(&mut self.0);
             drop(self.0.wait());
+            let ended = killed.and_then(|()| left.ended_in_time());
+            assert!(ended.is_ok() || std::thread::panicking(), "{ended:?}");
         }
     }
 

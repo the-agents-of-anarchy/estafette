@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use super::bounded_command::{reaped_within, reaped_within_ending_by, sent_kill_signal};
+use super::killed_with_all_it_started::LeftByAKill;
 use super::print_to_standard_error;
 
 /// The extension of the file that marks a process whose kill or wait failed, beside the run records its machine keeps.
@@ -34,6 +35,8 @@ pub struct OwnedProcess {
     process_id: u32,
     label: String,
     end_marks: EndMarks,
+    /// What a kill of it as a crash had left, which its end waits for.
+    left_by_a_kill: LeftByAKill,
 }
 
 /// Where the processes of one owner mark a failed end, and every failed end they met, held whether or not its mark could be written.
@@ -112,10 +115,10 @@ impl OwnedProcess {
         }
     }
 
-    /// Kills the process with SIGKILL, a kill that fails left to the end that follows, nothing once the wait for its exit took it.
+    /// Kills the process with SIGKILL, what it had started and a kill that fails left to the end that follows, nothing once the wait for its exit took it.
     pub fn kill(&mut self) {
         if let Some(child) = self.child.as_mut() {
-            drop(child.kill());
+            drop(self.left_by_a_kill.kill(child));
         }
     }
 
@@ -128,6 +131,7 @@ impl OwnedProcess {
             child: Some(child),
             label: label.to_owned(),
             end_marks: end_marks.clone(),
+            left_by_a_kill: LeftByAKill::default(),
         }
     }
 
@@ -163,9 +167,13 @@ impl OwnedProcess {
         }
     }
 
-    /// Kills the process and waits for it, never panicking: a kill or a wait that fails is held, written to standard error and marked by its end marks; a no-op once the process has ended.
+    /// Kills the process and waits for it and for every program that it had started, never panicking: a kill or a wait that fails is held, written to standard error and marked by its end marks; a no-op once all of them have ended.
     pub fn end(&mut self) {
-        self.end_through(|process| process.kill().and_then(|()| process.wait()));
+        let mut left = std::mem::take(&mut self.left_by_a_kill);
+        self.end_through(|process| left.kill(process).and_then(|()| process.wait()));
+        if let Err(failure) = left.ended_in_time() {
+            self.marked_failed_end(&failure);
+        }
     }
 
     /// Ends the process through the kill and wait handed in, never panicking: one that fails is held, written to standard error and marked by its end marks, and a process whose exit was taken is already ended.

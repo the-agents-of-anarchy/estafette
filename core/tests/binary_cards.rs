@@ -18,6 +18,8 @@ mod common;
 mod files_under_a_root;
 #[path = "common/fresh_root_for_a_socket.rs"]
 mod fresh_root_for_a_socket;
+#[path = "common/killed_with_all_it_started.rs"]
+mod killed_with_all_it_started;
 #[cfg(test)]
 #[path = "common/old_lines_of_the_guide.rs"]
 mod old_lines_of_the_guide;
@@ -37,6 +39,7 @@ use common::this_process_directory;
 use files_under_a_root::{
     RUNTIME_DIRECTORY, beside_the_keeper, binary, create_network, program_under, type_to_the_keeper,
 };
+use killed_with_all_it_started::LeftByAKill;
 use old_lines_of_the_guide::old_lines_of_the_guide;
 use words_near_a_secret::{HOST_LINE, NOT_SHOWN, WORDS_NEAR_A_SECRET};
 
@@ -1314,13 +1317,16 @@ impl Drop for RemovedOnDrop {
     }
 }
 
-/// A child process killed and reaped when this value drops, whether the test passed or failed.
+/// A child process killed when this value drops and waited for with every program that it had started, whether the test passed or failed.
 struct KilledOnDrop(Child);
 
 impl Drop for KilledOnDrop {
     fn drop(&mut self) {
-        drop(self.0.kill());
+        let mut left = LeftByAKill::default();
+        let killed = left.kill(&mut self.0);
         drop(self.0.wait());
+        let ended = killed.and_then(|()| left.ended_in_time());
+        assert!(ended.is_ok() || std::thread::panicking(), "{ended:?}");
     }
 }
 

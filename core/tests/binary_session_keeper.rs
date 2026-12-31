@@ -26,6 +26,9 @@ mod join_again_once_put_right;
 #[path = "common/judged_once_at_the_start.rs"]
 mod judged_once_at_the_start;
 #[cfg(test)]
+#[path = "common/killed_with_all_it_started.rs"]
+mod killed_with_all_it_started;
+#[cfg(test)]
 #[path = "common/left_message.rs"]
 mod left_message;
 #[cfg(test)]

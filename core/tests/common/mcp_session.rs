@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -7,27 +7,33 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use super::killed_with_all_it_started::LeftByAKill;
+
 /// How long a session may take to answer: chosen, not measured, far above any answer of its.
 const ANSWERS_WITHIN: Duration = Duration::from_secs(20);
 /// How long a session may take to end once nothing keeps it: chosen, not measured, far above its wait to depart.
 pub const ENDS_WITHIN: Duration = Duration::from_secs(30);
 
-/// A running `estafette mcp` with its harness's side of the conversation, killed and reaped when dropped.
+/// A running `estafette mcp` with its harness's side of the conversation, killed when dropped and waited for with every program that it had started.
 pub struct Session {
     pub child: Child,
     pub requests: Option<ChildStdin>,
     answers: Receiver<String>,
     next_id: u64,
     pub standard_error: PathBuf,
+    /// What a kill of it as a crash had left, which its drop waits for.
+    left_by_a_kill: LeftByAKill,
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        drop(self.child.kill());
+        let killed = self.kill();
         assert!(
             self.exit_in_time().is_some() || std::thread::panicking(),
             "the session had not ended {ENDS_WITHIN:?} after its kill"
         );
+        let ended = killed.and_then(|()| self.left_by_a_kill.ended_in_time());
+        assert!(ended.is_ok() || std::thread::panicking(), "{ended:?}");
     }
 }
 
@@ -55,7 +61,13 @@ impl Session {
             answers,
             next_id: 0,
             standard_error,
+            left_by_a_kill: LeftByAKill::default(),
         }
+    }
+
+    /// Kills the session as a crash does, what it had started being left to end by itself.
+    pub fn kill(&mut self) -> io::Result<()> {
+        self.left_by_a_kill.kill(&mut self.child)
     }
 
     /// Writes one JSON-RPC message, a session that ended telling why at the wait for its answer.

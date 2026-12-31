@@ -41,7 +41,7 @@ fn is_told_to_tell_its_user_of_a_member_whose_key_cannot_be_used() {
     let home = Home::empty("unusable");
     let mut anna = home.session("maker", &[NO_DEBUG]);
     anna.take_a_new_card_as("anna");
-    home.assert_free_within_a_second_of("anna", || anna.child.kill().unwrap());
+    home.assert_free_within_a_second_of("anna", || anna.kill().unwrap());
     fs::set_permissions(
         home.of_the_keeper().join(KEY_OF_ANNA),
         Permissions::from_mode(LOOSE_FILE_MODE),

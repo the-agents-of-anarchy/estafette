@@ -20,6 +20,8 @@ mod common;
 #[cfg(test)]
 #[path = "../../../core/tests/support/file_growth.rs"]
 mod file_growth;
+#[path = "../../../core/tests/common/killed_with_all_it_started.rs"]
+mod killed_with_all_it_started;
 
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 

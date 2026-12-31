@@ -223,7 +223,7 @@ fn leaves_its_name_free_within_a_second_of_its_kill() {
     anna.take_a_new_card_as("anna");
 
     home.assert_free_within_a_second_of("anna", || {
-        anna.child.kill().unwrap();
+        anna.kill().unwrap();
     });
 }
 

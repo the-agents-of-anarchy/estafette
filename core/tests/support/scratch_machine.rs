@@ -28,6 +28,8 @@ pub mod fresh_directory;
 pub mod fresh_root_for_a_socket;
 #[path = "kept_files.rs"]
 pub mod kept_files;
+#[path = "../common/killed_with_all_it_started.rs"]
+pub mod killed_with_all_it_started;
 #[path = "../common/network_in_file.rs"]
 pub mod network_in_file;
 #[path = "owned_process.rs"]

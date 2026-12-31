@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use crate::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use crate::file_growth::GrowthWatch;
+use crate::killed_with_all_it_started::LeftByAKill;
 
 pub const BRIDGE: &str = env!("CARGO_BIN_EXE_estafette-bridge-claude");
 /// Where a system keeps the programs of its own, so that a test finds none of estafette's that the person's machine has.
@@ -292,9 +293,14 @@ pub struct Spawned(pub Child);
 
 impl Drop for Spawned {
     fn drop(&mut self) {
-        for failure in [self.0.kill(), self.0.wait().map(drop)]
-            .into_iter()
-            .filter_map(Result::err)
+        let mut left = LeftByAKill::default();
+        for failure in [
+            left.kill(&mut self.0),
+            self.0.wait().map(drop),
+            left.ended_in_time(),
+        ]
+        .into_iter()
+        .filter_map(Result::err)
         {
             scratch_removal::fail_the_test_unless_already_failing(&failure);
         }

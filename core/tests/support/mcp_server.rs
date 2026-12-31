@@ -215,9 +215,8 @@ impl McpServer {
         self.process.exit_within(SERVER_EXITS_WITHIN)
     }
 
-    /// Ends the process at once, its standard input closed, killed and waited for, never panicking, so nothing of it runs on once this returns unless a mark beside what its machine keeps says its end failed.
+    /// Ends the process at once, killed before the end of its input could have it take its leave, and waited for with every program that it had started, never panicking, so nothing of it runs on once this returns unless a mark beside what its machine keeps says its end failed.
     pub fn end(&mut self) {
-        self.close_standard_input();
         self.process.end();
     }
 

@@ -20,6 +20,9 @@ mod home;
 #[path = "../../../core/tests/common/key_lock_file.rs"]
 mod key_lock_file;
 #[cfg(test)]
+#[path = "../../../core/tests/common/killed_with_all_it_started.rs"]
+mod killed_with_all_it_started;
+#[cfg(test)]
 #[path = "../../../core/tests/common/mcp_session.rs"]
 mod mcp_session;
 #[cfg(test)]

@@ -17,6 +17,9 @@ mod fresh_directory;
 #[path = "common/fresh_root_for_a_socket.rs"]
 mod fresh_root_for_a_socket;
 #[cfg(test)]
+#[path = "common/killed_with_all_it_started.rs"]
+mod killed_with_all_it_started;
+#[cfg(test)]
 #[path = "common/mcp_session.rs"]
 mod mcp_session;
 #[cfg(test)]
@@ -56,6 +59,7 @@ mod observability {
         program_under, type_to_the_keeper,
     };
     use super::fresh_root_for_a_socket::fresh_root_for_a_socket;
+    use super::killed_with_all_it_started::LeftByAKill;
     use super::mcp_session::Session;
     use super::nobody_has_that_name::nobody_has_that_name;
     use super::remove_scratch::remove_scratch;
@@ -729,7 +733,8 @@ mod observability {
         let (events, raw) = trace_files_of_one_run(&root.join(DATA_HOME));
         let waited_for_whole_lines = [&events, &raw].map(|path| wait_for_a_whole_line(path));
 
-        child.kill().unwrap();
+        let mut left = LeftByAKill::default();
+        left.kill(&mut child).unwrap();
         child.wait().unwrap();
         drop(input);
         for waited in waited_for_whole_lines {
@@ -757,6 +762,7 @@ mod observability {
             .map(|line| line.event)
             .collect();
         assert_eq!(raw_events, [TraceLineName::RawFileOpened.as_str()]);
+        left.ended_in_time().unwrap();
         remove_scratch(&root).unwrap();
     }
 

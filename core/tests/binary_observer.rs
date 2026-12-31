@@ -22,6 +22,9 @@ mod fresh_root_for_a_socket;
 #[path = "common/judged_once_at_the_start.rs"]
 mod judged_once_at_the_start;
 #[cfg(test)]
+#[path = "common/killed_with_all_it_started.rs"]
+mod killed_with_all_it_started;
+#[cfg(test)]
 #[path = "common/mcp_session.rs"]
 mod mcp_session;
 #[path = "common/nobody_has_that_name.rs"]
