@@ -374,7 +374,10 @@ fn a_list_that_cannot_be_read_is_told_by_its_path_and_nothing_is_written() {
         "{LIST}: line 2 names no host that was taken out: a line holds a host's id, a space and its address. Mend that line, or move the file to another place, after which each host in it can come back by its own word"
     );
     let closed = format!("{LIST}: Permission denied (os error 13)");
-    let spoilings: [(SpoilingTheList, &str); 2] = [
+    let gone = format!(
+        "{LIST} is a link to a file that is not there: put that file back, or move the link to another place"
+    );
+    let spoilings: [(SpoilingTheList, &str); 3] = [
         (
             |list| {
                 let text = fs::read_to_string(list).unwrap();
@@ -385,6 +388,13 @@ fn a_list_that_cannot_be_read_is_told_by_its_path_and_nothing_is_written() {
         (
             |list| fs::set_permissions(list, fs::Permissions::from_mode(CLOSED_TO_ALL)).unwrap(),
             &closed,
+        ),
+        (
+            |list| {
+                fs::remove_file(list).unwrap();
+                symlink("nowhere", list).unwrap();
+            },
+            &gone,
         ),
     ];
     for (spoil, line) in spoilings {
