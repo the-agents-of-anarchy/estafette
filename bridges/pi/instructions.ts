@@ -62,10 +62,10 @@ function wayBackToTheFormerMember({ member: { network }, person }: LedAway): str
 function toldOfAnotherNetwork(led: LedAway): string {
   const { name, network } = led.member;
   const keptIn = network === undefined ? `the network of an earlier \`${INVITATION_VARIABLE}\`` : `the network \`${network}\``;
-  const joinThere = led.joinedHere === "not yet" ? "" : `, and call \`join\` as \`${name}\` there`;
+  const joinThere = led.isFormerStillKept ? "" : `, and call \`join\` as \`${name}\` there`;
   const backToTheFormer = `ask the user to start pi ${wayBackToTheFormerMember(led)}${joinThere}`;
   const opening = `This conversation was \`${name}\` in ${keptIn}, and ${whereThePersonLeads(led)}; `;
-  if (led.joinedHere === "now") return `${opening}you are that one here now; if the user wants the former one, ${backToTheFormer}.`;
+  if (led.isJoinedHere) return `${opening}you are that one here now; if the user wants the former one, ${backToTheFormer}.`;
   return `${opening}call \`join\` or \`send\` here only if the user wants you to be that one; else ${backToTheFormer}; after a \`join\` here this conversation stays in the network it joins.`;
 }
 

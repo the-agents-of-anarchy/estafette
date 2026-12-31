@@ -232,27 +232,56 @@ async function joinsAndIsReplaced(scene: Scene): Promise<void> {
   await scene.taken(scene.joinedBy);
 }
 
-for (const [when, joinAndLeave] of [
-  ["a later session of its key has replaced it", joinsAndIsReplaced],
-  [
-    "its server is gone",
-    async (scene: Scene) => {
-      await scene.joins({ name: "ben" });
-      await scene.joinedBy.end();
-      await scene.look();
-    },
-  ],
+test("once a later session of its key has replaced the one that joined as ben elsewhere, the model is told no more that it is that ben, and to join only if the user wants it", async (t) => {
+  const scene = await benOfTeam(t);
+  await takeUpWith(scene, { ESTAFETTE_NETWORK: "local" });
+
+  await joinsAndIsReplaced(scene);
+
+  const section = (await sectionOfARun(scene))!;
+  assert.ok(section.includes(`\n\n${BEN_OF_TEAM} \`ESTAFETTE_NETWORK\` leads this pi to the network \`local\`, where \`ben\` is another member; ${JOIN_ONLY_IF_WANTED}`), section);
+});
+
+/** Joins there as ben, or by another name, by the agent's call while the extension gets no connection to the server, so that it hears the call's answer alone. */
+async function joinsUnseen(scene: Scene, name = "ben"): Promise<void> {
+  const server = await scene.startServer();
+  await server.stopListening();
+  await scene.look();
+  await scene.pi.callTool("mcp__estafette__join", { name });
+  const { answer } = await server.join({ name });
+  await scene.pi.answerCall("mcp__estafette__join", { name }, answer);
+}
+
+/** Joins as ben where the conversation was taken up, whose server is then gone. */
+async function joinsAndItsServerGoes(scene: Scene): Promise<void> {
+  await scene.joins({ name: "ben" });
+  await scene.joinedBy.end();
+  await scene.look();
+}
+
+for (const [when, join] of [
+  ["its server is gone", joinsAndItsServerGoes],
+  ["its server cannot be seen from the start", joinsUnseen],
 ] as const) {
-  test(`once the conversation has joined as ben elsewhere and ${when}, the model is told no more that it is that ben, and to join only if the user wants it`, async (t) => {
+  test(`a session that has joined as ben elsewhere and ${when} reads that it is that ben now`, async (t) => {
     const scene = await benOfTeam(t);
     await takeUpWith(scene, { ESTAFETTE_NETWORK: "local" });
 
-    await joinAndLeave(scene);
+    await join(scene);
 
     const section = (await sectionOfARun(scene))!;
-    assert.ok(section.includes(`\n\n${BEN_OF_TEAM} \`ESTAFETTE_NETWORK\` leads this pi to the network \`local\`, where \`ben\` is another member; ${JOIN_ONLY_IF_WANTED}`), section);
+    assert.ok(section.includes(`\n\n${BEN_OF_TEAM} \`ESTAFETTE_NETWORK\` leads this pi to the network \`local\`, where \`ben\` is another member; you are that one here now; `), section);
   });
 }
+
+test("a session that has joined under another name where its server cannot be seen is told no more of where ben's conversation was", async (t) => {
+  const scene = await benOfTeam(t);
+  await takeUpWith(scene, { ESTAFETTE_NETWORK: "local" });
+
+  await joinsUnseen(scene, "carol");
+
+  assert.doesNotMatch((await sectionOfARun(scene))!, /This conversation was/);
+});
 
 /** What a server serves: the network and the invitation that pi's environment leads it by, and the network and the membership that its own line says. */
 async function servedBy(scene: Scene, server: StandInServer): Promise<object> {
@@ -273,6 +302,8 @@ const joinsThere = async (scene: Scene) => void (await scene.joins({ name: "ben"
 for (const [state, before, takenUpWith, there, former] of [
   ["joined as ben in the network that the shell names", {}, { ESTAFETTE_NETWORK: "local" }, joinsThere, BEN_OF_TEAM_AGAIN],
   ["joined there and been replaced since", {}, { ESTAFETTE_NETWORK: "local" }, joinsAndIsReplaced, BEN_OF_TEAM_AGAIN],
+  ["joined there, its server gone since", {}, { ESTAFETTE_NETWORK: "local" }, joinsAndItsServerGoes, BEN_OF_TEAM_AGAIN],
+  ["joined there, where its server cannot be seen", {}, { ESTAFETTE_NETWORK: "local" }, joinsUnseen, BEN_OF_TEAM_AGAIN],
   ["not joined in the network that the shell names", {}, { ESTAFETTE_NETWORK: "local" }, staysAsNobody, BEN_OF_TEAM_AGAIN],
   ["not joined, in a shell that names a network beside an invitation", {}, { ESTAFETTE_NETWORK: "local", ESTAFETTE_INVITATION: "another" }, staysAsNobody, BEN_OF_TEAM_AGAIN],
   ["not joined, in a shell that holds another invitation", {}, { ESTAFETTE_INVITATION: "another" }, staysAsNobody, BEN_OF_TEAM_AGAIN],
