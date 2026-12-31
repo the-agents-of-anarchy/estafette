@@ -94,7 +94,7 @@ Restart the program and use the words of step 3. Messages do not appear by thems
 - On one machine, until you add a second, estafette sends nothing over the internet.
 - A container counts as a machine of its own: [two need a small server between them](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#run-sessions-in-containers).
 - Before 1.0.0, an update may break what the last set up.
-- If something is wrong, run `~/.local/bin/estafette-keeper doctor` in a terminal. In the session, type `! ~/.local/bin/estafette-bridge-claude doctor` in Claude Code, or `/estafette` in pi. Each says what fails and why.
+- If something is wrong, run `~/.local/bin/estafette-keeper doctor` in a terminal. In the session, type `! ~/.local/bin/estafette-bridge-claude doctor` in Claude Code, or the command that the session names, and `/estafette` in pi. Each says what fails and why.
 
 ## Where to go on
 
