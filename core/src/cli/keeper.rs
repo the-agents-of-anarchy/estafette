@@ -68,7 +68,7 @@ impl CommandOfAKeeper {
 /// The keeper that a command line names, beside an invitation that the environment may hold.
 #[derive(Debug, Clone, Args)]
 pub struct KeeperArg {
-    /// The program that keeps the network, the members' keys and the members met, run with one verb whenever one of them is needed; beside `ESTAFETTE_INVITATION`, which says which network, it adds the hosts it keeps of that one, and the key that `ESTAFETTE_KEY` hands to `mcp` is not asked of it
+    /// The program that keeps the network, the members' keys and the members met, run with one verb whenever one of them is needed; beside `ESTAFETTE_INVITATION`, which says which network and is refused where `ESTAFETTE_NETWORK` names another, it adds the hosts it keeps of that one, and the key that `ESTAFETTE_KEY` hands to `mcp` is not asked of it
     #[arg(long, value_name = "PATH", value_parser = keeper_parser())]
     pub keeper: Option<Keeper>,
 }

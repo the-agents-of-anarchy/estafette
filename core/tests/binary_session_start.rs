@@ -157,6 +157,8 @@ mod a_session_that_names_no_network {
 
     /// What the help of a command says of the network it works on.
     const WHICH_NETWORK: &str = "the network is the one that the invitation in `ESTAFETTE_INVITATION` names, else, with `--keeper`, the keeper's, who makes `local` where it keeps none";
+    /// What the help of a command says of an invitation beside a keeper.
+    const REFUSED_BESIDE_ANOTHER_NETWORK: &str = "beside `ESTAFETTE_INVITATION`, which says which network and is refused where `ESTAFETTE_NETWORK` names another, it adds the hosts";
     /// What a session and every command say where nobody handed them a network.
     const NO_NETWORK_HANDED_OVER: &str = "No network was handed to estafette. Set `ESTAFETTE_INVITATION`, or start it through your harness's estafette plugin.";
 
@@ -526,6 +528,10 @@ mod a_session_that_names_no_network {
                 "{command}: {help}"
             );
             assert!(words.contains(WHICH_NETWORK), "{command}: {help}");
+            assert!(
+                words.contains(REFUSED_BESIDE_ANOTHER_NETWORK),
+                "{command}: {help}"
+            );
         }
     }
 
