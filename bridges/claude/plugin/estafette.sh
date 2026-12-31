@@ -102,14 +102,18 @@ keeper_for_a_server_that_starts_now() {
   ! a_keeper_can_be_run_at "$keeper" || printf '%s' "$keeper"
 }
 
+network_named_beside_the_keeper() {
+  [ -z "$1" ] || printf '%s' "${ESTAFETTE_NETWORK:-}"
+}
+
 network_named_to_a_server_that_starts_now() {
-  [ -z "$(keeper_for_a_server_that_starts_now)" ] || printf '%s' "${ESTAFETTE_NETWORK:-}"
+  network_named_beside_the_keeper "$(keeper_for_a_server_that_starts_now)"
 }
 
 network_named_to_the_server_in_note() {
   case $(whether_a_keeper_was_given_in_note "$1") in
-  yes) printf '%s' "${ESTAFETTE_NETWORK:-}" ;;
-  no) ;;
+  yes) network_named_beside_the_keeper yes ;;
+  no) network_named_beside_the_keeper '' ;;
   *) network_named_to_a_server_that_starts_now ;;
   esac
 }
@@ -797,8 +801,9 @@ fi
 case "$1" in
 server)
   record=$(kept_record_of "$CLAUDE_CODE_SESSION_ID")
-  keeper=$(keeper_for_a_server_that_starts_now) was_given_a_keeper=no network_named=
-  [ -z "$keeper" ] || was_given_a_keeper=yes network_named=${ESTAFETTE_NETWORK:-}
+  keeper=$(keeper_for_a_server_that_starts_now) was_given_a_keeper=no
+  [ -z "$keeper" ] || was_given_a_keeper=yes
+  network_named=$(network_named_beside_the_keeper "$keeper")
   outcome=$(outcome_for_the_kept_member "$record" "$network_named")
   name= network= card_path_in_json=
   if [ "$outcome" = "$as_the_kept_member" ]; then
