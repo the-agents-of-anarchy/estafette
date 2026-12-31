@@ -215,7 +215,7 @@ main() {
         *) printf '%s is not on your PATH%s; add this line to %s: export PATH="%s:$PATH"\n' "$directory" "${others:+, so your shell runs $others instead of what was just installed}" "$profile" "$directory" ;;
     esac
     printf 'Next: connect Claude Code or pi and open two sessions, as %s#start shows.\n' "$repository"
-    [ -z "$replaced" ] || printf 'If you use the Claude Code plugin or the extension for pi, it must be of this version too, or your sessions join no network or join as another member. For the newest: claude plugin marketplace update estafette && claude plugin update estafette@estafette, or pi update --extensions. For an older one: https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#go-back-to-an-older-version\n'
+    [ -z "$replaced" ] || printf 'If you use the Claude Code plugin or the extension for pi, it must be of this version too, or your sessions join no network or join as another member; beside an older one, a session handed both its key and an invitation joins as itself. For the newest: claude plugin marketplace update estafette && claude plugin update estafette@estafette, or pi update --extensions. For an older one: https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#go-back-to-an-older-version\n'
 }
 
 main
