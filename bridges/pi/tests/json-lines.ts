@@ -15,6 +15,7 @@ export class JsonLines {
   readonly #milliseconds: number;
   readonly #output = new EventEmitter();
   #isOutputOver = false;
+  #endOfWhatAKillLeft = async (): Promise<void> => {};
 
   constructor(milliseconds: number, [program, ...parameters]: readonly [string, ...string[]], options: Pick<SpawnOptions, "env" | "cwd"> & { errors: "ignore" | "inherit" }) {
     const { errors, ...rest } = options;
@@ -52,13 +53,14 @@ export class JsonLines {
     });
   }
 
-  /** Ends the program by closing its input. */
-  end(): Promise<void> {
-    return endProcess(this.#process, this.#milliseconds);
+  /** Ends the program by closing its input, with each program that it had started, those among them that a kill of it left behind. */
+  async end(): Promise<void> {
+    await endProcess(this.#process, this.#milliseconds);
+    await this.#endOfWhatAKillLeft();
   }
 
   /** Kills the program as a crash does, leaving it no time to end anything. */
-  kill(): Promise<void> {
-    return killProcess(this.#process, this.#milliseconds);
+  async kill(): Promise<void> {
+    this.#endOfWhatAKillLeft = await killProcess(this.#process, this.#milliseconds);
   }
 }

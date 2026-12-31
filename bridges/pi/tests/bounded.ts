@@ -136,20 +136,29 @@ export async function writeIntoPipe(milliseconds: number, description: string, p
   await run(milliseconds, description, [process.execPath, "-e", WRITES_ITS_INPUT_INTO_A_FILE, pipe], { input: text });
 }
 
-/** Ends a process by closing its input, and kills it with all it started and fails naming its command line where it does not exit in time. */
+/** Ends a process by closing its input, waits until each program that it had started has ended too, and kills it with all it started and fails naming what does not end in time. */
 export async function endProcess(child: ChildProcess, milliseconds: number): Promise<void> {
-  if (hasExited(child)) return;
-  child.stdin!.end();
-  await nextEvent(milliseconds, `the exit of ${commandLineOf(child)}, which is killed`, child, "exit").catch((failure: Error) =>
-    giveUpOn(milliseconds, child.pid!, failure),
-  );
+  const endOfTheRest = await exitedBy(() => child.stdin!.end(), child, milliseconds);
+  await endOfTheRest();
 }
 
-/** Kills a process as a crash does, and waits until it has ended. */
-export async function killProcess(child: ChildProcess, milliseconds: number): Promise<void> {
-  if (hasExited(child)) return;
-  child.kill(KILLED);
-  await nextEvent(milliseconds, `the end of ${commandLineOf(child)} by a kill`, child, "exit");
+/** Kills a process as a crash does, waits until it has ended, and gives the wait for the end of each program that it had started, which a kill leaves behind. */
+export function killProcess(child: ChildProcess, milliseconds: number): Promise<() => Promise<void>> {
+  return exitedBy(() => child.kill(KILLED), child, milliseconds);
+}
+
+/** Waits until a process has exited by an act, and gives the wait for the end of each program that it had started before, which is none where it had exited already. */
+async function exitedBy(act: () => unknown, child: ChildProcess, milliseconds: number): Promise<() => Promise<void>> {
+  const started = hasExited(child) ? [] : await descendantsOf(milliseconds, child.pid!);
+  if (!hasExited(child)) {
+    act();
+    await nextEvent(milliseconds, `the exit of ${commandLineOf(child)}, which is killed`, child, "exit").catch((failure: Error) =>
+      giveUpOn(milliseconds, child.pid!, failure),
+    );
+  }
+  return async () => {
+    await Promise.all(started.map((pid) => endOfProcess(milliseconds, pid)));
+  };
 }
 
 /** Waits until a process that may be no child of this one has ended, and kills it with all it started and fails naming it where it does not end in time. */

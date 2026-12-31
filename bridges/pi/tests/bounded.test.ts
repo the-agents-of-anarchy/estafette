@@ -22,11 +22,24 @@ async function pipeOf(t: TestContext): Promise<string> {
   return `${directory}/pipe`;
 }
 
+/** Gives the processes that have this text on their command line. */
+async function leftWith(text: string): Promise<string[]> {
+  const processes = await run(LONG_ENOUGH_MS, "the list of processes", ["ps", "-A", "-o", "pid=,args="]);
+  return processes.split("\n").filter((line) => line.includes(text));
+}
+
 /** Wants no process left that has this text on its command line. */
 async function wantNoneLeftWith(text: string): Promise<void> {
-  const processes = await run(LONG_ENOUGH_MS, "the list of processes", ["ps", "-A", "-o", "pid=,args="]);
-  assert.deepEqual(processes.split("\n").filter((line) => line.includes(text)), []);
+  assert.deepEqual(await leftWith(text), []);
 }
+
+/** Wants a process left that has this text on its command line. */
+async function wantLeftWith(text: string): Promise<void> {
+  assert.notDeepEqual(await leftWith(text), []);
+}
+
+/** The command line of a program that ends with its input and leaves another, which goes on until somebody has written into the pipe. */
+const LEAVES_A_READER_OF = (pipe: string): [string, ...string[]] => ["sh", "-c", 'cat "$0" > /dev/null & echo "$!"; exec cat > /dev/null', pipe];
 
 /** Starts a program, which is killed with all it started after the test however that ends, and gives it once it has said a word. */
 async function started(t: TestContext, [program, ...parameters]: readonly [string, ...string[]]) {
@@ -109,6 +122,34 @@ test("a process that was killed has ended by the time the kill is over, and a se
   await killProcess(child, LONG_ENOUGH_MS);
   assert.equal(child.signalCode, "SIGKILL");
   await killProcess(child, SOON_MS);
+});
+
+test("the end of a process is over once each program that it had started has ended, which goes on past it", async (t) => {
+  const pipe = await pipeOf(t);
+  const child = await started(t, LEAVES_A_READER_OF(pipe));
+  let isOver = false;
+
+  const exited = nextEvent(LONG_ENOUGH_MS, "the exit of the process", child, "exit");
+  const ending = endProcess(child, LONG_ENOUGH_MS).then(() => (isOver = true));
+  await exited;
+  await wantLeftWith(pipe);
+  assert.ok(!isOver);
+
+  await writeIntoPipe(LONG_ENOUGH_MS, "the program that was left reads", pipe, "a word");
+  await ending;
+  await wantNoneLeftWith(pipe);
+});
+
+test("a kill leaves what the process had started, and gives the wait for its end", async (t) => {
+  const pipe = await pipeOf(t);
+  const child = await started(t, LEAVES_A_READER_OF(pipe));
+
+  const endOfWhatIsLeft = await killProcess(child, LONG_ENOUGH_MS);
+  await wantLeftWith(pipe);
+
+  await writeIntoPipe(LONG_ENOUGH_MS, "the program that was left reads", pipe, "a word");
+  await endOfWhatIsLeft();
+  await wantNoneLeftWith(pipe);
 });
 
 test("a process that goes on is killed by the wait for its end, which still names it", async (t) => {
