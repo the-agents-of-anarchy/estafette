@@ -33,7 +33,7 @@ pub struct StartedProgram {
 /// What is held of a program until its end was seen.
 struct RunningProgram {
     child: Child,
-    /// Its standard input where it is piped and was not closed, held until the program is gone.
+    /// Its standard input where it is piped and was not closed, held until the program is gone and no longer, since what it had started may read there.
     input: Option<ChildStdin>,
     left: LeftBehind,
     /// How long what it had started may take to end after it.
@@ -148,7 +148,7 @@ impl StartedProgram {
         self.asked_to_end_by(|_asked_already, _input| ());
         let RunningProgram {
             child,
-            input: _held_until_it_is_gone,
+            input,
             mut left,
             left_ends_within,
             _in_its_home,
@@ -157,6 +157,7 @@ impl StartedProgram {
             left.note(started_by_once_stopped(process_id));
             end_program(process_id)
         });
+        drop(input);
         left.wait_for_their_end(left_ends_within);
         let exit = exit.unwrap_or_else(|failure| {
             left.note(Err(failure));

@@ -26,13 +26,13 @@ mod a_started_program {
         ListedProcess, PROCESS_STATUS_PROGRAM, listed_processes,
     };
     use super::started_program::programs_of_a_home::ProgramsOfAHome;
-    use super::started_program::{StartedProgram, started_by};
+    use super::started_program::{StartedProgram, started_by, until_nothing_is_wanting};
 
     /// What a failure calls the program that a test started.
     const LABEL: &str = "the program";
     /// A bound that a program which runs on outlives at once.
     const RUNS_OUT_AT_ONCE: Duration = Duration::from_millis(1);
-    /// How long the program may take to end by itself: chosen, not measured, far above each.
+    /// How long the program may take to be seen or to end by itself: chosen, not measured, far above each.
     const SEEN_WITHIN: Duration = Duration::from_secs(20);
     const PLANTED_FAILURE: &str = "the look was refused";
 
@@ -94,6 +94,24 @@ mod a_started_program {
         program.kill();
 
         assert_the_end_names_what_runs_on(&mut program, left);
+    }
+
+    #[test]
+    fn harness_what_a_killed_program_had_started_reads_the_end_of_its_input() {
+        let mut program = started(
+            &format!("exec 3<&0; cat <&3 & exec {RUNS_UNTIL_KILLED}"),
+            &ProgramsOfAHome::default(),
+        );
+        let process_id = program.id();
+        until_nothing_is_wanting(SEEN_WITHIN, || {
+            let has_started_it = listed_processes(PROCESS_STATUS_PROGRAM)?
+                .iter()
+                .any(|one| one.process_id == process_id && one.command_line == RUNS_UNTIL_KILLED);
+            Ok((!has_started_it).then(|| format!("`{RUNS_UNTIL_KILLED}`")))
+        })
+        .unwrap();
+
+        program.end().unwrap();
     }
 
     #[test]
