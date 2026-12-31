@@ -57,6 +57,17 @@ test("while all is well nothing is said unasked, and /estafette names program, s
   ]);
 });
 
+test("a doctor of the keeper that passes beside a dead host is shown with that host named, and all is well", async (t) => {
+  const scene = await Scene.of(t);
+  const relays = "relays\tpass\trelays answering: 1 of 2; https://gone.example/ does not answer within 5s";
+  await scene.keeperDoes(`echo '${relays}'`);
+  const server = await scene.connected();
+
+  await scene.pi.type("estafette");
+
+  assert.deepEqual(scene.pi.onScreen, [{ level: "info", text: [...linesOfTheExtension(scene, server), relays].join("\n") }]);
+});
+
 test("/estafette shows the extension's own lines while the keeper's doctor still looks, and the doctor's behind them once it has told them", async (t) => {
   const scene = await Scene.of(t);
   const pipe = `${scene.home}/doctor`;

@@ -8,8 +8,10 @@ use std::time::{Duration, Instant};
 
 use estafette::cli::infra::RUN_INFRASTRUCTURE_COMMAND;
 use estafette::dirs::TraceDirectory;
+use estafette::wire::WirePublicKey;
 use estafette_trace::Variable;
 use estafette_trace_reader::events_files_in;
+use iroh::SecretKey;
 
 use crate::local_network::{AMY, BOB, LocalNetwork, NETWORK};
 use crate::mcp_server::{JOIN_TOOL, call_succeeded, join_arguments};
@@ -25,6 +27,7 @@ use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinB
 use crate::scratch_machine::owned_process::OwnedProcess;
 use crate::scratch_machine::{KeptFilesPolicy, ScratchMachine};
 use crate::time_passing::wait_for_time_to_pass;
+use crate::way_out_through_a_web_proxy::DEAD_RELAY;
 use crate::web_proxy::{ProxyAuthority, WebProxy};
 
 /// The option of `run-infrastructure` that has a proxy hold the certificate, before the TCP port the relay takes for it.
@@ -494,6 +497,43 @@ fn session_from_what_it_is_handed_decision_8_a_host_and_an_observer_reach_the_re
     let listed = machine.type_to_the_keeper(&["run", "show-peers"]);
 
     assert!(listed.starts_with(&format!("{AMY}\t")), "{listed}");
+}
+
+#[test]
+fn a_host_is_given_up_decision_1_the_keepers_doctor_passes_a_network_with_a_living_and_a_dead_host_and_names_the_dead_one()
+ {
+    let host = CertifiedHost::on_a_fresh_machine("g1");
+    let machine = host.network.machine();
+    machine.type_to_the_keeper(&["network", "add-host", NETWORK, host.address_line.trim_end()]);
+    host.network.add_host_named(
+        WirePublicKey::from(SecretKey::generate().public()),
+        DEAD_RELAY,
+    );
+    let port = free_tcp_port();
+    let _proxy = web_proxy_every_run_goes_through(machine, port);
+    let _running = host.started_behind_a_proxy(LOOPBACK, port);
+    let card = host.network.create_card(AMY);
+    let mut amy = host.network.start_member();
+    let claim = amy
+        .server_mut()
+        .call(JOIN_TOOL, &join_arguments(&card.name));
+    assert!(call_succeeded(&claim), "{claim}");
+    amy.wait_for_event(NEIGHBOR_UP_EVENT, NEIGHBOR_GAINED_WITHIN);
+
+    let diagnosed = machine
+        .keeper_command()
+        .arg("doctor")
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+
+    let report = String::from_utf8(diagnosed.stdout).unwrap();
+    assert_eq!(diagnosed.status.code(), Some(0), "{report}");
+    assert!(
+        report.contains(&format!(
+            "\nrelays\tpass\trelays answering: 1 of 2; {DEAD_RELAY} "
+        )),
+        "{report}"
+    );
 }
 
 /// The variable that hands a command its network.

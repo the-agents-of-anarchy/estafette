@@ -184,7 +184,7 @@ impl LocalNetwork {
     }
 
     /// Adds as a person types it to the keeper a configured host of that node id and relay.
-    fn add_host_named(&self, id: wire::WirePublicKey, relay: &str) {
+    pub fn add_host_named(&self, id: wire::WirePublicKey, relay: &str) {
         let host_line = render_host_line(&HostAddr {
             v: Version::CURRENT,
             id,

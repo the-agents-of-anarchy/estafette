@@ -17,7 +17,7 @@ use crate::keys::render_public_key;
 use crate::net::relay_check::{RelayCheck, answer_in_time, relay_failure};
 use crate::net::way_to_relays::WayToRelays;
 use crate::node::known_host_addresses;
-use crate::program::{KEEPER, join_network_command};
+use crate::program::{KEEPER, join_network_command, network_command};
 use crate::session_keys::{HandedKey, HandedKeyInvalid, MembersKept};
 use crate::stream_items::join_all;
 use estafette_trace::INVITATION_VARIABLE;
@@ -198,7 +198,7 @@ fn handed_key_shown(public_key: &PublicKey) -> Verdict {
     ))
 }
 
-/// Passes when the network names no host or every known relay answers, and fails naming each that does not, with the way taken.
+/// Passes when the network names no host or at least one known relay answers, and fails when none does, naming in both each that does not, with the way taken.
 async fn known_relays_verdict(
     config: &NetworkConfig,
     way_to_relays: &WayToRelays,
@@ -219,7 +219,7 @@ async fn known_relays_verdict(
             .map(|relay| answer_in_time(check_relay, relay.clone(), web_proxy, clock)),
     )
     .await;
-    let mut failures: Vec<String> = relays
+    let failures: Vec<String> = relays
         .iter()
         .zip(answers)
         .filter_map(|(relay, answer)| relay_failure(relay, answer.as_ref()))
@@ -228,18 +228,39 @@ async fn known_relays_verdict(
         || String::from("directly"),
         |web_proxy| format!("through {web_proxy}"),
     );
-    if !failures.is_empty() {
-        failures.push(format!("tried {way_taken}"));
-        failures.extend(
-            way_to_relays
-                .authorities_unread()
-                .iter()
-                .map(|cause| format!("certificate authorities not read: {cause}")),
-        );
+    if failures.is_empty() {
+        return Verdict::Passed(format!(
+            "relays answering: {}, reached {way_taken}",
+            relays.len()
+        ));
     }
-    Verdict::of_failures(
-        format!("relays answering: {}, reached {way_taken}", relays.len()),
-        &failures,
+    let answering = relays.len().saturating_sub(failures.len());
+    let authorities_unread = way_to_relays
+        .authorities_unread()
+        .iter()
+        .map(|cause| format!("certificate authorities not read: {cause}"));
+    let told_of_failures = failures
+        .into_iter()
+        .chain([format!("tried {way_taken}")])
+        .chain(authorities_unread)
+        .collect::<Vec<_>>()
+        .join(ITEM_SEPARATOR);
+    if answering == 0 {
+        Verdict::Failed(told_of_failures)
+    } else {
+        Verdict::Passed(format!(
+            "relays answering: {answering} of {}{ITEM_SEPARATOR}{told_of_failures}{ITEM_SEPARATOR}{}",
+            relays.len(),
+            what_a_silent_host_asks_for()
+        ))
+    }
+}
+
+/// What the relays check says to do of a host that does not answer in a network that works through another.
+fn what_a_silent_host_asks_for() -> String {
+    format!(
+        "the network works through the others. Where a host is away for a while, do nothing; where it is gone for good, take it out with {} on each machine that keeps the network",
+        network_command("remove-host '<network>' '<domain>'")
     )
 }
 
@@ -629,10 +650,12 @@ mod tests {
             .await;
     }
 
-    #[tokio::test]
-    async fn spec_3_13_doctor_fails_the_relays_check_naming_a_relay_that_does_not_answer_and_exits_3()
-     {
-        let lab = Lab::healthy("silent-relay").await;
+    /// What a diagnosis tells and ends with where these relays never answer and every other does, the test moving each wait it asks.
+    async fn diagnosed_beside_silent_relays(
+        test_name: &str,
+        silent: &'static [&'static str],
+    ) -> (ExitStatus, Vec<String>) {
+        let lab = Lab::healthy(test_name).await;
         let (mut effects, _) = lab.effects();
         let clock = StandingClock::standing_now();
         effects.monotonic = clock.monotonic();
@@ -645,16 +668,17 @@ mod tests {
             observer_start_noted.store(true, Ordering::SeqCst);
             bind_endpoint(key, gate_key, relays, monotonic, placement)
         });
-        let silent_check: RelayCheck = Arc::new(|relay, _web_proxy| {
+        let silent_check: RelayCheck = Arc::new(move |relay, _web_proxy| {
+            let is_silent = silent.contains(&relay.as_str());
             Box::pin(async move {
-                if relay.to_string() == SECOND_RELAY {
+                if is_silent {
                     std::future::pending::<()>().await;
                 }
                 RelayAnswer::Relay
             })
         });
 
-        let ((status, lines), ()) = tokio::try_join!(
+        let (told, ()) = tokio::try_join!(
             answered_within(
                 DIAGNOSIS_WITHIN,
                 "end of the doctor's diagnosis once the test moved every wait it asked",
@@ -680,17 +704,65 @@ mod tests {
         )
         .or_fail_the_test();
         drop(lab);
+        told
+    }
+
+    #[tokio::test]
+    async fn a_host_is_given_up_decision_1_doctor_passes_a_network_that_works_through_one_relay_naming_the_one_that_does_not_answer_and_exits_0()
+     {
+        let (status, lines) = diagnosed_beside_silent_relays("silent-relay", &[SECOND_RELAY]).await;
+
+        assert_eq!(status, ExitStatus::Success, "{lines:?}");
+        assert_eq!(verdict_word_of_check(&lines, "relays"), "pass");
+        assert_eq!(
+            detail_of_check(&lines, "relays"),
+            format!(
+                "relays answering: 1 of 2; {SECOND_RELAY} does not answer within {BUILT_RELAY_ANSWER_DEADLINE:?}; tried directly; the network works through the others. Where a host is away for a while, do nothing; where it is gone for good, take it out with `estafette-keeper network remove-host '<network>' '<domain>'` on each machine that keeps the network"
+            )
+        );
+        assert_eq!(verdict_word_of_check(&lines, "peers"), "pass");
+    }
+
+    #[tokio::test]
+    async fn a_host_is_given_up_decision_1_doctor_fails_a_network_none_of_whose_relays_answers_naming_each_and_exits_3()
+     {
+        let (status, lines) =
+            diagnosed_beside_silent_relays("silent-relays", &[LIVE_RELAY, SECOND_RELAY]).await;
 
         assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
         assert_eq!(verdict_word_of_check(&lines, "relays"), "fail");
         assert_eq!(
             detail_of_check(&lines, "relays"),
             format!(
-                "{SECOND_RELAY} does not answer within {BUILT_RELAY_ANSWER_DEADLINE:?}; tried directly"
+                "{SECOND_RELAY} does not answer within {BUILT_RELAY_ANSWER_DEADLINE:?}; {LIVE_RELAY} does not answer within {BUILT_RELAY_ANSWER_DEADLINE:?}; tried directly"
             )
         );
-        assert!(!detail_of_check(&lines, "relays").contains(LIVE_RELAY));
         assert_eq!(verdict_word_of_check(&lines, "peers"), "pass");
+    }
+
+    #[tokio::test]
+    async fn a_host_is_given_up_decision_1_doctor_fails_a_host_whose_address_cannot_be_read_beside_one_that_answers()
+     {
+        const RELAY_WITHOUT_TLS: &str = "http://relay-three.estafette.invalid/";
+        let mut lab = Lab::without_peers("unread-relay").await;
+        lab.network.hosts = vec![
+            configured_host(MEMBER_SEED, LIVE_RELAY),
+            configured_host(SECOND_RELAY_HOST_SEED, RELAY_WITHOUT_TLS),
+        ];
+
+        let (status, lines) = answered_within(
+            DIAGNOSIS_WITHIN,
+            "end of the doctor's diagnosis of a host whose address cannot be read",
+            lab.diagnose(),
+        )
+        .await
+        .or_fail_the_test();
+        drop(lab);
+
+        assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
+        assert_eq!(verdict_word_of_check(&lines, "relays"), "fail");
+        let unread = detail_of_check(&lines, "relays");
+        assert!(unread.starts_with("known host "), "{unread}");
     }
 
     /// The name a certificate is issued for when the test's relay is to hold one for another name.

@@ -271,6 +271,39 @@ fn the_server_says_as_whom_4b_the_doctors_pass_a_session_of_one_of_two_networks_
     );
 }
 
+/// What the doctor of a keeper tells of a network with a living and a dead host.
+const RELAYS_BESIDE_A_DEAD_HOST: &str =
+    "relays\tpass\trelays answering: 1 of 2; https://gone.example/ does not answer within 5s";
+
+#[test]
+fn a_host_is_given_up_decision_1_the_doctor_passes_where_the_keepers_passes_beside_a_dead_host_and_names_that_host()
+ {
+    let mut fixture = Fixture::new().unwrap();
+    fixture
+        .type_to_the_keeper(&["network", "create", TEAM_NETWORK])
+        .unwrap();
+    let _member = member_of_team(&mut fixture).unwrap();
+    fs::remove_file(
+        installed_programs_of(&fixture)
+            .unwrap()
+            .join(KEEPER_PROGRAM),
+    )
+    .unwrap();
+    let keeper = keeper_whose_doctor(
+        env!("CARGO_PKG_VERSION"),
+        &format!("echo '{RELAYS_BESIDE_A_DEAD_HOST}'"),
+    );
+    install_program(&fixture, KEEPER_PROGRAM, &keeper).unwrap();
+
+    let (status, report) = told_by_the_doctor_beside_a_bridge(&fixture).unwrap();
+
+    assert_eq!(status, Some(0), "{report}");
+    assert!(
+        report.lines().any(|line| line == RELAYS_BESIDE_A_DEAD_HOST),
+        "{report}"
+    );
+}
+
 /// Point 4b: the network that the server was started with is gone, and the keeper's doctor says so in place of passing the one that is here.
 #[test]
 fn the_server_says_as_whom_4b_the_doctors_tell_that_the_network_of_the_servers_start_is_gone() {
@@ -4051,8 +4084,18 @@ fn the_program_keeps_no_identity_file_13_a_program_that_takes_no_keeper_is_not_s
 
 /// Answers as a keeper of the version given does, whose doctor prints one line, its own arguments and the member's key, the session's mark and the network's name where it has them, and ends with the status given.
 fn keeper_of(version: &str, status_of_its_doctor: i32) -> String {
+    keeper_whose_doctor(
+        version,
+        &format!(
+            "echo \"pass  the keeper's own $*${{ESTAFETTE_KEY:-}}${{ESTAFETTE_SESSION:-}}${{ESTAFETTE_NETWORK:-}}\"; exit {status_of_its_doctor}"
+        ),
+    )
+}
+
+/// A keeper that tells the version and whose doctor does what the shell is told.
+fn keeper_whose_doctor(version: &str, does: &str) -> String {
     format!(
-        "#!/bin/sh\ncase \"$*\" in\n--version) echo 'estafette-keeper {version}' ;;\ndoctor) echo \"pass  the keeper's own $*${{ESTAFETTE_KEY:-}}${{ESTAFETTE_SESSION:-}}${{ESTAFETTE_NETWORK:-}}\"; exit {status_of_its_doctor} ;;\nesac\n"
+        "#!/bin/sh\ncase \"$*\" in\n--version) echo 'estafette-keeper {version}' ;;\ndoctor) {does} ;;\nesac\n"
     )
 }
 
