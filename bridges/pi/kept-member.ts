@@ -70,8 +70,8 @@ export class KeptMember {
   #isInANetwork = false;
   /** The name of the last call of `join` that was answered as joined, which is heard also where the server cannot be seen. */
   #joinedByCallAs: string | undefined;
-  /** The network of the last line of the session's own server, named or not, which stands after that server has gone, and nothing before its first line. */
-  #lastLine: { readonly network: string | undefined } | undefined;
+  /** The name of the network that the session's own server named last, which stands after that server has gone. */
+  #networkServed: string | undefined;
   /** What the session's server was handed at its start to lead it to a network. */
   #serverStartedWith: Readonly<Record<string, string>> = {};
   /** The member that pi could not write into its file of the session yet. */
@@ -102,7 +102,7 @@ export class KeptMember {
     const now = this.#memberOf(session);
     if (now !== undefined && now.keyMark !== this.#handed.keyMark) return { by: "key", member: now };
     const member = this.#ledAway;
-    const served = this.#lastLine?.network;
+    const served = this.#networkServed;
     if (member === undefined || now === undefined) return undefined;
     if (member.network !== undefined && served === member.network) return undefined;
     const isFormerStillKept = isSameMember(now, member);
@@ -116,11 +116,9 @@ export class KeptMember {
     return this.#isInANetwork;
   }
 
-  /** Gives the variables that lead a program of the session into the network of its server's last line, where the person's environment names none, or, where that line names none, those that the server was started with, and none before a line. */
+  /** Gives the variables that lead a program of the session into the network that its server named last, where the person's environment names none, or, where it named none, those that the server was started with. */
   variablesIntoTheServersNetwork(): Readonly<Record<string, string>> {
-    if (this.#lastLine === undefined) return {};
-    const { network } = this.#lastLine;
-    return network === undefined ? this.#serverStartedWith : variablesInto({ network }, this.#handed);
+    return this.#networkServed === undefined ? this.#serverStartedWith : variablesInto({ network: this.#networkServed }, this.#handed);
   }
 
   /** Gives by what the member is known again that the session's own server names. */
@@ -159,7 +157,7 @@ export class KeptMember {
   /** Takes what the session's own server says of its place in a network, or that it is connected no more, and keeps whom it has joined as, at its first such word with the card that made it join. */
   hearOwnServer(whose: Whose | undefined, session: SessionRecord): void {
     if (whose !== undefined) {
-      this.#lastLine = { network: whose.network };
+      this.#networkServed = whose.network;
       this.#isInANetwork = whose.membership.kind !== "not joined";
     }
     const isNews = this.#joinedAs === undefined;

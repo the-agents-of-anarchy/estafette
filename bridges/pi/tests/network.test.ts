@@ -145,7 +145,7 @@ for (const [what, variables, act, network] of [
     },
     "team",
   ],
-  ["is the shell's own before the server has said anything", {}, async (scene: Scene) => takeUpWith(scene, {}), "none"],
+  ["is the one that the server is started with, before that has said anything", {}, async (scene: Scene) => takeUpWith(scene, {}), "team"],
 ] as const) {
   test(`the network that the keeper's doctor looks at ${what}`, async (t) => {
     const scene = await benOfTeam(t, variables);
