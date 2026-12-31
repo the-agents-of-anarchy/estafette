@@ -2,13 +2,12 @@
 
 ## 0.7.0
 
-At the upgrade: [update the programs and the plugin or the extension](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) together, on every machine, then start each running session again. With one of the two alone no session joins: the newer plugin and the newer extension start no older program and say why, and an older one starts the new program without `estafette-keeper`, so that `join` answers `no_network`.
+At the upgrade: [update the programs and the plugin or the extension](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) together, on every machine, then start each running session again. With one of the two alone no session joins.
 
 Then, where it concerns you:
 
-- If you set a host up by hand, its service runs `estafette run-infrastructure` with the network's name, which the new program refuses. Before you start it again, write its `ExecStart` line anew as the [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#by-hand-step-by-step) has it. A host that starts from its setup line needs no change.
+- If you set a host up by hand, write the `ExecStart` line of its service anew as the [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#by-hand-step-by-step) has it, or the new program does not start. A host that starts from its setup line needs no change.
 - If you registered the server yourself, its command is now `estafette-keeper run mcp`. Take the old entry out first; in pi, `pi mcp remove estafette` and `/reload` are enough, and the extension's own server runs. Codex and every other program without a plugin need the new command too.
-- If a script of yours calls `estafette`, look up its commands in [this table](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#what-you-type-since-070).
 
 Your networks, cards, and keys stay in the same files, which 0.6.0 reads too. To go back, take the older program and the older plugin or extension, as the [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#go-back-to-an-older-version) says.
 
@@ -16,10 +15,10 @@ Members of this version talk with members of 0.6.0, as tried on one machine with
 
 What breaks, and how you mend it:
 
-- `estafette network ...`, `estafette create-card`, and `estafette list-cards` are now `estafette-keeper network ...`, `estafette-keeper create`, and `estafette-keeper list`. The old ones end with status 2 and print the new one.
-- No command of `estafette` takes a network's name or `--cards-dir`. Write `estafette-keeper run` before `mcp`, `doctor`, `show-peers`, `test-send`, `tail`, and `run-infrastructure`, and name a network in `ESTAFETTE_NETWORK` and a directory in `ESTAFETTE_CARDS_DIR`. Without the keeper and without an invitation, a command typed in a terminal says that no network was handed to it.
+- Every command that names a network, makes a card, or lists the cards is typed another way, in your scripts too: [this table](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#what-you-type-since-070) gives each. The old ones end with status 2 and print the new one.
 - `estafette doctor` no longer checks files, and its line `network` stands in place of `config`, `cards`, and `sidecars`. Run `estafette-keeper doctor`, which checks them and then runs the other. Neither names any more the cards that sessions out of reach hold.
 - A `description` in a card's file, as 0.3.0 kept one, is no longer shown. Put it into the first line of [a card that the agent shows](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#show-the-others-a-card).
+- `estafette-keeper network show-owner-key` and `network certify` refuse an owner's key that belongs to another network, and a network's file that names an owner or a host by what is no key is refused too. `estafette-keeper doctor` names the file and the fault.
 - `join` no longer answers `card_invalid` or `sidecar_invalid`. A card that cannot be used is `name_unknown`, and the answer sends you to `estafette-keeper doctor`.
 - An invitation in `ESTAFETTE_INVITATION` no longer leaves a file of the network behind. For commands without the variable, run `estafette-keeper network join` once.
 
@@ -29,7 +28,7 @@ What breaks, and how you mend it:
 - `ESTAFETTE_NETWORK=mynet claude` chooses a network, for the plugin and for the extension for pi, whether or not it has a host.
 - `peers` with `away: true`, and with a name, still tells of members that left after your session was started again, with their last cards.
 - Where nothing shows messages in a session, `join` and `peers` tell its agent so, with `attached` as `false` and the advice to read `inbox`.
-- `estafette-bridge-claude doctor` says under which name the session has joined, or why it has not, whether the keeper is of the same version, and then what `estafette-keeper doctor` finds. `/estafette` in pi runs that too.
+- `estafette-bridge-claude doctor` says under which name and in which network the session has joined, or why it has not, whether the keeper is of the same version, and then what `estafette-keeper doctor` finds there. `/estafette` in pi runs that too.
 
 ### Changed
 
