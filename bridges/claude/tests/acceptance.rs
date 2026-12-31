@@ -3171,6 +3171,8 @@ impl Drop for StandInSession {
         if let Some(mut process) = self.process.take() {
             end_and_reap(&mut process);
         }
+        let ended = self.wait_until_its_bridges_are(&BTreeSet::new());
+        assert!(ended.is_ok() || thread::panicking(), "{ended:?}");
     }
 }
 
