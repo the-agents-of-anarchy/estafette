@@ -215,14 +215,15 @@ async function joinsAndIsReplaced(scene: Scene): Promise<void> {
   await scene.taken(scene.joinedBy);
 }
 
-/** Joins there as ben by the agent's call while the extension gets no connection to the server, so that it hears the call's answer alone. */
-async function joinsUnseen(scene: Scene): Promise<void> {
+/** Joins there, as ben unless another name is given, by the agent's call while the extension gets no connection to the server, so that it hears the call's answer alone, and gives that server. */
+async function joinsUnseen(scene: Scene, name = "ben"): Promise<StandInServer> {
   const server = await scene.startServer();
   await server.stopListening();
   await scene.look();
-  await scene.pi.callTool(JOIN, { name: "ben" });
-  const { answer } = await server.join({ name: "ben" });
-  await scene.pi.answerCall(JOIN, { name: "ben" }, answer);
+  await scene.pi.callTool(JOIN, { name });
+  const { answer } = await server.join({ name });
+  await scene.pi.answerCall(JOIN, { name }, answer);
+  return server;
 }
 
 /** Joins as ben where the conversation was taken up, whose server is then gone. */
@@ -381,6 +382,7 @@ const HOLDS_AN_INVITATION = "the shell of this pi now holds an `ESTAFETTE_INVITA
 const TO_OFFICE = { ESTAFETTE_INVITATION: "another", STAND_IN_NETWORK_OF_THE_INVITATION: "office" };
 const TO_TEAM = { ESTAFETTE_INVITATION: "another", STAND_IN_NETWORK_OF_THE_INVITATION: "team" };
 const BY_AN_INVITATION = { ESTAFETTE_INVITATION: "first" };
+const BY_AN_INVITATION_TO_TEAM = { ...BY_AN_INVITATION, STAND_IN_NETWORK_OF_THE_INVITATION: "team" };
 
 /** The leads of table A: what ben was in, what the shell that takes his conversation up holds, and the parts of the sentence that they make. */
 const LEADS = {
@@ -439,7 +441,7 @@ test("table A, the leads by the forms: the model is told where ben's conversatio
 const ANNAS_KEY = `${BEFORE_THE_DIGITS}${"0f".repeat(32)}`;
 const BENS_KEY = `${BEFORE_THE_DIGITS}${"1e".repeat(32)}`;
 
-/** One state of table A in which nothing is said of the name, or the sentence of another key: how ben joined, the shell that takes up, what happens and what is told. */
+/** One state of table A as a row of its own: how ben joined, the shell that takes up, what happens and what is told of the name. */
 type Row = readonly [
   row: string,
   joined: { readonly variables: Machine["environment"]; readonly card: Card },
@@ -451,13 +453,18 @@ type Row = readonly [
 const BEN_OF_TEAM = { variables: {}, card: "none" } as const;
 const nothing = () => undefined;
 
-test("table A, its single rows: the model is told nothing of the name, or that another key joined", { concurrency: 4 }, async (t) => {
+test("table A, its single rows: the model is told of the name what the row says, or nothing", { concurrency: 4 }, async (t) => {
   const rows: readonly Row[] = [
     ["row 4, his name stays back and the last `join` heard was under another name, whose server is gone", BEN_OF_TEAM, { ESTAFETTE_NETWORK: "local" }, async (scene) => { const server = await serverStands(scene); await joinsBy(scene, server, "carol"); await ends(scene, server); }, nothing],
+    ["row 4, the same, his server stands anew", BEN_OF_TEAM, { ESTAFETTE_NETWORK: "local" }, async (scene) => { const server = await serverStands(scene); await joinsBy(scene, server, "carol"); await ends(scene, server); await serverStands(scene); }, nothing],
+    ["row 4, the same, replaced by a later session", BEN_OF_TEAM, { ESTAFETTE_NETWORK: "local" }, async (scene) => { const server = await serverStands(scene); await joinsBy(scene, server, "carol"); await isReplaced(scene, server); }, nothing],
+    ["row 4, the same, its answer alone was heard", BEN_OF_TEAM, { ESTAFETTE_NETWORK: "local" }, (scene) => joinsUnseen(scene, "carol"), nothing],
+    ["form 3, after another name on an earlier server, by a cut call", BEN_OF_TEAM, { ESTAFETTE_NETWORK: "local" }, async (scene) => { const server = await serverStands(scene); await joinsBy(scene, server, "carol"); await ends(scene, server); await joinsBy(scene, await serverStands(scene), "ben", "cut"); }, () => `This conversation was \`ben\` in ${TEAM}, and ${LEADS.a.lead}; ${THAT_ONE_NOW}${BACK_TO_TEAM}${joinThere(undefined)}.`],
     ["row 5, the line names his own network and a `join` was refused", BEN_OF_TEAM, TO_TEAM, isRefused, nothing],
     ["row 6, ben joined by the invitation to his own network and the server stands anew", BEN_OF_TEAM, TO_TEAM, async (scene) => { const server = await serverStands(scene); await joinsBy(scene, server, "ben"); await ends(scene, server); await serverStands(scene); }, nothing],
     ["row 7, his name stayed back for the key and ben has joined by the key at hand", { variables: { ESTAFETTE_KEY: BENS_KEY }, card: "none" }, { ESTAFETTE_KEY: ANNAS_KEY }, async (scene) => joinsBy(scene, await serverStands(scene), "ben"), nothing],
     ["row 8, the same where the answer of `join` alone was heard", { variables: { ESTAFETTE_KEY: BENS_KEY }, card: "none" }, { ESTAFETTE_KEY: ANNAS_KEY }, (scene) => joinsUnseen(scene), nothing],
+    ["row 8, the same, a new server seen since", { variables: { ESTAFETTE_KEY: BENS_KEY }, card: "none" }, { ESTAFETTE_KEY: ANNAS_KEY }, async (scene) => { await ends(scene, await joinsUnseen(scene)); await serverStands(scene); }, nothing],
     ["row 9, ben joined by a handed key and the shell has another, and names a network", { variables: { ESTAFETTE_KEY: BENS_KEY }, card: "none" }, { ESTAFETTE_KEY: ANNAS_KEY, ESTAFETTE_NETWORK: "local" }, serverStands, () => TOLD_OF_ANOTHER_KEY],
     ["row 10, ben joined by no handed key, one is at hand and his card's file is gone", { variables: {}, card: "gone" }, { ESTAFETTE_KEY: ANNAS_KEY }, serverStands, () => toldOfAConversationWithoutAHandedKey("ben", undefined)],
     ["row 11, the same where his card's file stands", { variables: {}, card: "stands" }, { ESTAFETTE_KEY: ANNAS_KEY }, serverStands, (scene) => toldOfAConversationWithoutAHandedKey("ben", bensCard(scene))],
@@ -465,12 +472,14 @@ test("table A, its single rows: the model is told nothing of the name, or that a
   const goesOn: readonly Row[] = (
     [
       ["of `team`, neither variable", {}, {}],
+      ["of `team`, the shell names it, alone", {}, { ESTAFETTE_NETWORK: "team" }],
       ["of `team`, the shell names it beside an invitation", {}, { ESTAFETTE_NETWORK: "team", ESTAFETTE_INVITATION: "another" }],
-      ["of `team` by an invitation, neither variable", { ESTAFETTE_INVITATION: "first", STAND_IN_NETWORK_OF_THE_INVITATION: "team" }, { ESTAFETTE_INVITATION: undefined }],
+      ["of `team` by an invitation, that invitation", BY_AN_INVITATION_TO_TEAM, {}],
+      ["of `team` by an invitation, neither variable", BY_AN_INVITATION_TO_TEAM, { ESTAFETTE_INVITATION: undefined }],
       ["of an invitation alone, that invitation", BY_AN_INVITATION, {}],
       ["of an invitation alone, that invitation beside `ESTAFETTE_NETWORK`", BY_AN_INVITATION, { ESTAFETTE_NETWORK: "local" }],
     ] as const
-  ).map(([pair, variables, shell]) => [`row 3, ben goes on by himself, ${pair}`, { variables, card: "none" }, shell, async (scene) => joinsBy(scene, await serverStands(scene), "carol"), nothing]);
+  ).map(([pair, variables, shell]) => [`row 3, ben goes on by himself, ${pair}`, { variables, card: "none" }, shell, serverStands, nothing]);
   await Promise.all(
     [...rows, ...goesOn].map(([row, { variables, card }, shell, happens, told]) =>
       t.test(row, async (own) => {
