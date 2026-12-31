@@ -690,11 +690,25 @@ pub fn run_typed(
     .map_err(NetworkCommandError)
 }
 
-/// What has a session for which nobody names a network serve this one, which has an invitation, whichever it serves otherwise.
-fn served_by_its_invitation(network: &Handle) -> String {
+/// The setting by which a session serves the network, as a person types it.
+fn setting_that_names(network: &Handle) -> String {
+    format!("`{}={}`", Variable::Network, network.as_str())
+}
+
+/// That a session for which nobody names a network does this in place of serving the network, and what leads one there.
+fn passed_by_for(network: &Handle, done_instead: &str) -> String {
     format!(
-        "Where the environment of a session for which nobody names a network holds the invitation, it serves {network}: `export {INVITATION_VARIABLE}=\"$({KEEPER} network show-invitation {network})\"` puts it there for a session started from the same shell; {GUIDE_ADDRESS}{GUIDE_SECTION_ON_SEVERAL_NETWORKS} shows how to set that",
-        network = network.as_str()
+        "but a session for which nobody names a network {done_instead}. {} before the command that starts the agent leads its session to {}, as {GUIDE_ADDRESS}{GUIDE_SECTION_ON_SEVERAL_NETWORKS} shows",
+        setting_that_names(network),
+        network.as_str()
+    )
+}
+
+/// That a session for which nobody names a network serves the other one, which is here too, and what leads one to the network.
+fn passed_by_for_another(network: &Handle, other: &Handle) -> String {
+    passed_by_for(
+        network,
+        &format!("serves network {}, which is here too", other.as_str()),
     )
 }
 
@@ -725,14 +739,22 @@ impl fmt::Display for NetworkToServeError {
         match self {
             Self::NameNeeded(networks) => write!(
                 formatter,
-                "There are several networks here and none is named `{LOCAL_NETWORK}`: {}. Set {} to the name of the one to work on. {A_RUNNING_SERVER_TOO}",
-                names_of(networks),
+                "{}. Set {} to the name of the one to work on. {A_RUNNING_SERVER_TOO}",
+                several_and_none_local(networks),
                 Variable::Network
             ),
             Self::Invitation(refusal) => write!(formatter, "{refusal}"),
             Self::Failed(source) => write!(formatter, "{source}"),
         }
     }
+}
+
+/// That the networks are here and that none of them is `local`, without the end of the sentence.
+fn several_and_none_local(networks: &[Handle]) -> String {
+    format!(
+        "There are several networks here and none is named `{LOCAL_NETWORK}`: {}",
+        names_of(networks)
+    )
 }
 
 /// The names of the networks in their order, as a message lists them.
@@ -759,6 +781,34 @@ impl From<NetworkCommandError> for NetworkToServeError {
     }
 }
 
+/// Which of the networks of a machine is served where nobody names one.
+enum ServedUnnamed {
+    /// None is here.
+    NoneYet,
+    One(Handle),
+    /// None of these, of which there are several and none is `local`.
+    NoneOf(Vec<Handle>),
+}
+
+impl ServedUnnamed {
+    /// `local` where it is among the networks, else the only one.
+    fn among(networks: Vec<Handle>) -> Self {
+        let local = Handle::local_network();
+        match networks.as_slice() {
+            [] => Self::NoneYet,
+            [only] => Self::One(only.clone()),
+            several if several.contains(&local) => Self::One(local),
+            _several => Self::NoneOf(networks),
+        }
+    }
+
+    /// The one that is served once the new network is here beside those that stand.
+    fn beside(new: &Handle, mut standing: Vec<Handle>) -> Self {
+        standing.push(new.clone());
+        Self::among(in_name_order(standing))
+    }
+}
+
 /// The network here that is worked on where nobody names one: `local` where the machine has it, else the machine's only network, none where none is here.
 ///
 /// # Errors
@@ -768,13 +818,10 @@ pub fn network_of_this_machine(
     directories: &KeptDirectories,
     filesystem: &impl CardRegistryReader,
 ) -> Result<Option<Handle>, NetworkToServeError> {
-    let local = Handle::local_network();
-    let configured = configured_networks(directories, filesystem)?;
-    match configured.as_slice() {
-        [] => Ok(None),
-        [only] => Ok(Some(only.clone())),
-        several if several.contains(&local) => Ok(Some(local)),
-        _several => Err(NetworkToServeError::NameNeeded(configured)),
+    match ServedUnnamed::among(configured_networks(directories, filesystem)?) {
+        ServedUnnamed::NoneYet => Ok(None),
+        ServedUnnamed::One(network) => Ok(Some(network)),
+        ServedUnnamed::NoneOf(several) => Err(NetworkToServeError::NameNeeded(several)),
     }
 }
 
@@ -888,12 +935,18 @@ pub fn configured_networks(
         Err(source) if source.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(source) => return Err(io_failure(&networks_directory)(source)),
     };
-    let mut networks: Vec<Handle> = entries
-        .iter()
-        .filter_map(|entry| network_configured_by(entry, directories))
-        .collect();
+    Ok(in_name_order(
+        entries
+            .iter()
+            .filter_map(|entry| network_configured_by(entry, directories))
+            .collect(),
+    ))
+}
+
+/// The networks in the order of their names.
+fn in_name_order(mut networks: Vec<Handle>) -> Vec<Handle> {
     networks.sort_by(|first, second| first.as_str().cmp(second.as_str()));
-    Ok(networks)
+    networks
 }
 
 /// The network whose configuration file the path is, none for any other file.
@@ -921,7 +974,7 @@ fn run_command(
                 filesystem,
                 fill_from_secure_source,
             )?;
-            write_network_created_line(record, to_create.network)
+            write_network_created_line(record, &to_create)
         }
         JudgedCommand::AddHost {
             network,
@@ -974,6 +1027,8 @@ fn run_command(
 /// A network whose name no file here has, neither its own nor its owner key.
 pub struct NetworkToCreate<'typed> {
     network: &'typed Handle,
+    served_until_now: ServedUnnamed,
+    served_from_now_on: ServedUnnamed,
 }
 
 impl<'typed> NetworkToCreate<'typed> {
@@ -981,7 +1036,7 @@ impl<'typed> NetworkToCreate<'typed> {
     fn looked_for(
         network: &'typed Handle,
         directories: &KeptDirectories,
-        filesystem: &impl NetworkFilesystem,
+        filesystem: &(impl NetworkFilesystem + CardRegistryReader),
     ) -> Result<Self, Failure> {
         refuse_existing_network(
             filesystem,
@@ -996,13 +1051,50 @@ impl<'typed> NetworkToCreate<'typed> {
             return Err(owner_key_alone(network, owner_key_file));
         }
         refuse_a_link_to_nothing(&owner_key_file, filesystem)?;
-        Ok(Self { network })
+        let standing = configured_networks(directories, filesystem)?;
+        Ok(Self {
+            network,
+            served_until_now: ServedUnnamed::among(standing.clone()),
+            served_from_now_on: ServedUnnamed::beside(network, standing),
+        })
+    }
+
+    /// What a session here for which nobody names a network does once the network is made, as it goes on after the network's name.
+    fn told_of_sessions_here(&self) -> String {
+        match &self.served_from_now_on {
+            ServedUnnamed::One(other) if other != self.network => {
+                format!(", {}", passed_by_for_another(self.network, other))
+            }
+            ServedUnnamed::One(_) | ServedUnnamed::NoneYet => {
+                ": sessions here can join it now".to_owned()
+            }
+            ServedUnnamed::NoneOf(several) => format!(
+                ", {}{}",
+                passed_by_for(
+                    self.network,
+                    &format!("is refused now. {}", several_and_none_local(several))
+                ),
+                self.told_of_the_one_served_until_now()
+            ),
+        }
+    }
+
+    /// What leads a session to the network that was served until now where nobody named one, nothing where none was.
+    fn told_of_the_one_served_until_now(&self) -> String {
+        match &self.served_until_now {
+            ServedUnnamed::One(before) => format!(
+                "; one that served {} until now needs {} there",
+                before.as_str(),
+                setting_that_names(before)
+            ),
+            ServedUnnamed::NoneYet | ServedUnnamed::NoneOf(_) => String::new(),
+        }
     }
 }
 
 /// Creates the owner key and the configuration of a new network, removing the owner key when the configuration cannot be written, unless a session completed the network with it.
 fn create_network(
-    NetworkToCreate { network }: &NetworkToCreate<'_>,
+    NetworkToCreate { network, .. }: &NetworkToCreate<'_>,
     alone: &LockedDirectory,
     directories: &KeptDirectories,
     filesystem: &impl NetworkFilesystem,
@@ -1241,8 +1333,7 @@ pub fn io_failure(path: &Path) -> impl FnOnce(io::Error) -> Failure {
 pub struct NetworkToJoin {
     network: Handle,
     config: NetworkConfig,
-    /// Whether it is another than `local` and `local` is configured here, which a command for which nobody names a network then works on.
-    stands_beside_local: bool,
+    served_from_now_on: ServedUnnamed,
 }
 
 impl NetworkToJoin {
@@ -1250,33 +1341,28 @@ impl NetworkToJoin {
     fn looked_for(
         invitation: &Invitation,
         directories: &KeptDirectories,
-        filesystem: &impl NetworkFilesystem,
+        filesystem: &(impl NetworkFilesystem + CardRegistryReader),
     ) -> Result<Self, Failure> {
         let network = invited_network(invitation)?;
         let config_file = directories.network_config_file(&network);
         refuse_existing_network(filesystem, &network, &config_file)?;
         let config = configuration_of_invitation(invitation)?;
         config.validate(Path::new(THE_INVITATION))?;
-        let local = Handle::local_network();
-        let local_config_file = directories.network_config_file(&local);
-        let stands_beside_local = network != local
-            && filesystem
-                .path_exists(&local_config_file)
-                .map_err(io_failure(&local_config_file))?;
+        let standing = configured_networks(directories, filesystem)?;
         Ok(Self {
+            served_from_now_on: ServedUnnamed::beside(&network, standing),
             network,
             config,
-            stands_beside_local,
         })
     }
 }
 
-/// Writes the configuration of the invitation's network and tells where a session for which nobody names a network goes on serving `local`.
+/// Writes the configuration of the invitation's network and tells where a session for which nobody names a network goes on serving another.
 fn join_network(
     NetworkToJoin {
         network,
         config,
-        stands_beside_local,
+        served_from_now_on,
     }: &NetworkToJoin,
     alone: &LockedDirectory,
     sources: &NetworkSources<'_>,
@@ -1285,24 +1371,25 @@ fn join_network(
 ) -> Result<(), Failure> {
     let config_file = sources.directories.network_config_file(network);
     write_new_network_file(network, config, alone, &config_file, filesystem)?;
-    if *stands_beside_local && sources.handed.invitation.is_none() {
-        write_joined_beside_local_line(record, network)
-    } else {
-        Ok(())
+    match served_from_now_on {
+        ServedUnnamed::One(other) if other != network && sources.handed.invitation.is_none() => {
+            write_joined_beside_another_line(record, network, other)
+        }
+        ServedUnnamed::One(_) | ServedUnnamed::NoneYet | ServedUnnamed::NoneOf(_) => Ok(()),
     }
 }
 
-/// Writes the line telling that a session for which nobody names a network does not serve the joined network and how to serve it.
-fn write_joined_beside_local_line(
+/// Writes the line telling that a session for which nobody names a network serves another than the joined one and what leads one there.
+fn write_joined_beside_another_line(
     record: &mut impl Write,
     network: &Handle,
+    other: &Handle,
 ) -> Result<(), Failure> {
     writeln!(
         record,
-        "joined network {network}, but a session for which nobody names a network serves network {LOCAL_NETWORK}, which is here too. {}. Where you start the server yourself, set {} to its name",
-        served_by_its_invitation(network),
-        Variable::Network,
-        network = network.as_str()
+        "joined network {}, {}",
+        network.as_str(),
+        passed_by_for_another(network, other)
     )
     .map_err(Failure::Output)
 }
@@ -1363,12 +1450,16 @@ pub fn told_of_the_first_host(network_named: &str) -> String {
     )
 }
 
-/// Writes the line telling that the network was created here and names no host yet.
-fn write_network_created_line(record: &mut impl Write, network: &Handle) -> Result<(), Failure> {
+/// Writes the line telling that the network was created here, whether a session for which nobody names one serves it, and that it names no host yet.
+fn write_network_created_line(
+    record: &mut impl Write,
+    created: &NetworkToCreate<'_>,
+) -> Result<(), Failure> {
     writeln!(
         record,
-        "created network {}: sessions here can join it now. For sessions elsewhere, set up a host first; then it has an invitation",
-        network.as_str()
+        "created network {}{}. For sessions elsewhere, set up a host first; then it has an invitation",
+        created.network.as_str(),
+        created.told_of_sessions_here()
     )
     .map_err(Failure::Output)
 }

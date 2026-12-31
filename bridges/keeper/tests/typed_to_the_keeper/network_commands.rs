@@ -680,8 +680,116 @@ fn a_new_network_is_closed_to_every_other_user_under_whatever_umask() {
     }
 }
 
-/// What is told of a joined `office` where a session for which nobody names a network serves `local`.
-const JOINED_BESIDE_LOCAL: &str = "joined network office, but a session for which nobody names a network serves network local, which is here too. Where the environment of a session for which nobody names a network holds the invitation, it serves office: `export ESTAFETTE_INVITATION=\"$(estafette-keeper network show-invitation office)\"` puts it there for a session started from the same shell; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#use-more-than-one-network shows how to set that. Where you start the server yourself, set ESTAFETTE_NETWORK to its name\n";
+/// The way to the network that a session for which nobody names one does not serve, after the words that tell so.
+fn way_to(network: &str) -> String {
+    format!(
+        "`ESTAFETTE_NETWORK={network}` before the command that starts the agent leads its session to {network}, as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#use-more-than-one-network shows"
+    )
+}
+
+/// The line by which a keeper of the home names its network where a shell reads the setting before the command, empty where it is refused.
+fn network_line_with(home: &Home, setting: &str) -> String {
+    let asked = home
+        .command(
+            Path::new("/bin/sh"),
+            &["-c", &format!("{setting} estafette-keeper network")],
+        )
+        .env("PATH", Path::new(KEEPER).parent().unwrap())
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+    let text = String::from_utf8(asked.stdout).unwrap();
+    text.lines().next().unwrap_or_default().to_owned()
+}
+
+/// The line by which the keeper names the network.
+fn network_line_of(network: &str) -> String {
+    format!("name = \"{network}\"")
+}
+
+/// Requires that each setting in the text leads the keeper of the home to the network that it names, and that there are so many.
+#[track_caller]
+fn assert_each_setting_leads_to_its_network(home: &Home, text: &str, settings: usize) {
+    let led: Vec<_> = text
+        .split('`')
+        .filter_map(|quoted| Some((quoted, quoted.strip_prefix("ESTAFETTE_NETWORK=")?)))
+        .map(|(setting, network)| (network_line_with(home, setting), network_line_of(network)))
+        .collect();
+    assert_eq!(led.len(), settings, "{text}");
+    for (led_to, named) in led {
+        assert_eq!(led_to, named, "{text}");
+    }
+}
+
+#[test]
+fn a_new_network_is_told_to_be_joined_only_where_a_session_for_which_nobody_names_one_serves_it() {
+    let beside_local = |made: &str| {
+        format!(
+            ", but a session for which nobody names a network serves network local, which is here too. {}",
+            way_to(made)
+        )
+    };
+    let refused_beside = |networks: &str, made: &str| {
+        format!(
+            ", but a session for which nobody names a network is refused now. There are several networks here and none is named `local`: {networks}. {}",
+            way_to(made)
+        )
+    };
+    for (standing, made, told_of_it, settings, served) in [
+        (
+            &["garden"][..],
+            "local",
+            ": sessions here can join it now".to_owned(),
+            0,
+            network_line_of("local"),
+        ),
+        (
+            &["local"],
+            "office",
+            beside_local("office"),
+            1,
+            network_line_of("local"),
+        ),
+        (
+            &["garden", "local"],
+            "office",
+            beside_local("office"),
+            1,
+            network_line_of("local"),
+        ),
+        (
+            &["office"],
+            "garden",
+            refused_beside("garden, office", "garden")
+                + "; one that served office until now needs `ESTAFETTE_NETWORK=office` there",
+            2,
+            String::new(),
+        ),
+        (
+            &["office", "garden"],
+            "attic",
+            refused_beside("attic, garden, office", "attic"),
+            1,
+            String::new(),
+        ),
+    ] {
+        let home = Home::empty("typed-beside").with_networks(standing);
+
+        let told = told(&home.typed(&["create", made]));
+
+        assert_eq!(
+            told,
+            format!(
+                "created network {made}{told_of_it}. For sessions elsewhere, set up a host first; then it has an invitation\n"
+            )
+        );
+        assert_each_setting_leads_to_its_network(&home, &told, settings);
+        assert_eq!(
+            network_line_with(&home, ""),
+            served,
+            "{made} beside {standing:?}"
+        );
+    }
+}
 
 #[test]
 fn a_joined_network_is_the_invited_one_and_is_told_of_only_where_a_session_serves_another() {
@@ -689,6 +797,10 @@ fn a_joined_network_is_the_invited_one_and_is_told_of_only_where_a_session_serve
     let office = Office::made_elsewhere();
     let to_local = office.network.invitation("local", &[Office::host()]);
     let garden = || Home::empty("typed-join").with_networks(&["garden"]);
+    let joined_beside_local = format!(
+        "joined network office, but a session for which nobody names a network serves network local, which is here too. {}\n",
+        way_to("office")
+    );
     let handed = Standing::Local
         .home()
         .with_variable(INVITATION_VARIABLE, &office.invitation);
@@ -704,7 +816,7 @@ fn a_joined_network_is_the_invited_one_and_is_told_of_only_where_a_session_serve
             Standing::Local.home(),
             "office",
             &office.invitation,
-            JOINED_BESIDE_LOCAL,
+            &joined_beside_local,
             NoDirectory,
         ),
         (handed, "office", &office.invitation, "", NoDirectory),
@@ -734,32 +846,11 @@ fn a_joined_network_is_the_invited_one_and_is_told_of_only_where_a_session_serve
 fn what_a_joined_network_is_told_with_has_the_keeper_work_on_it_and_unset_on_local() {
     let office = Office::made_elsewhere();
     let home = Standing::Local.home();
-    let told_beside = told(&home.typed(&["join", &office.invitation]));
-    let setting = told_beside.split('`').nth(1).unwrap();
 
-    let printed_after = |setting: &str| {
-        let asked = home
-            .command(
-                Path::new("/bin/sh"),
-                &["-c", &format!("{setting}\nestafette-keeper network")],
-            )
-            .env("PATH", Path::new(KEEPER).parent().unwrap())
-            .output_within(COMMAND_ENDS_WITHIN)
-            .unwrap();
-        printed(&asked)
-    };
+    let told = told(&home.typed(&["join", &office.invitation]));
 
-    assert_says(
-        &printed_after(setting),
-        &format!("name = \"office\"\n{}", office.text()),
-        "with the setting",
-    );
-    let local = Network::in_file(&home, "local").text(&[]);
-    assert_says(
-        &printed_after(""),
-        &format!("name = \"local\"\n{local}"),
-        "without it",
-    );
+    assert_each_setting_leads_to_its_network(&home, &told, 1);
+    assert_eq!(network_line_with(&home, ""), network_line_of("local"));
 }
 
 #[test]
