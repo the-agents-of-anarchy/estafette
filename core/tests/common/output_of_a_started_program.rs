@@ -22,7 +22,8 @@ pub fn output_of_a_started_program(
         ))
     })?;
     let written = |stream, named| {
-        closed_by(stream, named, process_id, asked, within).map_err(io::Error::other)?
+        closed_by(stream, named, process_id, asked, within)
+            .map_err(|outlived| io::Error::other(format!("process {process_id} {outlived}")))?
     };
     Ok(Output {
         status,

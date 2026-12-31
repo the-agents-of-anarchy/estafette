@@ -1354,8 +1354,7 @@ fn mcp_answer_to_a_join_of(
             })??;
         let answer: Value = serde_json::from_str(&line).map_err(io::Error::other)?;
         if answer.get("id").and_then(Value::as_u64) == Some(MCP_JOIN_TOOL_CALL_ID) {
-            server.kill();
-            server.exit_within(MCP_ANSWERS_WITHIN)?;
+            server.end()?;
             return Ok(answer);
         }
     }

@@ -337,7 +337,7 @@ mod the_keeper {
         }
     }
 
-    /// A pipe at which the text is read whole and then nothing more, so that programs given one each are handed theirs at the same moment.
+    /// A pipe at which the text is read whole and then nothing more, so that a program given it waits for no word of the test.
     fn pipe_that_hands(text: &[u8]) -> PipeReader {
         let (handed, mut handing) = io::pipe().unwrap();
         let text = text.to_vec();

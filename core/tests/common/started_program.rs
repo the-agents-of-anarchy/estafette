@@ -17,7 +17,7 @@ pub mod listed_processes;
 pub mod test_home;
 
 /// How long a program may take to stop, to be gone once it was killed, and what it had started to end by itself after it: chosen, not measured, far above each.
-const SEEN_WITHIN: Duration = Duration::from_secs(20);
+pub const SEEN_WITHIN: Duration = Duration::from_secs(20);
 /// The flag of the signal command that names the signal which stops a process where it stands.
 const STOP_SIGNAL_FLAG: &str = "-STOP";
 /// What a test is failed with when it asks a program to end whose end it has seen already.
@@ -131,9 +131,16 @@ impl StartedProgram {
         ask: impl FnOnce(u32, &mut Option<ChildStdin>) -> Told,
     ) -> Told {
         let process_id = self.id();
-        let RunningProgram { input, left, .. } = self.running.as_mut().expect(ENDED_ALREADY);
-        left.note(look(process_id));
-        ask(process_id, input)
+        self.note(look(process_id));
+        let running = self.running.as_mut().expect(ENDED_ALREADY);
+        ask(process_id, &mut running.input)
+    }
+
+    /// Notes what a look at the programs that this one has started saw, or the failure of a step towards its end.
+    #[track_caller]
+    fn note(&mut self, seen: io::Result<Vec<u32>>) {
+        let running = self.running.as_mut().expect(ENDED_ALREADY);
+        running.left.note(seen);
     }
 
     /// Kills the program as a crash does, what it had started running on until the end of this, which tells each failure of the kill; nothing where it has ended already.
@@ -143,57 +150,47 @@ impl StartedProgram {
 
     /// The kill of `kill`, what the program had started seen by the look handed in, which is given its process id once it is stopped.
     pub fn kill_looking_by(&mut self, look: impl FnOnce(u32) -> io::Result<Vec<u32>>) {
-        let Some(RunningProgram { child, left, .. }) = self.running.as_mut() else {
+        let Some(running) = self.running.as_mut() else {
             return;
         };
-        match child.try_wait() {
+        match running.child.try_wait() {
             Ok(Some(_ended)) => return,
             Ok(None) => {}
-            Err(failure) => left.note(Err(failure)),
+            Err(failure) => running.left.note(Err(failure)),
         }
-        left.note(seen_once_stopped(self.process_id, look));
-        left.note(child.kill().map(|()| Vec::new()));
+        let (seen, killed) = self.asked_to_end_by(|process_id, _input| {
+            (
+                seen_once_stopped(process_id, look),
+                sent_kill_signal(process_id),
+            )
+        });
+        self.note(seen);
+        self.note(killed.map(|()| Vec::new()));
     }
 
     /// The program's exit, none where it had not ended by itself within the bound and was killed, once every program that it had started has ended too; failing with each failure on the way and the name of what runs on.
     pub fn exit_within(&mut self, within: Duration) -> io::Result<Option<ExitStatus>> {
-        self.exit_within_by(within, started_by, sent_kill_signal)
-    }
-
-    /// The wait of `exit_within`, what the program has started seen first by the look handed in, and a program that outlives the bound ended by the signal handed in, each given its process id, the signal once it is stopped.
-    pub fn exit_within_by(
-        &mut self,
-        within: Duration,
-        look: impl FnOnce(u32) -> io::Result<Vec<u32>>,
-        end_program: impl FnOnce(u32) -> io::Result<()>,
-    ) -> io::Result<Option<ExitStatus>> {
-        self.asked_to_end_looking_by(look, |_asked_already, _input| ());
-        self.over_within(within, SEEN_WITHIN, end_program)
+        self.exit_within_by(started_by, within, sent_kill_signal, SEEN_WITHIN)
     }
 
     /// Kills the program where it still runs and waits until it and every program that it had started have ended, failing with each failure on the way and the name of what runs on; nothing where that is over.
     pub fn end(&mut self) -> io::Result<()> {
-        self.end_giving_what_it_started(SEEN_WITHIN)
-    }
-
-    /// The end of `end`, what the program had started given as long as is handed in.
-    pub fn end_giving_what_it_started(&mut self, within: Duration) -> io::Result<()> {
         if self.is_over() {
             return Ok(());
         }
         self.kill();
-        self.asked_to_end_by(|_killed_already, _input| ());
-        self.over_within(SEEN_WITHIN, within, sent_kill_signal)
-            .map(drop)
+        self.exit_within(SEEN_WITHIN).map(drop)
     }
 
-    /// The order after the look: the exit within the bound or the end by the signal, and the end of what the program had started within the bound of its own.
-    fn over_within(
+    /// The wait of `exit_within` with its steps handed in as they follow each other: the look at what the program has started, the bound on its exit, the signal that ends it past that bound once it is stopped, and the bound on the end of what it had started; the look and the signal are given its process id.
+    pub fn exit_within_by(
         &mut self,
+        look: impl FnOnce(u32) -> io::Result<Vec<u32>>,
         within: Duration,
-        left_ends_within: Duration,
         end_program: impl FnOnce(u32) -> io::Result<()>,
+        left_ends_within: Duration,
     ) -> io::Result<Option<ExitStatus>> {
+        self.note(look(self.id()));
         let RunningProgram {
             child,
             input,

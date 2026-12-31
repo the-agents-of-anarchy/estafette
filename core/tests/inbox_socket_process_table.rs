@@ -13,7 +13,6 @@ mod this_process_directory;
 
 use std::process::{Command, Stdio};
 
-use bounded_command::COMMAND_ENDS_WITHIN;
 use estafette::inbox::socket::{OperatingSystemProcessTable, ProcessTable};
 use started_program::StartedProgram;
 use started_program::test_home::TestHome;
@@ -32,8 +31,7 @@ fn spec_3_3_operating_system_process_table_sees_this_process_and_not_a_reaped_ch
     )
     .unwrap();
     assert!(OperatingSystemProcessTable.is_known_to_run(child.id()));
-    child.kill();
-    child.exit_within(COMMAND_ENDS_WITHIN).unwrap();
+    child.end().unwrap();
     assert!(OperatingSystemProcessTable.is_known_to_run(std::process::id()));
     assert!(!OperatingSystemProcessTable.is_known_to_run(child.id()));
 }

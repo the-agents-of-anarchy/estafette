@@ -11,7 +11,7 @@ use super::bounded_command::sent_kill_signal;
 use super::close_standard_input::close_standard_input;
 use super::print_to_standard_error;
 use super::started_program::test_home::{ProgramsOfAHome, TestHome};
-use super::started_program::{StartedProgram, started_by};
+use super::started_program::{SEEN_WITHIN, StartedProgram, started_by};
 use super::this_process_directory::fresh_directory_of_this_process_in;
 
 /// The extension of the file that marks a process whose kill or wait failed, beside the run records its machine keeps.
@@ -140,7 +140,9 @@ impl OwnedProcess {
         within: Duration,
         end_child: impl FnOnce(u32) -> io::Result<()>,
     ) -> io::Result<Option<ExitStatus>> {
-        let reaped = self.program.exit_within_by(within, started_by, end_child);
+        let reaped = self
+            .program
+            .exit_within_by(started_by, within, end_child, SEEN_WITHIN);
         if let Err(failure) = &reaped {
             self.marked_failed_end(failure);
         }

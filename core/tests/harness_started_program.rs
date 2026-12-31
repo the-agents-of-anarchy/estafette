@@ -40,19 +40,19 @@ mod a_started_program {
         ListedProcess, PROCESS_STATUS_PROGRAM, listed_processes,
     };
     use super::started_program::test_home::TestHome;
-    use super::started_program::{StartedProgram, started_by, until_nothing_is_wanting};
+    use super::started_program::{
+        SEEN_WITHIN, StartedProgram, started_by, until_nothing_is_wanting,
+    };
     use super::this_process_directory::fresh_directory_of_this_process_in;
 
     /// What a failure calls the program that a test started.
     const LABEL: &str = "the program";
     /// A bound that a program which runs on outlives at once.
     const RUNS_OUT_AT_ONCE: Duration = Duration::from_millis(1);
-    /// How long the program may take to be seen or to end by itself: chosen, not measured, far above each.
-    const SEEN_WITHIN: Duration = Duration::from_secs(20);
     const PLANTED_FAILURE: &str = "the look was refused";
     /// The number of the error by which a directory that is not there is told.
     const NO_SUCH_DIRECTORY: i32 = 2;
-    /// The directories, from the repository's root, beneath which every Rust test stands.
+    /// The directories, from the repository's root, whose tests are held to the one way; those of core/trace and those beside the code are not.
     const DIRECTORIES_OF_TESTS: [&str; 3] =
         ["core/tests", "bridges/keeper/tests", "bridges/claude/tests"];
     /// What starts a program bare, in a source.
@@ -182,7 +182,7 @@ mod a_started_program {
                 seen
             };
             let exit = program
-                .exit_within_by(SEEN_WITHIN, seen_then_ended, sent_kill_signal)
+                .exit_within_by(seen_then_ended, SEEN_WITHIN, sent_kill_signal, SEEN_WITHIN)
                 .unwrap();
             assert!(exit.is_some_and(|exit| exit.success()), "{exit:?}");
         });
@@ -207,7 +207,9 @@ mod a_started_program {
 
     /// Ends the program and requires that this fails naming the one it had started, which is given no time to end and is killed after it.
     fn assert_the_end_names_what_runs_on(program: &mut StartedProgram, left: u32) {
-        let ended = program.end_giving_what_it_started(RUNS_OUT_AT_ONCE);
+        program.kill();
+        let ended =
+            program.exit_within_by(started_by, SEEN_WITHIN, sent_kill_signal, RUNS_OUT_AT_ONCE);
 
         sent_kill_signal(left).unwrap();
         assert_eq!(
@@ -304,10 +306,15 @@ mod a_started_program {
         let mut stopped_at_the_signal = false;
 
         let exit = program
-            .exit_within_by(RUNS_OUT_AT_ONCE, started_by, |process_id| {
-                stopped_at_the_signal = is_stopped(process_id);
-                sent_kill_signal(process_id)
-            })
+            .exit_within_by(
+                started_by,
+                RUNS_OUT_AT_ONCE,
+                |process_id| {
+                    stopped_at_the_signal = is_stopped(process_id);
+                    sent_kill_signal(process_id)
+                },
+                SEEN_WITHIN,
+            )
             .unwrap();
 
         assert_eq!(exit, None);
