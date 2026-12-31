@@ -351,7 +351,7 @@ fn deliver_through_bridge(body: &str, stored_body: &str) -> Outcome<Scenario> {
     let mut bridge = fixture.spawn_bridge()?;
     wait_until_bridge_attached(
         || run_beside_the_keeper(&fixture, "show-peers", &[]),
-        || bridge.0.try_wait(),
+        || bridge.try_wait(),
         || {
             fs::read(fixture.root.join(BRIDGE_STDERR_FILE))
                 .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())

@@ -201,7 +201,7 @@ impl McpServer {
 
     /// Closes the server's standard input, the end of input that stops its session.
     pub fn close_standard_input(&mut self) {
-        self.process.close_standard_input();
+        self.process_mut().close_standard_input();
     }
 
     /// The process owned, for the calls that change it.
@@ -211,7 +211,7 @@ impl McpServer {
 
     /// Kills the process with SIGKILL.
     pub fn kill(&mut self) {
-        self.process.kill();
+        self.process_mut().kill();
     }
 
     /// Waits for the process to exit within the bound and returns how it exited, failing the test when it runs on.
