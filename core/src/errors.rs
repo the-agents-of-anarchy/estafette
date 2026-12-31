@@ -503,7 +503,7 @@ pub mod tests {
 
         assert_eq!(held.code(), failed_join.code());
         assert_eq!(
-            held.to_string(),
+            RefusedJoin::from(held).to_string(),
             "This session did not join its network: another process holds UDP port 4242. If your own session on it just ended, call `join` again, without `new`, in 10 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`."
         );
     }

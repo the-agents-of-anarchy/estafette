@@ -519,8 +519,10 @@ impl StandingBeforeAJoin {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
     use std::iter;
     use std::num::NonZeroU16;
+    use std::path::Path;
 
     use super::*;
     use crate::clock::RuntimeClock;
@@ -528,7 +530,7 @@ mod tests {
     use crate::errors::tests::doctor_beside_a_keeper;
     use crate::net::placement::HeldPort;
     use crate::refused_join::{NoMember, PortNotHad};
-    use crate::session_keys::HandedKeyInvalid;
+    use crate::session_keys::{HandedKeyInvalid, KeyLockNotMade};
     use crate::session_start::EndedBy;
 
     /// What a keeper says that ends its sentence without a full stop.
@@ -538,7 +540,7 @@ mod tests {
         "anna".parse().unwrap()
     }
 
-    /// The cause that follows in a list of every one there is but the one that a disk makes, which a new one does not compile without.
+    /// The cause that follows in a list of every one there is, which a new one does not compile without.
     fn next_cause(refusal: &RefusedJoin) -> Option<RefusedJoin> {
         let told = || TOLD.to_owned();
         let doctor = || doctor_beside_a_keeper();
@@ -576,9 +578,12 @@ mod tests {
                 }
             }),
             RefusedJoin::ForLackOf(Lack::Key(not_had)) => Some(match not_had {
-                KeyNotHad::KeeperFailed(_) | KeyNotHad::LockNotMade(_) => {
-                    NoMember::RefusedByTheKeeper { told: told() }.into()
+                KeyNotHad::KeeperFailed(_) => {
+                    let cause = io::Error::other("it is broken");
+                    KeyNotHad::LockNotMade(KeyLockNotMade::of(Path::new("/run/anna"), &cause))
+                        .into()
                 }
+                KeyNotHad::LockNotMade(_) => NoMember::RefusedByTheKeeper { told: told() }.into(),
             }),
             RefusedJoin::ForLackOf(Lack::Member(none)) => Some(match none {
                 NoMember::RefusedByTheKeeper { .. } => NoMember::NotMade { reason: told() }.into(),
@@ -596,30 +601,68 @@ mod tests {
         }
     }
 
-    /// The refusal as it goes on after the words that the session did not join: without its own on that, ended by one full stop, and with `join` offered unless a new start of the server alone ends it.
+    /// The refusal as it goes on after the words that the session did not join, each cause in its own words, with what is told last of it.
     fn told_after_did_not_join(refusal: &RefusedJoin) -> String {
-        let refused = refusal.to_string();
-        let cause = [
-            "This session did not join: ",
-            "This session did not join its network: ",
-            "This session could not join its network. ",
-        ]
-        .into_iter()
-        .find_map(|said_again| refused.strip_prefix(said_again))
-        .unwrap_or(&refused);
-        let cause = cause.strip_suffix('.').unwrap_or(cause);
-        match refusal {
-            RefusedJoin::ForLackOf(Lack::Network(
-                KeptOut::NothingHandedOver
-                | KeptOut::KeyInvalid(_)
-                | KeptOut::NoNetwork { .. }
-                | KeptOut::CannotJoin {
-                    ended_by: EndedBy::AServerStartedAnew,
-                    ..
-                },
-            )) => format!("{cause}."),
-            _ => format!("{cause}. `join` is open to you."),
-        }
+        const JOIN_IS_OPEN: &str = " `join` is open to you.";
+        const JOIN_AGAIN: &str = " Once that is put right, call `join` again, without `new`; a changed variable counts only when this server is started again. `join` is open to you.";
+        const VARIABLES_READ_ONCE: &str = " This server reads its variables once, as it starts: a changed one counts only when it is started again.";
+        const STARTED_ANEW: &str = " Once that is put right, this server has to be started again, since it does not look a second time.";
+        const LATE_NETWORK: &str = "The program that keeps your keys failed at network: it gave no answer within 5 seconds.";
+        const NOT_HERE: &str = "there is no network team here: `network create team` makes it.";
+        let (cause, told_last) = match refusal {
+            RefusedJoin::NameInUse(NameInUse::Here(KeySource::NotHanded)) => (
+                "Another running session has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name.",
+                JOIN_IS_OPEN,
+            ),
+            RefusedJoin::NameInUse(NameInUse::Here(KeySource::Handed)) => (
+                "Another running session here has the key that this one was handed, so another name does not help. Do not end it yourself: tell your user, and if you are to be somebody else, ask to be started with `env -u ESTAFETTE_KEY` before the command. A session that died has already freed its key.",
+                JOIN_IS_OPEN,
+            ),
+            RefusedJoin::ForLackOf(Lack::Network(KeptOut::CannotJoin {
+                ended_by: EndedBy::AServerStartedAnew,
+                ..
+            })) => (NOT_HERE, STARTED_ANEW),
+            RefusedJoin::NameInUse(NameInUse::AtTheKeeper { .. })
+            | RefusedJoin::ForLackOf(
+                Lack::Network(
+                    KeptOut::NetworkRefused { .. }
+                    | KeptOut::NetworkHeld { .. }
+                    | KeptOut::CannotJoin { .. },
+                )
+                | Lack::Member(NoMember::RefusedByTheKeeper { .. } | NoMember::NotMade { .. }),
+            ) => (NOT_HERE, JOIN_IS_OPEN),
+            RefusedJoin::ForLackOf(Lack::Network(KeptOut::NothingHandedOver)) => (
+                "No network was handed to estafette. Set `ESTAFETTE_INVITATION`, or start it through your harness's estafette plugin.",
+                VARIABLES_READ_ONCE,
+            ),
+            RefusedJoin::ForLackOf(Lack::Network(KeptOut::KeyInvalid(_))) => (
+                "`ESTAFETTE_KEY` holds no key: `estafette-key-1:` and 64 hexadecimal digits are wanted, as `estafette make-key` prints them. A public key, as `estafette-keeper list` prints it, is no key to join with.",
+                VARIABLES_READ_ONCE,
+            ),
+            RefusedJoin::ForLackOf(Lack::Network(KeptOut::NoNetwork { .. })) => {
+                (NOT_HERE, VARIABLES_READ_ONCE)
+            }
+            RefusedJoin::ForLackOf(
+                Lack::Network(KeptOut::KeeperFailed(_)) | Lack::Key(KeyNotHad::KeeperFailed(_)),
+            ) => (LATE_NETWORK, JOIN_IS_OPEN),
+            RefusedJoin::ForLackOf(Lack::Key(KeyNotHad::LockNotMade(_))) => (
+                "cannot lock /run/anna: it is broken; give the runtime directory another place through XDG_RUNTIME_DIR.",
+                JOIN_AGAIN,
+            ),
+            RefusedJoin::ForLackOf(Lack::Port(PortNotHad::HeldByAnother(_))) => (
+                "another process holds UDP port 65535. If your own session on it just ended, call `join` again, without `new`, in 10 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`.",
+                JOIN_IS_OPEN,
+            ),
+            RefusedJoin::ForLackOf(Lack::Port(PortNotHad::NotLetGo(_))) => (
+                "this server has not yet let UDP port 65535 go from its earlier join; call `join` again, without `new`, in some seconds.",
+                JOIN_IS_OPEN,
+            ),
+            RefusedJoin::ForLackOf(Lack::OpenNetwork { .. }) => (
+                "its network did not open. Tell your user: `estafette doctor --keeper '/keeper'` tells why.",
+                JOIN_IS_OPEN,
+            ),
+        };
+        format!("{cause}{told_last}")
     }
 
     /// The membership told by what a call of a tool that needs a name is answered.
@@ -628,7 +671,7 @@ mod tests {
         Membership::refused_with(&told.err().unwrap_or(ErrorCode::NotJoined))
     }
 
-    /// Beside the standing itself, since no start of a server meets some of the causes: one that a call alone meets, as its keeper makes a member (`NotMade`) or comes after a join that let its port go (`NotLetGo`), and one that keeps the process out before it has a standing (`NothingHandedOver`, `KeyInvalid`, `NoNetwork`, `CannotJoin`); a lock that cannot be made is met at the server alone, since a disk makes its cause.
+    /// Beside the standing itself, since no start of a server meets some of the causes: one that a call alone meets, as its keeper makes a member (`NotMade`) or comes after a join that let its port go (`NotLetGo`), and one that keeps the process out before it has a standing (`NothingHandedOver`, `KeyInvalid`, `NoNetwork`, `CannotJoin`).
     #[tokio::test]
     async fn the_server_says_point_11_a_start_refused_for_any_cause_is_told_to_a_client_as_the_first_call_is_whatever_later_ones_are()
      {

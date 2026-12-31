@@ -7,15 +7,40 @@ use crate::keeper::KeeperFailure;
 use crate::net::placement::HeldPort;
 use crate::node::PORT_LET_GO_WITHIN;
 use crate::session_keys::{KeyLockNotMade, KeySource};
-use crate::session_start::{DID_NOT_JOIN, EndedBy, KEEPER_FAILED, KeptOut, did_not_join_message};
+use crate::session_start::{EndedBy, KEEPER_FAILED, KeptOut};
 use estafette_trace::KEY_VARIABLE;
 
 /// The code of a join that did not come about for want of something of this machine or of its network.
 const UNREACHABLE: &str = "unreachable";
-/// What begins the refusal of a join that got no port.
-const DID_NOT_JOIN_ITS_NETWORK: &str = "This session did not join its network: ";
-/// What begins the refusal of a join whose network did not open.
-const COULD_NOT_JOIN_ITS_NETWORK: &str = "This session could not join its network. ";
+
+/// How a refusal begins, before its cause.
+struct Opening {
+    /// To a call of `join`, which has to be told that the session did not join.
+    at_a_join: &'static str,
+    /// Where that was said already.
+    after_did_not_join: &'static str,
+}
+
+/// The opening of a cause that is a sentence of its own.
+const NO_OPENING: Opening = Opening {
+    at_a_join: "",
+    after_did_not_join: "",
+};
+/// The opening of a cause that is no sentence of its own.
+const DID_NOT_JOIN: Opening = Opening {
+    at_a_join: "This session did not join: ",
+    after_did_not_join: "",
+};
+/// The opening of a join that got no port.
+const DID_NOT_JOIN_ITS_NETWORK: Opening = Opening {
+    at_a_join: "This session did not join its network: ",
+    after_did_not_join: "",
+};
+/// The opening of a join whose network did not open.
+const COULD_NOT_JOIN_ITS_NETWORK: Opening = Opening {
+    at_a_join: "This session could not join its network. ",
+    after_did_not_join: "its network did not open. ",
+};
 
 /// Why a join is refused past the words of its call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,24 +121,55 @@ impl RefusedJoin {
         }
     }
 
-    /// The refusal as it goes on after the words that the session did not join at its start: it does not say that again, ends as a sentence, which a keeper may leave open, and offers `join` where a later one may end it.
+    /// The refusal as it goes on after the words that the session did not join at its start: its cause, ended as a sentence, which a keeper may leave open, and what ends it.
     pub(crate) fn told_after_did_not_join(&self) -> String {
-        let refused = self.to_string();
-        let cause = [
-            DID_NOT_JOIN,
-            DID_NOT_JOIN_ITS_NETWORK,
-            COULD_NOT_JOIN_ITS_NETWORK,
-        ]
-        .into_iter()
-        .find_map(|said_again| refused.strip_prefix(said_again))
-        .unwrap_or(&refused)
-        .trim_end_matches('.');
+        let opening = self.opening().after_did_not_join;
+        let cause = self.cause().to_string();
+        let cause = cause.trim_end_matches('.');
         let offer = if self.ended_by().may_be_a_later_join() {
             " `join` is open to you."
         } else {
             ""
         };
-        format!("{cause}.{offer}")
+        let last_sentence = self
+            .ended_by()
+            .last_sentence()
+            .map_or_else(String::new, |last_sentence| format!(" {last_sentence}"));
+        format!("{opening}{cause}.{last_sentence}{offer}")
+    }
+
+    /// How the refusal begins.
+    const fn opening(&self) -> Opening {
+        match self {
+            Self::NameInUse(NameInUse::Here(_) | NameInUse::AtTheKeeper { .. })
+            | Self::ForLackOf(
+                Lack::Network(
+                    KeptOut::KeyInvalid(_)
+                    | KeptOut::NothingHandedOver
+                    | KeptOut::NetworkRefused { .. }
+                    | KeptOut::NetworkHeld { .. }
+                    | KeptOut::KeeperFailed(_),
+                )
+                | Lack::Key(KeyNotHad::KeeperFailed(_))
+                | Lack::Member(NoMember::RefusedByTheKeeper { .. } | NoMember::NotMade { .. }),
+            ) => NO_OPENING,
+            Self::ForLackOf(
+                Lack::Network(KeptOut::NoNetwork { .. } | KeptOut::CannotJoin { .. })
+                | Lack::Key(KeyNotHad::LockNotMade(_)),
+            ) => DID_NOT_JOIN,
+            Self::ForLackOf(Lack::Port(PortNotHad::HeldByAnother(_) | PortNotHad::NotLetGo(_))) => {
+                DID_NOT_JOIN_ITS_NETWORK
+            }
+            Self::ForLackOf(Lack::OpenNetwork { .. }) => COULD_NOT_JOIN_ITS_NETWORK,
+        }
+    }
+
+    /// The cause of the refusal, without its opening and what ends it.
+    const fn cause(&self) -> &dyn fmt::Display {
+        match self {
+            Self::NameInUse(in_use) => in_use,
+            Self::ForLackOf(lack) => lack,
+        }
     }
 
     /// What ends this refusal.
@@ -184,10 +240,8 @@ impl NoMember {
 
 impl fmt::Display for RefusedJoin {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NameInUse(in_use) => in_use.fmt(formatter),
-            Self::ForLackOf(lack) => lack.fmt(formatter),
-        }?;
+        formatter.write_str(self.opening().at_a_join)?;
+        self.cause().fmt(formatter)?;
         self.ended_by()
             .last_sentence()
             .map_or(Ok(()), |last_sentence| {
@@ -218,10 +272,9 @@ impl fmt::Display for Lack {
             Self::Key(not_had) => not_had.fmt(formatter),
             Self::Member(none) => none.fmt(formatter),
             Self::Port(not_had) => not_had.fmt(formatter),
-            Self::OpenNetwork { doctor } => write!(
-                formatter,
-                "{COULD_NOT_JOIN_ITS_NETWORK}Tell your user: {doctor} tells why."
-            ),
+            Self::OpenNetwork { doctor } => {
+                write!(formatter, "Tell your user: {doctor} tells why.")
+            }
         }
     }
 }
@@ -230,7 +283,7 @@ impl fmt::Display for KeyNotHad {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::KeeperFailed(failure) => failure.fmt(formatter),
-            Self::LockNotMade(cause) => formatter.write_str(&did_not_join_message(cause)),
+            Self::LockNotMade(cause) => write!(formatter, "{cause}."),
         }
     }
 }
@@ -250,12 +303,10 @@ impl fmt::Display for PortNotHad {
         match self {
             Self::HeldByAnother(held) => write!(
                 formatter,
-                "{DID_NOT_JOIN_ITS_NETWORK}{held}. If your own session on it just ended, call `join` again, without `new`, in {} seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`.",
+                "{held}. If your own session on it just ended, call `join` again, without `new`, in {} seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`.",
                 PORT_LET_GO_WITHIN.as_secs()
             ),
-            Self::NotLetGo(port) => {
-                write!(formatter, "{DID_NOT_JOIN_ITS_NETWORK}{port}.")
-            }
+            Self::NotLetGo(port) => write!(formatter, "{port}."),
         }
     }
 }

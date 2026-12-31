@@ -5764,7 +5764,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
         },
         RefusedStart {
             tag: "row-network-not-opened",
-            told_by: "and did not: Tell your user: ",
+            told_by: "and did not: its network did not open. Tell your user: ",
             is_asked_again: false,
             is_told_once: false,
             start: |machine, plan| start_that_binds_nothing(machine, plan, not_told_of_ipv6()),
@@ -7034,16 +7034,20 @@ cat \"$key\" && echo && exec cat > /dev/null",
         let unopened = Machine::new("name-network-shut");
         unopened.keep_member("amy", AMY_SEED);
 
-        for (machine, secret, line_begins) in [
+        for (machine, secret, line_begins, told_to_a_join, told_after_did_not_join) in [
             (
                 unreadable,
                 network_config(Vec::new()).secret,
                 "did not join as amy at the start: No member named amy is kept.",
+                "No member named amy is kept.",
+                "No member named amy is kept. `join` is open to you.",
             ),
             (
                 unopened,
                 NOT_A_KEY.to_owned(),
                 "join answered unreachable: the network configuration's secret is refused: ",
+                "This session could not join its network. Tell your user: `estafette doctor --keeper '/keeper'` tells why.",
+                "its network did not open. Tell your user: `estafette doctor --keeper '/keeper'` tells why. `join` is open to you.",
             ),
         ] {
             let lines = LinesTold::default();
@@ -7070,16 +7074,13 @@ cat \"$key\" && echo && exec cat > /dev/null",
 
             let told = named.answer("peers", json!({})).await;
 
+            assert_eq!(refused["message"], json!(told_to_a_join));
             assert_eq!(
                 told,
                 json!({
                     "code": "not_joined",
                     "message": format!(
-                        "This session was started to join as amy and did not: {} `join` is open to you.",
-                        refused["message"]
-                            .as_str()
-                            .unwrap()
-                            .trim_start_matches("This session could not join its network. ")
+                        "This session was started to join as amy and did not: {told_after_did_not_join}"
                     )
                 })
             );

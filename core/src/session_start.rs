@@ -204,18 +204,10 @@ impl fmt::Display for KeptOut {
             Self::NetworkRefused { told } | Self::NetworkHeld { told } => formatter.write_str(told),
             Self::KeeperFailed(failure) => failure.fmt(formatter),
             Self::NoNetwork { cause } | Self::CannotJoin { cause, .. } => {
-                formatter.write_str(&did_not_join_message(cause))
+                write!(formatter, "{cause}.")
             }
         }
     }
-}
-
-/// What begins the refusal of a join by a cause that is no sentence of its own.
-pub(crate) const DID_NOT_JOIN: &str = "This session did not join: ";
-
-/// What a session is told that did not join for the cause, which is no sentence of its own.
-pub(crate) fn did_not_join_message(cause: &dyn fmt::Display) -> String {
-    format!("{DID_NOT_JOIN}{cause}.")
 }
 
 impl From<KeeperRefusal> for KeptOut {

@@ -544,7 +544,7 @@ pub struct KeyLockNotMade {
 
 impl KeyLockNotMade {
     /// The failure to make the lock at the path.
-    fn of(path: &Path, cause: &io::Error) -> Self {
+    pub(crate) fn of(path: &Path, cause: &io::Error) -> Self {
         Self {
             path: path.to_path_buf(),
             cause: cause.to_string(),
