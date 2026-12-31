@@ -106,14 +106,9 @@ mod tests {
     const HEARD_AT: u64 = 1_798_324_789_123;
     const WRITTEN: &str = "2026-12-27T00:39:49+02:00";
 
-    /// The mark of the network whose secret is made of the byte.
-    fn mark_of(secret_byte: u8) -> NetworkMark {
-        NetworkKeys::derive(&NetworkSecret::from_bytes([secret_byte; KEY_LEN])).mark()
-    }
-
     /// The mark of the network that every member here was met in.
     fn mark() -> NetworkMark {
-        mark_of(7)
+        NetworkKeys::derive(&NetworkSecret::from_bytes([7; KEY_LEN])).mark()
     }
 
     /// The key of the member of the seed, as a line holds it.
