@@ -460,12 +460,12 @@ fn asks_a_keeper_that_tells_no_name_as_it_is_asked_without_one() {
 #[test]
 fn goes_on_where_its_network_is_gone_from_its_keeper_and_takes_and_writes_nothing_of_another() {
     let not_here = format!("there is no network {TELLING_NETWORK} here: ");
-    let home = Home::empty("gone-network").with_the_network(TELLING_NETWORK);
+    let mut home = Home::empty("gone-network").with_the_network(TELLING_NETWORK);
     let mut anna = home.session("anna", &["--debug"]);
     let mut ben = home.session("ben", &[NO_DEBUG]);
     anna.take_a_new_card_as("anna");
     take_a_network_without_a_join(&mut ben);
-    let home = home.with_the_network(LOCAL_NETWORK);
+    home = home.with_the_network(LOCAL_NETWORK);
     let mut carol = home.session_past_the_stand_in("carol");
     carol.take_a_new_card_as("carol");
     let networks = home.of_the_keeper().join(NETWORKS_FROM_HOME);

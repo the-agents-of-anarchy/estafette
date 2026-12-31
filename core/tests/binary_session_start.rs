@@ -623,7 +623,7 @@ mod a_session_that_names_no_network {
     #[test]
     fn is_refused_a_new_name_in_the_words_of_the_command_and_told_what_to_do_when_its_directory_cannot_be_made_decision_10()
      {
-        let home = Home::empty("blocked-card");
+        let mut home = Home::empty("blocked-card");
         let mut session = home.start_session_beside_the_keeper("session", &[]);
         session.shake_hands();
         let cards = home.root.join(".local/share/estafette/cards");
@@ -644,7 +644,6 @@ mod a_session_that_names_no_network {
             refused,
             json!({"code": "card_not_created", "message": told})
         );
-        let mut home = home;
         let elsewhere = home.root.join("elsewhere").to_str().unwrap().to_owned();
         home.variables.push(("ESTAFETTE_CARDS_DIR", elsewhere));
         home.start_session_beside_the_keeper("after", &[])

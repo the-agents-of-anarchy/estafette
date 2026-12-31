@@ -97,10 +97,10 @@ fn joins_under_a_name_that_has_no_card_and_makes_no_file_of_it_but_an_empty_lock
 #[test]
 fn shares_its_key_with_no_session_that_has_the_card_file_of_it_whichever_came_first() {
     for the_handed_one_is_first in [true, false] {
-        let (with_the_card, key) = Home::with_annas_card("key-both");
-        let mut of_the_card = with_the_card.start_session_beside_the_keeper("card", &[]);
-        let handed_home = with_the_card.with_the_key_variable_at(&handed_text_of(&key));
-        let mut handed = handed_home.start_session_beside_the_keeper("handed", &[]);
+        let (mut home, key) = Home::with_annas_card("key-both");
+        let mut of_the_card = home.start_session_beside_the_keeper("card", &[]);
+        home = home.with_the_key_variable_at(&handed_text_of(&key));
+        let mut handed = home.start_session_beside_the_keeper("handed", &[]);
         for session in [&mut of_the_card, &mut handed] {
             session.shake_hands();
         }
@@ -120,10 +120,10 @@ fn shares_its_key_with_no_session_that_has_the_card_file_of_it_whichever_came_fi
 
 /// Requires that a session started with a handed key and its name while another lives by that key goes on asking, tells of the key in use to a call that waits, and is met by a third once that one has ended so.
 fn comes_back_with_its_key_once_the_first_has_ended(tag: &str, end: impl FnOnce(&mut Session)) {
-    let (home, key) = Home::with_annas_card(tag);
+    let (mut home, key) = Home::with_annas_card(tag);
     let mut ben = home.start_session_beside_the_keeper("ben", &[]);
     ben.take_part_as("ben");
-    let home = home.with_the_key_variable_at(&handed_text_of(&key));
+    home = home.with_the_key_variable_at(&handed_text_of(&key));
     let mut first = home.start_session_beside_the_keeper("first", &[NAME_OPTION, "anna"]);
     first.shake_hands();
     ben.wait_until_here("anna");
@@ -709,11 +709,11 @@ fn has_the_doctor_fail_anything_else_than_a_key_in_the_words_of_the_start() {
 #[test]
 fn has_the_doctor_say_of_relays_and_peers_what_it_says_of_a_kept_member_where_the_variable_holds_no_key()
  {
-    let home = Home::with_a_network_and_no_card("key-doctor-on");
+    let mut home = Home::with_a_network_and_no_card("key-doctor-on");
     let mut ben = home.start_session_beside_the_keeper("ben", &[]);
     ben.take_part_as("ben");
     let (_, unset) = home.diagnosed_beside_the_keeper();
-    let home = home.with_the_key_variable_at("anna");
+    home = home.with_the_key_variable_at("anna");
 
     let (_, report) = home.diagnosed_beside_the_keeper();
 

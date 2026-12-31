@@ -317,7 +317,7 @@ const NEXT_DIAL_WITHIN: Duration = Duration::from_secs(12);
 const LARGEST_DATAGRAM_BYTES: usize = 2048;
 
 /// A member of another network, one that names a host, listening on every address at the first port of these sockets, or none when another process holds it.
-fn stranger_at(sockets: &[SocketAddr], test_tag: &str) -> Option<(LocalNetwork, Member)> {
+fn stranger_at(sockets: &[SocketAddr], test_tag: &str) -> Option<(Member, LocalNetwork)> {
     let port = sockets.first()?.port();
     let network = LocalNetwork::create(
         &format!("{test_tag}-{port}"),
@@ -329,7 +329,7 @@ fn stranger_at(sockets: &[SocketAddr], test_tag: &str) -> Option<(LocalNetwork, 
     let claimed = stranger
         .server_mut()
         .call(JOIN_TOOL, &join_arguments(&card.name));
-    call_succeeded(&claimed).then_some((network, stranger))
+    call_succeeded(&claimed).then_some((stranger, network))
 }
 
 /// Waits until a dial the session sends the silent socket comes at least the span after the start, whatever any other process sends there.

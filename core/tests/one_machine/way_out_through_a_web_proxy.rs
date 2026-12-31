@@ -679,13 +679,14 @@ fn session_from_what_it_is_handed_decision_16_a_member_whose_environment_names_a
 #[test]
 fn session_from_what_it_is_handed_decision_16_a_member_whose_environment_names_a_socks_proxy_for_https_finds_its_home_relay_and_tells_the_others()
  {
-    member_that_told_its_home_relay("wp20", &[(HTTPS_PROXY, socks_proxy_address())]);
+    let (_network, _amy) =
+        member_that_told_its_home_relay("wp20", &[(HTTPS_PROXY, socks_proxy_address())]);
 }
 
 #[test]
 fn session_from_what_it_is_handed_decision_16_a_member_whose_relay_the_second_exempt_list_alone_names_finds_its_home_relay_and_tells_the_others()
  {
-    member_that_told_its_home_relay(
+    let (_network, _amy) = member_that_told_its_home_relay(
         "wp21",
         &[
             (HTTPS_PROXY, DEAD_WEB_PROXY.into()),
@@ -911,6 +912,7 @@ fn members_without_a_host_7_two_members_whose_host_stopped_behind_a_proxy_that_g
         });
         assert_eq!(rebinds, 0);
     }
+    drop((amy, bob));
 }
 
 #[test]
@@ -1058,7 +1060,7 @@ fn told_at_a_refusal_decision_9_the_doctor_keeps_its_words_beside_a_session_whos
  {
     let network = NetworkBehindAWebProxy::start_reached_directly("wp31");
     let amy_card = network.network.create_card(AMY);
-    let _amy = network.member_claiming(&amy_card);
+    let amy = network.member_claiming(&amy_card);
     let NetworkBehindAWebProxy {
         host,
         network,
@@ -1074,6 +1076,7 @@ fn told_at_a_refusal_decision_9_the_doctor_keeps_its_words_beside_a_session_whos
 
     assert!(line_of_check(&diagnosed, "relays").starts_with("relays\tfail\t"));
     assert_eq!(line_of_check(&diagnosed, "peers"), NOBODY_ELSE_SEEN);
+    drop(amy);
 }
 
 /// What a session that has met no member says of the network while no host answers.
@@ -1168,6 +1171,7 @@ fn told_at_a_refusal_decision_13_a_session_that_met_nobody_says_that_no_host_ans
     assert_eq!(bob_claimed["note"], json!(NOTHING_TAKES_UP_MESSAGES));
     assert!(call_succeeded(&sent), "{sent}");
     assert_eq!(refused_once_met, [not_listed.clone(), not_listed]);
+    drop((amy, bob));
 }
 
 #[test]

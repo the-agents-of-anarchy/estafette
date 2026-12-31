@@ -540,7 +540,7 @@ fn tells_a_send_to_one_it_knows_from_its_keeper_alone_as_one_to_a_member_that_ha
 
 #[test]
 fn takes_kept_lines_as_it_takes_the_words_of_the_network_and_none_against_who_is_here() {
-    let home = Home::empty("kept-lines");
+    let mut home = Home::empty("kept-lines");
     let mark = home.mark_of_its_network();
     let mut lines = vec![
         json!("no member"),
@@ -558,7 +558,7 @@ fn takes_kept_lines_as_it_takes_the_words_of_the_network_and_none_against_who_is
         .unwrap();
     let ben_key = String::from_utf8(keys.stdout).unwrap();
     lines.push(line_of(&mark, ben_key.trim_end(), "ben", LATEST_MS, "away"));
-    let home = home.with_lines_of_cards(&lines);
+    home = home.with_lines_of_cards(&lines);
 
     let mut anna = home.session("anna", &["--debug"]);
     anna.take_a_new_card_as("anna");

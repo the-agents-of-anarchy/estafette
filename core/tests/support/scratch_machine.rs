@@ -127,6 +127,8 @@ const TIMELINE_NOT_PRINTED: &str =
 const FAILED_END_REPORTED: &str = "the end of a process failed";
 /// What a machine's drop reports of a failed end no kept mark says, before the process it names.
 const FAILED_END_UNMARKED: &str = "and no mark of it is kept";
+/// What a machine's drop reports when a process started in its home is still owned, before which nobody may take that home away.
+const GOES_BEFORE_A_PROCESS: &str = "the home goes before a process that was started in it";
 /// The directory a test's records are kept under when the harness gave its thread no name.
 const UNNAMED_TEST: &str = "unnamed-test";
 
@@ -776,8 +778,12 @@ impl Drop for ScratchMachine {
             .kept_in()
             .map(|directory| self.keep_records(directory))
             .unwrap_or_default();
+        let goes_too_early = self.end_marks.has_a_process();
         let removed = remove_scratch::remove_scratch(&self.root);
         let mut failures = Vec::new();
+        if goes_too_early {
+            failures.push(format!("{}: {GOES_BEFORE_A_PROCESS}", self.root.display()));
+        }
         if !keeping.failures.is_empty() {
             failures.push(format!(
                 "records of {} not kept: {}",
@@ -1746,6 +1752,24 @@ mod tests {
             "{marked}"
         );
         remove_scratch::remove_scratch(&kept_in).unwrap();
+    }
+
+    #[test]
+    fn harness_a_machine_dropped_before_a_process_that_was_started_in_it_fails_saying_so() {
+        let machine = ScratchMachine::fresh(
+            "early",
+            NETWORK,
+            &KeptFilesPolicy {
+                kept_in: None,
+                invitation: InvitationVariable::Unset,
+            },
+        );
+        let outliving = machine.spawn_owned(&mut Command::new(EXITS_IN_SUCCESS), ENDED_LABEL);
+
+        let failure = failure_of_dropping(machine);
+
+        assert!(failure.contains(GOES_BEFORE_A_PROCESS), "{failure}");
+        drop(outliving);
     }
 
     #[test]

@@ -70,6 +70,11 @@ impl EndMarks {
             .clone()
     }
 
+    /// Whether a process that marks its failed end here is still owned by somebody.
+    pub(super) fn has_a_process(&self) -> bool {
+        Arc::strong_count(&self.failed) > 1
+    }
+
     /// Holds the failed end, then writes to standard error, and to its mark in the directory, that it failed and why, a mark that cannot be written reported on standard error alone.
     fn mark(&self, failed: FailedEnd, failure: &io::Error) {
         let mark = format!(

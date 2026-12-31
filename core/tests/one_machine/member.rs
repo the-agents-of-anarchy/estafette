@@ -350,19 +350,19 @@ mod stopping_a_claimed_member {
     const SESSION_ENDING_MESSAGE: &str = "This session is ending, so nothing was done. Once the server is started again, a new session joins by `join` with the same name.";
 
     /// A member that claimed a card through a stand-in host, with the network it lives in kept alive beside it.
-    fn claimed_member(test_tag: &str) -> (Member, LocalNetwork) {
+    fn claimed_member(test_tag: &str) -> (LocalNetwork, Member) {
         let network = LocalNetwork::create(test_tag, &KeptFilesPolicy::from_environment());
         let card = network.create_card(AMY);
         let host = network.stand_in_host();
         let mut member = network.start_member();
         member.join_through(&card, &host);
-        (member, network)
+        (network, member)
     }
 
     #[test]
     fn spec_3_8_a_stopping_member_hands_over_its_departure_then_releases_its_lock_then_decides_the_configuration_rewrite_then_drops_its_held_connections()
      {
-        let (member, _network) = claimed_member("stopping-order");
+        let (_network, member) = claimed_member("stopping-order");
 
         member.terminate();
         let steps = member.wait_until("every stopping step", STEP_WAIT, |lines| {
@@ -383,7 +383,7 @@ mod stopping_a_claimed_member {
     #[test]
     fn spec_3_9_a_second_signal_while_stopping_exits_the_member_before_its_departure_wait_ends_and_leaves_nothing()
      {
-        let (mut member, network) = claimed_member("second-signal");
+        let (network, mut member) = claimed_member("second-signal");
         let inbox_socket = standing_inbox_socket(network.machine(), member.process_id());
 
         member.terminate();
@@ -414,7 +414,7 @@ mod stopping_a_claimed_member {
     #[test]
     fn told_at_a_refusal_decision_4_every_tool_of_a_stopping_member_that_needs_its_session_says_that_the_session_is_ending()
      {
-        let (mut member, _network) = claimed_member("tools-while-stopping");
+        let (_network, mut member) = claimed_member("tools-while-stopping");
 
         member.terminate();
         member.wait_for_event(DEPARTURE_HANDED_OVER_EVENT, STEP_WAIT);
