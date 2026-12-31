@@ -165,7 +165,7 @@ impl RemovedHosts {
         left
     }
 
-    /// Refuses the network that is left no host where one of those it had is a removed one, the one rule for every writer of its file.
+    /// Refuses the network that is left no host where one of those it had is a removed one, the one rule for whatever merges hosts into its file or joins.
     ///
     /// # Errors
     /// Returns `NoHostLeft` for such a network.
@@ -218,23 +218,24 @@ impl RemovedHosts {
                 source,
             })?;
         let is_written = write_network_file();
-        if !matches!(is_written, Ok(true)) {
-            self.put_back(filesystem)?;
+        if matches!(is_written, Ok(true)) {
+            return is_written;
         }
-        is_written
+        match self.put_back(filesystem) {
+            Ok(()) => is_written,
+            Err(source) => Err(NetworkFileError::ListNotPutBack {
+                unwritten: is_written.err().map(Box::new),
+                list: self.list.clone(),
+                source,
+            }),
+        }
     }
 
     /// Has the list stand as it was read, or not at all where none stood.
-    fn put_back(&self, filesystem: &impl NetworkFilesystem) -> Result<(), NetworkFileError> {
-        self.text_before
-            .as_ref()
-            .map_or_else(
-                || filesystem.remove_file(&self.list),
-                |text| filesystem.replace_owner_only_file(&self.list, text),
-            )
-            .map_err(|source| NetworkFileError::ListNotPutBack {
-                list: self.list.clone(),
-                source,
-            })
+    fn put_back(&self, filesystem: &impl NetworkFilesystem) -> io::Result<()> {
+        self.text_before.as_ref().map_or_else(
+            || filesystem.remove_file(&self.list),
+            |text| filesystem.replace_owner_only_file(&self.list, text),
+        )
     }
 }

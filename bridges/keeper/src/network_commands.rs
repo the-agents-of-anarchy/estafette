@@ -11,6 +11,7 @@ use estafette::cli::guide::{GUIDE_ADDRESS, as_the_guide_shows};
 use estafette::cli::handed_invitation::{
     InvitationUnusable, OR_AN_INVITATION_OF_THIS_VERSION, configuration_of_invitation,
     configured_host, host_public_key, invited_network, prepare_host_command,
+    show_invitation_command,
 };
 use estafette::cli::host_setup::needing_the_network_too;
 use estafette::cli::infra::RelayDomain;
@@ -31,7 +32,7 @@ use estafette::keys::{
     KeyError, generate_secret_key, parse_network_secret, parse_public_key, parse_secret_key,
     render_public_key, render_secret_key,
 };
-use estafette::program::{KEEPER, join_network_command};
+use estafette::program::join_network_command;
 use estafette::wire::{self, HostAddr, Invitation, Version};
 use estafette_private_entry::{
     LeftBehind, OWNER_ONLY_FILE_MODE, write_atomically, write_new_file_atomically,
@@ -143,7 +144,10 @@ fn parse_invitation_to_join_by(text: &str) -> Result<Invitation, String> {
 
 /// What the help says of the invitation that `network join` takes.
 fn invitation_to_join_by_help() -> String {
-    format!("The line that `{KEEPER} network show-invitation` prints")
+    format!(
+        "The line that {} prints",
+        show_invitation_command("<network>")
+    )
 }
 
 /// The network commands of the operator command line.

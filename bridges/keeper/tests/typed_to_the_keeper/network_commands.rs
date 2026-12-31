@@ -1418,11 +1418,15 @@ fn words_that_no_command_takes_are_told_by_their_place_and_nothing_is_made() {
         ),
         (
             &["remove-host", "local", &"5".repeat(65)],
-            format!("invalid value {NOT_SHOWN} for '<DOMAIN>': is no whole id: a host's id is {ID_IN_THE_FILE}"),
+            format!("invalid value {NOT_SHOWN} for '<DOMAIN>': is no host's id: compare it with {ID_IN_THE_FILE}"),
+        ),
+        (
+            &["remove-host", "local", &hexadecimal(&NO_PUBLIC_KEY)],
+            format!("invalid value {NOT_SHOWN} for '<DOMAIN>': is no host's id: compare it with {ID_IN_THE_FILE}"),
         ),
         (
             &["remove-host", "local", &"b".repeat(63)],
-            format!("invalid value {NOT_SHOWN} for '<DOMAIN>': is no whole id: a host's id is {ID_IN_THE_FILE}"),
+            format!("invalid value {NOT_SHOWN} for '<DOMAIN>': is no host's id: compare it with {ID_IN_THE_FILE}"),
         ),
         (
             &["found"],

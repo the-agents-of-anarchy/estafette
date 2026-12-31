@@ -41,7 +41,7 @@ Usage: estafette-keeper network join <INVITATION>
 
 Arguments:
   <INVITATION>
-          The line that `estafette-keeper network show-invitation` prints
+          The line that `estafette-keeper network show-invitation <network>` prints
 
 Options:
   -h, --help

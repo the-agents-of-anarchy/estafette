@@ -96,7 +96,7 @@ fn home_without_the_cellar() -> (Home, Network) {
 }
 
 #[test]
-fn a_host_taken_out_stays_out_at_its_address_whatever_a_session_hands_over_and_comes_back_at_another()
+fn a_host_taken_out_stays_out_at_its_domain_whatever_a_session_hands_over_and_comes_back_at_another()
  {
     let garden = HostKept::of(3, "garden");
     let heard_since = |relay| HostKept {
@@ -176,12 +176,23 @@ fn a_host_is_taken_out_by_whatever_domain_its_address_has_and_its_list_is_read_a
     }
 }
 
+/// The entry of a host in the garden that a session learned and that nobody has heard for more than 30 days.
+fn unheard_garden() -> String {
+    HostKept::of(3, "garden").entry() + "heard = 1\n"
+}
+
 #[test]
 fn a_list_that_leaves_a_network_no_host_keeps_what_a_session_hands_over_out_of_every_file() {
-    let refused = "every host that is known of network local was taken out here, so nothing was written. Add another with `estafette-keeper network add-host local '<host address line>'` or, where local.toml is gone, join by an invitation that names another; then start this session again. To reach one of these again, move <home>/.config/estafette/networks/local.removed-hosts to another place\n";
+    let refused = "without the hosts that were taken out here, network local has none left, so nothing was written. Add another with `estafette-keeper network add-host local '<host address line>'` or, where local.toml is gone, join by an invitation that names another; then start this session again. To reach one that was taken out again, move <home>/.config/estafette/networks/local.removed-hosts to another place\n";
     let (home, network) = home_without_the_cellar();
     let of_the_removed_alone = network.text(&[HostKept::of(1, "cellar")]);
-    for standing in [Some(&of_the_removed_alone), None] {
+    let beside_one_unheard = network.text(&[HostKept::of(1, "cellar")]) + &unheard_garden();
+    for (standing, handed) in [
+        (Some(&of_the_removed_alone), &of_the_removed_alone),
+        (None, &of_the_removed_alone),
+        (Some(&beside_one_unheard), &beside_one_unheard),
+        (None, &beside_one_unheard),
+    ] {
         let file = home.network_file("local");
         match standing {
             Some(text) => fs::write(file, text).unwrap(),
@@ -189,9 +200,9 @@ fn a_list_that_leaves_a_network_no_host_keeps_what_a_session_hands_over_out_of_e
         }
         let stood = Stood::in_home(&home);
 
-        let ended = keeping(&home, &of_the_removed_alone);
+        let ended = keeping(&home, handed);
 
-        let handed = [(home.root.join("handed"), of_the_removed_alone.clone())];
+        let handed = [(home.root.join("handed"), handed.clone())];
         assert_eq!(home.without_its_path(&told(&ended)), refused);
         assert_eq!(ended.status.code(), Some(REFUSED));
         fs::set_permissions(
@@ -225,8 +236,8 @@ fn a_command_beside_a_program_that_holds_the_networks_file_leaves_the_list_as_it
 }
 
 #[test]
-fn an_older_word_of_a_host_at_the_address_it_was_taken_out_at_does_not_displace_it_from_its_new_one()
- {
+fn an_older_word_of_a_host_at_the_domain_it_was_taken_out_at_does_not_displace_it_from_its_new_one()
+{
     let (home, network) = home_without_the_cellar();
     home.add_host(1, "shed");
     let heard_before = HostKept {
@@ -340,9 +351,14 @@ fn a_host_that_is_added_again_by_its_line_is_off_the_list_and_stays() {
 #[test]
 fn a_host_that_is_not_named_or_is_the_only_one_is_refused_and_every_file_stays() {
     let id = |seed| HostKept::of(seed, "any").id;
-    let only = "that is the only host of network local, and without one its sessions meet on this machine alone, so it was not taken out. Add another first: with `estafette-keeper network add-host local '<host address line>'`, the line that a running host printed at its start, or with `estafette-keeper network prepare-host local '<domain>'`, which makes a new one";
+    let only = "without that host network local has none left that was added by hand or heard in the last 30 days, and its sessions would meet on this machine alone, so it was not taken out. Add another first: with `estafette-keeper network add-host local '<host address line>'`, the line that a running host printed at its start, or with `estafette-keeper network prepare-host local '<domain>'`, which makes a new one";
     let (two_hosts, _network) = home_with_two_hosts();
+    let beside_one_unheard = Standing::LocalWithAHost.home();
+    let file = beside_one_unheard.network_file("local");
+    let text = fs::read_to_string(&file).unwrap() + &unheard_garden();
+    fs::write(file, text).unwrap();
     for (home, named, line) in [
+        (&beside_one_unheard, "cellar.example", only),
         (
             &two_hosts,
             "attic.example",
@@ -387,7 +403,7 @@ fn a_host_is_the_only_one_where_every_other_was_taken_out_and_an_older_keeper_wr
     let refused = home.typed(&["remove-host", "local", "garden.example"]);
 
     assert_eq!(refused.status.code(), Some(NOT_DONE));
-    assert!(told(&refused).starts_with("that is the only host of network local, "));
+    assert!(told(&refused).starts_with("without that host network local has none left "));
     stood.assert_grown_by(&home, NewDirectories::NoDirectory, &[], "the only one");
 }
 

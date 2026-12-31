@@ -70,6 +70,9 @@ impl BlockingClock for ThreadClock {
 /// What is said of a network's file whose lock another program holds.
 pub const HELD_BY_ANOTHER: &str = "another program holds the file";
 
+/// What is said of a network's file in whose place another came right before it was written.
+const REPLACED_MEANWHILE: &str = "another program replaced the network's file meanwhile";
+
 /// How long a command waits in all for a network's file whose lock another program holds.
 pub const COMMAND_LOCK_WAIT: Duration = Duration::from_millis(1000);
 
@@ -405,6 +408,8 @@ pub enum NetworkFileError {
     },
     /// The list of the hosts taken out holds a change that the network's file does not.
     ListNotPutBack {
+        /// Why the network's file was not written, none where another program replaced it meanwhile.
+        unwritten: Option<Box<Self>>,
         list: PathBuf,
         source: io::Error,
     },
@@ -507,17 +512,27 @@ impl fmt::Display for NetworkFileError {
             ),
             Self::NoHostLeft { network, list } => write!(
                 formatter,
-                "every host that is known of network {} was taken out here, so nothing was written. Add another with `{}` or, where {} is gone, join by an invitation that names another; then start this session again. To reach one of these again, move {} to another place",
+                "without the hosts that were taken out here, network {} has none left, so nothing was written. Add another with `{}` or, where {} is gone, join by an invitation that names another; then start this session again. To reach one that was taken out again, move {} to another place",
                 network.as_str(),
                 add_host_command(network),
                 network_config_file_name(network),
                 list.display()
             ),
-            Self::ListNotPutBack { list, source } => write!(
-                formatter,
-                "the network's file could not be written, and {}, which has the change already, could not be put back as it stood: {source}. Run this again",
-                list.display()
-            ),
+            Self::ListNotPutBack {
+                unwritten,
+                list,
+                source,
+            } => {
+                match unwritten {
+                    Some(refusal) => write!(formatter, "{refusal}")?,
+                    None => formatter.write_str(REPLACED_MEANWHILE)?,
+                }
+                write!(
+                    formatter,
+                    "; and {}, which has the change already, could not be put back as it stood: {source}. Run this again",
+                    list.display()
+                )
+            }
             Self::Read { path, source } if source.kind() == io::ErrorKind::NotFound => {
                 write_no_network_here(
                     formatter,

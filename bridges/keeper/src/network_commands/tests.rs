@@ -1574,7 +1574,7 @@ fn a_host_is_given_up_3_the_list_is_written_first_and_put_back_where_the_network
     }
 }
 
-/// Decision 3 of spec/a-host-is-given-up.md: a list that cannot be put back once the network's file was not written is told by its path, and the same command mends both.
+/// Decision 3 of spec/a-host-is-given-up.md: a list that cannot be put back once the network's file was not written is told with both causes, and the same command mends both.
 #[test]
 fn a_host_is_given_up_3_a_list_that_cannot_be_put_back_is_told_and_the_command_typed_again_ends_well()
  {
@@ -1605,11 +1605,53 @@ fn a_host_is_given_up_3_a_list_that_cannot_be_put_back_is_told_and_the_command_t
     assert_eq!(
         refusal,
         format!(
-            "the network's file could not be written, and {}, which has the change already, could not be put back as it stood: Permission denied (os error 13). Run this again",
+            "{}: Permission denied (os error 13); and {}, which has the change already, could not be put back as it stood: Permission denied (os error 13). Run this again",
+            machine.config_file(NETWORK).display(),
             networks.join(format!("{NETWORK}.removed-hosts")).display()
         )
     );
     assert_eq!(network_in(&machine.config_file(NETWORK)).hosts.len(), 1);
+}
+
+/// Decision 3 of spec/a-host-is-given-up.md: a list that cannot be put back where another file took the place of the network's is told with that.
+#[test]
+fn a_host_is_given_up_3_a_list_that_cannot_be_put_back_beside_a_replaced_file_is_told_with_that() {
+    let machine = Machine::fresh("list-beside-a-replaced-file");
+    type_to_the_keeper(&machine, &["create", NETWORK]);
+    let gone = host_line(&host_address(MOVED_HOST_SEED, "https://cellar.example/"));
+    let stays = host_line(&host_address(OTHER_HOST_SEED, "https://garden.example/"));
+    for line in [&gone, &stays] {
+        type_to_the_keeper(&machine, &["add-host", NETWORK, line]);
+    }
+    type_to_the_keeper(&machine, &["remove-host", NETWORK, "cellar.example"]);
+    let config_file = machine.config_file(NETWORK);
+    let list = config_file.with_extension("removed-hosts");
+    let standing = fs::read_to_string(&config_file).unwrap();
+    let take_both_places = |path: &Path| {
+        put_a_new_file(path, &standing);
+        fs::remove_file(&list).unwrap();
+        fs::create_dir(&list).unwrap();
+    };
+    let disk = WatchedDisk {
+        before_each_replace: &take_both_places,
+        ..WatchedDisk::acting(&|_config_file| {})
+    };
+
+    let refusal = run_typed_through(
+        &machine,
+        &disk,
+        &["add-host", NETWORK, &gone],
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        refusal,
+        format!(
+            "another program replaced the network's file meanwhile; and {}, which has the change already, could not be put back as it stood: Is a directory (os error 21). Run this again",
+            list.display()
+        )
+    );
 }
 
 /// A result that is refused, the network's file having been moved away first, as an operator may while a command runs.

@@ -640,7 +640,7 @@ The network's file on each machine goes on naming the host, and so does every in
    estafette-keeper network remove-host local relay.example.com
    ```
 
-   Where it says that this is the only host, that machine does not know the new one yet: add it with `estafette-keeper network add-host local 'estafette-host-1:...'`, and run the command again. On the new host's server, `journalctl -u estafette-host` shows its address line, or `docker logs estafette-host` for a container. Where it says that several hosts stand at the domain, as after a host whose key was made anew, it names the id of each and tells which one answers: type the id of the one that is gone in place of the domain.
+   Where it says that no other host is left, that machine does not know the new one yet: add it with `estafette-keeper network add-host local 'estafette-host-1:...'`, and run the command again. On the new host's server, `journalctl -u estafette-host` shows its address line, or `docker logs estafette-host` for a container. Where it says that several hosts stand at the domain, as after a host whose key was made anew, it names the id of each and tells which one answers: type the id of the one that is gone in place of the domain.
 2. Print a new invitation, and put it wherever an old one is in use, as in a container's `ESTAFETTE_INVITATION`, because the old ones name the dead host.
 3. Start every session again, wherever it runs, and every other host of the network. Until then, each goes on asking for the dead host.
 4. Give back the domain and the server's address last. Whoever has them next sees who still asks for the host.

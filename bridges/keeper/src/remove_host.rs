@@ -8,9 +8,8 @@ use std::path::Path;
 use estafette::cli::handed_invitation::{prepare_host_command, show_invitation_command};
 use estafette::cli::lines::add_host_command;
 use estafette::config::{NetworkConfig, host_relay_url};
-use estafette::crypto::KEY_LEN;
 use estafette::handle::Handle;
-use estafette::keys::{parse_public_key, render_key_bytes};
+use estafette::keys::{HEX_CHARS_PER_KEY, parse_public_key, render_key_bytes};
 use estafette::program::network_command;
 use estafette::wire::WirePublicKey;
 use iroh::{EndpointAddr, TransportAddr};
@@ -22,17 +21,15 @@ use crate::network_commands::{
     Failure, NetworkFilesystem, load_configured_network, relay_of_no_use,
 };
 use crate::network_file::{
-    COMMAND_LOCK_WAIT, NetworkFileError, StoredKey, UnixSeconds, key_of_no_use, public_key_of_host,
-    rewrite,
+    COMMAND_LOCK_WAIT, LEARNED_HOST_EXPIRY_DAYS, NetworkFileError, StoredKey, UnixSeconds,
+    key_of_no_use, public_key_of_host, rewrite,
 };
 use crate::removed_hosts::{HostAtADomain, HostDomain, RemovedHosts};
 
 /// What stands between two hosts that a sentence names.
 const ITEM_SEPARATOR: &str = ", ";
 /// How many hexadecimal digits a text of nothing else has at least where it is meant as an id and as no domain: half of an id's.
-const DIGITS_OF_A_CUT_ID: usize = KEY_LEN;
-/// What the id of a host is, for a person who looks for it.
-const ID_IN_THE_FILE: &str = "the 64 hexadecimal digits that stand as `id` in the network's file";
+const DIGITS_OF_A_CUT_ID: usize = HEX_CHARS_PER_KEY / 2;
 
 pub const REMOVE_HOST_ABOUT: &str = "Take a host that is gone for good out of a network";
 pub const REMOVE_HOST_LONG_ABOUT: &str = "Take a host that is gone for good out of a network configured here.\n\nReads: the network configuration file and the list of the hosts taken out; where several hosts stand at the domain, it asks each whether it answers now.\nProduces: the list `<network>.removed-hosts` beside the configuration file, readable by you alone, with the host's id and domain, and the configuration file rewritten without the host. The host stays out at that domain, whatever a session or an invitation says of it, until `network add-host` adds it again; at another domain it comes back by its own word. On stderr stands what the command does not reach: the sessions and the hosts of this network that run now, and the invitations printed before.\nRefuses: a network with no configuration file here; a domain that no host of the network has; a domain that several hosts have, naming the id of each; the only host of a network; a list of the hosts taken out that cannot be read.";
@@ -63,22 +60,32 @@ impl fmt::Display for HostNamed {
     }
 }
 
+/// What the id of a host is, for a person who looks for it.
+fn id_in_the_file() -> String {
+    format!("the {HEX_CHARS_PER_KEY} hexadecimal digits that stand as `id` in the network's file")
+}
+
 /// Why a text names no host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoHostNamed {
-    NoWholeId,
+    NoIdOfAHost,
     NeitherDomainNorId,
 }
 
 impl fmt::Display for NoHostNamed {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoWholeId => {
-                write!(formatter, "is no whole id: a host's id is {ID_IN_THE_FILE}")
+            Self::NoIdOfAHost => {
+                write!(
+                    formatter,
+                    "is no host's id: compare it with {}",
+                    id_in_the_file()
+                )
             }
             Self::NeitherDomainNorId => write!(
                 formatter,
-                "must be the domain of a host, such as `relay.example.com`, or a host's id, {ID_IN_THE_FILE}"
+                "must be the domain of a host, such as `relay.example.com`, or a host's id, {}",
+                id_in_the_file()
             ),
         }
     }
@@ -94,7 +101,7 @@ pub fn parse_host_named(text: &str) -> Result<HostNamed, NoHostNamed> {
     let is_meant_as_an_id = text.len() >= DIGITS_OF_A_CUT_ID
         && text.chars().all(|character| character.is_ascii_hexdigit());
     if is_meant_as_an_id {
-        return Err(NoHostNamed::NoWholeId);
+        return Err(NoHostNamed::NoIdOfAHost);
     }
     HostDomain::of_text(text)
         .map(HostNamed::AtDomain)
@@ -164,7 +171,7 @@ impl fmt::Display for HostNotRemoved {
             }
             Self::TheOnlyOne { network } => write!(
                 formatter,
-                "that is the only host of network {name}, and without one its sessions meet on this machine alone, so it was not taken out. Add another first: with `{}`, the line that a running host printed at its start, or with {}, which makes a new one",
+                "without that host network {name} has none left that was added by hand or heard in the last {LEARNED_HOST_EXPIRY_DAYS} days, and its sessions would meet on this machine alone, so it was not taken out. Add another first: with `{}`, the line that a running host printed at its start, or with {}, which makes a new one",
                 add_host_command(network),
                 prepare_host_command(network.as_str()),
                 name = network.as_str()
