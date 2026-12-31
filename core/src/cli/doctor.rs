@@ -5,6 +5,7 @@ use std::io::Write;
 use iroh::{PublicKey, RelayUrl};
 
 use crate::cli::checks::{DoctorError, ITEM_SEPARATOR, NamedCheck, Report, Verdict};
+use crate::cli::handed_invitation::show_invitation_command;
 use crate::cli::keeper::{
     HandedBy, InvitedBesideTheKept, NetworkHandedOver, NoNetworkHandedOver, which_network,
 };
@@ -261,7 +262,7 @@ fn what_a_silent_host_asks_for() -> String {
     format!(
         "the network works through the others. If the reason names a fault that can be mended, such as one of a certificate, mend it. If the host is away for a while, do nothing. If it is gone for good, take it out with {} on each machine that keeps the network, then give whoever was handed an invitation a new one, which {} prints",
         network_command("remove-host '<network>' '<domain>'"),
-        network_command("show-invitation '<network>'")
+        show_invitation_command("'<network>'")
     )
 }
 
