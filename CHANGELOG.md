@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.7.1 - 2026-12-31
+## 0.7.1
 
-At the upgrade: [update the programs and the plugin or the extension](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) together, on every machine, then start each running session again, all of it before you take a host out; nothing that you type has changed.
+At the upgrade: [update the programs and the plugin or the extension](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) together, on every machine, then start each running session again, all of it before you take a host out; nothing that you type has changed. Between members nothing has moved, so a session of 0.7.0 and one of 0.7.1 talk with each other while you update.
 
 ### Added
 
