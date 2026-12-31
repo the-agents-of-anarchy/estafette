@@ -48,8 +48,9 @@ export interface Left {
   readonly messages: readonly PeerMessage[];
 }
 
-/** What a session starts with: what was left to it, with the member it goes on as, and whether it had a name, which it may not go on under here. */
+/** What a session starts with: what was left to it, with the member it goes on as, the variables that lead its server into that member's network, and whether it had a name, which it may not go on under here. */
 export interface Start extends Left {
+  readonly variables: Readonly<Record<string, string>>;
   readonly hadAName: boolean;
 }
 
@@ -92,7 +93,8 @@ export class KeptMember {
     this.#ledAway = member === undefined && kept?.keyMark === this.#handed.keyMark ? kept : undefined;
     this.#cardAsked = member?.card === undefined ? undefined : { path: member.card, hadJoined: false };
     this.#isInANetwork = member !== undefined;
-    return { member, hadAName: kept !== undefined, messages: left?.messages ?? [] };
+    this.#serverStartedWith = variablesInto({ network: member?.network }, this.#handed);
+    return { member, variables: this.#serverStartedWith, hadAName: kept !== undefined, messages: left?.messages ?? [] };
   }
 
   /** Gives the name of the conversation that is kept from the session, and by what, or nothing, as once the conversation has joined under another name. */
@@ -112,16 +114,6 @@ export class KeptMember {
   /** Whether the session is in a network by the last that was heard: that its server was started under its name, what that server said, or a call of `join` that was answered. */
   get isInANetwork(): boolean {
     return this.#isInANetwork;
-  }
-
-  /** Gives the variables that lead a member's server back into the network it joined in, where the person's environment names none. */
-  variablesInto(member: Member | undefined): Record<string, string> {
-    return member === undefined ? {} : variablesInto(member, this.#handed);
-  }
-
-  /** Keeps what the session's server is started with to lead it to a network. */
-  noteServerStart(variables: Readonly<Record<string, string>>): void {
-    this.#serverStartedWith = variables;
   }
 
   /** Gives the variables that lead a program of the session into the network of its server's last line, where the person's environment names none, or, where that line names none, those that the server was started with, and none before a line. */

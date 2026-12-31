@@ -63,15 +63,13 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string, found: Keepe
   if ("fault" in found) tellAtEachStart(pi, found.fault);
   pi.on("session_start", (_, context) => {
     if (session !== undefined) return;
-    const { member, hadAName, messages } = keptMember.take(context.sessionManager);
+    const { member, variables, hadAName, messages } = keptMember.take(context.sessionManager);
     const mark = machine.newSessionMark();
     if ("keeper" in found) {
       const keeper = found.keeper === undefined ? [] : ["--keeper", found.keeper];
       const args = ["mcp", ...keeper, ...optionsOf(member)];
-      const variables = keptMember.variablesInto(member);
       const env = { [SESSION_MARK_VARIABLE]: mark, ...variables };
       pi.registerMcpServer(SERVER_NAME, { command: program, args, env, exposure: "direct" });
-      keptMember.noteServerStart(variables);
     }
     const isServed = () => "fault" in found || hasSendTool(pi);
     session = new Session(pi, context, machine, keptMember, { mark, hadAName, isServed }, "keeper" in found);
