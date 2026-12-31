@@ -10,9 +10,10 @@ use serde_json::{Value, json};
 use super::{
     AN_INVITATION, ANOTHERS_NAME, BRIDGE_PROGRAM, Beside, CLEARED_SESSION, DIGEST_OF_AN_INVITATION,
     DIGEST_OF_THE_MEMBER_KEY, ESTAFETTE_PROGRAM, ESTAFETTE_THAT_TELLS_ITS_NETWORK,
-    INVITATION_VARIABLE, JOIN_TOOL, NEW_SESSION, OTHER_SESSION, OWN_NAME, PluginMachine,
-    REFUSAL_OF_A_NAME, SAID_BY_A_WAITING_SERVER, SESSION, SESSION_START, SHIPPED_PLUGIN_HOOKS,
-    SHOWN_AND_ANSWERED, TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES, TOLD_THAT_THE_CONVERSATION_GOES_ON,
+    INVITATION_VARIABLE, JOIN_TOOL, NETWORKS_OF_INVITATIONS_FILE, NEW_SESSION, OTHER_SESSION,
+    OWN_NAME, PluginMachine, REFUSAL_OF_A_NAME, REFUSED_SINCE_TWO_ARE_NAMED,
+    SAID_BY_A_WAITING_SERVER, SESSION, SESSION_START, SHIPPED_PLUGIN_HOOKS, SHOWN_AND_ANSWERED,
+    TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES, TOLD_THAT_THE_CONVERSATION_GOES_ON,
     TOLD_WHAT_A_COMPACTION_LOST, TOOL_SUCCEEDED, Variable, fields_of_an_answered_join,
     install_program, member_key, said_by_a_member, said_by_a_refused_server,
     said_by_a_server_that_asks_for, shipped_hooks, told_by, told_of_a_conversation_of_another_key,
@@ -30,6 +31,8 @@ const STAYS: &str = "stays";
 
 const TEAM: &str = "team";
 const WORK: &str = "work";
+/// The network of the invitation X where the page knows it by no name.
+const INVITED: &str = "invited";
 const ANOTHER_INVITATION: &str = "estafette-invitation-1:pxgyqmzkvj";
 /// The SHA-256 of `ANOTHER_INVITATION`, as another program than the plugin's made it.
 const DIGEST_OF_ANOTHER_INVITATION: &str =
@@ -95,8 +98,10 @@ column! {
         NamesWork = "work",
         Invites = "X",
         InvitesElsewhere = "Y",
-        NamesTeamAndInvites = "team by Y",
-        NamesWorkAndInvites = "work by Y",
+        NamesTeamAndInvites = "team by X",
+        NamesTeamAndInvitesElsewhere = "team by Y",
+        NamesWorkAndInvites = "work by X",
+        NamesWorkAndInvitesElsewhere = "work by Y",
     }
 }
 
@@ -196,6 +201,40 @@ impl Kept {
         }
     }
 
+    /// Where the invitation X leads: to the network of the name that is kept by it, else to the one that the person names beside it, else to one that no other text names.
+    const fn network_of_the_invitation_x(self, person: Person) -> &'static str {
+        match self {
+            Self::AName {
+                held: Held::NameInTeamByAnInvitation,
+                ..
+            } => TEAM,
+            Self::Nothing
+            | Self::AName {
+                held: Held::Name | Held::NameInTeam | Held::NameByAnInvitation,
+                ..
+            } => match person {
+                Person::NamesTeamAndInvites => TEAM,
+                Person::NamesWorkAndInvites => WORK,
+                Person::SaysNothing
+                | Person::NamesTeam
+                | Person::NamesWork
+                | Person::Invites
+                | Person::InvitesElsewhere
+                | Person::NamesTeamAndInvitesElsewhere
+                | Person::NamesWorkAndInvitesElsewhere => INVITED,
+            },
+        }
+    }
+
+    /// The network to which the way back leads that a member is told whom the person leads elsewhere.
+    const fn network_of_the_way_back(self) -> &'static str {
+        if self.names_the_network() {
+            TEAM
+        } else {
+            INVITED
+        }
+    }
+
     const fn names_the_network(self) -> bool {
         match self {
             Self::AName {
@@ -214,17 +253,56 @@ impl Kept {
 impl Person {
     const fn network_named(self) -> Option<&'static str> {
         match self {
-            Self::NamesTeam | Self::NamesTeamAndInvites => Some(TEAM),
-            Self::NamesWork | Self::NamesWorkAndInvites => Some(WORK),
+            Self::NamesTeam | Self::NamesTeamAndInvites | Self::NamesTeamAndInvitesElsewhere => {
+                Some(TEAM)
+            }
+            Self::NamesWork | Self::NamesWorkAndInvites | Self::NamesWorkAndInvitesElsewhere => {
+                Some(WORK)
+            }
             Self::SaysNothing | Self::Invites | Self::InvitesElsewhere => None,
+        }
+    }
+
+    /// The network that the person names where no invitation stands beside it.
+    fn network_named_alone(self) -> Option<&'static str> {
+        self.network_named().filter(|_| self.invitation().is_none())
+    }
+
+    /// Where the invitation Y leads: to the network that the person names beside it, else to another than the kept one.
+    fn network_of_the_invitation_y(self) -> &'static str {
+        self.network_named().unwrap_or(WORK)
+    }
+
+    /// The network of the invitation that the person's environment holds.
+    fn network_of_the_invitation(self, kept: Kept) -> Option<&'static str> {
+        match self {
+            Self::Invites | Self::NamesTeamAndInvites | Self::NamesWorkAndInvites => {
+                Some(kept.network_of_the_invitation_x(self))
+            }
+            Self::InvitesElsewhere
+            | Self::NamesTeamAndInvitesElsewhere
+            | Self::NamesWorkAndInvitesElsewhere => Some(self.network_of_the_invitation_y()),
+            Self::SaysNothing | Self::NamesTeam | Self::NamesWork => None,
+        }
+    }
+
+    /// The one network that the person's environment names by a variable or an invitation or both, none where it names none, and refused as by a server where it names two.
+    fn network_to_serve(self, kept: Kept) -> Result<Option<&'static str>, &'static str> {
+        match (self.network_named(), self.network_of_the_invitation(kept)) {
+            (Some(named), Some(invited)) if named != invited => Err(REFUSED_SINCE_TWO_ARE_NAMED),
+            (named, invited) => Ok(named.or(invited)),
         }
     }
 
     /// The invitation that the person's environment holds, with its digest.
     const fn invitation(self) -> Option<(&'static str, &'static str)> {
         match self {
-            Self::Invites => Some((AN_INVITATION, DIGEST_OF_AN_INVITATION)),
-            Self::InvitesElsewhere | Self::NamesTeamAndInvites | Self::NamesWorkAndInvites => {
+            Self::Invites | Self::NamesTeamAndInvites | Self::NamesWorkAndInvites => {
+                Some((AN_INVITATION, DIGEST_OF_AN_INVITATION))
+            }
+            Self::InvitesElsewhere
+            | Self::NamesTeamAndInvitesElsewhere
+            | Self::NamesWorkAndInvitesElsewhere => {
                 Some((ANOTHER_INVITATION, DIGEST_OF_ANOTHER_INVITATION))
             }
             Self::SaysNothing | Self::NamesTeam | Self::NamesWork => None,
@@ -351,13 +429,20 @@ impl Standing {
         &STANDINGS[&(kept.name(), person.name())]
     }
 
-    /// Each network that a server can name as it says so, those that the page rules out among them, and none where it may not have asked for one yet.
+    /// Whether a server of the session can be in a network, which one that refuses both the network and the invitation that the person names is not.
+    const fn can_be_in_a_network(&self) -> bool {
+        !self.networks_of_its_own.is_empty()
+    }
+
+    /// Each network that a server can name as it says so, those that the page rules out among them, and none where it may not have asked for one yet or is refused every one.
     fn networks_said(&self, server: Server, says: Says) -> Vec<Network> {
         let known = self.networks_of(server);
-        match says {
-            Says::Mute => vec![Network::Unsaid],
-            Says::WaitsAgain | Says::JoinedAsAnna | Says::JoinedAsBen => known.to_vec(),
-            Says::Waits | Says::Asks | Says::Refused => Network::ALL
+        match (says, server) {
+            (Says::Mute, _) => vec![Network::Unsaid],
+            (Says::WaitsAgain | Says::JoinedAsAnna | Says::JoinedAsBen, _)
+            | (Says::Refused, Server::JoinedBeforeTheEntry) => known.to_vec(),
+            (Says::Asks, _) if !self.can_be_in_a_network() => Vec::new(),
+            (Says::Waits | Says::Asks | Says::Refused, _) => Network::ALL
                 .iter()
                 .copied()
                 .filter(|network| *network == Network::Unsaid || known.contains(network))
@@ -393,21 +478,29 @@ fn crossings_of(standing: &str) -> impl Iterator<Item = (Kept, Person)> {
         .filter(move |&(kept, person)| Standing::of(kept, person).name == standing)
 }
 
-/// Every cell of a session of that standing, by every crossing that makes it, those that cannot be among them.
+/// Every cell of a session of that standing, by every crossing that makes it, those that cannot be among them but for an answered `join` where no server can be in a network.
 fn cells_of(standing: &str) -> Vec<Cell> {
     let mut cells = Vec::new();
     for (kept, person) in crossings_of(standing) {
+        let of_the_crossing = Standing::of(kept, person);
         for &server in Server::ALL {
             for &says in Says::ALL {
-                for network in Standing::of(kept, person).networks_said(server, says) {
-                    cells.extend(Moment::ALL.iter().map(|&moment| Cell {
-                        kept,
-                        person,
-                        server,
-                        says,
-                        network,
-                        moment,
-                    }));
+                for network in of_the_crossing.networks_said(server, says) {
+                    cells.extend(
+                        Moment::ALL
+                            .iter()
+                            .filter(|&&moment| {
+                                moment != Moment::Join || of_the_crossing.can_be_in_a_network()
+                            })
+                            .map(|&moment| Cell {
+                                kept,
+                                person,
+                                server,
+                                says,
+                                network,
+                                moment,
+                            }),
+                    );
                 }
             }
         }
@@ -459,7 +552,12 @@ impl Cell {
     fn network_said(self) -> Option<&'static str> {
         match self.network {
             Network::Kept => Some(TEAM),
-            Network::Another => Some(self.person.network_named().unwrap_or(WORK)),
+            Network::Another => Some(
+                self.person
+                    .network_named()
+                    .or_else(|| self.person.network_of_the_invitation(self.kept))
+                    .unwrap_or(WORK),
+            ),
             Network::Unsaid => None,
         }
     }
@@ -654,7 +752,7 @@ impl Cell {
         let unsaid = self
             .standing()
             .network_unsaid
-            .filter(|_| name == OWN_NAME || self.person.network_named().is_some());
+            .filter(|_| name == OWN_NAME || self.person.network_named_alone().is_some());
         self.record_joined_as(name, unsaid)
     }
 
@@ -708,7 +806,7 @@ impl Cell {
                 said_anew
                     .filter(|_| self.an_entry_hears_it_for_the_servers_session())
                     .or(noted)
-                    .map(|name| self.record_joined_as(name, self.person.network_named()))
+                    .map(|name| self.record_joined_as(name, self.person.network_named_alone()))
             }
         }
     }
@@ -763,6 +861,10 @@ impl PluginMachine {
             BRIDGE_PROGRAM,
             BRIDGE_THAT_TELLS_WHAT_THE_SERVER_SAYS,
         )?;
+        machine.knows_the_networks_of(&[
+            (AN_INVITATION, kept.network_of_the_invitation_x(person)),
+            (ANOTHER_INVITATION, person.network_of_the_invitation_y()),
+        ])?;
         machine.persons_variables = person
             .variables()
             .map(|(variable, value)| (variable, value.into()))
@@ -775,6 +877,18 @@ impl PluginMachine {
             machine.keeps_as_the_name_of(SESSION, &record)?;
         }
         Ok(machine)
+    }
+
+    /// Has the server of this machine know which network each invitation leads to.
+    fn knows_the_networks_of(&self, invitations: &[(&str, &str)]) -> io::Result<()> {
+        let lines: Vec<String> = invitations
+            .iter()
+            .map(|(invitation, network)| format!("{invitation} {network}\n"))
+            .collect();
+        fs::write(
+            self.home().join(NETWORKS_OF_INVITATIONS_FILE),
+            lines.concat(),
+        )
     }
 
     fn the_server_says(&self, said: &str) -> io::Result<()> {
@@ -927,8 +1041,12 @@ const OF_A_NEW_KEY_AND_LED: &str = "of a new key and led";
 const BEFORE_THE_WAY_BACK: &str = "ask the user to start Claude Code ";
 
 impl PluginMachine {
-    /// Has the person's environment changed as the sentence asks for, which must be in words that the test can follow.
-    pub(super) fn is_started_as_told(&mut self, told: &str) -> io::Result<()> {
+    /// Has the person's environment changed as the sentence asks for, which must be in words that the test can follow, the invitation it speaks of being the one given.
+    pub(super) fn is_started_as_told(
+        &mut self,
+        told: &str,
+        that_invitation: &str,
+    ) -> io::Result<()> {
         let not_followed = || io::Error::other(format!("no way back to follow: {told}"));
         let (_, way_back) = told
             .rsplit_once(BEFORE_THE_WAY_BACK)
@@ -940,7 +1058,7 @@ impl PluginMachine {
                 (Some("without"), [variable]) => (*variable, None),
                 (Some("with"), [variable, value]) => (*variable, Some(*value)),
                 (Some("with"), []) if step == "with that invitation again" => {
-                    (INVITATION_VARIABLE, Some(AN_INVITATION))
+                    (INVITATION_VARIABLE, Some(that_invitation))
                 }
                 _ => return Err(not_followed()),
             };
@@ -965,31 +1083,32 @@ impl PluginMachine {
     }
 }
 
-/// Every cell of that standing at a compaction, beside a server with no name noted, in which the session is told the way back, whether that server waits or has joined.
-fn cells_told_the_way_back(standing: &str) -> impl Iterator<Item = Cell> {
-    cells_of(standing).into_iter().filter(|cell| {
-        cell.moment == Moment::Compaction
-            && cell.server == Server::Unnamed
-            && matches!(cell.says, Says::Waits | Says::JoinedAsAnna)
-            && cell
-                .told_and_written()
-                .is_some_and(|(told, _)| told.contains("elsewhere") || told.contains("that one"))
-    })
+/// Every cell of that standing at a compaction, beside a server with no name noted that says so, in which the session is told the way back, and at least one.
+fn cells_told_the_way_back(standing: &str, says: &[Says]) -> Vec<Cell> {
+    let cells: Vec<Cell> = cells_of(standing)
+        .into_iter()
+        .filter(|cell| {
+            cell.moment == Moment::Compaction
+                && cell.server == Server::Unnamed
+                && says.contains(&cell.says)
+                && cell.told_and_written().is_some_and(|(told, _)| {
+                    told.contains("elsewhere") || told.contains("that one")
+                })
+        })
+        .collect();
+    assert!(!cells.is_empty(), "nobody {standing} is told a way back");
+    cells
 }
 
 /// Point 8 of the order of 31 December: whoever starts Claude Code as the sentence says has the former member back in its network, whether the server beside the session waited or had joined elsewhere.
 #[test]
 fn the_server_says_as_whom_4a_the_way_back_that_is_told_leads_to_the_former_member() {
-    for cell in cells_told_the_way_back(LED_ELSEWHERE) {
+    for cell in cells_told_the_way_back(LED_ELSEWHERE, &[Says::Waits, Says::JoinedAsAnna]) {
         let (mut machine, told) = PluginMachine::at_the_compaction_of(cell).unwrap();
 
-        machine.is_started_as_told(&told).unwrap();
+        machine.is_started_as_told(&told, AN_INVITATION).unwrap();
 
-        let network = if cell.kept.names_the_network() {
-            TEAM
-        } else {
-            NONE
-        };
+        let network = cell.kept.network_of_the_way_back();
         assert_eq!(
             machine.arguments_of_the_server_of(SESSION).unwrap(),
             format!("mcp --name {OWN_NAME} in {network}\n"),
@@ -1002,16 +1121,12 @@ fn the_server_says_as_whom_4a_the_way_back_that_is_told_leads_to_the_former_memb
 #[test]
 fn the_server_says_as_whom_4a_the_way_back_of_a_new_key_leads_to_the_network_and_to_the_word_on_the_key()
  {
-    for cell in cells_told_the_way_back(OF_A_NEW_KEY_AND_LED) {
+    for cell in cells_told_the_way_back(OF_A_NEW_KEY_AND_LED, &[Says::Waits]) {
         let (mut machine, told) = PluginMachine::at_the_compaction_of(cell).unwrap();
 
-        machine.is_started_as_told(&told).unwrap();
+        machine.is_started_as_told(&told, AN_INVITATION).unwrap();
 
-        let network = if cell.kept.names_the_network() {
-            TEAM
-        } else {
-            NONE
-        };
+        let network = cell.kept.network_of_the_way_back();
         assert_eq!(
             machine.arguments_of_the_server_of(SESSION).unwrap(),
             format!("mcp in {network}\n"),
@@ -1030,7 +1145,7 @@ fn the_server_says_as_whom_4a_the_way_back_of_a_new_key_leads_to_the_network_and
 #[test]
 fn the_server_says_as_whom_4a_the_way_back_taken_after_a_join_here_leads_to_the_network_and_to_a_join()
  {
-    for cell in cells_told_the_way_back(LED_ELSEWHERE).filter(|cell| cell.says == Says::Waits) {
+    for cell in cells_told_the_way_back(LED_ELSEWHERE, &[Says::Waits]) {
         let (mut machine, told) = PluginMachine::at_the_compaction_of(cell).unwrap();
         let joined_here = Cell {
             says: Says::JoinedAsAnna,
@@ -1042,13 +1157,9 @@ fn the_server_says_as_whom_4a_the_way_back_taken_after_a_join_here_leads_to_the_
             .told_as_a_join_is_answered(SESSION, OWN_NAME)
             .unwrap();
 
-        machine.is_started_as_told(&told).unwrap();
+        machine.is_started_as_told(&told, AN_INVITATION).unwrap();
 
-        let network = if cell.kept.names_the_network() {
-            TEAM
-        } else {
-            NONE
-        };
+        let network = cell.kept.network_of_the_way_back();
         assert_eq!(
             machine.arguments_of_the_server_of(SESSION).unwrap(),
             format!("mcp in {network}\n"),
@@ -1065,7 +1176,7 @@ fn the_server_says_as_whom_4a_the_way_back_taken_after_a_join_here_leads_to_the_
 }
 
 /// The words of a server's start by which the page has it given a member, a network or nobody.
-fn start_of_a_server_given(given: &str, person: Person) -> String {
+fn start_of_a_server_given(given: &str, kept: Kept, person: Person) -> String {
     let (name, handed) = match given.split_once(" in ") {
         Some((name, network)) => (name, Some(network)),
         None => (given, None),
@@ -1075,7 +1186,8 @@ fn start_of_a_server_given(given: &str, person: Person) -> String {
     } else {
         format!(" --name {name}")
     };
-    let network = handed.or_else(|| person.network_named()).unwrap_or(NONE);
+    let network = handed.map_or_else(|| person.network_to_serve(kept), |handed| Ok(Some(handed)));
+    let network = network.map_or_else(|refused| refused, |network| network.unwrap_or(NONE));
     format!("mcp{named} in {network}\n")
 }
 
@@ -1121,7 +1233,7 @@ fn cells_to_walk(standing: &str) -> Vec<Cell> {
 /// How the start of the session's own server departs from the page, where it does.
 fn departure_of_what_is_given(kept: Kept, person: Person) -> io::Result<Option<String>> {
     let given = PluginMachine::of_the_table(kept, person)?.arguments_of_the_server_of(SESSION)?;
-    let by_the_page = start_of_a_server_given(Standing::of(kept, person).given, person);
+    let by_the_page = start_of_a_server_given(Standing::of(kept, person).given, kept, person);
     Ok((given != by_the_page)
         .then(|| format!("{kept:?} {person:?}: given {given:?} and not {by_the_page:?}")))
 }

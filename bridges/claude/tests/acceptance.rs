@@ -9421,12 +9421,24 @@ fn the_server_says_as_whom_4a_the_network_joined_in_goes_with_the_name_unless_th
     }
 }
 
-/// Adds its arguments to a file in the home directory, a line a start, and says there which network the environment names.
+/// The file in the home directory that holds which network each invitation leads to, a line for each.
+const NETWORKS_OF_INVITATIONS_FILE: &str = "networks-of-invitations";
+/// What stands in the place of the network of a server that is told of two.
+const REFUSED_SINCE_TWO_ARE_NAMED: &str = "no network, since two are named";
+/// Adds its arguments to a file in the home directory, a line a start, and says there which network it is in: the one that the environment names, by an invitation where it knows its network, or none where it names two, as the program refuses them.
 const ESTAFETTE_THAT_TELLS_ITS_NETWORK: &str = r#"#!/bin/sh
 [ "$*" != "help mcp" ] || exec printf '      --keeper <PATH>\n          unless `ESTAFETTE_KEY` hands the key\n'
-printf '%s\n' "$* in ${ESTAFETTE_NETWORK-none}" >>"$HOME/estafette-arguments"
+invited=
+[ ! -f "$HOME/networks-of-invitations" ] || while read -r invitation network; do
+  [ "$invitation" != "${ESTAFETTE_INVITATION:-}" ] || invited=$network
+done <"$HOME/networks-of-invitations"
+network=${ESTAFETTE_NETWORK:-${invited:-none}}
+[ "$network" = "${invited:-$network}" ] || network='no network, since two are named'
+printf '%s\n' "$* in $network" >>"$HOME/estafette-arguments"
 "#;
 const TEAM_NETWORK: &str = "team";
+/// What is given for the invitation where the sentence to follow speaks of none.
+const NO_INVITATION: &str = "";
 
 impl PluginMachine {
     /// A machine as `with_the_built_program` gives it, on which ben has a card of the network `local`.
@@ -9892,7 +9904,9 @@ fn the_server_says_as_whom_4a_ben_of_team_does_not_become_ben_of_the_network_tha
         .push((Variable::Network.name(), LOCAL_NETWORK.into()));
 
     let led_elsewhere = machine.taken_up(SESSION).unwrap();
-    machine.is_started_as_told(&led_elsewhere.told).unwrap();
+    machine
+        .is_started_as_told(&led_elsewhere.told, NO_INVITATION)
+        .unwrap();
     let mut started_as_told = machine.server_of(SESSION).unwrap();
     let who_is_here = started_as_told.call(PEERS_TOOL, &json!({})).unwrap();
     let (_, process_id) = machine.noted_server().unwrap();
@@ -9906,6 +9920,48 @@ fn the_server_says_as_whom_4a_ben_of_team_does_not_become_ben_of_the_network_tha
     assert_taken_up_as_nobody(
         &led_elsewhere,
         "This conversation was `ben` in the network `team`, and `ESTAFETTE_NETWORK` leads this Claude Code to the network `local`, where `ben` is another member; call `join` or `send` here only if the user wants you to be that one; else ask the user to start Claude Code with `ESTAFETTE_NETWORK` set to `team` and without `ESTAFETTE_INVITATION`; after a `join` here this conversation stays in the network it joins.",
+    );
+}
+
+/// Decision 4a, with the real programs: a session that came to the network `lab` by an invitation, with that name beside it, on a machine that keeps no file of it, is led back by that invitation and not by the name, which no keeper here knows.
+#[test]
+fn the_server_says_as_whom_4a_a_member_that_came_by_an_invitation_beside_its_network_comes_back_by_it()
+ {
+    let mut machine = PluginMachine::with_the_built_program().unwrap();
+    let cards_of_the_owner = machine.fixture.root.join("cards-of-the-owner");
+    let invitation = invitation_with_a_card_in(&cards_of_the_owner).unwrap();
+    let key = machine.made_key().unwrap();
+    machine.hands_the_key(Some(&key));
+    machine.persons_variables.extend([
+        (Variable::Network.name(), NETWORK.into()),
+        (INVITATION_VARIABLE, invitation.trim_end().into()),
+    ]);
+    machine.joins(SESSION, &json!({"name": BENS_NAME})).unwrap();
+    machine.hands_the_key(Some(&key));
+    machine
+        .persons_variables
+        .push((Variable::Network.name(), LOCAL_NETWORK.into()));
+
+    let led_elsewhere = machine.taken_up(SESSION).unwrap();
+    machine
+        .is_started_as_told(&led_elsewhere.told, invitation.trim_end())
+        .unwrap();
+    let mut started_as_told = machine.server_of(SESSION).unwrap();
+    let who_is_here = started_as_told.call(PEERS_TOOL, &json!({})).unwrap();
+    let of_its_network = started_as_told
+        .call("join", &json!({"name": BENS_NAME}))
+        .unwrap();
+
+    assert_eq!(who_is_here["you"], BENS_NAME, "{who_is_here}");
+    assert!(
+        of_its_network["note"]
+            .to_string()
+            .contains("no host of this network answers"),
+        "{of_its_network}"
+    );
+    assert_taken_up_as_nobody(
+        &led_elsewhere,
+        "This conversation was `ben` in the network of an earlier `ESTAFETTE_INVITATION`, and `ESTAFETTE_NETWORK` leads this Claude Code to the network `local`, where `ben` may be another member; call `join` or `send` here only if the user wants you to be that one; else ask the user to start Claude Code with that invitation again and without `ESTAFETTE_NETWORK`; after a `join` here this conversation stays in the network it joins.",
     );
 }
 

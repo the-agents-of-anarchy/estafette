@@ -384,7 +384,7 @@ the_server_goes_on_with_this_session() {
 
 network_of_the_joined_member() {
   network=$(said_of network "$4")
-  network=${network:-${ESTAFETTE_NETWORK:-}}
+  [ -n "$network" ] || holds_more_than_blanks "${ESTAFETTE_INVITATION:-}" || network=${ESTAFETTE_NETWORK:-}
   [ -n "$network" ] || [ "$(name_in "$2")" != "$3" ] || [ "$(outcome_for_this_session "$1" "$2")" != "$as_the_kept_member" ] || network=$(network_in_record "$2")
   printf '%s' "$network"
 }
