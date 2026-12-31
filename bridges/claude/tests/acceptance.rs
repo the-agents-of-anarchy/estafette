@@ -9976,18 +9976,61 @@ fn the_server_says_as_whom_4a_a_member_that_came_by_an_invitation_beside_its_net
     );
 }
 
+/// What ben of `local` is told where an invitation at hand is all that his server goes by.
+const BEN_OF_LOCAL_IS_LED_BY_AN_INVITATION: &str = "This conversation was `ben` in the network `local`, and the shell of this Claude Code now holds an `ESTAFETTE_INVITATION` that may lead to another network, where `ben` may be another member; call `join` or `send` here only if the user wants you to be that one; else ask the user to start Claude Code with `ESTAFETTE_NETWORK` set to `local` and without `ESTAFETTE_INVITATION`; after a `join` here this conversation stays in the network it joins.";
+
+/// Decision 4a, with the real programs: a server that was started without a keeper goes by its invitation to `lab` as long as it runs, so ben of `local` is told so after a `/clear` though a keeper came meanwhile, and once he joins there nonetheless, no record calls him ben of `local`.
+#[test]
+fn the_server_says_as_whom_4a_ben_of_local_is_not_sent_to_lab_by_a_keeper_that_came_since_the_start()
+ {
+    let mut machine = PluginMachine::with_the_built_program().unwrap();
+    let cards_of_the_owner = machine.fixture.root.join("cards-of-the-owner");
+    let invitation = invitation_with_a_card_in(&cards_of_the_owner).unwrap();
+    let key = machine.made_key().unwrap();
+    machine.hands_the_key(Some(&key));
+    machine
+        .persons_variables
+        .push((Variable::Network.name(), LOCAL_NETWORK.into()));
+    machine.joins(SESSION, &json!({"name": BENS_NAME})).unwrap();
+    let kept = machine.record_of_the_session(SESSION).unwrap();
+    machine
+        .persons_variables
+        .push((INVITATION_VARIABLE, invitation.trim_end().into()));
+    machine.has_no(KEEPER_PROGRAM).unwrap();
+    let mut server = machine.server_of(SESSION).unwrap();
+    install_built_program(&machine.fixture, KEEPER_PROGRAM).unwrap();
+
+    let told = machine
+        .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
+        .unwrap();
+    let kept_after_the_clear = machine.record_of_the_session(CLEARED_SESSION).unwrap();
+    machine
+        .told_as_ben_joins_on(CLEARED_SESSION, &mut server)
+        .unwrap();
+    let joined = machine.record_of_the_session(CLEARED_SESSION).unwrap();
+
+    assert!(
+        kept.contains("\nnetwork-local\n"),
+        "ben joined elsewhere than in {LOCAL_NETWORK}"
+    );
+    assert_eq!(told, one_line(&[BEN_OF_LOCAL_IS_LED_BY_AN_INVITATION]));
+    assert_eq!(kept_after_the_clear, kept);
+    assert!(
+        joined.contains("\ninvitation-") && !joined.contains("\nnetwork-"),
+        "ben joined by the invitation, and his record is {joined}"
+    );
+}
+
 /// Decision 4a, with the real programs, a handed key and an invitation to `lab`: once no keeper can be run any more, ben of `lab` is himself again though `ESTAFETTE_NETWORK` names `local`, and ben of `local` does not become ben of `lab`.
 #[test]
 fn the_server_says_as_whom_4a_without_a_keeper_ben_is_himself_by_his_own_invitation_and_nobody_by_another()
  {
-    let ben_of_local_is_led_to_lab = one_line(&[
-        "This conversation was `ben` in the network `local`, and the shell of this Claude Code now holds an `ESTAFETTE_INVITATION` that may lead to another network, where `ben` may be another member; call `join` or `send` here only if the user wants you to be that one; else ask the user to start Claude Code with `ESTAFETTE_NETWORK` set to `local` and without `ESTAFETTE_INVITATION`; after a `join` here this conversation stays in the network it joins.",
-    ]);
+    let ben_of_local_is_led = one_line(&[BEN_OF_LOCAL_IS_LED_BY_AN_INVITATION]);
     for (joined_in, told, answered) in [
         (NETWORK, "", ("you", BENS_NAME)),
         (
             LOCAL_NETWORK,
-            &*ben_of_local_is_led_to_lab,
+            &*ben_of_local_is_led,
             ("code", NOT_JOINED_CODE),
         ),
     ] {

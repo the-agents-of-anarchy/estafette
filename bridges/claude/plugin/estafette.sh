@@ -23,6 +23,7 @@ beginning_of_an_invitation_mark=invitation-
 beginning_of_the_session_a_server_runs_for=session-
 beginning_of_an_outcome=outcome-
 beginning_of_a_given_card=card-
+beginning_of_whether_a_keeper_was_given=keeper-
 as_nobody=nobody
 as_the_kept_member=as-kept
 kept_by_another_key=of-another-key
@@ -96,8 +97,21 @@ a_keeper_can_be_run_at() {
   [ -f "$1" ] && [ -x "$1" ]
 }
 
-a_keeper_can_be_run_beside_the_program() {
-  a_keeper_can_be_run_at "$(path_of_the_keeper_beside_the_program)"
+keeper_for_a_server_that_starts_now() {
+  keeper=$(path_of_the_keeper_beside_the_program)
+  ! a_keeper_can_be_run_at "$keeper" || printf '%s' "$keeper"
+}
+
+network_named_to_a_server_that_starts_now() {
+  [ -z "$(keeper_for_a_server_that_starts_now)" ] || printf '%s' "${ESTAFETTE_NETWORK:-}"
+}
+
+network_named_to_the_server_in_note() {
+  case $(whether_a_keeper_was_given_in_note "$1") in
+  yes) printf '%s' "${ESTAFETTE_NETWORK:-}" ;;
+  no) ;;
+  *) network_named_to_a_server_that_starts_now ;;
+  esac
 }
 
 holds_more_than_blanks() {
@@ -196,15 +210,15 @@ the_record_is_of_the_key_at_hand() {
 }
 
 the_person_says_which_network_to_serve() {
-  [ -n "${ESTAFETTE_NETWORK:-}" ] || holds_more_than_blanks "${ESTAFETTE_INVITATION:-}"
+  [ -n "$1" ] || holds_more_than_blanks "${ESTAFETTE_INVITATION:-}"
 }
 
 the_person_leaves_the_member_in_its_network() {
   kept_network=$(network_in_record "$1") kept_invitation_mark=$(mark_in_record "$beginning_of_an_invitation_mark" "$1")
-  if [ -z "$kept_network$kept_invitation_mark" ] || { [ -n "$kept_network" ] && ! the_person_says_which_network_to_serve; }; then
+  if [ -z "$kept_network$kept_invitation_mark" ] || { [ -n "$kept_network" ] && ! the_person_says_which_network_to_serve "$2"; }; then
     return 0
-  elif [ -n "$kept_network" ] && [ -n "${ESTAFETTE_NETWORK:-}" ]; then
-    [ "$kept_network" = "$ESTAFETTE_NETWORK" ]
+  elif [ -n "$kept_network" ] && [ -n "$2" ]; then
+    [ "$kept_network" = "$2" ]
   else
     invitation_mark=$(mark_of_the_invitation_at_hand) && [ "$kept_invitation_mark" = "$invitation_mark" ]
   fi
@@ -215,7 +229,7 @@ outcome_for_the_kept_member() {
     printf '%s' "$as_nobody"
   elif ! the_record_is_of_the_key_at_hand "$1"; then
     printf '%s' "$kept_by_another_key"
-  elif ! the_person_leaves_the_member_in_its_network "$1"; then
+  elif ! the_person_leaves_the_member_in_its_network "$1" "$2"; then
     printf '%s' "$led_to_another_network"
   else
     printf '%s' "$as_the_kept_member"
@@ -317,6 +331,10 @@ card_path_in_json_in_note() {
   rest_of_the_later_line_that_begins_with "$beginning_of_a_given_card" "$1"
 }
 
+whether_a_keeper_was_given_in_note() {
+  rest_of_the_later_line_that_begins_with "$beginning_of_whether_a_keeper_was_given" "$1"
+}
+
 what_the_server_says() {
   process=$(process_in_note "$1")
   [ -z "$process" ] || printf '%s' "$end_of_line$(estafette-bridge-claude whose "$process" 2>/dev/null)"
@@ -340,11 +358,11 @@ no_server_is_there_for_claude_code() {
 }
 
 text_of_a_note() {
-  printf '%s' "$1$end_of_line$2$end_of_line$beginning_of_the_session_a_server_runs_for$CLAUDE_CODE_SESSION_ID$end_of_line$beginning_of_an_outcome$3${4:+$end_of_line$beginning_of_a_given_card$4}"
+  printf '%s' "$1$end_of_line$2$end_of_line$beginning_of_the_session_a_server_runs_for$CLAUDE_CODE_SESSION_ID$end_of_line$beginning_of_an_outcome$3${4:+$end_of_line$beginning_of_a_given_card$4}${5:+$end_of_line$beginning_of_whether_a_keeper_was_given$5}"
 }
 
 note_the_server_of_claude_code() {
-  keep_whole_or_not_at_all "$(server_file_of_claude_code "$1")" "$(text_of_a_note "$2" "$3" "$4" "$5")"
+  keep_whole_or_not_at_all "$(server_file_of_claude_code "$1")" "$(text_of_a_note "$2" "$3" "$4" "$5" "$6")"
 }
 
 the_server_runs_for() {
@@ -361,7 +379,7 @@ outcome_for_this_session() {
   if [ -n "$outcome" ] && the_server_runs_for "$1" "$CLAUDE_CODE_SESSION_ID"; then
     printf '%s' "$outcome"
   else
-    outcome_for_the_kept_member "$2"
+    outcome_for_the_kept_member "$2" "$(network_named_to_the_server_in_note "$1")"
   fi
 }
 
@@ -371,7 +389,7 @@ the_server_names_another_network() {
 }
 
 the_server_was_never_told_the_kept_network() {
-  [ -n "$(network_in_record "$1")" ] && ! the_person_says_which_network_to_serve && ! the_server_runs_for "$2" "$CLAUDE_CODE_SESSION_ID" &&
+  [ -n "$(network_in_record "$1")" ] && ! the_person_says_which_network_to_serve "$(network_named_to_the_server_in_note "$2")" && ! the_server_runs_for "$2" "$CLAUDE_CODE_SESSION_ID" &&
     [ -z "$(said_of network "$3")" ] && [ -n "$(said_of waiting "$3")$(said_of kept-out "$3")" ]
 }
 
@@ -382,13 +400,13 @@ the_server_goes_on_with_this_session() {
     noted_name=$(name_in "$1")
     case $(said_of joined "$5") in '' | "$noted_name") ;; *) return 1 ;; esac
     ! the_server_names_another_network "$3" "$5" && ! the_server_was_never_told_the_kept_network "$3" "$1" "$5" || return 1
-    [ -z "$noted_name" ] || { [ "$noted_name" = "$(name_in "$3")" ] && [ "$(outcome_for_the_kept_member "$3")" = "$as_the_kept_member" ]; }
+    [ -z "$noted_name" ] || { [ "$noted_name" = "$(name_in "$3")" ] && [ "$(outcome_for_the_kept_member "$3" "$(network_named_to_the_server_in_note "$1")")" = "$as_the_kept_member" ]; }
   fi
 }
 
 network_of_the_joined_member() {
   network=$(said_of network "$4")
-  [ -n "$network" ] || holds_more_than_blanks "${ESTAFETTE_INVITATION:-}" || network=${ESTAFETTE_NETWORK:-}
+  [ -n "$network" ] || holds_more_than_blanks "${ESTAFETTE_INVITATION:-}" || network=$(network_named_to_the_server_in_note "$1")
   [ -n "$network" ] || [ "$(name_in "$2")" != "$3" ] || [ "$(outcome_for_this_session "$1" "$2")" != "$as_the_kept_member" ] || network=$(network_in_record "$2")
   printf '%s' "$network"
 }
@@ -400,7 +418,7 @@ keep_the_joined_member() {
   [ "$3" != "$(name_in "$2")" ] || path_in_json_given=${5:-$(card_path_in_json_in_note "$2")}
   keep_record_of_this_session "$(record_by_the_key_and_the_invitation_at_hand "$3" "$network")"
   [ -z "$kept_path_in_json" ] || keep_card_path_in_json_of_member "$3" "$network" "$kept_path_in_json"
-  note_the_server_of_claude_code "$1" "$3" "$(process_in_note "$2")" "$as_the_kept_member" "$path_in_json_given"
+  note_the_server_of_claude_code "$1" "$3" "$(process_in_note "$2")" "$as_the_kept_member" "$path_in_json_given" "$(whether_a_keeper_was_given_in_note "$2")"
 }
 
 keep_the_member_the_server_says_it_is() {
@@ -475,7 +493,7 @@ tell_a_session_that_the_server_is_anothers() {
   printf '%s %s%s\n' \
     "From this switch on, estafette here serves another session$whose_messages." \
     "Before you send or call \`join\`, ask the user to type \`/mcp reconnect plugin:estafette:estafette\`: it gives this session its own server." \
-    "$(that_a_join_here_would_be_elsewhere "$1" "$3")"
+    "$(that_a_join_would_be_elsewhere "$1" "$3" "$(network_named_to_a_server_that_starts_now)")"
 }
 
 card_path_in_json_kept_without_a_handed_key() (
@@ -485,8 +503,8 @@ card_path_in_json_kept_without_a_handed_key() (
 )
 
 tell_a_session_to_join_only_with_a_key_known_to_be_its_members() {
-  name=$(name_in "$2") first_a_reconnect=
-  [ -z "$3" ] || first_a_reconnect='ask the user to type `/mcp reconnect plugin:estafette:estafette`, since this server serves another session, and after that '
+  name=$(name_in "$2") first_a_reconnect= network_named=$(network_named_to_the_server_in_note "$5")
+  [ -z "$3" ] || network_named=$(network_named_to_a_server_that_starts_now) first_a_reconnect='ask the user to type `/mcp reconnect plugin:estafette:estafette`, since this server serves another session, and after that '
   the_card_to_join_with=
   card_path=$(card_path_in_json_kept_without_a_handed_key "$name" "$(network_in_record "$2")")
   if [ "$1" != join ]; then
@@ -495,7 +513,7 @@ tell_a_session_to_join_only_with_a_key_known_to_be_its_members() {
   fi
   [ -z "$card_path" ] || the_card_to_join_with=" and the card \`$card_path\`"
   printf 'This conversation was `%s`, by a key that did not come from `ESTAFETTE_KEY`, and this Claude Code was started with a key there; %scall `join` with the name `%s`%s only if the user or your own records say that this key is `%s`'\''s; else do not call `join` or `send` here, and ask the user to start it without that variable.%s\n' \
-    "$name" "$first_a_reconnect" "$name" "$the_card_to_join_with" "$name" "$(that_a_join_here_would_be_elsewhere "$2" "$4")"
+    "$name" "$first_a_reconnect" "$name" "$the_card_to_join_with" "$name" "$(that_a_join_would_be_elsewhere "$2" "$4" "$network_named")"
 }
 
 tell_of_a_conversation_kept_for_another_key() {
@@ -507,9 +525,9 @@ tell_of_a_conversation_kept_for_another_key() {
 }
 
 where_the_person_leads_the_member() {
-  if [ -n "${ESTAFETTE_NETWORK:-}" ]; then
-    printf '`ESTAFETTE_NETWORK` leads this Claude Code to the network `%s`, where `%s` %s another member' "$ESTAFETTE_NETWORK" "$1" "$2"
-  elif ! the_person_says_which_network_to_serve; then
+  if [ -n "$4" ]; then
+    printf '`ESTAFETTE_NETWORK` leads this Claude Code to the network `%s`, where `%s` %s another member' "$4" "$1" "$2"
+  elif ! the_person_says_which_network_to_serve "$4"; then
     printf 'the shell of this Claude Code now holds none, so that `%s` may be another member here' "$1"
   elif [ -n "$3" ]; then
     printf '`ESTAFETTE_INVITATION` leads this Claude Code to the network `%s`, where `%s` %s another member' "$3" "$1" "$2"
@@ -520,7 +538,7 @@ where_the_person_leads_the_member() {
 
 the_kept_network_leads_back_by_its_name() {
   [ -n "$(network_in_record "$1")" ] &&
-    { a_keeper_can_be_run_beside_the_program || [ -z "$(mark_in_record "$beginning_of_an_invitation_mark" "$1")" ]; }
+    { [ -n "$(keeper_for_a_server_that_starts_now)" ] || [ -z "$(mark_in_record "$beginning_of_an_invitation_mark" "$1")" ]; }
 }
 
 tell_a_session_that_it_is_led_to_another_network() {
@@ -530,9 +548,9 @@ tell_a_session_that_it_is_led_to_another_network() {
     kept_network="the network \`$kept_network\`" is_or_may_be='is'
   else
     kept_network='the network of an earlier `ESTAFETTE_INVITATION`' is_or_may_be='may be' way_back='with that invitation again'
-    [ -z "${ESTAFETTE_NETWORK:-}" ] || way_back="$way_back and without \`ESTAFETTE_NETWORK\`"
+    [ -z "$(network_named_to_a_server_that_starts_now)" ] || way_back="$way_back and without \`ESTAFETTE_NETWORK\`"
   fi
-  printf 'This conversation was `%s` in %s, and %s; ' "$name" "$kept_network" "$(where_the_person_leads_the_member "$name" "$is_or_may_be" "$(said_of network "$2")")"
+  printf 'This conversation was `%s` in %s, and %s; ' "$name" "$kept_network" "$(where_the_person_leads_the_member "$name" "$is_or_may_be" "$(said_of network "$2")" "$3")"
   if [ -n "$(said_of joined "$2")" ]; then
     printf 'you are that one here now; if the user wants the former one, ask the user to start Claude Code %s.\n' "$way_back"
   else
@@ -545,9 +563,9 @@ the_server_names_the_kept_network() {
   [ -n "$kept_network" ] && [ "$(said_of network "$2")" = "$kept_network" ]
 }
 
-that_a_join_here_would_be_elsewhere() {
-  the_person_leaves_the_member_in_its_network "$1" || the_server_names_the_kept_network "$1" "$2" ||
-    printf ' %s' "$(tell_a_session_that_it_is_led_to_another_network "$1" "${end_of_line}network $(said_of network "$2")")"
+that_a_join_would_be_elsewhere() {
+  the_person_leaves_the_member_in_its_network "$1" "$3" || the_server_names_the_kept_network "$1" "$2" ||
+    printf ' %s' "$(tell_a_session_that_it_is_led_to_another_network "$1" "${end_of_line}network $(said_of network "$2")" "$3")"
 }
 
 tell_a_named_session_to_join_as() {
@@ -669,7 +687,7 @@ tell_a_named_session_that_it_is_in_no_network() {
 
 tell_a_named_session_beside_a_mute_server() {
   the_server_was_given_no_name "$2" || return 0
-  if [ -z "$(network_in_record "$1")" ] || the_person_says_which_network_to_serve; then
+  if [ -z "$(network_in_record "$1")" ] || the_person_says_which_network_to_serve "$(network_named_to_the_server_in_note "$2")"; then
     tell_a_named_session_to_join_as "$(name_in "$1")"
   else
     tell_a_session_that_the_server_is_anothers "$1" '' ''
@@ -695,8 +713,8 @@ what_a_session_is_told() {
   'compaction unanswered') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" ;;
   'start unanswered' | 'switch unanswered') tell_a_named_session_beside_a_mute_server "$record" "$note" ;;
   'fork never-joined') ! the_forked_conversation_may_be_of_a_member "$session_left" || print_as_one_line "$that_the_conversation_goes_on_in_a_new_session" ;;
-  *" $kept_by_another_key") tell_of_a_conversation_kept_for_another_key "$moment" "$record" "$name_of_the_server" "$said" ;;
-  *" $led_to_another_network") tell_a_session_that_it_is_led_to_another_network "$record" "$said" ;;
+  *" $kept_by_another_key") tell_of_a_conversation_kept_for_another_key "$moment" "$record" "$name_of_the_server" "$said" "$note" ;;
+  *" $led_to_another_network") tell_a_session_that_it_is_led_to_another_network "$record" "$said" "$(network_named_to_the_server_in_note "$note")" ;;
   'start another') the_server_runs_for "$note" "$CLAUDE_CODE_SESSION_ID" || tell_a_session_that_the_server_is_anothers "$record" "$name_of_the_server" "$said" ;;
   *' another') tell_a_session_that_the_server_is_anothers "$record" "$name_of_the_server" "$said" ;;
   'start not-joined') the_starting_bridge_tells_what_becomes_of_the_name "$note" "$record" || tell_a_named_session_that_it_is_in_no_network "$record" "$note" "$said" ;;
@@ -743,9 +761,7 @@ start_the_server() {
   card_path=${card_path%.}
   ! a_key_was_handed || export ESTAFETTE_KEY="$member_key_for_the_server"
   [ -z "$3" ] || export ESTAFETTE_NETWORK="$3"
-  keeper=$(path_of_the_keeper_beside_the_program)
-  a_keeper_can_be_run_at "$keeper" || keeper=
-  exec estafette mcp ${keeper:+$option_that_names_a_keeper "$keeper"} ${1:+$option_that_names_a_session "$1"} ${card_path:+$option_that_links_a_card "$card_path"}
+  exec estafette mcp ${4:+$option_that_names_a_keeper "$4"} ${1:+$option_that_names_a_session "$1"} ${card_path:+$option_that_links_a_card "$card_path"}
 }
 
 refuse_to_start_the_server() {
@@ -757,8 +773,6 @@ refuse_to_start_the_server() {
   exit 1
 }
 
-a_keeper_can_be_run_beside_the_program || unset ESTAFETTE_NETWORK
-
 if [ "$1" = server ]; then
   why_told=$(tell_why_no_server_starts)
   [ -z "$why_told" ] || refuse_to_start_the_server "$why_told"
@@ -769,7 +783,7 @@ fi
 
 if [ -z "${CLAUDE_PLUGIN_DATA:-}" ]; then
   case "$1" in
-  server) start_the_server '' '' '' ;;
+  server) start_the_server '' '' '' "$(keeper_for_a_server_that_starts_now)" ;;
   bridge | tell-why-no-bridge-starts | tell-why-no-server-starts) ;;
   keep-the-name-of-a-join)
     name=$(name_of_a_successful_join "$input_of_the_hook")
@@ -783,16 +797,18 @@ fi
 case "$1" in
 server)
   record=$(kept_record_of "$CLAUDE_CODE_SESSION_ID")
-  outcome=$(outcome_for_the_kept_member "$record")
+  keeper=$(keeper_for_a_server_that_starts_now) was_given_a_keeper=no network_named=
+  [ -z "$keeper" ] || was_given_a_keeper=yes network_named=${ESTAFETTE_NETWORK:-}
+  outcome=$(outcome_for_the_kept_member "$record" "$network_named")
   name= network= card_path_in_json=
   if [ "$outcome" = "$as_the_kept_member" ]; then
     name=$(name_in "$record") network=$(network_in_record "$record")
     card_path_in_json=$(kept_card_path_in_json_of_member "$name" "$network")
-    ! the_person_says_which_network_to_serve || network=
+    ! the_person_says_which_network_to_serve "$network_named" || network=
   fi
-  note_the_server_of_claude_code "$PPID" "$name" "$$" "$outcome" "$card_path_in_json"
+  note_the_server_of_claude_code "$PPID" "$name" "$$" "$outcome" "$card_path_in_json" "$was_given_a_keeper"
   forget_claude_codes_that_are_gone
-  start_the_server "$name" "$card_path_in_json" "$network"
+  start_the_server "$name" "$card_path_in_json" "$network" "$keeper"
   ;;
 keep-the-name-of-a-join)
   name=$(name_of_a_successful_join "$input_of_the_hook")
@@ -830,7 +846,7 @@ enter-a-session)
   said=
   { [ "$moment" = start ] && nothing_the_server_says_is_told_at_a_start "$note" "$record"; } || said=$(what_the_server_says "$note")
   if [ -n "$(process_in_note "$note")" ] && ! the_server_runs_for "$note" "$CLAUDE_CODE_SESSION_ID" && the_server_goes_on_with_this_session "$note" "$left" "$record" "$moment" "$said"; then
-    note=$(text_of_a_note "$(name_in "$note")" "$(process_in_note "$note")" "$(outcome_for_the_kept_member "$record")" "$(card_path_in_json_in_note "$note")")
+    note=$(text_of_a_note "$(name_in "$note")" "$(process_in_note "$note")" "$(outcome_for_the_kept_member "$record" "$(network_named_to_the_server_in_note "$note")")" "$(card_path_in_json_in_note "$note")" "$(whether_a_keeper_was_given_in_note "$note")")
     keep_whole_or_not_at_all "$(server_file_of_claude_code "$2")" "$note"
   fi
   keep_the_member_the_server_says_it_is "$2" "${left:+$moment}" "$note" "$said"

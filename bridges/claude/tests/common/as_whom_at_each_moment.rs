@@ -10,14 +10,15 @@ use serde_json::{Value, json};
 use super::{
     AN_INVITATION, ANOTHERS_NAME, BRIDGE_PROGRAM, Beside, CLEARED_SESSION, DIGEST_OF_AN_INVITATION,
     DIGEST_OF_THE_MEMBER_KEY, ESTAFETTE_PROGRAM, ESTAFETTE_THAT_TELLS_ITS_NETWORK,
-    INVITATION_VARIABLE, JOIN_TOOL, KEEPER_PROGRAM, NETWORKS_OF_INVITATIONS_FILE, NEW_SESSION,
-    OTHER_SESSION, OWN_NAME, PluginMachine, REFUSAL_OF_A_NAME, REFUSED_SINCE_TWO_ARE_NAMED,
-    SAID_BY_A_WAITING_SERVER, SESSION, SESSION_START, SHIPPED_PLUGIN_HOOKS, SHOWN_AND_ANSWERED,
-    TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES, TOLD_THAT_THE_CONVERSATION_GOES_ON,
-    TOLD_WHAT_A_COMPACTION_LOST, TOOL_SUCCEEDED, Variable, fields_of_an_answered_join,
-    install_program, member_key, said_by_a_member, said_by_a_refused_server,
-    said_by_a_server_that_asks_for, shipped_hooks, told_by, told_of_a_conversation_of_another_key,
-    told_of_a_conversation_without_a_handed_key, told_that_the_server_is_anothers, told_to_join_as,
+    INVITATION_VARIABLE, JOIN_TOOL, KEEPER_PROGRAM, KEEPER_THAT_TELLS_IT_WAS_ASKED,
+    NETWORKS_OF_INVITATIONS_FILE, NEW_SESSION, OTHER_SESSION, OWN_NAME, PluginMachine,
+    REFUSAL_OF_A_NAME, REFUSED_SINCE_TWO_ARE_NAMED, SAID_BY_A_WAITING_SERVER, SESSION,
+    SESSION_START, SHIPPED_PLUGIN_HOOKS, SHOWN_AND_ANSWERED, TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES,
+    TOLD_THAT_THE_CONVERSATION_GOES_ON, TOLD_WHAT_A_COMPACTION_LOST, TOOL_SUCCEEDED, Variable,
+    fields_of_an_answered_join, install_program, member_key, said_by_a_member,
+    said_by_a_refused_server, said_by_a_server_that_asks_for, shipped_hooks, told_by,
+    told_of_a_conversation_of_another_key, told_of_a_conversation_without_a_handed_key,
+    told_that_the_server_is_anothers, told_to_join_as,
 };
 
 const TABLE: &str = include_str!("as-whom-at-each-moment.md");
@@ -1353,6 +1354,260 @@ fn the_server_says_as_whom_4a_the_way_back_without_a_keeper_is_the_invitation_of
         ways_followed, 0,
         "nobody is told a way back without a keeper"
     );
+}
+
+/// A server that runs while the keeper beside its program comes or goes, and what a session reads beside it afterwards.
+struct KeeperMoved {
+    state: &'static str,
+    held: Held,
+    person: Person,
+    server_of: &'static str,
+    is_started_with_a_keeper: bool,
+    said: String,
+    reads: fn(&PluginMachine) -> io::Result<String>,
+    told: String,
+}
+
+const LED_BY_AN_INVITATION: &str = "This conversation was `anna` in the network `team`, and the shell of this Claude Code now holds an `ESTAFETTE_INVITATION` that may lead to another network, where `anna` may be another member; ";
+const LED_BY_THE_NETWORK_NAMED: &str = "This conversation was `anna` in the network `team`, and `ESTAFETTE_NETWORK` leads this Claude Code to the network `work`, where `anna` is another member; ";
+const BACK_TO_TEAM: &str =
+    "with `ESTAFETTE_NETWORK` set to `team` and without `ESTAFETTE_INVITATION`";
+
+impl PluginMachine {
+    /// The machine with that server started, once the keeper has come or gone.
+    fn since_the_keeper_moved(moved: &KeeperMoved) -> io::Result<Self> {
+        let kept = Kept::AName {
+            held: moved.held,
+            by: KeptBy::TheKeyAtHand,
+        };
+        let machine = Self::of_the_table(kept, moved.person)?;
+        if !moved.is_started_with_a_keeper {
+            machine.has_no(KEEPER_PROGRAM)?;
+        }
+        machine.start_of_the_server_of(moved.server_of)?;
+        machine.the_server_says(&moved.said)?;
+        if moved.is_started_with_a_keeper {
+            machine.has_no(KEEPER_PROGRAM)?;
+        } else {
+            install_program(
+                &machine.fixture,
+                KEEPER_PROGRAM,
+                KEEPER_THAT_TELLS_IT_WAS_ASKED,
+            )?;
+        }
+        Ok(machine)
+    }
+
+    /// Takes from the note of the server what an older plugin did not write there: whether it was given a keeper.
+    fn has_the_note_of_an_older_plugin(&self) -> io::Result<()> {
+        for noted in fs::read_dir(self.plugin_data().join("servers"))? {
+            let noted = noted?.path();
+            let note = fs::read_to_string(&noted)?;
+            let (older, _) = note
+                .rsplit_once("\nkeeper-")
+                .ok_or_else(|| io::Error::other(format!("no word on a keeper: {note}")))?;
+            fs::write(noted, format!("{older}\n"))?;
+        }
+        Ok(())
+    }
+
+    fn told_at_a_compaction(&self) -> io::Result<String> {
+        self.told_as_it_starts(SESSION, "compact")
+    }
+
+    fn told_after_a_clear(&self) -> io::Result<String> {
+        Ok(self.told_as_it_is_left(SESSION, "clear")?
+            + &self.told_as_it_starts(CLEARED_SESSION, "clear")?)
+    }
+
+    fn told_at_a_compaction_after_a_clear(&self) -> io::Result<String> {
+        self.told_after_a_clear()?;
+        self.told_as_it_starts(CLEARED_SESSION, "compact")
+    }
+
+    fn told_as_it_is_entered_after_the_other_joined(&self) -> io::Result<String> {
+        self.told_as_a_join_is_answered(OTHER_SESSION, OWN_NAME)?;
+        self.told_as_it_is_entered_after_the_other()
+    }
+
+    fn told_as_it_is_entered_after_the_other(&self) -> io::Result<String> {
+        Ok(self.told_as_it_is_left(OTHER_SESSION, "resume")?
+            + &self.told_as_it_starts(SESSION, "resume")?)
+    }
+}
+
+/// What the session reads otherwise than each state has it, by the state.
+fn departures_since_the_keeper_moved(states: &[KeeperMoved]) -> io::Result<Vec<String>> {
+    let mut departures = Vec::new();
+    for moved in states {
+        let machine = PluginMachine::since_the_keeper_moved(moved)?;
+        let told = (moved.reads)(&machine)?;
+        if told.trim_end() != moved.told {
+            departures.push(format!("{}: {told}", moved.state));
+        }
+    }
+    Ok(departures)
+}
+
+/// Decision 4a: a server that was started without a keeper passes `ESTAFETTE_NETWORK` over as long as it runs, so a keeper that came since leads no session by it.
+#[test]
+fn the_server_says_as_whom_4a_a_keeper_that_came_since_changes_nothing_for_a_server_that_runs() {
+    let waits = || SAID_BY_A_WAITING_SERVER.to_owned();
+    let states = [
+        KeeperMoved {
+            state: "a keeper came, entered beside another session's server",
+            held: Held::NameInTeam,
+            person: Person::NamesTeamAndInvitesElsewhere,
+            server_of: OTHER_SESSION,
+            is_started_with_a_keeper: false,
+            said: waits(),
+            reads: PluginMachine::told_as_it_is_entered_after_the_other,
+            told: LED_BY_AN_INVITATION.to_owned() + &to_join_only_if_wanted(BACK_TO_TEAM),
+        },
+        KeeperMoved {
+            state: "a keeper came, at a compaction",
+            held: Held::NameInTeam,
+            person: Person::NamesTeamAndInvitesElsewhere,
+            server_of: SESSION,
+            is_started_with_a_keeper: false,
+            said: waits(),
+            reads: PluginMachine::told_at_a_compaction,
+            told: LED_BY_AN_INVITATION.to_owned() + &to_join_only_if_wanted(BACK_TO_TEAM),
+        },
+    ];
+
+    assert_eq!(
+        departures_since_the_keeper_moved(&states).unwrap(),
+        Vec::<String>::new()
+    );
+}
+
+/// Decision 4a: a server that was started with a keeper goes by `ESTAFETTE_NETWORK` as long as it runs, so a session is told so though the keeper went since.
+#[test]
+fn the_server_says_as_whom_4a_a_keeper_that_went_since_changes_nothing_for_a_server_that_runs() {
+    let waits = || SAID_BY_A_WAITING_SERVER.to_owned();
+    let states = [
+        KeeperMoved {
+            state: "the keeper of a server that refused the pair went, at a compaction",
+            held: Held::NameInTeamByAnInvitation,
+            person: Person::NamesWorkAndInvites,
+            server_of: SESSION,
+            is_started_with_a_keeper: true,
+            said: said_by_a_refused_server(REFUSED_WHOLE),
+            reads: PluginMachine::told_at_a_compaction,
+            told: "This conversation was `anna` in the network of an earlier `ESTAFETTE_INVITATION`, and `ESTAFETTE_NETWORK` leads this Claude Code to the network `work`, where `anna` may be another member; ".to_owned()
+                + &to_join_only_if_wanted("with that invitation again"),
+        },
+        KeeperMoved {
+            state: "the keeper of a server in the network named went, at a compaction",
+            held: Held::NameInTeam,
+            person: Person::NamesWork,
+            server_of: SESSION,
+            is_started_with_a_keeper: true,
+            said: waits(),
+            reads: PluginMachine::told_at_a_compaction,
+            told: LED_BY_THE_NETWORK_NAMED.to_owned() + &to_join_only_if_wanted(BACK_TO_TEAM),
+        },
+        KeeperMoved {
+            state: "the keeper of a server in the network named went, after a clear",
+            held: Held::NameInTeam,
+            person: Person::NamesWork,
+            server_of: SESSION,
+            is_started_with_a_keeper: true,
+            said: waits(),
+            reads: PluginMachine::told_after_a_clear,
+            told: LED_BY_THE_NETWORK_NAMED.to_owned() + &to_join_only_if_wanted(BACK_TO_TEAM),
+        },
+        KeeperMoved {
+            state: "the keeper went, at a compaction after a clear",
+            held: Held::NameInTeam,
+            person: Person::NamesWork,
+            server_of: SESSION,
+            is_started_with_a_keeper: true,
+            said: waits(),
+            reads: PluginMachine::told_at_a_compaction_after_a_clear,
+            told: LED_BY_THE_NETWORK_NAMED.to_owned() + &to_join_only_if_wanted(BACK_TO_TEAM),
+        },
+        KeeperMoved {
+            state: "the keeper went, entered beside another session's server after a join there",
+            held: Held::NameInTeam,
+            person: Person::NamesWork,
+            server_of: OTHER_SESSION,
+            is_started_with_a_keeper: true,
+            said: format!("{}network {WORK}\n", said_by_a_member(OWN_NAME)),
+            reads: PluginMachine::told_as_it_is_entered_after_the_other_joined,
+            told: LED_BY_THE_NETWORK_NAMED.to_owned() + &that_it_is_that_one(BACK_TO_TEAM),
+        },
+        KeeperMoved {
+            state: "the keeper went, entered beside another session's server that waits in the kept network",
+            held: Held::NameInTeam,
+            person: Person::NamesTeam,
+            server_of: OTHER_SESSION,
+            is_started_with_a_keeper: true,
+            said: waits(),
+            reads: PluginMachine::told_as_it_is_entered_after_the_other,
+            told: told_to_join_as(OWN_NAME).trim_end().to_owned(),
+        },
+        KeeperMoved {
+            state: "the keeper went, entered beside another session's mute server in the kept network",
+            held: Held::NameInTeam,
+            person: Person::NamesTeam,
+            server_of: OTHER_SESSION,
+            is_started_with_a_keeper: true,
+            said: String::new(),
+            reads: PluginMachine::told_as_it_is_entered_after_the_other,
+            told: told_to_join_as(OWN_NAME).trim_end().to_owned(),
+        },
+    ];
+
+    assert_eq!(
+        departures_since_the_keeper_moved(&states).unwrap(),
+        Vec::<String>::new()
+    );
+}
+
+/// Decision 4a: a `join` beside a server that says no network is kept with the one that was named to that server as it started, whether its keeper stands still or not.
+#[test]
+fn the_server_says_as_whom_4a_a_join_is_kept_in_the_network_named_to_its_server_once_the_keeper_went()
+ {
+    let machine = PluginMachine::of_the_table(Kept::Nothing, Person::NamesWork).unwrap();
+    machine.start_of_the_server_of(SESSION).unwrap();
+    machine.the_server_says("").unwrap();
+    machine.has_no(KEEPER_PROGRAM).unwrap();
+
+    machine
+        .told_as_a_join_is_answered(SESSION, OWN_NAME)
+        .unwrap();
+
+    assert_eq!(
+        machine.record_of_the_session(SESSION),
+        Some(record_of(OWN_NAME, None, Some(WORK), None))
+    );
+}
+
+/// A note that an older plugin wrote does not say whether its server was given a keeper, so the one that stands now is asked for.
+#[test]
+fn the_server_says_as_whom_4a_beside_the_note_of_an_older_plugin_the_keeper_of_now_counts() {
+    let led_by_nothing = "This conversation was `anna` in the network `team`, and the shell of this Claude Code now holds none, so that `anna` may be another member here; ";
+    for (a_keeper_stands_now, led) in [(true, LED_BY_THE_NETWORK_NAMED), (false, led_by_nothing)] {
+        let kept = Kept::AName {
+            held: Held::NameInTeam,
+            by: KeptBy::TheKeyAtHand,
+        };
+        let machine = PluginMachine::of_the_table(kept, Person::NamesWork).unwrap();
+        machine.start_of_the_server_of(SESSION).unwrap();
+        machine.the_server_says(SAID_BY_A_WAITING_SERVER).unwrap();
+        machine.has_the_note_of_an_older_plugin().unwrap();
+        if !a_keeper_stands_now {
+            machine.has_no(KEEPER_PROGRAM).unwrap();
+        }
+
+        assert_eq!(
+            machine.told_at_a_compaction().unwrap().trim_end(),
+            led.to_owned() + &to_join_only_if_wanted(BACK_TO_TEAM),
+            "a keeper stands now: {a_keeper_stands_now}"
+        );
+    }
 }
 
 /// The words of a server's start by which the page has it given a member, a network or nobody.
