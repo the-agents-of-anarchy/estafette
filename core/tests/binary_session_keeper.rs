@@ -77,6 +77,9 @@ mod tools_that_need_a_name;
 #[path = "common/usual_line.rs"]
 mod usual_line;
 #[cfg(test)]
+#[path = "common/variables_read_once.rs"]
+mod variables_read_once;
+#[cfg(test)]
 #[path = "common/wall_clock.rs"]
 mod wall_clock;
 

@@ -50,6 +50,24 @@ fn joins_with_and_without_new_under_a_name_nobody_kept_makes_no_file_and_is_told
 }
 
 #[test]
+fn joins_the_invited_network_whatever_the_variable_that_names_one_to_a_keeper_holds() {
+    for named in ["garden", "An Office"] {
+        let mut home = home_that_keeps_no_network("alone-named");
+        home.variables.push((NETWORK_VARIABLE, named.to_owned()));
+        let mut session = home.start_session("session", &[]);
+        session.shake_hands();
+
+        let joined = session.call("join", &json!({"name": "anna"}));
+
+        assert_eq!(
+            joined,
+            json!({"joined": "anna", "attached": false, "note": NOTE_OF_ITS_JOIN}),
+            "{named}"
+        );
+    }
+}
+
+#[test]
 fn a_key_is_handed_in_point_1a_joins_beside_a_runtime_directory_that_takes_sockets_and_no_locks() {
     let home = home_that_keeps_no_network("alone-no-locks");
     runtime_directory_without_locks_in(&home.root);

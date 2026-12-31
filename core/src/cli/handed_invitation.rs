@@ -15,7 +15,6 @@ use crate::invite::{
     INVITATION_PREFIX, InviteError, USE_THE_VERSION_THAT_PRINTED_IT, parse_invitation,
 };
 use crate::keys::{render_network_secret, render_public_key};
-use crate::network_told::NetworkTold;
 use crate::program::network_command;
 use crate::wire::{self, HostAddr, Invitation};
 
@@ -38,26 +37,34 @@ fn hand_over_another() -> String {
 /// The invitation handed to a process in its environment, whose text nothing prints.
 pub struct HandedInvitation {
     text: String,
-    /// Whether the variable for the network's name names one beside it, an empty one naming none; what it names the keeper judges.
-    stands_beside_a_name: bool,
+    /// What the variable for the name of a keeper's network holds beside it, none where that is unset or empty.
+    named_to_a_keeper: Option<OsString>,
 }
 
 impl HandedInvitation {
     /// The text the environment hands over, none where the variable is unset or holds blanks alone.
     pub fn in_environment(environment: impl Fn(Variable) -> Option<OsString>) -> Option<Self> {
-        let stands_beside_a_name = network_named_by_the_variable(&environment).is_some();
+        let named_to_a_keeper = network_named_by_the_variable(&environment);
         handed_text(environment, INVITATION_VARIABLE).map(|text| Self {
             text,
-            stands_beside_a_name,
+            named_to_a_keeper,
         })
     }
 
-    /// The network that the text invites to as a keeper is to be told of it: by its name where the environment names none beside it.
-    #[must_use]
-    pub fn told_to_a_keeper(&self, invited: InvitedNetwork) -> NetworkTold {
-        NetworkTold {
-            name: (!self.stands_beside_a_name).then_some(invited.network),
-            config: invited.config,
+    /// The network that the text invites to where a keeper is asked too, whose network the environment may name.
+    ///
+    /// # Errors
+    /// `InvitationRefused` for a text that nobody can join by, and where the environment names another network than it.
+    pub fn network_beside_a_keeper(&self) -> Result<InvitedNetwork, InvitationRefused> {
+        let invited = self.network()?;
+        match &self.named_to_a_keeper {
+            Some(named) if named != invited.network.as_str() => {
+                Err(InvitationRefused::OfAnotherNetwork {
+                    named: named.to_str().and_then(|named| named.parse().ok()),
+                    invited: invited.network,
+                })
+            }
+            Some(_) | None => Ok(invited),
         }
     }
 
@@ -92,6 +99,11 @@ pub enum InvitationRefused {
     Unusable(InvitationUnusable),
     /// The invitation gives a configuration that is no network's.
     UnusableConfiguration(ConfigError),
+    /// The environment names another network to the keeper, none where what it holds is no network's name.
+    OfAnotherNetwork {
+        named: Option<Handle>,
+        invited: Handle,
+    },
 }
 
 impl From<InviteError> for InvitationRefused {
@@ -120,6 +132,22 @@ impl fmt::Display for InvitationRefused {
                 hand_over_another(),
                 invitation_from_a_file()
             ),
+            Self::OfAnotherNetwork { named, invited } => {
+                let network = Variable::Network;
+                let invited = invited.as_str();
+                let to_be_invited = format!("set {network} to {invited}, or leave it out");
+                write!(
+                    formatter,
+                    "the invitation in {INVITATION_VARIABLE} is to the network {invited}, and {network} "
+                )?;
+                match named.as_ref().map(Handle::as_str) {
+                    Some(named) => write!(
+                        formatter,
+                        "names {named}: to be in {invited}, {to_be_invited}; to be in {named}, leave out {INVITATION_VARIABLE}"
+                    ),
+                    None => write!(formatter, "holds no network's name: {to_be_invited}"),
+                }
+            }
         }
     }
 }

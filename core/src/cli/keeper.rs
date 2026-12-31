@@ -14,6 +14,7 @@ use crate::config::{Host, InvitedHostsNotMoved, NetworkConfig};
 use crate::event::{Event, ExitStatus, ProcessEvent, RunRecord};
 use crate::handle::Handle;
 use crate::keeper::{KEEPER_FLAG, Keeper, KeeperRefusal, KeeperVerb};
+use crate::network_told::NetworkTold;
 use crate::program::KEEPER;
 use crate::session_start::{NO_NETWORK_HANDED_OVER, NetworkKeeping, SessionNetwork};
 use estafette_trace::INVITATION_VARIABLE;
@@ -239,12 +240,15 @@ impl InvitedBesideAKeeper {
     ///
     /// # Errors
     ///
-    /// Returns [`InvitationRefused`] where nobody can join by the invitation.
+    /// Returns [`InvitationRefused`] where nobody can join by the invitation, or the environment names another network to the keeper.
     pub fn by(invitation: &HandedInvitation, keeper: &Keeper) -> Result<Self, InvitationRefused> {
-        let invited = invitation.network()?;
+        let invited = invitation.network_beside_a_keeper()?;
         Ok(Self {
             name: invited.network.clone(),
-            config: keeper.configuration_to_stay_in(invitation.told_to_a_keeper(invited)),
+            config: keeper.configuration_to_stay_in(NetworkTold {
+                name: Some(invited.network),
+                config: invited.config,
+            }),
         })
     }
 }

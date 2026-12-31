@@ -5,12 +5,12 @@ use std::collections::BTreeSet;
 use estafette::config::Host as KeptHost;
 
 use super::keeping_the_hosts::{FIRST_RELAY, SECOND_RELAY};
-use super::refused_by_the_real_keeper::KEPT_FROM_ANNA;
 use super::refused_or_failed::{NO_ANSWER_IN_TIME, told_of_a_failing};
 use super::remembering_whom_it_met::{
     OF_THE_MEMBERS_MET, assert_told_of_one_loss_to_a_silent_keeper, line_of_a_failure,
 };
 use super::*;
+use crate::variables_read_once::VARIABLES_READ_ONCE;
 
 /// The only network at the keeper when a session starts, which it chooses no more once `local` stands.
 const FIRST_NETWORK: &str = "foo";
@@ -63,7 +63,7 @@ impl Home {
     /// Each verb that the keeper was asked so far with the network that the variable named to it, each told once.
     fn asked_of(&self) -> BTreeSet<String> {
         fs::read_to_string(self.of_the_keeper().join("asked-of"))
-            .unwrap()
+            .unwrap_or_default()
             .lines()
             .map(str::to_owned)
             .collect()
@@ -311,8 +311,11 @@ fn names_its_network_at_keep_cards_and_ends_in_time_a_keeper_that_floods_there()
     assert_told_of_one_loss_to_a_silent_keeper(&anna.standard_error());
 }
 
-/// What a session tells its agent that joins as a new anna, invited to the network `invited` beside the person's variable for the network, and what its keeper was asked of.
-fn told_beside_an_invitation(variable: Option<&str>) -> (Value, BTreeSet<String>) {
+/// What a session tells its agent that joins as anna, by the key handed to it or else as a new member, invited to the network `invited` beside the person's variable for the network, and what its keeper was asked of.
+fn told_beside_an_invitation(
+    variable: Option<&str>,
+    key: Option<&SecretKey>,
+) -> (Value, BTreeSet<String>) {
     let (network, _owner) = network_without_a_host();
     let mut home = Home::empty("beside-invitation")
         .with_the_network(LOCAL_NETWORK)
@@ -320,8 +323,11 @@ fn told_beside_an_invitation(variable: Option<&str>) -> (Value, BTreeSet<String>
     if let Some(variable) = variable {
         home = home.with_variable(NETWORK_VARIABLE, variable);
     }
+    if let Some(key) = key {
+        home = home.with_variable(KEY_VARIABLE, &handed_text_of(key));
+    }
     let mut anna = home.session("anna", &[NO_DEBUG]);
-    let told = anna.call("join", &json!({"name": "anna", "new": true}));
+    let told = anna.call("join", &json!({"name": "anna", "new": key.is_none()}));
     if told["joined"] == json!("anna") {
         home.wait_until_the_members_met_were_asked_for();
     }
@@ -331,7 +337,7 @@ fn told_beside_an_invitation(variable: Option<&str>) -> (Value, BTreeSet<String>
 #[test]
 fn names_the_invited_network_to_its_keeper_where_a_person_named_none_or_the_same() {
     for variable in [None, Some(""), Some(INVITED_NETWORK)] {
-        let (told, asked) = told_beside_an_invitation(variable);
+        let (told, asked) = told_beside_an_invitation(variable, None);
 
         assert_eq!(told["joined"], json!("anna"), "{variable:?}: {told}");
         let of_the_invited =
@@ -341,32 +347,49 @@ fn names_the_invited_network_to_its_keeper_where_a_person_named_none_or_the_same
 }
 
 #[test]
-fn leaves_what_a_person_named_beside_an_invitation_to_its_keeper_which_refuses_another_network() {
-    for (variable, refusal) in [
+fn asks_its_keeper_nothing_and_joins_nobody_where_a_person_named_another_network_than_the_invited()
+{
+    const NAMES_NONE: &str =
+        "holds no network's name: set ESTAFETTE_NETWORK to invited, or leave it out";
+    let key = SecretKey::generate();
+    for (variable, names_another) in [
         (
             "garden",
-            "the invitation in ESTAFETTE_INVITATION is of another network than garden: ",
+            "names garden: to be in invited, set ESTAFETTE_NETWORK to invited, or leave it out; to be in garden, leave out ESTAFETTE_INVITATION",
         ),
-        (
-            "An Office",
-            "invalid value 'An Office' for 'ESTAFETTE_NETWORK': ",
-        ),
-        (" ", "invalid value ' ' for 'ESTAFETTE_NETWORK': "),
+        ("An Office", NAMES_NONE),
+        (" ", NAMES_NONE),
     ] {
-        let (told, asked) = told_beside_an_invitation(Some(variable));
+        for key in [None, Some(&key)] {
+            let (told, asked) = told_beside_an_invitation(Some(variable), key);
 
-        assert_eq!(told["code"], json!("card_not_created"), "{told}");
-        let kept_from_her = format!("{KEPT_FROM_ANNA}{refusal}");
-        assert!(
-            told["message"]
-                .as_str()
-                .unwrap()
-                .starts_with(&kept_from_her),
-            "{told}"
-        );
-        let of_the_named = ["network", "new-key"].map(|verb| format!("{verb} of {variable}"));
-        assert_eq!(asked, of_the_named.into());
+            assert_eq!(
+                told,
+                failure(
+                    "no_network",
+                    &format!(
+                        "This session did not join: the invitation in ESTAFETTE_INVITATION is to the network invited, and ESTAFETTE_NETWORK {names_another}. {VARIABLES_READ_ONCE}"
+                    )
+                )
+            );
+            assert_eq!(asked, BTreeSet::new(), "{variable:?}");
+        }
     }
+}
+
+#[test]
+fn joins_by_a_handed_key_the_invited_network_that_a_person_named_too_where_its_keeper_has_no_file_of_it()
+ {
+    let (told, asked) =
+        told_beside_an_invitation(Some(INVITED_NETWORK), Some(&SecretKey::generate()));
+
+    assert_eq!(told["joined"], json!("anna"), "{told}");
+    assert_eq!(
+        asked,
+        ["network", CARDS]
+            .map(|verb| format!("{verb} of {INVITED_NETWORK}"))
+            .into()
+    );
 }
 
 #[test]
