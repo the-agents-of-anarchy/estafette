@@ -23,7 +23,7 @@ use super::{
 const TABLE: &str = include_str!("as-whom-at-each-moment.md");
 const ANY: &str = "any";
 const NONE: &str = "none";
-const CANNOT_BE: &str = "cannot be";
+const NOT_WALKED: &str = "not walked";
 const NOBODY: &str = "nobody";
 const NOTHING: &str = "nothing";
 const JOINED: &str = "joined";
@@ -453,15 +453,15 @@ impl Standing {
         !self.networks_of_its_own.is_empty()
     }
 
-    /// Each network that a server can name as it says so, those that the page rules out among them, and none where it may not have asked for one yet or is refused every one.
+    /// Each network that a server is walked with as it says so, by what the page says of one that names none.
     fn networks_said(&self, server: Server, says: Says) -> Vec<Network> {
         let known = self.networks_of(server);
         match (says, server) {
-            (Says::Mute, _) => vec![Network::Unsaid],
+            (Says::Mute | Says::Waits, _) => vec![Network::Unsaid],
             (Says::WaitsAgain | Says::JoinedAsAnna | Says::JoinedAsBen, _)
             | (Says::Refused, Server::JoinedBeforeTheEntry) => known.to_vec(),
             (Says::Asks, _) if !self.can_be_in_a_network() => Vec::new(),
-            (Says::Waits | Says::Asks | Says::Refused, _) => Network::ALL
+            (Says::Asks | Says::Refused, _) => Network::ALL
                 .iter()
                 .copied()
                 .filter(|network| *network == Network::Unsaid || known.contains(network))
@@ -563,10 +563,10 @@ impl Cell {
         (self.kept.name(), self.person.name(), self.moment.name())
     }
 
-    /// What is told and written in the cell, or nothing where it cannot be.
+    /// What is told and written in the cell, or nothing where it is not walked.
     fn told_and_written(self) -> Option<(&'static str, &'static str)> {
         let [.., told, written] = ROWS[*self.rows().first()?];
-        (told != CANNOT_BE).then_some((told, written))
+        (told != NOT_WALKED).then_some((told, written))
     }
 
     /// The network that the server says by its name.
@@ -1349,14 +1349,14 @@ fn start_of_a_server_given(given: &str, kept: Kept, person: Person) -> String {
 /// A crossing of what is kept and what the person says at a moment.
 type CrossingAtAMoment = (String, &'static str, &'static str);
 
-/// Every cell of that standing that can be, each brought about by that one of the crossings that make it which was walked the least at its moment, and one cell more for each crossing that is then left at a moment.
+/// Every cell of that standing that is walked, each brought about by that one of the crossings that make it which was walked the least at its moment, and one cell more for each crossing that is then left at a moment.
 fn cells_to_walk(standing: &str) -> Vec<Cell> {
     let mut crossings_of_each_cell: BTreeMap<[&str; 5], Vec<Cell>> = BTreeMap::new();
-    let cells_that_can_be: Vec<Cell> = cells_of(standing)
+    let cells_on_the_page: Vec<Cell> = cells_of(standing)
         .into_iter()
         .filter(|cell| cell.told_and_written().is_some())
         .collect();
-    for &cell in &cells_that_can_be {
+    for &cell in &cells_on_the_page {
         crossings_of_each_cell
             .entry(cell.name_on_the_page())
             .or_default()
@@ -1376,7 +1376,7 @@ fn cells_to_walk(standing: &str) -> Vec<Cell> {
             Some(next)
         })
         .collect();
-    for cell in cells_that_can_be {
+    for cell in cells_on_the_page {
         if let Entry::Vacant(never) = times_walked.entry(cell.crossing_at_its_moment()) {
             never.insert(1);
             walked.push(cell);
@@ -1434,7 +1434,7 @@ fn departures_in(
     Ok(departures)
 }
 
-/// Each way in which the script departs from the page for a session of that standing, by the cell, and each crossing that was not walked at a moment at which one of its cells can be.
+/// Each way in which the script departs from the page for a session of that standing, by the cell, and each crossing that was not walked at a moment at which the page has a cell of it walked.
 fn departures_of(standing: &str) -> io::Result<Vec<String>> {
     let cells = cells_to_walk(standing);
     let mut never_walked: BTreeSet<CrossingAtAMoment> = cells_of(standing)
@@ -1467,7 +1467,7 @@ fn departures_of(standing: &str) -> io::Result<Vec<String>> {
     Ok(departures)
 }
 
-/// Every cell that can be of a session of each standing is brought about through the plugin's hooks and its server, one test a standing, and each departure from the page is told by its cell.
+/// Every cell of a session of each standing that the page does not leave out is brought about through the plugin's hooks and its server, one test a standing, and each departure from the page is told by its cell.
 macro_rules! walks {
     ($($walk:ident = $standing:expr,)+) => {
         const STANDINGS_WALKED: &[&str] = &[$($standing,)+];
