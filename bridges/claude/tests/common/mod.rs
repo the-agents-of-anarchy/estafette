@@ -2,7 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -220,10 +220,9 @@ impl Drop for Fixture {
 
 pub struct Member {
     pub claimed: Value,
-    input: ChildStdin,
     answers: Receiver<MemberLine>,
     next_request_id: u64,
-    process: Spawned,
+    pub process: Spawned,
 }
 
 impl Member {
@@ -238,18 +237,12 @@ impl Member {
         );
         let mut member = Self {
             claimed: Value::Null,
-            input: process.0.stdin.take().ok_or(MISSING_PIPE)?,
             answers: forward_json_lines(process.0.stdout.take().ok_or(MISSING_PIPE)?),
             next_request_id: FIRST_REQUEST_ID,
             process,
         };
         member.shake_hands()?;
         Ok(member)
-    }
-
-    /// The id of the process that the command was started as.
-    pub fn process_id(&self) -> u32 {
-        self.process.0.id()
     }
 
     /// Completes the MCP handshake.
@@ -262,10 +255,7 @@ impl Member {
                 "clientInfo": {"name": "acceptance", "version": "0"},
             }),
         )?;
-        send_message(
-            &mut self.input,
-            &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-        )?;
+        self.send_message(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
         Ok(())
     }
 
@@ -283,11 +273,18 @@ impl Member {
     fn request(&mut self, method: &str, params: &Value) -> Outcome<Value> {
         let request_id = self.next_request_id;
         self.next_request_id = request_id.saturating_add(1);
-        send_message(
-            &mut self.input,
+        self.send_message(
             &json!({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}),
         )?;
         answer_to(&self.answers, request_id)
+    }
+
+    /// Writes the message as one line to the standard input of the member's process.
+    fn send_message(&mut self, message: &Value) -> Outcome<()> {
+        let input = self.process.0.stdin.as_mut().ok_or(MISSING_PIPE)?;
+        writeln!(input, "{message}")?;
+        input.flush()?;
+        Ok(())
     }
 }
 
@@ -384,11 +381,6 @@ fn forward_json_lines(source: impl std::io::Read + Send + 'static) -> Receiver<M
         }
     });
     receiver
-}
-
-fn send_message(input: &mut ChildStdin, message: &Value) -> io::Result<()> {
-    writeln!(input, "{message}")?;
-    input.flush()
 }
 
 fn answer_to(answers: &Receiver<MemberLine>, request_id: u64) -> Outcome<Value> {

@@ -9660,7 +9660,7 @@ fn the_server_says_as_whom_shown_2_a_second_window_of_a_conversation_is_told_onc
         .unwrap();
     machine.claude_code = ClaudeCode::AnotherProcess;
     let second_window = machine.server_of(SESSION).unwrap();
-    let second_claude_code = second_window.process_id();
+    let second_claude_code = second_window.process.0.id();
     machine.claude_code = ClaudeCode::OfProcess(second_claude_code);
     let at_the_start = machine.told_at_the_start_of(SESSION, "resume").unwrap();
     let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
