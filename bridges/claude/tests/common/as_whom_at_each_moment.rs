@@ -37,6 +37,11 @@ const ANOTHER_INVITATION: &str = "estafette-invitation-1:pxgyqmzkvj";
 /// The SHA-256 of `ANOTHER_INVITATION`, as another program than the plugin's made it.
 const DIGEST_OF_ANOTHER_INVITATION: &str =
     "9bd4b9fd7259358d81bf027c360fbf7d9349bf2fa5e5a36ba3e3f94d20376ef0";
+/// What a server says that left its network to a later session of its key.
+const LEFT_TO_A_LATER_SESSION: &str = "This key is in use by a session that joined after this one, so this one has left the network. If that session is not you, tell your user. Once it has ended, this session can join again when its estafette server is started anew.";
+/// What a server says that was given no name and is kept out of every network.
+const REFUSED_WHOLE: &str =
+    "This session did not join: the invitation is to another network than the one named beside it.";
 /// The file in the home directory that holds what the server says, whichever process it is.
 const SAID_FILE: &str = "said-by-the-server";
 const BRIDGE_THAT_TELLS_WHAT_THE_SERVER_SAYS: &str =
@@ -606,6 +611,17 @@ impl Cell {
         }
     }
 
+    /// The sentence of a server that is in no network, which names the member that the server was started for, where it was one.
+    fn refusal(self) -> String {
+        match (self.server, self.name_noted_of_the_server()) {
+            (_, Some(name)) => REFUSAL_OF_A_NAME.replace(OWN_NAME, name),
+            (Server::JoinedBeforeTheEntry, None) => LEFT_TO_A_LATER_SESSION.to_owned(),
+            (Server::ItsOwn | Server::Unnamed | Server::Annas | Server::Bens, None) => {
+                REFUSED_WHOLE.to_owned()
+            }
+        }
+    }
+
     /// The lines in which the bridge tells what the server says.
     fn said(self) -> String {
         let in_its_network = |said: String| {
@@ -620,7 +636,7 @@ impl Cell {
             Says::Asks => in_its_network(said_by_a_server_that_asks_for(
                 self.name_noted_of_the_server().unwrap_or(OWN_NAME),
             )),
-            Says::Refused => in_its_network(said_by_a_refused_server(REFUSAL_OF_A_NAME)),
+            Says::Refused => in_its_network(said_by_a_refused_server(&self.refusal())),
             Says::JoinedAsAnna | Says::JoinedAsBen => {
                 in_its_network(said_by_a_member(self.name_joined()))
             }
@@ -711,7 +727,7 @@ impl Cell {
         match name {
             "reconnect" => self.told_to_reconnect(),
             "join" => told_to_join_as(OWN_NAME),
-            "refusal" => REFUSAL_OF_A_NAME.to_owned(),
+            "refusal" => self.refusal(),
             "goes on" => TOLD_THAT_THE_CONVERSATION_GOES_ON.to_owned(),
             "answering" => SHOWN_AND_ANSWERED.join(" "),
             "answering inbox" => TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES.to_owned(),

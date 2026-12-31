@@ -663,8 +663,8 @@ nothing_the_server_says_is_told_at_a_start() {
 }
 
 tell_a_named_session_that_it_is_in_no_network() {
-  name=$(name_in "$1") what_keeps_it_out=$(said_of kept-out "$3")
-  if [ -n "$what_keeps_it_out" ] && [ "$name" = "$(name_in "$2")" ]; then print_as_one_line "$what_keeps_it_out"; else tell_a_named_session_to_join_as "$name"; fi
+  what_keeps_it_out=$(said_of kept-out "$2")
+  if [ -n "$what_keeps_it_out" ]; then print_as_one_line "$what_keeps_it_out"; else tell_a_named_session_to_join_as "$(name_in "$1")"; fi
 }
 
 tell_a_named_session_beside_a_mute_server() {
@@ -699,8 +699,8 @@ what_a_session_is_told() {
   *" $led_to_another_network") tell_a_session_that_it_is_led_to_another_network "$record" "$said" ;;
   'start another') the_server_runs_for "$note" "$CLAUDE_CODE_SESSION_ID" || tell_a_session_that_the_server_is_anothers "$record" "$name_of_the_server" "$said" ;;
   *' another') tell_a_session_that_the_server_is_anothers "$record" "$name_of_the_server" "$said" ;;
-  'start not-joined') the_starting_bridge_tells_what_becomes_of_the_name "$note" "$record" || tell_a_named_session_that_it_is_in_no_network "$record" "$note" "$said" ;;
-  *' not-joined') tell_a_named_session_that_it_is_in_no_network "$record" "$note" "$said" ;;
+  'start not-joined') the_starting_bridge_tells_what_becomes_of_the_name "$note" "$record" || tell_a_named_session_that_it_is_in_no_network "$record" "$said" ;;
+  *' not-joined') tell_a_named_session_that_it_is_in_no_network "$record" "$said" ;;
   esac
 }
 
