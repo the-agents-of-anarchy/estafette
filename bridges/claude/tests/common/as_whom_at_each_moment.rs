@@ -114,6 +114,7 @@ column! {
     Says {
         Mute = "mute",
         Waits = "waits",
+        WaitsAgain = "waits again",
         Asks = "asks",
         Refused = "refused",
         JoinedAsAnna = "anna",
@@ -349,6 +350,20 @@ impl Standing {
         &STANDINGS[&(kept.name(), person.name())]
     }
 
+    /// Each network that a server can name as it says so, those that the page rules out among them, and none where it may not have asked for one yet.
+    fn networks_said(&self, server: Server, says: Says) -> Vec<Network> {
+        let known = self.networks_of(server);
+        match says {
+            Says::Mute => vec![Network::Unsaid],
+            Says::WaitsAgain | Says::JoinedAsAnna | Says::JoinedAsBen => known.to_vec(),
+            Says::Waits | Says::Asks | Says::Refused => Network::ALL
+                .iter()
+                .copied()
+                .filter(|network| *network == Network::Unsaid || known.contains(network))
+                .collect(),
+        }
+    }
+
     fn networks_of(&self, server: Server) -> &[Network] {
         match server {
             Server::ItsOwn => &self.networks_of_its_own,
@@ -383,15 +398,7 @@ fn cells_of(standing: &str) -> Vec<Cell> {
     for (kept, person) in crossings_of(standing) {
         for &server in Server::ALL {
             for &says in Says::ALL {
-                let networks = match says {
-                    Says::Mute => &[Network::Unsaid][..],
-                    Says::Waits
-                    | Says::Asks
-                    | Says::Refused
-                    | Says::JoinedAsAnna
-                    | Says::JoinedAsBen => Standing::of(kept, person).networks_of(server),
-                };
-                for &network in networks {
+                for network in Standing::of(kept, person).networks_said(server, says) {
                     cells.extend(Moment::ALL.iter().map(|&moment| Cell {
                         kept,
                         person,
@@ -465,7 +472,7 @@ impl Cell {
         match self.says {
             Says::JoinedAsBen => ANOTHERS_NAME,
             Says::JoinedAsAnna => OWN_NAME,
-            Says::Mute | Says::Waits | Says::Asks | Says::Refused => {
+            Says::Mute | Says::Waits | Says::WaitsAgain | Says::Asks | Says::Refused => {
                 self.name_noted_of_the_server().unwrap_or(OWN_NAME)
             }
         }
@@ -480,7 +487,7 @@ impl Cell {
             (Says::Asks, _) | (Says::Mute, Moment::Fork | Moment::ForkUnnoted) => {
                 self.name_noted_of_the_server()
             }
-            (Says::Mute | Says::Waits | Says::Refused, _) => None,
+            (Says::Mute | Says::Waits | Says::WaitsAgain | Says::Refused, _) => None,
         }
     }
 
@@ -494,7 +501,7 @@ impl Cell {
         };
         match self.says {
             Says::Mute => String::new(),
-            Says::Waits => in_its_network(SAID_BY_A_WAITING_SERVER.to_owned()),
+            Says::Waits | Says::WaitsAgain => in_its_network(SAID_BY_A_WAITING_SERVER.to_owned()),
             Says::Asks => in_its_network(said_by_a_server_that_asks_for(
                 self.name_noted_of_the_server().unwrap_or(OWN_NAME),
             )),
@@ -507,13 +514,15 @@ impl Cell {
 
     /// The same server as it still was when the other session was left.
     const fn as_it_was_noted(self) -> Self {
+        let (says, network) = match self.server {
+            Server::ItsOwn => (self.says, self.network),
+            Server::Unnamed | Server::JoinedBeforeTheEntry => (Says::Waits, Network::Unsaid),
+            Server::Annas => (Says::JoinedAsAnna, self.network),
+            Server::Bens => (Says::JoinedAsBen, self.network),
+        };
         Self {
-            says: match self.server {
-                Server::ItsOwn => self.says,
-                Server::Unnamed | Server::JoinedBeforeTheEntry => Says::Waits,
-                Server::Annas => Says::JoinedAsAnna,
-                Server::Bens => Says::JoinedAsBen,
-            },
+            says,
+            network,
             ..self
         }
     }
@@ -671,7 +680,7 @@ impl Cell {
         let name_said = match self.says {
             Says::JoinedAsAnna => Some(OWN_NAME),
             Says::JoinedAsBen => Some(ANOTHERS_NAME),
-            Says::Mute | Says::Waits | Says::Asks | Says::Refused => None,
+            Says::Mute | Says::Waits | Says::WaitsAgain | Says::Asks | Says::Refused => None,
         };
         let noted = self.name_noted_of_the_server();
         let said_anew = name_said.filter(|_| name_said != noted);

@@ -62,7 +62,7 @@ What is kept and what the person's environment says make the session's standing.
 
 ## What the tables below say
 
-The server is the session's own, or another session's: one with no name noted, anna's or ben's, which still was so as the session was entered beside it, or one with no name noted that had `joined before the entry`, as whom it says. It `asks` for the name it was given. A mute server says no network.
+The server is the session's own, or another session's: one with no name noted, anna's or ben's, which still was so as the session was entered beside it, or one with no name noted that had `joined before the entry`, as whom it says. It `asks` for the name it was given. One that `waits` was given no name and waits for its first `join`; one that `waits again` waits after a `join` that was refused, as for a name in use. A server asks for its network at its first `join`, or at its start where it was given a name, so `waits` says none, and one that `asks` or was `refused` may say none too. A mute server says no network.
 
 - `start`: resumed, with no session noted as left. `switch`: entered by `/resume` in a running Claude Code. `clear` and `fork`: the session it goes on as, or `unnoted` where no hook noted it as left. `leave`: left by `/resume`. `join`: an answered one, a subagent's too, which is told nothing.
 - Told, by the names of `bridges/claude/README.md`: `reconnect`, `join`, `goes on`, `answering`, `answering inbox`, `reading again`. `refusal` is the server's own sentence, which begins `This session was started to join as anna and did not:` whatever refused that start. `elsewhere` tells that the person leads to another network, `unnamed` where the server was not asked for its name, and how Claude Code is started to come back: without the variable, or, where the kept network has no name, with its invitation, and without `ESTAFETTE_NETWORK` where that stands, and `that one` tells so a session that is its member already. `another key` and `new key` tell that the key at hand is not the one kept, the second `reconnect before` it beside another member's server.
@@ -76,8 +76,18 @@ The server is the session's own, or another session's: one with no name noted, a
 | any | unnamed | asks | any | any | cannot be | it was given no name to ask for |
 | at home by name, at home, at home by the person | own | asks | any | join | cannot be | the `join` was answered |
 | any | anna's, ben's | asks | any | join | cannot be | the `join` was answered |
-| any | own, unnamed, anna's, ben's | waits, refused | any | join | cannot be | the `join` was answered |
-| any | joined before the entry | mute, waits, asks, refused | any | any | cannot be | it has joined, and says as whom |
+| any | own, unnamed, anna's, ben's | waits again, refused | any | join | cannot be | the `join` was answered |
+| nobody, led elsewhere, of another key, of a new key, of a new key and led | own | waits | unsaid | join | cannot be | the `join` was answered |
+| any | unnamed | waits | unsaid | join | cannot be | the `join` was answered |
+| nobody, led elsewhere, of another key, of a new key, of a new key and led | own | waits | kept, another | any | cannot be | a server asks for its network at a `join`, and names none before |
+| any | unnamed | waits | kept, another | any | cannot be | a server asks for its network at a `join`, and names none before |
+| nobody, led elsewhere, of another key, of a new key, of a new key and led | own | refused | kept, another | start | cannot be | a server asks for its network at a `join`, and names none before |
+| any | own | waits again | any | start | cannot be | no agent has called `join` on it yet |
+| nobody, led elsewhere, of another key, of a new key, of a new key and led | own | anna, ben | any | start | cannot be | no agent has called `join` on it yet |
+| at home by name, at home, at home by the person | own | ben | any | start | cannot be | no agent has called `join` on it yet |
+| at home by name, at home, at home by the person | own | waits | any | any | cannot be | it asks for the name it was given |
+| any | anna's, ben's | waits | any | any | cannot be | it was given a name, or a `join` on it was answered |
+| any | joined before the entry | mute, waits, waits again, asks, refused | any | any | cannot be | it has joined, and says as whom |
 | any | joined before the entry | anna, ben | any | start, switch, fork unnoted, clear unnoted | cannot be | the entry itself is a cell of the server with no name noted |
 
 ## Beside its own server
@@ -87,27 +97,33 @@ The server is the session's own, or another session's: one with no name noted, a
 | at home by name, at home, at home by the person | own | mute, asks | any | start, switch | nothing | stays |
 | at home by name, at home, at home by the person | own | mute, asks | any | clear | answering inbox | stays |
 | at home by name, at home, at home by the person | own | mute, asks | any | compaction | reading again + answering inbox | stays |
-| at home by name, at home, at home by the person | own | waits, refused | any | start | nothing | stays |
+| at home by name, at home, at home by the person | own | refused | any | start | nothing | stays |
 | at home by name, at home, at home by the person | own | refused | any | switch, clear, compaction | refusal | stays |
-| at home by name, at home, at home by the person | own | waits | any | switch, clear, compaction | join | stays |
-| at home, at home by the person | own | anna, ben | any | start | nothing | stays |
-| at home by name, nobody, led elsewhere | own | anna, ben | any | start | nothing | joined |
-| nobody | own | mute, waits, refused | any | start, switch, clear, compaction | nothing | stays |
-| led elsewhere | own | mute | any | start, switch, clear, compaction | elsewhere | stays |
-| led elsewhere | own | waits, refused | another, unsaid | start, switch, clear, compaction | elsewhere | stays |
-| led elsewhere | own | waits, refused | kept | start, switch, clear, compaction | join | stays |
-| of another key | own | mute, waits, refused, anna, ben | any | start | another key | stays |
-| of another key | own | mute, waits, refused | any | switch, clear, compaction | another key | stays |
-| of a new key | own | mute, waits, refused, anna, ben | any | start | new key | stays |
-| of a new key | own | mute, waits, refused | any | switch, clear, compaction | new key | stays |
-| of a new key and led | own | mute, waits, refused, anna, ben | any | start | new key + elsewhere unnamed | stays |
-| of a new key and led | own | mute | any | switch, clear, compaction | new key + elsewhere | stays |
-| of a new key and led | own | waits, refused | another, unsaid | switch, clear, compaction | new key + elsewhere | stays |
-| of a new key and led | own | waits, refused | kept | switch, clear, compaction | new key | stays |
+| at home by name, at home, at home by the person | own | waits again | any | switch, clear, compaction | join | stays |
+| at home, at home by the person | own | anna | any | start | nothing | stays |
+| at home by name | own | anna | any | start | nothing | joined |
+| nobody | own | mute, waits, refused | unsaid | start | nothing | stays |
+| nobody | own | mute, waits | unsaid | switch, clear, compaction | nothing | stays |
+| nobody | own | waits again, refused | any | switch, clear, compaction | nothing | stays |
+| led elsewhere | own | mute, waits, refused | unsaid | start | elsewhere | stays |
+| led elsewhere | own | mute, waits | unsaid | switch, clear, compaction | elsewhere | stays |
+| led elsewhere | own | waits again, refused | another, unsaid | switch, clear, compaction | elsewhere | stays |
+| led elsewhere | own | waits again, refused | kept | switch, clear, compaction | join | stays |
+| of another key | own | mute, waits, refused | unsaid | start | another key | stays |
+| of another key | own | mute, waits | unsaid | switch, clear, compaction | another key | stays |
+| of another key | own | waits again, refused | any | switch, clear, compaction | another key | stays |
+| of a new key | own | mute, waits, refused | unsaid | start | new key | stays |
+| of a new key | own | mute, waits | unsaid | switch, clear, compaction | new key | stays |
+| of a new key | own | waits again, refused | any | switch, clear, compaction | new key | stays |
+| of a new key and led | own | mute, waits, refused | unsaid | start | new key + elsewhere unnamed | stays |
+| of a new key and led | own | mute, waits | unsaid | switch, clear, compaction | new key + elsewhere | stays |
+| of a new key and led | own | waits again, refused | another, unsaid | switch, clear, compaction | new key + elsewhere | stays |
+| of a new key and led | own | waits again, refused | kept | switch, clear, compaction | new key | stays |
 | any | own | anna, ben | any | switch, leave | nothing | joined |
 | any | own | anna, ben | any | clear | answering | joined |
 | any | own | anna, ben | any | compaction | reading again + answering inbox + answering | joined |
-| any | own | mute, waits, refused | any | leave | nothing | stays |
+| any | own | mute, waits again, refused | any | leave | nothing | stays |
+| nobody, led elsewhere, of another key, of a new key, of a new key and led | own | waits | unsaid | leave | nothing | stays |
 | at home by name, at home, at home by the person | own | asks | any | leave | nothing | stays |
 | any | own | mute, anna, ben | any | join | answering | joined |
 
@@ -115,7 +131,15 @@ The server is the session's own, or another session's: one with no name noted, a
 
 | standing | server | says | in | moment | told | written |
 |---|---|---|---|---|---|---|
-| nobody | unnamed, anna's, ben's | mute, waits, refused | any | start, switch, clear, compaction | nothing | stays |
+| nobody | unnamed | waits | unsaid | start, switch, clear, compaction | nothing | stays |
+| at home by name, at home by the person | unnamed | waits | unsaid | start, switch, clear, compaction | join | stays |
+| at home | unnamed | waits | unsaid | start, switch, clear, compaction | reconnect | stays |
+| led elsewhere | unnamed | waits | unsaid | start, switch, clear, compaction | elsewhere | stays |
+| of another key | unnamed | waits | unsaid | start, switch, clear, compaction | another key | stays |
+| of a new key | unnamed | waits | unsaid | start, switch, clear, compaction | new key | stays |
+| of a new key and led | unnamed | waits | unsaid | start, switch, clear, compaction | new key + elsewhere | stays |
+| any | unnamed | waits | unsaid | leave | nothing | stays |
+| nobody | unnamed, anna's, ben's | mute, waits again, refused | any | start, switch, clear, compaction | nothing | stays |
 | nobody | anna's, ben's | asks | any | start, switch, clear, compaction | reconnect | stays |
 | nobody | unnamed, anna's, ben's | anna, ben | any | start, switch | reconnect | stays |
 | nobody | anna's | anna | any | clear, compaction | reconnect | stays |
@@ -130,12 +154,12 @@ The server is the session's own, or another session's: one with no name noted, a
 | nobody | ben's | anna | any | clear | answering | joined |
 | nobody | ben's | anna | any | compaction | reading again + answering inbox + answering | joined |
 | nobody | ben's | anna | any | leave | nothing | joined |
-| nobody | unnamed, anna's, ben's | mute, waits, refused | any | leave | nothing | stays |
+| nobody | unnamed, anna's, ben's | mute, waits again, refused | any | leave | nothing | stays |
 | nobody | anna's, ben's | asks | any | leave | nothing | stays |
 | nobody | anna's | anna | any | leave | nothing | stays |
 | nobody | ben's | ben | any | leave | nothing | stays |
 | nobody | joined before the entry | anna, ben | any | leave | nothing | stays |
-| at home by name, at home, at home by the person, led elsewhere, of another key, of a new key, of a new key and led | unnamed, anna's, ben's | mute, waits, refused | any | leave | nothing | stays |
+| at home by name, at home, at home by the person, led elsewhere, of another key, of a new key, of a new key and led | unnamed, anna's, ben's | mute, waits again, refused | any | leave | nothing | stays |
 | at home by name, at home, at home by the person, led elsewhere, of another key, of a new key, of a new key and led | anna's, ben's | asks | any | leave | nothing | stays |
 | at home by name, at home, at home by the person, led elsewhere, of another key, of a new key, of a new key and led | unnamed, anna's, ben's, joined before the entry | anna, ben | any | leave | nothing | stays |
 | at home by name, at home by the person | unnamed | mute | any | start, switch | join | stays |
@@ -143,15 +167,16 @@ The server is the session's own, or another session's: one with no name noted, a
 | at home by name, at home, at home by the person | anna's, ben's | mute | any | start, switch | nothing | stays |
 | at home by name, at home, at home by the person | unnamed, anna's, ben's | mute | any | clear | answering inbox | stays |
 | at home by name, at home, at home by the person | unnamed, anna's, ben's | mute | any | compaction | reading again + answering inbox | stays |
-| at home by name, at home by the person | unnamed, ben's | waits, refused | any | start, switch, clear, compaction | join | stays |
-| at home | unnamed, ben's | waits, refused | kept | start, switch, clear, compaction | join | stays |
-| at home by name, at home by the person | anna's | waits, refused | any | start | nothing | stays |
-| at home | anna's | waits, refused | kept | start | nothing | stays |
-| at home by name, at home by the person | anna's | waits | any | switch, clear, compaction | join | stays |
-| at home | anna's | waits | kept | switch, clear, compaction | join | stays |
+| at home by name, at home by the person | unnamed, ben's | waits again, refused | any | start, switch, clear, compaction | join | stays |
+| at home | unnamed, ben's | waits again, refused | kept | start, switch, clear, compaction | join | stays |
+| at home | unnamed, ben's | refused | unsaid | start, switch, clear, compaction | reconnect | stays |
+| at home by name, at home by the person | anna's | waits again, refused | any | start | nothing | stays |
+| at home | anna's | waits again, refused | kept, unsaid | start | nothing | stays |
+| at home by name, at home by the person | anna's | waits again | any | switch, clear, compaction | join | stays |
+| at home | anna's | waits again | kept | switch, clear, compaction | join | stays |
 | at home by name, at home by the person | anna's | refused | any | switch, clear, compaction | refusal | stays |
-| at home | anna's | refused | kept | switch, clear, compaction | refusal | stays |
-| at home | unnamed, anna's, ben's | waits, refused | another | start, switch, clear, compaction | reconnect | stays |
+| at home | anna's | refused | kept, unsaid | switch, clear, compaction | refusal | stays |
+| at home | unnamed, anna's, ben's | waits again, refused | another | start, switch, clear, compaction | reconnect | stays |
 | at home | anna's | asks | another | start, switch, clear, compaction | reconnect | stays |
 | at home | unnamed, anna's, ben's | anna | another | start, switch, clear, compaction | reconnect | stays |
 | at home | joined before the entry | anna | another | clear, compaction | reconnect | stays |
@@ -166,8 +191,11 @@ The server is the session's own, or another session's: one with no name noted, a
 | at home by name, at home by the person | unnamed, anna's, ben's, joined before the entry | anna | any | compaction | reading again + answering inbox + answering | stays |
 | at home by name, at home by the person | unnamed, ben's | anna | any | start | nothing | stays |
 | at home, led elsewhere | anna's | asks | kept | start, switch | nothing | stays |
+| at home | anna's | asks | unsaid | start, switch | nothing | stays |
 | at home, led elsewhere | anna's | asks | kept | clear | answering inbox | stays |
+| at home | anna's | asks | unsaid | clear | answering inbox | stays |
 | at home, led elsewhere | anna's | asks | kept | compaction | reading again + answering inbox | stays |
+| at home | anna's | asks | unsaid | compaction | reading again + answering inbox | stays |
 | at home, led elsewhere | unnamed, anna's, ben's | anna | kept | switch | nothing | stays |
 | at home, led elsewhere | unnamed, anna's, ben's, joined before the entry | anna | kept | clear | answering | stays |
 | at home, led elsewhere | unnamed, anna's, ben's, joined before the entry | anna | kept | compaction | reading again + answering inbox + answering | stays |
@@ -176,9 +204,9 @@ The server is the session's own, or another session's: one with no name noted, a
 | at home | anna's | anna | kept | start | nothing | joined |
 | led elsewhere | anna's | anna | kept | start | nothing | stays |
 | led elsewhere | unnamed, anna's, ben's | mute | any | start, switch, clear, compaction | elsewhere | stays |
-| led elsewhere | unnamed, anna's, ben's | waits, refused | another, unsaid | start, switch, clear, compaction | elsewhere | stays |
+| led elsewhere | unnamed, anna's, ben's | waits again, refused | another, unsaid | start, switch, clear, compaction | elsewhere | stays |
 | led elsewhere | anna's | asks | another, unsaid | start, switch, clear, compaction | elsewhere | stays |
-| led elsewhere | unnamed, anna's, ben's | waits | kept | start, switch, clear, compaction | join | stays |
+| led elsewhere | unnamed, anna's, ben's | waits again | kept | start, switch, clear, compaction | join | stays |
 | led elsewhere | unnamed, ben's | refused | kept | start, switch, clear, compaction | join | stays |
 | led elsewhere | anna's | refused | kept | start, switch, clear, compaction | refusal | stays |
 | led elsewhere | unnamed, anna's, ben's | anna | another, unsaid | start, switch, clear, compaction | that one | stays |
@@ -189,13 +217,13 @@ The server is the session's own, or another session's: one with no name noted, a
 | led elsewhere | unnamed, anna's, ben's | ben | kept | start, switch, clear, compaction | reconnect | stays |
 | led elsewhere | joined before the entry | ben | kept | clear, compaction | reconnect | stays |
 | led elsewhere | ben's | asks | kept | start, switch, clear, compaction | reconnect | stays |
-| of another key | unnamed, anna's, ben's | mute, waits, refused, anna, ben | any | start, switch, clear, compaction | another key | stays |
+| of another key | unnamed, anna's, ben's | mute, waits again, refused, anna, ben | any | start, switch, clear, compaction | another key | stays |
 | of another key | anna's, ben's | asks | any | start, switch, clear, compaction | another key | stays |
 | of another key | joined before the entry | anna, ben | any | clear, compaction | another key | stays |
-| of a new key | unnamed, anna's, ben's | mute, waits, refused | any | start, switch, clear, compaction | new key | stays |
+| of a new key | unnamed, anna's, ben's | mute, waits again, refused | any | start, switch, clear, compaction | new key | stays |
 | of a new key and led | unnamed, anna's, ben's | mute | any | start, switch, clear, compaction | new key + elsewhere | stays |
-| of a new key and led | unnamed, anna's, ben's | waits, refused | another, unsaid | start, switch, clear, compaction | new key + elsewhere | stays |
-| of a new key and led | unnamed, anna's, ben's | waits, refused | kept | start, switch, clear, compaction | new key | stays |
+| of a new key and led | unnamed, anna's, ben's | waits again, refused | another, unsaid | start, switch, clear, compaction | new key + elsewhere | stays |
+| of a new key and led | unnamed, anna's, ben's | waits again, refused | kept | start, switch, clear, compaction | new key | stays |
 | of a new key | unnamed, anna's, ben's | anna, ben | any | start, switch, clear, compaction | reconnect before new key | stays |
 | of a new key and led | unnamed, anna's, ben's | anna, ben | another, unsaid | start, switch, clear, compaction | reconnect before new key + elsewhere | stays |
 | of a new key and led | unnamed, anna's, ben's | anna, ben | kept | start, switch, clear, compaction | reconnect before new key | stays |
@@ -253,8 +281,13 @@ The server is the session's own, or another session's: one with no name noted, a
 | led elsewhere | own | mute | any | fork, fork unnoted | goes on | stays |
 | at home by name, at home, at home by the person, led elsewhere | unnamed | mute | any | fork, fork unnoted | goes on | stays |
 | nobody, of another key, of a new key, of a new key and led | own, unnamed | mute | any | fork, fork unnoted | nothing | stays |
-| at home by name, at home, at home by the person, led elsewhere | own, unnamed, anna's, ben's | waits, refused | any | fork, fork unnoted | goes on | stays |
-| nobody, of another key, of a new key, of a new key and led | own, unnamed, anna's, ben's | waits, refused | any | fork | nothing | stays |
-| nobody, of another key, of a new key, of a new key and led | own, unnamed | waits, refused | any | fork unnoted | nothing | stays |
-| nobody, of another key, of a new key, of a new key and led | anna's, ben's | waits, refused | any | fork unnoted | goes on | stays |
-| any | own, unnamed, anna's, ben's | mute, waits, refused | any | clear unnoted | nothing | stays |
+| at home by name, at home, at home by the person, led elsewhere | own, unnamed, anna's, ben's | waits again, refused | any | fork, fork unnoted | goes on | stays |
+| led elsewhere | own | waits | unsaid | fork, fork unnoted | goes on | stays |
+| at home by name, at home, at home by the person, led elsewhere | unnamed | waits | unsaid | fork, fork unnoted | goes on | stays |
+| nobody, of another key, of a new key, of a new key and led | own, unnamed, anna's, ben's | waits again, refused | any | fork | nothing | stays |
+| nobody, of another key, of a new key, of a new key and led | own, unnamed | waits | unsaid | fork, fork unnoted | nothing | stays |
+| nobody, of another key, of a new key, of a new key and led | own, unnamed | waits again, refused | any | fork unnoted | nothing | stays |
+| nobody, of another key, of a new key, of a new key and led | anna's, ben's | waits again, refused | any | fork unnoted | goes on | stays |
+| any | own, unnamed, anna's, ben's | mute, waits again, refused | any | clear unnoted | nothing | stays |
+| nobody, led elsewhere, of another key, of a new key, of a new key and led | own | waits | unsaid | clear unnoted | nothing | stays |
+| any | unnamed | waits | unsaid | clear unnoted | nothing | stays |

@@ -366,13 +366,18 @@ the_server_names_another_network() {
   [ -n "$kept_network" ] && [ -n "$network" ] && [ "$network" != "$kept_network" ]
 }
 
+the_server_was_never_told_the_kept_network() {
+  [ -n "$(network_in_record "$1")" ] && ! the_person_says_which_network_to_serve && [ "$(name_in "$2")" != "$(name_in "$1")" ] &&
+    [ -z "$(said_of network "$3")" ] && [ -n "$(said_of waiting "$3")$(said_of kept-out "$3")" ]
+}
+
 the_server_goes_on_with_this_session() {
   if [ -n "$2" ]; then
     [ "$4" = clear ] && the_server_runs_for "$1" "$2"
   else
     noted_name=$(name_in "$1")
     case $(said_of joined "$5") in '' | "$noted_name") ;; *) return 1 ;; esac
-    ! the_server_names_another_network "$3" "$5" || return 1
+    ! the_server_names_another_network "$3" "$5" && ! the_server_was_never_told_the_kept_network "$3" "$1" "$5" || return 1
     [ -z "$noted_name" ] || { [ "$noted_name" = "$(name_in "$3")" ] && [ "$(outcome_for_the_kept_member "$3")" = "$as_the_kept_member" ]; }
   fi
 }
@@ -577,7 +582,7 @@ column_beside_the_server() {
     printf 'another'
   elif [ "$2" = "$led_to_another_network" ] && ! the_server_names_the_kept_network "$1" "$4"; then
     printf '%s' "$led_to_another_network"
-  elif the_server_names_another_network "$1" "$4"; then
+  elif the_server_names_another_network "$1" "$4" || the_server_was_never_told_the_kept_network "$1" "$5" "$4"; then
     printf 'another'
   elif [ -n "$(said_of joined "$4")" ]; then
     column_by_whether_messages_are_shown "$(said_of attached "$4")"
@@ -667,7 +672,7 @@ what_a_session_is_told() {
   name_of_the_server=$(name_the_server_goes_by "$said")
   [ "$moment" != fork ] || [ -n "$said" ] || name_of_the_server=$(name_in "$note")
   outcome=$(outcome_for_this_session "$note" "$record")
-  column=$(column_beside_the_server "$record" "$outcome" "$name_of_the_server" "$said")
+  column=$(column_beside_the_server "$record" "$outcome" "$name_of_the_server" "$said" "$note")
   case "$moment $column" in
   'join shown') print_as_one_line "$how_a_shown_message_comes_and_is_answered$(that_the_card_is_not_shown "$card_path_in_json_not_shown")" ;;
   'join unshown') print_as_one_line "$(that_or_why_no_message_appears | escaped_for_a_json_string)" "$how_a_message_inbox_gives_is_answered$(that_the_card_is_not_shown "$card_path_in_json_not_shown")" ;;
@@ -696,7 +701,7 @@ tell_beside_an_answered_join() {
 
 an_answered_join_is_of_this_sessions_member() {
   [ "$3" != "$(name_in "$1")" ] || the_server_runs_for "$1" "$CLAUDE_CODE_SESSION_ID" ||
-    case $(column_beside_the_server "$2" "$(outcome_for_this_session "$1" "$2")" "$3" "$4") in another | "$kept_by_another_key") return 1 ;; esac
+    case $(column_beside_the_server "$2" "$(outcome_for_this_session "$1" "$2")" "$3" "$4" "$1") in another | "$kept_by_another_key") return 1 ;; esac
 }
 
 text_of_a_json_string_then_a_full_stop() {

@@ -4924,7 +4924,8 @@ enum Server {
     Unnamed,
     ItsOwnWhoseMessagesNobodyTakesUp,
     OfItsNameInAnotherNetwork,
-    UnnamedInAnotherNetwork,
+    RefusedAJoinInItsNetwork,
+    RefusedAJoinInAnotherNetwork,
     AsksForItsName,
     AsksForAnothersName,
     RefusedItsName,
@@ -4934,10 +4935,11 @@ enum Server {
 
 const SERVERS: [Server; 3] = [Server::ItsOwn, Server::Anothers, Server::Unnamed];
 /// Those that say something else than the first three do, or nothing.
-const FURTHER_SERVERS: [Server; 8] = [
+const FURTHER_SERVERS: [Server; 9] = [
     Server::ItsOwnWhoseMessagesNobodyTakesUp,
     Server::OfItsNameInAnotherNetwork,
-    Server::UnnamedInAnotherNetwork,
+    Server::RefusedAJoinInItsNetwork,
+    Server::RefusedAJoinInAnotherNetwork,
     Server::AsksForItsName,
     Server::AsksForAnothersName,
     Server::RefusedItsName,
@@ -4955,7 +4957,8 @@ impl Server {
             | Self::AsksForItsName => Some(OWN_NAME),
             Self::Anothers | Self::AsksForAnothersName => Some(ANOTHERS_NAME),
             Self::Unnamed
-            | Self::UnnamedInAnotherNetwork
+            | Self::RefusedAJoinInItsNetwork
+            | Self::RefusedAJoinInAnotherNetwork
             | Self::RefusedItsName
             | Self::Mute
             | Self::MuteAndGivenNoName => None,
@@ -5141,7 +5144,13 @@ impl Situation {
     /// The column beside an answered `join`, by which the server first took its name or which the session's own member made, or else which another session's server answered.
     const fn column_at_an_answered_join(self) -> Column {
         match (self.server, self.name) {
-            (Server::Unnamed | Server::UnnamedInAnotherNetwork | Server::MuteAndGivenNoName, _)
+            (
+                Server::Unnamed
+                | Server::RefusedAJoinInItsNetwork
+                | Server::RefusedAJoinInAnotherNetwork
+                | Server::MuteAndGivenNoName,
+                _,
+            )
             | (
                 Server::ItsOwn
                 | Server::ItsOwnWhoseMessagesNobodyTakesUp
@@ -5180,12 +5189,13 @@ impl Situation {
                 Server::Anothers
                 | Server::AsksForAnothersName
                 | Server::OfItsNameInAnotherNetwork
-                | Server::UnnamedInAnotherNetwork,
+                | Server::Unnamed
+                | Server::RefusedAJoinInAnotherNetwork,
             ) => Column::AnothersServer,
             (KeptName::Kept, Server::ItsOwn | Server::ItsOwnWhoseMessagesNobodyTakesUp) => {
                 self.column_by_whether_messages_are_shown()
             }
-            (KeptName::Kept, Server::Unnamed) => Column::NotJoined(None),
+            (KeptName::Kept, Server::RefusedAJoinInItsNetwork) => Column::NotJoined(None),
             (KeptName::Kept, Server::RefusedItsName) => Column::NotJoined(Some(REFUSAL_OF_A_NAME)),
             (KeptName::Kept, Server::MuteAndGivenNoName)
                 if matches!(self.moment, Moment::Resumed) =>
@@ -5405,11 +5415,15 @@ impl PluginMachine {
                 machine.joined_in(NETWORK_OF_ANOTHER, OTHER_SESSION, OWN_NAME)?;
                 machine.its_server_says(&said_by_a_member_of(NETWORK_OF_ANOTHER, OWN_NAME))?;
             }
-            Server::UnnamedInAnotherNetwork => {
+            Server::RefusedAJoinInItsNetwork | Server::RefusedAJoinInAnotherNetwork => {
+                let network = if matches!(situation.server, Server::RefusedAJoinInItsNetwork) {
+                    NETWORK_OF_THE_SESSION
+                } else {
+                    NETWORK_OF_ANOTHER
+                };
                 machine.arguments_of_the_server_of(FOURTH_SESSION)?;
-                machine.its_server_says(&format!(
-                    "{SAID_BY_A_WAITING_SERVER}network {NETWORK_OF_ANOTHER}\n"
-                ))?;
+                machine
+                    .its_server_says(&format!("{SAID_BY_A_WAITING_SERVER}network {network}\n"))?;
             }
             Server::AsksForItsName => {
                 machine.its_server_says(&said_by_a_server_that_asks_for(OWN_NAME))?;
