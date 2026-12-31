@@ -2,6 +2,13 @@
 mod bounded_command;
 #[path = "common/bounded_lines.rs"]
 mod bounded_lines;
+#[path = "common/fresh_directory.rs"]
+mod fresh_directory;
+#[cfg(test)]
+#[path = "common/started_program.rs"]
+mod started_program;
+#[path = "common/this_process_directory.rs"]
+mod this_process_directory;
 
 use std::io::{self, Read, Write};
 use std::process::{Child, Command, Output, Stdio};
@@ -12,6 +19,9 @@ use bounded_command::{
     sent_kill_signal, wait_with_output_within,
 };
 use bounded_lines::first_lines_within;
+use started_program::StartedProgram;
+use started_program::test_home::TestHome;
+use this_process_directory::fresh_directory_of_this_process_in;
 
 /// The shell the tests' commands run in.
 const SHELL: &str = "sh";
@@ -256,36 +266,56 @@ fn harness_a_signal_the_system_refuses_writes_nothing_to_the_callers_standard_er
     assert_eq!(String::from_utf8_lossy(&rerun.stderr), "");
 }
 
+/// A home for the shell whose lines a test reads.
+fn home_of_a_shell() -> io::Result<TestHome> {
+    fresh_directory_of_this_process_in(&std::env::temp_dir(), "estafette-first-lines")
+        .map(TestHome::at)
+}
+
+/// A shell running the script in the home, its standard input held open and its standard output to be read by the test.
+fn shell_that_writes_lines(home: &TestHome, script: &str) -> io::Result<StartedProgram> {
+    StartedProgram::spawned(
+        Command::new(SHELL)
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped()),
+        "the shell",
+        &home.programs,
+    )
+}
+
 #[test]
 fn harness_the_first_lines_of_a_pipe_come_back_with_their_line_ends_at_most_the_count() {
-    let (mut child, held_by_the_test) = shell_reading_a_held_input(WRITES_TWO_LINES).unwrap();
+    let home = home_of_a_shell().unwrap();
+    let mut shell = shell_that_writes_lines(&home, WRITES_TWO_LINES).unwrap();
 
-    let first = first_lines_within(child.stdout.take().unwrap(), 1, COMMAND_ENDS_WITHIN).unwrap();
+    let output = shell.standard_output.take().unwrap();
+    let first = first_lines_within(output, 1, COMMAND_ENDS_WITHIN).unwrap();
 
     assert_eq!(first, ["one\n"]);
-    drop(held_by_the_test);
 }
 
 #[test]
 fn harness_a_pipe_that_closes_short_of_the_count_gives_the_lines_it_wrote() {
-    let (mut child, held_by_the_test) = shell_reading_a_held_input(WRITES_TWO_LINES).unwrap();
+    let home = home_of_a_shell().unwrap();
+    let mut shell = shell_that_writes_lines(&home, WRITES_TWO_LINES).unwrap();
 
-    let all = first_lines_within(child.stdout.take().unwrap(), 5, COMMAND_ENDS_WITHIN).unwrap();
+    let output = shell.standard_output.take().unwrap();
+    let all = first_lines_within(output, 5, COMMAND_ENDS_WITHIN).unwrap();
 
     assert_eq!(all, ["one\n", "two\n"]);
-    drop(held_by_the_test);
 }
 
 #[test]
 fn harness_a_pipe_that_stays_open_short_of_the_count_fails_naming_the_count_and_the_bound() {
-    let (mut child, held_by_the_test) =
-        shell_reading_a_held_input(WRITES_ONE_LINE_THEN_READS_INPUT).unwrap();
+    let home = home_of_a_shell().unwrap();
+    let mut shell = shell_that_writes_lines(&home, WRITES_ONE_LINE_THEN_READS_INPUT).unwrap();
 
-    let failure = first_lines_within(child.stdout.take().unwrap(), 2, LINE_BOUND).unwrap_err();
+    let output = shell.standard_output.take().unwrap();
+    let failure = first_lines_within(output, 2, LINE_BOUND).unwrap_err();
 
     assert_eq!(
         failure.to_string(),
         format!("the pipe had not written 2 lines nor closed within {LINE_BOUND:?}")
     );
-    drop(held_by_the_test);
 }

@@ -8,7 +8,6 @@ use std::process::{Child, Stdio};
 
 use super::staying_in_its_network::MEMBERS_NOT_READ;
 use super::*;
-use crate::bounded_command::wait_with_output_within;
 use crate::join_again_once_put_right::JOIN_AGAIN_ONCE_PUT_RIGHT;
 use crate::tools_that_need_a_name::calls_that_need_a_name;
 
@@ -1007,21 +1006,31 @@ fn ends_every_child_of_a_stand_in_that_was_starting_them_as_its_home_was_dropped
     }
 }
 
-/// Starts the stand-in of the home for the keys of the members, leading a group of its own, its input held by the test.
-fn started_stand_in_of(home: &Home, output: Stdio) -> Child {
-    home.command(Path::new(STAND_IN), &[MEMBERS])
+/// The stand-in of the home for the keys of the members, not yet started, to lead a group of its own, its input to be held by the test.
+fn stand_in_of(home: &Home, output: Stdio) -> Command {
+    let mut stand_in = home.command(Path::new(STAND_IN), &[MEMBERS]);
+    stand_in
         .process_group(0)
         .stdin(Stdio::piped())
-        .stdout(output)
-        .spawn()
-        .unwrap()
+        .stdout(output);
+    stand_in
 }
 
-/// Starts a stand-in of the home that leads a group of its own, and waits until it is at work, echoing its input.
-fn echoing_stand_in_of(home: &Home) -> Child {
+/// Starts the stand-in whose group the home is to end.
+fn started_stand_in_of(home: &Home, output: Stdio) -> Child {
+    stand_in_of(home, output).spawn().unwrap()
+}
+
+/// Starts a stand-in of the home that leads a group of its own and is to live on until the home that outlives it goes, and waits until it is at work, echoing its input.
+fn echoing_stand_in_of(home: &Home, outliving: &TestHome) -> StartedProgram {
     const SAYS_IT_IS_UP_THEN_ECHOES: &str = "echo > \"$STAND_IN/up\"\nexec cat";
     home.have_the_keeper_do(MEMBERS, SAYS_IT_IS_UP_THEN_ECHOES);
-    let stand_in = started_stand_in_of(home, Stdio::piped());
+    let stand_in = StartedProgram::spawned(
+        &mut stand_in_of(home, Stdio::piped()),
+        "the stand-in",
+        &outliving.programs,
+    )
+    .unwrap();
     found_in_time("stand-in at work", || {
         home.of_the_keeper().join("up").exists().then_some(())
     });
@@ -1029,12 +1038,11 @@ fn echoing_stand_in_of(home: &Home) -> Child {
 }
 
 /// Requires the stand-in still to echo what it is told, and then to end well.
-fn assert_still_echoes(mut stand_in: Child) {
+fn assert_still_echoes(mut stand_in: StartedProgram) {
     const STILL_HERE: &str = "still here";
-    let mut input = stand_in.stdin.take().unwrap();
-    drop(writeln!(input, "{STILL_HERE}"));
-    drop(input);
-    let ended = wait_with_output_within(stand_in, COMMAND_ENDS_WITHIN).unwrap();
+    drop(writeln!(stand_in, "{STILL_HERE}"));
+    close_standard_input(&mut stand_in);
+    let ended = output_of_a_started_program(stand_in, COMMAND_ENDS_WITHIN).unwrap();
 
     assert!(ended.status.success(), "{ended:?}");
     assert_eq!(
@@ -1071,9 +1079,10 @@ fn ends_the_child_of_a_stand_in_that_has_ended_and_waits_to_be_reaped() {
 #[test]
 fn ends_no_group_where_the_processes_cannot_be_listed_and_fails_by_the_name_of_what_lists_them() {
     const FAILS_AND_LISTS_NOTHING: &str = "false";
+    let outliving = Home::empty("outliving");
     let mut home = Home::empty("unlisted");
     home.process_status_program = FAILS_AND_LISTS_NOTHING;
-    let stand_in = echoing_stand_in_of(&home);
+    let stand_in = echoing_stand_in_of(&home, &outliving.root);
 
     let dropped = catch_unwind(AssertUnwindSafe(|| drop(home)));
 
@@ -1087,7 +1096,7 @@ fn ends_no_group_where_the_processes_cannot_be_listed_and_fails_by_the_name_of_w
 #[test]
 fn leaves_the_group_that_the_stand_in_of_another_home_leads() {
     let others = Home::empty("anothers");
-    let stranger = echoing_stand_in_of(&others);
+    let stranger = echoing_stand_in_of(&others, &others.root);
     let home = Home::empty("reused");
     let record = home.of_the_keeper().join(STAND_IN_RUNS);
     fs::write(record.join(stranger.id().to_string()), "").unwrap();

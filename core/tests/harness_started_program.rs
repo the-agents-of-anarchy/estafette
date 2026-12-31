@@ -77,12 +77,12 @@ mod a_started_program {
         (
             "core/tests/harness_bounded_command.rs",
             5,
-            "tests the wait for a bare child, on which the one way stands",
+            "tests the wait for a bare child, or the signal by which that wait ends one, on which the one way stands",
         ),
         (
             "core/tests/lab/killable_host.rs",
             1,
-            "kills a host elsewhere by the end of its input, whose moment is timed, in no home",
+            "kills a host elsewhere by a line on an open session, whose moment is timed, in no home; the session is killed where the host never stood ready",
         ),
         (
             "core/tests/lab/lab_server.rs",
