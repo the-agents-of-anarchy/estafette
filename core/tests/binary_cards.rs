@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 use std::fs::Permissions;
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
@@ -18,6 +18,9 @@ mod common;
 mod files_under_a_root;
 #[path = "common/fresh_root_for_a_socket.rs"]
 mod fresh_root_for_a_socket;
+#[cfg(test)]
+#[path = "common/old_lines_of_the_guide.rs"]
+mod old_lines_of_the_guide;
 #[path = "common/real_keeper.rs"]
 mod real_keeper;
 #[path = "common/remove_scratch.rs"]
@@ -34,6 +37,7 @@ use common::this_process_directory;
 use files_under_a_root::{
     RUNTIME_DIRECTORY, beside_the_keeper, binary, create_network, program_under, type_to_the_keeper,
 };
+use old_lines_of_the_guide::old_lines_of_the_guide;
 use words_near_a_secret::{HOST_LINE, NOT_SHOWN, WORDS_NEAR_A_SECRET};
 
 const SCRATCH_PREFIX: &str = "estafette-binary-cards";
@@ -645,6 +649,14 @@ const WORDS_FOR_A_SHELL: &[TypedBefore] = &[
         "ESTAFETTE_NETWORK=acme estafette-keeper run mcp --card '/srv/my card.md'",
     ),
     (
+        &["doctor", "acme"],
+        "ESTAFETTE_NETWORK=acme estafette-keeper doctor",
+    ),
+    (
+        &["doctor", "acme", "--cards-dir", "/srv/cards", "--help"],
+        "ESTAFETTE_NETWORK=acme ESTAFETTE_CARDS_DIR=/srv/cards estafette-keeper doctor --help",
+    ),
+    (
         &["doctor", "acme", "--no-debug", "--debug"],
         "ESTAFETTE_NETWORK=acme estafette-keeper run doctor --debug",
     ),
@@ -710,6 +722,54 @@ fn binary_gives_a_word_of_an_old_line_again_as_a_shell_takes_it_of_the_program_k
             keepers_command_in(&sentence),
             Some(*of_the_keeper),
             "{typed:?}"
+        );
+    }
+}
+
+/// A keeper that tells the network, `local` where none is named, the directory of the cards and the words it was started with.
+const KEEPER_THAT_TELLS_WHAT_IT_IS_ASKED: &str = "#!/bin/sh\nprintf '<%s>' \"${ESTAFETTE_NETWORK:-local}\" \"${ESTAFETTE_CARDS_DIR:-}\" \"$@\"\n";
+
+const OWNERS_PROGRAM_MODE: u32 = 0o700;
+
+/// Makes the directory of a search path that holds the program under test and a keeper that tells what it is asked.
+fn programs_that_a_person_types(root: &Path) -> io::Result<PathBuf> {
+    let programs = root.join("bin");
+    std::fs::create_dir(&programs)?;
+    symlink(BINARY, programs.join("estafette"))?;
+    let keeper = programs.join("estafette-keeper");
+    std::fs::write(&keeper, KEEPER_THAT_TELLS_WHAT_IT_IS_ASKED)?;
+    std::fs::set_permissions(&keeper, Permissions::from_mode(OWNERS_PROGRAM_MODE))?;
+    Ok(programs)
+}
+
+#[test]
+fn binary_answers_each_old_line_of_the_guide_with_the_command_that_the_guide_has_typed_in_its_place_of_a_host_is_given_up_decision_5()
+ {
+    let root = common::scratch_root(SCRATCH_PREFIX, "old_lines_of_the_guide").unwrap();
+    let programs = programs_that_a_person_types(&root).unwrap();
+    let typed_in_a_shell = |line: &str| {
+        program_under(&root, "/bin/sh")
+            .args(["-c", line])
+            .env("HOME", &root)
+            .env("PATH", &programs)
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap()
+    };
+    let asked_of_the_keeper = |command: &str| {
+        let asked = typed_in_a_shell(command);
+        require_success(&asked).unwrap();
+        String::from_utf8(asked.stdout).unwrap()
+    };
+
+    for line in old_lines_of_the_guide() {
+        let sentence = sentence_of_the_refusal(&typed_in_a_shell(line.before));
+        let answered = keepers_command_in(&sentence).unwrap();
+
+        assert_eq!(
+            asked_of_the_keeper(answered),
+            asked_of_the_keeper(line.now),
+            "{}: {sentence}",
+            line.before
         );
     }
 }

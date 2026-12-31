@@ -7,11 +7,13 @@ use std::path::Path;
 use clap::builder::ValueParser;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::parser::ValueSource;
-use clap::{Arg, ArgAction, ArgMatches, Command};
+use clap::{Arg, ArgAction, ArgMatches, Command, Subcommand};
 use estafette_private_entry::{breaks_or_turns_a_line, shell_word};
 use estafette_trace::Variable;
 
 use crate::argument_shown::may_be_repeated;
+use crate::cli::guide::as_the_guide_shows;
+use crate::cli::infra::InfrastructureCommand;
 use crate::cli::keeper::CommandOfAKeeper;
 use crate::handle::Handle;
 use crate::program::{ESTAFETTE, KEEPER};
@@ -137,7 +139,7 @@ impl Gone {
         })
     }
 
-    /// The network's name or the flag for the cards that stands among the arguments after the program's name beside what the command takes today, none where neither does.
+    /// The network's name or the flag for the cards that stands among the arguments after the program's name beside what the command takes today, in this build or in the one that runs a host, none where neither does.
     #[must_use]
     pub fn argument_in(
         arguments: &[OsString],
@@ -145,19 +147,32 @@ impl Gone {
         refusal: &clap::Error,
     ) -> Option<Self> {
         let (command, after) = CommandOfAKeeper::ALL.into_iter().find_map(|command| {
-            arguments_after(command.name(), arguments).map(|after| (command.name(), after))
+            arguments_after(command.name(), arguments).map(|after| (command, after))
         })?;
-        let today = today.find_subcommand(command)?;
-        let line = TypedLine::with_what_went(today, after, refusal)?;
+        let that_runs_a_host = InfrastructureCommand::augment_subcommands(Command::new(ESTAFETTE));
+        let in_this_build = today.find_subcommand(command.name());
+        let line = TypedLine::with_what_went(
+            in_this_build.or_else(|| that_runs_a_host.find_subcommand(command.name()))?,
+            after,
+            refusal,
+        )?;
         let went = match (line.has(NETWORK), line.has(CARDS_DIRECTORY)) {
             (true, false) => "a network's name",
             (true, true) => "a network's name or `--cards-dir`",
             (false, _) => "`--cards-dir`",
         };
-        Some(Self(format!(
+        let answer = format!(
             "no command of `{ESTAFETTE}` takes {went} any more, the keeper is told by a variable: `{}`",
-            line.for_the_keeper(&format!("run {command}"))
-        )))
+            line.for_the_keeper(&line.words_of_the_keeper(command))
+        );
+        Some(Self(if in_this_build.is_some() {
+            answer
+        } else {
+            format!(
+                "this `{ESTAFETTE}` runs no host: take the one of the `infrastructure` archive, {}; {answer}",
+                as_the_guide_shows()
+            )
+        }))
     }
 }
 
@@ -320,30 +335,46 @@ impl TypedLine {
             .next()
     }
 
+    /// The arguments of the form that are told again after the keeper's words, and not by a variable or by those words.
+    fn arguments_told_again(&self) -> impl Iterator<Item = &Arg> {
+        self.form.get_arguments().filter(|argument| {
+            ![NETWORK, CARDS_DIRECTORY, KEEPER_NAMED, HELP].contains(&argument.get_id().as_str())
+        })
+    }
+
+    /// The options typed that are told again after the keeper's words.
+    fn options_told_again(&self) -> impl Iterator<Item = &Arg> {
+        self.arguments_told_again().filter(move |argument| {
+            !argument.is_positional() && self.has(argument.get_id().as_str())
+        })
+    }
+
+    /// The keeper's words that do what the command did: its own doctor, which checks the files too and takes no option of this program's, or this program's command run by it.
+    fn words_of_the_keeper(&self, command: CommandOfAKeeper) -> String {
+        let name = command.name();
+        if command == CommandOfAKeeper::Doctor && self.options_told_again().next().is_none() {
+            name.to_owned()
+        } else {
+            format!("run {name}")
+        }
+    }
+
     /// The keeper's command that does what the line asked for, with every word of it that the keeper needs.
     fn for_the_keeper(&self, words: &str) -> String {
-        let told_otherwise = [NETWORK, CARDS_DIRECTORY, KEEPER_NAMED, HELP];
-        let (places, options): (Vec<&Arg>, Vec<&Arg>) = self
-            .form
-            .get_arguments()
-            .filter(|argument| !told_otherwise.contains(&argument.get_id().as_str()))
-            .partition(|argument| argument.is_positional());
-        let options = options
-            .into_iter()
-            .filter(|option| self.has(option.get_id().as_str()))
-            .flat_map(|option| {
-                let flag = format!("--{}", option.get_long().unwrap_or_default());
-                if option.get_action().takes_values() {
-                    self.words_of(option)
-                        .into_iter()
-                        .map(|value| format!("{flag} {value}"))
-                        .collect()
-                } else {
-                    vec![flag]
-                }
-            });
-        let places: Vec<String> = places
-            .into_iter()
+        let options = self.options_told_again().flat_map(|option| {
+            let flag = format!("--{}", option.get_long().unwrap_or_default());
+            if option.get_action().takes_values() {
+                self.words_of(option)
+                    .into_iter()
+                    .map(|value| format!("{flag} {value}"))
+                    .collect()
+            } else {
+                vec![flag]
+            }
+        });
+        let places: Vec<String> = self
+            .arguments_told_again()
+            .filter(|argument| argument.is_positional())
             .flat_map(|place| self.words_of(place))
             .collect();
         let before_a_dash = places
@@ -398,5 +429,39 @@ fn typed_again(argument: &Arg, value: &OsStr) -> String {
         text.into_owned()
     } else {
         shell_word(Path::new(value))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::infra::RUN_INFRASTRUCTURE_COMMAND;
+    use crate::old_lines_of_the_guide::old_lines_of_the_guide;
+
+    #[test]
+    fn a_host_is_given_up_decision_5_the_program_that_runs_no_host_says_so_and_gives_the_guides_command_with_the_network()
+     {
+        let that_runs_no_host =
+            Command::new(ESTAFETTE).subcommand(Command::new(CommandOfAKeeper::Mcp.name()));
+        let beginning = format!("{ESTAFETTE} {RUN_INFRASTRUCTURE_COMMAND} ");
+        let line = old_lines_of_the_guide()
+            .into_iter()
+            .find(|line| line.before.starts_with(&beginning))
+            .unwrap();
+        let typed: Vec<OsString> = line.before.split(' ').map(OsString::from).collect();
+        let refusal = that_runs_no_host
+            .clone()
+            .try_get_matches_from(&typed)
+            .unwrap_err();
+
+        let gone = Gone::argument_in(&typed[1..], &that_runs_no_host, &refusal).unwrap();
+
+        assert_eq!(
+            gone.to_string(),
+            format!(
+                "this `estafette` runs no host: take the one of the `infrastructure` archive, as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows; no command of `estafette` takes a network's name any more, the keeper is told by a variable: `ESTAFETTE_NETWORK=local {}`",
+                line.now
+            )
+        );
     }
 }

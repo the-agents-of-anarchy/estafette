@@ -41,6 +41,9 @@ pub mod network_told;
 mod next_change;
 pub mod node;
 mod note;
+#[cfg(test)]
+#[path = "../tests/common/old_lines_of_the_guide.rs"]
+mod old_lines_of_the_guide;
 pub mod payload;
 mod peers;
 #[cfg(test)]
