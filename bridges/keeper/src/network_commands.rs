@@ -70,7 +70,7 @@ const REFUSAL_AND_LEFT_BEHIND_JOINER: &str = "; ";
 const GUIDE_SECTION_ON_SEVERAL_NETWORKS: &str = "#use-more-than-one-network";
 
 /// What the lines of `create` and `join` tell of the sessions here, as their help says it.
-const SESSIONS_HERE_ARE_TOLD_OF: &str = "which network a session for which nobody names one serves from then on, and the setting that leads one to another";
+const SESSIONS_HERE_ARE_TOLD_OF: &str = "what a session for which nobody names a network does from then on, and, where that passes by the new network or the one it served until then, the setting that names such a network";
 
 /// Where a person types the setting that names a session's network.
 const BEFORE_THE_AGENTS_COMMAND: &str = "before the command that starts the agent";
@@ -89,7 +89,7 @@ fn create_long_about() -> String {
 /// The long help of the join command.
 fn join_long_about() -> String {
     format!(
-        "Join a network from an invitation string.\n\nReads: the invitation argument.\nProduces: the network configuration file, readable by you alone, with the hosts the invitation names; on stderr, where another network is here already, {SESSIONS_HERE_ARE_TOLD_OF}.\nRefuses: text that does not start with `{INVITATION_PREFIX}` followed by lowercase hexadecimal; an invitation naming no host; an invitation whose owner or a host node id is not an Ed25519 public key; a network that already has a configuration file here."
+        "Join a network from an invitation string.\n\nReads: the invitation argument.\nProduces: the network configuration file, readable by you alone, with the hosts the invitation names; on stderr, where another network is here already and {INVITATION_VARIABLE} is not set, {SESSIONS_HERE_ARE_TOLD_OF}.\nRefuses: text that does not start with `{INVITATION_PREFIX}` followed by lowercase hexadecimal; an invitation naming no host; an invitation whose owner or a host node id is not an Ed25519 public key; a network that already has a configuration file here."
     )
 }
 
@@ -369,7 +369,7 @@ fn write_what_stands_here(
 }
 
 impl Failure {
-    /// The refusal of the keeper, with what a person does to end it where a directory is in the way.
+    /// The refusal of the keeper, with what a person does to end it where a file or a directory is closed.
     fn with_its_act(&self, filesystem: &impl FileTextReader) -> String {
         if let Self::Io { path, source } = self {
             told_with_its_act(self, path, source, filesystem)
@@ -718,7 +718,7 @@ pub enum NetworkToServeError {
 }
 
 impl NetworkToServeError {
-    /// The refusal with what a person does to end it where a directory is in the way.
+    /// The refusal with what a person does to end it where a file or a directory is closed.
     #[must_use]
     pub fn with_its_act(&self, filesystem: &impl FileTextReader) -> String {
         match self {
@@ -734,7 +734,7 @@ impl fmt::Display for NetworkToServeError {
             Self::NameNeeded(networks) => write!(
                 formatter,
                 "{}. Set {} to the name of the one to work on. {A_RUNNING_SERVER_TOO}",
-                several_and_none_local(networks),
+                told_of_no_local_among(networks),
                 Variable::Network
             ),
             Self::Invitation(refusal) => write!(formatter, "{refusal}"),
@@ -744,7 +744,7 @@ impl fmt::Display for NetworkToServeError {
 }
 
 /// That the networks are here and that none of them is `local`, without the end of the sentence.
-fn several_and_none_local(networks: &[Handle]) -> String {
+fn told_of_no_local_among(networks: &[Handle]) -> String {
     format!(
         "There are several networks here and none is named `{LOCAL_NETWORK}`: {}",
         names_of(networks)
@@ -878,11 +878,11 @@ fn passed_by(new: &Handle, done_instead: &str) -> String {
     )
 }
 
-/// The same of a session that is refused among the several networks.
+/// That a session for which nobody names a network is refused among the several, and what leads one to the new network.
 fn refused_among(new: &Handle, several: &[Handle]) -> String {
     passed_by(
         new,
-        &format!("is refused now. {}", several_and_none_local(several)),
+        &format!("is refused now. {}", told_of_no_local_among(several)),
     )
 }
 
@@ -895,7 +895,7 @@ fn way_back_to(before: &Handle) -> String {
     )
 }
 
-/// The network here that is worked on where nobody names one: `local` where the machine has it, else the machine's only network, none where none is here.
+/// The network here that is worked on where nobody names one, none where none is here.
 ///
 /// # Errors
 ///
@@ -1510,9 +1510,9 @@ fn write_network_created_line(
 ) -> Result<(), Failure> {
     writeln!(
         record,
-        "created network {}{}. For sessions elsewhere, set up a host first; then it has an invitation",
-        network.as_str(),
-        change.told_of(network)
+        "created network {network}{}. For sessions elsewhere, set up a host first; then {network} has an invitation",
+        change.told_of(network),
+        network = network.as_str()
     )
     .map_err(Failure::Output)
 }

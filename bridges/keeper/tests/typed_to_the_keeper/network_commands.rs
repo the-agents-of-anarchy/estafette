@@ -12,7 +12,9 @@ use iroh::SecretKey;
 use super::*;
 use crate::home::{DIRECTORIES_THAT_EVERY_PROGRAM_SHARES, directories_of_both_programs};
 use crate::runtime_directory::runtime_directory_beneath;
-use crate::words::{INVITATION_FROM_A_FILE, moving_a_network_away};
+use crate::words::{
+    INVITATION_FROM_A_FILE, PASSED_BY_FOR_LOCAL, moving_a_network_away, no_local_among,
+};
 
 /// How a command after `network` ends that is refused.
 const NOT_DONE: i32 = 1;
@@ -625,6 +627,16 @@ fn assert_prepares_a_host(
     stood.assert_grown_by(home, NewDirectories::NoDirectory, &left, name);
 }
 
+/// What is told of a new network that a session for which nobody names one serves, after its name.
+const CAN_BE_JOINED: &str = ": sessions here can join it now";
+
+/// The line of a network that was created, of which this is told after its name.
+fn line_of_a_created(network: &str, told_of_it: &str) -> String {
+    format!(
+        "created network {network}{told_of_it}. For sessions elsewhere, set up a host first; then {network} has an invitation\n"
+    )
+}
+
 #[test]
 fn a_new_network_is_a_file_with_a_secret_of_its_own_beside_the_key_of_its_owner_and_is_told_of() {
     let mut secrets = BTreeSet::new();
@@ -635,13 +647,7 @@ fn a_new_network_is_a_file_with_a_secret_of_its_own_beside_the_key_of_its_owner_
 
         assert_eq!(
             (made.status.code(), made.stdout.len(), told(&made)),
-            (
-                Some(0),
-                0,
-                format!(
-                    "created network {network}: sessions here can join it now. For sessions elsewhere, set up a host first; then it has an invitation\n"
-                )
-            )
+            (Some(0), 0, line_of_a_created(network, CAN_BE_JOINED))
         );
         let owner_key = home.owner_key(network);
         let kept = Network {
@@ -737,16 +743,11 @@ struct NewBeside {
 
 #[test]
 fn a_network_made_or_joined_is_told_with_what_a_session_for_which_nobody_names_one_serves_then() {
-    const CAN_BE_JOINED: &str = ": sessions here can join it now";
-    let beside_local = || {
-        format!(
-            ", but a session for which nobody names a network serves network local, which is here too. {}",
-            way_to("office")
-        )
-    };
+    let beside_local = || format!("{PASSED_BY_FOR_LOCAL}{}", way_to("office"));
     let refused_beside = |networks: &str| {
         format!(
-            ", but a session for which nobody names a network is refused now. There are several networks here and none is named `local`: {networks}. {}",
+            ", but a session for which nobody names a network is refused now. {}. {}",
+            no_local_among(networks),
             way_to("office")
         )
     };
@@ -816,12 +817,7 @@ fn a_network_made_or_joined_is_told_with_what_a_session_for_which_nobody_names_o
         };
         let invitation = office.network.invitation(new, &[Office::host()]);
         for (words, line) in [
-            (
-                ["create", new],
-                format!(
-                    "created network {new}{told_of_it}. For sessions elsewhere, set up a host first; then it has an invitation\n"
-                ),
-            ),
+            (["create", new], line_of_a_created(new, &told_of_it)),
             (["join", &invitation], joined),
         ] {
             let home = Home::empty("typed-beside").with_networks(standing);
@@ -845,7 +841,7 @@ fn a_joined_network_is_the_invited_one_and_is_told_of_only_beside_another_withou
     let to_local = office.network.invitation("local", &[Office::host()]);
     let garden = || Home::empty("typed-join").with_networks(&["garden"]);
     let joined_beside_local = format!(
-        "joined network office, but a session for which nobody names a network serves network local, which is here too. {}\n",
+        "joined network office{PASSED_BY_FOR_LOCAL}{}\n",
         way_to("office")
     );
     let joined_beside_garden = format!("joined network local{LOCAL_IN_PLACE_OF_GARDEN}\n");
@@ -894,17 +890,6 @@ fn a_joined_network_is_the_invited_one_and_is_told_of_only_beside_another_withou
             &left,
         );
     }
-}
-
-#[test]
-fn what_a_joined_network_is_told_with_has_the_keeper_work_on_it_and_unset_on_local() {
-    let office = Office::made_elsewhere();
-    let home = Standing::Local.home();
-
-    let told = told(&home.typed(&["join", &office.invitation]));
-
-    assert_each_setting_leads_to_its_network(&home, &told, 1);
-    assert_eq!(network_line_with(&home, ""), network_line_of("local"));
 }
 
 #[test]

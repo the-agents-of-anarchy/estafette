@@ -16,10 +16,20 @@ pub fn no_network_here(network: &str) -> String {
     )
 }
 
+/// What is told of a new network that a session for which nobody names one passes by for `local`, after the new one's name.
+pub const PASSED_BY_FOR_LOCAL: &str =
+    ", but a session for which nobody names a network serves network local, which is here too. ";
+
+/// That none of the several networks here, which are told by their names, is `local`.
+pub fn no_local_among(names: &str) -> String {
+    format!("There are several networks here and none is named `local`: {names}")
+}
+
 /// The refusal to choose among the networks here, which are told by their names.
 pub fn several_networks(names: &str) -> String {
     format!(
-        "There are several networks here and none is named `local`: {names}. Set ESTAFETTE_NETWORK to the name of the one to work on. {STARTED_AGAIN}"
+        "{}. Set ESTAFETTE_NETWORK to the name of the one to work on. {STARTED_AGAIN}",
+        no_local_among(names)
     )
 }
 

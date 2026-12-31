@@ -195,7 +195,7 @@ pub fn closed_directory_above(
         .map(Path::to_path_buf)
 }
 
-/// Whether the failure to read is that of a directory the user may not list or enter.
+/// Whether the failure is that of a file or a directory which is closed to the user.
 pub fn tells_of_a_closed_directory(unread: &io::Error) -> bool {
     unread.kind() == io::ErrorKind::PermissionDenied
 }

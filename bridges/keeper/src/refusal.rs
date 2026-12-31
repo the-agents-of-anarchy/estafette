@@ -164,7 +164,7 @@ impl fmt::Display for Refusal {
 }
 
 impl Refusal {
-    /// The refusal in the one form that its reader has for it: to an agent, what `join` or a broken stream has no words for is told as what a person mends, the disk being asked, where there is one, which directory is in the way.
+    /// The refusal in the one form that its reader has for it: to an agent, what `join` or a broken stream has no words for is told as what a person mends, the disk being asked, where there is one, what is in the way.
     pub fn told_to(&self, reader: &Reader, disk: Option<&impl FileTextReader>) -> String {
         match reader {
             Reader::AgentOf(member) if !self.is_told_as_it_stands() => kept_from_a_member_message(

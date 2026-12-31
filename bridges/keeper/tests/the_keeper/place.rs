@@ -15,8 +15,8 @@ use crate::key_lock_file::key_lock_file;
 use crate::name_in_use::NAME_IN_USE;
 use crate::programs::KeeperBesideAScript;
 use crate::words::{
-    INVITATION_FROM_A_FILE, another_office_stands_here, invitation_of_another_version,
-    no_invitation,
+    INVITATION_FROM_A_FILE, PASSED_BY_FOR_LOCAL, another_office_stands_here,
+    invitation_of_another_version, no_invitation,
 };
 
 /// The network of every row that has a name of its own; beside it stands `local`, which no such row may touch.
@@ -883,6 +883,7 @@ fn a_typed_network_beside_one_that_comes_while_it_waits_for_the_lock_is_told_as_
  {
     let elsewhere = TwoNetworks::furnished();
     let maker = Home::empty("came-from").with_networks(&[LOCAL_NETWORK]);
+    let joined_beside_local = format!("joined network office{PASSED_BY_FOR_LOCAL}");
     for (typed, ends_with, told) in [
         (
             &["network", "create", LOCAL_NETWORK][..],
@@ -892,7 +893,7 @@ fn a_typed_network_beside_one_that_comes_while_it_waits_for_the_lock_is_told_as_
         (
             &["network", "join", &elsewhere.invitation],
             0,
-            "joined network office, but a session for which nobody names a network serves network local, which is here too. ",
+            &joined_beside_local,
         ),
     ] {
         let home = Home::empty("came-meanwhile");
