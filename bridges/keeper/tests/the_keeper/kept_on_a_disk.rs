@@ -5,7 +5,7 @@ use iroh::PublicKey;
 
 use super::super::home::{A_CHECK_FAILED, INVITATION_VARIABLE, public_key_in};
 use super::*;
-use crate::programs::KeeperBesideAScript;
+use crate::runtime_directory::runtime_directory_beneath;
 
 /// The mode of a directory whose owner may list it and reach nothing in it.
 const UNENTERABLE_DIRECTORY_MODE: u32 = 0o600;
@@ -13,31 +13,22 @@ const UNENTERABLE_DIRECTORY_MODE: u32 = 0o600;
 pub(super) const UNLISTABLE_DIRECTORY_MODE: u32 = 0o300;
 /// The mode of a file that everybody reads and its owner alone writes.
 const OPEN_FILE_MODE: u32 = 0o644;
-const CARDS_OF_EVERY_NETWORK_FROM_HOME: &str = ".local/share/estafette/cards";
 const OWN_DATA_FROM_HOME: &str = ".local/share/estafette";
 const ABOVE_THE_OWN_DATA_FROM_HOME: &str = ".local/share";
-/// The last act of each sentence on cards that the disk keeps away.
-pub(super) const OR_ELSEWHERE: &str =
-    "or give the cards another directory through ESTAFETTE_CARDS_DIR";
-/// What is told of a member whose card or key cannot be used.
-pub(super) const CANNOT_BE_USED: &str = "What is kept under that name cannot be used. Tell your user: `estafette-keeper doctor` names the fault.\n";
-/// The refusal of a key that nobody here has, where one could be made.
-fn no_member_is_kept_as(name: &str) -> String {
-    format!(
-        "No member named `{name}` is kept. If {name} was a member before, tell your user, and do not join as {name}. If the name is new, call `join` again with `new: true`.\n"
-    )
-}
+/// The way to have cards elsewhere, the last act where the disk keeps cards away.
+pub(super) const GIVEN_ELSEWHERE: &str =
+    "give the cards another directory through ESTAFETTE_CARDS_DIR";
 
 /// What a keeper's doctor told line by line, and how it ended.
 #[derive(Debug, PartialEq, Eq)]
-struct Checked {
-    status: Option<i32>,
+pub(super) struct Checked {
+    pub(super) status: Option<i32>,
     lines: Vec<String>,
 }
 
 impl Checked {
     /// The line of the check.
-    fn line(&self, check: &str) -> &str {
+    pub(super) fn line(&self, check: &str) -> &str {
         self.lines
             .iter()
             .find(|line| line.split('\t').next() == Some(check))
@@ -46,7 +37,7 @@ impl Checked {
 }
 
 impl Home {
-    /// This home with the directory at the path from it made anew at the mode, and every one above it that is missing.
+    /// This home with the directory at the path from it at the mode, made with every one above it where it is missing.
     pub(super) fn with_directory(self, from_home: &str, mode: u32) -> Self {
         drop(self.held_directory(from_home));
         self.set_mode(from_home, mode);
@@ -60,37 +51,31 @@ impl Home {
 
     /// The one line by which the keeper refuses the words, without the path of this home.
     #[track_caller]
-    fn refused(&self, words: &[&str]) -> String {
+    pub(super) fn refused(&self, words: &[&str]) -> String {
         self.without_its_path(&refusal_of(&self.keeper(words)))
     }
 
-    /// What the keeper's doctor tells of the files here.
-    fn checked(&self) -> Checked {
-        let programs = KeeperBesideAScript::that_finds_no_fault();
-        let ended = self
-            .command(&programs.keeper, &["doctor"])
-            .output_within(COMMAND_ENDS_WITHIN)
-            .unwrap();
-        assert_eq!(told_by(&ended), "");
-        let lines = self.without_its_path(std::str::from_utf8(&ended.stdout).unwrap());
+    /// What the keeper's doctor tells of the files here, without the path of this home.
+    pub(super) fn checked(&self) -> Checked {
+        let (status, lines) = self.keepers_doctor();
         Checked {
-            status: ended.status.code(),
-            lines: lines.lines().map(str::to_owned).collect(),
+            status,
+            lines: self
+                .without_its_path(&lines)
+                .lines()
+                .map(str::to_owned)
+                .collect(),
         }
     }
 
-    /// The file of the network `local` among the cards.
-    pub(super) fn among_the_cards(&self, file_name: &str) -> PathBuf {
-        self.root.join(CARDS_OF_LOCAL_FROM_HOME).join(file_name)
-    }
-
-    /// Has a shell run the command from the root of the disk, the keeper being on its path.
+    /// Has a shell run the command from the directory, the keeper being on its path.
     #[track_caller]
-    fn typed_elsewhere(&self, command: &str) -> Output {
+    pub(super) fn typed_from(&self, directory: &str, command: &str) -> Output {
+        let programs = Path::new(KEEPER).parent().unwrap().display();
         let ended = self
             .command(Path::new("/bin/sh"), &["-c", command])
-            .env("PATH", format!("{}:/usr/bin:/bin", programs_directory()))
-            .current_dir("/")
+            .env("PATH", format!("{programs}:/usr/bin:/bin"))
+            .current_dir(directory)
             .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
         assert_ne!(ended.status.code(), None, "{command}");
@@ -98,16 +83,13 @@ impl Home {
     }
 }
 
-/// The directory in which cargo built the keeper.
-fn programs_directory() -> &'static str {
-    Path::new(KEEPER).parent().unwrap().to_str().unwrap()
-}
-
-/// The command that the text names between backticks and that starts so.
-fn command_in<'text>(text: &'text str, start: &str) -> &'text str {
+/// The first command of the keeper that the text names between backticks.
+pub(super) fn command_named_in(text: &str) -> &str {
     text.split('`')
-        .find(|quoted| quoted.starts_with(start))
-        .unwrap_or_else(|| panic!("no command {start} in: {text}"))
+        .skip(1)
+        .step_by(2)
+        .find(|quoted| quoted.contains("estafette-keeper "))
+        .unwrap_or_else(|| panic!("no command of the keeper in: {text}"))
 }
 
 #[test]
@@ -132,7 +114,7 @@ fn a_directory_closed_on_the_way_to_the_cards_is_named_with_its_act_and_the_memb
             };
             let open = |alone: &str| {
                 format!(
-                    "open <home>/{closed} to the user of this session{alone}; {OR_ELSEWHERE}. {STARTED_AGAIN}"
+                    "open <home>/{closed} to the user of this session{alone}; or {GIVEN_ELSEWHERE}. {STARTED_AGAIN}"
                 )
             };
             let alone_where = |named: &str| if named == closed { " alone" } else { "" };
@@ -179,17 +161,14 @@ fn a_directory_closed_on_the_way_to_the_cards_is_named_with_its_act_and_the_memb
                 [checked.line("cards"), checked.line("sidecars")],
                 [
                     format!(
-                        "cards\tfail\tno card can be made here: {unwritten}; give the cards another directory through ESTAFETTE_CARDS_DIR"
+                        "cards\tfail\tno card can be made here: {unwritten}; {GIVEN_ELSEWHERE}"
                     ),
                     "sidecars\tpass\tkey files matching: 0".to_owned(),
                 ],
                 "{case}"
             );
 
-            home.set_mode(closed, PRIVATE_DIRECTORY_MODE);
-            if mode_before(&stood.1, closed) != PRIVATE_DIRECTORY_MODE {
-                home.set_mode(closed, mode_before(&stood.1, closed));
-            }
+            home.set_mode(closed, mode_before(&stood.1, closed));
             assert_eq!((home.files(), home.paths_with_modes()), stood, "{case}");
             assert_eq!(
                 printed_by(&home.keeper(&["key", "anna"])),
@@ -266,7 +245,7 @@ fn a_directory_that_takes_no_cards_is_named_with_its_act_after_which_the_member_
         let told = told_of_no_member(
             "zed",
             &format!(
-                "{cause}; let the user of this session write in <home>/{unwritable}; {OR_ELSEWHERE}. {STARTED_AGAIN}"
+                "{cause}; let the user of this session write in <home>/{unwritable}; or {GIVEN_ELSEWHERE}. {STARTED_AGAIN}"
             ),
         );
 
@@ -288,9 +267,7 @@ fn a_directory_that_takes_no_cards_is_named_with_its_act_after_which_the_member_
         assert_eq!(checked.status, Some(A_CHECK_FAILED), "{way_taken}");
         assert_eq!(
             checked.line("cards"),
-            format!(
-                "cards\tfail\tno card can be made here: {cause}; give the cards another directory through ESTAFETTE_CARDS_DIR"
-            ),
+            format!("cards\tfail\tno card can be made here: {cause}; {GIVEN_ELSEWHERE}"),
             "{way_taken}"
         );
         assert_eq!(
@@ -345,14 +322,16 @@ fn cards_apart_need_no_data_directory_and_a_network_typed_there_does() {
 #[test]
 fn a_way_to_the_cards_past_a_missing_directory_and_back_is_looked_at_and_nothing_is_made() {
     let passes = "cards\tpass\tcards valid: 0";
-    let fails = "cards\tfail\tno card can be made here: cannot create <home>/kept/missing/../data/estafette: Permission denied (os error 13); give the cards another directory through ESTAFETTE_CARDS_DIR";
+    let fails = format!(
+        "cards\tfail\tno card can be made here: cannot create <home>/kept/missing/../data/estafette: Permission denied (os error 13); {GIVEN_ELSEWHERE}"
+    );
     for (variable, way, checked) in [
         (CARDS_VARIABLE, "missing/../apart/cards", passes),
         (CARDS_VARIABLE, "a/../b/../a/cards", passes),
         (CARDS_VARIABLE, "a/x/../y/../x/cards", passes),
         (CARDS_VARIABLE, "m/a/../../m", passes),
         (CARDS_VARIABLE, "kept/missing/../../apart/cards", passes),
-        ("XDG_DATA_HOME", "kept/missing/../data", fails),
+        ("XDG_DATA_HOME", "kept/missing/../data", &fails),
     ] {
         let home = Home::empty("a-parent")
             .with_networks(&["local"])
@@ -364,7 +343,7 @@ fn a_way_to_the_cards_past_a_missing_directory_and_back_is_looked_at_and_nothing
 
         assert_eq!(
             home.refused(&["key", "zed"]),
-            no_member_is_kept_as("zed"),
+            no_member_is_kept_as("zed") + "\n",
             "{way}"
         );
         assert_eq!(home.checked().line("cards"), checked, "{way}");
@@ -381,14 +360,14 @@ fn a_member_that_stands_is_handed_out_where_no_other_can_be_made() {
             told_of_no_member(
                 "zed",
                 &format!(
-                    "cannot write a card in <home>/{CARDS_OF_LOCAL_FROM_HOME}: Permission denied (os error 13); open <home>/{CARDS_OF_LOCAL_FROM_HOME} to the user of this session alone; {OR_ELSEWHERE}. {STARTED_AGAIN}"
+                    "cannot write a card in <home>/{CARDS_OF_LOCAL_FROM_HOME}: Permission denied (os error 13); open <home>/{CARDS_OF_LOCAL_FROM_HOME} to the user of this session alone; or {GIVEN_ELSEWHERE}. {STARTED_AGAIN}"
                 ),
             ),
             None,
         ),
         (
             OPEN_DIRECTORY_MODE,
-            no_member_is_kept_as("zed"),
+            no_member_is_kept_as("zed") + "\n",
             Some(told_of_no_member(
                 "zed",
                 &format!(
@@ -440,7 +419,7 @@ fn the_doctor_says_that_no_card_can_be_made_beside_a_file_that_is_none() {
     assert_eq!(
         checked.line("cards"),
         format!(
-            "cards\tfail\tno card can be made here: cannot write a card in <home>/{CARDS_OF_LOCAL_FROM_HOME}: Permission denied (os error 13); give the cards another directory through ESTAFETTE_CARDS_DIR; <home>/{CARDS_OF_LOCAL_FROM_HOME}/broken.yaml is not a valid card: card must be exactly one YAML document holding a mapping"
+            "cards\tfail\tno card can be made here: cannot write a card in <home>/{CARDS_OF_LOCAL_FROM_HOME}: Permission denied (os error 13); {GIVEN_ELSEWHERE}; <home>/{CARDS_OF_LOCAL_FROM_HOME}/broken.yaml is not a valid card: card must be exactly one YAML document holding a mapping"
         )
     );
 }
@@ -487,12 +466,10 @@ fn a_card_or_a_key_at_fault_is_told_of_at_its_name_and_the_member_is_handed_out_
         spoil(&home);
         let spoiled = home.files();
 
-        assert_eq!(home.refused(&["key", "anna"]), CANNOT_BE_USED, "{fault}");
-        assert_eq!(
-            home.refused(&["new-key", "anna"]),
-            "A member named anna is kept already. If that is you, call `join` without `new`; if not, choose another name.\n",
-            "{fault}"
-        );
+        for (verb, told) in [("key", CANNOT_BE_USED), ("new-key", ANNA_IS_KEPT_ALREADY)] {
+            let refused = home.refused(&[verb, "anna"]);
+            assert_eq!(refused, format!("{told}\n"), "{fault}");
+        }
         assert_eq!(home.checked().status, Some(A_CHECK_FAILED), "{fault}");
         assert_eq!(home.files(), spoiled, "{fault}");
         assert_eq!(
@@ -515,6 +492,8 @@ fn a_card_or_a_key_at_fault_is_told_of_at_its_name_and_the_member_is_handed_out_
 /// How deep the `public` of a card nests that no reader of cards takes, and how deep one nests that is passed over with the field it stands in.
 const TOO_DEEP: usize = 100_000;
 const DEEP_AND_IGNORED: usize = 2000;
+/// How deep mappings alone nest that no reader of cards takes: less deep, since each is written behind the blanks of all above it.
+const MAPPINGS_TOO_DEEP: usize = 3000;
 
 #[test]
 fn a_card_that_nests_deep_in_a_field_nobody_reads_is_used_and_one_too_deep_is_passed_over() {
@@ -547,7 +526,7 @@ fn a_card_that_nests_deep_in_a_field_nobody_reads_is_used_and_one_too_deep_is_pa
             format!("public:\n{}1\n", "- ".repeat(TOO_DEEP)),
             NESTS_TOO_DEEP,
         ),
-        (mapping_in_mappings(3000), NESTS_TOO_DEEP),
+        (mapping_in_mappings(MAPPINGS_TOO_DEEP), NESTS_TOO_DEEP),
         (
             format!(
                 "public: {}1{}\n",
@@ -616,7 +595,7 @@ fn a_fault_among_cards_of_their_own_is_found_by_the_run_that_the_refusal_names_f
             as_the_system_names_it.display()
         )
     );
-    let found = home.typed_elsewhere(command_in(&refused, "ESTAFETTE_CARDS_DIR="));
+    let found = home.typed_from("/", command_named_in(&refused));
     let found = String::from_utf8(found.stdout).unwrap();
     assert!(
         found.contains(&format!(
@@ -631,7 +610,7 @@ fn a_fault_among_cards_of_their_own_is_found_by_the_run_that_the_refusal_names_f
         home.root.join("the card moved away"),
     )
     .unwrap();
-    let made_anew = home.typed_elsewhere(command_in(&found, "ESTAFETTE_CARDS_DIR="));
+    let made_anew = home.typed_from("/", command_named_in(&found));
     let public_key = printed_by(&made_anew).0;
     assert_eq!(
         printed_by(&from_the_home(&["list"])).0,
@@ -649,13 +628,9 @@ fn a_new_member_is_a_card_with_its_name_and_the_public_half_of_the_key_beside_it
         for umask in ["000", "022", "077"] {
             let home = Home::empty("member-made").with_networks(&["local"]);
             let stood = home.paths_with_modes();
-            let under_the_umask = format!("umask {umask}; exec \"$0\" \"$@\"");
 
             let made = home
-                .command(
-                    Path::new("/bin/sh"),
-                    &["-c", &under_the_umask, KEEPER, makes_a_member, name],
-                )
+                .keeper_under_umask(umask, &[makes_a_member, name])
                 .output_within(COMMAND_ENDS_WITHIN)
                 .unwrap();
 
@@ -712,7 +687,7 @@ fn a_member_whose_key_cannot_be_written_leaves_no_file_and_is_made_once_it_can()
             told_of_no_member(
                 "anna",
                 &format!(
-                    "cannot write a card in <home>/{CARDS_OF_LOCAL_FROM_HOME}: File too large (os error 27); give the cards another directory through ESTAFETTE_CARDS_DIR. {STARTED_AGAIN}"
+                    "cannot write a card in <home>/{CARDS_OF_LOCAL_FROM_HOME}: File too large (os error 27); {GIVEN_ELSEWHERE}. {STARTED_AGAIN}"
                 )
             )
         );
@@ -850,8 +825,8 @@ fn a_first_network_that_the_runtime_directory_keeps_away_is_told_of_with_the_var
     let home = home.with_variable("XDG_RUNTIME_DIR", &runtime);
     let stood = home.paths_with_modes();
     let cause = format!(
-        "cannot create <home>/runtime/estafette-{}: Permission denied (os error 13); give the runtime directory another place through XDG_RUNTIME_DIR. {STARTED_AGAIN}",
-        process_user_id().unwrap()
+        "cannot create {}: Permission denied (os error 13); give the runtime directory another place through XDG_RUNTIME_DIR. {STARTED_AGAIN}",
+        runtime_directory_beneath(Path::new("<home>/runtime")).display()
     );
 
     assert_eq!(home.checked().line("config"), no_first_network(&cause));
@@ -1146,10 +1121,7 @@ fn makes_one_member_of_an_invited_network_for_all_who_ask_at_the_same_moment_on_
         assert_eq!(made, [Unshown(format!("{public_key}\n"))], "round {round}");
         for ended in refused {
             let told = refusal_of(&ended);
-            assert!(
-                told.starts_with("A member named anna is kept already."),
-                "{told}"
-            );
+            assert_eq!(told, format!("{ANNA_IS_KEPT_ALREADY}\n"));
         }
         assert_eq!(home.paths_of_networks(), Vec::<PathBuf>::new());
     }
@@ -1171,9 +1143,7 @@ fn names_every_card_at_fault_in_one_line_of_the_doctor_and_in_a_line_each_of_the
     fs::write(home.among_the_cards("garden.yaml"), of_garden).unwrap();
     let cards = format!("<home>/{CARDS_OF_LOCAL_FROM_HOME}");
     let faults = [
-        format!(
-            "{cards}/Bad.yaml is not a valid card name: a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters"
-        ),
+        format!("{cards}/Bad.yaml is not a valid card name: {NAME_RULE}"),
         format!("cannot read {cards}/closed.yaml: Permission denied (os error 13)"),
         format!(
             "{cards}/damaged.yaml is not a valid card: card must be exactly one YAML document holding a mapping"

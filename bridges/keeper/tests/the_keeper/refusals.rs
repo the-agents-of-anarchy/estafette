@@ -6,15 +6,13 @@ use estafette_trace::OWNER_KEY_VARIABLE;
 
 use super::super::home::{DOMAIN, LINE_WITH_A_SECRET, host_line};
 use super::kept_on_a_disk::{
-    CANNOT_BE_USED, HOST_IS_NO_KEY, OR_ELSEWHERE, OWNER_IS_NO_KEY, UNLISTABLE_DIRECTORY_MODE,
+    GIVEN_ELSEWHERE, HOST_IS_NO_KEY, OWNER_IS_NO_KEY, UNLISTABLE_DIRECTORY_MODE,
     with_a_host_of_no_key, with_an_owner_of_no_key,
 };
-use super::place::{
-    Does, OF_ANOTHER_SECRET_OR_OWNER, OFFICE, SEVERAL_NETWORKS, TABLE, invited_to_office_and_named,
-    no_invitation,
-};
+use super::place::{Does, NAMING_OFFICE, NOT_DONE, OFFICE, TABLE, invited_to_office_and_named};
 use super::*;
 use crate::programs::KeeperBesideAScript;
+use crate::words::{OWNER_KEY_OF_ANOTHER, another_office_stands_here, no_invitation};
 
 /// The file of the members met on the network of the invitation, from the home.
 const MET_ON_OFFICE_FROM_HOME: &str = ".local/share/estafette/met/office.jsonl";
@@ -26,8 +24,6 @@ const ANNAS_CARD_FROM_HOME: &str = ".local/share/estafette/cards/local/anna.yaml
 const ANNAS_KEY_FROM_HOME: &str = ".local/share/estafette/cards/local/anna.key";
 /// The directory above the cards in the state that gives them through a missing one.
 const ABOVE_THE_CARDS_GIVEN: &str = "above";
-/// How a command after `network` ends that is refused.
-const REFUSED_AFTER_NETWORK: i32 = 1;
 /// How the keeper ends that does not take the words as they are typed.
 const NOT_UNDERSTOOD: i32 = 2;
 /// The directory to which a link leads, from the home.
@@ -109,7 +105,7 @@ impl<'texts> Refused<'texts> {
     /// The words refused with this told of them, a command after `network` ending with a status of its own.
     fn told(words: &'texts [&'texts str], told: String) -> Self {
         let status = match words {
-            ["network", _command, ..] => REFUSED_AFTER_NETWORK,
+            ["network", _command, ..] => NOT_DONE,
             _ => REFUSED,
         };
         Self {
@@ -510,7 +506,6 @@ fn every_verb_but_the_doctor() -> Vec<&'static [&'static str]> {
 #[test]
 fn what_the_table_and_its_sentences_refuse_changes_nothing_on_the_disk() {
     const INVITED_ONLY: &str = "network office has no file here, only the invitation to it in ESTAFETTE_INVITATION: `estafette-keeper network join \"$ESTAFETTE_INVITATION\"` keeps it here";
-    const NO_OFFICE: &str = "there is no network office here: `estafette-keeper network create office` makes it, `estafette-keeper network join '<invitation>'` joins one";
     let (handed, invitation) = office_elsewhere();
     let every_verb: Vec<_> = TABLE.iter().map(|row| row.words).collect();
     let needing_the_file: Vec<_> = TABLE
@@ -520,6 +515,7 @@ fn what_the_table_and_its_sentences_refuse_changes_nothing_on_the_disk() {
         .collect();
     let invited = (INVITATION_VARIABLE, invitation);
     let named = (NETWORK_VARIABLE, OFFICE.to_owned());
+    let no_office = no_network_here(OFFICE);
     let state = State::of_an_empty_disk;
     let states = [
         State {
@@ -535,9 +531,9 @@ fn what_the_table_and_its_sentences_refuse_changes_nothing_on_the_disk() {
         State {
             variables: vec![named],
             refused: [
-                refused_for(NO_OFFICE, &every_verb_but_the_doctor()),
+                refused_for(&no_office, &every_verb_but_the_doctor()),
                 failed_by(&Checks {
-                    config: format!("fail\t{NO_OFFICE}; {EVERY_VERB_REFUSED_UNTIL_THEN}"),
+                    config: format!("fail\t{no_office}; {EVERY_VERB_REFUSED_UNTIL_THEN}"),
                     ..Checks::of_nothing_kept_of(OFFICE)
                 }),
             ]
@@ -560,15 +556,12 @@ fn what_the_table_and_its_sentences_refuse_changes_nothing_on_the_disk() {
         State {
             variables: vec![invited],
             furnish: |home| home.with_networks(&[OFFICE]),
-            refused: refused_for(
-                &format!("{OF_ANOTHER_SECRET_OR_OWNER}. {STARTED_AGAIN}"),
-                &every_verb,
-            ),
+            refused: refused_for(&another_office_stands_here(NAMING_OFFICE), &every_verb),
             ..state("the network of the invited name is another")
         },
         State {
             furnish: |home| home.with_networks(&["home", OFFICE]),
-            refused: refused_for(&format!("{SEVERAL_NETWORKS}. {STARTED_AGAIN}"), &every_verb),
+            refused: refused_for(&several_networks("home, office"), &every_verb),
             ..state("several networks stand and none is named")
         },
     ];
@@ -675,9 +668,6 @@ fn a_networks_file_that_no_verb_can_serve_is_refused_and_changes_nothing_on_the_
 fn an_owner_key_of_another_network_and_a_second_name_are_refused_and_change_nothing_on_the_disk() {
     let host = host_line(3, "garden");
     let certifying = ["network", "certify", "local", &host];
-    let of_another = format!(
-        "<home>/{LOCALS_OWNER_KEY_FROM_HOME} is not the owner key of the network `local` here, so no session accepts a host that it certifies: move it to another place and keep it, since its own network gets no host without it"
-    );
     let states = [
         State {
             furnish: |home| {
@@ -692,7 +682,7 @@ fn an_owner_key_of_another_network_and_a_second_name_are_refused_and_change_noth
             },
             refused: [
                 refused_for(
-                    &of_another,
+                    OWNER_KEY_OF_ANOTHER,
                     &[
                         &certifying,
                         &["network", "show-owner-key", "local"],
@@ -700,7 +690,7 @@ fn an_owner_key_of_another_network_and_a_second_name_are_refused_and_change_noth
                     ],
                 ),
                 failed_by(&Checks {
-                    owner_key: format!("fail\t{of_another}"),
+                    owner_key: format!("fail\t{OWNER_KEY_OF_ANOTHER}"),
                     ..Checks::of_local()
                 }),
             ]
@@ -721,13 +711,10 @@ fn an_owner_key_of_another_network_and_a_second_name_are_refused_and_change_noth
     assert_each_is_refused_in_these_words(states, "");
 }
 
-/// The way to have cards elsewhere, as a line of the doctor ends with it.
-const GIVEN_ELSEWHERE: &str = "give the cards another directory through ESTAFETTE_CARDS_DIR";
-
 /// What a person does where the cards of `local` are closed to the user.
 fn cards_opened() -> String {
     format!(
-        "open <home>/{CARDS_OF_LOCAL_FROM_HOME} to the user of this session alone; {OR_ELSEWHERE}. {STARTED_AGAIN}"
+        "open <home>/{CARDS_OF_LOCAL_FROM_HOME} to the user of this session alone; or {GIVEN_ELSEWHERE}. {STARTED_AGAIN}"
     )
 }
 
@@ -937,18 +924,17 @@ fn what_stands_in_the_place_of_a_first_network_is_refused_and_changes_nothing_on
 
 #[test]
 fn a_name_that_is_taken_is_refused_without_a_network_and_changes_nothing_on_the_disk() {
-    const KEPT_ALREADY: &str = "A member named anna is kept already. If that is you, call `join` without `new`; if not, choose another name.\n";
     let card_linked = a_link_to_nothing_at(ANNAS_CARD_FROM_HOME);
     let key_linked = a_link_to_nothing_at(ANNAS_KEY_FROM_HOME);
     let asking_for_anna = [&MAKING_ANNA[..], &[&["key", "anna"][..]]].concat();
     let making_anna_is =
-        |told: &str| MAKING_ANNA.map(|words| Refused::told(words, told.to_owned()));
+        |told: &str| MAKING_ANNA.map(|words| Refused::told(words, format!("{told}\n")));
     let nothing_kept = || Checks::of_nothing_kept_of("local");
     let state = State::of_an_empty_disk;
     let states = [
         State {
             furnish: anna_without_a_network,
-            refused: making_anna_is(KEPT_ALREADY).to_vec(),
+            refused: making_anna_is(ANNA_IS_KEPT_ALREADY).to_vec(),
             ..state("anna is here")
         },
         State {
@@ -983,8 +969,8 @@ fn a_name_that_is_taken_is_refused_without_a_network_and_changes_nothing_on_the_
             furnish: |home| led_away(anna_without_a_network(home), ANNAS_CARD_FROM_HOME),
             closed: Some((LED_AWAY_TO, UNREADABLE_FILE_MODE)),
             refused: [
-                making_anna_is(KEPT_ALREADY).to_vec(),
-                vec![Refused::told(&["key", "anna"], CANNOT_BE_USED.to_owned())],
+                making_anna_is(ANNA_IS_KEPT_ALREADY).to_vec(),
+                vec![Refused::told(&["key", "anna"], format!("{CANNOT_BE_USED}\n"))],
                 failed_by(&Checks { cards: format!("fail\tcannot read {}", withheld(ANNAS_CARD_FROM_HOME)), ..nothing_kept() }),
             ]
             .concat(),
@@ -1069,7 +1055,7 @@ fn a_member_whose_directory_takes_none_is_refused_without_a_network_and_changes_
             refused: [
                 no_member_for(
                     &format!(
-                        "{unmade}; let the user of this session write in <home>/{ABOVE_THE_CARDS_GIVEN}; {OR_ELSEWHERE}. {STARTED_AGAIN}"
+                        "{unmade}; let the user of this session write in <home>/{ABOVE_THE_CARDS_GIVEN}; or {GIVEN_ELSEWHERE}. {STARTED_AGAIN}"
                     ),
                     &MAKING_BEN,
                 ),

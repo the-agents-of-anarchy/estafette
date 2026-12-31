@@ -3,42 +3,33 @@
 use std::os::unix::fs::symlink;
 
 use super::*;
+use crate::words::{another_office_stands_here, invitation_of_another_version, no_invitation};
 
 const OWNER_KEY_VARIABLE: &str = "ESTAFETTE_OWNER_KEY";
 /// The words that prepare a host of the network `office`.
 const PREPARES_A_HOST: [&str; 3] = ["prepare-host", "office", DOMAIN];
-/// What ends each refusal of an invitation in the variable.
-const FROM_A_FILE: &str = "`ESTAFETTE_INVITATION=\"$(cat <file>)\"` before the command puts it there from a file that only you can read; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine shows how to bring one here";
 const NO_OWNER_KEY: &str = "ESTAFETTE_OWNER_KEY holds no owner key: copy the whole line again that `estafette-keeper network show-owner-key office` prints, `estafette-owner-1:` and 64 lowercase hexadecimal characters. `ESTAFETTE_OWNER_KEY=\"$(cat <file>)\"` before the command puts it there from a file that only you can read; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#prepare-a-host-on-another-machine shows how to bring one here";
 const OWNER_KEY_OF_ANOTHER: &str = "ESTAFETTE_OWNER_KEY is not the owner key of the network `office` here, so no session accepts a host that it certifies: prepare the host where the network was made";
-const OF_ANOTHER_SECRET_OR_OWNER: &str = "network office already stands here with another secret or owner than the invitation in ESTAFETTE_INVITATION, so nothing was written. To use it as it is, unset ESTAFETTE_INVITATION and give the command the name office. To put the invited one in its place, end its sessions, and its host if one runs here, and move office.toml, and office.owner.key if it is there, out of `<home>/.config/estafette/networks`. Keep the owner key: without it that network never gets another host";
 /// What is told beside the line of a host that no file here names.
 const RECORDED_NOWHERE: &str = ". Nothing here records this host, so the same command prints another line, and a second line for one domain makes a second host that takes the first one's members. Once it serves, run `estafette-keeper network add-host office '<host address line>'` where the network was made, with the line that this host prints at its start, and then print the invitation there, since the one from before does not name this host";
-
-/// The refusal of what is no invitation, for the reason.
-fn no_invitation(reason: &str) -> String {
-    format!(
-        "ESTAFETTE_INVITATION holds no invitation: {reason}; put the whole line there that `estafette-keeper network show-invitation <network>` prints where the network was made. {FROM_A_FILE}. {STARTED_AGAIN}"
-    )
-}
 
 /// The refusal of an invitation that no machine prints, for the reason.
 fn unusable_invitation(reason: &str) -> String {
     format!(
-        "ESTAFETTE_INVITATION: {reason}; hand over an invitation that `estafette-keeper network show-invitation <network>` prints where the network was made. {FROM_A_FILE}. {STARTED_AGAIN}"
+        "ESTAFETTE_INVITATION: {reason}; hand over an invitation that `estafette-keeper network show-invitation <network>` prints where the network was made. {INVITATION_FROM_A_FILE}. {STARTED_AGAIN}"
     )
 }
 
 /// The refusal of an invitation to another network than the one that the command names.
 fn invited_to_another(named: &str, invited: &str) -> String {
     format!(
-        "the invitation in ESTAFETTE_INVITATION is of another network than {named}: give the command the name {invited}, or put into ESTAFETTE_INVITATION the one that `estafette-keeper network show-invitation {named}` prints, or unset ESTAFETTE_INVITATION. {FROM_A_FILE}. {STARTED_AGAIN}"
+        "the invitation in ESTAFETTE_INVITATION is of another network than {named}: give the command the name {invited}, or put into ESTAFETTE_INVITATION the one that `estafette-keeper network show-invitation {named}` prints, or unset ESTAFETTE_INVITATION. {INVITATION_FROM_A_FILE}. {STARTED_AGAIN}"
     )
 }
 
 impl Office {
     /// A home that keeps nothing, handed both lines.
-    fn handed_to_nobody(&self) -> Home {
+    fn handed_to_an_empty_home(&self) -> Home {
         self.handed_to(Standing::Nothing.home())
     }
 
@@ -77,17 +68,16 @@ impl Office {
 fn both_lines_prepare_a_host_on_a_machine_that_keeps_nothing_and_leave_nothing_there() {
     let office = Office::made_elsewhere();
     let told_beside = prepared_a_host_of("office") + RECORDED_NOWHERE;
-    let [between_blanks, ended_by_a_line_end] = [0, 1].map(|way| {
-        Standing::Nothing
-            .home()
-            .with_variable(INVITATION_VARIABLE, &pasted(&office.invitation)[way])
-            .and_variable(OWNER_KEY_VARIABLE, &pasted(&office.owner_key)[way])
-    });
-    for home in [
-        office.handed_to_nobody(),
-        between_blanks,
-        ended_by_a_line_end,
-    ] {
+    let handed_as_pasted = pasted(&office.invitation)
+        .into_iter()
+        .zip(pasted(&office.owner_key))
+        .map(|(invitation, owner_key)| {
+            Standing::Nothing
+                .home()
+                .with_variable(INVITATION_VARIABLE, &invitation)
+                .and_variable(OWNER_KEY_VARIABLE, &owner_key)
+        });
+    for home in std::iter::once(office.handed_to_an_empty_home()).chain(handed_as_pasted) {
         office.assert_prepares_a_host_in(&home, &told_beside);
     }
 }
@@ -144,9 +134,16 @@ fn a_line_that_is_missing_or_blank_is_named_by_the_variable_that_stands_for_its_
 /// A text that is no invitation anyone can join by, with what is told of it where it is typed and where the variable holds it.
 struct Unusable {
     text: String,
-    /// What `join` tells, and whether its words are not understood or it is refused.
-    typed: (i32, &'static str),
+    typed: AtJoin,
     handed: String,
+}
+
+/// How `join` answers a text that nobody can join by.
+enum AtJoin {
+    /// Its words are not understood, for the reason.
+    NotUnderstood(&'static str),
+    /// It is refused in the sentence.
+    Refused(String),
 }
 
 const NOT_ITS_PREFIX: &str = "the text must start with `estafette-invite-1:`";
@@ -167,7 +164,7 @@ fn unusable_texts_of(office: &Office) -> Vec<Unusable> {
     ]
     .map(|text| Unusable {
         text,
-        typed: (MISUSED, NOT_ITS_PREFIX),
+        typed: AtJoin::NotUnderstood(NOT_ITS_PREFIX),
         handed: no_invitation(NOT_ITS_PREFIX),
     });
     let damaged = [
@@ -182,53 +179,52 @@ fn unusable_texts_of(office: &Office) -> Vec<Unusable> {
     ]
     .map(|text| Unusable {
         text,
-        typed: (MISUSED, DAMAGED_WHERE_TYPED),
+        typed: AtJoin::NotUnderstood(DAMAGED_WHERE_TYPED),
         handed: no_invitation(DAMAGED),
     });
-    let of_another_version = [of_another_version(line), line.replacen("-1:01", "-1:09", 1)].map(
-        |text| Unusable {
+    let of_another_version =
+        [of_another_version(line), line.replacen("-1:01", "-1:09", 1)].map(|text| Unusable {
             text,
-            typed: (MISUSED, OF_ANOTHER_VERSION_WHERE_TYPED),
-            handed: format!("ESTAFETTE_INVITATION holds an invitation of another version of estafette: use the version that printed it, or an invitation that this one prints. {FROM_A_FILE}. {STARTED_AGAIN}"),
-        },
-    );
+            typed: AtJoin::NotUnderstood(OF_ANOTHER_VERSION_WHERE_TYPED),
+            handed: invitation_of_another_version(),
+        });
     let printed_by_no_machine = [
         (
             office.network.invitation("Not A Name", &[Office::host()]),
-            NO_NAME_OF_A_NETWORK,
-            NO_NAME_OF_A_NETWORK,
+            "",
+            format!("the invitation's network name is not usable: {NAME_RULE}"),
         ),
         (
             office.invitation_at("http://attic.example/"),
-            NO_HTTPS_RELAY,
-            NO_HTTPS_RELAY_OF_THE_VARIABLE,
+            WHERE_A_RELAY_IS_TYPED,
+            NO_HTTPS_RELAY.to_owned(),
         ),
         (
             office.invitation_at("httqs://attic.example/"),
-            NO_HTTPS_RELAY,
-            NO_HTTPS_RELAY_OF_THE_VARIABLE,
+            WHERE_A_RELAY_IS_TYPED,
+            NO_HTTPS_RELAY.to_owned(),
         ),
         (
             office.invitation_with_a_host_of_no_key(),
-            NO_KEY_OF_A_HOST,
-            NO_KEY_OF_A_HOST,
+            "",
+            NO_KEY_OF_A_HOST.to_owned(),
         ),
         (
             office.invitation_with_an_owner_of_no_key(),
-            NO_KEY_OF_THE_OWNER,
-            NO_KEY_OF_THE_OWNER,
+            "",
+            NO_KEY_OF_THE_OWNER.to_owned(),
         ),
     ]
-    .map(|(text, typed, handed)| Unusable {
+    .map(|(text, before_the_reason, reason)| Unusable {
         text,
-        typed: (NOT_DONE, typed),
-        handed: unusable_invitation(handed),
+        typed: AtJoin::Refused(format!("{before_the_reason}{reason}")),
+        handed: unusable_invitation(&reason),
     });
     let without_a_host = Unusable {
         text: office.network.invitation("office", &[]),
-        typed: (MISUSED, "an invitation names at least one host"),
+        typed: AtJoin::NotUnderstood("an invitation names at least one host"),
         handed: format!(
-            "the invitation in ESTAFETTE_INVITATION names no host, and sessions that share no machine meet through a host alone: where the network was made, make one with `estafette-keeper network prepare-host <network> '<domain>'`, and hand over the invitation it has then. {FROM_A_FILE}. {STARTED_AGAIN}"
+            "the invitation in ESTAFETTE_INVITATION names no host, and sessions that share no machine meet through a host alone: where the network was made, make one with `estafette-keeper network prepare-host <network> '<domain>'`, and hand over the invitation it has then. {INVITATION_FROM_A_FILE}. {STARTED_AGAIN}"
         ),
     };
     without_its_prefix
@@ -240,8 +236,9 @@ fn unusable_texts_of(office: &Office) -> Vec<Unusable> {
         .collect()
 }
 
-/// The same of an invitation in the variable, which the sentence names before it.
-const NO_HTTPS_RELAY_OF_THE_VARIABLE: &str =
+/// What `join` names before a relay that is refused, where a refusal of the variable names that.
+const WHERE_A_RELAY_IS_TYPED: &str = "the invitation: ";
+const NO_HTTPS_RELAY: &str =
     "the host relay of entry 1 in hosts must be an https URL of at most 128 bytes";
 const NO_KEY_OF_THE_OWNER: &str = "the invitation's owner is not an Ed25519 public key";
 
@@ -249,20 +246,20 @@ const NO_KEY_OF_THE_OWNER: &str = "the invitation's owner is not an Ed25519 publ
 fn a_text_that_is_no_invitation_is_refused_where_it_is_typed_and_makes_nothing() {
     let office = Office::made_elsewhere();
     for Unusable { text, typed, .. } in unusable_texts_of(&office) {
-        let (status, reason) = typed;
-        if status == NOT_DONE {
-            assert_refused(
+        match typed {
+            AtJoin::Refused(line) => assert_refused(
                 &Standing::Nothing.home(),
                 &["join", &text],
                 NOT_DONE,
-                reason,
+                &line,
                 NewDirectories::NoDirectory,
-            );
-        } else {
-            let error = format!(
-                "invalid value '<an argument which may hold a secret, not shown>' for '<INVITATION>': {reason}"
-            );
-            assert_not_understood(&["join", &text], &error);
+            ),
+            AtJoin::NotUnderstood(reason) => {
+                let error = format!(
+                    "invalid value '<an argument which may hold a secret, not shown>' for '<INVITATION>': {reason}"
+                );
+                assert_not_understood(&["join", &text], &error);
+            }
         }
     }
 }
@@ -271,13 +268,10 @@ fn a_text_that_is_no_invitation_is_refused_where_it_is_typed_and_makes_nothing()
 fn a_text_that_is_no_invitation_is_refused_by_the_variable_that_holds_it_whatever_stands_here() {
     let office = Office::made_elsewhere();
     let member = office.joined();
-    let no_text_at_all = Unusable {
-        text: "no invitation".to_owned(),
-        typed: (MISUSED, NOT_ITS_PREFIX),
-        handed: no_invitation(NOT_ITS_PREFIX),
-    };
-    for Unusable { text, handed, .. } in unusable_texts_of(&office)
+    let no_text_at_all = ("no invitation".to_owned(), no_invitation(NOT_ITS_PREFIX));
+    for (text, handed) in unusable_texts_of(&office)
         .into_iter()
+        .map(|unusable| (unusable.text, unusable.handed))
         .chain([no_text_at_all])
     {
         for home in [Standing::Nothing.home(), member.twin()] {
@@ -320,7 +314,7 @@ fn an_invitation_to_another_network_than_the_one_named_or_kept_prepares_no_host_
             &home,
             &PREPARES_A_HOST,
             NOT_DONE,
-            &format!("{OF_ANOTHER_SECRET_OR_OWNER}. {STARTED_AGAIN}"),
+            &another_office_stands_here("give the command the name office"),
             NewDirectories::NoDirectory,
         );
     }
@@ -336,7 +330,7 @@ fn an_invitation_to_another_network_than_the_one_named_or_kept_prepares_no_host_
         );
     }
     assert_refused(
-        &office.handed_to_nobody(),
+        &office.handed_to_an_empty_home(),
         &["prepare-host", "local", DOMAIN],
         MISUSED,
         &invited_to_another("local", "office"),
@@ -411,7 +405,7 @@ fn the_relay_that_the_handed_invitation_names_gets_no_second_host() {
     let office = Office::made_elsewhere();
 
     assert_refused(
-        &office.handed_to_nobody(),
+        &office.handed_to_an_empty_home(),
         &["prepare-host", "office", "attic.example"],
         NOT_DONE,
         &relay_named_already("office", "https://attic.example/"),
@@ -421,7 +415,7 @@ fn the_relay_that_the_handed_invitation_names_gets_no_second_host() {
 
 #[test]
 fn a_line_that_nobody_reads_leaves_nothing_on_a_machine_that_keeps_nothing() {
-    let home = Office::made_elsewhere().handed_to_nobody();
+    let home = Office::made_elsewhere().handed_to_an_empty_home();
     let stood = Stood::in_home(&home);
 
     let unread = home.typed_to_no_reader(&PREPARES_A_HOST);

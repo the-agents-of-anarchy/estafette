@@ -20,6 +20,7 @@ use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use super::files_of_a_home::{CARDS_OF_LOCAL_FROM_HOME, NETWORKS_FROM_HOME};
 use super::fresh_root_for_a_socket::fresh_root_for_a_socket;
 use super::remove_scratch::remove_scratch;
+use super::runtime_directory::runtime_directory_beneath;
 
 pub const KEEPER: &str = env!("CARGO_BIN_EXE_estafette-keeper");
 /// The program that keeps the same files today, which cargo builds beside the keeper.
@@ -38,7 +39,13 @@ pub const STARTED_AGAIN: &str = "A server that is running already has to be star
 /// What ends the prefix of an invitation and tells its version, whose number is the first byte of the data.
 const BEFORE_THE_DATA_OF_THIS_VERSION: &str = "-1:01";
 const BEFORE_THE_DATA_OF_ANOTHER_VERSION: &str = "-1:02";
-pub const PERMISSION_BITS: u32 = 0o7777;
+const PERMISSION_BITS: u32 = 0o7777;
+/// The mode of a directory that nobody but its owner enters.
+pub const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
+/// The mode of a file that nobody but its owner reads.
+pub const PRIVATE_FILE_MODE: u32 = 0o600;
+/// The directories that all programs of a person share, each open as the umask of whoever made it has it.
+pub const DIRECTORIES_THAT_EVERY_PROGRAM_SHARES: [&str; 3] = [".config", ".local", ".local/share"];
 /// How the keeper ends that is asked for a key which a living session holds.
 pub const HELD_BY_A_LIVING_SESSION: i32 = 4;
 /// How a doctor ends that failed a check.
@@ -97,6 +104,16 @@ impl Home {
             .env("XDG_RUNTIME_DIR", &self.root)
             .envs(self.variables.iter().map(|(name, value)| (name, value)));
         command
+    }
+
+    /// The keeper with the arguments, not yet started, under the umask.
+    pub fn keeper_under_umask(&self, umask: &str, arguments: &[&str]) -> Command {
+        let under_the_umask = format!("umask {umask}; exec \"$0\" \"$@\"");
+        let before_the_arguments = ["-c", &under_the_umask, self.keeper.to_str().unwrap()];
+        self.command(
+            Path::new("/bin/sh"),
+            &[&before_the_arguments[..], arguments].concat(),
+        )
     }
 
     /// The output of the keeper run to its end, its standard input closed.
@@ -166,6 +183,11 @@ impl Home {
         self.network_file(network).with_extension("owner.key")
     }
 
+    /// The file among the cards of the network `local`.
+    pub fn among_the_cards(&self, file_name: &str) -> PathBuf {
+        self.root.join(CARDS_OF_LOCAL_FROM_HOME).join(file_name)
+    }
+
     /// The name and the public key of each member of the network that a card's file tells of, by name.
     pub fn members_by_their_files(&self, network: &str) -> Vec<(String, String)> {
         let cards = self
@@ -228,6 +250,34 @@ impl Home {
         paths.sort();
         paths
     }
+
+    /// Requires in the case that this home, in which nothing stood, holds the network `local` for its owner alone, and nothing else but the directories that every program shares.
+    #[track_caller]
+    pub fn assert_holds_a_first_network_alone(&self, case: &str) {
+        let mut closed_to_others = self.paths_with_modes();
+        closed_to_others.retain(|(path, _mode)| {
+            !DIRECTORIES_THAT_EVERY_PROGRAM_SHARES.contains(&path.to_str().unwrap())
+        });
+        let networks = Path::new(NETWORKS_FROM_HOME);
+        let files = ["local.owner.key", "local.toml"].map(|file| networks.join(file));
+        let mut expected: Vec<_> = directories_of_both_programs()
+            .into_iter()
+            .chain([networks.to_owned()])
+            .map(|directory| (directory, PRIVATE_DIRECTORY_MODE))
+            .chain(files.map(|file| (file, PRIVATE_FILE_MODE)))
+            .collect();
+        expected.sort();
+        assert_eq!(closed_to_others, expected, "{case}");
+    }
+}
+
+/// The directories that both programs make for their owner alone, from the home: those of the configuration, of the data, and of the sockets and locks.
+pub fn directories_of_both_programs() -> [PathBuf; 3] {
+    [
+        PathBuf::from(".config/estafette"),
+        PathBuf::from(".local/share/estafette"),
+        runtime_directory_beneath(Path::new("")),
+    ]
 }
 
 /// The public key that the text of a card's file tells.

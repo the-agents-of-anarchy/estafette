@@ -10,6 +10,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use iroh::SecretKey;
 
 use super::*;
+use crate::home::{DIRECTORIES_THAT_EVERY_PROGRAM_SHARES, directories_of_both_programs};
+use crate::runtime_directory::runtime_directory_beneath;
+use crate::words::{INVITATION_FROM_A_FILE, moving_a_network_away};
 
 /// How a command after `network` ends that is refused.
 const NOT_DONE: i32 = 1;
@@ -36,25 +39,21 @@ const DIGITS_OF_ONE_RUN: usize = 10;
 /// The times at which hosts were heard here, in seconds since 1970: in November 2023, and in 2096.
 const HEARD_BEFORE: u64 = 1_700_000_000;
 const HEARD_BY_A_FAST_CLOCK: u64 = 4_000_000_000;
-const NO_NETWORK_HERE: &str = "there is no network local here: `estafette-keeper network create local` makes it, `estafette-keeper network join '<invitation>'` joins one";
 const NO_OWNER_KEY_HERE: &str = "network local has no owner key here: run this where the network was made, or where a backup of local.owner.key stands beside the network's file. To make a new host without that file, `estafette-keeper network prepare-host local '<domain>'` also takes the owner key from ESTAFETTE_OWNER_KEY, and the network from its invitation in ESTAFETTE_INVITATION";
 const OWNER_IS_NO_KEY: &str = "<home>/.config/estafette/networks/local.toml: the configuration's owner is not usable: the 32 bytes are not an Ed25519 public key; take the owner's line from a backup or join the network again by its invitation";
 const HOST_IS_NO_KEY: &str = "<home>/.config/estafette/networks/local.toml: the configuration's host id is not usable: the 32 bytes are not an Ed25519 public key";
 const NO_KEY_OF_A_HOST: &str = "the host's node id is not an Ed25519 public key";
-const NO_HTTPS_RELAY: &str =
-    "the invitation: the host relay of entry 1 in hosts must be an https URL of at most 128 bytes";
-const NO_NAME_OF_A_NETWORK: &str = "the invitation's network name is not usable: a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters";
 const RESULT_UNWRITTEN: &str = "cannot write the result: Broken pipe (os error 32)";
 const SETUP_LINE_UNWRITTEN: &str = "cannot write the setup line: Broken pipe (os error 32); the host was not kept in the network's file, so run this again once its output can be written";
 const OWNER_KEY_ALONE: &str = "network local has no file here, only its owner key, which was left unchanged. Put local.toml back beside it in `<home>/.config/estafette/networks`, or move local.owner.key out of there and run this again. Keep the key: without it that network never gets another host";
 const NO_TOML: &str = "<home>/.config/estafette/networks/local.toml: not a valid network configuration at line 1, column 10: the text is not valid TOML";
-const OWNER_KEY_OF_ANOTHER: &str = "<home>/.config/estafette/networks/local.owner.key is not the owner key of the network `local` here, so no session accepts a host that it certifies: move it to another place and keep it, since its own network gets no host without it";
 const OWNER_KEY_IS_NONE: &str = "<home>/.config/estafette/networks/local.owner.key: the owner key is not usable: a key is exactly 64 hexadecimal characters, found 6";
 
 /// The refusal to make or join a network whose file stands here.
 fn already_here(network: &str) -> String {
     format!(
-        "network {network} is here already and was left unchanged. Use it, or end its sessions, and its host if one runs here, and move {network}.toml, and {network}.owner.key if it is there, out of `<home>/.config/estafette/networks`. Keep the owner key: without it that network never gets another host"
+        "network {network} is here already and was left unchanged. Use it, or end its sessions, and its host if one runs here, and {}",
+        moving_a_network_away(network)
     )
 }
 
@@ -82,7 +81,7 @@ fn no_owner_key_file(network: &str) -> String {
 /// The refusal to prepare a host without the network.
 fn no_configuration_file(network: &str) -> String {
     format!(
-        "network {network} has no configuration file here: put in ESTAFETTE_INVITATION the invitation that `estafette-keeper network show-invitation {network}` prints where the network is, or join it here with `estafette-keeper network join '<invitation>'`, or make a new one with `estafette-keeper network create {network}`. `ESTAFETTE_INVITATION=\"$(cat <file>)\"` before the command puts it there from a file that only you can read; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine shows how to bring one here. {STARTED_AGAIN}"
+        "network {network} has no configuration file here: put in ESTAFETTE_INVITATION the invitation that `estafette-keeper network show-invitation {network}` prints where the network is, or join it here with `estafette-keeper network join '<invitation>'`, or make a new one with `estafette-keeper network create {network}`. {INVITATION_FROM_A_FILE}. {STARTED_AGAIN}"
     )
 }
 
@@ -315,12 +314,7 @@ fn edit(file: &Path, before: &str, after: &str) {
 impl Home {
     /// The keeper with the words that follow `network`, not yet started, under a umask that leaves what it makes open to every reader.
     fn typing(&self, words: &[&str]) -> Command {
-        const UNDER_THE_UMASK: &str = "umask 022; exec \"$0\" \"$@\"";
-        let keeper = self.keeper.to_str().unwrap();
-        self.command(
-            Path::new("/bin/sh"),
-            &[&["-c", UNDER_THE_UMASK, keeper, "network"], words].concat(),
-        )
+        self.keeper_under_umask("022", &[&["network"], words].concat())
     }
 
     /// The output of the keeper after the words that follow `network`.
@@ -436,34 +430,29 @@ impl Office {
     }
 }
 
-/// The directories that come with a command where they were missing.
+/// The directories that come with a command, none of which stood before it.
 #[derive(Clone, Copy)]
 enum NewDirectories {
     NoDirectory,
-    ThoseOfTheProgramsAndTheNetworks,
+    ThoseOfAFirstNetwork,
 }
 
 impl NewDirectories {
     /// Each directory by its path from the home, with its mode.
-    fn paths(self, home: &Home) -> Vec<(PathBuf, u32)> {
-        let user = fs::metadata(&home.root).unwrap().uid();
-        let runtime = format!("estafette-{user}");
-        let directories = match self {
+    fn paths(self) -> Vec<(PathBuf, u32)> {
+        match self {
             Self::NoDirectory => Vec::new(),
-            Self::ThoseOfTheProgramsAndTheNetworks => vec![
-                (".config", OPEN_TO_EVERY_VISITOR),
-                (".config/estafette", OPEN_TO_ITS_OWNER_ALONE),
-                (NETWORKS_FROM_HOME, OPEN_TO_ITS_OWNER_ALONE),
-                (".local", OPEN_TO_EVERY_VISITOR),
-                (".local/share", OPEN_TO_EVERY_VISITOR),
-                (".local/share/estafette", OPEN_TO_ITS_OWNER_ALONE),
-                (&runtime, OPEN_TO_ITS_OWNER_ALONE),
-            ],
-        };
-        directories
-            .into_iter()
-            .map(|(path, mode)| (PathBuf::from(path), mode))
-            .collect()
+            Self::ThoseOfAFirstNetwork => DIRECTORIES_THAT_EVERY_PROGRAM_SHARES
+                .map(|shared| (PathBuf::from(shared), OPEN_TO_EVERY_VISITOR))
+                .into_iter()
+                .chain(
+                    directories_of_both_programs()
+                        .into_iter()
+                        .chain([PathBuf::from(NETWORKS_FROM_HOME)])
+                        .map(|own| (own, PRIVATE_DIRECTORY_MODE)),
+                )
+                .collect(),
+        }
     }
 }
 
@@ -538,11 +527,13 @@ impl Stood {
     ) {
         let mut files = self.files.clone();
         let mut paths: BTreeMap<_, _> = self.paths.iter().cloned().collect();
-        paths.extend(directories.paths(home));
+        for (path, mode) in directories.paths() {
+            assert_eq!(paths.insert(path, mode), None, "{case}: stood before");
+        }
         for (file, text) in left {
             let path = file.strip_prefix(&home.root).unwrap();
             files.insert(path.to_owned(), Unshown(text.clone()));
-            paths.insert(path.to_owned(), OPEN_TO_ITS_READING_OWNER_ALONE);
+            paths.insert(path.to_owned(), PRIVATE_FILE_MODE);
         }
         assert_eq!(home.files(), files, "{case}");
         assert_eq!(
@@ -622,7 +613,10 @@ fn assert_prepares_a_host(
         heard: None,
     };
     let file = home.network_file(name);
-    let left = if file.exists() {
+    let stands = stood
+        .files
+        .contains_key(file.strip_prefix(&home.root).unwrap());
+    let left = if stands {
         let text = network.text(&[hosts, &[host]].concat());
         vec![(file, text)]
     } else {
@@ -669,47 +663,20 @@ fn a_new_network_is_a_file_with_a_secret_of_its_own_beside_the_key_of_its_owner_
     }
 }
 
-/// The directories that the system may make for others too, each open as the person's own umask has it.
-const DIRECTORIES_OF_EVERY_PROGRAM: [&str; 3] = [".config", ".local", ".local/share"];
-
 #[test]
 fn a_new_network_is_closed_to_every_other_user_under_whatever_umask() {
     for umask in ["000", "022", "077", "400"] {
         let home = Home::empty("typed-umask");
         fs::create_dir_all(home.root.join(".config")).unwrap();
         fs::create_dir_all(home.root.join(".local/share")).unwrap();
-        let under_the_umask = format!("umask {umask}; exec \"$0\" network create local");
 
         let made = home
-            .command(Path::new("/bin/sh"), &["-c", &under_the_umask, KEEPER])
+            .keeper_under_umask(umask, &["network", "create", "local"])
             .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
 
         assert_eq!(made.status.code(), Some(0), "{umask}: {}", told(&made));
-        let mut paths = home.paths_with_modes();
-        paths.retain(|(path, _mode)| {
-            !DIRECTORIES_OF_EVERY_PROGRAM.contains(&path.to_str().unwrap())
-        });
-        let user = fs::metadata(&home.root).unwrap().uid();
-        assert_eq!(
-            paths,
-            [
-                (".config/estafette".to_owned(), OPEN_TO_ITS_OWNER_ALONE),
-                (NETWORKS_FROM_HOME.to_owned(), OPEN_TO_ITS_OWNER_ALONE),
-                (
-                    format!("{NETWORKS_FROM_HOME}/local.owner.key"),
-                    OPEN_TO_ITS_READING_OWNER_ALONE
-                ),
-                (
-                    format!("{NETWORKS_FROM_HOME}/local.toml"),
-                    OPEN_TO_ITS_READING_OWNER_ALONE
-                ),
-                (".local/share/estafette".to_owned(), OPEN_TO_ITS_OWNER_ALONE),
-                (format!("estafette-{user}"), OPEN_TO_ITS_OWNER_ALONE),
-            ]
-            .map(|(path, mode)| (PathBuf::from(path), mode)),
-            "umask {umask}"
-        );
+        home.assert_holds_a_first_network_alone(&format!("umask {umask}"));
     }
 }
 
@@ -718,7 +685,7 @@ const JOINED_BESIDE_LOCAL: &str = "joined network office, but a session for whic
 
 #[test]
 fn a_joined_network_is_the_invited_one_and_is_told_of_only_where_a_session_serves_another() {
-    use NewDirectories::{NoDirectory, ThoseOfTheProgramsAndTheNetworks};
+    use NewDirectories::{NoDirectory, ThoseOfAFirstNetwork};
     let office = Office::made_elsewhere();
     let to_local = office.network.invitation("local", &[Office::host()]);
     let garden = || Home::empty("typed-join").with_networks(&["garden"]);
@@ -731,7 +698,7 @@ fn a_joined_network_is_the_invited_one_and_is_told_of_only_where_a_session_serve
             "office",
             &office.invitation,
             "",
-            ThoseOfTheProgramsAndTheNetworks,
+            ThoseOfAFirstNetwork,
         ),
         (
             Standing::Local.home(),
@@ -746,7 +713,7 @@ fn a_joined_network_is_the_invited_one_and_is_told_of_only_where_a_session_serve
             "local",
             &to_local,
             "",
-            ThoseOfTheProgramsAndTheNetworks,
+            ThoseOfAFirstNetwork,
         ),
         (garden(), "local", &to_local, "", NoDirectory),
     ] {
@@ -805,12 +772,13 @@ fn a_host_that_an_invitation_names_twice_is_kept_once_at_its_later_relay() {
         [&garden, &shed, &moved],
         [&shed, &garden, &moved],
     ] {
+        let hosts_named = u8::try_from(named.len()).unwrap();
         let hosts: Vec<u8> = named.into_iter().flat_map(HostKept::bytes).collect();
         let mut before_the_hosts = office.network.bytes("office", &[]);
         before_the_hosts.pop();
         let invitation = format!(
             "{INVITATION_PREFIX}{}",
-            hexadecimal(&[&before_the_hosts[..], &[3], &hosts].concat())
+            hexadecimal(&[&before_the_hosts[..], &[hosts_named], &hosts].concat())
         );
         let home = Standing::Nothing.home();
         let left = [(
@@ -823,7 +791,7 @@ fn a_host_that_an_invitation_names_twice_is_kept_once_at_its_later_relay() {
             &["join", &invitation],
             "",
             "",
-            NewDirectories::ThoseOfTheProgramsAndTheNetworks,
+            NewDirectories::ThoseOfAFirstNetwork,
             &left,
         );
     }
@@ -1109,9 +1077,10 @@ fn no_owner_key_that_its_networks_file_does_not_name_is_printed_or_certifies_a_h
 fn a_command_that_is_refused_where_nothing_stands_says_why_and_makes_nothing() {
     let host = host_line(3, "garden");
     let no_file = no_configuration_file("local");
+    let no_network = no_network_here("local");
     for (words, line) in [
-        (&["add-host", "local", &host][..], NO_NETWORK_HERE),
-        (&["show-invitation", "local"], NO_NETWORK_HERE),
+        (&["add-host", "local", &host][..], no_network.as_str()),
+        (&["show-invitation", "local"], &no_network),
         (&["show-owner-key", "local"], NO_OWNER_KEY_HERE),
         (&["certify", "local", &host], NO_OWNER_KEY_HERE),
         (&["prepare-host", "local", DOMAIN], &no_file),
@@ -1142,15 +1111,10 @@ fn a_network_that_is_not_made_or_joined_again_leaves_its_directory_the_only_one(
         ),
     ] {
         let home = standing.home();
-        let user = fs::metadata(&home.root).unwrap().uid();
-        for made_beside in [
-            ".local/share/estafette".to_owned(),
-            ".local/share".to_owned(),
-            ".local".to_owned(),
-            format!("estafette-{user}"),
-        ] {
+        for made_beside in [".local/share/estafette", ".local/share", ".local"] {
             fs::remove_dir(home.root.join(made_beside)).unwrap();
         }
+        fs::remove_dir(runtime_directory_beneath(&home.root)).unwrap();
 
         assert_refused(&home, words, NOT_DONE, line, NewDirectories::NoDirectory);
     }
@@ -1263,7 +1227,6 @@ fn an_answer_that_nobody_reads_is_a_refusal_and_leaves_every_file_as_it_stood() 
 
 #[test]
 fn words_that_no_command_takes_are_told_by_their_place_and_nothing_is_made() {
-    const NO_NAME: &str = "a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters";
     const NOT_SHOWN: &str = "'<an argument which may hold a secret, not shown>'";
     let office = Office::made_elsewhere();
     let host = host_line(3, "garden");
@@ -1274,7 +1237,7 @@ fn words_that_no_command_takes_are_told_by_their_place_and_nothing_is_made() {
         ),
         (
             &["create", "An Office"],
-            format!("invalid value 'An Office' for '<NETWORK>': {NO_NAME}"),
+            format!("invalid value 'An Office' for '<NETWORK>': {NAME_RULE}"),
         ),
         (
             &["create", "local", "office"],
@@ -1282,7 +1245,7 @@ fn words_that_no_command_takes_are_told_by_their_place_and_nothing_is_made() {
         ),
         (
             &["create", LINE_WITH_A_SECRET],
-            format!("invalid value {NOT_SHOWN} for '<NETWORK>': {NO_NAME}"),
+            format!("invalid value {NOT_SHOWN} for '<NETWORK>': {NAME_RULE}"),
         ),
         (
             &["join"],
@@ -1298,7 +1261,7 @@ fn words_that_no_command_takes_are_told_by_their_place_and_nothing_is_made() {
         ),
         (
             &["add-host", "9lives", &host],
-            format!("invalid value '9lives' for '<NETWORK>': {NO_NAME}"),
+            format!("invalid value '9lives' for '<NETWORK>': {NAME_RULE}"),
         ),
         (
             &["certify", "local"],

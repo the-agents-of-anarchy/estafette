@@ -4,8 +4,11 @@ use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
+use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use super::fresh_root_for_a_socket::fresh_root_for_a_socket;
-use super::home::{ESTAFETTE_BESIDE_THE_KEEPER, KEEPER};
+use super::home::{
+    ESTAFETTE_BESIDE_THE_KEEPER, Home, KEEPER, assert_names_commands_of_the_keeper_alone,
+};
 use super::remove_scratch::remove_scratch;
 
 const EXECUTABLE_BY_ITS_OWNER: u32 = 0o700;
@@ -40,5 +43,22 @@ impl KeeperBesideAScript {
         fs::write(&estafette, format!("#!/bin/sh\n{lines}\n")).unwrap();
         fs::set_permissions(estafette, Permissions::from_mode(EXECUTABLE_BY_ITS_OWNER)).unwrap();
         Self { directory, keeper }
+    }
+}
+
+impl Home {
+    /// What the keeper's doctor prints beside an estafette that says nothing and finds no fault, its standard error being empty, and how it ends.
+    pub fn keepers_doctor(&self) -> (Option<i32>, String) {
+        let programs = KeeperBesideAScript::that_finds_no_fault();
+        let ended = self
+            .command(&programs.keeper, &["doctor"])
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap();
+        assert_names_commands_of_the_keeper_alone(&ended);
+        assert_eq!(String::from_utf8(ended.stderr).unwrap(), "");
+        (
+            ended.status.code(),
+            String::from_utf8(ended.stdout).unwrap(),
+        )
     }
 }

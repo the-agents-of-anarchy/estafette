@@ -20,11 +20,17 @@ mod programs;
 #[path = "../../../core/tests/common/remove_scratch.rs"]
 mod remove_scratch;
 #[cfg(test)]
+#[path = "../../../core/tests/common/runtime_directory.rs"]
+mod runtime_directory;
+#[cfg(test)]
 #[path = "../../../core/tests/common/rust_sources.rs"]
 mod rust_sources;
 #[cfg(test)]
 #[path = "../../../core/tests/common/this_process_directory.rs"]
 mod this_process_directory;
+#[cfg(test)]
+#[path = "support/words.rs"]
+mod words;
 
 /// What a person or a script types to the keeper, points 8 and 10 of spec/the-program-keeps-no-identity-file.md, through the shipped program.
 #[cfg(test)]
@@ -32,7 +38,7 @@ mod typed_to_the_keeper {
     use std::collections::{BTreeMap, BTreeSet};
     use std::fmt::Write;
     use std::fs;
-    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
     use std::process::Output;
 
@@ -41,11 +47,11 @@ mod typed_to_the_keeper {
     use super::home::{
         A_CHECK_FAILED, CARDS_VARIABLE, DOMAIN, HELD_BY_A_LIVING_SESSION, Home,
         INVITATION_VARIABLE, KEEPER, LENGTH_OF_A_CARELESS_COPY, LINE_WITH_A_SECRET,
-        NETWORK_VARIABLE, STARTED_AGAIN, Unshown, assert_names_commands_of_the_keeper_alone,
-        commands_taken, host_line, of_another_version,
+        NETWORK_VARIABLE, PRIVATE_DIRECTORY_MODE, PRIVATE_FILE_MODE, STARTED_AGAIN, Unshown,
+        assert_names_commands_of_the_keeper_alone, commands_taken, host_line, of_another_version,
     };
-    use super::programs::KeeperBesideAScript;
     use super::rust_sources::rust_sources_beneath;
+    use super::words::{NAME_RULE, OWNER_KEY_OF_ANOTHER, no_network_here, several_networks};
     use estafette::crypto::KEY_LEN;
     use estafette_trace::INVITATION_PREFIX;
 
@@ -58,10 +64,6 @@ mod typed_to_the_keeper {
     const MISUSED: i32 = 2;
     /// The mode of what not even its owner reads.
     const CLOSED_TO_ALL: u32 = 0o000;
-    /// The mode of a directory that nobody but its owner enters.
-    const OPEN_TO_ITS_OWNER_ALONE: u32 = 0o700;
-    /// The mode of a file that nobody but its owner reads.
-    const OPEN_TO_ITS_READING_OWNER_ALONE: u32 = 0o600;
     /// The mode of a file that everybody reads and its owner alone writes.
     const OPEN_TO_EVERY_READER: u32 = 0o644;
     /// How many lines of the doctor tell of the network's file, the cards and the keys beside them.
@@ -125,9 +127,7 @@ mod typed_to_the_keeper {
     #[test]
     fn refuses_to_choose_among_several_networks_and_one_that_is_none_before_it_makes_anything() {
         let home = Home::empty("typed-choice").with_networks(&["attic", "office"]);
-        let several = format!(
-            "There are several networks here and none is named `local`: attic, office. Set ESTAFETTE_NETWORK to the name of the one to work on. {STARTED_AGAIN}\n"
-        );
+        let several = several_networks("attic, office") + "\n";
         let none = "invalid value '<an argument which may hold a secret, not shown>' for 'ESTAFETTE_NETWORK': ";
         let before = home.paths_with_modes();
 
@@ -146,8 +146,8 @@ mod typed_to_the_keeper {
         (
             |home| {
                 let target = home.root.join("a card that is gone.yaml");
-                fs::remove_file(home.card_or_key("anna.yaml")).unwrap();
-                symlink(target, home.card_or_key("anna.yaml")).unwrap();
+                fs::remove_file(home.among_the_cards("anna.yaml")).unwrap();
+                symlink(target, home.among_the_cards("anna.yaml")).unwrap();
             },
             "<card> is a link to a file that is not there: put that file back, or move the link to another place",
             None,
@@ -155,18 +155,18 @@ mod typed_to_the_keeper {
         (
             |home| {
                 let closed = fs::Permissions::from_mode(CLOSED_TO_ALL);
-                fs::set_permissions(home.card_or_key("anna.yaml"), closed).unwrap();
+                fs::set_permissions(home.among_the_cards("anna.yaml"), closed).unwrap();
             },
             "cannot read <card>: Permission denied (os error 13)",
             Some("open it to your user, or"),
         ),
         (
-            |home| fs::write(home.card_or_key("anna.yaml"), "no card").unwrap(),
+            |home| fs::write(home.among_the_cards("anna.yaml"), "no card").unwrap(),
             "<card> is not a valid card: card must be exactly one YAML document holding a mapping",
             Some("mend it, or"),
         ),
         (
-            |home| fs::write(home.card_or_key("anna.yaml"), "name: [\nkey: }\n").unwrap(),
+            |home| fs::write(home.among_the_cards("anna.yaml"), "name: [\nkey: }\n").unwrap(),
             "<card> is not a valid card: card is not valid YAML: ",
             Some("mend it, or"),
         ),
@@ -188,7 +188,7 @@ mod typed_to_the_keeper {
             let home = Home::empty("list-spoiled").with_members(&["anna", "ben", "clara"]);
             let kept = printed(&home.keeper(&["list"]));
             spoil(&home);
-            let card = home.card_or_key("anna.yaml").display().to_string();
+            let card = home.among_the_cards("anna.yaml").display().to_string();
 
             let listed = home.keeper(&["list"]);
 
@@ -223,10 +223,10 @@ mod typed_to_the_keeper {
     #[test]
     fn list_tells_of_a_card_without_a_members_name_and_of_one_without_its_key() {
         let home = Home::empty("list-misnamed").with_members(&["anna", "ben"]);
-        let misnamed = home.card_or_key("Ann A.yaml");
-        fs::rename(home.card_or_key("anna.yaml"), &misnamed).unwrap();
-        fs::write(home.card_or_key("ben.yaml"), "no card").unwrap();
-        fs::remove_file(home.card_or_key("ben.key")).unwrap();
+        let misnamed = home.among_the_cards("Ann A.yaml");
+        fs::rename(home.among_the_cards("anna.yaml"), &misnamed).unwrap();
+        fs::write(home.among_the_cards("ben.yaml"), "no card").unwrap();
+        fs::remove_file(home.among_the_cards("ben.key")).unwrap();
 
         let listed = home.keeper(&["list"]);
 
@@ -256,9 +256,9 @@ mod typed_to_the_keeper {
         let home = Home::empty("doctor-beside").with_members(&["anna", "ben"]);
         let closed = home.root.join("closed");
         fs::create_dir(&closed).unwrap();
-        fs::remove_file(home.card_or_key("anna.yaml")).unwrap();
-        symlink(closed.join("anna.yaml"), home.card_or_key("anna.yaml")).unwrap();
-        fs::remove_file(home.card_or_key("ben.yaml")).unwrap();
+        fs::remove_file(home.among_the_cards("anna.yaml")).unwrap();
+        symlink(closed.join("anna.yaml"), home.among_the_cards("anna.yaml")).unwrap();
+        fs::remove_file(home.among_the_cards("ben.yaml")).unwrap();
         let home = home.with_networks(&["office"]);
         let cards = home.root.join(CARDS_OF_LOCAL_FROM_HOME);
         let attic = cards.with_file_name("attic");
@@ -272,7 +272,7 @@ mod typed_to_the_keeper {
         for directory in [&closed, &attic] {
             fs::set_permissions(
                 directory,
-                fs::Permissions::from_mode(OPEN_TO_ITS_OWNER_ALONE),
+                fs::Permissions::from_mode(PRIVATE_DIRECTORY_MODE),
             )
             .unwrap();
         }
@@ -352,14 +352,9 @@ mod typed_to_the_keeper {
     }
 
     impl Home {
-        /// The file of the name's card or key in the network `local`.
-        fn card_or_key(&self, file_name: &str) -> PathBuf {
-            self.root.join(CARDS_OF_LOCAL_FROM_HOME).join(file_name)
-        }
-
         /// Adds the line to the card of anna, in place of one of its field.
         fn append_to_the_card_of_anna(&self, line: &str) {
-            let card = self.card_or_key("anna.yaml");
+            let card = self.among_the_cards("anna.yaml");
             let field = line.split_inclusive(':').next().unwrap();
             let mut text: String = fs::read_to_string(&card)
                 .unwrap()
@@ -372,7 +367,7 @@ mod typed_to_the_keeper {
 
         /// Puts the text before the key in the key file of anna.
         fn put_before_the_key_of_anna(&self, text: &str) {
-            let file = self.card_or_key("anna.key");
+            let file = self.among_the_cards("anna.key");
             let key = fs::read_to_string(&file).unwrap();
             fs::write(file, format!("{text}{key}")).unwrap();
         }
@@ -388,21 +383,6 @@ mod typed_to_the_keeper {
                 .unwrap();
             let kept = wait_with_output_within(keeping, COMMAND_ENDS_WITHIN).unwrap();
             assert!(kept.status.success(), "{kept:?}");
-        }
-
-        /// What the keeper's doctor prints beside an estafette that says nothing and finds no fault, its standard error being empty, and how it ends.
-        fn keepers_doctor(&self) -> (Option<i32>, String) {
-            let programs = KeeperBesideAScript::that_finds_no_fault();
-            let ended = self
-                .command(&programs.keeper, &["doctor"])
-                .output_within(COMMAND_ENDS_WITHIN)
-                .unwrap();
-            assert_names_commands_of_the_keeper_alone(&ended);
-            assert_eq!(told(&ended), "");
-            (
-                ended.status.code(),
-                String::from_utf8(ended.stdout).unwrap(),
-            )
         }
 
         /// How the keeper's doctor ends, what it prints of the network's file, the cards and the keys beside them, and each line that follows, without the path of this home.
@@ -473,26 +453,26 @@ mod typed_to_the_keeper {
                 CONFIG_OPEN.to_owned() + &cards_beside_their_keys(2),
             ),
             (
-                |home| fs::write(home.card_or_key("anna.yaml"), "no card").unwrap(),
+                |home| fs::write(home.among_the_cards("anna.yaml"), "no card").unwrap(),
                 format!(
                     "{CONFIG_KEPT}cards\tfail\t{cards}/anna.yaml is not a valid card: card must be exactly one YAML document holding a mapping\nsidecars\tpass\tkey files matching: 1\n"
                 ),
             ),
             (
-                |home| open_to_all(home.card_or_key("anna.key")),
+                |home| open_to_all(home.among_the_cards("anna.key")),
                 of_annas_key(&format!(
                     "has permissions 0644; only 0600 is accepted: run `chmod 600 '{cards}/anna.key'`"
                 )),
             ),
             (
-                |home| fs::remove_file(home.card_or_key("anna.key")).unwrap(),
+                |home| fs::remove_file(home.among_the_cards("anna.key")).unwrap(),
                 of_annas_key(&format!(
                     "is missing: {}",
                     restored_or_made_anew(&format!("`{cards}/anna.yaml`"))
                 )),
             ),
             (
-                |home| fs::write(home.card_or_key("anna.key"), "no key").unwrap(),
+                |home| fs::write(home.among_the_cards("anna.key"), "no key").unwrap(),
                 of_annas_key(&format!(
                     "holds no key, which is 64 hexadecimal characters: {}",
                     restored_or_made_anew(&both)
@@ -500,7 +480,11 @@ mod typed_to_the_keeper {
             ),
             (
                 |home| {
-                    fs::copy(home.card_or_key("ben.key"), home.card_or_key("anna.key")).unwrap();
+                    fs::copy(
+                        home.among_the_cards("ben.key"),
+                        home.among_the_cards("anna.key"),
+                    )
+                    .unwrap();
                 },
                 of_annas_key(&format!(
                     "holds the key of another card: {}",
@@ -638,11 +622,15 @@ mod typed_to_the_keeper {
     #[test]
     fn doctor_fails_a_key_without_its_card_and_names_the_command_that_completes_it() {
         let home = Home::empty("doctor-lone-key").with_members(&["anna", "ben"]);
-        fs::remove_file(home.card_or_key("anna.yaml")).unwrap();
-        fs::copy(home.card_or_key("ben.key"), home.card_or_key("clara.key")).unwrap();
-        open_to_all(home.card_or_key("clara.key"));
-        let anna = home.card_or_key("anna.key").display().to_string();
-        let clara = home.card_or_key("clara.key").display().to_string();
+        fs::remove_file(home.among_the_cards("anna.yaml")).unwrap();
+        fs::copy(
+            home.among_the_cards("ben.key"),
+            home.among_the_cards("clara.key"),
+        )
+        .unwrap();
+        open_to_all(home.among_the_cards("clara.key"));
+        let anna = home.among_the_cards("anna.key").display().to_string();
+        let clara = home.among_the_cards("clara.key").display().to_string();
 
         let (status, lines) = home.keepers_doctor();
 
@@ -725,7 +713,8 @@ mod typed_to_the_keeper {
         assert_eq!(
             shared,
             format!(
-                "config\tfail\tthere is no network office here: `estafette-keeper network create office` makes it, `estafette-keeper network join '<invitation>'` joins one; networks here: local; until it is here every other verb is refused, `create` too where a line below names it\n{}",
+                "config\tfail\t{}; networks here: local; until it is here every other verb is refused, `create` too where a line below names it\n{}",
+                no_network_here("office"),
                 cards_beside_their_keys(0)
             )
         );
@@ -836,10 +825,10 @@ mod typed_to_the_keeper {
             printed(&home.keeper(&["create", name]));
         }
         let home = home.without_the_network("local");
-        open_to_all(home.card_or_key("anna.key"));
-        fs::remove_file(home.card_or_key("ben.yaml")).unwrap();
-        fs::remove_file(home.card_or_key("clara.key")).unwrap();
-        fs::write(home.card_or_key("dora.yaml"), "no card").unwrap();
+        open_to_all(home.among_the_cards("anna.key"));
+        fs::remove_file(home.among_the_cards("ben.yaml")).unwrap();
+        fs::remove_file(home.among_the_cards("clara.key")).unwrap();
+        fs::write(home.among_the_cards("dora.yaml"), "no card").unwrap();
 
         let (status, shared, of_the_keeper) = home.keepers_doctor_in_two();
 
@@ -877,7 +866,7 @@ mod typed_to_the_keeper {
                     )
                     .unwrap();
                 },
-                "<file> is not the owner key of the network `local` here, so no session accepts a host that it certifies: move it to another place and keep it, since its own network gets no host without it",
+                OWNER_KEY_OF_ANOTHER,
             ),
         ];
         for (spoil, told) in faults {
@@ -908,9 +897,9 @@ mod typed_to_the_keeper {
     #[test]
     fn create_refuses_a_broken_key_that_another_program_holds_and_names_no_command_of_estafette() {
         let home = Home::empty("create-held").with_members(&["anna"]);
-        fs::remove_file(home.card_or_key("anna.yaml")).unwrap();
-        fs::write(home.card_or_key("anna.key"), "no key").unwrap();
-        let held = fs::File::open(home.card_or_key("anna.key")).unwrap();
+        fs::remove_file(home.among_the_cards("anna.yaml")).unwrap();
+        fs::write(home.among_the_cards("anna.key"), "no key").unwrap();
+        let held = fs::File::open(home.among_the_cards("anna.key")).unwrap();
         held.lock().unwrap();
 
         let ended = home.keeper(&["create", "anna"]);

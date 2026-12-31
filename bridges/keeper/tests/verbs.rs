@@ -47,6 +47,9 @@ mod runtime_directory;
 #[path = "../../../core/tests/common/this_process_directory.rs"]
 mod this_process_directory;
 #[cfg(test)]
+#[path = "support/words.rs"]
+mod words;
+#[cfg(test)]
 #[path = "../../../core/tests/common/words_near_a_secret.rs"]
 mod words_near_a_secret;
 
@@ -58,7 +61,7 @@ mod the_keeper {
     use std::fs::{self, DirBuilder, File, Permissions};
     use std::io::{self, BufRead, BufReader, Read, Write};
     use std::ops::RangeInclusive;
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
     use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
@@ -70,19 +73,19 @@ mod the_keeper {
     use super::files_of_a_home::{CARDS_OF_LOCAL_FROM_HOME, NETWORKS_FROM_HOME};
     use super::home::{
         CARDS_VARIABLE, HELD_BY_A_LIVING_SESSION, Home, INVITATION_VARIABLE, KEEPER,
-        LINE_WITH_A_SECRET, NETWORK_VARIABLE, STARTED_AGAIN, Unshown, estafette_program,
+        LINE_WITH_A_SECRET, NETWORK_VARIABLE, PRIVATE_DIRECTORY_MODE, PRIVATE_FILE_MODE,
+        STARTED_AGAIN, Unshown, directories_of_both_programs, estafette_program,
     };
     use super::mcp_session::Session;
     use super::name_in_use::NAME_IN_USE;
+    use super::words::{NAME_RULE, no_network_here, several_networks};
     use super::words_near_a_secret::{NOT_SHOWN, WORDS_NEAR_A_SECRET};
     use estafette::argument_shown::{may_hold_a_secret, shown_in_a_refusal};
     use estafette::config::{Host, HostOrigin, NetworkConfig, UnixMillis};
     use estafette::crypto::KEY_LEN;
     use estafette::keeper::KEEPER_FLAG;
     use estafette::keys::parse_secret_key;
-    use estafette::session_keys::HandedKey;
     use estafette::wire::WirePublicKey;
-    use estafette_private_entry::process_user_id;
     use iroh::SecretKey;
     use serde_json::{Value, json};
 
@@ -94,6 +97,8 @@ mod the_keeper {
     const DATA_FROM_HOME: &str = ".local";
     /// The directory of what a network is configured by, from the home.
     const CONFIGURATION_FROM_HOME: &str = ".config";
+    /// The directory of the cards of every network, from the home.
+    const CARDS_OF_EVERY_NETWORK_FROM_HOME: &str = ".local/share/estafette/cards";
     /// The directory of the lines kept of the members met, from the home.
     const MET_FROM_HOME: &str = ".local/share/estafette/met";
     const LONGEST_LINE_BYTES: usize = 8192;
@@ -109,14 +114,16 @@ mod the_keeper {
         "ulimit -c 0; ulimit -f 1; exec \"$0\" keep-cards";
     /// The signal by which the system ends a process that writes past that bound.
     const FILE_SIZE_SIGNAL: i32 = 25;
+    /// The refusal of a member whose card or key cannot be used.
+    const CANNOT_BE_USED: &str = "What is kept under that name cannot be used. Tell your user: `estafette-keeper doctor` names the fault.";
+    /// The refusal of a new member under the name of one that is kept.
+    const ANNA_IS_KEPT_ALREADY: &str = "A member named anna is kept already. If that is you, call `join` without `new`; if not, choose another name.";
     const WORDS_OF_A_CARD: &str = "mends the roof of the old mill";
     const REFUSED: i32 = 3;
     const NO_VERB_ASKED: i32 = 2;
     const STREAM_BROKEN: i32 = 1;
-    const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
     /// The mode of a directory that others than its owner may read.
     const OPEN_DIRECTORY_MODE: u32 = 0o755;
-    const PRIVATE_FILE_MODE: u32 = 0o600;
     /// The mode of a file its owner cannot read.
     const UNREADABLE_FILE_MODE: u32 = 0o000;
     /// The mode of a directory its owner cannot write in.
@@ -273,10 +280,7 @@ mod the_keeper {
 
         /// The text of the key file of the member of the network `local`.
         fn key_text(&self, member: &str) -> Unshown {
-            let file = self
-                .root
-                .join(CARDS_OF_LOCAL_FROM_HOME)
-                .join(format!("{member}.key"));
+            let file = self.among_the_cards(&format!("{member}.key"));
             Unshown(fs::read_to_string(file).unwrap())
         }
 
@@ -307,8 +311,7 @@ mod the_keeper {
 
     /// What the keeper prints of the key that the text of a key file holds.
     fn printed_key_in(key_file: &Unshown) -> Unshown {
-        let key = parse_secret_key(&key_file.0).unwrap();
-        Unshown(HandedKey::of(key).text() + "\n")
+        Unshown(format!("estafette-key-1:{}\n", key_file.0.trim_end()))
     }
 
     /// A keeper that printed a key and holds the lock on it, killed and reaped when dropped.
@@ -515,26 +518,7 @@ mod the_keeper {
             home.local_network().secret != another.local_network().secret,
             "two machines made networks of one secret"
         );
-        let runtime = format!("estafette-{}", fs::metadata(&home.root).unwrap().uid());
-        let owner_key = format!("{NETWORKS_FROM_HOME}/local.owner.key");
-        let file = format!("{NETWORKS_FROM_HOME}/local.toml");
-        let mut closed_to_others = home.paths_with_modes();
-        closed_to_others.retain(|(path, _mode)| {
-            ![CONFIGURATION_FROM_HOME, DATA_FROM_HOME, ".local/share"]
-                .contains(&path.to_str().unwrap())
-        });
-        assert_eq!(
-            closed_to_others,
-            [
-                (".config/estafette", PRIVATE_DIRECTORY_MODE),
-                (NETWORKS_FROM_HOME, PRIVATE_DIRECTORY_MODE),
-                (&owner_key, PRIVATE_FILE_MODE),
-                (&file, PRIVATE_FILE_MODE),
-                (".local/share/estafette", PRIVATE_DIRECTORY_MODE),
-                (&runtime, PRIVATE_DIRECTORY_MODE),
-            ]
-            .map(|(path, mode)| (PathBuf::from(path), mode))
-        );
+        home.assert_holds_a_first_network_alone("asked for the network");
     }
 
     #[test]
@@ -647,9 +631,7 @@ mod the_keeper {
 
     #[test]
     fn refuses_every_verb_where_several_networks_stand_and_tells_how_to_name_one() {
-        let several = format!(
-            "There are several networks here and none is named `local`: attic, office. Set ESTAFETTE_NETWORK to the name of the one to work on. {STARTED_AGAIN}"
-        );
+        let several = several_networks("attic, office");
         let home = Home::empty("network-several").with_networks(&["attic", "office"]);
 
         assert_every_verb_of_no_member_refuses(
@@ -666,16 +648,8 @@ mod the_keeper {
         let other = Home::empty("network-elsewhere").with_networks(&["office"]);
         let handed = other.network_text("office");
         for standing in [&["office"][..], &[]] {
-            for (named, told) in [
-                (
-                    "attic",
-                    "there is no network attic here: `estafette-keeper network create attic` makes it, `estafette-keeper network join '<invitation>'` joins one",
-                ),
-                (
-                    "local",
-                    "there is no network local here: `estafette-keeper network create local` makes it, `estafette-keeper network join '<invitation>'` joins one",
-                ),
-            ] {
+            for named in ["attic", "local"] {
+                let told = no_network_here(named);
                 let home = Home::empty("network-absent")
                     .with_networks(standing)
                     .with_variable(NETWORK_VARIABLE, named);
@@ -685,7 +659,7 @@ mod the_keeper {
                     handed.0.as_bytes(),
                     &format!("{told}\n"),
                 );
-                assert_a_session_is_told_of_what_a_person_mends(&home, told);
+                assert_a_session_is_told_of_what_a_person_mends(&home, &told);
             }
         }
     }
@@ -696,17 +670,17 @@ mod the_keeper {
             (
                 NETWORK_VARIABLE,
                 "An Office",
-                "invalid value 'An Office' for 'ESTAFETTE_NETWORK': a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters",
+                format!("invalid value 'An Office' for 'ESTAFETTE_NETWORK': {NAME_RULE}"),
             ),
             (
                 NETWORK_VARIABLE,
                 LINE_WITH_A_SECRET,
-                "invalid value '<an argument which may hold a secret, not shown>' for 'ESTAFETTE_NETWORK': a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters",
+                format!("invalid value '<an argument which may hold a secret, not shown>' for 'ESTAFETTE_NETWORK': {NAME_RULE}"),
             ),
             (
                 CARDS_VARIABLE,
                 LINE_WITH_A_SECRET,
-                "ESTAFETTE_CARDS_DIR holds an invitation where a path belongs, so it is not shown and nothing was done; take it out, and hand it over through ESTAFETTE_INVITATION",
+                "ESTAFETTE_CARDS_DIR holds an invitation where a path belongs, so it is not shown and nothing was done; take it out, and hand it over through ESTAFETTE_INVITATION".to_owned(),
             ),
         ] {
             let home = Home::empty("words-of-the-variables").with_variable(variable, value);
@@ -732,11 +706,7 @@ mod the_keeper {
     #[test]
     fn tells_a_session_of_the_command_that_closes_a_directory_and_whoever_types_one_the_same_words_alone()
      {
-        for open_to_others in [
-            ".config/estafette".to_owned(),
-            ".local/share/estafette".to_owned(),
-            format!("estafette-{}", process_user_id().unwrap()),
-        ] {
+        for open_to_others in directories_of_both_programs() {
             let home = Home::empty("base-open").with_members(&["ben"]);
             let directory = home.root.join(open_to_others);
             fs::set_permissions(&directory, Permissions::from_mode(OPEN_DIRECTORY_MODE)).unwrap();
@@ -994,11 +964,16 @@ mod the_keeper {
         );
     }
 
+    /// The refusal of a key that nobody here has, where one could be made.
+    fn no_member_is_kept_as(name: &str) -> String {
+        format!(
+            "No member named `{name}` is kept. If {name} was a member before, tell your user, and do not join as {name}. If the name is new, call `join` again with `new: true`."
+        )
+    }
+
     /// How a name that no member can have is refused, by what is shown of it.
     fn no_name_of_a_member(shown: &str) -> String {
-        format!(
-            "invalid value '{shown}' for 'name': a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters"
-        )
+        format!("invalid value '{shown}' for 'name': {NAME_RULE}")
     }
 
     #[test]
@@ -1008,19 +983,15 @@ mod the_keeper {
         fs::write(cards.join("ben.yaml"), "no card").unwrap();
         fs::write(cards.join("dora.key"), "no key").unwrap();
         let mut session = home.session_beside_the_keeper();
-        let cannot_be_used = "What is kept under that name cannot be used. Tell your user: `estafette-keeper doctor` names the fault.";
+        let nobody_near = no_member_is_kept_as("clara");
+        let anna_near =
+            no_member_is_kept_as("anne").replacen("is kept. ", "is kept. Near it is: anna. ", 1);
 
         for (name, told) in [
-            (
-                "anne",
-                "No member named `anne` is kept. Near it is: anna. If anne was a member before, tell your user, and do not join as anne. If the name is new, call `join` again with `new: true`.",
-            ),
-            (
-                "clara",
-                "No member named `clara` is kept. If clara was a member before, tell your user, and do not join as clara. If the name is new, call `join` again with `new: true`.",
-            ),
-            ("ben", cannot_be_used),
-            ("dora", cannot_be_used),
+            ("anne", anna_near.as_str()),
+            ("clara", &nobody_near),
+            ("ben", CANNOT_BE_USED),
+            ("dora", CANNOT_BE_USED),
             ("An Anna", &no_name_of_a_member("An Anna")),
             (LINE_WITH_A_SECRET, &no_name_of_a_member(NOT_SHOWN)),
         ] {
@@ -1090,10 +1061,7 @@ mod the_keeper {
         let mut session = home.session_beside_the_keeper();
 
         for (name, told) in [
-            (
-                "anna",
-                "A member named anna is kept already. If that is you, call `join` without `new`; if not, choose another name.",
-            ),
+            ("anna", ANNA_IS_KEPT_ALREADY),
             ("An Anna", &no_name_of_a_member("An Anna")),
             (LINE_WITH_A_SECRET, &no_name_of_a_member(NOT_SHOWN)),
         ] {
@@ -1106,8 +1074,9 @@ mod the_keeper {
                 told
             );
         }
+        let left = home.files();
         for (file, text) in kept {
-            assert_eq!(home.files().get(&file), Some(&text), "{}", file.display());
+            assert_eq!(left.get(&file), Some(&text), "{}", file.display());
         }
     }
 
@@ -1125,10 +1094,7 @@ mod the_keeper {
             assert_eq!(made, [home.printed_key("anna")], "round {round}");
             for ended in refused {
                 let told = refusal_of(&ended);
-                assert!(
-                    told.starts_with("A member named anna is kept already."),
-                    "{told}"
-                );
+                assert_eq!(told, format!("{ANNA_IS_KEPT_ALREADY}\n"));
             }
         }
     }
@@ -1321,7 +1287,8 @@ mod the_keeper {
         let home = Home::empty("keep-no-name").with_networks(&["local"]);
         let kept = home.network_text("local");
         let not_valid = "the text on the standard input: not a valid network configuration";
-        let no_name = "a value of the wrong type or range; expected a network's name: a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters\n";
+        let no_name =
+            format!("a value of the wrong type or range; expected a network's name: {NAME_RULE}\n");
 
         for (text, told) in [
             (naming("Local", &kept.0), format!("{not_valid}: {no_name}")),

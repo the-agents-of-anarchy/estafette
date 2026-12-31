@@ -6,13 +6,18 @@ use std::fmt::Write as _;
 use estafette::handle::LOCAL_NETWORK;
 
 use super::super::home::{
-    DOMAIN, INVITATION_VARIABLE, LENGTH_OF_A_CARELESS_COPY,
-    assert_names_commands_of_the_keeper_alone, host_line, of_another_version, public_key_in,
+    A_CHECK_FAILED, DOMAIN, INVITATION_VARIABLE, LENGTH_OF_A_CARELESS_COPY, host_line,
+    of_another_version, public_key_in,
 };
+use super::kept_on_a_disk::command_named_in;
 use super::*;
 use crate::key_lock_file::key_lock_file;
 use crate::name_in_use::NAME_IN_USE;
 use crate::programs::KeeperBesideAScript;
+use crate::words::{
+    INVITATION_FROM_A_FILE, another_office_stands_here, invitation_of_another_version,
+    no_invitation,
+};
 
 /// The network of every row that has a name of its own; beside it stands `local`, which no such row may touch.
 pub(super) const OFFICE: &str = "office";
@@ -414,22 +419,13 @@ fn speaks_at_the_verbs_of_cards_and_at_doctor_of_the_network_it_told_first_where
     assert!(!unnamed.path_of(MEMBERS_MET, OFFICE).exists());
 }
 
-/// What ends each refusal of an invitation in the variable.
-const FROM_A_FILE: &str = "`ESTAFETTE_INVITATION=\"$(cat <file>)\"` before the command puts it there from a file that only you can read; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine shows how to bring one here";
-pub(super) const SEVERAL_NETWORKS: &str = "There are several networks here and none is named `local`: home, office. Set ESTAFETTE_NETWORK to the name of the one to work on";
-pub(super) const OF_ANOTHER_SECRET_OR_OWNER: &str = "network office already stands here with another secret or owner than the invitation in ESTAFETTE_INVITATION, so nothing was written. To use it as it is, unset ESTAFETTE_INVITATION and set ESTAFETTE_NETWORK to office. To put the invited one in its place, end its sessions, and its host if one runs here, and move office.toml, and office.owner.key if it is there, out of `<home>/.config/estafette/networks`. Keep the owner key: without it that network never gets another host";
-
-/// The refusal of a text in the variable that is no invitation, for the reason.
-pub(super) fn no_invitation(reason: &str) -> String {
-    format!(
-        "ESTAFETTE_INVITATION holds no invitation: {reason}; put the whole line there that `estafette-keeper network show-invitation <network>` prints where the network was made. {FROM_A_FILE}. {STARTED_AGAIN}"
-    )
-}
+/// How `office` is named to a program that is to use the one that stands.
+pub(super) const NAMING_OFFICE: &str = "set ESTAFETTE_NETWORK to office";
 
 /// The refusal of the invitation to `office` where the variable names the other network.
 pub(super) fn invited_to_office_and_named(named: &str) -> String {
     format!(
-        "the invitation in ESTAFETTE_INVITATION is of another network than {named}: set ESTAFETTE_NETWORK to office, or put into ESTAFETTE_INVITATION the one that `estafette-keeper network show-invitation {named}` prints, or unset ESTAFETTE_INVITATION. {FROM_A_FILE}. {STARTED_AGAIN}"
+        "the invitation in ESTAFETTE_INVITATION is of another network than {named}: set ESTAFETTE_NETWORK to office, or put into ESTAFETTE_INVITATION the one that `estafette-keeper network show-invitation {named}` prints, or unset ESTAFETTE_INVITATION. {INVITATION_FROM_A_FILE}. {STARTED_AGAIN}"
     )
 }
 
@@ -449,10 +445,8 @@ fn every_verb_refuses_a_network_it_cannot_settle_in_one_sentence_and_writes_noth
     let (cut_short, _rest) = invitation.split_at(LENGTH_OF_A_CARELESS_COPY);
     let of_another_version = of_another_version(invitation);
     let cut = no_invitation("the text is cut short or damaged");
-    let another_version = format!(
-        "ESTAFETTE_INVITATION holds an invitation of another version of estafette: use the version that printed it, or an invitation that this one prints. {FROM_A_FILE}. {STARTED_AGAIN}"
-    );
-    let another_secret = format!("{OF_ANOTHER_SECRET_OR_OWNER}. {STARTED_AGAIN}");
+    let another_version = invitation_of_another_version();
+    let another_secret = another_office_stands_here(NAMING_OFFICE);
     for unsettled in [
         (&[][..], "", cut_short, cut.clone()),
         (&[LOCAL_NETWORK], "", cut_short, cut),
@@ -472,12 +466,7 @@ fn every_verb_refuses_a_network_it_cannot_settle_in_one_sentence_and_writes_noth
         ),
         (&[OFFICE], "", invitation, another_secret.clone()),
         (&[OFFICE], OFFICE, invitation, another_secret),
-        (
-            &["home", OFFICE],
-            "",
-            "",
-            format!("{SEVERAL_NETWORKS}. {STARTED_AGAIN}"),
-        ),
+        (&["home", OFFICE], "", "", several_networks("home, office")),
     ]
     .map(|(standing, variable, invitation, told)| Unsettled {
         standing,
@@ -593,28 +582,23 @@ fn a_configuration_directory_that_is_closed_is_told_of_and_never_taken_for_a_mis
     for closed in [NETWORKS_FROM_HOME, CONFIGURATION_FROM_HOME] {
         let (home, _network) = networks.in_column(Column::Standing);
         let told = format!(
-            "the invitation in ESTAFETTE_INVITATION names network office, and its file cannot be looked for: {} is closed to your user, so open it",
-            home.root.join(closed).display()
+            "the invitation in ESTAFETTE_INVITATION names network office, and its file cannot be looked for: <home>/{closed} is closed to your user, so open it"
         );
         home.while_closed(closed, || {
-            assert_eq!(refusal_of(&home.keeper(&["network"])), format!("{told}\n"));
-            assert_eq!(
-                home.doctors_line("config"),
-                (Some(REFUSED), format!("config\tfail\t{told}"))
-            );
+            assert_eq!(home.refused(&["network"]), format!("{told}\n"));
+            let checked = home.checked();
+            assert_eq!(checked.status, Some(A_CHECK_FAILED));
+            assert_eq!(checked.line("config"), format!("config\tfail\t{told}"));
         });
 
         let named = networks.home.twin().with_variable(NETWORK_VARIABLE, OFFICE);
-        let path = named.root.join(closed);
         named.while_closed(closed, || {
+            let checked = named.checked();
+            assert_eq!(checked.status, Some(A_CHECK_FAILED));
             assert_eq!(
-                named.doctors_line("config"),
-                (
-                    Some(REFUSED),
-                    format!(
-                        "config\tfail\t{}: Permission denied (os error 13); until the file of office can be looked for every other verb is refused, `create` too where a line below names it",
-                        path.display()
-                    )
+                checked.line("config"),
+                format!(
+                    "config\tfail\t<home>/{closed}: Permission denied (os error 13); until the file of office can be looked for every other verb is refused, `create` too where a line below names it"
                 )
             );
         });
@@ -892,7 +876,7 @@ fn a_first_member_lets_go_of_the_lock_on_the_networks_before_it_waits_for_the_on
 }
 
 /// How a typed command ends that is refused.
-const NOT_DONE: i32 = 1;
+pub(super) const NOT_DONE: i32 = 1;
 
 #[test]
 fn a_typed_network_beside_one_that_comes_while_it_waits_for_the_lock_is_told_as_beside_one_that_stood()
@@ -991,37 +975,10 @@ fn the_doctor_tells_of_a_closed_cards_directory_in_its_lines() {
     assert!(lines.contains("\ncards\tfail\t"), "{lines}");
 }
 
-/// The first command between backticks that the line names.
-fn command_named_in(line: &str) -> &str {
-    line.split('`').nth(1).unwrap()
-}
-
 impl Home {
-    /// The line of the check that the doctor of the keeper prints of the files, and how it ends.
-    fn doctors_line(&self, check: &str) -> (Option<i32>, String) {
-        let programs = KeeperBesideAScript::that_finds_no_fault();
-        let ended = self
-            .command(&programs.keeper, &["doctor"])
-            .output_within(COMMAND_ENDS_WITHIN)
-            .unwrap();
-        assert_names_commands_of_the_keeper_alone(&ended);
-        let lines = String::from_utf8(ended.stdout).unwrap();
-        let line = lines
-            .lines()
-            .find(|line| line.split('\t').next() == Some(check))
-            .unwrap()
-            .to_owned();
-        (ended.status.code(), line)
-    }
-
     /// Requires that the command, typed in the shell from which the keeper was asked, ends well.
     fn assert_works_in_the_same_shell(&self, typed: &str) {
-        let programs = Path::new(KEEPER).parent().unwrap();
-        let ended = self
-            .command(Path::new("/bin/sh"), &["-c", typed])
-            .env("PATH", programs)
-            .output_within(COMMAND_ENDS_WITHIN)
-            .unwrap();
+        let ended = self.typed_from(".", typed);
         assert_eq!(ended.status.code(), Some(0), "{typed}: {}", told_by(&ended));
     }
 }
@@ -1048,19 +1005,18 @@ fn the_doctor_fails_a_named_network_that_is_not_here_and_its_advice_works_in_the
         )
         .unwrap();
 
-        let (status, config) = home.doctors_line("config");
-        let (_status, lone_keys) = home.doctors_line("lone-keys");
+        let checked = home.checked();
+        let config = checked.line("config");
 
-        assert_eq!(status, Some(REFUSED));
+        assert_eq!(checked.status, Some(A_CHECK_FAILED));
         assert!(
-            config.starts_with(&format!(
-                "config\tfail\tthere is no network {named} here: `estafette-keeper network create {named}` makes it"
-            )) && config.ends_with("; until it is here every other verb is refused, `create` too where a line below names it"),
+            config.starts_with(&format!("config\tfail\t{}", no_network_here(named)))
+                && config.ends_with("; until it is here every other verb is refused, `create` too where a line below names it"),
             "{config}"
         );
-        home.assert_works_in_the_same_shell(command_named_in(&config));
-        home.assert_works_in_the_same_shell(command_named_in(&lone_keys));
-        assert_eq!(home.doctors_line("config").0, Some(0));
+        home.assert_works_in_the_same_shell(command_named_in(config));
+        home.assert_works_in_the_same_shell(command_named_in(checked.line("lone-keys")));
+        assert_eq!(home.checked().status, Some(0));
     }
 }
 
@@ -1072,12 +1028,11 @@ fn an_invited_network_that_is_not_here_is_told_with_the_command_that_keeps_it() 
         .with_variable(INVITATION_VARIABLE, &invitation);
     let told = "network office has no file here, only the invitation to it in ESTAFETTE_INVITATION: `estafette-keeper network join \"$ESTAFETTE_INVITATION\"` keeps it here";
 
+    let checked = home.checked();
+    assert_eq!(checked.status, Some(0));
+    assert_eq!(checked.line("config"), format!("config\tpass\t{told}"));
     assert_eq!(
-        home.doctors_line("config"),
-        (Some(0), format!("config\tpass\t{told}"))
-    );
-    assert_eq!(
-        home.doctors_line("others").1,
+        checked.line("others"),
         "others\tpass\tother networks with files here: local; unset ESTAFETTE_INVITATION and set ESTAFETTE_NETWORK to the name of one to check it"
     );
     assert_eq!(refusal_of(&home.keeper(&["network"])), format!("{told}\n"));

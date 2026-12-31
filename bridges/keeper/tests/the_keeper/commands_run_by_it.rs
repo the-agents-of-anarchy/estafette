@@ -86,7 +86,7 @@ fn see_and_reach_the_members_that_it_keeps_wherever_their_cards_are_and_name_it_
     let apart = Home::empty("run-apart");
     let cards = apart.root.join("cards of anna").display().to_string();
     let apart = apart.with_variable(CARDS_VARIABLE, &cards);
-    let cards_of_every_network = default_place.root.join(".local/share/estafette/cards");
+    let cards_of_every_network = default_place.root.join(CARDS_OF_EVERY_NETWORK_FROM_HOME);
     for (home, cards) in [
         (default_place, cards_of_every_network),
         (apart, PathBuf::from(cards)),
