@@ -105,7 +105,7 @@ fn join_long_about() -> String {
 /// The long help of the add-host command.
 fn add_host_long_about() -> String {
     format!(
-        "Add a host to the hosts of a network already configured here.\n\nReads: the network configuration file and the host address line argument.\nProduces: the configuration file rewritten with the host added as configured by you; a host the file already names takes the relay of the line; one that {} took out at that domain is taken off the list of those; on stderr, for such a host and for the network's first, what the running sessions of the network need.\nRefuses: a line that does not start with `{HOST_LINE_PREFIX}` followed by lowercase hexadecimal; a node id that is not an Ed25519 public key; a network with no configuration file here; a relay that is not {}.",
+        "Add a host to the hosts of a network already configured here.\n\nReads: the network configuration file and the host address line argument.\nProduces: the configuration file rewritten with the host added as configured by you; a host the file already names takes the relay of the line; on stderr, for such a host and for the network's first, what the running sessions of the network need; one that {} took out at that domain is taken off the list of those, and nothing is said of it.\nRefuses: a line that does not start with `{HOST_LINE_PREFIX}` followed by lowercase hexadecimal; a node id that is not an Ed25519 public key; a network with no configuration file here; a relay that is not {}.",
         remove_host_command("<network>", "<domain>"),
         AcceptedValue::RelayUrl
     )
