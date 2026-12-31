@@ -720,79 +720,126 @@ fn assert_each_setting_leads_to_its_network(home: &Home, text: &str, settings: u
     }
 }
 
+/// What is told of `local` where `garden` was the only network until it came.
+const LOCAL_IN_PLACE_OF_GARDEN: &str = ", and a session for which nobody names a network serves it from now on, in place of garden; a new one that is to serve garden needs `ESTAFETTE_NETWORK=garden` before the command that starts the agent, as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#use-more-than-one-network shows";
+
+/// What a network that is made or joined beside those that stand means to a session for which nobody names one.
+struct NewBeside {
+    standing: &'static [&'static str],
+    new: &'static str,
+    /// What is told after the network's name.
+    told: String,
+    /// How many settings that tells, each of which leads to its network.
+    settings: usize,
+    /// The line by which the keeper then names the network where nobody names one, empty where it refuses.
+    served: String,
+}
+
 #[test]
-fn a_new_network_is_told_to_be_joined_only_where_a_session_for_which_nobody_names_one_serves_it() {
-    let beside_local = |made: &str| {
+fn a_network_made_or_joined_is_told_with_what_a_session_for_which_nobody_names_one_serves_then() {
+    const CAN_BE_JOINED: &str = ": sessions here can join it now";
+    let beside_local = || {
         format!(
             ", but a session for which nobody names a network serves network local, which is here too. {}",
-            way_to(made)
+            way_to("office")
         )
     };
-    let refused_beside = |networks: &str, made: &str| {
+    let refused_beside = |networks: &str| {
         format!(
             ", but a session for which nobody names a network is refused now. There are several networks here and none is named `local`: {networks}. {}",
-            way_to(made)
+            way_to("office")
         )
     };
-    for (standing, made, told_of_it, settings, served) in [
-        (
-            &["garden"][..],
-            "local",
-            ": sessions here can join it now".to_owned(),
-            0,
-            network_line_of("local"),
-        ),
-        (
-            &["local"],
-            "office",
-            beside_local("office"),
-            1,
-            network_line_of("local"),
-        ),
-        (
-            &["garden", "local"],
-            "office",
-            beside_local("office"),
-            1,
-            network_line_of("local"),
-        ),
-        (
-            &["office"],
-            "garden",
-            refused_beside("garden, office", "garden")
-                + "; one that served office until now needs `ESTAFETTE_NETWORK=office` there",
-            2,
-            String::new(),
-        ),
-        (
-            &["office", "garden"],
-            "attic",
-            refused_beside("attic, garden, office", "attic"),
-            1,
-            String::new(),
-        ),
+    let office = Office::made_elsewhere();
+    for NewBeside {
+        standing,
+        new,
+        told: told_of_it,
+        settings,
+        served,
+    } in [
+        NewBeside {
+            standing: &[],
+            new: "office",
+            told: CAN_BE_JOINED.to_owned(),
+            settings: 0,
+            served: network_line_of("office"),
+        },
+        NewBeside {
+            standing: &["local"],
+            new: "office",
+            told: beside_local(),
+            settings: 1,
+            served: network_line_of("local"),
+        },
+        NewBeside {
+            standing: &["garden", "local"],
+            new: "office",
+            told: beside_local(),
+            settings: 1,
+            served: network_line_of("local"),
+        },
+        NewBeside {
+            standing: &["yard"],
+            new: "office",
+            told: refused_beside("office, yard")
+                + "; a new one that is to serve yard needs `ESTAFETTE_NETWORK=yard` there",
+            settings: 2,
+            served: String::new(),
+        },
+        NewBeside {
+            standing: &["garden"],
+            new: "local",
+            told: LOCAL_IN_PLACE_OF_GARDEN.to_owned(),
+            settings: 1,
+            served: network_line_of("local"),
+        },
+        NewBeside {
+            standing: &["yard", "garden"],
+            new: "office",
+            told: refused_beside("garden, office, yard"),
+            settings: 1,
+            served: String::new(),
+        },
+        NewBeside {
+            standing: &["yard", "garden"],
+            new: "local",
+            told: CAN_BE_JOINED.to_owned(),
+            settings: 0,
+            served: network_line_of("local"),
+        },
     ] {
-        let home = Home::empty("typed-beside").with_networks(standing);
+        let joined = if standing.is_empty() {
+            String::new()
+        } else {
+            format!("joined network {new}{told_of_it}\n")
+        };
+        let invitation = office.network.invitation(new, &[Office::host()]);
+        for (words, line) in [
+            (
+                ["create", new],
+                format!(
+                    "created network {new}{told_of_it}. For sessions elsewhere, set up a host first; then it has an invitation\n"
+                ),
+            ),
+            (["join", &invitation], joined),
+        ] {
+            let home = Home::empty("typed-beside").with_networks(standing);
+            let case = format!("{} {new} beside {standing:?}", words[0]);
 
-        let told = told(&home.typed(&["create", made]));
+            let told = told(&home.typed(&words));
 
-        assert_eq!(
-            told,
-            format!(
-                "created network {made}{told_of_it}. For sessions elsewhere, set up a host first; then it has an invitation\n"
-            )
-        );
-        assert_each_setting_leads_to_its_network(&home, &told, settings);
-        assert_eq!(
-            network_line_with(&home, ""),
-            served,
-            "{made} beside {standing:?}"
-        );
+            assert_eq!(told, line, "{case}");
+            if !line.is_empty() {
+                assert_each_setting_leads_to_its_network(&home, &told, settings);
+            }
+            assert_eq!(network_line_with(&home, ""), served, "{case}");
+        }
     }
 }
 
 #[test]
-fn a_joined_network_is_the_invited_one_and_is_told_of_only_where_a_session_serves_another() {
+fn a_joined_network_is_the_invited_one_and_is_told_of_only_beside_another_without_an_invitation() {
     use NewDirectories::{NoDirectory, ThoseOfAFirstNetwork};
     let office = Office::made_elsewhere();
     let to_local = office.network.invitation("local", &[Office::host()]);
@@ -801,6 +848,7 @@ fn a_joined_network_is_the_invited_one_and_is_told_of_only_where_a_session_serve
         "joined network office, but a session for which nobody names a network serves network local, which is here too. {}\n",
         way_to("office")
     );
+    let joined_beside_garden = format!("joined network local{LOCAL_IN_PLACE_OF_GARDEN}\n");
     let handed = Standing::Local
         .home()
         .with_variable(INVITATION_VARIABLE, &office.invitation);
@@ -827,7 +875,13 @@ fn a_joined_network_is_the_invited_one_and_is_told_of_only_where_a_session_serve
             "",
             ThoseOfAFirstNetwork,
         ),
-        (garden(), "local", &to_local, "", NoDirectory),
+        (
+            garden(),
+            "local",
+            &to_local,
+            &joined_beside_garden,
+            NoDirectory,
+        ),
     ] {
         let left = [(home.network_file(joined), office.text())];
 

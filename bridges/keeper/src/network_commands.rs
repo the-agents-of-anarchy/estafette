@@ -69,13 +69,19 @@ const REFUSAL_AND_LEFT_BEHIND_JOINER: &str = "; ";
 /// The guide's section that tells how a session comes to serve one of several networks.
 const GUIDE_SECTION_ON_SEVERAL_NETWORKS: &str = "#use-more-than-one-network";
 
+/// What the lines of `create` and `join` tell of the sessions here, as their help says it.
+const SESSIONS_HERE_ARE_TOLD_OF: &str = "which network a session for which nobody names one serves from then on, and the setting that leads one to another";
+
+/// Where a person types the setting that names a session's network.
+const BEFORE_THE_AGENTS_COMMAND: &str = "before the command that starts the agent";
+
 /// What a refusal of the invitation typed names in place of a file, since none stands.
 const THE_INVITATION: &str = "the invitation";
 
 /// The long help of the create command.
 fn create_long_about() -> String {
     format!(
-        "Create a network on this machine.\n\nReads: whether a configuration file of that name exists.\nProduces: the network configuration file and the owner key file, both readable by you alone; the run record on stderr. The configuration names no host yet, so there is no invitation until it has a host.\nRefuses: a network name that breaks this rule: {}; a network that already has a configuration file or an owner key file here.",
+        "Create a network on this machine.\n\nReads: whether a configuration file of that name exists.\nProduces: the network configuration file and the owner key file, both readable by you alone; on stderr {SESSIONS_HERE_ARE_TOLD_OF}. The configuration names no host yet, so there is no invitation until it has a host.\nRefuses: a network name that breaks this rule: {}; a network that already has a configuration file or an owner key file here.",
         HandleError::NotAHandle
     )
 }
@@ -83,7 +89,7 @@ fn create_long_about() -> String {
 /// The long help of the join command.
 fn join_long_about() -> String {
     format!(
-        "Join a network from an invitation string.\n\nReads: the invitation argument.\nProduces: the network configuration file, readable by you alone, with the hosts the invitation names; on stderr how to serve the network, where a session for which nobody names a network serves another.\nRefuses: text that does not start with `{INVITATION_PREFIX}` followed by lowercase hexadecimal; an invitation naming no host; an invitation whose owner or a host node id is not an Ed25519 public key; a network that already has a configuration file here."
+        "Join a network from an invitation string.\n\nReads: the invitation argument.\nProduces: the network configuration file, readable by you alone, with the hosts the invitation names; on stderr, where another network is here already, {SESSIONS_HERE_ARE_TOLD_OF}.\nRefuses: text that does not start with `{INVITATION_PREFIX}` followed by lowercase hexadecimal; an invitation naming no host; an invitation whose owner or a host node id is not an Ed25519 public key; a network that already has a configuration file here."
     )
 }
 
@@ -695,21 +701,9 @@ fn setting_that_names(network: &Handle) -> String {
     format!("`{}={}`", Variable::Network, network.as_str())
 }
 
-/// That a session for which nobody names a network does this in place of serving the network, and what leads one there.
-fn passed_by_for(network: &Handle, done_instead: &str) -> String {
-    format!(
-        "but a session for which nobody names a network {done_instead}. {} before the command that starts the agent leads its session to {}, as {GUIDE_ADDRESS}{GUIDE_SECTION_ON_SEVERAL_NETWORKS} shows",
-        setting_that_names(network),
-        network.as_str()
-    )
-}
-
-/// That a session for which nobody names a network serves the other one, which is here too, and what leads one to the network.
-fn passed_by_for_another(network: &Handle, other: &Handle) -> String {
-    passed_by_for(
-        network,
-        &format!("serves network {}, which is here too", other.as_str()),
-    )
+/// That the guide shows how a session is led to one of several networks.
+fn as_the_guide_shows_of_several_networks() -> String {
+    format!("as {GUIDE_ADDRESS}{GUIDE_SECTION_ON_SEVERAL_NETWORKS} shows")
 }
 
 /// Why the network to work on could not be settled.
@@ -807,6 +801,98 @@ impl ServedUnnamed {
         standing.push(new.clone());
         Self::among(in_name_order(standing))
     }
+}
+
+/// What a new network changes for a session for which nobody names a network, by what stands here before it.
+enum ChangeForTheUnnamed {
+    /// It serves the new one, the first here.
+    ServesTheFirst,
+    /// It goes on in this other one.
+    StaysIn(Handle),
+    /// It serves the new one in place of this other one.
+    LeavesFor(Handle),
+    /// It serves the new one and was refused until now.
+    IsRefusedNoMore,
+    /// It is refused among the several and served the one before until now.
+    IsRefusedFromNowOn {
+        before: Handle,
+        several: Vec<Handle>,
+    },
+    /// It is refused among these, as before.
+    StaysRefused(Vec<Handle>),
+}
+
+impl ChangeForTheUnnamed {
+    /// The change that the new network brings beside those that stand.
+    fn by(new: &Handle, standing: Vec<Handle>) -> Self {
+        let until_now = ServedUnnamed::among(standing.clone());
+        match (until_now, ServedUnnamed::beside(new, standing)) {
+            (ServedUnnamed::NoneYet, _) | (_, ServedUnnamed::NoneYet) => Self::ServesTheFirst,
+            (ServedUnnamed::One(before), ServedUnnamed::One(now)) if now == *new => {
+                Self::LeavesFor(before)
+            }
+            (ServedUnnamed::One(_), ServedUnnamed::One(now)) => Self::StaysIn(now),
+            (ServedUnnamed::NoneOf(_), ServedUnnamed::One(_)) => Self::IsRefusedNoMore,
+            (ServedUnnamed::One(before), ServedUnnamed::NoneOf(several)) => {
+                Self::IsRefusedFromNowOn { before, several }
+            }
+            (ServedUnnamed::NoneOf(_), ServedUnnamed::NoneOf(several)) => {
+                Self::StaysRefused(several)
+            }
+        }
+    }
+
+    /// The change with what leads a session to a network that it does not serve, as it goes on after the name of the new network.
+    fn told_of(&self, new: &Handle) -> String {
+        match self {
+            Self::ServesTheFirst | Self::IsRefusedNoMore => {
+                ": sessions here can join it now".to_owned()
+            }
+            Self::StaysIn(other) => passed_by(
+                new,
+                &format!("serves network {}, which is here too", other.as_str()),
+            ),
+            Self::LeavesFor(before) => format!(
+                ", and a session for which nobody names a network serves it from now on, in place of {}; {} {BEFORE_THE_AGENTS_COMMAND}, {}",
+                before.as_str(),
+                way_back_to(before),
+                as_the_guide_shows_of_several_networks()
+            ),
+            Self::IsRefusedFromNowOn { before, several } => format!(
+                "{}; {} there",
+                refused_among(new, several),
+                way_back_to(before)
+            ),
+            Self::StaysRefused(several) => refused_among(new, several),
+        }
+    }
+}
+
+/// That a session for which nobody names a network does this in place of serving the new one, and what leads one there.
+fn passed_by(new: &Handle, done_instead: &str) -> String {
+    format!(
+        ", but a session for which nobody names a network {done_instead}. {} {BEFORE_THE_AGENTS_COMMAND} leads its session to {}, {}",
+        setting_that_names(new),
+        new.as_str(),
+        as_the_guide_shows_of_several_networks()
+    )
+}
+
+/// The same of a session that is refused among the several networks.
+fn refused_among(new: &Handle, several: &[Handle]) -> String {
+    passed_by(
+        new,
+        &format!("is refused now. {}", several_and_none_local(several)),
+    )
+}
+
+/// What a session needs that is started to serve the network which was served until now where nobody named one.
+fn way_back_to(before: &Handle) -> String {
+    format!(
+        "a new one that is to serve {} needs {}",
+        before.as_str(),
+        setting_that_names(before)
+    )
 }
 
 /// The network here that is worked on where nobody names one: `local` where the machine has it, else the machine's only network, none where none is here.
@@ -1027,8 +1113,7 @@ fn run_command(
 /// A network whose name no file here has, neither its own nor its owner key.
 pub struct NetworkToCreate<'typed> {
     network: &'typed Handle,
-    served_until_now: ServedUnnamed,
-    served_from_now_on: ServedUnnamed,
+    change: ChangeForTheUnnamed,
 }
 
 impl<'typed> NetworkToCreate<'typed> {
@@ -1054,41 +1139,8 @@ impl<'typed> NetworkToCreate<'typed> {
         let standing = configured_networks(directories, filesystem)?;
         Ok(Self {
             network,
-            served_until_now: ServedUnnamed::among(standing.clone()),
-            served_from_now_on: ServedUnnamed::beside(network, standing),
+            change: ChangeForTheUnnamed::by(network, standing),
         })
-    }
-
-    /// What a session here for which nobody names a network does once the network is made, as it goes on after the network's name.
-    fn told_of_sessions_here(&self) -> String {
-        match &self.served_from_now_on {
-            ServedUnnamed::One(other) if other != self.network => {
-                format!(", {}", passed_by_for_another(self.network, other))
-            }
-            ServedUnnamed::One(_) | ServedUnnamed::NoneYet => {
-                ": sessions here can join it now".to_owned()
-            }
-            ServedUnnamed::NoneOf(several) => format!(
-                ", {}{}",
-                passed_by_for(
-                    self.network,
-                    &format!("is refused now. {}", several_and_none_local(several))
-                ),
-                self.told_of_the_one_served_until_now()
-            ),
-        }
-    }
-
-    /// What leads a session to the network that was served until now where nobody named one, nothing where none was.
-    fn told_of_the_one_served_until_now(&self) -> String {
-        match &self.served_until_now {
-            ServedUnnamed::One(before) => format!(
-                "; one that served {} until now needs {} there",
-                before.as_str(),
-                setting_that_names(before)
-            ),
-            ServedUnnamed::NoneYet | ServedUnnamed::NoneOf(_) => String::new(),
-        }
     }
 }
 
@@ -1333,7 +1385,7 @@ pub fn io_failure(path: &Path) -> impl FnOnce(io::Error) -> Failure {
 pub struct NetworkToJoin {
     network: Handle,
     config: NetworkConfig,
-    served_from_now_on: ServedUnnamed,
+    change: ChangeForTheUnnamed,
 }
 
 impl NetworkToJoin {
@@ -1350,19 +1402,19 @@ impl NetworkToJoin {
         config.validate(Path::new(THE_INVITATION))?;
         let standing = configured_networks(directories, filesystem)?;
         Ok(Self {
-            served_from_now_on: ServedUnnamed::beside(&network, standing),
+            change: ChangeForTheUnnamed::by(&network, standing),
             network,
             config,
         })
     }
 }
 
-/// Writes the configuration of the invitation's network and tells where a session for which nobody names a network goes on serving another.
+/// Writes the configuration of the invitation's network and tells, where another stood here and no invitation is in the environment, what that changes for a session for which nobody names a network.
 fn join_network(
     NetworkToJoin {
         network,
         config,
-        served_from_now_on,
+        change,
     }: &NetworkToJoin,
     alone: &LockedDirectory,
     sources: &NetworkSources<'_>,
@@ -1371,25 +1423,26 @@ fn join_network(
 ) -> Result<(), Failure> {
     let config_file = sources.directories.network_config_file(network);
     write_new_network_file(network, config, alone, &config_file, filesystem)?;
-    match served_from_now_on {
-        ServedUnnamed::One(other) if other != network && sources.handed.invitation.is_none() => {
-            write_joined_beside_another_line(record, network, other)
-        }
-        ServedUnnamed::One(_) | ServedUnnamed::NoneYet | ServedUnnamed::NoneOf(_) => Ok(()),
+    let is_told = sources.handed.invitation.is_none()
+        && !matches!(change, ChangeForTheUnnamed::ServesTheFirst);
+    if is_told {
+        write_network_joined_line(record, network, change)
+    } else {
+        Ok(())
     }
 }
 
-/// Writes the line telling that a session for which nobody names a network serves another than the joined one and what leads one there.
-fn write_joined_beside_another_line(
+/// Writes the line telling that the network was joined and what that changes for a session for which nobody names one.
+fn write_network_joined_line(
     record: &mut impl Write,
     network: &Handle,
-    other: &Handle,
+    change: &ChangeForTheUnnamed,
 ) -> Result<(), Failure> {
     writeln!(
         record,
-        "joined network {}, {}",
+        "joined network {}{}",
         network.as_str(),
-        passed_by_for_another(network, other)
+        change.told_of(network)
     )
     .map_err(Failure::Output)
 }
@@ -1450,16 +1503,16 @@ pub fn told_of_the_first_host(network_named: &str) -> String {
     )
 }
 
-/// Writes the line telling that the network was created here, whether a session for which nobody names one serves it, and that it names no host yet.
+/// Writes the line telling that the network was created here, what that changes for a session for which nobody names one, and that it names no host yet.
 fn write_network_created_line(
     record: &mut impl Write,
-    created: &NetworkToCreate<'_>,
+    NetworkToCreate { network, change }: &NetworkToCreate<'_>,
 ) -> Result<(), Failure> {
     writeln!(
         record,
         "created network {}{}. For sessions elsewhere, set up a host first; then it has an invitation",
-        created.network.as_str(),
-        created.told_of_sessions_here()
+        network.as_str(),
+        change.told_of(network)
     )
     .map_err(Failure::Output)
 }

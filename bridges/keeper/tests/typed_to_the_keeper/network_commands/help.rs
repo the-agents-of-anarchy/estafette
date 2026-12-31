@@ -16,7 +16,7 @@ pub const OF_EACH_COMMAND: [(&[&str], &str); 9] = [
 const CREATE: &str = r"Create a network on this machine.
 
 Reads: whether a configuration file of that name exists.
-Produces: the network configuration file and the owner key file, both readable by you alone; the run record on stderr. The configuration names no host yet, so there is no invitation until it has a host.
+Produces: the network configuration file and the owner key file, both readable by you alone; on stderr which network a session for which nobody names one serves from then on, and the setting that leads one to another. The configuration names no host yet, so there is no invitation until it has a host.
 Refuses: a network name that breaks this rule: a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters; a network that already has a configuration file or an owner key file here.
 
 Usage: estafette-keeper network create <NETWORK>
@@ -33,7 +33,7 @@ Options:
 const JOIN: &str = r"Join a network from an invitation string.
 
 Reads: the invitation argument.
-Produces: the network configuration file, readable by you alone, with the hosts the invitation names; on stderr how to serve the network, where a session for which nobody names a network serves another.
+Produces: the network configuration file, readable by you alone, with the hosts the invitation names; on stderr, where another network is here already, which network a session for which nobody names one serves from then on, and the setting that leads one to another.
 Refuses: text that does not start with `estafette-invite-1:` followed by lowercase hexadecimal; an invitation naming no host; an invitation whose owner or a host node id is not an Ed25519 public key; a network that already has a configuration file here.
 
 Usage: estafette-keeper network join <INVITATION>
