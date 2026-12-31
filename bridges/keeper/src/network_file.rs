@@ -499,13 +499,12 @@ impl fmt::Display for NetworkFileError {
 }
 
 impl NetworkFileError {
-    /// The refusal as the program tells it, with what a person does to end it where a directory is in the way of the file.
+    /// The refusal as the program tells it, with what a person does to end it where the file or a directory on the way to it is closed.
     #[must_use]
     pub fn with_its_act(&self, filesystem: &impl FileTextReader) -> String {
         match self {
-            Self::Read { path, source }
-            | Self::Write { path, source }
-            | Self::OutOfReach { path, source, .. } => {
+            Self::Read { path, source } => told_with_its_act(self, path, source, filesystem),
+            Self::Write { path, source } | Self::OutOfReach { path, source, .. } => {
                 let directory = path.parent().unwrap_or(path);
                 told_with_its_act(self, directory, source, filesystem)
             }

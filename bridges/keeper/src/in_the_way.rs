@@ -1,4 +1,4 @@
-//! What keeps a file from being read or made, by the directory that is in the way and by what a person does about it.
+//! What keeps a file from being read or made, by what is closed on the way to it and by what a person does about it.
 
 use std::fmt;
 use std::fs;
@@ -96,7 +96,7 @@ pub fn is_out_of_reach(path: &Path, filesystem: &(impl FileTextReader + ?Sized))
         .is_err_and(|failure| tells_of_a_closed_directory(&failure))
 }
 
-/// The directory that keeps the user from what stands or belongs in another, or that one itself.
+/// What keeps the user from a file or a directory: a directory above it, or that one itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InTheWay {
     /// One above it that the user may not enter.
@@ -110,15 +110,14 @@ pub enum InTheWay {
 }
 
 impl InTheWay {
-    /// The directory in the way where the system failed so to read or to make the directory or what it holds, none where the failure is of no mode and no read-only disk.
+    /// What is in the way where the system failed so to read or to make what belongs at the path or what that holds, none where the failure is of no mode and no read-only disk, or where a link at the path leads out of reach.
     pub fn of(
-        directory: &Path,
+        path: &Path,
         failure: &io::Error,
         filesystem: &(impl FileTextReader + ?Sized),
     ) -> Option<Self> {
         let nearest_standing = || {
-            directory
-                .ancestors()
+            path.ancestors()
                 .find(|above| filesystem.path_exists(above).is_ok_and(|stands| stands))
                 .map(Path::to_path_buf)
         };
@@ -128,11 +127,14 @@ impl InTheWay {
         if !tells_of_a_closed_directory(failure) {
             return None;
         }
-        if let Some(closed) = closed_directory_above(directory, filesystem) {
+        if let Some(closed) = closed_directory_above(path, filesystem) {
             return Some(Self::Closed(closed));
         }
+        if filesystem.is_a_link(path) && is_out_of_reach(path, filesystem) {
+            return None;
+        }
         let standing = nearest_standing()?;
-        Some(if standing == directory {
+        Some(if standing == path {
             Self::ClosedItself(standing)
         } else {
             Self::Unwritable(standing)
@@ -159,23 +161,23 @@ impl fmt::Display for InTheWay {
                 "{} is on a disk that is mounted read-only",
                 standing.display()
             ),
-            Self::ClosedItself(directory) => write!(
+            Self::ClosedItself(closed) => write!(
                 formatter,
                 "open {} to the user of this session alone",
-                directory.display()
+                closed.display()
             ),
         }
     }
 }
 
-/// The refusal with what a person does to end it where a directory is in the way of the one the system failed at, and as it stands where none is.
+/// The refusal with what a person does to end it where something is in the way of the path the system failed at, and as it stands where nothing is.
 pub fn told_with_its_act(
     told: &impl fmt::Display,
-    directory: &Path,
+    path: &Path,
     failure: &io::Error,
     filesystem: &impl FileTextReader,
 ) -> String {
-    InTheWay::of(directory, failure, filesystem).map_or_else(
+    InTheWay::of(path, failure, filesystem).map_or_else(
         || told.to_string(),
         |in_the_way| format!("{told}; {in_the_way}"),
     )

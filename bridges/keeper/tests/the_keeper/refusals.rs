@@ -28,6 +28,7 @@ const ABOVE_THE_CARDS_GIVEN: &str = "above";
 const NOT_UNDERSTOOD: i32 = 2;
 /// The directory to which a link leads, from the home.
 const LED_AWAY_TO: &str = "away";
+const ASKING_FOR_THE_NETWORK: [&[&str]; 1] = [&["network"]];
 const MAKING_BEN: [&[&str]; 2] = [&["create", "ben"], &["new-key", "ben"]];
 const MAKING_ANNA: [&[&str]; 2] = [&["create", "anna"], &["new-key", "anna"]];
 /// What the doctor adds where the network that the variable names has no file.
@@ -632,6 +633,21 @@ fn a_networks_file_that_no_verb_can_serve_is_refused_and_changes_nothing_on_the_
             ..state("the network's file is a link into a closed directory")
         },
         State {
+            furnish: |home| home.with_networks(&["local"]),
+            closed: Some((LOCALS_FILE_FROM_HOME, UNREADABLE_FILE_MODE)),
+            refused: [
+                refused_for(
+                    &format!(
+                        "{out_of_reach}; open <home>/{LOCALS_FILE_FROM_HOME} to the user of this session alone"
+                    ),
+                    &ASKING_FOR_THE_NETWORK,
+                ),
+                refused_for(&out_of_reach, &[&["network", "show-invitation", "local"]]),
+            ]
+            .concat(),
+            ..state("the network's file is closed")
+        },
+        State {
             furnish: |home| {
                 let home = home.with_networks(&["local"]);
                 let broken = with_an_owner_of_no_key(&home.local_network());
@@ -756,7 +772,7 @@ fn what_is_kept_of_members_and_closed_is_refused_and_changes_nothing_on_the_disk
     assert_each_is_refused_in_these_words(states, "");
 }
 
-/// The words that make the network `local`, each refused for the cause: `create` and `new-key` with what a person does, and the doctor as well.
+/// The words that make the network `local`, each refused for the cause: `network`, `create` and `new-key` with what a person does, and the doctor as well.
 fn no_first_network_for<'texts>(
     cause: &str,
     act: &str,
@@ -765,6 +781,7 @@ fn no_first_network_for<'texts>(
     let with_its_act = format!("{cause}{act}");
     [
         refused_for(cause, making_a_file),
+        refused_for(&with_its_act, &ASKING_FOR_THE_NETWORK),
         refused_for(&with_its_act, &MAKING_BEN),
         failed_by(&Checks::of_no_first_network(&with_its_act)),
     ]
@@ -778,12 +795,16 @@ fn a_first_network_whose_directory_takes_none_is_refused_and_changes_nothing_on_
         &["network", "create", "local"],
         &["network", "join", &invitation],
     ];
-    let making_a_file = [&[&["network"][..], &["keep-network"]][..], &typed[..]].concat();
+    let making_a_file = [&[&["keep-network"][..]][..], &typed[..]].concat();
     let unlisted = withheld(NETWORKS_FROM_HOME);
     let telling_of_the_directory_alone: Vec<_> = TABLE
         .iter()
         .map(|row| row.words)
-        .filter(|words| !MAKING_BEN.contains(words) && **words != ["key", "anna"])
+        .filter(|words| {
+            !MAKING_BEN.contains(words)
+                && !ASKING_FOR_THE_NETWORK.contains(words)
+                && **words != ["key", "anna"]
+        })
         .collect();
     let state = State::of_an_empty_disk;
     let states = [
@@ -828,7 +849,12 @@ fn a_first_network_whose_directory_takes_none_is_refused_and_changes_nothing_on_
                     &format!(
                         "{unlisted}; open <home>/{NETWORKS_FROM_HOME} to the user of this session alone"
                     ),
-                    &[&MAKING_BEN[..], &[&["key", "anna"][..]]].concat(),
+                    &[
+                        &ASKING_FOR_THE_NETWORK[..],
+                        &MAKING_BEN,
+                        &[&["key", "anna"]],
+                    ]
+                    .concat(),
                 ),
                 refused_for(&format!("cannot open {unlisted}"), &typed),
             ]
@@ -885,6 +911,16 @@ fn what_stands_in_the_place_of_a_first_network_is_refused_and_changes_nothing_on
             ]
             .concat(),
             ..state("the owner key is a link to nothing")
+        },
+        State {
+            furnish: |home| {
+                let home = home.with_networks(&["local"]);
+                fs::remove_file(home.network_file("local")).unwrap();
+                led_away(home, LOCALS_OWNER_KEY_FROM_HOME)
+            },
+            closed: Some((LED_AWAY_TO, UNREADABLE_FILE_MODE)),
+            refused: refused_for(&withheld(LOCALS_OWNER_KEY_FROM_HOME), &making_a_network),
+            ..state("the owner key left alone is a link into a closed directory")
         },
         State {
             variables: vec![(NETWORK_VARIABLE, OFFICE.to_owned())],

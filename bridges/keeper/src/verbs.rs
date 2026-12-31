@@ -139,7 +139,7 @@ impl Verb {
             | Self::KeepCards
             | Self::List
             | Self::Doctor => Reader::WhoeverAsked,
-            Self::Create { .. } => Reader::WhoeverMakesAMember,
+            Self::Create { .. } => Reader::WhoeverHasItMended,
         }
     }
 

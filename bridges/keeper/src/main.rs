@@ -215,7 +215,7 @@ fn main() -> ExitCode {
             Asked::Network {
                 typed: Some(command),
             } => end_of_typed_network_command(&command, process_variable),
-            Asked::Network { typed: None } => end_of_verb(&Reader::WhoeverAsked, |_input| {
+            Asked::Network { typed: None } => end_of_verb(&Reader::WhoeverHasItMended, |_input| {
                 Ok(Errand::Work(Work::Network))
             }),
             Asked::Verb(verb) => end_of_verb(&verb.reader(), |input| verb.judged(input)),

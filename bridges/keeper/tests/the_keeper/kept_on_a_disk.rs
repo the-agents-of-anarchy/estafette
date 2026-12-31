@@ -696,16 +696,17 @@ fn a_member_whose_key_cannot_be_written_leaves_no_file_and_is_made_once_it_can()
     }
 }
 
-/// Requires that the keeper asked for the network and for its doctor refuses each with the cause, and that whoever makes a member or asks for a key is told the act too.
+/// Requires that the keeper's doctor is refused with the cause, and that whoever asks for the network or a key or makes a member is told the act too.
 #[track_caller]
 fn assert_no_network_can_be_told(home: &Home, cause: &str, act: &str) {
-    for words in ["network", "doctor"] {
-        assert_eq!(home.refused(&[words]), format!("{cause}\n"), "{words}");
+    assert_eq!(home.refused(&["doctor"]), format!("{cause}\n"));
+    for words in [&["network"][..], &["create", "ben"]] {
+        assert_eq!(
+            home.refused(words),
+            format!("{cause}; {act}\n"),
+            "{words:?}"
+        );
     }
-    assert_eq!(
-        home.refused(&["create", "ben"]),
-        format!("{cause}; {act}\n")
-    );
     assert_eq!(
         home.refused(&["key", "anna"]),
         told_of_no_member("anna", &format!("{cause}; {act}"))
@@ -781,12 +782,13 @@ fn a_disk_that_takes_no_network_fails_the_doctor_as_it_refuses_each_verb_and_not
             no_first_network(&format!("{cause}{act}")),
             "{case}"
         );
-        assert_eq!(home.refused(&["network"]), format!("{cause}\n"), "{case}");
-        assert_eq!(
-            home.refused(&["create", "anna"]),
-            format!("{cause}{act}\n"),
-            "{case}"
-        );
+        for makes_the_network in [&["network"][..], &["create", "anna"]] {
+            assert_eq!(
+                home.refused(makes_the_network),
+                format!("{cause}{act}\n"),
+                "{makes_the_network:?}, {case}"
+            );
+        }
         assert_eq!(
             home.refused(&["new-key", "anna"]),
             told_of_no_member("anna", &format!("{cause}{act}")),
@@ -896,7 +898,9 @@ fn an_owner_key_that_stands_alone_gets_its_network_and_one_that_is_closed_is_nam
     assert_eq!(kept, owner_key);
     assert_eq!(
         closed.refused(&["network"]),
-        format!("<home>/{NETWORKS_FROM_HOME}/local.owner.key: Permission denied (os error 13)\n")
+        format!(
+            "<home>/{NETWORKS_FROM_HOME}/local.owner.key: Permission denied (os error 13); open <home>/{NETWORKS_FROM_HOME}/local.owner.key to the user of this session alone\n"
+        )
     );
     assert!(!closed.network_file("local").exists());
 }

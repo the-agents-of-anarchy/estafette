@@ -38,8 +38,8 @@ pub const A_RUNNING_SERVER_TOO: &str =
 pub enum Reader {
     /// The agent whose session asked for the key of the member, which can end nothing of what stands in the way and tells its person.
     AgentOf(Handle),
-    /// A person who makes a member, or their script: told the cause with what ends it, as the doctor tells it.
-    WhoeverMakesAMember,
+    /// Whoever makes a member or asks for the network, a person, their script or the server that hands the refusal on to its agent: told the cause with what ends it, as the doctor tells it.
+    WhoeverHasItMended,
     /// A person who typed another verb, or the program that asked it.
     WhoeverAsked,
 }
@@ -171,7 +171,7 @@ impl Refusal {
                 member,
                 &disk.map_or_else(|| self.to_string(), |disk| self.with_its_act(disk)),
             ),
-            Reader::WhoeverMakesAMember => {
+            Reader::WhoeverHasItMended => {
                 disk.map_or_else(|| self.to_string(), |disk| self.with_its_act(disk))
             }
             Reader::AgentOf(_) | Reader::WhoeverAsked => self.to_string(),

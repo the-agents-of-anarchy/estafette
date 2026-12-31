@@ -171,6 +171,84 @@ fn joins_once_a_person_opened_the_directory_it_told_of_wherever_the_way_to_the_n
     }
 }
 
+/// What keeps the network of the keeper from its session, and what a person does about it.
+struct NetworkKeptAway {
+    /// The networks that stand at the keeper.
+    standing: &'static [&'static str],
+    /// What is closed, from the keeper's home, with its mode then and the one by which a person opens it.
+    closed: &'static str,
+    closed_mode: u32,
+    opened_mode: u32,
+    /// The refusal, with `<home>` for the keeper's home.
+    told: &'static str,
+}
+
+#[test]
+fn joins_once_a_person_did_what_it_told_of_the_network_that_its_keeper_could_not_give() {
+    const UNWRITABLE_DIRECTORY_MODE: u32 = 0o500;
+    const CLOSED_FILE_MODE: u32 = 0o000;
+    const PRIVATE_FILE_MODE: u32 = 0o600;
+    for NetworkKeptAway {
+        standing,
+        closed,
+        closed_mode,
+        opened_mode,
+        told,
+    } in [
+        NetworkKeptAway {
+            standing: &[],
+            closed: ".config",
+            closed_mode: UNWRITABLE_DIRECTORY_MODE,
+            opened_mode: PRIVATE_DIRECTORY_MODE,
+            told: "cannot create <home>/.config/estafette: Permission denied (os error 13); let the user of this session write in <home>/.config",
+        },
+        NetworkKeptAway {
+            standing: &[],
+            closed: ".config",
+            closed_mode: CLOSED_DIRECTORY_MODE,
+            opened_mode: PRIVATE_DIRECTORY_MODE,
+            told: "<home>/.config/estafette/networks: Permission denied (os error 13); open <home>/.config to the user of this session",
+        },
+        NetworkKeptAway {
+            standing: &[LOCAL_NETWORK],
+            closed: ".config/estafette/networks/local.toml",
+            closed_mode: CLOSED_FILE_MODE,
+            opened_mode: PRIVATE_FILE_MODE,
+            told: "<home>/.config/estafette/networks/local.toml: Permission denied (os error 13); open <home>/.config/estafette/networks/local.toml to the user of this session alone",
+        },
+    ] {
+        let home = Home::empty("network-kept-away").with_closed("keeper/.config");
+        let set_mode = |path: &str, mode| {
+            fs::set_permissions(
+                home.of_the_keeper().join(path),
+                Permissions::from_mode(mode),
+            )
+            .unwrap();
+        };
+        set_mode(".config", PRIVATE_DIRECTORY_MODE);
+        for network in standing {
+            assert_the_keeper_does(&home, &["network", "create", network]);
+        }
+        set_mode(closed, closed_mode);
+        let mut session = home.session_past_the_stand_in("anna");
+
+        let refused = [
+            ("join", json!({"name": "anna"})),
+            ("join", json!({"name": "anna", "new": true})),
+            ("peers", json!({})),
+        ]
+        .map(|(tool, arguments)| session.call(tool, &arguments));
+        set_mode(closed, opened_mode);
+
+        let told = told.replace("<home>", home.of_the_keeper().to_str().unwrap());
+        assert_eq!(
+            refused,
+            std::array::from_fn(|_| failure("keeper_failed", &told))
+        );
+        session.take_a_new_card_as("anna");
+    }
+}
+
 #[test]
 fn is_told_the_cause_alone_where_no_directory_is_closed_on_the_way_to_the_networks() {
     const NOT_A_DIRECTORY: &str = "Not a directory (os error 20)";

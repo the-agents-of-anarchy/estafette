@@ -1242,8 +1242,9 @@ mod the_keeper {
         assert_eq!(
             refusal,
             format!(
-                "cannot create {}: Permission denied (os error 13)\n",
-                home.root.join(NETWORKS_FROM_HOME).display()
+                "cannot create {}: Permission denied (os error 13); let the user of this session write in {}\n",
+                home.root.join(NETWORKS_FROM_HOME).display(),
+                config.display()
             )
         );
     }
