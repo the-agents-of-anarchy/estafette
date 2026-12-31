@@ -1181,7 +1181,7 @@ mod the_keeper {
         );
         let help = printed_by(&home.keeper(&["keep-network", "--help"])).0;
         assert!(
-            help.contains("a host that a person added stays, and one that a session learned goes once nobody has heard it for 30 days; one that a person took out stays out at the address it had; a text of another network is refused"),
+            help.contains("a host that a person added stays, and one that a session learned goes once nobody has heard it for 30 days; one that a person took out stays out at the domain it had; a text of another network is refused, and one that would leave the network none but hosts taken out"),
             "{help}"
         );
     }

@@ -3,43 +3,52 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io::Write;
+use std::path::Path;
 
 use estafette::cli::handed_invitation::{prepare_host_command, show_invitation_command};
-use estafette::cli::infra::{RelayDomain, RelayDomainRefused, parse_relay_domain};
 use estafette::cli::lines::add_host_command;
-use estafette::config::{Host, host_relay_url};
+use estafette::config::{NetworkConfig, host_relay_url};
+use estafette::crypto::KEY_LEN;
 use estafette::handle::Handle;
 use estafette::keys::{parse_public_key, render_key_bytes};
 use estafette::program::network_command;
 use estafette::wire::WirePublicKey;
+use iroh::{EndpointAddr, TransportAddr};
 
 use crate::free_directory::LockedDirectory;
 use crate::host_answers::{HostsNotAsked, WhoAnswers};
 use crate::kept_directories::KeptDirectories;
-use crate::network_commands::{Failure, NetworkFilesystem, load_configured_network};
-use crate::network_file::{COMMAND_LOCK_WAIT, UnixSeconds, hosts_merged_into, rewrite};
-use crate::removed_hosts::RemovedHosts;
+use crate::network_commands::{
+    Failure, NetworkFilesystem, load_configured_network, relay_of_no_use,
+};
+use crate::network_file::{
+    COMMAND_LOCK_WAIT, NetworkFileError, StoredKey, UnixSeconds, key_of_no_use, public_key_of_host,
+    rewrite,
+};
+use crate::removed_hosts::{HostAtADomain, HostDomain, RemovedHosts};
 
 /// What stands between two hosts that a sentence names.
 const ITEM_SEPARATOR: &str = ", ";
-/// What ends a domain that is given from the root of all names, which is the same host without it.
-const ROOT_DOT: char = '.';
+/// How many hexadecimal digits a text of nothing else has at least where it is meant as an id and as no domain: half of an id's.
+const DIGITS_OF_A_CUT_ID: usize = KEY_LEN;
+/// What the id of a host is, for a person who looks for it.
+const ID_IN_THE_FILE: &str = "the 64 hexadecimal digits that stand as `id` in the network's file";
 
 pub const REMOVE_HOST_ABOUT: &str = "Take a host that is gone for good out of a network";
-pub const REMOVE_HOST_LONG_ABOUT: &str = "Take a host that is gone for good out of a network configured here.\n\nReads: the network configuration file and the list of the hosts taken out; where several hosts stand at the domain, it asks each whether it answers now.\nProduces: the list `<network>.removed-hosts` beside the configuration file, readable by you alone, with the host's id and address, and the configuration file rewritten without the host. The host stays out at that address, whatever a session or an invitation says of it, until `network add-host` adds it again; at another address it comes back by its own word. On stderr stands what the command does not reach: the sessions of this network that run here, and the invitations printed before.\nRefuses: a network with no configuration file here; a domain that no host of the network has; a domain that several hosts have, naming the id of each; the only host of a network; a list of the hosts taken out that cannot be read.";
+pub const REMOVE_HOST_LONG_ABOUT: &str = "Take a host that is gone for good out of a network configured here.\n\nReads: the network configuration file and the list of the hosts taken out; where several hosts stand at the domain, it asks each whether it answers now.\nProduces: the list `<network>.removed-hosts` beside the configuration file, readable by you alone, with the host's id and domain, and the configuration file rewritten without the host. The host stays out at that domain, whatever a session or an invitation says of it, until `network add-host` adds it again; at another domain it comes back by its own word. On stderr stands what the command does not reach: the sessions and the hosts of this network that run now, and the invitations printed before.\nRefuses: a network with no configuration file here; a domain that no host of the network has; a domain that several hosts have, naming the id of each; the only host of a network; a list of the hosts taken out that cannot be read.";
 
 /// How a person names the host that is gone.
 #[derive(Debug, Clone)]
 pub enum HostNamed {
-    AtDomain(RelayDomain),
+    AtDomain(HostDomain),
     ById(WirePublicKey),
 }
 
 impl HostNamed {
     /// Whether the host is one that is named so.
-    fn names(&self, host: &Host) -> bool {
+    fn names(&self, host: &HostAtADomain) -> bool {
         match self {
-            Self::AtDomain(domain) => domain_of(host) == domain.name().trim_end_matches(ROOT_DOT),
+            Self::AtDomain(domain) => host.domain == *domain,
             Self::ById(id) => host.id == *id,
         }
     }
@@ -48,31 +57,64 @@ impl HostNamed {
 impl fmt::Display for HostNamed {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::AtDomain(domain) => write!(formatter, "at {}", domain.name()),
+            Self::AtDomain(domain) => write!(formatter, "at {}", domain.as_str()),
             Self::ById(_) => formatter.write_str("of that id"),
         }
     }
 }
 
+/// Why a text names no host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoHostNamed {
+    NoWholeId,
+    NeitherDomainNorId,
+}
+
+impl fmt::Display for NoHostNamed {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoWholeId => {
+                write!(formatter, "is no whole id: a host's id is {ID_IN_THE_FILE}")
+            }
+            Self::NeitherDomainNorId => write!(
+                formatter,
+                "must be the domain of a host, such as `relay.example.com`, or a host's id, {ID_IN_THE_FILE}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for NoHostNamed {}
+
 /// Reads the domain of a host, or the id that names one of several at a domain.
-pub fn parse_host_named(text: &str) -> Result<HostNamed, RelayDomainRefused> {
-    parse_public_key(text).map_or_else(
-        |_no_id| parse_relay_domain(text).map(HostNamed::AtDomain),
-        |id| Ok(HostNamed::ById(id.into())),
-    )
+pub fn parse_host_named(text: &str) -> Result<HostNamed, NoHostNamed> {
+    if let Ok(id) = parse_public_key(text) {
+        return Ok(HostNamed::ById(id.into()));
+    }
+    let is_meant_as_an_id = text.len() >= DIGITS_OF_A_CUT_ID
+        && text.chars().all(|character| character.is_ascii_hexdigit());
+    if is_meant_as_an_id {
+        return Err(NoHostNamed::NoWholeId);
+    }
+    HostDomain::of_text(text)
+        .map(HostNamed::AtDomain)
+        .ok_or(NoHostNamed::NeitherDomainNorId)
 }
 
 /// Why no host was taken out.
 #[derive(Debug)]
 pub enum HostNotRemoved {
+    NoHostAtAll {
+        network: Handle,
+    },
     NoneNamedSo {
         network: Handle,
         named: HostNamed,
-        domains: BTreeSet<String>,
+        domains: BTreeSet<HostDomain>,
     },
-    SeveralNamedSo {
+    SeveralAtTheDomain {
         network: Handle,
-        named: HostNamed,
+        domain: HostDomain,
         ids: BTreeSet<WirePublicKey>,
         answering: Result<BTreeSet<WirePublicKey>, HostsNotAsked>,
     },
@@ -84,9 +126,7 @@ pub enum HostNotRemoved {
 impl fmt::Display for HostNotRemoved {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoneNamedSo {
-                network, domains, ..
-            } if domains.is_empty() => write!(
+            Self::NoHostAtAll { network } => write!(
                 formatter,
                 "network {} names no host here, so there is none to take out",
                 network.as_str()
@@ -99,20 +139,21 @@ impl fmt::Display for HostNotRemoved {
                 formatter,
                 "network {} names no host {named}. The domains of its hosts: {}",
                 network.as_str(),
-                listed(domains)
+                listed(domains.iter().map(HostDomain::as_str))
             ),
-            Self::SeveralNamedSo {
+            Self::SeveralAtTheDomain {
                 network,
-                named,
+                domain,
                 ids,
                 answering,
             } => {
                 write!(
                     formatter,
-                    "network {} names {} hosts {named}, so none was taken out: {}. ",
+                    "network {} names {} hosts at {}, so none was taken out: {}. ",
                     network.as_str(),
                     ids.len(),
-                    listed(&digits_of(ids))
+                    domain.as_str(),
+                    listed_digits(ids)
                 )?;
                 write_who_answers(formatter, answering)?;
                 write!(
@@ -142,7 +183,7 @@ fn write_who_answers(
         Ok(answering) => write!(
             formatter,
             "Answering there now: {}",
-            listed(&digits_of(answering))
+            listed_digits(answering)
         ),
         Err(not_asked) => write!(
             formatter,
@@ -151,24 +192,48 @@ fn write_who_answers(
     }
 }
 
-/// The digits of each id.
-fn digits_of(ids: &BTreeSet<WirePublicKey>) -> BTreeSet<String> {
-    ids.iter()
+/// The digits of the ids as a sentence lists them.
+fn listed_digits(ids: &BTreeSet<WirePublicKey>) -> String {
+    let digits: BTreeSet<String> = ids
+        .iter()
         .map(|id| render_key_bytes(id.as_bytes()))
-        .collect()
+        .collect();
+    listed(digits.iter().map(String::as_str))
 }
 
 /// The names as a sentence lists them.
-fn listed(names: &BTreeSet<String>) -> String {
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    names.join(ITEM_SEPARATOR)
+fn listed<'name>(names: impl Iterator<Item = &'name str>) -> String {
+    names.collect::<Vec<_>>().join(ITEM_SEPARATOR)
 }
 
-/// The domain at which the host stands, or its relay as it is written where that has none.
-fn domain_of(host: &Host) -> String {
-    host_relay_url(&host.relay)
-        .and_then(|relay| Some(relay.host_str()?.trim_end_matches(ROOT_DOT).to_owned()))
-        .unwrap_or_else(|| host.relay.clone())
+/// A host of a network's file: at its domain, by which it is named, and at its relay, where it is dialed.
+struct HostInTheFile {
+    at_its_domain: HostAtADomain,
+    at_its_relay: EndpointAddr,
+}
+
+/// Each host of the network's file, refusing one whose id or relay is none.
+fn hosts_in_the_file(
+    config: &NetworkConfig,
+    config_file: &Path,
+) -> Result<Vec<HostInTheFile>, NetworkFileError> {
+    config
+        .hosts
+        .iter()
+        .enumerate()
+        .map(|(index_in_hosts, host)| {
+            let id =
+                public_key_of_host(host).map_err(key_of_no_use(config_file, StoredKey::HostId))?;
+            let (at_its_domain, relay) =
+                HostAtADomain::of(host)
+                    .zip(host_relay_url(&host.relay))
+                    .ok_or_else(|| relay_of_no_use(index_in_hosts, config_file))?;
+            Ok(HostInTheFile {
+                at_its_domain,
+                at_its_relay: EndpointAddr::from_parts(id, [TransportAddr::Relay(relay)]),
+            })
+        })
+        .collect()
 }
 
 /// A host to be taken out of a network while no other keeper writes a network's file.
@@ -177,82 +242,76 @@ pub struct HostToRemove<'typed> {
     pub named: &'typed HostNamed,
     pub alone: LockedDirectory,
     pub now: UnixSeconds,
-    /// Whether a session that runs here holds the key of a member of the network.
-    pub a_session_runs: bool,
 }
 
 impl HostToRemove<'_> {
     /// Writes the host down as removed, rewrites the network's file without it, and tells the record what still names it.
-    pub fn removed(
+    pub fn take_out(
         self,
         directories: &KeptDirectories,
         filesystem: &impl NetworkFilesystem,
         who_answers: &WhoAnswers<'_>,
         record: &mut impl Write,
     ) -> Result<(), Failure> {
+        let network = || self.network.clone();
         let (config_file, config) = load_configured_network(self.network, directories, filesystem)?;
         let removed = RemovedHosts::of_network(self.network, directories, filesystem)?;
-        let named: Vec<&Host> = config
-            .hosts
-            .iter()
-            .filter(|host| self.named.names(host))
-            .collect();
-        let ids: BTreeSet<WirePublicKey> = named.iter().map(|host| host.id).collect();
-        if ids.is_empty() {
+        let hosts = hosts_in_the_file(&config, &config_file)?;
+        if hosts.is_empty() {
+            return Err(HostNotRemoved::NoHostAtAll { network: network() }.into());
+        }
+        let (named, others): (Vec<_>, Vec<_>) = hosts
+            .into_iter()
+            .partition(|host| self.named.names(&host.at_its_domain));
+        if named.is_empty() {
             return Err(HostNotRemoved::NoneNamedSo {
-                network: self.network.clone(),
+                network: network(),
                 named: self.named.clone(),
-                domains: config.hosts.iter().map(domain_of).collect(),
+                domains: others
+                    .into_iter()
+                    .map(|host| host.at_its_domain.domain)
+                    .collect(),
             }
             .into());
         }
-        if ids.len() > 1 {
+        let ids: BTreeSet<_> = named.iter().map(|host| host.at_its_domain.id).collect();
+        if let HostNamed::AtDomain(domain) = self.named
+            && ids.len() > 1
+        {
             drop(self.alone);
-            return Err(HostNotRemoved::SeveralNamedSo {
-                network: self.network.clone(),
-                named: self.named.clone(),
-                answering: who_answers(&named),
+            return Err(HostNotRemoved::SeveralAtTheDomain {
+                network: network(),
+                domain: domain.clone(),
                 ids,
+                answering: who_answers(named.into_iter().map(|host| host.at_its_relay).collect()),
             }
             .into());
         }
-        let is_the_only_one = hosts_merged_into(&config, &config, &removed, self.now)
-            .iter()
-            .all(|host| ids.contains(&host.id));
-        if is_the_only_one {
-            return Err(HostNotRemoved::TheOnlyOne {
-                network: self.network.clone(),
-            }
-            .into());
-        }
-        let removed = removed.with(&named, &self.alone, filesystem)?;
         rewrite(
             &config,
-            &removed,
+            &removed.with(named.into_iter().map(|host| host.at_its_domain)),
             &self.alone,
             filesystem,
             &config_file,
             self.now,
             COMMAND_LOCK_WAIT,
-        )?;
-        self.write_what_still_names_it(record)
-    }
-
-    /// Writes a line for each of what the command does not reach: the sessions that run here, where any does, and the invitations printed before.
-    fn write_what_still_names_it(&self, record: &mut impl Write) -> Result<(), Failure> {
-        let network = self.network.as_str();
-        if self.a_session_runs {
-            writeln!(
-                record,
-                "network {network}: the sessions that run here now go on asking the host that was taken out until they are started again"
-            )
-            .map_err(Failure::Output)?;
-        }
-        writeln!(
-            record,
-            "network {network}: an invitation printed before now still names the host that was taken out; {} prints one without it",
-            show_invitation_command(network)
         )
-        .map_err(Failure::Output)
+        .map_err(|refusal| match refusal {
+            NetworkFileError::NoHostLeft { network, .. } => {
+                HostNotRemoved::TheOnlyOne { network }.into()
+            }
+            unwritten => Failure::Config(unwritten),
+        })?;
+        write_what_still_names_it(self.network.as_str(), record)
     }
+}
+
+/// Writes a line for each of what the command does not reach: whatever of the network runs now, and the invitations printed before.
+fn write_what_still_names_it(network: &str, record: &mut impl Write) -> Result<(), Failure> {
+    writeln!(
+        record,
+        "network {network}: each session and each host of it that runs now goes on asking the host that was taken out until it is started again\nnetwork {network}: an invitation printed before now still names the host that was taken out; {} prints one without it",
+        show_invitation_command(network)
+    )
+    .map_err(Failure::Output)
 }

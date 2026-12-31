@@ -202,10 +202,8 @@ pub async fn claim(
     })
 }
 
-/// Whether another holder keeps the sidecar lock, by trying it and releasing at once.
-///
-/// # Errors
-/// `Invalid` for a missing sidecar; `Io` when it is no regular file or cannot be locked or read.
+/// Whether another holder keeps the sidecar lock, by trying it and releasing at once, for a test to look.
+#[cfg(test)]
 pub fn is_held(sidecar_path: &Path) -> Result<bool, SidecarError> {
     match open_regular_sidecar(sidecar_path)?.try_lock() {
         Ok(()) => Ok(false),

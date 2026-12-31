@@ -51,7 +51,7 @@ Options:
 const ADD_HOST: &str = r"Add a host to the hosts of a network already configured here.
 
 Reads: the network configuration file and the host address line argument.
-Produces: the configuration file rewritten with the host added as configured by you; a host the file already names takes the relay of the line; one that `network remove-host` took out at that relay is taken off the list of those; on stderr, for such a host and for the network's first, what the running sessions of the network need.
+Produces: the configuration file rewritten with the host added as configured by you; a host the file already names takes the relay of the line; one that `network remove-host` took out at that domain is taken off the list of those; on stderr, for such a host and for the network's first, what the running sessions of the network need.
 Refuses: a line that does not start with `estafette-host-1:` followed by lowercase hexadecimal; a node id that is not an Ed25519 public key; a network with no configuration file here; a relay that is not an https URL of at most 128 bytes.
 
 Usage: estafette-keeper network add-host <NETWORK> <HOST_LINE>
@@ -71,7 +71,7 @@ Options:
 const REMOVE_HOST: &str = r"Take a host that is gone for good out of a network configured here.
 
 Reads: the network configuration file and the list of the hosts taken out; where several hosts stand at the domain, it asks each whether it answers now.
-Produces: the list `<network>.removed-hosts` beside the configuration file, readable by you alone, with the host's id and address, and the configuration file rewritten without the host. The host stays out at that address, whatever a session or an invitation says of it, until `network add-host` adds it again; at another address it comes back by its own word. On stderr stands what the command does not reach: the sessions of this network that run here, and the invitations printed before.
+Produces: the list `<network>.removed-hosts` beside the configuration file, readable by you alone, with the host's id and domain, and the configuration file rewritten without the host. The host stays out at that domain, whatever a session or an invitation says of it, until `network add-host` adds it again; at another domain it comes back by its own word. On stderr stands what the command does not reach: the sessions and the hosts of this network that run now, and the invitations printed before.
 Refuses: a network with no configuration file here; a domain that no host of the network has; a domain that several hosts have, naming the id of each; the only host of a network; a list of the hosts taken out that cannot be read.
 
 Usage: estafette-keeper network remove-host <NETWORK> <DOMAIN>
@@ -92,7 +92,7 @@ const SHOW_INVITATION: &str = r"Print the invitation string of a network configu
 
 Reads: the network configuration file and the list of the hosts taken out.
 Produces: one invitation string on stdout, which names none of those.
-Refuses: a network with no configuration file here; a network whose configuration names no host.
+Refuses: a network with no configuration file here; a network whose configuration names no host, or none but those taken out.
 
 Usage: estafette-keeper network show-invitation <NETWORK>
 

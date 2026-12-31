@@ -38,6 +38,11 @@ pub fn owner_key_file_name(network: &Handle) -> String {
     format!("{}.{OWNER_KEY_EXTENSION}", network.as_str())
 }
 
+/// The name of the file that lists the hosts taken out of a network.
+pub fn removed_hosts_file_name(network: &Handle) -> String {
+    format!("{}.{REMOVED_HOSTS_EXTENSION}", network.as_str())
+}
+
 /// The operations on directories that the keeper performs, supplied by the composition root.
 pub trait KeeperFilesystem: DirectoryFilesystem {
     /// The path from the root, a relative one being meant from the directory where this process runs, and without each step into a missing directory and out of it again, which nobody then makes.
@@ -207,7 +212,7 @@ impl KeptDirectories {
     #[must_use]
     pub fn removed_hosts_file(&self, network: &Handle) -> PathBuf {
         self.networks_directory()
-            .join(format!("{}.{REMOVED_HOSTS_EXTENSION}", network.as_str()))
+            .join(removed_hosts_file_name(network))
     }
 
     /// The data directory where the cards stand beneath it, none where they are kept in a directory of their own.

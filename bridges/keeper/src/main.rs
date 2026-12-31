@@ -397,8 +397,8 @@ fn run_typed_network_command(
             directories: &directories,
             filesystem: &filesystem,
             fill_from_secure_source: fill_with_secure_random_bytes,
-            who_answers: &|hosts| {
-                hosts_that_answer(hosts, environment, fill_with_secure_random_bytes)
+            who_answers: &|addresses| {
+                hosts_that_answer(addresses, environment, fill_with_secure_random_bytes)
             },
         },
         &mut io::stdout(),

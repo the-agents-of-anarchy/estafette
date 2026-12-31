@@ -83,6 +83,26 @@ fn both_lines_prepare_a_host_on_a_machine_that_keeps_nothing_and_leave_nothing_t
 }
 
 #[test]
+fn a_host_taken_out_here_is_in_no_setup_line_where_the_invitation_alone_still_names_it() {
+    let home = Standing::LocalWithAHost.home();
+    home.add_host(3, "garden");
+    let network = Network::in_file(&home, "local");
+    let [cellar, garden] = [(1, "cellar"), (3, "garden")].map(|(seed, at)| HostKept::of(seed, at));
+    let printed_before = network.invitation("local", &[cellar, garden.clone()]);
+    line_printed(&home.typed(&["remove-host", "local", "cellar.example"]));
+    fs::remove_file(home.network_file("local")).unwrap();
+    let home = home.with_variable(INVITATION_VARIABLE, &printed_before);
+
+    assert_prepares_a_host(
+        &home,
+        "local",
+        (&network, &[garden]),
+        &home.owner_key("local"),
+        &(prepared_a_host_of("local") + &RECORDED_NOWHERE.replace("office", "local")),
+    );
+}
+
+#[test]
 fn lines_that_say_what_the_files_say_or_stand_for_a_missing_one_add_the_host_to_the_file() {
     let office = Office::made_elsewhere();
     let member_with_the_file_of_the_owner_key = office.joined();

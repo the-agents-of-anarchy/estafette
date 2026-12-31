@@ -101,7 +101,7 @@ impl AddedHost {
                 |standing| {
                     let mut hosts = standing.hosts.clone();
                     hosts.retain(|host| host.id != self.id);
-                    Some(hosts)
+                    Ok(Some(hosts))
                 },
             )
             .map(drop)

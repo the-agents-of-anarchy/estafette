@@ -1,9 +1,9 @@
-//! A host that is gone for good, decisions 2 to 4 of spec/a-host-is-given-up.md: taken out by its domain, kept out at its address whatever is handed over later, and back by a person's word alone.
+//! A host that is gone for good, decisions 2 to 4 of spec/a-host-is-given-up.md: taken out by its domain, kept out at its domain whatever is handed over later, and back by a person's word alone.
 
 use super::*;
 
 /// What is told of every host that was taken out of the network `local`.
-const INVITATIONS_BEFORE: &str = "network local: an invitation printed before now still names the host that was taken out; `estafette-keeper network show-invitation local` prints one without it\n";
+const STILL_NAMED: &str = "network local: each session and each host of it that runs now goes on asking the host that was taken out until it is started again\nnetwork local: an invitation printed before now still names the host that was taken out; `estafette-keeper network show-invitation local` prints one without it\n";
 
 /// The file of the hosts taken out of the network.
 fn list_of(home: &Home, network: &str) -> PathBuf {
@@ -12,7 +12,11 @@ fn list_of(home: &Home, network: &str) -> PathBuf {
 
 /// The line by which that file names the host.
 fn line_of(host: &HostKept) -> String {
-    format!("{} {}\n", host.id, host.relay)
+    let domain = host
+        .relay
+        .trim_start_matches("https://")
+        .trim_end_matches('/');
+    format!("{} {domain}\n", host.id)
 }
 
 /// A home whose network `local` names a host in the cellar and one in the garden, with that network.
@@ -40,7 +44,7 @@ fn a_host_taken_out_by_its_domain_stands_in_no_file_and_no_invitation_but_in_the
         &home,
         &["remove-host", "local", "cellar.example"],
         "",
-        INVITATIONS_BEFORE,
+        STILL_NAMED,
         NewDirectories::NoDirectory,
         &left,
     );
@@ -116,6 +120,107 @@ fn a_host_taken_out_stays_out_at_its_address_whatever_a_session_hands_over_and_c
             let hosts: Vec<_> = kept.into_iter().chain([garden.clone()]).collect();
             assert_names(&home, &network, &hosts, &case);
         }
+    }
+}
+
+#[test]
+fn a_host_taken_out_stays_out_at_its_domain_however_its_address_writes_that() {
+    let garden = HostKept::of(3, "garden");
+    for relay in [
+        "https://cellar.example",
+        "https://cellar.example./",
+        "https://cellar.example:8443/",
+    ] {
+        let (home, network) = home_without_the_cellar();
+        let written_otherwise = HostKept {
+            relay: relay.to_owned(),
+            ..HostKept::of(1, "cellar")
+        };
+
+        assert_keeps(&home, &network.text(&[written_otherwise, garden.clone()]));
+
+        assert_names(&home, &network, std::slice::from_ref(&garden), relay);
+    }
+}
+
+#[test]
+fn a_host_is_taken_out_by_whatever_domain_its_address_has_and_its_list_is_read_again() {
+    let of_the_longest_relay = format!("{}.{}", "a".repeat(59), "b".repeat(60));
+    let garden = HostKept::of(3, "garden");
+    for (domain, typed) in [
+        (of_the_longest_relay.as_str(), of_the_longest_relay.as_str()),
+        ("203.0.113.5", "203.0.113.5"),
+        ("cellar.example.", "cellar.example"),
+        ("cellar.example", "cellar.example."),
+        ("cellar.example", "Cellar.Example"),
+    ] {
+        let (home, network) = home_with_two_hosts();
+        let gone = HostKept {
+            relay: format!("https://{domain}"),
+            ..HostKept::of(1, "cellar")
+        };
+        let text = network.text(&[gone, garden.clone()]);
+        fs::write(home.network_file("local"), text).unwrap();
+
+        let ended = home.typed(&["remove-host", "local", typed]);
+
+        assert_eq!(told(&ended), STILL_NAMED, "{typed}");
+        assert_done(
+            &home,
+            &["show-invitation", "local"],
+            &(network.invitation("local", std::slice::from_ref(&garden)) + "\n"),
+            "",
+            NewDirectories::NoDirectory,
+            &[],
+        );
+    }
+}
+
+#[test]
+fn a_list_that_leaves_a_network_no_host_keeps_what_a_session_hands_over_out_of_every_file() {
+    let refused = "every host that is known of network local was taken out here, so nothing was written. Add another with `estafette-keeper network add-host local '<host address line>'` or, where local.toml is gone, join by an invitation that names another; then start this session again. To reach one of these again, move <home>/.config/estafette/networks/local.removed-hosts to another place\n";
+    let (home, network) = home_without_the_cellar();
+    let of_the_removed_alone = network.text(&[HostKept::of(1, "cellar")]);
+    for standing in [Some(&of_the_removed_alone), None] {
+        let file = home.network_file("local");
+        match standing {
+            Some(text) => fs::write(file, text).unwrap(),
+            None => fs::remove_file(file).unwrap(),
+        }
+        let stood = Stood::in_home(&home);
+
+        let ended = keeping(&home, &of_the_removed_alone);
+
+        let handed = [(home.root.join("handed"), of_the_removed_alone.clone())];
+        assert_eq!(home.without_its_path(&told(&ended)), refused);
+        assert_eq!(ended.status.code(), Some(REFUSED));
+        fs::set_permissions(
+            home.root.join("handed"),
+            fs::Permissions::from_mode(PRIVATE_FILE_MODE),
+        )
+        .unwrap();
+        stood.assert_grown_by(&home, NewDirectories::NoDirectory, &handed, "refused");
+    }
+}
+
+#[test]
+fn a_command_beside_a_program_that_holds_the_networks_file_leaves_the_list_as_it_stood_too() {
+    let (home, _network) = home_without_the_cellar();
+    home.add_host(4, "shed");
+    let held = fs::File::open(home.network_file("local")).unwrap();
+    held.lock().unwrap();
+
+    for words in [
+        &["remove-host", "local", "shed.example"][..],
+        &["add-host", "local", &host_line(1, "cellar")],
+    ] {
+        assert_refused(
+            &home,
+            words,
+            NOT_DONE,
+            "<home>/.config/estafette/networks/local.toml: another program holds the file",
+            NewDirectories::NoDirectory,
+        );
     }
 }
 
@@ -233,26 +338,6 @@ fn a_host_that_is_added_again_by_its_line_is_off_the_list_and_stays() {
 }
 
 #[test]
-fn sessions_that_run_are_told_of_where_one_holds_the_key_of_a_member() {
-    const SESSIONS_THAT_RUN: &str = "network local: the sessions that run here now go on asking the host that was taken out until they are started again\n";
-    let (home, _network) = home_with_two_hosts();
-    line_printed(&home.keeper(&["create", "anna"]));
-    let key = fs::File::open(home.among_the_cards("anna.key")).unwrap();
-    key.lock().unwrap();
-    home.add_host(4, "shed");
-
-    let beside_a_session = home.typed(&["remove-host", "local", "cellar.example"]);
-    drop(key);
-    let beside_none = home.typed(&["remove-host", "local", "shed.example"]);
-
-    assert_eq!(
-        told(&beside_a_session),
-        format!("{SESSIONS_THAT_RUN}{INVITATIONS_BEFORE}")
-    );
-    assert_eq!(told(&beside_none), INVITATIONS_BEFORE);
-}
-
-#[test]
 fn a_host_that_is_not_named_or_is_the_only_one_is_refused_and_every_file_stays() {
     let id = |seed| HostKept::of(seed, "any").id;
     let only = "that is the only host of network local, and without one its sessions meet on this machine alone, so it was not taken out. Add another first: with `estafette-keeper network add-host local '<host address line>'`, the line that a running host printed at its start, or with `estafette-keeper network prepare-host local '<domain>'`, which makes a new one";
@@ -341,7 +426,7 @@ fn of_two_hosts_at_one_domain_none_is_taken_out_by_the_domain_and_one_alone_by_i
         &home,
         &["remove-host", "local", &first.id],
         "",
-        INVITATIONS_BEFORE,
+        STILL_NAMED,
         NewDirectories::NoDirectory,
         &left,
     );
@@ -371,7 +456,7 @@ type SpoilingTheList = fn(&Path);
 fn a_list_that_cannot_be_read_is_told_by_its_path_and_nothing_is_written() {
     const LIST: &str = "<home>/.config/estafette/networks/local.removed-hosts";
     let no_host = format!(
-        "{LIST}: line 2 names no host that was taken out: a line holds a host's id, a space and its address. Mend that line, or move the file to another place, after which each host in it can come back by its own word"
+        "{LIST}: line 2 names no host that was taken out: a line holds a host's id, a space and its domain. Mend that line, or move the file to another place, after which each host in it can come back by its own word"
     );
     let closed = format!("{LIST}: Permission denied (os error 13)");
     let gone = format!(

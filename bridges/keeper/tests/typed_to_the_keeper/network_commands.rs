@@ -1359,6 +1359,8 @@ fn an_answer_that_nobody_reads_is_a_refusal_and_leaves_every_file_as_it_stood() 
 #[test]
 fn words_that_no_command_takes_are_told_by_their_place_and_nothing_is_made() {
     const NOT_SHOWN: &str = "'<an argument which may hold a secret, not shown>'";
+    const ID_IN_THE_FILE: &str =
+        "the 64 hexadecimal digits that stand as `id` in the network's file";
     let office = Office::made_elsewhere();
     let host = host_line(3, "garden");
     for (words, error) in [
@@ -1409,6 +1411,18 @@ fn words_that_no_command_takes_are_told_by_their_place_and_nothing_is_made() {
         (
             &["prepare-host", "local", &office.owner_key],
             format!("invalid value {NOT_SHOWN} for '<DOMAIN>': must be a lowercase host name with no port or path, each label of at most 63 characters, whose relay URL https://<domain>/ is at most 128 bytes"),
+        ),
+        (
+            &["remove-host", "local", "relay.example.com/"],
+            format!("invalid value 'relay.example.com/' for '<DOMAIN>': must be the domain of a host, such as `relay.example.com`, or a host's id, {ID_IN_THE_FILE}"),
+        ),
+        (
+            &["remove-host", "local", &"5".repeat(65)],
+            format!("invalid value {NOT_SHOWN} for '<DOMAIN>': is no whole id: a host's id is {ID_IN_THE_FILE}"),
+        ),
+        (
+            &["remove-host", "local", &"b".repeat(63)],
+            format!("invalid value {NOT_SHOWN} for '<DOMAIN>': is no whole id: a host's id is {ID_IN_THE_FILE}"),
         ),
         (
             &["found"],

@@ -10,51 +10,90 @@ use estafette::keys::{parse_public_key, render_key_bytes};
 use estafette::wire::WirePublicKey;
 use iroh::RelayUrl;
 
-use crate::free_directory::LockedDirectory;
 use crate::in_the_way::FileTextReader;
 use crate::kept_directories::KeptDirectories;
 use crate::network_commands::NetworkFilesystem;
 use crate::network_file::{NetworkFileError, why_unread};
 
-/// What stands between the id and the address on a line of the list.
-const BETWEEN_ID_AND_ADDRESS: char = ' ';
+/// What stands between the id and the domain on a line of the list.
+const BETWEEN_ID_AND_DOMAIN: char = ' ';
+/// What ends a domain that is given from the root of all names, which is the same domain without it.
+const ROOT_DOT: char = '.';
+/// What stands before the domain in the address of every host.
+const BEFORE_A_DOMAIN: &str = "https://";
 
-/// A host at one address, which is removed there and nowhere else.
+/// The domain of a host in the one form in which domains are compared: in lowercase, with no dot at its end, no port and no slash.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct HostAtAnAddress {
-    id: WirePublicKey,
-    relay: RelayUrl,
+pub struct HostDomain(String);
+
+impl HostDomain {
+    /// The domain that the text is, none where it is anything else or more.
+    pub fn of_text(text: &str) -> Option<Self> {
+        let name = text.to_ascii_lowercase();
+        let relay: RelayUrl = format!("{BEFORE_A_DOMAIN}{name}").parse().ok()?;
+        if relay.host_str() == Some(name.as_str()) {
+            Self::of_relay(&relay)
+        } else {
+            None
+        }
+    }
+
+    /// The domain at which the relay stands, none where its address has none.
+    fn of_relay(relay: &RelayUrl) -> Option<Self> {
+        let name = relay.host_str()?.trim_end_matches(ROOT_DOT);
+        (!name.is_empty()).then(|| Self(name.to_owned()))
+    }
+
+    /// The domain as it is written.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
-impl HostAtAnAddress {
-    /// The host at the address it has, none where that is no host's.
-    fn of(host: &Host) -> Option<Self> {
-        host_relay_url(&host.relay).map(|relay| Self { id: host.id, relay })
+/// A host at one domain, which is removed there and nowhere else.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct HostAtADomain {
+    pub id: WirePublicKey,
+    pub domain: HostDomain,
+}
+
+impl HostAtADomain {
+    /// The host at the domain of its address, none where that is no host's.
+    pub fn of(host: &Host) -> Option<Self> {
+        let domain = HostDomain::of_relay(&host_relay_url(&host.relay)?)?;
+        Some(Self {
+            id: host.id,
+            domain,
+        })
     }
 
     /// The host that the line of the list names, none where it names none.
     fn on_line(line: &str) -> Option<Self> {
-        let (id, relay) = line.split_once(BETWEEN_ID_AND_ADDRESS)?;
+        let (id, domain) = line.split_once(BETWEEN_ID_AND_DOMAIN)?;
         Some(Self {
             id: parse_public_key(id).ok()?.into(),
-            relay: host_relay_url(relay)?,
+            domain: HostDomain::of_text(domain)?,
         })
     }
 
     /// The line of the list that names this host.
     fn line(&self) -> String {
         format!(
-            "{}{BETWEEN_ID_AND_ADDRESS}{}\n",
+            "{}{BETWEEN_ID_AND_DOMAIN}{}\n",
             render_key_bytes(self.id.as_bytes()),
-            self.relay
+            self.domain.as_str()
         )
     }
 }
 
-/// The hosts removed from one network here, as their list on the disk has them.
+/// The hosts removed from one network here, as their list on the disk has them or as a person's word is about to change it.
 pub struct RemovedHosts {
+    network: Handle,
     list: PathBuf,
-    hosts: BTreeSet<HostAtAnAddress>,
+    /// The text of the list as it was read, none where no list stood.
+    text_before: Option<String>,
+    hosts: BTreeSet<HostAtADomain>,
+    is_changed: bool,
 }
 
 impl RemovedHosts {
@@ -68,22 +107,24 @@ impl RemovedHosts {
         filesystem: &impl FileTextReader,
     ) -> Result<Self, NetworkFileError> {
         let list = directories.removed_hosts_file(network);
-        let text = match filesystem.read_text(&list) {
-            Ok(text) => text,
+        let text_before = match filesystem.read_text(&list) {
+            Ok(text) => Some(text),
             Err(unread) => match why_unread(&list, unread, filesystem) {
                 NetworkFileError::Read { source, .. }
                     if source.kind() == io::ErrorKind::NotFound =>
                 {
-                    String::new()
+                    None
                 }
                 refusal => return Err(refusal),
             },
         };
-        let hosts = text
+        let hosts = text_before
+            .as_deref()
+            .unwrap_or_default()
             .lines()
             .zip(1..)
             .map(|(line, number)| {
-                HostAtAnAddress::on_line(line).ok_or_else(|| {
+                HostAtADomain::on_line(line).ok_or_else(|| {
                     NetworkFileError::NoHostOnALineOfTheRemoved {
                         path: list.clone(),
                         line: number,
@@ -91,21 +132,30 @@ impl RemovedHosts {
                 })
             })
             .collect::<Result<_, _>>()?;
-        Ok(Self { list, hosts })
+        Ok(Self {
+            network: network.clone(),
+            list,
+            text_before,
+            hosts,
+            is_changed: false,
+        })
     }
 
     /// None, for a test whose network never had a host removed.
     #[cfg(test)]
-    pub const fn none() -> Self {
+    pub fn none() -> Self {
         Self {
+            network: Handle::local_network(),
             list: PathBuf::new(),
+            text_before: None,
             hosts: BTreeSet::new(),
+            is_changed: false,
         }
     }
 
-    /// Whether the host was removed at the address it has.
+    /// Whether the host was removed at the domain it has.
     pub fn holds(&self, host: &Host) -> bool {
-        HostAtAnAddress::of(host).is_some_and(|host| self.hosts.contains(&host))
+        HostAtADomain::of(host).is_some_and(|host| self.hosts.contains(&host))
     }
 
     /// The network without the hosts that were removed from it.
@@ -115,52 +165,76 @@ impl RemovedHosts {
         left
     }
 
-    /// These and the hosts, once the list on the disk has them all.
+    /// Refuses the network that is left no host where one of those it had is a removed one, the one rule for every writer of its file.
     ///
     /// # Errors
-    /// Returns a `NetworkFileError` naming the list where it cannot be written.
-    pub fn with(
-        mut self,
-        hosts: &[&Host],
-        alone: &LockedDirectory,
-        filesystem: &impl NetworkFilesystem,
-    ) -> Result<Self, NetworkFileError> {
-        self.hosts
-            .extend(hosts.iter().filter_map(|host| HostAtAnAddress::of(host)));
-        self.written(alone, filesystem)
-    }
-
-    /// These but the host at the address it has, once the list on the disk names it no longer.
-    ///
-    /// # Errors
-    /// Returns a `NetworkFileError` naming the list where it cannot be written.
-    pub fn without(
-        mut self,
-        host: &Host,
-        alone: &LockedDirectory,
-        filesystem: &impl NetworkFilesystem,
-    ) -> Result<Self, NetworkFileError> {
-        let was_removed = HostAtAnAddress::of(host).is_some_and(|host| self.hosts.remove(&host));
-        if was_removed {
-            self.written(alone, filesystem)
+    /// Returns `NoHostLeft` for such a network.
+    pub fn require_a_host_left<'host>(
+        &self,
+        left: &[Host],
+        had: impl IntoIterator<Item = &'host Host>,
+    ) -> Result<(), NetworkFileError> {
+        if left.is_empty() && had.into_iter().any(|host| self.holds(host)) {
+            Err(NetworkFileError::NoHostLeft {
+                network: self.network.clone(),
+                list: self.list.clone(),
+            })
         } else {
-            Ok(self)
+            Ok(())
         }
     }
 
-    /// Writes the list whole while the lock on the networks' directory is held.
-    fn written(
-        self,
-        _alone: &LockedDirectory,
-        filesystem: &impl NetworkFilesystem,
-    ) -> Result<Self, NetworkFileError> {
-        let text: String = self.hosts.iter().map(HostAtAnAddress::line).collect();
-        match filesystem.replace_owner_only_file(&self.list, &text) {
-            Ok(()) => Ok(self),
-            Err(source) => Err(NetworkFileError::Write {
-                path: self.list,
-                source,
-            }),
+    /// These and the hosts, for the list to name from the next write of the network's file on.
+    pub fn with(mut self, hosts: impl IntoIterator<Item = HostAtADomain>) -> Self {
+        for host in hosts {
+            self.is_changed |= self.hosts.insert(host);
         }
+        self
+    }
+
+    /// These but the host at the domain it has, for the list to name it no longer from the next write of the network's file on.
+    pub fn without(mut self, host: &Host) -> Self {
+        self.is_changed |= HostAtADomain::of(host).is_some_and(|host| self.hosts.remove(&host));
+        self
+    }
+
+    /// Writes the list where a person's word changed it, then has the network's file written, whose lock is held, and puts the list back as it stood where that was not.
+    ///
+    /// # Errors
+    /// Returns a `NetworkFileError` where the list cannot be written or put back, and the one of the network's file.
+    pub fn written_before(
+        &self,
+        filesystem: &impl NetworkFilesystem,
+        write_network_file: impl FnOnce() -> Result<bool, NetworkFileError>,
+    ) -> Result<bool, NetworkFileError> {
+        if !self.is_changed {
+            return write_network_file();
+        }
+        let text: String = self.hosts.iter().map(HostAtADomain::line).collect();
+        filesystem
+            .replace_owner_only_file(&self.list, &text)
+            .map_err(|source| NetworkFileError::Write {
+                path: self.list.clone(),
+                source,
+            })?;
+        let is_written = write_network_file();
+        if !matches!(is_written, Ok(true)) {
+            self.put_back(filesystem)?;
+        }
+        is_written
+    }
+
+    /// Has the list stand as it was read, or not at all where none stood.
+    fn put_back(&self, filesystem: &impl NetworkFilesystem) -> Result<(), NetworkFileError> {
+        self.text_before
+            .as_ref()
+            .map_or_else(
+                || filesystem.remove_file(&self.list),
+                |text| filesystem.replace_owner_only_file(&self.list, text),
+            )
+            .map_err(|source| NetworkFileError::ListNotPutBack {
+                list: self.list.clone(),
+                source,
+            })
     }
 }

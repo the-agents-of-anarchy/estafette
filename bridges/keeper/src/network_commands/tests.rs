@@ -1223,7 +1223,7 @@ impl BlockingClock for NoWait {
     }
 }
 
-/// The real disk, which lets the test act as the lock of a network's file is taken and before such a file is replaced, may stand by on the test's clock, and notes of each write over such a file whether its lock was held.
+/// The real disk, which lets the test act as the lock of a network's file is taken and before such a file is replaced, may stand by on the test's clock, and notes of each write over such a file or over the list beside it whether that lock was held.
 struct WatchedDisk<'a> {
     filesystem: OperatingSystemFilesystem,
     lock: Rc<()>,
@@ -1234,6 +1234,13 @@ struct WatchedDisk<'a> {
 }
 
 impl<'a> WatchedDisk<'a> {
+    /// Notes of a write whether the lock of the network's file was held.
+    fn note_a_write(&self) {
+        self.writes_under_lock
+            .borrow_mut()
+            .push(Rc::strong_count(&self.lock) > 1);
+    }
+
     /// The disk that does the given act each time the lock of a network's file is taken.
     fn acting(as_the_lock_is_taken: &'a dyn Fn(&Path)) -> Self {
         Self {
@@ -1286,9 +1293,7 @@ impl StandingNetworkFiles for WatchedDisk<'_> {
         replacement: &OwnNetworkText,
         (_, locked): &(Rc<()>, fs::File),
     ) -> io::Result<bool> {
-        self.writes_under_lock
-            .borrow_mut()
-            .push(Rc::strong_count(&self.lock) > 1);
+        self.note_a_write();
         (self.before_each_replace)(path);
         self.filesystem.replace_file(path, replacement, locked)
     }
@@ -1300,6 +1305,7 @@ impl NetworkFilesystem for WatchedDisk<'_> {
     }
 
     fn replace_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()> {
+        self.note_a_write();
         self.filesystem.replace_owner_only_file(path, contents)
     }
 
@@ -1502,6 +1508,65 @@ fn spec_3_3_a_command_gives_up_a_held_or_ever_replaced_file_after_1000_ms_in_all
         );
         assert_eq!(clock.paused.get(), SPEC_COMMAND_WAIT, "held: {is_held}");
         assert_eq!(fs::read_to_string(&config_file).unwrap(), standing);
+    }
+}
+
+/// Decision 3 of spec/a-host-is-given-up.md: the list of the hosts taken out is written before the network's file, under the lock on that file, and stands as it stood where the command gives the file up.
+#[test]
+fn a_host_is_given_up_3_the_list_is_written_first_and_put_back_where_the_networks_file_is_not() {
+    let machine = Machine::fresh("list-before-the-file");
+    type_to_the_keeper(&machine, &["create", NETWORK]);
+    let gone = host_line(&host_address(MOVED_HOST_SEED, "https://cellar.example/"));
+    let stays = host_line(&host_address(OTHER_HOST_SEED, "https://garden.example/"));
+    for line in [&gone, &stays] {
+        type_to_the_keeper(&machine, &["add-host", NETWORK, line]);
+    }
+    let config_file = machine.config_file(NETWORK);
+    let list = config_file.with_extension("removed-hosts");
+    let both = || [&list, &config_file].map(|file| fs::read_to_string(file).ok());
+
+    for words in [
+        ["remove-host", NETWORK, "cellar.example"],
+        ["add-host", NETWORK, &gone],
+    ] {
+        let stood = both();
+        let standing = fs::read_to_string(&config_file).unwrap();
+        let lists_before_the_file = RefCell::new(Vec::new());
+        let take_the_place = |path: &Path| {
+            lists_before_the_file
+                .borrow_mut()
+                .push(fs::read_to_string(&list).ok());
+            put_a_new_file(path, &standing);
+        };
+        let clock = ClockMovedByPauses::doing(&|| {});
+        let disk = WatchedDisk {
+            before_each_replace: &take_the_place,
+            clock: Some(&clock),
+            ..WatchedDisk::acting(&|_config_file| {})
+        };
+
+        let refusal = run_typed_through(&machine, &disk, &words, &mut Vec::new()).unwrap_err();
+
+        let command = words[0];
+        assert_eq!(
+            refusal,
+            format!("{}: another program holds the file", config_file.display()),
+            "{command}"
+        );
+        assert!(both() == stood, "{command}: a refusal changed a file");
+        assert!(
+            disk.writes_under_lock.take().into_iter().all(|held| held),
+            "{command}"
+        );
+        type_to_the_keeper(&machine, &words);
+        let [list_after, _] = both();
+        assert!(
+            lists_before_the_file
+                .take()
+                .into_iter()
+                .all(|before| before == list_after),
+            "{command}: the file was written before the list"
+        );
     }
 }
 

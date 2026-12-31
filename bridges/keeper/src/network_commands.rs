@@ -39,7 +39,6 @@ use estafette_private_entry::{
 use estafette_trace::{INVITATION_VARIABLE, OWNER_KEY_VARIABLE, OWNER_LINE_PREFIX, Variable};
 use iroh::{RelayUrl, SecretKey};
 
-use crate::card_files::a_session_holds_a_key_in;
 use crate::cards::{CardRegistryReader, NETWORK_HELP};
 use crate::free_directory::{FreeDirectory, LockedDirectory, Locking};
 use crate::handed::{HandedRefused, HandedValues, NetworkSources, owner_line_of};
@@ -105,12 +104,12 @@ fn join_long_about() -> String {
 /// The long help of the add-host command.
 fn add_host_long_about() -> String {
     format!(
-        "Add a host to the hosts of a network already configured here.\n\nReads: the network configuration file and the host address line argument.\nProduces: the configuration file rewritten with the host added as configured by you; a host the file already names takes the relay of the line; one that `network remove-host` took out at that relay is taken off the list of those; on stderr, for such a host and for the network's first, what the running sessions of the network need.\nRefuses: a line that does not start with `{HOST_LINE_PREFIX}` followed by lowercase hexadecimal; a node id that is not an Ed25519 public key; a network with no configuration file here; a relay that is not {}.",
+        "Add a host to the hosts of a network already configured here.\n\nReads: the network configuration file and the host address line argument.\nProduces: the configuration file rewritten with the host added as configured by you; a host the file already names takes the relay of the line; one that `network remove-host` took out at that domain is taken off the list of those; on stderr, for such a host and for the network's first, what the running sessions of the network need.\nRefuses: a line that does not start with `{HOST_LINE_PREFIX}` followed by lowercase hexadecimal; a node id that is not an Ed25519 public key; a network with no configuration file here; a relay that is not {}.",
         AcceptedValue::RelayUrl
     )
 }
 
-const SHOW_INVITATION_LONG_ABOUT: &str = "Print the invitation string of a network configured here.\n\nReads: the network configuration file and the list of the hosts taken out.\nProduces: one invitation string on stdout, which names none of those.\nRefuses: a network with no configuration file here; a network whose configuration names no host.";
+const SHOW_INVITATION_LONG_ABOUT: &str = "Print the invitation string of a network configured here.\n\nReads: the network configuration file and the list of the hosts taken out.\nProduces: one invitation string on stdout, which names none of those.\nRefuses: a network with no configuration file here; a network whose configuration names no host, or none but those taken out.";
 
 /// The long help of the show-owner-key command.
 fn show_owner_key_long_about() -> String {
@@ -172,8 +171,8 @@ pub enum NetworkCommand {
         #[arg(help = NETWORK_HELP)]
         network: Handle,
         /// The domain of the host, such as `relay.example.com`; where several hosts stand there, the id of the one that is gone, as the refusal of the domain names it
-        #[arg(value_parser = parse_host_named)]
-        domain: HostNamed,
+        #[arg(value_name = "DOMAIN", value_parser = parse_host_named)]
+        named: HostNamed,
     },
     #[command(about = SHOW_INVITATION_ABOUT, long_about = SHOW_INVITATION_LONG_ABOUT)]
     ShowInvitation {
@@ -249,7 +248,7 @@ impl NetworkFilesystem for OperatingSystemFilesystem {
 ///
 /// # Errors
 ///
-/// Returns [`NetworkToServeError`] where a file of the network stands, or where one cannot be made.
+/// Returns [`NetworkToServeError`] where a file of the network stands, where the removed hosts leave none, or where one cannot be made.
 pub fn write_first_file_of_network(
     network: &Handle,
     config: &NetworkConfig,
@@ -260,7 +259,7 @@ pub fn write_first_file_of_network(
     filesystem: &impl NetworkFilesystem,
 ) -> Result<(), NetworkToServeError> {
     let kept = NetworkConfig {
-        hosts: hosts_merged_into(config, config, removed, now),
+        hosts: hosts_merged_into(config, config, removed, now).map_err(Failure::Config)?,
         ..config.clone()
     };
     Ok(write_new_network_file(
@@ -688,15 +687,11 @@ impl<'typed> JudgedCommand<'typed> {
                 alone: alone_where_they_stand()?.ok_or_else(|| not_configured(network))?,
                 now,
             },
-            NetworkCommand::RemoveHost {
-                network,
-                domain: named,
-            } => Self::RemoveHost(HostToRemove {
+            NetworkCommand::RemoveHost { network, named } => Self::RemoveHost(HostToRemove {
                 network,
                 named,
                 alone: alone_where_they_stand()?.ok_or_else(|| not_configured(network))?,
                 now,
-                a_session_runs: a_session_holds_a_key_in(directories, network, &filesystem),
             }),
             NetworkCommand::ShowInvitation { network } => Self::ShowInvitation { network },
             NetworkCommand::ShowOwnerKey { network } => Self::ShowOwnerKey { network },
@@ -1140,7 +1135,7 @@ fn run_command(
             record,
         ),
         JudgedCommand::RemoveHost(gone) => {
-            gone.removed(directories, filesystem, who_answers, record)
+            gone.take_out(directories, filesystem, who_answers, record)
         }
         JudgedCommand::ShowInvitation { network } => {
             show_invitation(network, directories, filesystem, result)
@@ -1468,7 +1463,11 @@ impl NetworkToJoin {
         let config = configuration_of_invitation(invitation)?;
         config.validate(Path::new(THE_INVITATION))?;
         let removed = RemovedHosts::of_network(&network, directories, filesystem)?;
-        if config.hosts.iter().all(|host| removed.holds(host)) {
+        let left = removed.left_out_of(&config);
+        if removed
+            .require_a_host_left(&left.hosts, &config.hosts)
+            .is_err()
+        {
             return Err(Failure::EveryInvitedHostRemoved {
                 list: directories.removed_hosts_file(&network),
                 network,
@@ -1543,7 +1542,7 @@ fn write_new_network_file(
     )
 }
 
-/// Adds the host as configured to the network's configuration, removed at its relay no longer, and rewrites it, saying so when it is the network's first or a named host took another relay.
+/// Adds the host as configured to the network's configuration, removed at its domain no longer, and rewrites it, saying so when it is the network's first or a named host took another relay.
 fn add_host(
     network: &Handle,
     host_line: &HostAddr,
@@ -1555,8 +1554,7 @@ fn add_host(
 ) -> Result<(), Failure> {
     let (config_file, mut config) = load_configured_network(network, directories, filesystem)?;
     let added = configured_host(host_line)?;
-    let removed = RemovedHosts::of_network(network, directories, filesystem)?
-        .without(&added, alone, filesystem)?;
+    let removed = RemovedHosts::of_network(network, directories, filesystem)?.without(&added);
     let is_first_host = config.hosts.is_empty();
     let change = record_host(&mut config, added, now);
     rewrite(
@@ -1719,19 +1717,23 @@ fn host_address_of(
     config_file: &Path,
 ) -> Result<HostAddr, Failure> {
     let id = public_key_of_host(host).map_err(key_of_no_use(config_file, StoredKey::HostId))?;
-    let relay = wire::WireRelayUrl::try_from(host.relay.clone()).map_err(|_over_limit| {
-        ConfigError::InvalidHost {
-            path: config_file.to_owned(),
-            entry: index_in_hosts.saturating_add(1),
-            field: HOST_RELAY_FIELD,
-            accepted: AcceptedValue::RelayUrl,
-        }
-    })?;
+    let relay = wire::WireRelayUrl::try_from(host.relay.clone())
+        .map_err(|_over_limit| relay_of_no_use(index_in_hosts, config_file))?;
     Ok(HostAddr {
         v: Version::CURRENT,
         id: wire::WirePublicKey::from(id),
         relay,
     })
+}
+
+/// The refusal of the host of the configuration whose relay is none that a host has.
+pub fn relay_of_no_use(index_in_hosts: usize, config_file: &Path) -> ConfigError {
+    ConfigError::InvalidHost {
+        path: config_file.to_owned(),
+        entry: index_in_hosts.saturating_add(1),
+        field: HOST_RELAY_FIELD,
+        accepted: AcceptedValue::RelayUrl,
+    }
 }
 
 /// Writes the certificate the owner key makes for the host to `result`, refusing a key that is not the network's where its file stands to tell.
