@@ -11,7 +11,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 
 import type { Machine } from "./machine.ts";
-import { goesOnUnder, type Handed, handedBy, type Identity, isSameMember, type KnownNetwork, type Member, type NameInANetwork, variablesInto } from "./member.ts";
+import { goesOnUnder, type Handed, handedBy, type Identity, isSameMember, type KnownNetwork, type Member, type NameInANetwork, type NetworkVariables, variablesInto } from "./member.ts";
 import type { PeerMessage } from "./message.ts";
 import type { Whose } from "./whose.ts";
 
@@ -56,7 +56,7 @@ export interface Left {
 
 /** What a session starts with: what was left to it, with the member it goes on as, the variables that lead its server into that member's network, and whether it had a name, which it may not go on under here. */
 export interface Start extends Left {
-  readonly variables: Readonly<Record<string, string>>;
+  readonly variables: NetworkVariables;
   readonly hadAName: boolean;
 }
 
@@ -76,7 +76,7 @@ export class KeptMember {
   /** The name of the network that the session's own server named last, which stands after that server has gone. */
   #networkServed: string | undefined;
   /** What the session's server was handed at its start to lead it to a network. */
-  #serverStartedWith: Readonly<Record<string, string>> = {};
+  #serverStartedWith: NetworkVariables;
   /** The member that pi could not write into its file of the session yet. */
   #notWritten: Member | undefined;
 
@@ -84,6 +84,7 @@ export class KeptMember {
     this.#pi = pi;
     this.#left = leftBySessions;
     this.#handed = handedBy(environment);
+    this.#serverStartedWith = variablesInto({}, this.#handed);
   }
 
   /** Gives what a session starts with: the messages left to it, and as its member its own, or else the one left to it, which is its own from then on, and none where the person's environment has another key or another network than that one joined by. */
@@ -119,7 +120,7 @@ export class KeptMember {
   }
 
   /** Gives the variables that lead a program of the session into the network that its server named last, where the person's environment names none, or, where it named none, those that the server was started with. */
-  variablesIntoTheServersNetwork(): Readonly<Record<string, string>> {
+  variablesIntoTheServersNetwork(): NetworkVariables {
     return this.#networkServed === undefined ? this.#serverStartedWith : variablesInto({ network: this.#networkServed }, this.#handed);
   }
 
