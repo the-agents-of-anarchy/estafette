@@ -3,7 +3,7 @@
 use super::*;
 
 /// What is told of every host that was taken out of the network `local`.
-const STILL_NAMED: &str = "network local: each session and each host of it that runs now goes on asking the host that was taken out until it is started again\nnetwork local: an invitation printed before now still names the host that was taken out; `estafette-keeper network show-invitation local` prints one without it\n";
+const STILL_NAMED: &str = "network local: each session and each host of it that runs now goes on asking the host that was taken out until it is started again, and a host whose setup line names it at every start\nnetwork local: an invitation printed before now still names the host that was taken out; `estafette-keeper network show-invitation local` prints one without it\n";
 
 /// The file of the hosts taken out of the network.
 fn list_of(home: &Home, network: &str) -> PathBuf {

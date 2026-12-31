@@ -71,7 +71,7 @@ Options:
 const REMOVE_HOST: &str = r"Take a host that is gone for good out of a network configured here.
 
 Reads: the network configuration file and the list of the hosts taken out; where several hosts stand at the domain, it asks each whether it answers now.
-Produces: the list `<network>.removed-hosts` beside the configuration file, readable by you alone, with the host's id and domain, and the configuration file rewritten without the host. The host stays out at that domain, whatever a session or an invitation says of it, until `network add-host` adds it again; at another domain it comes back by its own word. On stderr stands what the command does not reach: the sessions and the hosts of this network that run now, and the invitations printed before.
+Produces: the list `<network>.removed-hosts` beside the configuration file, readable by you alone, with the host's id and domain, and the configuration file rewritten without the host. The host stays out at that domain, whatever a session or an invitation says of it, until `network add-host` adds it again; at another domain it comes back by its own word. On stderr stands what the command does not reach: the sessions and the hosts of this network that run now, the hosts whose setup line names the one taken out, and the invitations printed before.
 Refuses: a network with no configuration file here; a domain that no host of the network has; a domain that several hosts have, naming the id of each; the only host of a network; a list of the hosts taken out that cannot be read.
 
 Usage: estafette-keeper network remove-host <NETWORK> <DOMAIN>

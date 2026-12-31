@@ -31,7 +31,7 @@ const ITEM_SEPARATOR: &str = ", ";
 const DIGITS_OF_A_CUT_ID: usize = HEX_CHARS_PER_KEY / 2;
 
 pub const REMOVE_HOST_ABOUT: &str = "Take a host that is gone for good out of a network";
-pub const REMOVE_HOST_LONG_ABOUT: &str = "Take a host that is gone for good out of a network configured here.\n\nReads: the network configuration file and the list of the hosts taken out; where several hosts stand at the domain, it asks each whether it answers now.\nProduces: the list `<network>.removed-hosts` beside the configuration file, readable by you alone, with the host's id and domain, and the configuration file rewritten without the host. The host stays out at that domain, whatever a session or an invitation says of it, until `network add-host` adds it again; at another domain it comes back by its own word. On stderr stands what the command does not reach: the sessions and the hosts of this network that run now, and the invitations printed before.\nRefuses: a network with no configuration file here; a domain that no host of the network has; a domain that several hosts have, naming the id of each; the only host of a network; a list of the hosts taken out that cannot be read.";
+pub const REMOVE_HOST_LONG_ABOUT: &str = "Take a host that is gone for good out of a network configured here.\n\nReads: the network configuration file and the list of the hosts taken out; where several hosts stand at the domain, it asks each whether it answers now.\nProduces: the list `<network>.removed-hosts` beside the configuration file, readable by you alone, with the host's id and domain, and the configuration file rewritten without the host. The host stays out at that domain, whatever a session or an invitation says of it, until `network add-host` adds it again; at another domain it comes back by its own word. On stderr stands what the command does not reach: the sessions and the hosts of this network that run now, the hosts whose setup line names the one taken out, and the invitations printed before.\nRefuses: a network with no configuration file here; a domain that no host of the network has; a domain that several hosts have, naming the id of each; the only host of a network; a list of the hosts taken out that cannot be read.";
 
 /// How a person names the host that is gone.
 #[derive(Debug, Clone)]
@@ -312,11 +312,11 @@ impl HostToRemove<'_> {
     }
 }
 
-/// Writes a line for each of what the command does not reach: whatever of the network runs now, and the invitations printed before.
+/// Writes a line for each of what the command does not reach: whatever of the network runs now, the hosts whose setup line names it, and the invitations printed before.
 fn write_what_still_names_it(network: &str, record: &mut impl Write) -> Result<(), Failure> {
     writeln!(
         record,
-        "network {network}: each session and each host of it that runs now goes on asking the host that was taken out until it is started again\nnetwork {network}: an invitation printed before now still names the host that was taken out; {} prints one without it",
+        "network {network}: each session and each host of it that runs now goes on asking the host that was taken out until it is started again, and a host whose setup line names it at every start\nnetwork {network}: an invitation printed before now still names the host that was taken out; {} prints one without it",
         show_invitation_command(network)
     )
     .map_err(Failure::Output)
