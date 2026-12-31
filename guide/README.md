@@ -969,7 +969,7 @@ For another network than `local`, put `ESTAFETTE_NETWORK=mynet` before a command
 
 ### Go back to an older version
 
-1. End the sessions, and take the older version in the same way, as with `ESTAFETTE_VERSION=0.6.0` before `sh`. It reads the same files, and leaves `estafette-keeper` where it is, unused. On a host's server, take the older `infrastructure` archive with the block of [step 1](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#on-a-server-of-its-own) there, with `V` set to that version. It holds no `estafette-keeper`, so the block ends with `cannot stat` and that name, which is no fault: the two other programs are in place. If you changed the `ExecStart` line for 0.7.0, change it back to what the table above has under *Before*, and keep `--no-debug`. Then run `sudo systemctl daemon-reload` and `sudo systemctl restart estafette-host`.
+1. End the sessions, and take the older version in the same way, as with `ESTAFETTE_VERSION=0.6.0` before `sh`. It reads the same files, and leaves `estafette-keeper` where it is, unused. On a host's server, take the older `infrastructure` archive with the block of [step 1](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#on-a-server-of-its-own) there, with `V` set to that version. It holds no `estafette-keeper`, so the block ends with `cannot stat` and that name, which is no fault: the two other programs are in place. If the `ExecStart` line has `estafette-keeper`, put what the table above has under *Before* in its place, with your address and domain, and keep its options, such as `--no-debug`. Then run `sudo systemctl daemon-reload` and `sudo systemctl restart estafette-host`.
 2. Bring the plugin or the extension back to the same version, because the newer one does not start the older program. For Claude Code, run:
 
    ```sh
@@ -979,7 +979,7 @@ For another network than `local`, put `ESTAFETTE_NETWORK=mynet` before a command
    ```
 
    For pi, run `pi install https://github.com/the-agents-of-anarchy/estafette@v0.6.0`.
-3. Start your sessions, and have each join again under its name and give its card again, if it shows one, because Claude Code deletes with the plugin what that has kept. Where you changed a server you registered yourself for 0.7.0, change it back in the same way.
+3. Start your sessions, and have each join again under its name and give its card again, if it shows one, because Claude Code deletes with the plugin what that has kept. If you registered the server yourself with `estafette-keeper`, register it again with what the table above has under *Before*.
 
 To come forward again, update the programs and run the same lines without `#v0.6.0` or `@v0.6.0`. Until then, neither is updated.
 
