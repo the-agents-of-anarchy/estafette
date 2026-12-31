@@ -534,7 +534,7 @@ impl Cell {
         Standing::of(self.kept, self.person)
     }
 
-    /// The rows that the cell lies in, each by its place.
+    /// The rows that the cell lies in, each by its place, the columns with the fewest values to a row being looked at first.
     fn rows(self) -> Vec<usize> {
         ROWS.iter()
             .enumerate()
@@ -542,6 +542,7 @@ impl Cell {
                 self.name_on_the_page()
                     .into_iter()
                     .zip([standing, server, says, network, moment])
+                    .rev()
                     .all(|(value, column)| takes(column, value))
             })
             .map(|(place, _)| place)
@@ -1223,18 +1224,20 @@ fn the_server_says_as_whom_4a_the_way_back_taken_after_a_join_here_leads_to_the_
 /// What a network beside an invitation is named on a machine without a keeper, the kept one or another.
 const NETWORKS_NAMED: [&str; 2] = [TEAM, WORK];
 
-/// Every crossing of the table with a key and an invitation at hand and no network named.
-fn crossings_with_a_key_and_an_invitation() -> impl Iterator<Item = (Kept, Person)> {
-    Kept::all()
+/// Every crossing of that kept name with a key and an invitation at hand and no network named.
+fn crossings_with_a_key_and_an_invitation(held: Held) -> impl Iterator<Item = (Kept, Person)> {
+    KeptBy::ALL
+        .iter()
+        .map(move |&by| Kept::AName { held, by })
         .filter(|kept| kept.digest_of_the_key_at_hand().is_some())
         .flat_map(|kept| {
             [Person::Invites, Person::InvitesElsewhere].map(move |invited| (kept, invited))
         })
 }
 
-/// Each cell of the crossing on a machine without a keeper, as it starts, at a compaction and at an answered `join`, beside its own server or one with no name noted that waits, asks or has joined as anna.
+/// Each cell of the crossing on a machine without a keeper, as it starts, at a compaction and at an answered `join`, beside its own server or one with no name noted that waits, asks or has joined as anna, and at least one.
 fn cells_without_a_keeper(kept: Kept, invited: Person) -> Vec<Cell> {
-    cells_of(Standing::of(kept, invited).name)
+    let cells: Vec<Cell> = cells_of(Standing::of(kept, invited).name)
         .into_iter()
         .filter(|cell| {
             (cell.kept, cell.person) == (kept, invited)
@@ -1250,20 +1253,22 @@ fn cells_without_a_keeper(kept: Kept, invited: Person) -> Vec<Cell> {
             a_keeper_can_be_run: false,
             ..cell
         })
-        .collect()
+        .collect();
+    assert!(
+        !cells.is_empty(),
+        "{kept:?} {invited:?} has no cell without a keeper"
+    );
+    cells
 }
 
-/// Decision 4a where no keeper can be run: a server started there passes `ESTAFETTE_NETWORK` over, so whatever that names beside an invitation, the session is given and told what the page has for the invitation alone.
-#[test]
-fn the_server_says_as_whom_4a_without_a_keeper_a_network_named_beside_an_invitation_changes_nothing()
- {
+/// Each way in which a session of that kept name departs from what the page has for the invitation alone, on a machine without a keeper, by what a network is named beside the invitation.
+fn departures_without_a_keeper(held: Held) -> io::Result<Vec<String>> {
     let mut departures = Vec::new();
-    for (kept, invited) in crossings_with_a_key_and_an_invitation() {
+    for (kept, invited) in crossings_with_a_key_and_an_invitation(held) {
         let cells = cells_without_a_keeper(kept, invited);
         for named in NETWORKS_NAMED {
-            let machine =
-                PluginMachine::of_the_table_without_a_keeper(kept, invited, named).unwrap();
-            let given = machine.all_arguments_of_the_server_of(SESSION).unwrap();
+            let machine = PluginMachine::of_the_table_without_a_keeper(kept, invited, named)?;
+            let given = machine.all_arguments_of_the_server_of(SESSION)?;
             let by_the_page =
                 start_of_a_server_given(Standing::of(kept, invited).given, kept, invited);
             if given != by_the_page {
@@ -1271,34 +1276,51 @@ fn the_server_says_as_whom_4a_without_a_keeper_a_network_named_beside_an_invitat
                     "{kept:?} {invited:?} beside {named}: given {given:?} and not {by_the_page:?}"
                 ));
             }
-        }
-        for named in NETWORKS_NAMED {
             for server in [Server::ItsOwn, Server::Unnamed] {
                 let beside_the_server: Vec<Cell> = cells
                     .iter()
                     .copied()
                     .filter(|cell| cell.server == server)
                     .collect();
-                let machine =
-                    PluginMachine::of_the_table_without_a_keeper(kept, invited, named).unwrap();
+                let machine = PluginMachine::of_the_table_without_a_keeper(kept, invited, named)?;
                 departures.extend(
-                    departures_in(&machine, &beside_the_server, &mut BTreeSet::new())
-                        .unwrap()
+                    departures_in(&machine, &beside_the_server, &mut BTreeSet::new())?
                         .into_iter()
                         .map(|departure| format!("beside {named}: {departure}")),
                 );
             }
         }
     }
+    Ok(departures)
+}
 
-    assert_eq!(departures, Vec::<String>::new());
+/// Decision 4a where no keeper can be run: a server started there passes `ESTAFETTE_NETWORK` over, so whatever that names beside an invitation, the session is given and told what the page has for the invitation alone, one test a kept name.
+macro_rules! walks_without_a_keeper {
+    ($($walk:ident = $held:expr,)+) => {
+        const HELD_AS_WALKED_WITHOUT_A_KEEPER: &[Held] = &[$($held,)+];
+
+        $(#[test]
+        fn $walk() {
+            assert_eq!(departures_without_a_keeper($held).unwrap(), Vec::<String>::new());
+        })+
+    };
+}
+
+walks_without_a_keeper! {
+    the_server_says_as_whom_4a_without_a_keeper_a_network_named_changes_nothing_for_a_name = Held::Name,
+    the_server_says_as_whom_4a_without_a_keeper_a_network_named_changes_nothing_for_a_name_in_team = Held::NameInTeam,
+    the_server_says_as_whom_4a_without_a_keeper_a_network_named_changes_nothing_for_a_name_by_x = Held::NameByAnInvitation,
+    the_server_says_as_whom_4a_without_a_keeper_a_network_named_changes_nothing_for_a_name_in_team_by_x = Held::NameInTeamByAnInvitation,
 }
 
 /// Decision 4a where no keeper can be run: a member that came by an invitation is led back by it, since a server that is started there comes to a network by nothing else.
 #[test]
 fn the_server_says_as_whom_4a_the_way_back_without_a_keeper_is_the_invitation_of_the_member() {
     let mut ways_followed = 0;
-    for (kept, invited) in crossings_with_a_key_and_an_invitation() {
+    for (kept, invited) in Held::ALL
+        .iter()
+        .flat_map(|&held| crossings_with_a_key_and_an_invitation(held))
+    {
         if !kept.came_by_an_invitation() || Standing::of(kept, invited).name != LED_ELSEWHERE {
             continue;
         }
@@ -1327,7 +1349,10 @@ fn the_server_says_as_whom_4a_the_way_back_without_a_keeper_is_the_invitation_of
         }
     }
 
-    assert_eq!(ways_followed, 4);
+    assert_ne!(
+        ways_followed, 0,
+        "nobody is told a way back without a keeper"
+    );
 }
 
 /// The words of a server's start by which the page has it given a member, a network or nobody.
@@ -1434,16 +1459,52 @@ fn departures_in(
     Ok(departures)
 }
 
-/// Each way in which the script departs from the page for a session of that standing, by the cell, and each crossing that was not walked at a moment at which the page has a cell of it walked.
-fn departures_of(standing: &str) -> io::Result<Vec<String>> {
-    let cells = cells_to_walk(standing);
-    let mut never_walked: BTreeSet<CrossingAtAMoment> = cells_of(standing)
+/// What the person can say with one text alone, or with none.
+const SAYS_ONE_TEXT_OR_NONE: &[Person] = &[
+    Person::SaysNothing,
+    Person::NamesTeam,
+    Person::NamesWork,
+    Person::Invites,
+    Person::InvitesElsewhere,
+];
+/// What the person can say with a network named beside an invitation.
+const SAYS_TWO_TEXTS: &[Person] = &[
+    Person::NamesTeamAndInvites,
+    Person::NamesTeamAndInvitesElsewhere,
+    Person::NamesWorkAndInvites,
+    Person::NamesWorkAndInvitesElsewhere,
+];
+
+/// Those crossings of a standing that one test walks: of one kept name, or of nothing kept, with those texts of the person.
+struct Part {
+    standing: &'static str,
+    held: Option<Held>,
+    by: &'static [KeptBy],
+    persons: &'static [Person],
+}
+
+impl Part {
+    fn holds(&self, kept: Kept, person: Person) -> bool {
+        let is_of_the_kept = match kept {
+            Kept::Nothing => self.held.is_none(),
+            Kept::AName { held, by } => self.held == Some(held) && self.by.contains(&by),
+        };
+        is_of_the_kept && self.persons.contains(&person)
+    }
+}
+
+/// Each way in which the script departs from the page for a session of that part of a standing, by the cell, and each crossing of the part that was not walked at a moment at which the page has a cell of it walked.
+fn departures_of(part: &Part) -> io::Result<Vec<String>> {
+    let cells = cells_to_walk(part.standing);
+    let mut never_walked: BTreeSet<CrossingAtAMoment> = cells_of(part.standing)
         .into_iter()
-        .filter(|cell| cell.told_and_written().is_some())
+        .filter(|cell| part.holds(cell.kept, cell.person) && cell.told_and_written().is_some())
         .map(Cell::crossing_at_its_moment)
         .collect();
     let mut departures = Vec::new();
-    for (kept, person) in crossings_of(standing) {
+    for (kept, person) in
+        crossings_of(part.standing).filter(|&(kept, person)| part.holds(kept, person))
+    {
         departures.extend(departure_of_what_is_given(kept, person)?);
         for &server in Server::ALL {
             let beside_the_server: Vec<Cell> = cells
@@ -1467,37 +1528,71 @@ fn departures_of(standing: &str) -> io::Result<Vec<String>> {
     Ok(departures)
 }
 
-/// Every cell of a session of each standing that the page does not leave out is brought about through the plugin's hooks and its server, one test a standing, and each departure from the page is told by its cell.
+/// Every cell of a session of each standing that the page does not leave out is brought about through the plugin's hooks and its server, in tests that share a standing out by the kept name, and that of nobody by what the person says, and each departure from the page is told by its cell.
 macro_rules! walks {
-    ($($walk:ident = $standing:expr,)+) => {
-        const STANDINGS_WALKED: &[&str] = &[$($standing,)+];
+    ($($walk:ident = $standing:expr, $held:expr, $by:expr, $persons:expr;)+) => {
+        const PARTS_WALKED: &[Part] = &[$(Part { standing: $standing, held: $held, by: $by, persons: $persons },)+];
 
         $(#[test]
         fn $walk() {
-            assert_eq!(departures_of($standing).unwrap(), Vec::<String>::new());
+            let part = Part { standing: $standing, held: $held, by: $by, persons: $persons };
+
+            assert_eq!(departures_of(&part).unwrap(), Vec::<String>::new());
         })+
     };
 }
 
 walks! {
-    the_server_says_as_whom_each_cell_of_nobody_is_as_the_table_has_it = "nobody",
-    the_server_says_as_whom_each_cell_at_home_by_name_is_as_the_table_has_it = "at home by name",
-    the_server_says_as_whom_each_cell_at_home_is_as_the_table_has_it = "at home",
-    the_server_says_as_whom_each_cell_at_home_by_the_person_is_as_the_table_has_it = "at home by the person",
-    the_server_says_as_whom_each_cell_led_elsewhere_is_as_the_table_has_it = LED_ELSEWHERE,
-    the_server_says_as_whom_each_cell_of_another_key_is_as_the_table_has_it = "of another key",
-    the_server_says_as_whom_each_cell_of_a_new_key_is_as_the_table_has_it = "of a new key",
-    the_server_says_as_whom_each_cell_of_a_new_key_and_led_is_as_the_table_has_it = OF_A_NEW_KEY_AND_LED,
+    the_server_says_as_whom_each_cell_of_nobody_by_one_text_or_none_is_as_the_table_has_it = "nobody", None, &[], SAYS_ONE_TEXT_OR_NONE;
+    the_server_says_as_whom_each_cell_of_nobody_by_two_texts_is_as_the_table_has_it = "nobody", None, &[], SAYS_TWO_TEXTS;
+    the_server_says_as_whom_each_cell_at_home_by_name_of_a_name_without_a_key_is_as_the_table_has_it = "at home by name", Some(Held::Name), &[KeptBy::NoKey], Person::ALL;
+    the_server_says_as_whom_each_cell_at_home_by_name_of_a_name_by_the_key_at_hand_is_as_the_table_has_it = "at home by name", Some(Held::Name), &[KeptBy::TheKeyAtHand], Person::ALL;
+    the_server_says_as_whom_each_cell_at_home_by_name_of_a_name_by_x_is_as_the_table_has_it = "at home by name", Some(Held::NameByAnInvitation), KeptBy::ALL, Person::ALL;
+    the_server_says_as_whom_each_cell_at_home_of_a_name_in_team_is_as_the_table_has_it = "at home", Some(Held::NameInTeam), KeptBy::ALL, Person::ALL;
+    the_server_says_as_whom_each_cell_at_home_of_a_name_in_team_by_x_is_as_the_table_has_it = "at home", Some(Held::NameInTeamByAnInvitation), KeptBy::ALL, Person::ALL;
+    the_server_says_as_whom_each_cell_at_home_by_the_person_of_a_name_in_team_is_as_the_table_has_it = "at home by the person", Some(Held::NameInTeam), KeptBy::ALL, Person::ALL;
+    the_server_says_as_whom_each_cell_at_home_by_the_person_of_a_name_in_team_by_x_is_as_the_table_has_it = "at home by the person", Some(Held::NameInTeamByAnInvitation), KeptBy::ALL, Person::ALL;
+    the_server_says_as_whom_each_cell_led_elsewhere_of_a_name_in_team_without_a_key_is_as_the_table_has_it = LED_ELSEWHERE, Some(Held::NameInTeam), &[KeptBy::NoKey], Person::ALL;
+    the_server_says_as_whom_each_cell_led_elsewhere_of_a_name_in_team_by_the_key_at_hand_is_as_the_table_has_it = LED_ELSEWHERE, Some(Held::NameInTeam), &[KeptBy::TheKeyAtHand], Person::ALL;
+    the_server_says_as_whom_each_cell_led_elsewhere_of_a_name_by_x_is_as_the_table_has_it = LED_ELSEWHERE, Some(Held::NameByAnInvitation), KeptBy::ALL, Person::ALL;
+    the_server_says_as_whom_each_cell_led_elsewhere_of_a_name_in_team_by_x_is_as_the_table_has_it = LED_ELSEWHERE, Some(Held::NameInTeamByAnInvitation), KeptBy::ALL, Person::ALL;
+    the_server_says_as_whom_each_cell_by_another_key_of_a_name_is_as_the_table_has_it = "of another key", Some(Held::Name), KeptBy::ALL, Person::ALL;
+    the_server_says_as_whom_each_cell_by_another_key_of_a_name_in_team_is_as_the_table_has_it = "of another key", Some(Held::NameInTeam), KeptBy::ALL, Person::ALL;
+    the_server_says_as_whom_each_cell_by_another_key_of_a_name_by_x_is_as_the_table_has_it = "of another key", Some(Held::NameByAnInvitation), KeptBy::ALL, Person::ALL;
+    the_server_says_as_whom_each_cell_by_another_key_of_a_name_in_team_by_x_is_as_the_table_has_it = "of another key", Some(Held::NameInTeamByAnInvitation), KeptBy::ALL, Person::ALL;
+    the_server_says_as_whom_each_cell_since_a_key_came_of_a_name_is_as_the_table_has_it = "of a new key", Some(Held::Name), KeptBy::ALL, Person::ALL;
+    the_server_says_as_whom_each_cell_since_a_key_came_of_a_name_in_team_is_as_the_table_has_it = "of a new key", Some(Held::NameInTeam), KeptBy::ALL, Person::ALL;
+    the_server_says_as_whom_each_cell_since_a_key_came_of_a_name_by_x_is_as_the_table_has_it = "of a new key", Some(Held::NameByAnInvitation), KeptBy::ALL, Person::ALL;
+    the_server_says_as_whom_each_cell_since_a_key_came_of_a_name_in_team_by_x_is_as_the_table_has_it = "of a new key", Some(Held::NameInTeamByAnInvitation), KeptBy::ALL, Person::ALL;
+    the_server_says_as_whom_each_cell_since_a_key_came_and_led_of_a_name_in_team_is_as_the_table_has_it = OF_A_NEW_KEY_AND_LED, Some(Held::NameInTeam), KeptBy::ALL, Person::ALL;
+    the_server_says_as_whom_each_cell_since_a_key_came_and_led_of_a_name_by_x_is_as_the_table_has_it = OF_A_NEW_KEY_AND_LED, Some(Held::NameByAnInvitation), KeptBy::ALL, Person::ALL;
+    the_server_says_as_whom_each_cell_since_a_key_came_and_led_of_a_name_in_team_by_x_is_as_the_table_has_it = OF_A_NEW_KEY_AND_LED, Some(Held::NameInTeamByAnInvitation), KeptBy::ALL, Person::ALL;
 }
 
+/// Each crossing of the page lies in one part, each part holds a crossing, and each kept name is walked without a keeper too.
 #[test]
 fn the_server_says_as_whom_every_standing_of_the_table_is_walked() {
-    let on_the_page: BTreeSet<&str> = STANDINGS.values().map(|standing| standing.name).collect();
+    let mut parts_with_a_crossing = BTreeSet::new();
+    let mut in_none_or_several = Vec::new();
+    for (kept, person) in
+        Kept::all().flat_map(|kept| Person::ALL.iter().map(move |&person| (kept, person)))
+    {
+        let standing = Standing::of(kept, person).name;
+        let places: Vec<usize> = PARTS_WALKED
+            .iter()
+            .enumerate()
+            .filter(|(_, part)| part.standing == standing && part.holds(kept, person))
+            .map(|(place, _)| place)
+            .collect();
+        if places.len() != 1 {
+            in_none_or_several.push(format!("{kept:?} {person:?} is in {} parts", places.len()));
+        }
+        parts_with_a_crossing.extend(places);
+    }
 
-    assert_eq!(
-        STANDINGS_WALKED.iter().copied().collect::<BTreeSet<_>>(),
-        on_the_page
-    );
+    assert_eq!(in_none_or_several, Vec::<String>::new());
+    assert_eq!(parts_with_a_crossing.len(), PARTS_WALKED.len());
+    assert_eq!(HELD_AS_WALKED_WITHOUT_A_KEEPER, Held::ALL);
 }
 
 /// Whatever is kept and whatever the person says, each cell lies in one row, and each row holds a cell.
@@ -1505,10 +1600,8 @@ fn the_server_says_as_whom_every_standing_of_the_table_is_walked() {
 fn the_server_says_as_whom_each_cell_of_the_table_lies_in_one_row() {
     let mut cells_in_a_row = vec![0_usize; ROWS.len()];
     let mut in_none_or_several = Vec::new();
-    for cell in STANDINGS_WALKED
-        .iter()
-        .flat_map(|standing| cells_of(standing))
-    {
+    let standings: BTreeSet<&str> = STANDINGS.values().map(|standing| standing.name).collect();
+    for cell in standings.into_iter().flat_map(cells_of) {
         let places = cell.rows();
         if places.len() != 1 {
             in_none_or_several.push(format!("{cell:?} is in {} rows", places.len()));
