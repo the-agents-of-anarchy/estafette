@@ -518,7 +518,7 @@ fn home_relay_changes(endpoint: &BoundEndpoint) -> Changes<Vec<RelayStatus>> {
 /// What the direct server and the presence loop share: the public half of the identity, the name it asks for, the peer table, this node's address and the inbox.
 pub(super) struct NodeState {
     own_card: wire::WirePublicKey,
-    own_name: AnnouncedHandle,
+    requested_handle: AnnouncedHandle,
     own_public: Mutex<OwnPublic>,
     joined_ms: u64,
     card_linked: Notify,
@@ -571,7 +571,7 @@ impl NodeState {
         let own_card = wire::WirePublicKey::from(identity.card_key.public());
         Self {
             own_card,
-            own_name: identity.requested_handle.clone(),
+            requested_handle: identity.requested_handle.clone(),
             own_public: Mutex::new(OwnPublic::of_the_start(identity.public.clone())),
             joined_ms: (effects.clock)(),
             card_linked: Notify::new(),
@@ -754,7 +754,7 @@ impl NodeState {
                 }
                 let _attached = self.inbox.publish(ReceivedMessage {
                     id: transfer,
-                    to: self.own_name.clone(),
+                    to: self.requested_handle.clone(),
                     body: line_of_a_file(&from, &path),
                     from: from.as_str().to_owned(),
                     sent_at,
@@ -799,7 +799,7 @@ impl DirectHost for Arc<NodeState> {
         }
         self.inbox.publish(ReceivedMessage {
             id: message.id,
-            to: self.own_name.clone(),
+            to: self.requested_handle.clone(),
             from: from.as_str().to_owned(),
             body: message.body,
             sent_at: message.sent_at,
@@ -1595,7 +1595,7 @@ impl PresenceLoop {
         let own_handle = self
             .state
             .rows
-            .change(|table| table.assign_own_handle(&self.state.own_name, now_ms));
+            .change(|table| table.assign_own_handle(&self.state.requested_handle, now_ms));
         drop(self.state.own_handle.set(own_handle.clone()));
         drop(assigned.send(own_handle));
     }

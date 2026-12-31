@@ -8,7 +8,7 @@ use crate::wire::{MessageId, message_id_text};
 pub(crate) const INBOX_BUFFER_CAPACITY: usize = 1000;
 const FIRST_SEQ: u64 = 1;
 
-/// The five fields of a received message, spec D31, and the own name under which its receiver took it.
+/// The five fields of a received message, spec D31, and the name that its receiver had asked for as it took it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceivedMessage {
     pub id: MessageId,
