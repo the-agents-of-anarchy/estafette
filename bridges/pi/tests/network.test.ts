@@ -23,12 +23,26 @@ function startedWith({ pi }: Scene): { readonly member: readonly string[]; reado
 
 const BEN = ["--name", "ben"];
 
-/** A session that has joined as ben, on a machine whose only network is `team`, in a pi started with these variables. */
-async function benOfTeam(t: TestContext, variables: Machine["environment"] = {}): Promise<Scene> {
+/** Where ben's card stands. */
+function bensCard({ home }: Scene): string {
+  return `${home}/ben.card.md`;
+}
+
+/** What of ben's card the conversation keeps: none, one whose file stands, or one whose file has gone by the time the model is told. */
+type Card = "none" | "stands" | "gone";
+
+/** A session that has joined as ben, showing a card unless he is to have none, on a machine whose only network is `team`. */
+async function benWhoShowed(t: TestContext, variables: Machine["environment"], card: Card): Promise<Scene> {
   const scene = await Scene.of(t, { variables: { STAND_IN_ONLY_NETWORK: "team", ...variables } });
   await scene.startSession();
-  await scene.joins({ name: "ben" });
+  if (card !== "none") await writeFile(bensCard(scene), "# ben\n");
+  await scene.joins(card === "none" ? { name: "ben" } : { name: "ben", card: bensCard(scene) });
   return scene;
+}
+
+/** A session that has joined as ben, showing no card, on a machine whose only network is `team`, in a pi started with these variables. */
+async function benOfTeam(t: TestContext, variables: Machine["environment"] = {}): Promise<Scene> {
+  return benWhoShowed(t, variables, "none");
 }
 
 /** Ends the pi of the session and goes on with the session in one started with these variables beside. */
@@ -120,10 +134,7 @@ for (const [what, variables, act, network] of [
   [
     "is still the session's once its server is gone",
     {},
-    async (scene: Scene) => {
-      await scene.joinedBy.end();
-      await scene.look();
-    },
+    async (scene: Scene) => ends(scene, scene.joinedBy),
     "team",
   ],
   [
@@ -184,7 +195,7 @@ const benAfter = (acts: (scene: Scene) => Promise<unknown>) => async (t: TestCon
 
 for (const [row, sets, command, network] of [
   ["row 1, where the shell names a network the command stands bare", benAfter(async (scene) => takeUpWith(scene, { ESTAFETTE_NETWORK: "local" })), "estafette-keeper doctor", "local"],
-  ["row 2, where the last line named a network the command names it, also once that server has ended", benAfter(async (scene) => { await scene.joinedBy.end(); await scene.look(); }), "ESTAFETTE_NETWORK=team estafette-keeper doctor", "team"],
+  ["row 2, where the last line named a network the command names it, also once that server has ended", benAfter((scene) => ends(scene, scene.joinedBy)), "ESTAFETTE_NETWORK=team estafette-keeper doctor", "team"],
   ["row 3, before any line the command names the network that the server was started into", benAfter(async (scene) => takeUpWith(scene, {})), "ESTAFETTE_NETWORK=team estafette-keeper doctor", "team"],
   ["row 4, where the server was started into none and no line names one the command stands bare", sessionOfNobody, "estafette-keeper doctor", "none"],
 ] as const) {
@@ -211,8 +222,7 @@ async function sectionOfARun(scene: Scene): Promise<string | undefined> {
 /** Joins as ben where the conversation was taken up, and is then replaced there by a later session of its key. */
 async function joinsAndIsReplaced(scene: Scene): Promise<void> {
   await scene.joins({ name: "ben" });
-  scene.joinedBy.become({ not_joined: SUPERSEDED });
-  await scene.taken(scene.joinedBy);
+  await isReplaced(scene, scene.joinedBy);
 }
 
 /** Joins there, as ben unless another name is given, by the agent's call while the extension gets no connection to the server, so that it hears the call's answer alone, and gives that server. */
@@ -229,8 +239,7 @@ async function joinsUnseen(scene: Scene, name = "ben"): Promise<StandInServer> {
 /** Joins as ben where the conversation was taken up, whose server is then gone. */
 async function joinsAndItsServerGoes(scene: Scene): Promise<void> {
   await scene.joins({ name: "ben" });
-  await scene.joinedBy.end();
-  await scene.look();
+  await ends(scene, scene.joinedBy);
 }
 
 /** What a server serves: the network and the invitation that pi's environment leads it by, and the network and the membership that its own line says. */
@@ -288,44 +297,23 @@ for (const [state, before, takenUpWith, there, former, asked] of [
 }
 
 /** A conversation that was ben of `team` with a card, and has since joined as ben, without one, in the network that the person's shell names. */
-async function benOfTeamWithACardThenBenOfLocal(t: TestContext): Promise<{ readonly scene: Scene; readonly card: string }> {
-  const scene = await Scene.of(t, { variables: { STAND_IN_ONLY_NETWORK: "team" } });
-  await scene.startSession();
-  const card = `${scene.home}/ben.card.md`;
-  await writeFile(card, "# ben\n");
-  await scene.joins({ name: "ben", card });
+async function benOfTeamWithACardThenBenOfLocal(t: TestContext): Promise<Scene> {
+  const scene = await benWhoShowed(t, {}, "stands");
   await takeUpWith(scene, { ESTAFETTE_NETWORK: "local" });
   await scene.joins({ name: "ben" });
-  return { scene, card };
+  return scene;
 }
 
 test("whoever does what the model is told is the former ben again with the card that he showed", async (t) => {
-  const { scene, card } = await benOfTeamWithACardThenBenOfLocal(t);
+  const scene = await benOfTeamWithACardThenBenOfLocal(t);
   const { variables, join } = wayBackToldIn((await sectionOfARun(scene))!, undefined);
 
   await takeUpWith(scene, variables);
   await scene.joins(join!);
   await takeUpWith(scene, { ESTAFETTE_NETWORK: undefined });
 
-  assert.deepEqual(startedWith(scene), { member: [...BEN, "--card", card], network: "team" });
+  assert.deepEqual(startedWith(scene), { member: [...BEN, "--card", bensCard(scene)], network: "team" });
 });
-
-/** Where ben's card stands. */
-function bensCard({ home }: Scene): string {
-  return `${home}/ben.card.md`;
-}
-
-/** What of ben's card the conversation keeps: none, one whose file stands, or one whose file has gone by the time the model is told. */
-type Card = "none" | "stands" | "gone";
-
-/** A session that has joined as ben, showing a card unless he is to have none, on a machine whose only network is `team`. */
-async function benWhoShowed(t: TestContext, variables: Machine["environment"], card: Card): Promise<Scene> {
-  const scene = await Scene.of(t, { variables: { STAND_IN_ONLY_NETWORK: "team", ...variables } });
-  await scene.startSession();
-  if (card !== "none") await writeFile(bensCard(scene), "# ben\n");
-  await scene.joins(card === "none" ? { name: "ben" } : { name: "ben", card: bensCard(scene) });
-  return scene;
-}
 
 /** Has the server of the session stand, and the extension hear it. */
 async function serverStands(scene: Scene): Promise<StandInServer> {
@@ -364,6 +352,13 @@ async function ends(scene: Scene, server: StandInServer): Promise<void> {
 async function isReplaced(scene: Scene, server: StandInServer): Promise<void> {
   server.become({ not_joined: SUPERSEDED });
   await scene.taken(server);
+}
+
+/** Has a server of the session stand and the agent join there as carol, and gives that server. */
+async function joinsAsCarol(scene: Scene): Promise<StandInServer> {
+  const server = await serverStands(scene);
+  await joinsBy(scene, server, "carol");
+  return server;
 }
 
 /** What a run of the model reads of the conversation's name and of how messages come. */
@@ -455,11 +450,11 @@ const nothing = () => undefined;
 
 test("table A, its single rows: the model is told of the name what the row says, or nothing", { concurrency: 4 }, async (t) => {
   const rows: readonly Row[] = [
-    ["row 4, his name stays back and the last `join` heard was under another name, whose server is gone", BEN_OF_TEAM, { ESTAFETTE_NETWORK: "local" }, async (scene) => { const server = await serverStands(scene); await joinsBy(scene, server, "carol"); await ends(scene, server); }, nothing],
-    ["row 4, the same, his server stands anew", BEN_OF_TEAM, { ESTAFETTE_NETWORK: "local" }, async (scene) => { const server = await serverStands(scene); await joinsBy(scene, server, "carol"); await ends(scene, server); await serverStands(scene); }, nothing],
-    ["row 4, the same, replaced by a later session", BEN_OF_TEAM, { ESTAFETTE_NETWORK: "local" }, async (scene) => { const server = await serverStands(scene); await joinsBy(scene, server, "carol"); await isReplaced(scene, server); }, nothing],
+    ["row 4, his name stays back and the last `join` heard was under another name, whose server is gone", BEN_OF_TEAM, { ESTAFETTE_NETWORK: "local" }, async (scene) => ends(scene, await joinsAsCarol(scene)), nothing],
+    ["row 4, the same, his server stands anew", BEN_OF_TEAM, { ESTAFETTE_NETWORK: "local" }, async (scene) => { await ends(scene, await joinsAsCarol(scene)); await serverStands(scene); }, nothing],
+    ["row 4, the same, replaced by a later session", BEN_OF_TEAM, { ESTAFETTE_NETWORK: "local" }, async (scene) => isReplaced(scene, await joinsAsCarol(scene)), nothing],
     ["row 4, the same, its answer alone was heard", BEN_OF_TEAM, { ESTAFETTE_NETWORK: "local" }, (scene) => joinsUnseen(scene, "carol"), nothing],
-    ["form 3, after another name on an earlier server, by a cut call", BEN_OF_TEAM, { ESTAFETTE_NETWORK: "local" }, async (scene) => { const server = await serverStands(scene); await joinsBy(scene, server, "carol"); await ends(scene, server); await joinsBy(scene, await serverStands(scene), "ben", "cut"); }, () => `This conversation was \`ben\` in ${TEAM}, and ${LEADS.a.lead}; ${THAT_ONE_NOW}${BACK_TO_TEAM}${joinThere(undefined)}.`],
+    ["form 3, after another name on an earlier server, by a cut call", BEN_OF_TEAM, { ESTAFETTE_NETWORK: "local" }, async (scene) => { await ends(scene, await joinsAsCarol(scene)); await joinsBy(scene, await serverStands(scene), "ben", "cut"); }, () => `This conversation was \`ben\` in ${TEAM}, and ${LEADS.a.lead}; ${THAT_ONE_NOW}${BACK_TO_TEAM}${joinThere(undefined)}.`],
     ["row 5, the line names his own network and a `join` was refused", BEN_OF_TEAM, TO_TEAM, isRefused, nothing],
     ["row 6, ben joined by the invitation to his own network and the server stands anew", BEN_OF_TEAM, TO_TEAM, async (scene) => { const server = await serverStands(scene); await joinsBy(scene, server, "ben"); await ends(scene, server); await serverStands(scene); }, nothing],
     ["row 7, his name stayed back for the key and ben has joined by the key at hand", { variables: { ESTAFETTE_KEY: BENS_KEY }, card: "none" }, { ESTAFETTE_KEY: ANNAS_KEY }, async (scene) => joinsBy(scene, await serverStands(scene), "ben"), nothing],
@@ -629,8 +624,7 @@ test("the session's own server that is gone is told of though a server of the pe
   await scene.startServerThePersonRegistered();
   await scene.look();
   assert.match((await scene.pi.sectionsOfARun())["estafette"]!, /messages appear by themselves/);
-  await scene.joinedBy.end();
-  await scene.look();
+  await ends(scene, scene.joinedBy);
 
   await scene.lookFor(LONGER_THAN_A_START_MS);
 
@@ -724,8 +718,7 @@ for (const [how, act, words, level] of [
 test("a session whose own server is gone waits at its end for no server of the person's", async (t) => {
   const scene = await benOfTeam(t);
   await scene.startServerThePersonRegistered();
-  await scene.joinedBy.end();
-  await scene.look();
+  await ends(scene, scene.joinedBy);
 
   await scene.replaceSession("new");
 
@@ -951,8 +944,7 @@ test("a message to a server that the person registered has no recipient of the s
 
 test("a server that the person registered and that leaves its network is told of by /estafette in its own words, and the session keeps its name and is well", async (t) => {
   const { scene, persons } = await annasBesideBenOfThePerson(t);
-  persons.become({ not_joined: SUPERSEDED });
-  await scene.taken(persons);
+  await isReplaced(scene, persons);
   await scene.lookFor(LONGER_THAN_A_START_MS);
   await scene.lookFor(LONGER_THAN_A_START_MS);
 
@@ -970,8 +962,7 @@ test("a server that the person registered in the place of the extension's and th
   await scene.startSession();
   const persons = await scene.startServerThePersonRegistered();
   await scene.look();
-  persons.become({ not_joined: SUPERSEDED });
-  await scene.taken(persons);
+  await isReplaced(scene, persons);
   await scene.look();
   await scene.lookFor(LONGER_THAN_A_START_MS);
   await scene.lookFor(LONGER_THAN_A_START_MS);

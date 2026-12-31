@@ -1,13 +1,13 @@
-import { LIMITS_IN_WORDS } from "./limits.ts";
 import { basename } from "node:path";
 
+import { LIMITS_IN_WORDS } from "./limits.ts";
 import type { Machine } from "./machine.ts";
 import type { NetworkVariables } from "./member.ts";
 import { HOW_TO_INSTALL } from "./program.ts";
 import { isServerRunning, messagesInWords, otherServerInWords, type Reaches, serverInWords } from "./reach.ts";
 import { runWithoutKey } from "./run-without-key.ts";
 
-const KEEPERS_DOCTOR = "doctor";
+const DOCTOR_ARGUMENT = "doctor";
 const NO_ANSWER_BEGAN = ". No answer began to the last: send any prompt and the model reads it.";
 const PERSONS_SERVER_HAS_THE_KEY =
   "A server that you registered yourself runs here and has the key too: where its program is older than handed keys, it can make this session another member. Have its command start a newer one, or take it out by `pi mcp remove` and the name you gave it; `/reload` must follow.";
@@ -38,13 +38,13 @@ export interface Findings {
 
 /** Words the command that ran the keeper's doctor as a person types it, with the variables that were handed to it. */
 function commandOfTheKeepersDoctor(keeper: string, handed: NetworkVariables): string {
-  return [...Object.entries(handed).map(([variable, value]) => `${variable}=${value}`), basename(keeper), KEEPERS_DOCTOR].join(" ");
+  return [...Object.entries(handed).map(([variable, value]) => `${variable}=${value}`), basename(keeper), DOCTOR_ARGUMENT].join(" ");
 }
 
 /** Runs the keeper's doctor with the variables handed to it beside the person's, and gives what it printed, where it failed what it said of that too, and a word where it said nothing or did not end. */
 export async function askKeepersDoctor(keeper: string, environment: Machine["environment"], handed: NetworkVariables, patience: AbortSignal): Promise<Report> {
   try {
-    return { text: (await runWithoutKey(keeper, [KEEPERS_DOCTOR], { ...environment, ...handed }, patience)).trimEnd(), allIsWell: true };
+    return { text: (await runWithoutKey(keeper, [DOCTOR_ARGUMENT], { ...environment, ...handed }, patience)).trimEnd(), allIsWell: true };
   } catch (failure) {
     const { stdout = "", stderr = "" } = failure as { readonly stdout?: string; readonly stderr?: string };
     const told = `${stdout}${stderr}`.trimEnd();
