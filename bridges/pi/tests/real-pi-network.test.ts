@@ -169,6 +169,33 @@ test("ben of `team`, who has joined in `local`, is ben of `team` again once the 
   assert.ok(!(await dave.here()).includes("ben"));
 });
 
+test("ben of `team`, who has joined in `local` and then as carol by a cut `join` of a new server, is told no more of where he was", async (t) => {
+  const home = await RealHome.of(t);
+  await home.typeToTheKeeper("network", "create", "team");
+  const first = home.startPi();
+  await first.call(JOIN, { name: "ben", new: true });
+  const file = await first.sessionFile();
+  await first.end();
+  await home.typeToTheKeeper("network", "create", "local");
+  const local = home.withVariables({ ESTAFETTE_NETWORK: "local" });
+  await local.typeToTheKeeper("create", "ben");
+  const dave = await local.member("dave");
+  const pi = local.startPi("--session", file);
+  await pi.call(JOIN, { name: "ben" });
+  const joined = await pi.serverEndedBy(async () => process.kill(await pi.server()));
+  assert.match(await pi.call("mcp__estafette__peers", {}), /not_joined/);
+  await pi.tells("the extension follows the new server", ({ message }) => message.includes("in no network"));
+
+  const running = await pi.begin(`call ${JOIN} ${JSON.stringify({ name: "carol", new: true })}`);
+  await running("tool_execution_start");
+  await pi.command("abort");
+  await running("agent_settled");
+  await dave.hears("carol", joined);
+  await pi.prompt("who am I here?");
+
+  assert.doesNotMatch(toldToTheModel(home), /This conversation was/);
+});
+
 test("a message that ben's server takes as he is joining stays his where the person then names `local`", async (t) => {
   const home = await RealHome.of(t);
   await home.typeToTheKeeper("network", "create", "local");

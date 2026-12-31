@@ -332,6 +332,39 @@ for (const [state, before, takenUpWith, there, former] of [
   });
 }
 
+/** Has the server end that the agent joined by and another stand as nobody, where a call of `join` is cut that the new one yet carries out. */
+async function joinsByACutCallOnceTheServerStandsAnew(scene: Scene, name: string): Promise<void> {
+  await scene.joinedBy.end();
+  await scene.look();
+  const server = await scene.startServer();
+  await scene.look();
+  await scene.pi.callTool("mcp__estafette__join", { name });
+  await scene.pi.answerCall("mcp__estafette__join", { name }, "MCP request aborted", { isError: true });
+  await server.join({ name });
+  await scene.taken(server);
+}
+
+test("a session that had joined as ben elsewhere is told no more of where ben's conversation was, once it has joined as carol by a cut call of its new server", async (t) => {
+  const scene = await benOfTeam(t);
+  await takeUpWith(scene, { ESTAFETTE_NETWORK: "local" });
+  await scene.joins({ name: "ben" });
+
+  await joinsByACutCallOnceTheServerStandsAnew(scene, "carol");
+
+  assert.doesNotMatch((await sectionOfARun(scene))!, /This conversation was/);
+});
+
+test("a session that had joined as carol is told that it is ben now, once it has joined as ben elsewhere by a cut call of its new server", async (t) => {
+  const scene = await benOfTeam(t);
+  await takeUpWith(scene, { ESTAFETTE_NETWORK: "local" });
+  await scene.joins({ name: "carol" });
+
+  await joinsByACutCallOnceTheServerStandsAnew(scene, "ben");
+
+  const section = (await sectionOfARun(scene))!;
+  assert.ok(section.includes(`\n\n${BEN_OF_TEAM} \`ESTAFETTE_NETWORK\` leads this pi to the network \`local\`, where \`ben\` is another member; you are that one here now; `), section);
+});
+
 test("once the conversation has joined under another name, the model is told no more of where ben's was", async (t) => {
   const scene = await benOfTeam(t);
   await takeUpWith(scene, { ESTAFETTE_NETWORK: "local" });
