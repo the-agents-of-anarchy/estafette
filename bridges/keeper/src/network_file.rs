@@ -70,8 +70,8 @@ impl BlockingClock for ThreadClock {
 /// What is said of a network's file whose lock another program holds.
 pub const HELD_BY_ANOTHER: &str = "another program holds the file";
 
-/// What is said of a network's file in whose place another came right before it was written.
-const REPLACED_MEANWHILE: &str = "another program replaced the network's file meanwhile";
+/// What is said of a network's file that no longer stood at its path right before it was written.
+const REPLACED_OR_MOVED_AWAY: &str = "the network's file was replaced or moved away meanwhile";
 
 /// How long a command waits in all for a network's file whose lock another program holds.
 pub const COMMAND_LOCK_WAIT: Duration = Duration::from_millis(1000);
@@ -408,7 +408,7 @@ pub enum NetworkFileError {
     },
     /// The list of the hosts taken out holds a change that the network's file does not.
     ListNotPutBack {
-        /// Why the network's file was not written, none where another program replaced it meanwhile.
+        /// Why the network's file was not written, none where it was replaced or moved away meanwhile.
         unwritten: Option<Box<Self>>,
         list: PathBuf,
         source: io::Error,
@@ -525,7 +525,7 @@ impl fmt::Display for NetworkFileError {
             } => {
                 match unwritten {
                     Some(refusal) => write!(formatter, "{refusal}")?,
-                    None => formatter.write_str(REPLACED_MEANWHILE)?,
+                    None => formatter.write_str(REPLACED_OR_MOVED_AWAY)?,
                 }
                 write!(
                     formatter,

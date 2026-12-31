@@ -1648,10 +1648,51 @@ fn a_host_is_given_up_3_a_list_that_cannot_be_put_back_beside_a_replaced_file_is
     assert_eq!(
         refusal,
         format!(
-            "another program replaced the network's file meanwhile; and {}, which has the change already, could not be put back as it stood: Is a directory (os error 21). Run this again",
+            "the network's file was replaced or moved away meanwhile; and {}, which has the change already, could not be put back as it stood: Is a directory (os error 21). Run this again",
             list.display()
         )
     );
+}
+
+/// Decision 3 of spec/a-host-is-given-up.md: where both files are moved away while the command writes, the list that did not stand before counts as put back, and the refusal tells of the file that is gone.
+#[test]
+fn a_host_is_given_up_3_files_moved_away_as_the_command_writes_are_told_as_gone_and_left_gone() {
+    let machine = Machine::fresh("files-moved-away");
+    type_to_the_keeper(&machine, &["create", NETWORK]);
+    for (seed, relay) in [
+        (MOVED_HOST_SEED, "https://cellar.example/"),
+        (OTHER_HOST_SEED, "https://garden.example/"),
+    ] {
+        let line = host_line(&host_address(seed, relay));
+        type_to_the_keeper(&machine, &["add-host", NETWORK, &line]);
+    }
+    let config_file = machine.config_file(NETWORK);
+    let list = config_file.with_extension("removed-hosts");
+    let aside = machine.root.join("aside");
+    fs::create_dir(&aside).unwrap();
+    let move_both_aside = |_config_file: &Path| {
+        for file in [&config_file, &list] {
+            fs::rename(file, aside.join(file.file_name().unwrap())).unwrap();
+        }
+    };
+    let disk = WatchedDisk {
+        before_each_replace: &move_both_aside,
+        ..WatchedDisk::acting(&|_config_file| {})
+    };
+
+    let refusal = run_typed_through(
+        &machine,
+        &disk,
+        &["remove-host", NETWORK, "cellar.example"],
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        refusal,
+        format!("{}: the file is gone", config_file.display())
+    );
+    assert!(!config_file.exists() && !list.exists());
 }
 
 /// A result that is refused, the network's file having been moved away first, as an operator may while a command runs.

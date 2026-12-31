@@ -234,7 +234,10 @@ impl RemovedHosts {
     /// Has the list stand as it was read, or not at all where none stood.
     fn put_back(&self, filesystem: &impl NetworkFilesystem) -> io::Result<()> {
         self.text_before.as_ref().map_or_else(
-            || filesystem.remove_file(&self.list),
+            || match filesystem.remove_file(&self.list) {
+                Err(gone) if gone.kind() == io::ErrorKind::NotFound => Ok(()),
+                ended => ended,
+            },
             |text| filesystem.replace_owner_only_file(&self.list, text),
         )
     }
