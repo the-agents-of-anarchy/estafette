@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -33,6 +34,9 @@ use crate::network_file::{
 };
 
 const OWNER_ONLY_FILE_MODE: u32 = 0o600;
+/// The mode of a directory in which nobody makes or replaces a file.
+const CLOSED_TO_EVERY_WRITER: u32 = 0o500;
+const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
 const NETWORK: &str = "home-lab";
 
 /// The byte that the random source of a machine gives.
@@ -1568,6 +1572,44 @@ fn a_host_is_given_up_3_the_list_is_written_first_and_put_back_where_the_network
             "{command}: the file was written before the list"
         );
     }
+}
+
+/// Decision 3 of spec/a-host-is-given-up.md: a list that cannot be put back once the network's file was not written is told by its path, and the same command mends both.
+#[test]
+fn a_host_is_given_up_3_a_list_that_cannot_be_put_back_is_told_and_the_command_typed_again_ends_well()
+ {
+    let machine = Machine::fresh("list-not-put-back");
+    type_to_the_keeper(&machine, &["create", NETWORK]);
+    for (seed, relay) in [
+        (MOVED_HOST_SEED, "https://cellar.example/"),
+        (OTHER_HOST_SEED, "https://garden.example/"),
+    ] {
+        let line = host_line(&host_address(seed, relay));
+        type_to_the_keeper(&machine, &["add-host", NETWORK, &line]);
+    }
+    let networks = machine.networks_directory();
+    let have_the_mode = |mode| {
+        fs::set_permissions(&networks, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let close = |_config_file: &Path| have_the_mode(CLOSED_TO_EVERY_WRITER);
+    let disk = WatchedDisk {
+        before_each_replace: &close,
+        ..WatchedDisk::acting(&|_config_file| {})
+    };
+    let words = ["remove-host", NETWORK, "cellar.example"];
+
+    let refusal = run_typed_through(&machine, &disk, &words, &mut Vec::new()).unwrap_err();
+    have_the_mode(PRIVATE_DIRECTORY_MODE);
+    type_to_the_keeper(&machine, &words);
+
+    assert_eq!(
+        refusal,
+        format!(
+            "the network's file could not be written, and {}, which has the change already, could not be put back as it stood: Permission denied (os error 13). Run this again",
+            networks.join(format!("{NETWORK}.removed-hosts")).display()
+        )
+    );
+    assert_eq!(network_in(&machine.config_file(NETWORK)).hosts.len(), 1);
 }
 
 /// A result that is refused, the network's file having been moved away first, as an operator may while a command runs.
