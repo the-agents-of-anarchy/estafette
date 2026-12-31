@@ -19,6 +19,10 @@ const EXITED: &str = "process.exited";
 const SIGNAL_RECEIVED: &str = "process.signal_received";
 /// The member that `test-send` is where no key was handed to it.
 const TEST_SENDS_MEMBER: &str = "operator";
+/// How the keeper ends that is asked for the key of a member it keeps and nobody holds.
+const HANDED_OUT: i32 = 0;
+/// How the keeper ends that is asked for the key of a member it does not keep.
+const NOT_KEPT: i32 = 3;
 /// Each verb that a session given a name asks at its start.
 const ASKED_AT_A_START: [&str; 4] = ["network", "key", CARDS, MEMBERS];
 
@@ -44,7 +48,7 @@ enum ToldEnd {
 }
 
 impl ToldEnd {
-    /// Whether the trace of the texts tells this end and no other.
+    /// Whether the trace of the texts tells this end: an exit, whatever signal came before it, or the signal and no exit.
     fn is_told_in(self, texts: &[String]) -> bool {
         let is_told = |event: &str, field: &str| {
             texts
@@ -69,11 +73,14 @@ fn code_and_signal_of(ended: ExitStatus) -> (Option<i32>, Option<Signal>) {
 }
 
 impl Home {
-    /// Requires that nothing that runs is left now of any run of the stand-in so far.
-    fn assert_no_run_of_the_keeper_is_left(&self) {
+    /// Requires in the case that nothing that runs is left now of any run of the stand-in so far.
+    fn assert_no_run_of_the_keeper_is_left(&self, case: &str) {
         for run in fs::read_dir(self.of_the_keeper().join(STAND_IN_RUNS)).unwrap() {
             let group = run.unwrap().file_name().to_string_lossy().parse().unwrap();
-            assert!(has_nothing_that_runs(Pid::from_raw(group)), "{group}");
+            assert!(
+                has_nothing_that_runs(Pid::from_raw(group)),
+                "{case}: {group}"
+            );
         }
     }
 
@@ -181,21 +188,30 @@ fn leaves_no_keeper_behind_whichever_signal_ends_a_command_that_a_person_types()
 fn doctor_and_test_send_end_by_the_signal_once_their_keeper_has_ended_and_their_trace_is_whole() {
     type AtWork = fn(&Home) -> bool;
     type Sending = fn(u32, Signal);
-    let typed: [(&str, &[&str], AtWork); 2] = [
-        ("doctor", &[], |home| home.times_asked(MEMBERS) > 0),
-        ("test-send", &["ben", "hello"], |home| {
-            home.end_of_a_look_at(TEST_SENDS_MEMBER) == Some(HELD_BY_A_LIVING_SESSION)
-        }),
+    let typed: [(&str, &[&str], AtWork, i32); 2] = [
+        (
+            "doctor",
+            &[],
+            |home| home.times_asked(MEMBERS) > 0,
+            NOT_KEPT,
+        ),
+        (
+            "test-send",
+            &["ben", "hello"],
+            |home| home.end_of_a_look_at(TEST_SENDS_MEMBER) == Some(HELD_BY_A_LIVING_SESSION),
+            HANDED_OUT,
+        ),
     ];
     let sent: [(&str, Sending); 2] = [
         ("to it alone", send_signal),
         ("to its group", send_signal_to_its_group),
     ];
     std::thread::scope(|scope| {
-        for (command, words, is_at_work) in typed {
+        for (command, words, is_at_work, end_of_a_look_after) in typed {
             for signal in SIGNALS_THAT_END_A_TYPED_COMMAND {
                 for (to_whom, send) in sent {
                     scope.spawn(move || {
+                        let row = format!("{command} {signal} {to_whom}");
                         let home = Home::empty("ended-at-work");
                         let arguments = [&[command, KEEPER_OPTION, STAND_IN], words].concat();
                         let running = home
@@ -206,23 +222,24 @@ fn doctor_and_test_send_end_by_the_signal_once_their_keeper_has_ended_and_their_
                             .stderr(Stdio::null())
                             .spawn()
                             .unwrap();
-                        found_in_time("command at work beside its keeper", || {
+                        found_in_time(&format!("{row} at work beside its keeper"), || {
                             is_at_work(&home).then_some(())
                         });
 
                         send(running.id(), signal);
 
                         let ended = wait_with_output_within(running, COMMAND_ENDS_WITHIN).unwrap();
-                        home.assert_no_run_of_the_keeper_is_left();
-                        assert!(home.holds_a_whole_trace_of(ToldEnd::By(signal)));
-                        assert_ne!(
+                        home.assert_no_run_of_the_keeper_is_left(&row);
+                        assert!(home.holds_a_whole_trace_of(ToldEnd::By(signal)), "{row}");
+                        assert_eq!(
                             home.end_of_a_look_at(TEST_SENDS_MEMBER),
-                            Some(HELD_BY_A_LIVING_SESSION)
+                            Some(end_of_a_look_after),
+                            "{row}"
                         );
                         assert_eq!(
                             code_and_signal_of(ended.status),
                             (None, Some(signal)),
-                            "{command} {signal} {to_whom}: {ended:?}"
+                            "{row}: {ended:?}"
                         );
                     });
                 }

@@ -244,13 +244,18 @@ mod a_session_that_asks_its_keeper {
         (!ended).then(|| (process_id, format!(" {command} ")))
     }
 
+    /// Whether the refusal of a signal to a group says that nothing which runs is left of it, as macOS says of ended processes not yet reaped by withholding the leave.
+    const fn says_that_nothing_runs(refusal: Errno) -> bool {
+        matches!(refusal, Errno::ESRCH | Errno::EPERM)
+    }
+
     /// Kills the group until no process of it is left to signal, since a child forked while a signal is sent misses it.
     fn end_the_group(group: Pid) -> io::Result<()> {
         let killed_first = Instant::now();
         while killed_first.elapsed() < SEEN_WITHIN {
             match killpg(group, Signal::SIGKILL) {
                 Ok(()) => std::thread::yield_now(),
-                Err(Errno::ESRCH | Errno::EPERM) => return Ok(()),
+                Err(refusal) if says_that_nothing_runs(refusal) => return Ok(()),
                 Err(unended) => return Err(unended.into()),
             }
         }
@@ -264,9 +269,9 @@ mod a_session_that_asks_its_keeper {
         killpg(group, None) == Err(Errno::ESRCH)
     }
 
-    /// Whether nothing that runs is left of the group, which macOS tells of ended processes not yet reaped by refusing the signal.
+    /// Whether nothing that runs is left of the group.
     fn has_nothing_that_runs(group: Pid) -> bool {
-        matches!(killpg(group, None), Err(Errno::ESRCH | Errno::EPERM))
+        killpg(group, None).is_err_and(says_that_nothing_runs)
     }
 
     /// A key as a keeper prints it.
