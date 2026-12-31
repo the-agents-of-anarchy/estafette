@@ -840,12 +840,7 @@ type InTheWayOfAMember = fn(&Home);
 #[test]
 fn a_member_that_is_not_made_where_no_network_is_leaves_none_behind() {
     let faults: [(&str, InTheWayOfAMember, &str, &str); 3] = [
-        (
-            "member-twice",
-            |_home| {},
-            "anna",
-            "A member named anna is kept already. ",
-        ),
+        ("member-twice", |_home| {}, "anna", ANNA_IS_KEPT_ALREADY),
         (
             "member-untaken",
             |home| home.set_mode(CARDS_OF_LOCAL_FROM_HOME, UNWRITABLE_DIRECTORY_MODE),

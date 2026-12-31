@@ -655,7 +655,7 @@ fn a_name_is_refused_only_once_its_member_stands_whole_whoever_shares_the_data()
                 ended.iter().partition(|(_ended, listed)| listed.is_some());
             assert_eq!((refused.len(), made.len()), (1, 1), "pair {pair}");
             for (ended, listed) in refused {
-                assert!(refusal_of(ended).starts_with("A member named anna is kept already."));
+                assert_eq!(refusal_of(ended), format!("{ANNA_IS_KEPT_ALREADY}\n"));
                 assert!(
                     listed.as_ref().unwrap().starts_with("anna\t"),
                     "pair {pair} of {makes_a_member}: refused, and nobody of that name is listed"

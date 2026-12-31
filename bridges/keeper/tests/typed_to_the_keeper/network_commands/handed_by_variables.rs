@@ -9,7 +9,7 @@ const OWNER_KEY_VARIABLE: &str = "ESTAFETTE_OWNER_KEY";
 /// The words that prepare a host of the network `office`.
 const PREPARES_A_HOST: [&str; 3] = ["prepare-host", "office", DOMAIN];
 const NO_OWNER_KEY: &str = "ESTAFETTE_OWNER_KEY holds no owner key: copy the whole line again that `estafette-keeper network show-owner-key office` prints, `estafette-owner-1:` and 64 lowercase hexadecimal characters. `ESTAFETTE_OWNER_KEY=\"$(cat <file>)\"` before the command puts it there from a file that only you can read; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#prepare-a-host-on-another-machine shows how to bring one here";
-const OWNER_KEY_OF_ANOTHER: &str = "ESTAFETTE_OWNER_KEY is not the owner key of the network `office` here, so no session accepts a host that it certifies: prepare the host where the network was made";
+const HANDED_OWNER_KEY_OF_ANOTHER: &str = "ESTAFETTE_OWNER_KEY is not the owner key of the network `office` here, so no session accepts a host that it certifies: prepare the host where the network was made";
 /// What is told beside the line of a host that no file here names.
 const RECORDED_NOWHERE: &str = ". Nothing here records this host, so the same command prints another line, and a second line for one domain makes a second host that takes the first one's members. Once it serves, run `estafette-keeper network add-host office '<host address line>'` where the network was made, with the line that this host prints at its start, and then print the invitation there, since the one from before does not name this host";
 
@@ -236,7 +236,7 @@ fn unusable_texts_of(office: &Office) -> Vec<Unusable> {
         .collect()
 }
 
-/// What `join` names before a relay that is refused, where a refusal of the variable names that.
+/// What `join` says before the reason a relay is refused for, where the refusal of the variable says `ESTAFETTE_INVITATION`.
 const WHERE_A_RELAY_IS_TYPED: &str = "the invitation: ";
 const NO_HTTPS_RELAY: &str =
     "the host relay of entry 1 in hosts must be an https URL of at most 128 bytes";
@@ -357,7 +357,7 @@ fn a_line_that_is_not_the_owner_key_is_refused_by_its_variable_and_not_repeated(
             NO_OWNER_KEY,
         ),
         (&office.invitation, MISUSED, NO_OWNER_KEY),
-        (&of_another, NOT_DONE, OWNER_KEY_OF_ANOTHER),
+        (&of_another, NOT_DONE, HANDED_OWNER_KEY_OF_ANOTHER),
     ] {
         let home = Standing::Nothing
             .home()

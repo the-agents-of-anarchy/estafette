@@ -554,7 +554,7 @@ async fn write_whose_now(
     }
 }
 
-/// Counts a client as attached and sends it the buffered frames after its seq and every frame published later, until it disconnects, and where it asks whose the server is that before them and anew at each change but the end, looked at once the waiting frames are taken, so that no frame goes ahead of a change that came before it, and in each frame whom its message was sent to.
+/// Counts a client as attached and sends it the buffered frames after its seq and every frame published later, until it disconnects, and where it asks whose the server is that before them and anew at each change but the end, a change being looked for only after the waiting frames are taken, so that no frame goes ahead of a change that came before it, and in each frame whom its message was sent to.
 async fn stream_frames(
     (mut reader, mut writer): (BufReader<impl AsyncRead + Unpin>, impl AsyncWrite + Unpin),
     shared: Arc<Shared>,

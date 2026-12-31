@@ -126,7 +126,6 @@ mod the_keeper {
     const OPEN_DIRECTORY_MODE: u32 = 0o755;
     /// The mode of a file its owner cannot read.
     const UNREADABLE_FILE_MODE: u32 = 0o000;
-    /// The mode of a directory its owner cannot write in.
     const MILLISECONDS_PER_DAY: u64 = 86_400_000;
     /// How long a keeper may take to answer: chosen, not measured, far above any answer of its.
     const ANSWERS_WITHIN: Duration = Duration::from_secs(20);

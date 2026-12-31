@@ -250,7 +250,7 @@ mod a_session_that_asks_its_keeper {
         (!ended).then(|| (process_id, format!(" {command} ")))
     }
 
-    /// Whether the refusal of a signal to a group says that nothing which runs is left of it, as macOS says of ended processes not yet reaped by withholding the leave.
+    /// Whether the refusal of a signal to a group says that nothing that runs is left of it: that there is no such group, or that the signal is not permitted, as macOS says of ended processes not yet reaped.
     const fn says_that_nothing_runs(refusal: Errno) -> bool {
         matches!(refusal, Errno::ESRCH | Errno::EPERM)
     }

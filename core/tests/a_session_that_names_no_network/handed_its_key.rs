@@ -197,7 +197,7 @@ fn is_told_at_its_join_of_a_lock_that_cannot_be_made_and_joins_in_the_same_serve
 }
 
 #[test]
-fn joins_without_new_as_the_member_that_was_made_for_it_before_its_lock_could_not_be() {
+fn joins_without_new_once_its_lock_can_be_made_as_the_member_that_the_refused_join_had_made() {
     let home = Home::with_a_network_and_no_card("key-no-lock-new");
     let mut session = home.start_session_beside_the_keeper("session", &[]);
     session.shake_hands();

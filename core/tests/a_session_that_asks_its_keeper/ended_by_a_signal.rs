@@ -160,7 +160,8 @@ fn leaves_no_keeper_behind_whichever_signal_ends_a_command_that_a_person_types()
 
                     send_signal(running.id(), signal);
 
-                    let ended = wait_with_output_within(running, COMMAND_ENDS_WITHIN).unwrap();
+                    let ended = wait_with_output_within(running, COMMAND_ENDS_WITHIN)
+                        .unwrap_or_else(|unended| panic!("{command} {verb} {signal}: {unended}"));
                     home.assert_every_child_ends();
                     let takes_it_itself =
                         signal == Signal::SIGINT && TAKE_AN_INTERRUPT_THEMSELVES.contains(&command);
@@ -228,7 +229,8 @@ fn doctor_and_test_send_end_by_the_signal_once_their_keeper_has_ended_and_their_
 
                         send(running.id(), signal);
 
-                        let ended = wait_with_output_within(running, COMMAND_ENDS_WITHIN).unwrap();
+                        let ended = wait_with_output_within(running, COMMAND_ENDS_WITHIN)
+                            .unwrap_or_else(|unended| panic!("{row}: {unended}"));
                         home.assert_no_run_of_the_keeper_is_left(&row);
                         assert!(home.holds_a_whole_trace_of(ToldEnd::By(signal)), "{row}");
                         assert_eq!(

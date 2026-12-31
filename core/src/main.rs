@@ -427,7 +427,7 @@ enum ProcessEnd {
     Signal(ShutdownSignal),
 }
 
-/// Ends this process at once by the signal's own default, whoever listens for it, and gives a failure to exit with where `signal-hook` does not know the signal, as it knows each of these.
+/// Ends this process at once by the signal's own default, whoever listens for it, and gives a failure to exit with for a signal that `signal-hook` does not know, though it knows all of these.
 fn end_this_process_by(signal: ShutdownSignal) -> ExitCode {
     drop(emulate_default_handler(kind_of(signal).as_raw_value()));
     ExitCode::from(u8::from(ExitStatus::Failure))
