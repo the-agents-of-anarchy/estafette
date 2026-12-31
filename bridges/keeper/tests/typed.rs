@@ -68,8 +68,8 @@ mod typed_to_the_keeper {
     const OPEN_TO_EVERY_READER: u32 = 0o644;
     /// How many lines of the doctor tell of the network's file, the cards and the keys beside them.
     const LINES_OF_FILES: usize = 3;
-    /// How many lines of the doctor follow of the keys alone, the owner key, the members met and the other networks.
-    const LINES_OF_THE_KEEPER_ALONE: usize = 4;
+    /// How many lines of the doctor follow of the keys alone, the owner key, the hosts taken out, the members met and the other networks.
+    const LINES_OF_THE_KEEPER_ALONE: usize = 5;
     const NO_KEY_ALONE: &str = "lone-keys\tpass\tkey files without a card: 0";
 
     /// What a run that succeeded printed, its standard error being empty.
@@ -423,6 +423,7 @@ mod typed_to_the_keeper {
             [
                 NO_KEY_ALONE,
                 OWNER_KEY_KEPT,
+                NO_HOST_TAKEN_OUT,
                 NO_MEMBER_MET,
                 NO_OTHER_NETWORK,
             ]
@@ -669,11 +670,18 @@ mod typed_to_the_keeper {
     }
 
     /// The lines of the keeper alone where it keeps nothing of them.
-    const NOTHING_OF_THE_KEEPER_ALONE: [&str; LINES_OF_THE_KEEPER_ALONE] =
-        [NO_KEY_ALONE, NO_OWNER_KEY, NO_MEMBER_MET, NO_OTHER_NETWORK];
+    const NOTHING_OF_THE_KEEPER_ALONE: [&str; LINES_OF_THE_KEEPER_ALONE] = [
+        NO_KEY_ALONE,
+        NO_OWNER_KEY,
+        NO_HOST_TAKEN_OUT,
+        NO_MEMBER_MET,
+        NO_OTHER_NETWORK,
+    ];
     const NO_OWNER_KEY: &str = "owner-key\tpass\tno owner key of `local` is kept here: the machine that made the network keeps it";
     const OWNER_KEY_KEPT: &str =
         "owner-key\tpass\t<home>/.config/estafette/networks/local.owner.key has permissions 0600";
+    const NO_HOST_TAKEN_OUT: &str =
+        "removed-hosts\tpass\tno host taken out of `local` is listed here";
     const NO_MEMBER_MET: &str = "met-members\tpass\tno member met on `local` is kept here";
     const MEMBERS_MET_KEPT: &str =
         "met-members\tpass\t<home>/.local/share/estafette/met/local.jsonl has permissions 0600";
@@ -745,9 +753,15 @@ mod typed_to_the_keeper {
             (
                 made("left-members", two_members),
                 config("local") + &cards_beside_their_keys(2),
-                [NO_KEY_ALONE, OWNER_KEY_KEPT, NO_MEMBER_MET, NO_OTHER_NETWORK]
-                    .map(str::to_owned)
-                    .to_vec(),
+                [
+                    NO_KEY_ALONE,
+                    OWNER_KEY_KEPT,
+                    NO_HOST_TAKEN_OUT,
+                    NO_MEMBER_MET,
+                    NO_OTHER_NETWORK,
+                ]
+                .map(str::to_owned)
+                .to_vec(),
             ),
             (
                 made("left-members-alone", two_members).without_the_network("local"),
@@ -757,9 +771,15 @@ mod typed_to_the_keeper {
             (
                 made("left-network", &[&["network"]]),
                 config("local") + &cards_beside_their_keys(0),
-                [NO_KEY_ALONE, OWNER_KEY_KEPT, NO_MEMBER_MET, NO_OTHER_NETWORK]
-                    .map(str::to_owned)
-                    .to_vec(),
+                [
+                    NO_KEY_ALONE,
+                    OWNER_KEY_KEPT,
+                    NO_HOST_TAKEN_OUT,
+                    NO_MEMBER_MET,
+                    NO_OTHER_NETWORK,
+                ]
+                .map(str::to_owned)
+                .to_vec(),
             ),
             (
                 made(
@@ -771,9 +791,15 @@ mod typed_to_the_keeper {
                     ],
                 ),
                 config("local") + &cards_beside_their_keys(1),
-                [NO_KEY_ALONE, OWNER_KEY_KEPT, NO_MEMBER_MET, NO_OTHER_NETWORK]
-                    .map(str::to_owned)
-                    .to_vec(),
+                [
+                    NO_KEY_ALONE,
+                    OWNER_KEY_KEPT,
+                    NO_HOST_TAKEN_OUT,
+                    NO_MEMBER_MET,
+                    NO_OTHER_NETWORK,
+                ]
+                .map(str::to_owned)
+                .to_vec(),
             ),
             (
                 made(
@@ -784,6 +810,7 @@ mod typed_to_the_keeper {
                 vec![
                     NO_KEY_ALONE.to_owned(),
                     OWNER_KEY_KEPT.to_owned(),
+                    NO_HOST_TAKEN_OUT.to_owned(),
                     NO_MEMBER_MET.to_owned(),
                     "others\tpass\tother networks with files here: office; set ESTAFETTE_NETWORK to the name of one to check it".to_owned(),
                 ],
@@ -894,6 +921,75 @@ mod typed_to_the_keeper {
         assert_eq!(of_the_keeper[1], OWNER_KEY_KEPT);
     }
 
+    /// The file that lists the hosts taken out of the network `local`.
+    fn list_of_the_removed(home: &Home) -> PathBuf {
+        home.network_file("local").with_extension("removed-hosts")
+    }
+
+    #[test]
+    fn doctor_tells_of_the_list_of_the_hosts_taken_out_and_fails_one_at_fault() {
+        const LIST: &str = "<home>/.config/estafette/networks/local.removed-hosts";
+        let states: [(Spoiling, Option<i32>, String); 4] = [
+            (
+                |_home| {},
+                Some(0),
+                format!("pass\t{LIST} has permissions 0600"),
+            ),
+            (
+                |home| open_to_all(list_of_the_removed(home)),
+                Some(A_CHECK_FAILED),
+                format!(
+                    "fail\t{LIST} has permissions 0644, so others can read it: run `chmod 600 '{LIST}'`"
+                ),
+            ),
+            (
+                |home| fs::write(list_of_the_removed(home), "the one in the shed\n").unwrap(),
+                Some(A_CHECK_FAILED),
+                format!(
+                    "fail\t{LIST}: line 1 names no host that was taken out: a line holds a host's id, a space and its domain. Mend that line, or move the file to another place, after which each host in it can come back by its own word"
+                ),
+            ),
+            (
+                |home| {
+                    let list = list_of_the_removed(home);
+                    fs::set_permissions(list, fs::Permissions::from_mode(CLOSED_TO_ALL)).unwrap();
+                },
+                Some(A_CHECK_FAILED),
+                format!("fail\t{LIST}: Permission denied (os error 13)"),
+            ),
+        ];
+        for (spoil, status, told) in states {
+            let home = Home::empty("doctor-removed").with_networks(&["local"]);
+            for (seed, at) in [(1, "cellar"), (3, "garden")] {
+                line_printed(&home.keeper(&["network", "add-host", "local", &host_line(seed, at)]));
+            }
+            line_printed(&home.keeper(&["network", "remove-host", "local", "cellar.example"]));
+            spoil(&home);
+
+            let (ended, _shared, of_the_keeper) = home.keepers_doctor_in_two();
+
+            assert_eq!(ended, status, "{of_the_keeper:?}");
+            assert_eq!(of_the_keeper[2], format!("removed-hosts\t{told}"));
+        }
+    }
+
+    #[test]
+    fn doctor_names_a_network_of_which_the_list_of_the_hosts_taken_out_alone_is_left() {
+        let home = Home::empty("doctor-list-alone").with_networks(&["local"]);
+        fs::write(
+            home.network_file("office").with_extension("removed-hosts"),
+            "",
+        )
+        .unwrap();
+
+        let (_status, _shared, of_the_keeper) = home.keepers_doctor_in_two();
+
+        assert_eq!(
+            of_the_keeper.last().unwrap(),
+            "others\tpass\tother networks with files here: office; set ESTAFETTE_NETWORK to the name of one to check it"
+        );
+    }
+
     #[test]
     fn create_refuses_a_broken_key_that_another_program_holds_and_names_no_command_of_estafette() {
         let home = Home::empty("create-held").with_members(&["anna"]);
@@ -992,7 +1088,7 @@ Arguments:
 Options:
   -h, --help  Print help
 ";
-    const HELP_OF_DOCTOR: &str = "Check every file kept of the network, whether or not its own stands: that one, each card and each key, the owner key and the members met, then, where a network is here, handed over or named in `ESTAFETTE_NETWORK`, the relays and the other members as `run doctor` does; print one line per check, and exit 3 when any check fails
+    const HELP_OF_DOCTOR: &str = "Check every file kept of the network, whether or not its own stands: that one, each card and each key, the owner key, the list of the hosts taken out and the members met, then, where a network is here, handed over or named in `ESTAFETTE_NETWORK`, the relays and the other members as `run doctor` does; print one line per check, and exit 3 when any check fails
 
 Usage: estafette-keeper doctor
 

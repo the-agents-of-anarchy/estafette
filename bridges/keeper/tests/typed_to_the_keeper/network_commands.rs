@@ -48,7 +48,7 @@ const HOST_IS_NO_KEY: &str = "<home>/.config/estafette/networks/local.toml: the 
 const NO_KEY_OF_A_HOST: &str = "the host's node id is not an Ed25519 public key";
 const RESULT_UNWRITTEN: &str = "cannot write the result: Broken pipe (os error 32)";
 const SETUP_LINE_UNWRITTEN: &str = "cannot write the setup line: Broken pipe (os error 32); the host was not kept in the network's file, so run this again once its output can be written";
-const OWNER_KEY_ALONE: &str = "network local has no file here, only its owner key, which was left unchanged. Put local.toml back beside it in `<home>/.config/estafette/networks`, or move local.owner.key out of there and run this again. Keep the key: without it that network never gets another host";
+const OWNER_KEY_ALONE: &str = "network local has no file here, only its owner key, which was left unchanged. Put local.toml back beside it in `<home>/.config/estafette/networks`, or move local.owner.key, and local.removed-hosts if it is there, out of there and run this again. Keep the key: without it that network never gets another host";
 const NO_TOML: &str = "<home>/.config/estafette/networks/local.toml: not a valid network configuration at line 1, column 10: the text is not valid TOML";
 const OWNER_KEY_IS_NONE: &str = "<home>/.config/estafette/networks/local.owner.key: the owner key is not usable: a key is exactly 64 hexadecimal characters, found 6";
 

@@ -1,4 +1,4 @@
-//! The keeper's checks of what it keeps: the network's file, each card with its key, the owner key, the members met and the other networks here.
+//! The keeper's checks of what it keeps: the network's file, each card with its key, the owner key, the hosts taken out, the members met and the other networks here.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -29,6 +29,7 @@ use crate::network_commands::{
 };
 use crate::network_file::{NetworkFileError, network_read, why_unread};
 use crate::refusal::Refusal;
+use crate::removed_hosts::RemovedHosts;
 use crate::sidecar::{CreationError, SEED_BYTES, SidecarError, claim, require_a_card_can_complete};
 
 /// The permission bits by which others than its owner read a file.
@@ -44,6 +45,7 @@ enum Check {
     CardsLock,
     LoneKeys,
     OwnerKey,
+    RemovedHosts,
     MembersMet,
     OtherNetworks,
 }
@@ -57,6 +59,7 @@ impl NamedCheck for Check {
             Self::CardsLock => "cards-lock",
             Self::LoneKeys => "lone-keys",
             Self::OwnerKey => "owner-key",
+            Self::RemovedHosts => "removed-hosts",
             Self::MembersMet => "met-members",
             Self::OtherNetworks => "others",
         }
@@ -179,6 +182,10 @@ pub async fn run_on_what_the_keeper_keeps(
         (
             Check::OwnerKey,
             owner_key_verdict(directories, filesystem, network),
+        ),
+        (
+            Check::RemovedHosts,
+            removed_hosts_verdict(directories, filesystem, network),
         ),
         (
             Check::MembersMet,
@@ -374,6 +381,22 @@ fn owner_key_verdict(
     }
 }
 
+/// Passes a list of the hosts taken out that can be read, and by its owner alone, or one that is not here.
+fn removed_hosts_verdict(
+    directories: &KeptDirectories,
+    filesystem: &(impl DoctorFilesystem + NetworkFilesystem),
+    network: &Handle,
+) -> Verdict {
+    match RemovedHosts::of_network(network, directories, filesystem) {
+        Err(refusal) => Verdict::Failed(refusal.to_string()),
+        Ok(_read) => kept_file_verdict(
+            filesystem,
+            &directories.removed_hosts_file(network),
+            format!("no host taken out of `{}` is listed here", network.as_str()),
+        ),
+    }
+}
+
 /// Passes a file of the members met that its owner alone reads, or one that is not here.
 fn members_met_verdict(
     directories: &KeptDirectories,
@@ -426,7 +449,7 @@ struct NetworksFound {
     unread: Vec<UnreadPlace>,
 }
 
-/// Looks for the networks of which a file stands here: the network's own, its owner key, its members met, or a card or key.
+/// Looks for the networks of which a file stands here: the network's own, its owner key, its hosts taken out, its members met, or a card or key.
 fn networks_with_files_here(
     directories: &KeptDirectories,
     filesystem: &impl CardRegistryReader,
@@ -481,6 +504,7 @@ fn has_files_here(
     for file in [
         directories.network_config_file(network),
         directories.owner_key_file(network),
+        directories.removed_hosts_file(network),
         directories.met_members_file(network),
     ] {
         match filesystem.path_exists(&file) {

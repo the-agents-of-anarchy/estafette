@@ -71,7 +71,7 @@ pub enum Verb {
         #[arg(hide = true)]
         further_names: Vec<String>,
     },
-    /// Check every file kept of the network, whether or not its own stands: that one, each card and each key, the owner key and the members met, then, where a network is here, handed over or named in `ESTAFETTE_NETWORK`, the relays and the other members as `run doctor` does; print one line per check, and exit 3 when any check fails
+    /// Check every file kept of the network, whether or not its own stands: that one, each card and each key, the owner key, the list of the hosts taken out and the members met, then, where a network is here, handed over or named in `ESTAFETTE_NETWORK`, the relays and the other members as `run doctor` does; print one line per check, and exit 3 when any check fails
     Doctor,
 }
 

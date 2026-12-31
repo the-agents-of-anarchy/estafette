@@ -47,7 +47,7 @@ use crate::in_the_way::{FileTextReader, LinkToNothing, told_with_its_act};
 use crate::invited::InvitationNotTaken;
 use crate::kept_directories::{
     EVERY_BASE_NEEDED, KeeperFilesystem, KeptDirectories, KeptDirectoriesError,
-    network_config_file_name, owner_key_file_name,
+    network_config_file_name, owner_key_file_name, removed_hosts_file_name,
 };
 use crate::network_file::{
     COMMAND_LOCK_WAIT, NetworkFileError, RelayChange, StandingNetworkFiles, StoredKey, UnixSeconds,
@@ -373,9 +373,10 @@ impl fmt::Display for OwnerKeyOrigin {
 /// How the files of a network in the directory are moved away, which ends the network there.
 pub fn giving_a_network_up(network: &Handle, directory: &Path) -> String {
     format!(
-        "end its sessions, and its host if one runs here, and move {}, and {} if it is there, out of `{}`. Keep the owner key: without it that network never gets another host",
+        "end its sessions, and its host if one runs here, and move {}, and {} and {} if they are there, out of `{}`. Keep the owner key: without it that network never gets another host",
         network_config_file_name(network),
         owner_key_file_name(network),
+        removed_hosts_file_name(network),
         directory.display()
     )
 }
@@ -395,10 +396,11 @@ fn write_what_stands_here(
         ),
         StandingFile::OwnerKeyAlone(owner_key_file) => write!(
             formatter,
-            "network {network_name} has no file here, only its owner key, which was left unchanged. Put {} back beside it in `{}`, or move {} out of there and run this again. Keep the key: without it that network never gets another host",
+            "network {network_name} has no file here, only its owner key, which was left unchanged. Put {} back beside it in `{}`, or move {}, and {} if it is there, out of there and run this again. Keep the key: without it that network never gets another host",
             network_config_file_name(network),
             owner_key_file.parent().unwrap_or(owner_key_file).display(),
-            owner_key_file_name(network)
+            owner_key_file_name(network),
+            removed_hosts_file_name(network)
         ),
     }
 }

@@ -406,7 +406,7 @@ fn stand_beneath_the_lines_of_its_own_doctor_which_fails_where_a_check_of_either
 
 #[test]
 fn tell_of_the_relays_and_the_members_in_one_report_of_its_doctor() {
-    const ITS_OWN_LINES: usize = 7;
+    const ITS_OWN_LINES: usize = 8;
     let home = Home::empty("doctor-whole");
     let mut anna = home.session_beside_the_keeper();
     anna.join(&json!({"name": "anna", "new": true}));

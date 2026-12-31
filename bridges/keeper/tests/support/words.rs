@@ -36,7 +36,7 @@ pub fn several_networks(names: &str) -> String {
 /// How the files of a network are moved away to make room for another of its name.
 pub fn moving_a_network_away(network: &str) -> String {
     format!(
-        "move {network}.toml, and {network}.owner.key if it is there, out of `<home>/.config/estafette/networks`. Keep the owner key: without it that network never gets another host"
+        "move {network}.toml, and {network}.owner.key and {network}.removed-hosts if they are there, out of `<home>/.config/estafette/networks`. Keep the owner key: without it that network never gets another host"
     )
 }
 

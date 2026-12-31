@@ -55,6 +55,7 @@ struct Checks {
     sidecars: String,
     lone_keys: String,
     owner_key: String,
+    removed_hosts: String,
     met_members: String,
     others: String,
 }
@@ -71,6 +72,7 @@ impl Checks {
             owner_key: format!(
                 "pass\tno owner key of `{network}` is kept here: the machine that made the network keeps it"
             ),
+            removed_hosts: format!("pass\tno host taken out of `{network}` is listed here"),
             met_members: format!("pass\tno member met on `{network}` is kept here"),
             others: "pass\tother networks with files here: 0".to_owned(),
         }
@@ -147,6 +149,7 @@ fn failed_by(checks: &Checks) -> Vec<Refused<'static>> {
         ("sidecars", &checks.sidecars),
         ("lone-keys", &checks.lone_keys),
         ("owner-key", &checks.owner_key),
+        ("removed-hosts", &checks.removed_hosts),
         ("met-members", &checks.met_members),
         ("others", &checks.others),
     ]

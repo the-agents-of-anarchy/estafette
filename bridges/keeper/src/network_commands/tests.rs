@@ -260,7 +260,7 @@ const FIRST_TEMPORARY_FILE_EXTENSION: &str = "0.tmp";
 /// What a command that would make or join a network says when one of that name is on the machine.
 fn existing_network_refusal(machine: &Machine, network: &str) -> String {
     format!(
-        "network {network} is here already and was left unchanged. Use it, or end its sessions, and its host if one runs here, and move {network}.toml, and {network}.owner.key if it is there, out of `{}`. Keep the owner key: without it that network never gets another host",
+        "network {network} is here already and was left unchanged. Use it, or end its sessions, and its host if one runs here, and move {network}.toml, and {network}.owner.key and {network}.removed-hosts if they are there, out of `{}`. Keep the owner key: without it that network never gets another host",
         machine.networks_directory().display()
     )
 }
@@ -268,7 +268,7 @@ fn existing_network_refusal(machine: &Machine, network: &str) -> String {
 /// What a create says when only the owner key of a network of that name is on the machine.
 fn lone_owner_key_refusal(machine: &Machine, network: &str) -> String {
     format!(
-        "network {network} has no file here, only its owner key, which was left unchanged. Put {network}.toml back beside it in `{}`, or move {network}.owner.key out of there and run this again. Keep the key: without it that network never gets another host",
+        "network {network} has no file here, only its owner key, which was left unchanged. Put {network}.toml back beside it in `{}`, or move {network}.owner.key, and {network}.removed-hosts if it is there, out of there and run this again. Keep the key: without it that network never gets another host",
         machine.networks_directory().display()
     )
 }
