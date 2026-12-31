@@ -53,7 +53,7 @@ fn is_told_at_its_join_the_sentence_of_a_keeper_that_refuses_the_network() {
 fn serves_with_its_socket_and_its_debug_file_while_its_keeper_is_silent() {
     let home = Home::empty("serves-first").with_keeper_doing("network", &never_answering());
 
-    let anna = home.session("anna", &["--debug", NAME_OPTION, "anna"]);
+    let mut anna = home.session("anna", &["--debug", NAME_OPTION, "anna"]);
     home.wait_until_the_keeper_is_silent();
 
     assert_takes_a_client(&home.root, &anna);
@@ -62,4 +62,6 @@ fn serves_with_its_socket_and_its_debug_file_while_its_keeper_is_silent() {
         any_runs(&home.processes_written_down()),
         "the keeper had ended"
     );
+    send_signal(anna.child.id(), Signal::SIGTERM);
+    assert!(anna.exit_in_time().is_some_and(|exit| exit.success()));
 }
