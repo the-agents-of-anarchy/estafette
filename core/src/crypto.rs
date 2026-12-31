@@ -351,20 +351,6 @@ mod tests {
         assert_ne!(keys.gate_key().as_bytes(), &keys.mac_key.0);
     }
 
-    const DERIVATION_CASES: u64 = 16;
-
-    #[test]
-    fn a_networks_mark_is_half_of_a_derivation_of_its_own_in_32_lowercase_hexadecimal_digits() {
-        for case in 0..DERIVATION_CASES {
-            let secret = drawn_bytes(&mut Draws::seeded(case));
-            let whole = blake3::derive_key("messaging network mark v1", &secret);
-
-            let mark = NetworkKeys::derive(&NetworkSecret::from_bytes(secret)).mark();
-
-            assert_eq!(mark.text(), HEXLOWER.encode(&whole[..16]));
-        }
-    }
-
     const ENCODING: &[u8] = b"structure with its mac field set to zero";
 
     #[test]

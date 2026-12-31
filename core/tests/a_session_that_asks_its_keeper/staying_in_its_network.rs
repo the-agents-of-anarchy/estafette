@@ -217,7 +217,7 @@ fn assert_no_host_is_kept_of_a_network_taken_away(
     let mut anna = home.session("anna", &[NO_DEBUG]);
     anna.take_a_new_card_as("anna");
     let host = home.host_beside_anna(&anna);
-    let networks = home.kept_file("");
+    let networks = home.of_the_keeper().join(NETWORKS_FROM_HOME);
     move_the_network(LOCAL_NETWORK, &networks, &home.root);
     put_in_its_place(&home);
     let files =

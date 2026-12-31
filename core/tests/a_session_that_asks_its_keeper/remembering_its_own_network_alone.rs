@@ -26,7 +26,8 @@ impl Home {
 
     /// Moves the files of the network `local` aside.
     fn move_the_network_aside(&self) {
-        move_the_network(LOCAL_NETWORK, &self.kept_file(""), &self.root);
+        let networks = self.of_the_keeper().join(NETWORKS_FROM_HOME);
+        move_the_network(LOCAL_NETWORK, &networks, &self.root);
     }
 
     /// Puts a new network in the place of `local`, as the guide has it done where a secret has leaked.
