@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { unlink, writeFile } from "node:fs/promises";
 import { test, type TestContext } from "node:test";
 
 import { askWhose } from "../inbox.ts";
@@ -318,13 +319,13 @@ for (const [state, before, takenUpWith, there, former] of [
     const scene = await benOfTeam(t, before);
     await takeUpWith(scene, takenUpWith);
     await there(scene);
-    const { variables, joinAs } = wayBackToldIn((await sectionOfARun(scene))!, INVITATION);
+    const { variables, join } = wayBackToldIn((await sectionOfARun(scene))!, INVITATION);
 
     await takeUpWith(scene, variables);
     let server: StandInServer;
-    if (joinAs === undefined) server = await scene.startServer();
+    if (join === undefined) server = await scene.startServer();
     else {
-      await scene.joins({ name: joinAs });
+      await scene.joins(join);
       server = scene.joinedBy;
     }
 
@@ -363,6 +364,37 @@ test("a session that had joined as carol is told that it is ben now, once it has
 
   const section = (await sectionOfARun(scene))!;
   assert.ok(section.includes(`\n\n${BEN_OF_TEAM} \`ESTAFETTE_NETWORK\` leads this pi to the network \`local\`, where \`ben\` is another member; you are that one here now; `), section);
+});
+
+/** A conversation that was ben of `team` with a card, and has since joined as ben, without one, in the network that the person's shell names. */
+async function benOfTeamWithACardThenBenOfLocal(t: TestContext): Promise<{ readonly scene: Scene; readonly card: string }> {
+  const scene = await Scene.of(t, { variables: { STAND_IN_ONLY_NETWORK: "team" } });
+  await scene.startSession();
+  const card = `${scene.home}/ben.card.md`;
+  await writeFile(card, "# ben\n");
+  await scene.joins({ name: "ben", card });
+  await takeUpWith(scene, { ESTAFETTE_NETWORK: "local" });
+  await scene.joins({ name: "ben" });
+  return { scene, card };
+}
+
+test("whoever does what the model is told is the former ben again with the card that he showed", async (t) => {
+  const { scene, card } = await benOfTeamWithACardThenBenOfLocal(t);
+  const { variables, join } = wayBackToldIn((await sectionOfARun(scene))!, undefined);
+
+  await takeUpWith(scene, variables);
+  await scene.joins(join!);
+  await takeUpWith(scene, { ESTAFETTE_NETWORK: undefined });
+
+  assert.deepEqual(startedWith(scene), { member: [...BEN, "--card", card], network: "team" });
+});
+
+test("the way back names no card of the former ben where its file stands no more", async (t) => {
+  const { scene, card } = await benOfTeamWithACardThenBenOfLocal(t);
+
+  await unlink(card);
+
+  assert.deepEqual(wayBackToldIn((await sectionOfARun(scene))!, undefined).join, { name: "ben" });
 });
 
 test("once the conversation has joined under another name, the model is told no more of where ben's was", async (t) => {

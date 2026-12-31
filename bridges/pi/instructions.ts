@@ -30,12 +30,18 @@ function howMessagesCome({ kind }: Reach, isInANetwork: boolean): string | undef
   }
 }
 
+/** Words the card of a member as what a call of `join` names beside the name, or nothing where the member showed none or its file stands no more. */
+function andTheCard({ card }: Member, isFile: Machine["isFile"]): string {
+  return card === undefined || !isFile(card) ? "" : ` and the card \`${card}\``;
+}
+
 /** Words what the model is told of a conversation that joined by a key that pi was not started with. */
-function toldOfAnotherKey({ name, card, keyMark }: Member, isFile: Machine["isFile"]): string {
+function toldOfAnotherKey(member: Member, isFile: Machine["isFile"]): string {
+  const { name, keyMark } = member;
   if (keyMark !== undefined) {
     return `This conversation was \`${name}\`, by a key that this pi was not started with; do not call \`join\` or \`send\` here, since it would come from another member; ask the user to start it again the way it was started before.`;
   }
-  const withTheCard = card === undefined || !isFile(card) ? "" : ` and the card \`${card}\``;
+  const withTheCard = andTheCard(member, isFile);
   return `This conversation was \`${name}\`, by a key that did not come from \`ESTAFETTE_KEY\`, and this pi was started with a key there; call \`join\` with the name \`${name}\`${withTheCard} only if the user or your own records say that this key is \`${name}\`'s; else do not call \`join\` or \`send\` here, and ask the user to start it without that variable.`;
 }
 
@@ -58,11 +64,18 @@ function wayBackToTheFormerMember({ member: { network }, person }: LedAway): str
   return "with that invitation again";
 }
 
+/** Words the call of `join` by which the former member is the one again that the conversation keeps, with its card. */
+function joinAsTheFormerMember({ member }: LedAway, isFile: Machine["isFile"]): string {
+  const withTheCard = andTheCard(member, isFile);
+  const asWhom = withTheCard === "" ? `as \`${member.name}\`` : `with the name \`${member.name}\`${withTheCard}`;
+  return `call \`join\` ${asWhom} there`;
+}
+
 /** Words what the model is told of a conversation whose name stays back since the person's environment leads to another network. */
-function toldOfAnotherNetwork(led: LedAway): string {
+function toldOfAnotherNetwork(led: LedAway, isFile: Machine["isFile"]): string {
   const { name, network } = led.member;
   const keptIn = network === undefined ? `the network of an earlier \`${INVITATION_VARIABLE}\`` : `the network \`${network}\``;
-  const joinThere = led.isFormerStillKept ? "" : `, and call \`join\` as \`${name}\` there`;
+  const joinThere = led.isFormerStillKept ? "" : `, and ${joinAsTheFormerMember(led, isFile)}`;
   const backToTheFormer = `ask the user to start pi ${wayBackToTheFormerMember(led)}${joinThere}`;
   const opening = `This conversation was \`${name}\` in ${keptIn}, and ${whereThePersonLeads(led)}; `;
   if (led.isJoinedHere) return `${opening}you are that one here now; if the user wants the former one, ${backToTheFormer}.`;
@@ -75,7 +88,7 @@ function toldOfAKeptName(kept: KeptBack, isFile: Machine["isFile"]): string {
     case "key":
       return toldOfAnotherKey(kept.member, isFile);
     case "network":
-      return toldOfAnotherNetwork(kept);
+      return toldOfAnotherNetwork(kept, isFile);
   }
 }
 

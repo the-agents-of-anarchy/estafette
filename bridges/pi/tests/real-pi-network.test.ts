@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { rename } from "node:fs/promises";
+import { rename, writeFile } from "node:fs/promises";
 import { test } from "node:test";
 
 import { until } from "./bounded.ts";
@@ -145,8 +145,10 @@ function toldToTheModel({ model }: RealHome): string {
 test("ben of `team`, who has joined in `local`, is ben of `team` again once the person does what his model is told", async (t) => {
   const home = await RealHome.of(t);
   await home.typeToTheKeeper("network", "create", "team");
+  const card = `${home.path}/ben.card.md`;
+  await writeFile(card, "# ben\n");
   const first = home.startPi();
-  await first.call(JOIN, { name: "ben", new: true });
+  await first.call(JOIN, { name: "ben", new: true, card });
   const file = await first.sessionFile();
   await first.end();
   await home.typeToTheKeeper("network", "create", "local");
@@ -155,18 +157,20 @@ test("ben of `team`, who has joined in `local`, is ben of `team` again once the 
   const inLocal = local.startPi("--session", file);
   await inLocal.call(JOIN, { name: "ben" });
   await inLocal.prompt("who am I here?");
-  const { variables, joinAs } = wayBackToldIn(toldToTheModel(home), undefined);
+  const { variables, join } = wayBackToldIn(toldToTheModel(home), undefined);
   await inLocal.end();
 
   const set = Object.entries(variables).filter((variable): variable is [string, string] => variable[1] !== undefined);
   const again = home.withVariables(Object.fromEntries(set)).startPi("--session", file);
-  assert.ok(joinAs !== undefined);
-  assert.match(await again.call(JOIN, { name: joinAs }), /^{"joined":"ben"[,}]/);
+  assert.ok(join !== undefined);
+  assert.match(await again.call(JOIN, join), /^{"joined":"ben"[,}]/);
 
   const anna = await home.withVariables({ ESTAFETTE_NETWORK: "team" }).member("anna");
   const dave = await local.member("dave");
   await anna.hears("ben");
   assert.ok(!(await dave.here()).includes("ben"));
+  await again.serverEndedBy(() => again.begin("/reload-now"));
+  assert.match(await commandOf(await again.server()), new RegExp(`${STARTED_WITH_THE_KEEPER} --name ben --card ${card}$`));
 });
 
 test("ben of `team`, who has joined in `local` and then as carol by a cut `join` of a new server, is told no more of where he was", async (t) => {
