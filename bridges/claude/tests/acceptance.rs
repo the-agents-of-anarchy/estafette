@@ -9981,7 +9981,7 @@ fn the_server_says_as_whom_4a_a_member_that_came_by_an_invitation_beside_its_net
 fn the_server_says_as_whom_4a_without_a_keeper_ben_is_himself_by_his_own_invitation_and_nobody_by_another()
  {
     let ben_of_local_is_led_to_lab = one_line(&[
-        "This conversation was `ben` in the network `local`, and the shell of this Claude Code now holds an `ESTAFETTE_INVITATION` that this conversation did not last join by, in whose network `ben` may be another member; call `join` or `send` here only if the user wants you to be that one; else ask the user to start Claude Code with `ESTAFETTE_NETWORK` set to `local` and without `ESTAFETTE_INVITATION`; after a `join` here this conversation stays in the network it joins.",
+        "This conversation was `ben` in the network `local`, and the shell of this Claude Code now holds an `ESTAFETTE_INVITATION` that may lead to another network, where `ben` may be another member; call `join` or `send` here only if the user wants you to be that one; else ask the user to start Claude Code with `ESTAFETTE_NETWORK` set to `local` and without `ESTAFETTE_INVITATION`; after a `join` here this conversation stays in the network it joins.",
     ]);
     for (joined_in, told, answered) in [
         (NETWORK, "", ("you", BENS_NAME)),

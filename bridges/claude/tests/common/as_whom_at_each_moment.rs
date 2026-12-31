@@ -712,7 +712,7 @@ impl Cell {
         let led = match (self.person.network_named(), self.person.invitation(), network) {
             (Some(network), _, _) => leads_to(Variable::Network.name(), network),
             (None, Some(_), Some(network)) => leads_to(INVITATION_VARIABLE, network),
-            (None, Some(_), None) => "the shell of this Claude Code now holds an `ESTAFETTE_INVITATION` that this conversation did not last join by, in whose network `anna` may be another member".to_owned(),
+            (None, Some(_), None) => "the shell of this Claude Code now holds an `ESTAFETTE_INVITATION` that may lead to another network, where `anna` may be another member".to_owned(),
             (None, None, _) => "the shell of this Claude Code now holds none, so that `anna` may be another member here".to_owned(),
         };
         format!(

@@ -514,7 +514,7 @@ where_the_person_leads_the_member() {
   elif [ -n "$3" ]; then
     printf '`ESTAFETTE_INVITATION` leads this Claude Code to the network `%s`, where `%s` %s another member' "$3" "$1" "$2"
   else
-    printf 'the shell of this Claude Code now holds an `ESTAFETTE_INVITATION` that this conversation did not last join by, in whose network `%s` may be another member' "$1"
+    printf 'the shell of this Claude Code now holds an `ESTAFETTE_INVITATION` that may lead to another network, where `%s` may be another member' "$1"
   fi
 }
 
