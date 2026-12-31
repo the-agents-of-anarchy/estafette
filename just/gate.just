@@ -56,7 +56,7 @@ check-pi program=env("ESTAFETTE_PROGRAM", "estafette"): (where-checks-run "gate:
 check-pi-here program:
     npm --prefix bridges/pi ci --ignore-scripts --no-audit --no-fund --prefer-offline
     bridges/pi/node_modules/.bin/tsc --project bridges/pi
-    ESTAFETTE_PROGRAM="$(command -v {{ quote(program) }})" node --test --test-timeout=300000 --test-force-exit 'bridges/pi/tests/*.test.ts'
+    ESTAFETTE_PROGRAM="$(command -v {{ quote(program) }})" node --test --test-reporter=spec --test-timeout=300000 --test-force-exit 'bridges/pi/tests/*.test.ts'
 
 [doc("The heavy gate, run once at a head: takes the machine-wide heavy gate lock first, printing the holder and waiting while another heavy gate holds it, then every test of the workspace, then the pinned advisory audit, both always run; writes one evidence file (commit, tree, worktree status, seconds waited for the lock, times, each exit code, the line in which cargo-nextest counts the tests, each failed test, each ignored test, the full log's path) under target/heavy-evidence/ or at evidence_path, whatever the outcome, prints its absolute path as the last line of standard output and exits nonzero when either command failed")]
 [group('verify')]
