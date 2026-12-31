@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { unlink, writeFile } from "node:fs/promises";
+import { readFile, unlink, writeFile } from "node:fs/promises";
 import { test, type TestContext } from "node:test";
 
 import { askWhose } from "../inbox.ts";
 import type { Machine } from "../machine.ts";
-import { within } from "./bounded.ts";
+import { run, within } from "./bounded.ts";
 import { BEFORE_THE_DIGITS } from "./key-text.ts";
 import { Scene, type StandInServer } from "./scene.ts";
 import { EVENT_WITHIN_MS, StandInPi } from "./stand-in-pi.ts";
@@ -156,6 +156,32 @@ for (const [what, variables, act, network] of [
     await scene.pi.type("estafette");
 
     assert.equal(scene.pi.notices.at(-1)!.text.split("\n").at(-1), `network: ${network}`);
+  });
+}
+
+/** A keeper whose doctor writes down the network that it looks at and tells nothing, so that a person is told the command. */
+const KEEPER_WRITES_DOWN_ITS_NETWORK = 'echo "${ESTAFETTE_NETWORK-none}" >> "$0.looked"';
+
+/** Types a command in the person's shell, where the installed programs are found. */
+async function typed(command: string, { home, machine }: Scene): Promise<void> {
+  const env = { ...machine.environment, PATH: `${home}/.local/bin:${machine.environment["PATH"]}` };
+  await run(EVENT_WITHIN_MS, "the typed command is over", ["/bin/sh", "-c", command], { env });
+}
+
+for (const [where, variables, network] of [
+  ["the extension handed the doctor the session's network", {}, "team"],
+  ["the person's shell names a network", { ESTAFETTE_NETWORK: "local" }, "local"],
+] as const) {
+  test(`the command of the keeper's doctor that a person is told looks at the network that /estafette looked at, where ${where}`, async (t) => {
+    const scene = await benOfTeam(t);
+    await scene.keeperDoes(KEEPER_WRITES_DOWN_ITS_NETWORK);
+    await takeUpWith(scene, variables);
+    await scene.pi.type("estafette");
+    const command = /`([^`]*estafette-keeper doctor)`/.exec(scene.pi.notices.at(-1)!.text)![1]!;
+
+    await typed(command, scene);
+
+    assert.equal(await readFile(`${scene.home}/.local/bin/estafette-keeper.looked`, "utf8"), `${network}\n${network}\n`);
   });
 }
 

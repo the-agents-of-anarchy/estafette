@@ -108,7 +108,7 @@ test("what a failing doctor of the keeper printed and said is shown, and the who
 
 /** What `/estafette` says of a keeper's doctor that gave no word, or was not over in time. */
 function ofTheKeepersDoctor({ home }: Scene, ending: "told nothing" | "did not end in time"): string {
-  return `keeper: \`estafette-keeper doctor\` ${ending}, at ${home}/.local/bin/estafette-keeper`;
+  return `keeper: \`ESTAFETTE_NETWORK=local estafette-keeper doctor\` ${ending}, at ${home}/.local/bin/estafette-keeper`;
 }
 
 test("a doctor of the keeper that fails without a word is told as that, and the whole is a warning", async (t) => {

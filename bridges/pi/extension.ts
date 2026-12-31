@@ -109,11 +109,7 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string, found: Keepe
       const keepersDoctor =
         "fault" in found || found.keeper === undefined
           ? undefined
-          : askKeepersDoctor(
-              found.keeper,
-              { ...machine.environment, ...keptMember.variablesIntoTheServersNetwork() },
-              machine.giveUpAfter(KEEPERS_DOCTOR_WITHIN_MS),
-            );
+          : askKeepersDoctor(found.keeper, machine.environment, keptMember.variablesIntoTheServersNetwork(), machine.giveUpAfter(KEEPERS_DOCTOR_WITHIN_MS));
       const version = await askedVersion.then((printed) => printed.trim(), () => undefined);
       if (asked === undefined || session !== asked) return;
       const noStart = "fault" in found ? { fault: found.fault, isHandedAKey: handedKey(machine.environment) !== undefined } : undefined;

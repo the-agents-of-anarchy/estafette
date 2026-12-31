@@ -1,9 +1,11 @@
 import { LIMITS_IN_WORDS } from "./limits.ts";
 import type { Machine } from "./machine.ts";
+import { NETWORK_VARIABLE } from "./member.ts";
 import { HOW_TO_INSTALL } from "./program.ts";
 import { isServerRunning, messagesInWords, otherServerInWords, type Reaches, serverInWords } from "./reach.ts";
 import { runWithoutKey } from "./run-without-key.ts";
 
+const KEEPERS_DOCTOR = "estafette-keeper doctor";
 const NO_ANSWER_BEGAN = ". No answer began to the last: send any prompt and the model reads it.";
 const PERSONS_SERVER_HAS_THE_KEY =
   "A server that you registered yourself runs here and has the key too: where its program is older than handed keys, it can make this session another member. Have its command start a newer one, or take it out by `pi mcp remove` and the name you gave it; `/reload` must follow.";
@@ -32,15 +34,20 @@ export interface Findings {
   readonly leftOut: { readonly byLimits: number; readonly unreadable: number };
 }
 
-/** Gives what the keeper's doctor printed, where it failed what it said of that too, and a word where it said nothing or did not end. */
-export async function askKeepersDoctor(keeper: string, environment: Machine["environment"], patience: AbortSignal): Promise<Report> {
+/** Words the command of the keeper's doctor as a person types it to look at the network that the variables handed to it led it to. */
+function commandOfTheKeepersDoctor({ [NETWORK_VARIABLE]: network }: Readonly<Record<string, string>>): string {
+  return network === undefined ? KEEPERS_DOCTOR : `${NETWORK_VARIABLE}=${network} ${KEEPERS_DOCTOR}`;
+}
+
+/** Runs the keeper's doctor with the variables handed to it beside the person's, and gives what it printed, where it failed what it said of that too, and a word where it said nothing or did not end. */
+export async function askKeepersDoctor(keeper: string, environment: Machine["environment"], handed: Readonly<Record<string, string>>, patience: AbortSignal): Promise<Report> {
   try {
-    return { text: (await runWithoutKey(keeper, ["doctor"], environment, patience)).trimEnd(), allIsWell: true };
+    return { text: (await runWithoutKey(keeper, ["doctor"], { ...environment, ...handed }, patience)).trimEnd(), allIsWell: true };
   } catch (failure) {
     const { stdout = "", stderr = "" } = failure as { readonly stdout?: string; readonly stderr?: string };
     const told = `${stdout}${stderr}`.trimEnd();
     const ending = patience.aborted ? "did not end in time" : told === "" ? "told nothing" : undefined;
-    const word = ending === undefined ? "" : `keeper: \`estafette-keeper doctor\` ${ending}, at ${keeper}`;
+    const word = ending === undefined ? "" : `keeper: \`${commandOfTheKeepersDoctor(handed)}\` ${ending}, at ${keeper}`;
     return { text: [told, word].filter((part) => part !== "").join("\n"), allIsWell: false };
   }
 }
