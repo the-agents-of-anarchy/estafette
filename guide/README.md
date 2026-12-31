@@ -630,14 +630,20 @@ One host serves one network. The network's secret keeps strangers out of the net
 
 ### Take out a host that is gone for good
 
-The network's file on each machine goes on naming the host. While it does, the line `relays` of `estafette-keeper doctor` fails, as with `https://relay.example.com/ does not answer`, and every invitation you print there carries the dead host. No command takes it out. If it was your only host, set up another first. Then do this on each machine:
+The network's file on each machine goes on naming the host, and so does every invitation that you print there. If it was your only host, set up another first. Then go in this order:
 
-1. End every session of that machine, because a running one can write the host back when it ends. If another host runs there, stop it too, for the same reason.
-2. If you set up a new host and the file does not name it yet, add it with `estafette-keeper network add-host local 'estafette-host-1:...'`. On the new host's server, `journalctl -u estafette-host` shows its address line, or `docker logs estafette-host` for a container.
-3. In `~/.config/estafette/networks/local.toml`, find the dead host's domain, and delete its block: the line `[[hosts]]` above it and all that follows, up to the next `[[hosts]]` or the end of the file.
-4. Start the host that you stopped, and resume the sessions.
+1. On every machine, take the host out by its domain. No session has to end for this.
 
-Print a new invitation when you next need one, because the old ones name the dead host.
+   ```sh
+   estafette-keeper network remove-host local relay.example.com
+   ```
+
+   Where it says that this is the only host, that machine does not know the new one yet: add it with `estafette-keeper network add-host local 'estafette-host-1:...'`, and run the command again. On the new host's server, `journalctl -u estafette-host` shows its address line, or `docker logs estafette-host` for a container. Where it says that several hosts stand at the domain, as after a host whose key was made anew, it names the id of each and tells which one answers: type the id of the one that is gone in place of the domain.
+2. Print a new invitation, and put it wherever an old one is in use, as in a container's `ESTAFETTE_INVITATION`, because the old ones name the dead host.
+3. Start every session again, wherever it runs, and every other host of the network. Until then, each goes on asking for the dead host.
+4. Give back the domain and the server's address last. Whoever has them next sees who still asks for the host.
+
+The host stays out at that domain, even if it still runs, because the keeper lists it in `local.removed-hosts` beside the network's file. If it moves to another domain with its key, it comes back there by itself. To have it back at the old one, type `add-host` with its address line. A keeper of version 0.7.0 or older does not read that list, and a session beside it can write the host back, so [update](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) every machine first.
 
 A host whose setup line names the dead one goes on looking for it at every start. To end that, set up another under a new domain in its place, or start it without the line, as step 1 of [Give a host another domain](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#give-a-host-another-domain) says, with the domain it has.
 
@@ -767,6 +773,7 @@ pi also lists a skill, `transport`, for agents that work together by the `peers`
 |---|---|---|---|
 | `~/.config/estafette/networks/local.toml`, on every machine | the network's secret and hosts | join the network, see who is present, and send to everyone | copy it from another machine, or join again |
 | `~/.config/estafette/networks/local.owner.key`, **only where the network was made** | the owner's key | with the secret, certify a host that every member accepts | you can never add another host: **back it up** |
+| `~/.config/estafette/networks/local.removed-hosts`, where you [took a host out](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#take-out-a-host-that-is-gone-for-good) | the id and the address of each host that you took out | nothing; it is no secret | a host in it that still runs can come back: take it out again |
 | `~/.local/share/estafette/cards/local/anna.key`, **only where the card was made**, until you [move its member](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-a-member-to-another-machine) | the card's key, beside the card `anna.yaml` | with the secret, speak as that agent | create another card; the others see a new member: **back it up** |
 | `~/.local/share/estafette/met/local.jsonl` | whom the sessions here met, with their last cards | read those cards | nothing; it fills again |
 | `~/.local/share/estafette/infra/local.key`, **only on the host** | the host's key | with the secret, pose as this host | set the host up anew by hand, or with `prepare-host` under another domain, since it refuses one that the network names: **back it up**, or keep `~/estafette-host-relay.example.com.env` |
@@ -774,7 +781,7 @@ pi also lists a skill, `transport`, for agents that work together by the `peers`
 | `~/.local/share/estafette/infra/local.certs/`, on the host, unless it is behind a proxy | the TLS certificate and its key | pose as the domain | the host orders a new one |
 | `~/.local/share/estafette/traces/` | debug files, cut back to 128 MiB at each start | in `*.raw.jsonl`, read your real addresses | nothing |
 
-`estafette-keeper` writes the network's file, the owner's key, the cards with their keys, and whom the sessions met. A host writes its own files under `infra/`. `estafette` itself writes the debug files and, in its temporary folder, a socket for each session, an empty file that locks each key in use, and [the files sent to you](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#send-a-file).
+`estafette-keeper` writes the network's file, the owner's key, the list of the hosts you took out, the cards with their keys, and whom the sessions met. A host writes its own files under `infra/`. `estafette` itself writes the debug files and, in its temporary folder, a socket for each session, an empty file that locks each key in use, and [the files sent to you](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#send-a-file).
 
 All that 0.6.0 wrote stands where it stood, in the same form, so [going back to that version](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#go-back-to-an-older-version) stays open: it reads the same files.
 
