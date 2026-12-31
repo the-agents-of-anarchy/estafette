@@ -634,7 +634,7 @@ One host serves one network. The network's secret keeps strangers out of the net
 
 The network's file on each machine goes on naming the host, and so does every invitation that you print there. If it was your only host, set up another first. Then [update](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) every machine: a keeper of version 0.7.0 or older does not know which hosts you took out, and a session beside it can write the host back. Then go in this order:
 
-1. On every machine, take the host out by its domain. No session has to end for this.
+1. On every machine that keeps the network, take the host out by its domain. No session has to end for this. A container that was handed an invitation keeps no network; step 2 is for it.
 
    ```sh
    estafette-keeper network remove-host local relay.example.com
@@ -845,7 +845,7 @@ It prints a line for each check, with `pass` or `fail` and the reason, and exits
 | `cards-lock` | This line comes only as a `fail`: the disk that holds the cards gives no lock, as on some network drives, so no member can be made there. End the sessions, move the whole directory `~/.local/share/estafette/cards`, with the folder `local` in it, to another disk, and name its new place in `ESTAFETTE_CARDS_DIR` wherever you start your agents or this command. |
 | `lone-keys` | A key stands without its card. `estafette-keeper create` with the member's name makes the card for that key, so the member stays the same. |
 | `owner-key` | Others can read the owner's key, or it is the key of another network: the line says what to do. Or it cannot be read or used: put it back from your backup, because without it this network gets no further host. |
-| `removed-hosts` | The list of the hosts you [took out](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#take-out-a-host-that-is-gone-for-good) cannot be read, one of its lines names no host, or others can read it. Until the list can be read, no command that writes the network's file or prints an invitation works. The line says what to do. |
+| `removed-hosts` | The list of the hosts you [took out](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#take-out-a-host-that-is-gone-for-good) cannot be read, one of its lines names no host, or others can read it. Until the list can be read, no command that changes the network's file, joins the network or prints an invitation works. The line says what to do. |
 | `met-members` | Others can read whom your sessions met. The line says what to do. |
 | `others` | It cannot be seen which other networks are here. Where this line passes, it names them. |
 | `network` | No network is handed to a session here. In a container, `ESTAFETTE_INVITATION` did not arrive. Elsewhere the reason is what `join` answers, as under [Messages and what they mean](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#messages-and-what-they-mean). |
