@@ -175,17 +175,12 @@ impl LastRefusal {
     fn told(&self) -> ErrorCode {
         let refusal = RefusedJoin::from(self.lack.clone());
         match &self.started_as {
-            Some(name) => told_of_a_start(name, &refusal),
+            Some(name) => ErrorCode::NotJoinedAtStart {
+                name: name.clone(),
+                refusal,
+            },
             None => refusal.into(),
         }
-    }
-}
-
-/// What a call is told of the join at the start that was refused, the refusal ended as a sentence, since a keeper may end its own without a full stop.
-fn told_of_a_start(name: &Handle, refusal: &RefusedJoin) -> ErrorCode {
-    ErrorCode::NotJoinedAtStart {
-        name: name.clone(),
-        reason: format!("{}.", refusal.to_string().trim_end_matches('.')),
     }
 }
 
@@ -232,9 +227,10 @@ impl Standing {
             )),
             Self::JoiningAgain { name } => Some(ErrorCode::JoiningAgain { name: name.clone() }),
             Self::Refused(last) => Some(last.told()),
-            Self::NameInUseAtStart { name, in_use, .. } => {
-                Some(told_of_a_start(name, &in_use.clone().into()))
-            }
+            Self::NameInUseAtStart { name, in_use, .. } => Some(ErrorCode::NotJoinedAtStart {
+                name: name.clone(),
+                refusal: in_use.clone().into(),
+            }),
             Self::Joined | Self::Overruled | Self::Settled => None,
         }
     }
@@ -567,6 +563,14 @@ mod tests {
                     ended_by: EndedBy::AServerStartedAnew,
                 }
                 .into(),
+                KeptOut::CannotJoin {
+                    ended_by: EndedBy::AServerStartedAnew,
+                    ..
+                } => KeptOut::CannotJoin {
+                    cause: told(),
+                    ended_by: EndedBy::WhatItSaysItself,
+                }
+                .into(),
                 KeptOut::CannotJoin { .. } => {
                     KeyNotHad::KeeperFailed(KeeperFailure::of_a_late_network()).into()
                 }
@@ -592,6 +596,32 @@ mod tests {
         }
     }
 
+    /// The refusal as it goes on after the words that the session did not join: without its own on that, ended by one full stop, and with `join` offered unless a new start of the server alone ends it.
+    fn told_after_did_not_join(refusal: &RefusedJoin) -> String {
+        let refused = refusal.to_string();
+        let cause = [
+            "This session did not join: ",
+            "This session did not join its network: ",
+            "This session could not join its network. ",
+        ]
+        .into_iter()
+        .find_map(|said_again| refused.strip_prefix(said_again))
+        .unwrap_or(&refused);
+        let cause = cause.strip_suffix('.').unwrap_or(cause);
+        match refusal {
+            RefusedJoin::ForLackOf(Lack::Network(
+                KeptOut::NothingHandedOver
+                | KeptOut::KeyInvalid(_)
+                | KeptOut::NoNetwork { .. }
+                | KeptOut::CannotJoin {
+                    ended_by: EndedBy::AServerStartedAnew,
+                    ..
+                },
+            )) => format!("{cause}."),
+            _ => format!("{cause}. `join` is open to you."),
+        }
+    }
+
     /// The membership told by what a call of a tool that needs a name is answered.
     async fn told_to_a_call(standing: &StandingBeforeAJoin) -> Membership {
         let told = standing.awaited(&RuntimeClock).await;
@@ -613,13 +643,12 @@ mod tests {
             told_to_a_call(&standing).await;
             let past_a_later_one = standing.membership();
 
-            let refused = refusal.to_string();
-            let as_a_sentence = refused.strip_suffix('.').unwrap_or(&refused);
             assert_eq!(
                 first_told,
                 Membership::NotJoined {
                     not_joined: format!(
-                        "This session was started to join as anna and did not: {as_a_sentence}. `join` is open to you."
+                        "This session was started to join as anna and did not: {}",
+                        told_after_did_not_join(&refusal)
                     )
                 }
             );

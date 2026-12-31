@@ -66,10 +66,10 @@ pub enum ErrorCode {
         name: Handle,
         cause: NotHandedOver,
     },
-    /// The join under the name this server was started with was refused for the reason.
+    /// The join under the name this server was started with was refused.
     NotJoinedAtStart {
         name: Handle,
-        reason: String,
+        refusal: RefusedJoin,
     },
     /// A join was refused past the words of its call.
     JoinRefused(RefusedJoin),
@@ -307,9 +307,10 @@ impl ErrorCode {
             Self::KeeperStillFails { name, cause } => {
                 Cow::Owned(keeper_still_fails_message(name, cause))
             }
-            Self::NotJoinedAtStart { name, reason } => Cow::Owned(format!(
-                "This session was started to join as {} and did not: {reason} `join` is open to you.",
-                name.as_str()
+            Self::NotJoinedAtStart { name, refusal } => Cow::Owned(format!(
+                "This session was started to join as {} and did not: {}",
+                name.as_str(),
+                refusal.told_after_did_not_join()
             )),
             Self::JoinRefused(refusal) => Cow::Owned(refusal.to_string()),
             Self::NameUnknown => {

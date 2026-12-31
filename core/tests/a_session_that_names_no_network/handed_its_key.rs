@@ -175,10 +175,16 @@ fn is_told_at_its_join_of_a_lock_that_cannot_be_made_and_joins_in_the_same_serve
     let refused = session.call("join", &json!({"name": "anna"}));
 
     let cause = format!(
-        "This session did not join: {}. {JOIN_AGAIN_ONCE_PUT_RIGHT}",
+        "{}. {JOIN_AGAIN_ONCE_PUT_RIGHT}",
         told_of_no_lock_at(&lock_file)
     );
-    assert_eq!(refused, json!({"code": "unreachable", "message": cause}));
+    assert_eq!(
+        refused,
+        json!({
+            "code": "unreachable",
+            "message": format!("This session did not join: {cause}")
+        })
+    );
     let mut named = home.start_session_beside_the_keeper("named", &[NAME_OPTION, "anna"]);
     named.shake_hands();
     assert_eq!(

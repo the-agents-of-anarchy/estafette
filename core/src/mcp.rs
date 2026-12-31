@@ -5073,7 +5073,7 @@ cat \"$key\" && echo && exec cat > /dev/null",
         assert_eq!(answers[0]["code"], json!("not_joined"), "{answers:?}");
         let message = answers[0]["message"].as_str().unwrap();
         assert!(
-            message.starts_with("This session was started to join as amy and did not: This session did not join its network: another process holds UDP port "),
+            message.starts_with("This session was started to join as amy and did not: another process holds UDP port "),
             "{message}"
         );
         assert_eq!(answers, told_by_every_tool_that_needs_a_name(&answers[0]));
@@ -7076,7 +7076,10 @@ cat \"$key\" && echo && exec cat > /dev/null",
                     "code": "not_joined",
                     "message": format!(
                         "This session was started to join as amy and did not: {} `join` is open to you.",
-                        refused["message"].as_str().unwrap()
+                        refused["message"]
+                            .as_str()
+                            .unwrap()
+                            .trim_start_matches("This session could not join its network. ")
                     )
                 })
             );
