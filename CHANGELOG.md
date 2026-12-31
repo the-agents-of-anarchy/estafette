@@ -28,7 +28,7 @@ What breaks, and how you mend it:
 - `ESTAFETTE_NETWORK=mynet claude` chooses a network, for the plugin and for the extension for pi, whether or not it has a host.
 - `peers` with `away: true`, and with a name, still tells of members that left after your session was started again, with their last cards.
 - Where nothing shows messages in a session, `join` and `peers` tell its agent so, with `attached` as `false` and the advice to read `inbox`.
-- `estafette-bridge-claude doctor` says under which name and in which network the session has joined, or why it has not, whether the keeper is of the same version, and then what `estafette-keeper doctor` finds there. `/estafette` in pi runs that too.
+- `estafette-bridge-claude doctor` says under which name the session has joined, and in which network where its server knows a name of it, or why it has not joined, whether the keeper is of the same version, and then what `estafette-keeper doctor` finds there. `/estafette` in pi runs that too.
 
 ### Changed
 
