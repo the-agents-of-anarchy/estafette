@@ -121,7 +121,8 @@ fn doubled_key_decision_8_the_earlier_session_goes_on_telling_its_way_back_once_
     bob.server_mut().peer_within(AMY, PRESENCE_WAIT, here);
     let mut later = later_session_of(&hosted, &amy_card, &earlier);
 
-    later.server_mut().end();
+    later.server_mut().close_standard_input();
+    let later_ended = later.server_mut().wait_for_exit();
     bob.server_mut()
         .peer_within(AMY, PRESENCE_WAIT, |amy| !here(amy));
     let told = earlier.server_mut().call("peers", &json!({}));
@@ -130,6 +131,7 @@ fn doubled_key_decision_8_the_earlier_session_goes_on_telling_its_way_back_once_
     bob.server_mut().peer_within(AMY, PRESENCE_WAIT, here);
     let to_the_one_started_anew = bob.server_mut().send(AMY, "welcome back");
 
+    assert!(later_ended.success(), "{later_ended}");
     assert_eq!(told, json!({ "code": "superseded", "message": SUPERSEDED }));
     assert!(
         call_succeeded(&to_the_one_started_anew),
