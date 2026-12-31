@@ -206,24 +206,38 @@ for (const [beside, takeAway] of [
   });
 }
 
-for (const [how, onHelp, whileStarting] of [
-  ["fails at its help", `${HELP_OF_AN_OLDER_PROGRAM}; exit 2`, () => {}],
-  ["prints no help", "exit 0", () => {}],
-  ["prints its help on standard error alone", `${HELP_OF_AN_OLDER_PROGRAM} >&2`, () => {}],
-  ["does not end its help", "kill -STOP $$", (scene: Scene) => scene.runOutOfPatience()],
+/** Wants the server registered beside the keeper, as that of a program of today, and nothing told. */
+function wantServerWithTheKeeper(scene: Scene): void {
+  assert.deepEqual(serverArguments(scene), ["mcp", "--keeper", `${scene.home}/.local/bin/estafette-keeper`]);
+  assert.deepEqual(scene.pi.notices, []);
+}
+
+for (const [how, onHelp] of [
+  ["fails at its help", `${HELP_OF_AN_OLDER_PROGRAM}; exit 2`],
+  ["prints no help", "exit 0"],
+  ["prints its help on standard error alone", `${HELP_OF_AN_OLDER_PROGRAM} >&2`],
 ] as const) {
   test(`a program that ${how} is not taken for older: its server is started with the keeper, and nothing is told`, async (t) => {
     const scene = await Scene.of(t);
     await scene.estafetteDoes("exit", onHelp);
 
-    const started = scene.startSession();
-    whileStarting(scene);
-    await within(EVENT_WITHIN_MS, "the session starts", () => started);
+    await scene.startSession();
 
-    assert.deepEqual(serverArguments(scene), ["mcp", "--keeper", `${scene.home}/.local/bin/estafette-keeper`]);
-    assert.deepEqual(scene.pi.notices, []);
+    wantServerWithTheKeeper(scene);
   });
 }
+
+test("a program that does not end its help is not taken for older: its server is started with the keeper, and nothing is told", async (t) => {
+  const scene = await Scene.of(t);
+  const asked = await scene.leavesAChild("the help of estafette", "wait");
+
+  const started = scene.startSession();
+  await asked();
+  scene.runOutOfPatience();
+  await within(EVENT_WITHIN_MS, "the session starts", () => started);
+
+  wantServerWithTheKeeper(scene);
+});
 
 test("the server is registered with every tool declared and the keeper beside the program, from ~/.local/bin before PATH", async (t) => {
   const scene = await Scene.of(t);

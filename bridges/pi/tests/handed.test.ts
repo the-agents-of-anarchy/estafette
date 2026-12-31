@@ -65,24 +65,35 @@ test("a program whose help names no handed key is not started beside one, which 
   assert.deepEqual(scene.pi.notices, [told, told]);
 });
 
-for (const [how, onHelp, whileAsked] of [
-  ["fails at its help", `${DOES_AS_THE_STAND_IN}; exit 2`, () => {}],
-  ["does not end its help", `${DOES_AS_THE_STAND_IN}; kill -STOP $$`, (scene: Scene) => scene.runOutOfPatience()],
-] as const) {
-  test(`a program that ${how} is not started beside a handed key, and the person is told that its age is not known`, async (t) => {
-    const scene = await Scene.of(t, { variables: HANDED });
-    await scene.estafetteDoes(DOES_AS_THE_STAND_IN, onHelp);
+/** Wants no server beside the handed key, and the person told at the start and by /estafette that the program's age is not known. */
+async function wantToldOfAnUnknownAge({ pi }: Scene): Promise<void> {
+  await pi.type("estafette");
 
-    const started = scene.startSession();
-    whileAsked(scene);
-    await within(EVENT_WITHIN_MS, "the session starts", () => started);
-    await scene.pi.type("estafette");
-
-    const told = { text: UNKNOWN_TO_TAKE_A_KEY, level: "warning" };
-    assert.deepEqual([...scene.pi.mcpServers], []);
-    assert.deepEqual(scene.pi.notices, [told, told]);
-  });
+  const told = { text: UNKNOWN_TO_TAKE_A_KEY, level: "warning" };
+  assert.deepEqual([...pi.mcpServers], []);
+  assert.deepEqual(pi.notices, [told, told]);
 }
+
+test("a program that fails at its help is not started beside a handed key, and the person is told that its age is not known", async (t) => {
+  const scene = await Scene.of(t, { variables: HANDED });
+  await scene.estafetteDoes(DOES_AS_THE_STAND_IN, `${DOES_AS_THE_STAND_IN}; exit 2`);
+
+  await scene.startSession();
+
+  await wantToldOfAnUnknownAge(scene);
+});
+
+test("a program that does not end its help is not started beside a handed key, and the person is told that its age is not known", async (t) => {
+  const scene = await Scene.of(t, { variables: HANDED });
+  const asked = await scene.leavesAChild("the help of estafette", "wait", DOES_AS_THE_STAND_IN);
+
+  const started = scene.startSession();
+  await asked();
+  scene.runOutOfPatience();
+  await within(EVENT_WITHIN_MS, "the session starts", () => started);
+
+  await wantToldOfAnUnknownAge(scene);
+});
 
 test("beside a handed key and an older program, the messages of a server that the person registered by hand are shown", async (t) => {
   const scene = await sceneOfAnOlderProgram(t);

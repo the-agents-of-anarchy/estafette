@@ -340,8 +340,8 @@ export class Scene {
     return this.leavesAChild("ps", "wait; exit 1");
   }
 
-  /** Has a program of the machine leave a child that keeps its output open and then go on as a shell script says, and gives the wait for the process id of the program. */
-  async leavesAChild(program: "ps" | "estafette" | "estafette-keeper", then: string): Promise<() => Promise<number>> {
+  /** Has a program of the machine, or estafette asked for help alone, do what a shell script says, leave a child that keeps its output open and then go on as another says, and gives the wait for the process id of the program. */
+  async leavesAChild(program: "ps" | "estafette" | "the help of estafette" | "estafette-keeper", then: string, before = ":"): Promise<() => Promise<number>> {
     const directory = await mkdtemp("/tmp/estafette-pi-");
     this.#endings.push({ of: directory, end: () => rm(directory, { recursive: true }) });
     const answer = `${directory}/answer`;
@@ -357,8 +357,13 @@ export class Scene {
         assert.deepEqual(await failuresOfEndings(EVENT_WITHIN_MS, left), []);
       },
     });
-    const script = `cat "${answer}" & echo "$$ $!" > "${directory}/pids"; ${then}`;
-    const has = { ps: () => this.psDoes(script), estafette: () => this.estafetteDoes(script), "estafette-keeper": () => this.keeperDoes(script) };
+    const script = `${before}; cat "${answer}" & echo "$$ $!" > "${directory}/pids"; ${then}`;
+    const has = {
+      ps: () => this.psDoes(script),
+      estafette: () => this.estafetteDoes(script),
+      "the help of estafette": () => this.estafetteDoes(DOES_AS_THE_STAND_IN, script),
+      "estafette-keeper": () => this.keeperDoes(script),
+    };
     await has[program]();
     return async () => (await until(EVENT_WITHIN_MS, `the extension runs \`${program}\``, pids))[0]!;
   }
