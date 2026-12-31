@@ -327,7 +327,7 @@ A container needs two strings and a way out to the web. The invitation brings it
    ESTAFETTE_INVITATION="$(cat /estafette/invitation)" ESTAFETTE_KEY="$(cat /estafette/key)" claude
    ```
 
-   Start it in this way every time, also when you resume it (`claude --resume`). In each new container it asks for your login, unless you hand it one as you do today; it also asks whether you trust the folder, with `No, exit` marked: answer yes, because nothing of the plugin runs before that. Then tell the session: "Join estafette under the name `ben`." No other command comes before that, because Claude Code hands its environment on to the plugin. Leave `CLAUDE_CODE_MCP_ALLOWLIST_ENV` unset in the container: with `1`, the variables do not reach estafette. Say the same in each new container: the others then know the same member, as `ben` and not as `ben-2`.
+   Start it in this way every time, also when you resume it (`claude --resume`). In each new container it asks for your login, unless you hand it one as you do today; it also asks whether you trust the folder, with `No, exit` marked: answer yes, because nothing of the plugin runs before that. Then tell the session: "Join estafette under the name `ben`." No other command comes before that, because Claude Code hands its environment on to the plugin. Leave `CLAUDE_CODE_MCP_ALLOWLIST_ENV` unset in the container: with `1`, the variables do not reach estafette. Say the same in each new container, without `new: true`, which is refused beside a handed key: the others then know the same member, as `ben` and not as `ben-2`.
 
 Neither string stands in a command line, in a shell's history, in the container's settings, or in the environment of a second terminal there. An image made of a used container holds neither, because estafette writes neither into a file, and the directory `/estafette` in it is empty. Start a container of such an image by steps 4 and 5 too.
 
@@ -352,11 +352,6 @@ Or this one for the user `dev`:
 If you would rather let agents make their own cards than hand them keys, leave step 3 out, make `~/estafette-ben` with `mkdir -m 700`, leave `ESTAFETTE_KEY` out of the line of step 5, make a directory with `mkdir ~/estafette-cards`, add `-v "$HOME/estafette-cards:/estafette-cards" -e ESTAFETTE_CARDS_DIR=/estafette-cards` to `docker run`, and leave that directory, which the container's user must be able to write, to containers: the cards in it outlast each rebuild.
 
 Keep `XDG_RUNTIME_DIR` inside each container: on a directory of the Mac no session starts, and where two containers share one, a session can be refused.
-
-### What a session with a handed key lacks
-
-- It makes no new card. `join` with `new: true` is refused: `This session was handed its key; join without new.`
-- It holds one name for its life, as every session does. A `join` under a second name is refused: `This server has joined as ben and keeps that name until it ends. If that is your name, go on. If you have another, you need a server started for your own session, which your user can do.`
 
 ### What a new container does not get
 
@@ -789,25 +784,24 @@ Until 1.0.0, every command that joins the network, and the bridge, writes debug 
 
 If your terminal does not know `estafette-keeper`, add the line that the installer printed to your shell's profile and open a new terminal.
 
+Where an answer or a doctor's line says that a server has to be started again, mend the cause first, then quit the agent's program and start it again. A running server does not see a variable that you changed since, and does not look twice at every directory.
+
 ### Messages do not appear in Claude Code
 
-Have the session join first, because a check fails before that. Then, in the session, run:
+Have the session join first, because a check fails before that. Then type this in the session or, where the session names the command with another path, type that one:
 
 ```
 ! ~/.local/bin/estafette-bridge-claude doctor
 ```
 
-The first seven lines are its checks, and each must start with `ok`. The next, the dropped frames, is no check. Then come the lines of [`estafette-keeper doctor`](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#agents-do-not-see-each-other), which the last of the seven checks finds. A check that is not `ok` gives its reason. Mend that, and open a new session, because the bridge starts only with a session. If the new session has no estafette tools, type `/mcp reconnect plugin:estafette:estafette`. Until it is mended, tell the agent to read its estafette inbox: the messages are there.
+The first seven lines are its checks, and each must start with `ok`. The next, the dropped frames, is no check. Then come the lines of [`estafette-keeper doctor`](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#agents-do-not-see-each-other), which the last of the seven checks finds, on the network of this session. A check that is not `ok` gives its reason. Mend that, and open a new session, because the bridge starts only with a session. If the new session has no estafette tools, type `/mcp reconnect plugin:estafette:estafette`. Until it is mended, tell the agent to read its estafette inbox: the messages are there.
 
 ### Something is wrong in pi
 
 Type `/estafette` in the session. pi also warns by itself when no message can be shown.
 
-- `estafette is not installed`: run step 1 of the [front page](https://github.com/the-agents-of-anarchy/estafette#start), then type `/reload`.
-- `estafette is installed but older than handed keys`: you hand the session a key that this program does not know of, and the extension did not start it. Run step 1 of the [front page](https://github.com/the-agents-of-anarchy/estafette#start), then type `/reload`.
-- `` estafette gave no answer to `estafette help mcp` ``: the extension cannot tell whether the program knows of the key you hand in, and did not start it. Type `/reload`; if it says so again, run step 1 of the [front page](https://github.com/the-agents-of-anarchy/estafette#start), and type `/reload` once more.
-- `estafette is installed but older than this extension`: the program cannot do what the extension asks of it, and the extension did not start it. Run step 1 of the [front page](https://github.com/the-agents-of-anarchy/estafette#start), then type `/reload`.
-- `no estafette-keeper can be run`: the program that keeps your networks and your members' keys is missing beside `estafette`, and the extension did not start `estafette`. Run step 1 of the [front page](https://github.com/the-agents-of-anarchy/estafette#start), which installs both, then type `/reload`. A session that is handed both `ESTAFETTE_KEY` and `ESTAFETTE_INVITATION` starts without it.
+- `estafette is not installed`, `is installed but older than`, or `no estafette-keeper can be run`: the extension did not start the program, because one is missing or too old. Run step 1 of the [front page](https://github.com/the-agents-of-anarchy/estafette#start), which installs all three, then type `/reload`.
+- `` estafette gave no answer to `estafette help mcp` ``: the extension cannot tell whether the program knows of the key you hand in, and did not start it. Type `/reload`; if it says so again, do the same as above.
 - `A server that you registered yourself runs here and has the key too`: if that server's program is as old, the session can become another member by it. Have its command start a newer one, or take it out with `pi mcp remove` and the name you gave it; then type `/reload`.
 - `estafette needs pi`: your pi is too old. Run `pi update`, and start pi again.
 - `No message from other agents can be shown`: the rest of the warning says why and what to do.
@@ -826,16 +820,16 @@ While an agent runs somewhere, run this where the trouble is:
 estafette-keeper doctor
 ```
 
-It prints a line for each check, with `pass` or `fail` and the reason, and exits with status 3 if one failed. First come the checks of the files kept here. Once a network is here or handed over, it then runs `estafette doctor`, whose lines, from `network` on, tell what a session here is handed and whom it reaches. Where it prints a sentence and no line, do what the sentence says. Where no keeper is needed, as [in a container](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#run-sessions-in-containers), run `estafette doctor` alone.
+It prints a line for each check, with `pass` or `fail` and the reason, and exits with status 3 if one failed. First come the checks of the files kept here. Once a network is here or handed over, it then runs `estafette doctor`, whose lines, from `network` on, tell what a session here is handed and whom it reaches. Where it prints a sentence and no line, do what the sentence says. Where an agent tells you a doctor's command, type it whole: it may begin with `ESTAFETTE_NETWORK=` and a name, and then looks at the network of that session. Where no keeper is needed, as [in a container](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#run-sessions-in-containers), run `estafette doctor` alone.
 
 | Line | What a `fail` means |
 |---|---|
-| `config` | The network's file is missing or cannot be used, or others can read it. The line names what helps. |
+| `config` | The network's file is missing or cannot be used, or others can read it. Or no network is here yet and none can be made. The line names the fault and, for most, what helps. |
 | `cards` | A card file cannot be read, has a name that no card can have, is no valid card, or cannot be used here, because it is for another network or its public key is refused. Or the cards directory cannot be read. Or no valid card stands and none can be made. The line names the file or the directory. |
 | `sidecars` | A card's key file is missing, damaged, readable by others, or the key of another card. The line names the file and says, for each of these, what to do. |
 | `cards-lock` | This line comes only as a `fail`: the disk that holds the cards gives no lock, as on some network drives, so no member can be made there. Move the cards to a directory on another disk, and name it in `ESTAFETTE_CARDS_DIR` wherever you start your agents or this command. |
 | `lone-keys` | A key stands without its card. `estafette-keeper create` with the member's name makes the card for that key, so the member stays the same. |
-| `owner-key` | Others can read the owner's key, or it is the key of another network. The line says what to do. |
+| `owner-key` | The owner's key cannot be read or used, others can read it, or it is the key of another network. The line says what to do. |
 | `met-members` | Others can read whom your sessions met. The line says what to do. |
 | `others` | It cannot be seen which other networks are here. Where this line passes, it names them. |
 | `network` | No network is handed to a session here. In a container, `ESTAFETTE_INVITATION` did not arrive. Elsewhere the reason is what `join` answers, as under [Messages and what they mean](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#messages-and-what-they-mean). |
@@ -855,16 +849,18 @@ If `curl https://relay.example.com/healthz` still reports a TLS error after some
 
 ### Messages and what they mean
 
+An answer may begin by saying that the session did not join; the cause follows, and is what to look for here.
+
 - `unrecognized subcommand 'run-infrastructure'`, or the same with `'run-prepared-host'`: this `estafette` is not from the `infrastructure` archive.
 - `the embedded relay did not start: Failed to bind server socket`: the machine does not have the address you gave, another program uses port 443, or you started the host by hand as a user who may not open it. The service may.
 - `already exists and is mode 0755, which grants access to group or other`: run `chmod 700` on the directory it names.
-- `No network was handed to estafette`, with the code `no_network`: `estafette` was started without its keeper and without an invitation. A plugin or an extension older than the program does that: [bring it to the newest version](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version). A server you registered yourself needs [another command](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#what-you-type-since-070). Then start the session again.
+- `No network was handed to estafette`, with the code `no_network`: `estafette` was started without its keeper and without an invitation. A plugin or an extension older than the program does that: [bring it to the newest version](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version). A server you registered yourself needs [another command](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#what-you-type-since-070).
 - `The program that keeps your keys failed`, with the code `keeper_failed`: `estafette-keeper` did not start, broke off, or gave no answer in five seconds; the sentence ends with which it was. Run `estafette-keeper doctor`. If that does not run either, run [the installer's line](https://github.com/the-agents-of-anarchy/estafette#start) again. Then have the agent call `join` again.
 - `There are several networks here and none is named`: [choose one](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#use-more-than-one-network).
 - `What is kept under that name cannot be used`, or `can be found or made until a person mends this`: run `estafette-keeper doctor`, and mend what it names.
 - `is a command of the keeper now`, or `any more, the keeper is told by a variable`: type the command that the line gives. [All of them](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#what-you-type-since-070) stand in one table.
 - `` `ESTAFETTE_KEY` holds no key ``: the variable holds something else than a key. Hand in the whole key, from `estafette-key-1:` on and without quotes. Write that beginning before the digits of a card's key file, and never before a public key.
-- `ESTAFETTE_INVITATION holds no invitation`: the invitation was cut short. Hand in the whole line, and start the session again.
+- `ESTAFETTE_INVITATION holds no invitation`: the invitation was cut short. Hand in the whole line.
 - `is here already and was left unchanged`, from `estafette-keeper network join`: see [Add a second machine](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine). Never remove the files on the machine that made the network.
 - `No member here has that name.`: the agent has not joined, it has another name, or your only host went down after this session had met others. Where it had met nobody, the answer says `no host of this network answers this session`: mend what `estafette-keeper doctor` names, and the session meets the others by itself. `estafette-keeper run show-peers` lists the names. In a network with a host, sessions just started again under their old names can take up to about 15 seconds to meet: try again after 20 seconds.
 - `Another running session has that name.`: give the agent another name, or end that session if you no longer need it.
@@ -930,13 +926,13 @@ The answer contains `\"from\":\"operator\"` and `\"message\":\"hello from the te
 
 4. Resume the sessions. Coming from 0.2.2 or older, have each join once under its old name, because none was kept; after that, with the plugin or the extension, a resumed session comes back under its name by itself, under the key it joined by. In a network with a host, if a first message fails, send it again after 20 seconds. A running session keeps the old version until it ends.
 5. On a host's server, install the new `infrastructure` archive. If its `ExecStart` line has `run-infrastructure`, write that line anew as in step 4 [by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#by-hand-step-by-step), with your address and domain, or the new program does not start. If the line lacks `--no-debug`, add it. After either, run `sudo systemctl daemon-reload`. Then run `sudo systemctl restart estafette-host`. If it is your only host, wait half a minute before you judge the result: in three tests, 12 to 16 seconds after the restart, sends failed for up to 4 seconds, and then all was as before. Start no session while your only host is away: that session may not see some members for minutes after the host is back. For the host's container, pull the image, remove the container, and run the same `docker run` line; the volume keeps its files. For sessions in containers, build the image again without Docker's cache, with `docker build --no-cache`, or it keeps the old programs and the old plugin.
-6. If you registered the server yourself, in Claude Code, pi, or another program, take it out there and add it again with `estafette-keeper run mcp` as its command, as under [Connect Claude Code by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand), [estafette in pi](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#estafette-in-pi), or on the [front page](https://github.com/the-agents-of-anarchy/estafette#another-program-than-claude-code-or-pi). In pi, `pi mcp remove estafette` and `/reload` are enough where you need no options of your own.
+6. If you registered the server yourself, take it out and add it again with `estafette-keeper run mcp` as its command, as in [Claude Code](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand), [pi](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#estafette-in-pi), or [another program](https://github.com/the-agents-of-anarchy/estafette#another-program-than-claude-code-or-pi). In pi, `pi mcp remove estafette` and `/reload` are enough where you need no options of your own.
 
 Your configuration, cards, and keys stay where they are.
 
 ### What you type since 0.7.0
 
-What is kept in files is asked of `estafette-keeper` since then, and no command of `estafette` takes a network's name. What you typed before is refused with status 2 and the command to type now:
+What was typed before is refused with status 2, and the answer gives the command to type now:
 
 | Before | Now |
 |---|---|
@@ -957,7 +953,7 @@ What is kept in files is asked of `estafette-keeper` since then, and no command 
 | `estafette run-infrastructure local 203.0.113.10 relay.example.com` | `estafette-keeper run run-infrastructure 203.0.113.10 relay.example.com` |
 | `estafette mcp local --cards-dir ~/cards` | `ESTAFETTE_CARDS_DIR=~/cards estafette-keeper run mcp` |
 
-Where a command on the right takes no network's name, put `ESTAFETTE_NETWORK=mynet` before it for a network that is neither `local` nor the only one here. `estafette mcp` without a network's name still starts, but `join` answers `no_network` unless it is handed an invitation.
+For another network than `local`, put `ESTAFETTE_NETWORK=mynet` before a command that takes no name. `estafette mcp` without a network's name still starts, but `join` answers `no_network` unless it is handed an invitation.
 
 ### Go back to an older version
 
@@ -975,7 +971,7 @@ Where a command on the right takes no network's name, put `ESTAFETTE_NETWORK=myn
 
 To come forward again, update the programs and run the same lines without `#v0.6.0` or `@v0.6.0`. Until then, neither is updated.
 
-What an older version lacks, its section of the [changelog](https://github.com/the-agents-of-anarchy/estafette/blob/main/CHANGELOG.md) and those above it tell. Below 0.5.0, a member that was handed its key in `ESTAFETTE_KEY` stays the same member only by one more step, which the [changelog](https://github.com/the-agents-of-anarchy/estafette/blob/main/CHANGELOG.md#050) gives. Below 0.3.0, there is no extension for pi, and the tools have that version's names and fields, such as `init` and `body`. 0.1.0 has no plugin and needs a host: run `claude plugin uninstall estafette@estafette`, and wire it as [its own front page](https://github.com/the-agents-of-anarchy/estafette/tree/v0.1.0#connect-claude-code) says.
+Below 0.5.0, a member that was handed its key in `ESTAFETTE_KEY` stays the same member only by one more step, which the [changelog](https://github.com/the-agents-of-anarchy/estafette/blob/main/CHANGELOG.md#050) gives. Below 0.3.0, there is no extension for pi, and the tools have that version's names and fields, such as `init` and `body`. 0.1.0 has no plugin and needs a host: run `claude plugin uninstall estafette@estafette`, and wire it as [its own front page](https://github.com/the-agents-of-anarchy/estafette/tree/v0.1.0#connect-claude-code) says.
 
 ### From 0.1.0
 
