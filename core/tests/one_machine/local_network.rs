@@ -26,7 +26,7 @@ use crate::mcp_server::{PRESENCE_WAIT, here};
 use crate::member::Member;
 use crate::payload_placeholders::UNSET_MAC;
 use crate::real_keeper::real_keeper;
-use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, wait_with_output_within};
+use crate::scratch_machine::bounded_command::COMMAND_ENDS_WITHIN;
 use crate::scratch_machine::network_in_file::network_in_file;
 #[cfg(feature = "relay")]
 use crate::scratch_machine::printed_by;
@@ -70,20 +70,22 @@ impl ScratchMachine {
 impl LocalNetwork {
     /// What keeps a session of the arguments and given the name of amy out, as it tells the person at its start in the first line of its standard error, its standard input held open until then.
     pub fn told_at_a_start_as_amy(&self, arguments: &[&str]) -> String {
-        let mut session = self
-            .machine()
-            .member_command(0)
-            .args(["mcp", "--no-debug", "--name", AMY])
-            .args(arguments)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let told = first_lines_within(session.stderr.take().unwrap(), 1, COMMAND_ENDS_WITHIN);
-        drop(session.stdin.take());
-        let ended = wait_with_output_within(session, COMMAND_ENDS_WITHIN).unwrap();
-        assert!(ended.status.success(), "{ended:?}");
+        let machine = self.machine();
+        let mut session = machine.spawn_owned(
+            machine
+                .member_command(0)
+                .args(["mcp", "--no-debug", "--name", AMY])
+                .args(arguments)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped()),
+            "session-that-starts-as-amy",
+        );
+        let said = session.child_mut().standard_error.take().unwrap();
+        let told = first_lines_within(said, 1, COMMAND_ENDS_WITHIN);
+        session.close_standard_input();
+        let exit = session.exit_within(COMMAND_ENDS_WITHIN);
+        assert!(exit.success(), "{exit}");
         let told = told.unwrap().concat();
         told.trim_end()
             .strip_prefix("did not join as amy at the start: ")

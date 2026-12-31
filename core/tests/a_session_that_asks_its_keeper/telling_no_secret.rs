@@ -184,16 +184,18 @@ fn tells_the_operators_key_and_the_networks_secret_in_nothing_that_a_command_bes
         .with_key(&key)
         .with_network(&network)
         .with_keeper_doing("key", GIVES_THE_KEY_WRITTEN_THERE);
-    let sending = home
-        .command(
+    let sending = StartedProgram::spawned(
+        home.command(
             Path::new(ESTAFETTE),
             &["test-send", KEEPER_OPTION, STAND_IN, "ben", "hello"],
         )
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(std::process::Stdio::piped()),
+        "test-send",
+        &home.root.programs,
+    )
+    .unwrap();
     found_in_time("test-send that has its key", || {
         (home.times_asked("members") > 0).then_some(())
     });
@@ -203,8 +205,7 @@ fn tells_the_operators_key_and_the_networks_secret_in_nothing_that_a_command_bes
         "the running test-send is not listed"
     );
     let mut told = vec![listed];
-    let sent =
-        crate::bounded_command::wait_with_output_within(sending, COMMAND_ENDS_WITHIN).unwrap();
+    let sent = output_of_a_started_program(sending, COMMAND_ENDS_WITHIN).unwrap();
     assert_tells(
         &sent,
         "No present member has that name, so nothing was sent.",

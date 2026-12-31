@@ -154,7 +154,7 @@ fn are_run_on_the_streams_of_the_keeper_with_every_word_as_it_was_typed_and_end_
     fs::write(&handed, "handed on").unwrap();
 
     for command in COMMANDS_THAT_TAKE_A_KEEPER.split(", ") {
-        let running = home
+        let ended = home
             .command(
                 &programs.keeper,
                 &["run", command, "ben", "two words", "--help", "--", "-x"],
@@ -162,9 +162,9 @@ fn are_run_on_the_streams_of_the_keeper_with_every_word_as_it_was_typed_and_end_
             .stdin(File::open(&handed).unwrap())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()
+            .ended_within(COMMAND_ENDS_WITHIN)
             .unwrap();
-        let told = Told::by(&wait_with_output_within(running, COMMAND_ENDS_WITHIN).unwrap());
+        let told = Told::by(&ended);
 
         assert_eq!(
             told,
@@ -193,14 +193,13 @@ fn told_after_a_signal(tag: &str, arguments: &[&str], signal: Signal) -> (Option
         )
         .unwrap();
     }
-    let mut running = home
-        .command(&programs.keeper, arguments)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut output = BufReader::new(running.stdout.take().unwrap());
+    let mut running = home.started_as_the_keeper(
+        home.command(&programs.keeper, arguments)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null()),
+    );
+    let mut output = BufReader::new(running.standard_output.take().unwrap());
     let (told, telling) = mpsc::channel();
     let reading = std::thread::spawn(move || {
         let mut line = String::new();
@@ -210,8 +209,10 @@ fn told_after_a_signal(tag: &str, arguments: &[&str], signal: Signal) -> (Option
     });
     while telling.recv_timeout(ANSWERS_WITHIN).unwrap() != "started\n" {}
 
-    kill(Pid::from_raw(i32::try_from(running.id()).unwrap()), signal).unwrap();
-    let ended = wait_with_output_within(running, COMMAND_ENDS_WITHIN).unwrap();
+    running.asked_to_end_by(|process_id, _input| {
+        kill(Pid::from_raw(i32::try_from(process_id).unwrap()), signal).unwrap();
+    });
+    let ended = output_of_a_started_program(running, COMMAND_ENDS_WITHIN).unwrap();
     reading.join().unwrap();
     (ended.status.code(), telling.iter().collect())
 }

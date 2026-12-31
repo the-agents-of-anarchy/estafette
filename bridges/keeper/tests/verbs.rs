@@ -32,6 +32,9 @@ mod name_in_use;
 #[path = "../../../core/tests/common/network_in_file.rs"]
 mod network_in_file;
 #[cfg(test)]
+#[path = "../../../core/tests/common/output_of_a_started_program.rs"]
+mod output_of_a_started_program;
+#[cfg(test)]
 #[path = "../../../core/tests/common/printed_core_limit.rs"]
 mod printed_core_limit;
 #[cfg(test)]
@@ -46,6 +49,9 @@ mod runtime_directory;
 #[cfg(test)]
 #[path = "../../../core/tests/common/started_program.rs"]
 mod started_program;
+#[cfg(test)]
+#[path = "../../../core/tests/common/still_runs.rs"]
+mod still_runs;
 #[cfg(test)]
 #[path = "../../../core/tests/common/this_process_directory.rs"]
 mod this_process_directory;
@@ -62,16 +68,16 @@ mod the_keeper {
     mod commands_run_by_it;
 
     use std::fs::{self, DirBuilder, File, Permissions};
-    use std::io::{self, BufRead, BufReader, Read, Write};
+    use std::io::{self, BufRead, BufReader, PipeReader, Read, Write};
     use std::ops::RangeInclusive;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
-    use std::process::{Child, ChildStdout, Command, Output, Stdio};
+    use std::process::{ChildStdout, Command, Output, Stdio};
     use std::sync::mpsc;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-    use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
+    use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
     use super::close_standard_input::close_standard_input;
     use super::directory_modes::UNWRITABLE_DIRECTORY_MODE;
     use super::files_of_a_home::{CARDS_OF_LOCAL_FROM_HOME, NETWORKS_FROM_HOME};
@@ -82,7 +88,9 @@ mod the_keeper {
     };
     use super::mcp_session::Session;
     use super::name_in_use::NAME_IN_USE;
+    use super::output_of_a_started_program::output_of_a_started_program;
     use super::started_program::StartedProgram;
+    use super::still_runs::still_runs;
     use super::words::{NAME_RULE, no_network_here, several_networks};
     use super::words_near_a_secret::{NOT_SHOWN, WORDS_NEAR_A_SECRET};
     use estafette::argument_shown::{may_hold_a_secret, shown_in_a_refusal};
@@ -150,19 +158,24 @@ mod the_keeper {
         fn keepers_together(&self, arguments: &[&str]) -> [Output; KEEPERS_TOGETHER] {
             [(); KEEPERS_TOGETHER]
                 .map(|()| {
-                    self.command(Path::new(KEEPER), arguments)
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::piped())
-                        .stderr(Stdio::piped())
-                        .spawn()
-                        .unwrap()
+                    self.started_as_the_keeper(
+                        self.command(Path::new(KEEPER), arguments)
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::piped())
+                            .stderr(Stdio::piped()),
+                    )
                 })
-                .map(|keeper| wait_with_output_within(keeper, COMMAND_ENDS_WITHIN).unwrap())
+                .map(|keeper| output_of_a_started_program(keeper, COMMAND_ENDS_WITHIN).unwrap())
         }
 
         /// The keeper started on the arguments, its three streams in this test's hands.
-        fn started_keeper(&self, arguments: &[&str]) -> Child {
-            self.keeper_on_three_streams(arguments).spawn().unwrap()
+        fn started_keeper(&self, arguments: &[&str]) -> StartedProgram {
+            self.started_as_the_keeper(&mut self.keeper_on_three_streams(arguments))
+        }
+
+        /// The command, which runs a keeper, started in this home.
+        fn started_as_the_keeper(&self, keeper: &mut Command) -> StartedProgram {
+            StartedProgram::spawned(keeper, "the keeper", &self.root.programs).unwrap()
         }
 
         /// The keeper with the arguments, not yet started, its three streams to be in this test's hands.
@@ -175,22 +188,26 @@ mod the_keeper {
             keeper
         }
 
-        /// The keeper started on the verb, which has been handed the text whole unless it ended before it read that.
-        fn keeper_handed(&self, verb: &str, text: &[u8]) -> Child {
-            let mut keeper = self.started_keeper(&[verb]);
-            drop(keeper.stdin.take().unwrap().write_all(text));
-            keeper
+        /// The keeper started on the verb, which is handed the text whole.
+        fn keeper_handed(&self, verb: &str, text: &[u8]) -> StartedProgram {
+            self.started_as_the_keeper(
+                self.keeper_on_three_streams(&[verb])
+                    .stdin(pipe_that_hands(text)),
+            )
         }
 
         /// The keeper started to keep the text of a network.
-        fn keeping_keeper(&self, text: &[u8]) -> Child {
+        fn keeping_keeper(&self, text: &[u8]) -> StartedProgram {
             self.keeper_handed("keep-network", text)
         }
 
         /// The output of the keeper that was handed the lines of cards to keep.
         fn keep_cards(&self, lines: &[u8]) -> Output {
-            wait_with_output_within(self.keeper_handed("keep-cards", lines), COMMAND_ENDS_WITHIN)
-                .unwrap()
+            output_of_a_started_program(
+                self.keeper_handed("keep-cards", lines),
+                COMMAND_ENDS_WITHIN,
+            )
+            .unwrap()
         }
 
         /// The lines of the cards kept, each of which could be read.
@@ -200,19 +217,17 @@ mod the_keeper {
 
         /// The output of the keeper that was handed the text to keep.
         fn keep_network(&self, text: &[u8]) -> Output {
-            wait_with_output_within(self.keeping_keeper(text), COMMAND_ENDS_WITHIN).unwrap()
+            output_of_a_started_program(self.keeping_keeper(text), COMMAND_ENDS_WITHIN).unwrap()
         }
 
         /// The output of the keeper whose standard input is a directory, which nobody can read as a text.
         fn keeper_with_an_unreadable_input(&self, arguments: &[&str]) -> Output {
-            let keeper = self
-                .command(Path::new(KEEPER), arguments)
+            self.command(Path::new(KEEPER), arguments)
                 .stdin(File::open(&self.root).unwrap())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            wait_with_output_within(keeper, COMMAND_ENDS_WITHIN).unwrap()
+                .ended_within(COMMAND_ENDS_WITHIN)
+                .unwrap()
         }
 
         /// The lock that a keeper takes on the directory where it writes, held by this test, which makes the directory where it is missing.
@@ -322,6 +337,14 @@ mod the_keeper {
         }
     }
 
+    /// A pipe at which the text is read whole and then nothing more, so that programs given one each are handed theirs at the same moment.
+    fn pipe_that_hands(text: &[u8]) -> PipeReader {
+        let (handed, mut handing) = io::pipe().unwrap();
+        let text = text.to_vec();
+        std::thread::spawn(move || drop(handing.write_all(&text)));
+        handed
+    }
+
     /// What the keeper prints of the key that the text of a key file holds.
     fn printed_key_in(key_file: &Unshown) -> Unshown {
         Unshown(format!("estafette-key-1:{}\n", key_file.0.trim_end()))
@@ -337,16 +360,9 @@ mod the_keeper {
     impl HoldingKeeper {
         /// Closes the keeper's standard input, after which it ends well and has printed nothing more.
         fn let_go(mut self) {
-            let mut told = self.keeper.standard_error.take().unwrap();
             close_standard_input(&mut self.keeper);
-            let status = self.keeper.exit_within(COMMAND_ENDS_WITHIN).unwrap();
-            let mut ended = Output {
-                status: status.unwrap(),
-                stdout: Vec::new(),
-                stderr: Vec::new(),
-            };
+            let mut ended = output_of_a_started_program(self.keeper, COMMAND_ENDS_WITHIN).unwrap();
             self.output.read_to_end(&mut ended.stdout).unwrap();
-            told.read_to_end(&mut ended.stderr).unwrap();
             assert_eq!(printed_by(&ended), Unshown(String::new()));
         }
     }
@@ -365,11 +381,11 @@ mod the_keeper {
     }
 
     /// Waits until the running keeper has the directory open, as it does while it waits for the lock on it, and fails when the keeper ends first.
-    fn wait_until_it_waits_for_the_lock(keeper: &mut Child, from_home: &str) {
+    fn wait_until_it_waits_for_the_lock(keeper: &StartedProgram, from_home: &str) {
         let asked_first = Instant::now();
         loop {
             assert!(
-                keeper.try_wait().unwrap().is_none(),
+                still_runs(keeper).unwrap(),
                 "the keeper ended while another held the lock on {from_home}"
             );
             let open = Command::new("lsof")
@@ -898,9 +914,8 @@ mod the_keeper {
             .stdin(Stdio::null())
             .stdout(unread)
             .stderr(Stdio::piped())
-            .spawn()
+            .ended_within(COMMAND_ENDS_WITHIN)
             .unwrap();
-        let output_lost = wait_with_output_within(output_lost, COMMAND_ENDS_WITHIN).unwrap();
 
         assert_eq!(
             Unshown(String::from_utf8(input_lost.stdout).unwrap()),
@@ -1158,7 +1173,7 @@ mod the_keeper {
             for ended in learned
                 .clone()
                 .map(|host| home.keeping_keeper(text_with_hosts(&network, &[host]).as_bytes()))
-                .map(|keeper| wait_with_output_within(keeper, COMMAND_ENDS_WITHIN).unwrap())
+                .map(|keeper| output_of_a_started_program(keeper, COMMAND_ENDS_WITHIN).unwrap())
             {
                 printed_by(&ended);
             }
@@ -1206,22 +1221,22 @@ mod the_keeper {
 
         let home = Home::empty("lock-of-network");
         let lock = home.held_directory(NETWORKS_FROM_HOME);
-        let mut printing = home.started_keeper(&["network"]);
-        wait_until_it_waits_for_the_lock(&mut printing, NETWORKS_FROM_HOME);
+        let printing = home.started_keeper(&["network"]);
+        wait_until_it_waits_for_the_lock(&printing, NETWORKS_FROM_HOME);
         fs::write(home.network_file("office"), &text).unwrap();
         drop(lock);
-        let printed = wait_with_output_within(printing, COMMAND_ENDS_WITHIN).unwrap();
+        let printed = output_of_a_started_program(printing, COMMAND_ENDS_WITHIN).unwrap();
         assert_eq!(printed_by(&printed), Unshown(naming("office", &text)));
         assert_eq!(home.paths_of_networks(), [home.network_file("office")]);
 
         let home = Home::empty("lock-of-keep");
         let lock = home.held_directory(NETWORKS_FROM_HOME);
-        let mut keeping = home
+        let keeping = home
             .keeping_keeper(text_with_hosts(&network, std::slice::from_ref(&handed)).as_bytes());
-        wait_until_it_waits_for_the_lock(&mut keeping, NETWORKS_FROM_HOME);
+        wait_until_it_waits_for_the_lock(&keeping, NETWORKS_FROM_HOME);
         fs::write(home.network_file("office"), &text).unwrap();
         drop(lock);
-        printed_by(&wait_with_output_within(keeping, COMMAND_ENDS_WITHIN).unwrap());
+        printed_by(&output_of_a_started_program(keeping, COMMAND_ENDS_WITHIN).unwrap());
         assert_eq!(
             home.network_text("office"),
             Unshown(text_with_hosts(&network, &[came, handed]))
@@ -1230,11 +1245,11 @@ mod the_keeper {
 
         let home = Home::empty("lock-of-named-keep");
         let lock = home.held_directory(NETWORKS_FROM_HOME);
-        let mut keeping = home.keeping_keeper(naming("local", &text).as_bytes());
-        wait_until_it_waits_for_the_lock(&mut keeping, NETWORKS_FROM_HOME);
+        let keeping = home.keeping_keeper(naming("local", &text).as_bytes());
+        wait_until_it_waits_for_the_lock(&keeping, NETWORKS_FROM_HOME);
         fs::write(home.network_file("office"), &text).unwrap();
         drop(lock);
-        let refused = wait_with_output_within(keeping, COMMAND_ENDS_WITHIN).unwrap();
+        let refused = output_of_a_started_program(keeping, COMMAND_ENDS_WITHIN).unwrap();
         assert!(refusal_of(&refused).contains("of another network than `office` here"));
         assert_eq!(home.network_text("office"), Unshown(text));
         assert_eq!(home.paths_of_networks(), [home.network_file("office")]);
@@ -1566,13 +1581,13 @@ mod the_keeper {
         let [anna, ben] = [card_line(1, 2), card_line(2, 1)];
 
         let keepers = [&anna, &ben].map(|line| {
-            let mut keeper = home.keeper_handed("keep-cards", line.as_bytes());
-            wait_until_it_waits_for_the_lock(&mut keeper, MET_FROM_HOME);
+            let keeper = home.keeper_handed("keep-cards", line.as_bytes());
+            wait_until_it_waits_for_the_lock(&keeper, MET_FROM_HOME);
             keeper
         });
         drop(lock);
         for keeper in keepers {
-            printed_by(&wait_with_output_within(keeper, COMMAND_ENDS_WITHIN).unwrap());
+            printed_by(&output_of_a_started_program(keeper, COMMAND_ENDS_WITHIN).unwrap());
         }
 
         assert_eq!(home.cards(), [anna, ben].concat());
@@ -1588,23 +1603,16 @@ mod the_keeper {
         let mut read_before = File::open(&file).unwrap();
         let many = lines_of_turns(2..=100).concat();
 
-        let mut killed = home
+        let killed = home
             .command(
                 Path::new("/bin/sh"),
                 &["-c", KEEPS_CARDS_UNTIL_KILLED_AT_ITS_FIRST_BLOCKS, KEEPER],
             )
-            .stdin(Stdio::piped())
+            .stdin(pipe_that_hands(many.as_bytes()))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()
+            .ended_within(COMMAND_ENDS_WITHIN)
             .unwrap();
-        killed
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(many.as_bytes())
-            .unwrap();
-        let killed = wait_with_output_within(killed, COMMAND_ENDS_WITHIN).unwrap();
         assert_eq!(killed.status.signal(), Some(FILE_SIZE_SIGNAL));
         assert_eq!(home.cards(), kept);
 

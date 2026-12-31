@@ -6,7 +6,6 @@ use std::process::Stdio;
 use super::handed_an_invitation::{invitation, line_of};
 use super::handed_its_key::line_on;
 use super::*;
-use crate::bounded_command::wait_with_output_within;
 use crate::no_key_handed::NO_KEY_HANDED;
 use crate::runtime_directory_without_locks::runtime_directory_without_locks_in;
 
@@ -204,15 +203,13 @@ fn neither_makes_nor_judges_the_directory_of_a_persons_networks_the_program_keep
 #[test]
 fn spec_3_9_whose_standard_input_cannot_be_read_ends_well_and_says_why() {
     let home = home_that_keeps_no_network("alone-unreadable");
-    let served = home
+    let ended = home
         .command(&["mcp", NO_DEBUG])
         .stdin(File::open(&home.root).unwrap())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .ended_within(COMMAND_ENDS_WITHIN)
         .unwrap();
-
-    let ended = wait_with_output_within(served, COMMAND_ENDS_WITHIN).unwrap();
 
     let told = String::from_utf8(ended.stderr).unwrap();
     assert!(

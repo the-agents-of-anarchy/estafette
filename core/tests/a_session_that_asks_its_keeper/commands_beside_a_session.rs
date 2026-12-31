@@ -9,7 +9,6 @@ use estafette::config::{Host as KeptHost, HostOrigin};
 use super::keeping_the_hosts::{FIRST_RELAY, SECOND_RELAY};
 use super::refused_or_failed::{NO_ANSWER_IN_TIME, never_answering};
 use super::*;
-use crate::bounded_command::wait_with_output_within;
 use crate::no_key_handed::{NO_KEY_HANDED, NO_KEY_HANDED_IN};
 
 const DOCTOR: &str = "doctor";
@@ -225,22 +224,24 @@ fn ask_for_the_members_again_at_each_look_for_them_and_for_nothing_else_again() 
 #[test]
 fn hold_the_member_that_test_send_is_for_as_long_as_it_runs() {
     let home = Home::empty("beside-held");
-    let sending = home
-        .command(
+    let sending = StartedProgram::spawned(
+        home.command(
             Path::new(ESTAFETTE),
             &beside_the_keeper(TEST_SEND, &["ben", "hello"]),
         )
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped()),
+        TEST_SEND,
+        &home.root.programs,
+    )
+    .unwrap();
     found_in_time("test-send that holds its member", || {
         (home.end_of_a_look_at("operator") == Some(HELD_BY_A_LIVING_SESSION)).then_some(())
     });
 
     let second = home.asking(TEST_SEND, &["ben", "hello"]);
-    let first = wait_with_output_within(sending, COMMAND_ENDS_WITHIN).unwrap();
+    let first = output_of_a_started_program(sending, COMMAND_ENDS_WITHIN).unwrap();
 
     assert_eq!(second.status.code(), Some(1));
     let (output, told) = told_by(&second);

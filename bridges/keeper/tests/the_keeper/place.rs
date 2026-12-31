@@ -671,20 +671,16 @@ fn keeps_the_members_met_that_two_containers_over_one_data_directory_hand_it() {
         let home = Home::empty("met-pair");
         let lines = [card_line(1, 2), card_line(2, 1)];
 
-        let mut keepers = [0, 1].map(|container| {
-            home.keeper_in_container(container, &["keep-cards"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap()
+        let keepers = [(0, &lines[0]), (1, &lines[1])].map(|(container, line)| {
+            home.started_as_the_keeper(
+                home.keeper_in_container(container, &["keep-cards"])
+                    .stdin(pipe_that_hands(line.as_bytes()))
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped()),
+            )
         });
-        for (keeper, line) in keepers.iter_mut().zip(&lines) {
-            let mut input = keeper.stdin.take().unwrap();
-            input.write_all(line.as_bytes()).unwrap();
-        }
         for keeper in keepers {
-            printed_by(&wait_with_output_within(keeper, COMMAND_ENDS_WITHIN).unwrap());
+            printed_by(&output_of_a_started_program(keeper, COMMAND_ENDS_WITHIN).unwrap());
         }
 
         assert_eq!(home.cards(), lines.concat(), "pair {pair}");
@@ -711,11 +707,10 @@ impl Home {
         let lock = self.held_directory(own);
         let before = self.files();
         let mut keeper = self.started_keeper(words);
-        let mut input = keeper.stdin.take().unwrap();
-        input.write_all(handed).unwrap();
-        drop(input);
+        keeper.write_all(handed).unwrap();
+        close_standard_input(&mut keeper);
 
-        wait_until_it_waits_for_the_lock(&mut keeper, own);
+        wait_until_it_waits_for_the_lock(&keeper, own);
         assert_eq!(
             files_changed(&before, &self.files()),
             Vec::<PathBuf>::new(),
@@ -723,7 +718,7 @@ impl Home {
         );
         drop(lock);
 
-        let ended = wait_with_output_within(keeper, COMMAND_ENDS_WITHIN).unwrap();
+        let ended = output_of_a_started_program(keeper, COMMAND_ENDS_WITHIN).unwrap();
         assert_eq!(
             ended.status.code(),
             Some(0),
@@ -845,13 +840,13 @@ fn a_first_member_waits_for_the_lock_on_the_cards_before_anything_of_its_network
         let home = Home::empty("locks-in-turn");
         let cards = home.held_directory(CARDS_OF_LOCAL_FROM_HOME);
         let mut making = home.started_keeper(&[makes_a_member, "anna"]);
-        drop(making.stdin.take());
-        wait_until_it_waits_for_the_lock(&mut making, CARDS_OF_LOCAL_FROM_HOME);
+        close_standard_input(&mut making);
+        wait_until_it_waits_for_the_lock(&making, CARDS_OF_LOCAL_FROM_HOME);
 
         assert!(!home.root.join(CONFIGURATION_FROM_HOME).exists());
 
         drop(cards);
-        printed_by(&wait_with_output_within(making, COMMAND_ENDS_WITHIN).unwrap());
+        printed_by(&output_of_a_started_program(making, COMMAND_ENDS_WITHIN).unwrap());
     }
 }
 
@@ -861,17 +856,17 @@ fn a_first_member_lets_go_of_the_lock_on_the_networks_before_it_waits_for_the_on
         let home = Home::empty("locks-let-go");
         let networks = home.held_directory(NETWORKS_FROM_HOME);
         let mut making = home.started_keeper(&[makes_a_member, "anna"]);
-        drop(making.stdin.take());
-        wait_until_it_waits_for_the_lock(&mut making, NETWORKS_FROM_HOME);
+        close_standard_input(&mut making);
+        wait_until_it_waits_for_the_lock(&making, NETWORKS_FROM_HOME);
         let cards = home.held_directory(CARDS_OF_LOCAL_FROM_HOME);
 
         drop(networks);
-        wait_until_it_waits_for_the_lock(&mut making, CARDS_OF_LOCAL_FROM_HOME);
+        wait_until_it_waits_for_the_lock(&making, CARDS_OF_LOCAL_FROM_HOME);
 
         let beside = File::open(home.root.join(NETWORKS_FROM_HOME)).unwrap();
         assert!(beside.try_lock().is_ok(), "{makes_a_member}");
         drop(cards);
-        printed_by(&wait_with_output_within(making, COMMAND_ENDS_WITHIN).unwrap());
+        printed_by(&output_of_a_started_program(making, COMMAND_ENDS_WITHIN).unwrap());
     }
 }
 
@@ -899,8 +894,8 @@ fn a_typed_network_beside_one_that_comes_while_it_waits_for_the_lock_is_told_as_
         let home = Home::empty("came-meanwhile");
         let networks = home.held_directory(NETWORKS_FROM_HOME);
         let mut waiting = home.started_keeper(typed);
-        drop(waiting.stdin.take());
-        wait_until_it_waits_for_the_lock(&mut waiting, NETWORKS_FROM_HOME);
+        close_standard_input(&mut waiting);
+        wait_until_it_waits_for_the_lock(&waiting, NETWORKS_FROM_HOME);
         fs::copy(
             maker.owner_key_file(LOCAL_NETWORK),
             home.owner_key_file(LOCAL_NETWORK),
@@ -913,7 +908,7 @@ fn a_typed_network_beside_one_that_comes_while_it_waits_for_the_lock_is_told_as_
         .unwrap();
         drop(networks);
 
-        let ended = wait_with_output_within(waiting, COMMAND_ENDS_WITHIN).unwrap();
+        let ended = output_of_a_started_program(waiting, COMMAND_ENDS_WITHIN).unwrap();
 
         assert_eq!(ended.status.code(), Some(ends_with), "{typed:?}");
         assert!(told_by(&ended).starts_with(told), "{}", told_by(&ended));
@@ -943,12 +938,12 @@ fn the_doctor_calls_no_key_alone_whose_card_another_keeper_is_writing() {
     let lock = home.held_directory(CARDS_OF_LOCAL_FROM_HOME);
     fs::remove_file(&card).unwrap();
 
-    let mut doctor = home.started_keeper(&["doctor"]);
-    wait_until_it_waits_for_the_lock(&mut doctor, CARDS_OF_LOCAL_FROM_HOME);
+    let doctor = home.started_keeper(&["doctor"]);
+    wait_until_it_waits_for_the_lock(&doctor, CARDS_OF_LOCAL_FROM_HOME);
     fs::write(&card, text).unwrap();
     drop(lock);
 
-    let lines = printed_by(&wait_with_output_within(doctor, COMMAND_ENDS_WITHIN).unwrap()).0;
+    let lines = printed_by(&output_of_a_started_program(doctor, COMMAND_ENDS_WITHIN).unwrap()).0;
     assert!(
         lines.contains("lone-keys\tpass\tkey files without a card: 0\n"),
         "{lines}"
@@ -1091,7 +1086,7 @@ fn keeps_both_hosts_of_a_typed_command_and_of_whoever_writes_the_network_beside_
             let typing = home.started_keeper(&[&["network"], typed].concat());
             let keeping = home.keeping_keeper(handed.as_bytes());
             for keeper in [typing, keeping] {
-                let ended = wait_with_output_within(keeper, COMMAND_ENDS_WITHIN).unwrap();
+                let ended = output_of_a_started_program(keeper, COMMAND_ENDS_WITHIN).unwrap();
                 assert_eq!(ended.status.code(), Some(0));
             }
 

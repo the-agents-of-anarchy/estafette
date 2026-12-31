@@ -5,7 +5,7 @@ use std::process::{ExitStatus, Stdio};
 
 use super::refused_or_failed::never_answering;
 use super::*;
-use crate::bounded_command::wait_with_output_within;
+use crate::bounded_command::read_on_a_thread;
 
 /// Each signal by which a harness ends a session.
 const ENDING_SIGNALS: [Signal; 3] = [Signal::SIGINT, Signal::SIGTERM, Signal::SIGHUP];
@@ -150,18 +150,21 @@ fn leaves_no_keeper_behind_whichever_signal_ends_a_command_that_a_person_types()
                 scope.spawn(move || {
                     let home = silent_at(verb, "ended-typed");
                     let arguments = [&[command, KEEPER_OPTION, STAND_IN], words].concat();
-                    let running = home
-                        .command(Path::new(ESTAFETTE), &arguments)
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .spawn()
-                        .unwrap();
+                    let mut running = StartedProgram::spawned(
+                        home.command(Path::new(ESTAFETTE), &arguments)
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null()),
+                        command,
+                        &home.root.programs,
+                    )
+                    .unwrap();
                     home.wait_until_the_keeper_is_silent();
 
-                    send_signal(running.id(), signal);
+                    ask_to_end(&mut running, signal);
 
-                    let ended = wait_with_output_within(running, COMMAND_ENDS_WITHIN)
+                    let ended = running
+                        .exit_within(COMMAND_ENDS_WITHIN)
                         .unwrap_or_else(|unended| panic!("{command} {verb} {signal}: {unended}"));
                     home.assert_every_child_ends();
                     let takes_it_itself =
@@ -172,8 +175,8 @@ fn leaves_no_keeper_behind_whichever_signal_ends_a_command_that_a_person_types()
                         ((None, Some(signal)), ToldEnd::By(signal))
                     };
                     assert_eq!(
-                        code_and_signal_of(ended.status),
-                        expected,
+                        ended.map(code_and_signal_of),
+                        Some(expected),
                         "{command} {verb} {signal}: {ended:?}"
                     );
                     assert!(
@@ -216,23 +219,29 @@ fn doctor_and_test_send_end_by_the_signal_once_their_keeper_has_ended_and_their_
                         let row = format!("{command} {signal} {to_whom}");
                         let home = Home::empty("ended-at-work");
                         let arguments = [&[command, KEEPER_OPTION, STAND_IN], words].concat();
-                        let running = home
-                            .command(Path::new(ESTAFETTE), &arguments)
-                            .process_group(0)
-                            .stdin(Stdio::null())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .spawn()
-                            .unwrap();
+                        let mut running = StartedProgram::spawned(
+                            home.command(Path::new(ESTAFETTE), &arguments)
+                                .process_group(0)
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::piped())
+                                .stderr(Stdio::null()),
+                            command,
+                            &home.root.programs,
+                        )
+                        .unwrap();
                         found_in_time(&format!("{row} at work beside its keeper"), || {
                             is_at_work(&home).then_some(())
                         });
 
-                        send(running.id(), signal);
+                        let its_output = read_on_a_thread(running.standard_output.take());
+                        running.asked_to_end_by(|process_id, _input| send(process_id, signal));
 
-                        let ended = wait_with_output_within(running, COMMAND_ENDS_WITHIN)
-                            .unwrap_or_else(|unended| panic!("{row}: {unended}"));
+                        let closed_at_its_end = its_output.recv_timeout(COMMAND_ENDS_WITHIN);
+                        assert!(closed_at_its_end.is_ok(), "{row} still holds its output");
                         home.assert_no_run_of_the_keeper_is_left(&row);
+                        let ended = running
+                            .exit_within(COMMAND_ENDS_WITHIN)
+                            .unwrap_or_else(|unended| panic!("{row}: {unended}"));
                         assert!(home.holds_a_whole_trace_of(ToldEnd::By(signal)), "{row}");
                         assert_eq!(
                             home.end_of_a_look_at(TEST_SENDS_MEMBER),
@@ -240,8 +249,8 @@ fn doctor_and_test_send_end_by_the_signal_once_their_keeper_has_ended_and_their_
                             "{row}"
                         );
                         assert_eq!(
-                            code_and_signal_of(ended.status),
-                            (None, Some(signal)),
+                            ended.map(code_and_signal_of),
+                            Some((None, Some(signal))),
                             "{row}: {ended:?}"
                         );
                     });

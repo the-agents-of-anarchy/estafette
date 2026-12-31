@@ -59,9 +59,7 @@ mod since_every_frame;
 #[path = "support/trace_files.rs"]
 mod trace_files;
 
-use bounded_command::{
-    COMMAND_ENDS_WITHIN, OutputWithinBound, SIGNAL_COMMAND, wait_with_output_within,
-};
+use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, SIGNAL_COMMAND};
 use close_standard_input::close_standard_input;
 use common::this_process_directory;
 use estafette::keeper::KEEPER_FLAG;
@@ -438,14 +436,13 @@ fn binary_doctor_whose_report_cannot_be_written_says_so_and_ends_as_a_failure_of
     let (closed_reader, standard_output) = io::pipe().unwrap();
     drop(closed_reader);
 
-    let doctor = binary(&scratch)
+    let unwritten = binary(&scratch)
         .args(beside_the_keeper("doctor", &[NO_DEBUG]))
         .stdin(Stdio::null())
         .stdout(standard_output)
         .stderr(Stdio::piped())
-        .spawn()
+        .ended_within(COMMAND_ENDS_WITHIN)
         .unwrap();
-    let unwritten = wait_with_output_within(doctor, COMMAND_ENDS_WITHIN).unwrap();
 
     assert_eq!(unwritten.status.code(), Some(FAILURE_CODE), "{unwritten:?}");
     let said = String::from_utf8(unwritten.stderr).unwrap();

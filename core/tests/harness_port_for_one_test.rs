@@ -5,17 +5,20 @@ mod bounded_command;
 #[path = "common/bounded_lines.rs"]
 mod bounded_lines;
 #[cfg(test)]
+#[path = "common/close_standard_input.rs"]
+mod close_standard_input;
+#[cfg(test)]
 #[path = "common/fresh_directory.rs"]
 mod fresh_directory;
 #[cfg(test)]
 #[path = "common/port_for_one_test.rs"]
 mod port_for_one_test;
 #[cfg(test)]
-#[path = "common/remove_scratch.rs"]
-mod remove_scratch;
-#[cfg(test)]
 #[path = "common/rust_sources.rs"]
 mod rust_sources;
+#[cfg(test)]
+#[path = "common/started_program.rs"]
+mod started_program;
 #[cfg(test)]
 #[path = "common/this_process_directory.rs"]
 mod this_process_directory;
@@ -30,16 +33,19 @@ mod a_port_for_one_test {
     use std::num::NonZeroU16;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
-    use std::process::{Child, Command, ExitStatus, Stdio};
+    use std::process::{Command, ExitStatus, Stdio};
     use std::sync::{Mutex, MutexGuard, PoisonError};
 
-    use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
+    use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
     use super::bounded_lines::first_lines_within;
+    use super::close_standard_input::close_standard_input;
     use super::port_for_one_test::{
         PORTS_NOBODY_ELSE_HANDS_OUT, port_for_one_test, ports_claimed_in,
     };
-    use super::remove_scratch::remove_scratch;
     use super::rust_sources::rust_sources_beneath;
+    use super::started_program::StartedProgram;
+    use super::started_program::test_home::TestHome;
+    use super::started_program::test_home::remove_scratch::remove_scratch;
     use super::this_process_directory::fresh_directory_of_this_process_in;
 
     /// The variable that makes a test of this file do the part of a child process, started by the test itself.
@@ -315,28 +321,29 @@ mod a_port_for_one_test {
 
     /// This test run again beside the caller, which holds its standard input and standard error.
     #[track_caller]
-    fn this_test_started_beside(environment: &[(&str, &str)]) -> Child {
-        this_test_again(environment)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap()
+    fn this_test_started_beside(home: &TestHome, environment: &[(&str, &str)]) -> StartedProgram {
+        StartedProgram::spawned(
+            this_test_again(environment)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped()),
+            "this test again",
+            &home.programs,
+        )
+        .unwrap()
     }
 
     /// The first lines of the child's standard error, the given count of them.
     #[track_caller]
-    fn first_lines_said_by(child: &mut Child, count: usize) -> Vec<String> {
-        first_lines_within(child.stderr.take().unwrap(), count, COMMAND_ENDS_WITHIN).unwrap()
+    fn first_lines_said_by(child: &mut StartedProgram, count: usize) -> Vec<String> {
+        let said = child.standard_error.take().unwrap();
+        first_lines_within(said, count, COMMAND_ENDS_WITHIN).unwrap()
     }
 
-    /// Lets the child's standard input close and gives its exit.
+    /// The child's exit, which it must reach within the bound.
     #[track_caller]
-    fn exit_once_its_input_closes(mut child: Child) -> ExitStatus {
-        drop(child.stdin.take());
-        wait_with_output_within(child, COMMAND_ENDS_WITHIN)
-            .unwrap()
-            .status
+    fn exit_of(mut child: StartedProgram) -> ExitStatus {
+        child.exit_within(COMMAND_ENDS_WITHIN).unwrap().unwrap()
     }
 
     /// A directory for claims that is private to the user and that no other test reads.
@@ -366,11 +373,12 @@ mod a_port_for_one_test {
             return;
         }
         let _apart = apart_from_the_other_tests();
-        let mut children: Vec<Child> = (0..PROCESSES_AT_ONCE)
-            .map(|_| this_test_started_beside(&[]))
+        let home = TestHome::at(claims_of_its_own());
+        let mut children: Vec<StartedProgram> = (0..PROCESSES_AT_ONCE)
+            .map(|_| this_test_started_beside(&home, &[]))
             .collect();
         for child in &mut children {
-            writeln!(child.stdin.as_mut().unwrap()).unwrap();
+            writeln!(child).unwrap();
         }
 
         let taken: Vec<NonZeroU16> = children
@@ -395,8 +403,9 @@ mod a_port_for_one_test {
             UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port.get())).unwrap();
             TcpListener::bind((Ipv4Addr::LOCALHOST, port.get())).unwrap();
         }
-        for child in children {
-            let exit = exit_once_its_input_closes(child);
+        for mut child in children {
+            close_standard_input(&mut child);
+            let exit = exit_of(child);
             assert!(exit.success(), "{exit}");
         }
     }
@@ -419,7 +428,7 @@ mod a_port_for_one_test {
         }
         let _apart = apart_from_the_other_tests();
         let port = port_for_one_test().get();
-        let claims = claims_of_its_own();
+        let claims = TestHome::at(claims_of_its_own());
         let environment = [
             (CLAIM_DIRECTORY, claims.to_str().unwrap()),
             (CLAIMED_PORT, &port.to_string()),
@@ -428,18 +437,17 @@ mod a_port_for_one_test {
             .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&ended.stderr), CLAIMED);
-        let mut holder = this_test_started_beside(&environment);
+        let mut holder = this_test_started_beside(&claims, &environment);
         assert_eq!(first_lines_said_by(&mut holder, 1), [CLAIMED]);
 
         let claimed_beside_the_holder = ports_claimed_in(&claims, &BTreeSet::from([port]));
-        holder.kill().unwrap();
-        let exit = exit_once_its_input_closes(holder);
+        holder.kill();
+        let exit = exit_of(holder);
         let claimed_after_the_holder = ports_claimed_in(&claims, &BTreeSet::from([port]));
 
         assert!(!claimed_beside_the_holder);
         assert!(!exit.success(), "{exit}");
         assert!(claimed_after_the_holder);
-        remove_scratch(&claims).unwrap();
     }
 
     #[test]

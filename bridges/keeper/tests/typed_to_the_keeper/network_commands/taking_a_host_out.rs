@@ -71,14 +71,12 @@ fn assert_keeps(home: &Home, text: &str) {
 fn keeping(home: &Home, text: &str) -> Output {
     let handed = home.root.join("handed");
     fs::write(&handed, text).unwrap();
-    let keeper = home
-        .command(Path::new(KEEPER), &["keep-network"])
+    home.command(Path::new(KEEPER), &["keep-network"])
         .stdin(fs::File::open(handed).unwrap())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    wait_with_output_within(keeper, COMMAND_ENDS_WITHIN).unwrap()
+        .ended_within(COMMAND_ENDS_WITHIN)
+        .unwrap()
 }
 
 /// Requires that the network `local` has these hosts in its file.

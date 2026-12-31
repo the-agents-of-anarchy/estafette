@@ -11,6 +11,9 @@ mod fresh_directory;
 #[path = "common/over_after_what_it_started.rs"]
 mod over_after_what_it_started;
 #[cfg(test)]
+#[path = "common/rust_sources.rs"]
+mod rust_sources;
+#[cfg(test)]
 #[path = "common/started_program.rs"]
 mod started_program;
 #[cfg(test)]
@@ -19,9 +22,11 @@ mod this_process_directory;
 
 #[cfg(test)]
 mod a_started_program {
+    use std::collections::BTreeMap;
     use std::fs;
     use std::io;
     use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::path::Path;
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
@@ -30,6 +35,7 @@ mod a_started_program {
     use super::over_after_what_it_started::{
         RUNS_UNTIL_KILLED, assert_over_after_what_it_started, left_running_by,
     };
+    use super::rust_sources::rust_sources_beneath;
     use super::started_program::listed_processes::{
         ListedProcess, PROCESS_STATUS_PROGRAM, listed_processes,
     };
@@ -46,6 +52,50 @@ mod a_started_program {
     const PLANTED_FAILURE: &str = "the look was refused";
     /// The number of the error by which a directory that is not there is told.
     const NO_SUCH_DIRECTORY: i32 = 2;
+    /// The directories, from the repository's root, beneath which every Rust test stands.
+    const DIRECTORIES_OF_TESTS: [&str; 3] =
+        ["core/tests", "bridges/keeper/tests", "bridges/claude/tests"];
+    /// What starts a program bare, in a source.
+    const BARE_STARTS: [&str; 2] = [concat!(".spawn", "()"), concat!("Command::", "spawn")];
+    /// Each source that may hold bare starts, how many, and why.
+    const MAY_START_BARE: [(&str, usize, &str); 7] = [
+        (
+            "core/tests/a_session_that_asks_its_keeper/refused_or_failed.rs",
+            1,
+            "leads a group that its home itself must end, which is what is tested",
+        ),
+        (
+            "core/tests/common/bounded_command.rs",
+            1,
+            "runs a program to its own end within a bound, for every test",
+        ),
+        (
+            "core/tests/common/started_program.rs",
+            1,
+            "is the one way to start what a test ends",
+        ),
+        (
+            "core/tests/harness_bounded_command.rs",
+            5,
+            "tests the wait for a bare child, on which the one way stands",
+        ),
+        (
+            "core/tests/lab/killable_host.rs",
+            1,
+            "kills a host elsewhere by the end of its input, whose moment is timed, in no home",
+        ),
+        (
+            "core/tests/lab/lab_server.rs",
+            1,
+            "runs a recipe on a server to its own end, in no home",
+        ),
+        (
+            "core/tests/one_machine/scripted_node.rs",
+            1,
+            "starts a router in the test's own process and no program",
+        ),
+    ];
+
     /// A home of its own for the programs of one test.
     fn fresh_home() -> TestHome {
         TestHome::at(
@@ -225,5 +275,36 @@ mod a_started_program {
         drop(home);
 
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn harness_no_test_starts_a_program_bare_but_where_it_is_listed_with_its_reason() {
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut found = BTreeMap::new();
+        for directory in DIRECTORIES_OF_TESTS {
+            for source in rust_sources_beneath(&repository.join(directory)).unwrap() {
+                let text = fs::read_to_string(&source).unwrap();
+                let starts: usize = BARE_STARTS
+                    .iter()
+                    .map(|bare| text.matches(bare).count())
+                    .sum();
+                if starts > 0 {
+                    let named = source.strip_prefix(repository).unwrap();
+                    found.insert(named.display().to_string(), starts);
+                }
+            }
+        }
+
+        let listed: BTreeMap<String, usize> = MAY_START_BARE
+            .iter()
+            .map(|(source, starts, _why)| ((*source).to_owned(), *starts))
+            .collect();
+        let reasons = MAY_START_BARE.map(|(source, _starts, why)| format!("{source}: {why}"));
+        assert_eq!(
+            found,
+            listed,
+            "a test starts what it ends by StartedProgram::spawned, and what ends by itself by ended_within or output_within; a bare start stands only in\n{}",
+            reasons.join("\n")
+        );
     }
 }

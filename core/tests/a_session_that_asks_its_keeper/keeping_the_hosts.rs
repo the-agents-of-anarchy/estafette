@@ -610,24 +610,27 @@ fn hands_a_host_of_the_network_it_was_invited_to_to_its_keeper_that_has_that_net
 #[test]
 fn hands_a_host_that_a_test_message_learns_of_to_its_keeper() {
     let home = Home::empty("learned-beside");
-    let sending = home
-        .command(
+    let mut sending = StartedProgram::spawned(
+        home.command(
             Path::new(ESTAFETTE),
             &["test-send", KEEPER_OPTION, STAND_IN, "ben", "hello"],
         )
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+        .stderr(std::process::Stdio::null()),
+        "test-send",
+        &home.root.programs,
+    )
+    .unwrap();
     home.wait_until_traced("start of the operator", ["state.counters", "\"start\""]);
 
     let host = home.host_beside(LOCAL_NETWORK, "operator", sending.id());
     host.tells_of_a_host_at(FIRST_RELAY);
     let kept = found_in_time("host at the keeper", || home.kept_network().hosts.pop());
     drop(host);
-    crate::bounded_command::wait_with_output_within(sending, COMMAND_ENDS_WITHIN).unwrap();
+    let exit = sending.exit_within(COMMAND_ENDS_WITHIN).unwrap();
 
+    assert!(exit.is_some(), "test-send ran on");
     assert_eq!(kept.relay, FIRST_RELAY);
     assert_eq!(home.times_asked(KEEP_NETWORK), 1);
     assert!(!home.root.join(NETWORKS_FROM_HOME).exists());

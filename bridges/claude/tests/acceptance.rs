@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, FileTimes};
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
+use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use called_programs::programs_called_by;
 use close_standard_input::close_standard_input;
 use common::{
@@ -29,6 +29,7 @@ use estafette_trace::{
 use estafette_trace_reader::{WritingProcess, parse_trace_lines};
 use file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
 use name_in_use::NAME_IN_USE;
+use output_of_a_started_program::output_of_a_started_program;
 use over_after_what_it_started::{RUNS_UNTIL_KILLED, assert_over_after_what_it_started};
 use process_limits::{
     CORE_LIMIT_WITHOUT_A_DUMP, RAISED_CORE_LIMIT, UNRAISABLE_CORE_LIMIT, under_core_limit,
@@ -57,6 +58,9 @@ mod common;
 mod file_growth;
 #[path = "../../../core/tests/common/name_in_use.rs"]
 mod name_in_use;
+#[cfg(test)]
+#[path = "../../../core/tests/common/output_of_a_started_program.rs"]
+mod output_of_a_started_program;
 #[cfg(test)]
 #[path = "../../../core/tests/common/over_after_what_it_started.rs"]
 mod over_after_what_it_started;
@@ -680,9 +684,11 @@ const USAGE_EXIT_CODE: i32 = 2;
 
 /// The pid of a process that has already exited, so a bridge started for it serves nothing and ends.
 fn exited_harness_pid() -> io::Result<String> {
-    let mut exited = Command::new("true").spawn()?;
-    exited.wait()?;
-    Ok(exited.id().to_string())
+    let told = Command::new(SHELL)
+        .args(["-c", "echo $$"])
+        .output_within(COMMAND_ENDS_WITHIN)?;
+    let process_id = String::from_utf8(told.stdout).map_err(io::Error::other)?;
+    Ok(process_id.trim_end().to_owned())
 }
 
 fn run_bridge(fixture: &Fixture, words: &[&str]) -> io::Result<Output> {
@@ -991,11 +997,13 @@ fn a_key_is_handed_in_point_5_what_the_bridge_starts_gets_no_member_key_and_the_
     };
     let mut harness = live_harness(&fixture).unwrap();
     let mut watch = GrowthWatch::of_path(&note).unwrap();
-    let bridge = bridge_handed_the_key(&["run", &harness.id().to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+    let bridge = fixture
+        .started_bridge(
+            bridge_handed_the_key(&["run", &harness.id().to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        )
         .unwrap();
     let noted = first_found_as_files_grow(
         &mut watch,
@@ -1011,7 +1019,7 @@ fn a_key_is_handed_in_point_5_what_the_bridge_starts_gets_no_member_key_and_the_
     close_standard_input(&mut harness);
     let harness_ended = harness.exit_within(COMMAND_ENDS_WITHIN).unwrap();
     assert!(harness_ended.is_some(), "the harness outlived its input");
-    let served = wait_with_output_within(bridge, COMMAND_ENDS_WITHIN).unwrap();
+    let served = output_of_a_started_program(bridge, COMMAND_ENDS_WITHIN).unwrap();
     let doctor = bridge_handed_the_key(&["doctor"])
         .output_within(COMMAND_ENDS_WITHIN)
         .unwrap();
@@ -1389,8 +1397,7 @@ fn a_key_is_handed_in_point_5_of_all_that_the_plugins_script_starts_the_server_a
                 .env(SESSION_ID, session)
                 .env(PLUGIN_DATA, fixture.root.join("plugin-data"))
                 .stdin(fs::File::open(&input).unwrap());
-            let ended =
-                wait_with_output_within(command.spawn().unwrap(), COMMAND_ENDS_WITHIN).unwrap();
+            let ended = command.ended_within(COMMAND_ENDS_WITHIN).unwrap();
 
             assert!(
                 ended.status.success() && ended.stderr.is_empty(),
@@ -1438,7 +1445,7 @@ fn a_key_is_handed_in_point_5_the_hook_written_by_hand_starts_the_bridge_without
         let mut hook = plugin_command(&fixture, line);
         hook.env("PATH", &search_path)
             .env(Variable::MemberKey.name(), member_key());
-        let ended = wait_with_output_within(hook.spawn().unwrap(), COMMAND_ENDS_WITHIN).unwrap();
+        let ended = hook.ended_within(COMMAND_ENDS_WITHIN).unwrap();
 
         assert!(
             ended.status.success() && ended.stderr.is_empty(),
@@ -1844,25 +1851,14 @@ fn live_harness(fixture: &Fixture) -> io::Result<StartedProgram> {
 /// The output of a bridge serving a harness that stays alive, which must end by itself within the deadline.
 fn output_of_a_bridge_that_must_end_by_itself(fixture: &Fixture) -> io::Result<Output> {
     let harness = live_harness(fixture)?;
-    let mut bridge = fixture.started_bridge(
+    let bridge = fixture.started_bridge(
         fixture
             .bridge()
             .args(["run", &harness.id().to_string(), "--no-debug"])
             .stdout(Stdio::null())
             .stderr(Stdio::piped()),
     )?;
-    let mut standard_error = bridge
-        .standard_error
-        .take()
-        .ok_or_else(|| io::Error::other("the bridge has no standard error"))?;
-    let status = exit_status_of_a_bridge_that_must_end_by_itself(bridge)?;
-    let mut stderr = Vec::new();
-    standard_error.read_to_end(&mut stderr)?;
-    Ok(Output {
-        status,
-        stdout: Vec::new(),
-        stderr,
-    })
+    output_of_a_started_program(bridge, BRIDGE_EXIT_DEADLINE)
 }
 
 /// The exit status of a bridge whose session has ended, which it must reach within the deadline.
@@ -2755,7 +2751,7 @@ fn told_by_the_plugin_without(
 fn told_by(hooks: Vec<PluginHook>) -> io::Result<String> {
     let mut told = String::new();
     for mut hook in hooks {
-        let ended = wait_with_output_within(hook.command.spawn()?, COMMAND_ENDS_WITHIN)?;
+        let ended = hook.command.ended_within(COMMAND_ENDS_WITHIN)?;
         if !ended.status.success() || !ended.stderr.is_empty() {
             return Err(io::Error::other(format!("a hook failed: {ended:?}")));
         }
@@ -7397,8 +7393,10 @@ fn a_member_shows_a_card_1_a_session_counts_as_told_of_its_card_once_the_telling
         .unwrap()
     {
         let takes_nothing = fs::File::open("/dev/null").unwrap();
-        let telling = hook.command.stdout(takes_nothing).spawn().unwrap();
-        wait_with_output_within(telling, COMMAND_ENDS_WITHIN).unwrap();
+        hook.command
+            .stdout(takes_nothing)
+            .ended_within(COMMAND_ENDS_WITHIN)
+            .unwrap();
     }
 
     let told = [(); 2].map(|()| machine.joined_as(OTHER_SESSION, "anna").unwrap());
@@ -7505,7 +7503,7 @@ fn claude_code_plugin_5_a_hook_without_a_time_limit_starts_the_bridge_and_ends_t
             );
             continue;
         }
-        let ended = wait_with_output_within(hook.command.spawn().unwrap(), COMMAND_ENDS_WITHIN);
+        let ended = hook.command.ended_within(COMMAND_ENDS_WITHIN);
         assert!(ended.unwrap().status.success());
     }
 

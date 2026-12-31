@@ -334,14 +334,12 @@ impl Home {
     fn typed_to_no_reader(&self, words: &[&str]) -> Output {
         let (reader, unread) = io::pipe().unwrap();
         drop(reader);
-        let keeper = self
-            .typing(words)
+        self.typing(words)
             .stdin(Stdio::null())
             .stdout(unread)
             .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        wait_with_output_within(keeper, COMMAND_ENDS_WITHIN).unwrap()
+            .ended_within(COMMAND_ENDS_WITHIN)
+            .unwrap()
     }
 
     /// Adds the host of the seed to the network `local`.

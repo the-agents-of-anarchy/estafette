@@ -47,6 +47,9 @@ mod network_in_file;
 #[path = "common/no_key_handed.rs"]
 mod no_key_handed;
 #[cfg(test)]
+#[path = "common/output_of_a_started_program.rs"]
+mod output_of_a_started_program;
+#[cfg(test)]
 #[path = "common/port_for_one_test.rs"]
 mod port_for_one_test;
 #[cfg(test)]
@@ -127,6 +130,7 @@ mod a_session_that_asks_its_keeper {
     use super::mcp_session::Session;
     use super::member_options::{CARD_OPTION, NAME_OPTION};
     use super::name_in_use::NAME_IN_USE;
+    use super::output_of_a_started_program::output_of_a_started_program;
     use super::real_keeper::real_keeper;
     use super::rust_sources::rust_sources_beneath;
     use super::started_program::StartedProgram;

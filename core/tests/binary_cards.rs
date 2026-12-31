@@ -33,7 +33,7 @@ mod started_program;
 mod words_near_a_secret;
 use runtime_directory::runtime_directory_beneath;
 
-use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
+use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use common::this_process_directory;
 use files_under_a_root::{
     RUNTIME_DIRECTORY, beside_the_keeper, binary, create_network, program_under, type_to_the_keeper,
@@ -208,12 +208,11 @@ fn binary_make_key_with_standard_output_closed_or_full_fails_and_writes_the_key_
         (on_a_closed_pipe, "Broken pipe (os error 32)"),
         (on_a_full_disk, "File too large (os error 27)"),
     ] {
-        let child = command
+        let failed = command
             .stdin(Stdio::null())
             .stderr(Stdio::piped())
-            .spawn()
+            .ended_within(COMMAND_ENDS_WITHIN)
             .unwrap();
-        let failed = wait_with_output_within(child, COMMAND_ENDS_WITHIN).unwrap();
 
         assert_eq!(failed.status.code(), Some(1), "{cause}");
         assert!(

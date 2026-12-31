@@ -42,7 +42,7 @@ mod typed_to_the_keeper {
     use std::path::{Path, PathBuf};
     use std::process::Output;
 
-    use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
+    use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
     use super::files_of_a_home::{CARDS_OF_LOCAL_FROM_HOME, NETWORKS_FROM_HOME};
     use super::home::{
         A_CHECK_FAILED, CARDS_VARIABLE, DOMAIN, HELD_BY_A_LIVING_SESSION, Home,
