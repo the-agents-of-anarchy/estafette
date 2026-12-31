@@ -118,12 +118,12 @@ fn says_before_and_after_its_join_as_whom_and_for_which_session_it_runs_and_noth
     assert!(!socket.exists(), "{} stayed", socket.display());
 }
 
-/// The ways a session comes to be in no network beside anna: by the options and the mark it is started with, and what its line then holds.
-const NOT_JOINED: [(&[&str], &str, &str); 4] = [
-    (&[], MARK, "not_joined"),
-    (&[NAME_OPTION, "ben"], MARK, "not_joined"),
-    (&[NAME_OPTION, "anna"], MARK, "joining"),
-    (&[], "no mark", "not_joined"),
+/// The ways a session comes to be in no network beside anna: by the options and the mark it is started with, and what the last line holds that it tells before its end.
+const NOT_JOINED: [(&[&str], &str, &[&str]); 4] = [
+    (&[], MARK, &["not_joined"]),
+    (&[NAME_OPTION, "ben"], MARK, &["not_joined", "network"]),
+    (&[NAME_OPTION, "anna"], MARK, &["joining", "network"]),
+    (&[], "no mark", &["not_joined"]),
 ];
 
 #[test]
@@ -142,9 +142,9 @@ fn that_never_joined_says_nothing_at_its_end_which_the_closed_connection_tells()
         session.shake_hands();
         let mut client = home.follower_of(&session);
         let before = told_in_time(
-            &format!("line with `{told_by}`"),
+            &format!("line with {told_by:?}"),
             || client.next_line().unwrap(),
-            |told| told.get(told_by).is_some(),
+            |told| told_by.iter().all(|field| told.get(field).is_some()),
         );
         session.requests = None;
         let past_the_end = client.next_line();
@@ -614,8 +614,11 @@ impl BenComesBack {
         }
     }
 
-    /// The next so many frames that the client is given, passing over every line that holds neither a message nor a name, and failing in words that say so where the join as ben ends before what they tell of has come, as it may on a slow machine.
-    fn frames_before_the_join_ends<const COUNT: usize>(&mut self, awaited: &str) -> [Value; COUNT] {
+    /// The next so many frames that the client is given, passing over every line that holds neither a message nor a name, and failing in words that say so where the line of the joined session comes before what they tell of, as it may on a slow machine.
+    fn frames_before_the_line_of_the_join<const COUNT: usize>(
+        &mut self,
+        awaited: &str,
+    ) -> [Value; COUNT] {
         [(); COUNT].map(|()| {
             let told = told_in_time(
                 awaited,
@@ -624,7 +627,7 @@ impl BenComesBack {
             );
             assert!(
                 told.get("name").is_none(),
-                "the join ended before {awaited} had come, as a slow machine lets it: {told}"
+                "the line of the joined session came before {awaited}, as a slow machine lets it: {told}"
             );
             told
         })
@@ -641,7 +644,7 @@ impl BenComesBack {
             join(again);
         });
 
-        let frames: [Value; 2] = self.frames_before_the_join_ends("the text and the file");
+        let frames: [Value; 2] = self.frames_before_the_line_of_the_join("the text and the file");
         let joined = self.client.next_line();
 
         for frame in &frames {
@@ -661,7 +664,7 @@ impl BenComesBack {
     fn made_way_for_carol(tag: &str) -> Self {
         let mut back = Self::after_a_kill(tag, &[NAME_OPTION, "ben"]);
         send_text(&mut back.anna, "ben", "a word for ben");
-        let [during_the_start] = back.frames_before_the_join_ends("the text");
+        let [during_the_start] = back.frames_before_the_line_of_the_join("the text");
         assert_eq!(
             during_the_start["body"],
             json!("a word for ben"),
@@ -719,7 +722,7 @@ fn names_to_a_client_that_does_not_ask_none_of_those_its_messages_were_sent_to_p
 }
 
 #[test]
-fn names_in_a_message_its_own_name_and_not_the_one_the_others_know_it_by_point_2a() {
+fn names_in_a_message_the_name_it_asked_for_and_not_the_one_the_others_know_it_by_point_2a() {
     let home = Home::empty("whose-sent-namesake");
     home.type_to_the_keeper(&["network", "create", LOCAL]);
     for member in ["anna", "ben"] {
