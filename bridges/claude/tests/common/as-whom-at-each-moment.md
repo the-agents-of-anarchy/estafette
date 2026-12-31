@@ -74,10 +74,10 @@ What is kept and what the person's environment says make the session's standing.
 
 ## What the tables below say
 
-The server is the session's own, or another session's: one with no name noted, anna's or ben's, which still was so as the session was entered beside it, or one with no name noted that had `joined before the entry`, as whom it says, or that was `refused` since, as it left to a later session of its key. It `asks` for the name it was given. One that `waits` was given no name and has been called for no `join`; one that `waits again` waits after a `join` that was refused, as for a name in use, or that still goes on. A server that `waits` or is mute says no network, and one that `asks` or was `refused` may say none too.
+The server is the session's own, or another session's: one with no name noted, anna's or ben's, which still was so as the session was entered beside it, or one with no name noted that had `joined before the entry`, as whom it says, or that was `refused` since, as it left to a later session of its key. Anna's or ben's that left so is told of as one that was `refused` its name, since a `join` there is answered with what to do. It `asks` for the name it was given. One that `waits` was given no name and has been called for no `join`; one that `waits again` waits after a `join` that was refused, as for a name in use, or that still goes on. A server that `waits` or is mute says no network, and one that `asks` or was `refused` may say none too.
 
 - `start`: resumed, with no session noted as left. `switch`: entered by `/resume` in a running Claude Code. `clear` and `fork`: the session it goes on as, or `unnoted` where no hook noted it as left. `leave`: left by `/resume`. `join`: an answered one, a subagent's too, which is told nothing.
-- Told, by the names of `bridges/claude/README.md`: `reconnect`, `join`, `goes on`, `answering`, `answering inbox`, `reading again`. `refusal` is the server's own sentence, whose ever the server is: it begins `This session was started to join as anna and did not:`, or `This session did not join:` where the whole server is kept out, as by two networks, or `This key is in use by a session that joined after this one` where it left to that one. `elsewhere` tells that the person leads to another network, `unnamed` where the server was not asked for its name, and how Claude Code is started to come back: with `ESTAFETTE_NETWORK` set to the kept network and without `ESTAFETTE_INVITATION`, or, where the kept network has no name, with its invitation, and without `ESTAFETTE_NETWORK` where that stands, or, where no keeper can be run, with the invitation that is kept, and `that one` tells so a session that is its member already. `another key` and `new key` tell that the key at hand is not the one kept, the second `reconnect before` it beside another member's server.
+- Told, by the names of `bridges/claude/README.md`: `reconnect`, `join`, `goes on`, `answering`, `answering inbox`, `reading again`. `refusal` is the server's own sentence, told where no name is noted of the server or the session's own is, and not beside ben's, which stands open to a `join` as anna: it begins `This session was started to join as anna and did not:`, or `This session did not join:` where the whole server is kept out, as by two networks, or `This key is in use by a session that joined after this one` where it left to that one. `elsewhere` tells that the person leads to another network, `unnamed` where the server was not asked for its name, and how Claude Code is started to come back: with `ESTAFETTE_NETWORK` set to the kept network and without `ESTAFETTE_INVITATION`, or, where the kept network has no name, with its invitation, and without `ESTAFETTE_NETWORK` where that stands, or, where no keeper can be run, with the invitation that is kept, and `that one` tells so a session that is its member already. `another key` and `new key` tell that the key at hand is not the one kept, the second `reconnect before` it beside another member's server.
 - Written of the session, or of the one it goes on as: `joined`, the member that the server or the answer says, with the key and the invitation at hand. Else its record `stays`, and a fork has none. A name that no hook has kept yet, said by another session's server, is at `clear`, `compaction` and `leave` the session's own, or nobody's where it has a name; at every other entry it is of the session whose server it is.
 
 ## What is not walked
@@ -184,10 +184,12 @@ These cells are left out, each for the reason beside it, and nothing rests on th
 | at home by name, at home, at home by the person | unnamed, anna's, ben's | mute | any | clear | answering inbox | stays |
 | at home by name, at home, at home by the person | unnamed, anna's, ben's | mute | any | compaction | reading again + answering inbox | stays |
 | at home by name, at home by the person | unnamed, ben's | waits again | any | start, switch, clear, compaction | join | stays |
-| at home by name, at home by the person | unnamed, ben's | refused | any | start, switch, clear, compaction | refusal | stays |
+| at home by name, at home by the person | unnamed | refused | any | start, switch, clear, compaction | refusal | stays |
+| at home by name, at home by the person | ben's | refused | any | start, switch, clear, compaction | join | stays |
 | at home by name, at home by the person | joined before the entry | refused | any | clear, compaction | refusal | stays |
 | at home | unnamed, ben's | waits again | kept | start, switch, clear, compaction | join | stays |
-| at home | unnamed, ben's | refused | kept | start, switch, clear, compaction | refusal | stays |
+| at home | unnamed | refused | kept | start, switch, clear, compaction | refusal | stays |
+| at home | ben's | refused | kept | start, switch, clear, compaction | join | stays |
 | at home | joined before the entry | refused | kept | clear, compaction | refusal | stays |
 | at home | joined before the entry | refused | another | clear, compaction | reconnect | stays |
 | at home | unnamed, anna's, ben's | refused | unsaid | start, switch, clear, compaction | reconnect | stays |
@@ -230,7 +232,8 @@ These cells are left out, each for the reason beside it, and nothing rests on th
 | led elsewhere | joined before the entry | refused | kept | clear, compaction | refusal | stays |
 | led elsewhere | anna's | asks | another, unsaid | start, switch, clear, compaction | elsewhere | stays |
 | led elsewhere | unnamed, anna's, ben's | waits again | kept | start, switch, clear, compaction | join | stays |
-| led elsewhere | unnamed, anna's, ben's | refused | kept | start, switch, clear, compaction | refusal | stays |
+| led elsewhere | unnamed, anna's | refused | kept | start, switch, clear, compaction | refusal | stays |
+| led elsewhere | ben's | refused | kept | start, switch, clear, compaction | join | stays |
 | led elsewhere | unnamed, anna's, ben's | anna | another, unsaid | start, switch, clear, compaction | that one | stays |
 | led elsewhere | joined before the entry | anna | another, unsaid | clear, compaction | that one | stays |
 | led elsewhere | unnamed, anna's, ben's | ben | another, unsaid | start, switch, clear, compaction | reconnect + elsewhere | stays |
