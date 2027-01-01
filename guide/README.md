@@ -854,7 +854,7 @@ pi also lists a skill, `transport`, for agents that work together by the `peers`
 
 `estafette-keeper` writes the network's file, the owner's key, the list of the hosts you took out, the cards with their keys, and whom the sessions met. A host writes its own files under `infra/`. `estafette` itself writes the debug files and, in its temporary folder, a socket for each session, an empty file that locks each key in use, and [the files sent to you](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#send-a-file).
 
-All that 0.6.0 wrote stands where it stood, in the same form, so [going back to that version](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#go-back-to-an-older-version) stays open: it reads the same files.
+All that 0.6.0 wrote stands where it stood, in the same form.
 
 A key that you [hand to a session](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#run-sessions-in-containers) stands in no file of estafette's, so back it up yourself: without it the member is gone.
 
@@ -998,7 +998,7 @@ The answer contains `\"from\":\"operator\"` and `\"message\":\"hello from the te
    curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh
    ```
 
-   To take one version instead of the newest, write `ESTAFETTE_VERSION=0.2.0` before `sh`; for one older than yours, read about going back first, below these steps.
+   To take one version instead of the newest, write `ESTAFETTE_VERSION=0.7.2` before `sh`; for one older than yours, read about going back first, below these steps.
 
 3. Bring the plugin or the extension to the newest version. For pi, run `pi update --extensions`. For Claude Code, run the lines below. In a container, run these lines only if `~/.claude` is on a volume; otherwise they fail, and the new image of step 5 brings the plugin:
 
@@ -1048,21 +1048,19 @@ For another network than `local`, put `ESTAFETTE_NETWORK=mynet` before a command
 
 ### Go back to an older version
 
-1. End the sessions, and take the older version in the same way, as with `ESTAFETTE_VERSION=0.6.0` before `sh`. It reads the same files, and leaves `estafette-keeper` where it is, unused. On a host's server, take the older `infrastructure` archive with the block of [step 1](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#on-a-server-of-its-own) there, with `V` set to that version. It holds no `estafette-keeper`, so the block ends with `cannot stat` and that name, which is no fault: the two other programs are in place. If the `ExecStart` line has `estafette-keeper`, put what the table above has under *Before* in its place, with your address and domain, and keep its options, such as `--no-debug`. Then run `sudo systemctl daemon-reload` and `sudo systemctl restart estafette-host`.
-2. Bring the plugin or the extension back to the same version, because the newer one does not start the older program. For Claude Code, run:
+1. End the sessions, and take the older version in the same way, as with `ESTAFETTE_VERSION=0.7.2` before `sh`; 0.7.2 is the oldest that you can take. On a host's server, take the older `infrastructure` archive with the block of [step 1](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#on-a-server-of-its-own) there, with `V` set to that version, and run `sudo systemctl restart estafette-host`.
+2. Bring the plugin or the extension back to the same version. For Claude Code, run:
 
    ```sh
    claude plugin marketplace remove estafette
-   claude plugin marketplace add the-agents-of-anarchy/estafette#v0.6.0
+   claude plugin marketplace add the-agents-of-anarchy/estafette#v0.7.2
    claude plugin install estafette@estafette
    ```
 
-   For pi, run `pi install https://github.com/the-agents-of-anarchy/estafette@v0.6.0`.
-3. Start your sessions, and have each join again under its name and give its card again, if it shows one, because Claude Code deletes with the plugin what that has kept. If you registered the server yourself with `estafette-keeper`, register it again with what the table above has under *Before*.
+   For pi, run `pi install https://github.com/the-agents-of-anarchy/estafette@v0.7.2`.
+3. Start your sessions, and have each join again under its name and give its card again, if it shows one, because Claude Code deletes with the plugin what that has kept.
 
-To come forward again, update the programs and run the same lines without `#v0.6.0` or `@v0.6.0`. Until then, neither is updated.
-
-Below 0.5.0, a member that was handed its key in `ESTAFETTE_KEY` stays the same member only by one more step, which the [changelog](https://github.com/the-agents-of-anarchy/estafette/blob/main/CHANGELOG.md#050) gives. Below 0.3.0, there is no extension for pi, and the tools have that version's names and fields, such as `init` and `body`. 0.1.0 has no plugin and needs a host: run `claude plugin uninstall estafette@estafette`, and wire it as [its own front page](https://github.com/the-agents-of-anarchy/estafette/tree/v0.1.0#connect-claude-code) says.
+To come forward again, update the programs and run the same lines without `#v0.7.2` or `@v0.7.2`. Until then, neither is updated.
 
 ### From 0.1.0
 
