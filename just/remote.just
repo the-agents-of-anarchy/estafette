@@ -52,7 +52,7 @@ remote_host_line_file := remote_host_root / "host-line"
 remote_relay_certificate_cache := remote_host_root / "data/estafette/infra" / lab_network + ".certs"
 relay_certificate_wait_seconds := "300"
 host_join_wait_seconds := "60"
-host_record_under_root := "docs/orchestration_log/recon/2026-10-24/lab/host.txt"
+host_record_under_root := "target/lab/host.txt"
 root_checkout_command := 'dirname "$(git rev-parse --path-format=absolute --git-common-dir)"'
 
 [doc("List this module's recipes (what bare `just remote` runs)")]
@@ -206,7 +206,7 @@ infrastructure: lab-context-exists lab-binary-built server-up
     LAB_SERVER={{ server }} just remote::host-start >&2
     printf '%s\n' "$host_line"
 
-[doc("Bring host A up for the lab network: drop every host of an earlier stretch from this machine's owner configuration, start A, add A as its only host, and record the invitation in the root checkout's lab/host.txt alone; lab-up runs it first and brings host B up after it; a host does not rejoin a peer host that restarts, so after A restarts restart B; refuses before creating anything when the lab binary is missing")]
+[doc("Bring host A up for the lab network: drop every host of an earlier stretch from this machine's owner configuration, start A, add A as its only host, and record the invitation in the root checkout's target/lab/host.txt alone; lab-up runs it first and brings host B up after it; a host does not rejoin a peer host that restarts, so after A restarts restart B; refuses before creating anything when the lab binary is missing")]
 [group('lab')]
 host-up: lab-context-exists lab-binary-built
     #!/usr/bin/env bash
@@ -222,11 +222,12 @@ host-up: lab-context-exists lab-binary-built
     just remote::keeper network add-host {{ lab_network }} "$host_line" >&2
     invitation="$(just remote::keeper network show-invitation {{ lab_network }} 2> /dev/null)"
     record="$(just remote::host-record-path)"
+    mkdir -p "$(dirname "$record")"
     printf 'network: %s\ninvitation: %s\nhost: %s\nserver: %s %s\ndomain: %s\nwritten: %s\n' {{ lab_network }} "$invitation" "$host_line" {{ server }} "$address" "$(LAB_SERVER={{ server }} just remote::relay-name)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$record"
     chmod 0600 "$record"
     printf 'wrote %s for %s\n' "$record" {{ server }} >&2
 
-[doc("Print the path of the file that holds the lab host's invitation: lab/host.txt of the root checkout, or LAB_HOST_RECORD")]
+[doc("Print the path of the file that holds the lab host's invitation: target/lab/host.txt of the root checkout, or LAB_HOST_RECORD")]
 [private]
 host-record-path:
     #!/usr/bin/env bash
@@ -238,7 +239,7 @@ host-record-path:
 host-b-server:
     @printf '%s\n' {{ host_b_server }}
 
-[doc("Check that the lab holds a live host server and lab/host.txt holds an invitation, printing none of it; fails naming whichever is missing")]
+[doc("Check that the lab holds a live host server and the host record holds an invitation, printing none of it; fails naming whichever is missing")]
 [group('lab')]
 invitation: lab-context-exists
     #!/usr/bin/env bash

@@ -1,4 +1,4 @@
-# Read-only helpers over the specification and the experiments.
+# Read-only helpers over the specification.
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 set working-directory := '..'
@@ -13,8 +13,3 @@ search pattern:
 [group('read')]
 section number:
     awk -v n="$1" '/^#{2,3} / { on = ($2 == n) } on' spec/blueprint.md
-
-[doc("List the experiment files with their first line")]
-[group('read')]
-experiments:
-    awk 'FNR == 1 { print FILENAME ": " $0 }' research/stack/experiments/*.md
