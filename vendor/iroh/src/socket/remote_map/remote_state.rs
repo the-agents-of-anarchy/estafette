@@ -600,23 +600,10 @@ impl RemoteStateActor {
                 self.select_path();
             }
             NoqPathEvent::Abandoned { id, reason, .. } => {
-                // Remove abandoned path from the conn state.
-                let Some(network_path) = conn_state.remove_path(&id, &conn) else {
-                    debug!(%id, "path not in path_id_map");
+                let Some(network_path) = self.state.forget_open_path(conn_state, id, &conn) else {
+                    debug!(%id, ?reason, "abandoned path was not open anymore");
                     return;
                 };
-
-                // We track all known remote addresses for the peer in `State::paths`. The
-                // paths are tracked by remote address only (we ignore the local
-                // IP). Therefore, we mark a remote addr as abandoned in the remote-global
-                // state only once no connections have any path to that remote addr.
-                if !conn_state
-                    .paths
-                    .values()
-                    .any(|tuple| tuple.remote() == network_path.remote())
-                {
-                    self.state.paths.abandoned_path(&network_path.remote());
-                }
 
                 event!(
                     target: "iroh::_events::path::abandoned",
@@ -692,7 +679,7 @@ impl RemoteStateActor {
             return;
         };
 
-        for (conn_id, conn_state) in self.connections.iter() {
+        for (conn_id, conn_state) in self.connections.iter_mut() {
             let Some(conn) = conn_state.handle.upgrade() else {
                 continue;
             };
@@ -700,38 +687,13 @@ impl RemoteStateActor {
             // Open path if it doesn't exist yet.
             self.state
                 .open_path_on_conn(*conn_id, conn_state, &conn, &selected);
+            self.state
+                .close_redundant_direct_paths(*conn_id, conn_state, &conn, &selected);
 
-            let direct_path_to_keep = conn_state.direct_path_to_keep(&selected);
             for (path_id, path_fourtuple) in conn_state.paths.iter() {
                 let Some(path) = conn.path(*path_id) else {
                     continue;
                 };
-
-                // Closes redundant IP paths so that at most one remains per connection.
-                //
-                // Relay and custom paths are kept open. Only the client closes paths,
-                // to avoid the client and server independently closing different paths
-                // and racing to abandon the last one.
-                if conn.side().is_client()
-                    && path_fourtuple.is_ip()
-                    && Some(*path_id) != direct_path_to_keep
-                {
-                    trace!(?path_fourtuple, %conn_id, %path_id, "closing direct path");
-                    match path.close() {
-                        Err(noq_proto::ClosePathError::MultipathNotNegotiated) => {
-                            error!("multipath not negotiated");
-                        }
-                        Err(noq_proto::ClosePathError::LastOpenPath) => {
-                            error!("could not close last open path");
-                        }
-                        Err(noq_proto::ClosePathError::ClosedPath) => {
-                            // We already closed this.
-                        }
-                        Ok(()) => {}
-                    }
-                    continue;
-                }
-
                 // Set path status: The selected path becomes Available, all other paths
                 // become Backup.
                 self.state.set_path_status(*conn_id, &path, path_fourtuple);
@@ -1050,6 +1012,60 @@ impl State {
         }
     }
 
+    /// Closes each direct path but the one to keep, on the client alone, so that the two sides never close each other's last path.
+    fn close_redundant_direct_paths(
+        &mut self,
+        conn_id: ConnId,
+        conn_state: &mut ConnectionState,
+        conn: &noq::Connection,
+        selected: &transports::FourTuple,
+    ) {
+        if conn.side().is_server() {
+            return;
+        }
+        let direct_path_to_keep = conn_state.direct_path_to_keep(selected);
+        let redundant: Vec<PathId> = conn_state
+            .direct_path_ids()
+            .filter(|path_id| Some(*path_id) != direct_path_to_keep)
+            .collect();
+        for path_id in redundant {
+            let Some(path) = conn.path(path_id) else {
+                continue;
+            };
+            debug!(%conn_id, %path_id, "closing direct path");
+            match path.close() {
+                Ok(()) | Err(noq_proto::ClosePathError::ClosedPath) => {
+                    self.forget_open_path(conn_state, path_id, conn);
+                }
+                Err(noq_proto::ClosePathError::MultipathNotNegotiated) => {
+                    error!("multipath not negotiated");
+                }
+                Err(noq_proto::ClosePathError::LastOpenPath) => {
+                    error!("could not close last open path");
+                }
+            }
+        }
+    }
+
+    /// Removes the path from the connection's open ones, and marks its remote address as abandoned once no open path of the connection leads there.
+    fn forget_open_path(
+        &mut self,
+        conn_state: &mut ConnectionState,
+        path_id: PathId,
+        conn: &noq::Connection,
+    ) -> Option<transports::FourTuple> {
+        let network_path = conn_state.remove_path(&path_id, conn)?;
+        let remote = network_path.remote();
+        if !conn_state
+            .paths
+            .values()
+            .any(|open| open.remote() == remote)
+        {
+            self.paths.abandoned_path(&remote);
+        }
+        Some(network_path)
+    }
+
     fn open_path_on_conn(
         &mut self,
         conn_id: ConnId,
@@ -1270,8 +1286,7 @@ struct ConnectionState {
     path_state: PathStateSender,
     /// The open paths that exist on this connection.
     ///
-    /// This might be lagging from the connection state inside noq itself as this can only
-    /// be updated once we received the event from noq.
+    /// A path leaves when this side closes it, and else once we received the event from noq.
     ///
     /// IP paths *should* have the local IP address filled in by the time we receive the
     /// event. The noq established event is only emitted once at least one datagram is
@@ -1330,18 +1345,19 @@ impl ConnectionState {
             .min()
     }
 
+    /// Returns the id of each direct path open on this connection.
+    fn direct_path_ids(&self) -> impl Iterator<Item = PathId> {
+        self.paths
+            .iter()
+            .filter(|(_, open)| open.is_ip())
+            .map(|(path_id, _)| *path_id)
+    }
+
     /// Returns the one direct path to keep: the selected one once it is open here, until then the open one with the lowest id.
     fn direct_path_to_keep(&self, selected: &transports::FourTuple) -> Option<PathId> {
-        let lowest_direct = || {
-            self.paths
-                .iter()
-                .filter(|(_, open)| open.is_ip())
-                .map(|(path_id, _)| *path_id)
-                .min()
-        };
         self.open_path_id(selected)
             .filter(|_| selected.is_ip())
-            .or_else(lowest_direct)
+            .or_else(|| self.direct_path_ids().min())
     }
 }
 
@@ -1611,27 +1627,29 @@ mod tests {
         IpAddr::V6(Ipv6Addr::LOCALHOST),
     ];
 
-    /// Selects no path until it is told one, then that one, whether or not it is open anywhere.
+    /// Selects the paths it is told, one at each selection, whether or not they are open anywhere.
     #[derive(Debug, Default)]
-    struct SelectsThePathTold(std::sync::OnceLock<transports::FourTuple>);
+    struct SelectsThePathsTold(std::sync::Mutex<VecDeque<transports::FourTuple>>);
 
-    impl SelectsThePathTold {
-        fn tell(&self, local: IpAddr, remote: SocketAddr) {
-            let path = transports::FourTuple::Ip {
-                remote,
-                local: Some(local),
-            };
-            self.0
-                .set(path)
-                .expect("the selector was told a path twice");
+    impl SelectsThePathsTold {
+        fn tell(&self, paths: impl IntoIterator<Item = transports::FourTuple>) {
+            self.0.lock().unwrap().extend(paths);
         }
     }
 
-    impl PathSelector for SelectsThePathTold {
+    impl PathSelector for SelectsThePathsTold {
         fn select(&self, _ctx: &PathSelectionContext<'_>) -> PathSelection {
             PathSelection {
-                selection: self.0.get().cloned(),
+                selection: self.0.lock().unwrap().pop_front(),
             }
+        }
+    }
+
+    /// Returns the direct path from the local address to the remote one.
+    fn direct_path(local: IpAddr, remote: SocketAddr) -> transports::FourTuple {
+        transports::FourTuple::Ip {
+            remote,
+            local: Some(local),
         }
     }
 
@@ -1695,6 +1713,43 @@ mod tests {
 
     fn selected_path_is_alone(paths: &PathList<'_>) -> bool {
         paths.len() == 1 && paths.iter().all(|path| path.is_selected())
+    }
+
+    /// Returns the direct paths open on the connection, in the order in which they were opened.
+    fn direct_paths_as_opened(conn: &Connection) -> Vec<(PathId, SocketAddr)> {
+        let mut direct_paths: Vec<_> = conn
+            .paths()
+            .iter()
+            .filter_map(|path| match path.remote_addr() {
+                TransportAddr::Ip(remote) => Some((path.id(), *remote)),
+                _ => None,
+            })
+            .collect();
+        direct_paths.sort();
+        direct_paths
+    }
+
+    /// Sends a question over the dialer's connection and expects the listener's echo of it.
+    async fn a_question_is_answered(dialed: &Connection, accepted: &Connection) {
+        const QUESTION: &[u8] = b"question";
+        let asking = async {
+            let (mut send, mut recv) = dialed.open_bi().await.ok()?;
+            send.write_all(QUESTION).await.ok()?;
+            send.finish().ok()?;
+            recv.read_to_end(QUESTION.len()).await.ok()
+        };
+        let answering = async {
+            let (mut send, mut recv) = accepted.accept_bi().await.ok()?;
+            let question = recv.read_to_end(QUESTION.len()).await.ok()?;
+            send.write_all(&question).await.ok()?;
+            send.finish().ok()
+        };
+        let answer = time::timeout(WITHIN, async { tokio::join!(asking, answering).0 })
+            .await
+            .ok()
+            .flatten()
+            .expect("the connection was left without a path");
+        assert_eq!(answer, QUESTION);
     }
 
     #[tokio::test]
@@ -1796,11 +1851,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_request_is_answered_on_the_one_path_kept_until_the_selected_path_is_open() {
-        const QUESTION: &[u8] = b"question";
-        let selector = Arc::new(SelectsThePathTold::default());
+        let selector = Arc::new(SelectsThePathsTold::default());
         let local = endpoint_on_loopback(1, &LOOPBACK_OF_BOTH_FAMILIES, selector.clone()).await;
         let bind_remote = async || {
-            let never_told = Arc::<SelectsThePathTold>::default();
+            let never_told = Arc::<SelectsThePathsTold>::default();
             endpoint_on_loopback(2, &LOOPBACK_OF_BOTH_FAMILIES, never_told).await
         };
         let [asked, elsewhere] = [bind_remote().await, bind_remote().await];
@@ -1813,7 +1867,7 @@ mod tests {
         .await;
 
         let address_elsewhere = elsewhere.addr().ip_addrs().next().copied().unwrap();
-        selector.tell(address_elsewhere.ip(), address_elsewhere);
+        selector.tell([direct_path(address_elsewhere.ip(), address_elsewhere)]);
         let local_there = EndpointAddr::from_parts(
             local.id(),
             local
@@ -1831,24 +1885,7 @@ mod tests {
         )
         .await;
 
-        let answer = time::timeout(WITHIN, async {
-            let asking = async {
-                let (mut send, mut recv) = conn.open_bi().await.unwrap();
-                send.write_all(QUESTION).await.unwrap();
-                send.finish().unwrap();
-                recv.read_to_end(QUESTION.len()).await.unwrap()
-            };
-            let answering = async {
-                let (mut send, mut recv) = asked_conn.accept_bi().await.unwrap();
-                let question = recv.read_to_end(QUESTION.len()).await.unwrap();
-                send.write_all(&question).await.unwrap();
-                send.finish().unwrap();
-            };
-            tokio::join!(asking, answering).0
-        })
-        .await
-        .expect("the connection was left without a path");
-        assert_eq!(answer, QUESTION);
+        a_question_is_answered(&conn, &asked_conn).await;
         paths_become(
             &conn,
             |paths| paths.len() == 1,
@@ -1859,9 +1896,9 @@ mod tests {
 
     #[tokio::test]
     async fn the_selected_path_is_the_only_direct_one_left_once_it_is_open() {
-        let selector = Arc::new(SelectsThePathTold::default());
+        let selector = Arc::new(SelectsThePathsTold::default());
         let local = endpoint_on_loopback(1, &LOOPBACK_OF_BOTH_FAMILIES, selector.clone()).await;
-        let never_told = Arc::<SelectsThePathTold>::default();
+        let never_told = Arc::<SelectsThePathsTold>::default();
         let remote = endpoint_on_loopback(2, &LOOPBACK_OF_BOTH_FAMILIES, never_told).await;
         let (conn, _accepted) = connected(&local, &remote, remote.addr()).await;
         paths_become(
@@ -1871,15 +1908,8 @@ mod tests {
         )
         .await;
 
-        let opened_last = conn
-            .paths()
-            .iter()
-            .max_by_key(|path| path.id())
-            .map(|path| path.remote_addr().clone());
-        let Some(TransportAddr::Ip(selected)) = opened_last else {
-            panic!("the path opened last is not a direct one: {opened_last:?}");
-        };
-        selector.tell(selected.ip(), selected);
+        let (_, opened_first) = direct_paths_as_opened(&conn)[0];
+        selector.tell([direct_path(opened_first.ip(), opened_first)]);
         let (_later_conn, _later_accepted) = connected(&local, &remote, remote.addr()).await;
 
         paths_become(
@@ -1890,17 +1920,56 @@ mod tests {
         .await;
     }
 
+    #[tokio::test]
+    async fn one_path_lives_on_when_the_selection_moves_before_a_close_is_heard() {
+        for nth_selected in 0..LOOPBACK_OF_BOTH_FAMILIES.len() {
+            let selector = Arc::new(SelectsThePathsTold::default());
+            let local = endpoint_on_loopback(1, &LOOPBACK_OF_BOTH_FAMILIES, selector.clone()).await;
+            let never_told = Arc::<SelectsThePathsTold>::default();
+            let remote = endpoint_on_loopback(2, &LOOPBACK_OF_BOTH_FAMILIES, never_told).await;
+            let (conn, accepted) = connected(&local, &remote, remote.addr()).await;
+            paths_become(
+                &conn,
+                |paths| paths.len() == LOOPBACK_OF_BOTH_FAMILIES.len(),
+                "no second path was opened on the connection",
+            )
+            .await;
+            let (ended_first, _accepted_first) = connected(&local, &remote, remote.addr()).await;
+            let (ended_second, _accepted_second) = connected(&local, &remote, remote.addr()).await;
+            let silent = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+                .await
+                .unwrap();
+            let silent_address = silent.local_addr().unwrap();
+            let selected = direct_paths_as_opened(&conn)[nth_selected];
+            let (_, selected_address) = selected;
+
+            selector.tell([
+                direct_path(selected_address.ip(), selected_address),
+                direct_path(silent_address.ip(), silent_address),
+            ]);
+            ended_first.close(0u32.into(), b"");
+            ended_second.close(0u32.into(), b"");
+
+            a_question_is_answered(&conn, &accepted).await;
+            assert_eq!(
+                direct_paths_as_opened(&conn),
+                [selected],
+                "the living path is not the one selected before the selection moved"
+            );
+        }
+    }
+
     /// Runs on Linux alone, where every address of 127.0.0.0/8 is the machine's own.
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn the_selected_path_opens_on_a_connection_that_holds_as_many_paths_as_it_may() {
-        let selector = Arc::new(SelectsThePathTold::default());
+        let selector = Arc::new(SelectsThePathsTold::default());
         let local_address = IpAddr::V4(Ipv4Addr::LOCALHOST);
         let local = endpoint_on_loopback(1, &[local_address], selector.clone()).await;
         let one_address_too_many: Vec<IpAddr> = (0..=MAX_MULTIPATH_PATHS)
             .map(|nth| Ipv4Addr::from_bits(Ipv4Addr::LOCALHOST.to_bits() + nth).into())
             .collect();
-        let never_told = Arc::<SelectsThePathTold>::default();
+        let never_told = Arc::<SelectsThePathsTold>::default();
         let remote = endpoint_on_loopback(2, &one_address_too_many, never_told).await;
         let (conn, _accepted) = connected(&local, &remote, remote.addr()).await;
         paths_become(
@@ -1921,7 +1990,7 @@ mod tests {
             .copied()
             .find(|addr| !open.contains(&TransportAddr::Ip(*addr)))
             .unwrap();
-        selector.tell(local_address, left_out);
+        selector.tell([direct_path(local_address, left_out)]);
         let (_later_conn, _later_accepted) = connected(&local, &remote, remote.addr()).await;
 
         paths_become(
