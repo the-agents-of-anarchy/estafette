@@ -146,20 +146,20 @@ What to know before you rely on it:
 
 You turn nothing on. Each connection between two sessions tries to go direct, and the host's relay is where the two sessions meet and what they fall back on. A first message through the relay is no fault; but if every message between two members takes it, one of their machines, or the host, lacks something here. The one exception is a router, often that of a mobile network or one that a provider shares among its customers, that gives each far address another port: behind it, all may be set up right, and the relay may still be the only way.
 
-- **UDP gets out.** Each machine and each container lets UDP out, to the other members' addresses and to port 7842 of the host, and lets the answers back in. You open no port inward and forward none at a router; the program takes a new port at each start.
+- **UDP gets out.** Each machine and each container lets UDP out, to the other members' addresses and to port 7842 of the host, and lets the answers back in. You open no port inward and forward none at a router; the program takes a new port at each start, unless you [name one](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#reach-an-agent-behind-a-firewall-or-in-a-container).
 - **The source port stays.** Where a machine translates addresses for its containers, it keeps the source port the same for every far address. With nftables, that is `masquerade` without `random` or `fully-random`.
 - **The host's name resolves** on the machine or in the container itself. A web proxy that resolves names does not serve here; a line for the host in `/etc/hosts` does.
 - **Two containers on one machine** reach each other by their addresses on its bridge, if UDP may pass between them there.
 - **The host serves UDP port 7842**, by which a member learns its public address. [A server of its own](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#on-a-server-of-its-own) does; behind a proxy, [serve it beside the proxy](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#serve-udp-port-7842-beside-the-proxy).
 - **`HTTPS_PROXY` stands in the way of none of this.** The relay goes [through the proxy](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#go-out-through-a-web-proxy), and direct connections go past it.
 
-We saw what the port does. For a week, nearly every connection between a Mac and a rented server took the relay, while the host, behind a web proxy, served no port 7842; once it did, new connections between the two began to go direct, with no session started anew. Containers on that server, with no way out for UDP, still take the relay alone. We tried the `/etc/hosts` line on 2027-01-01, with version 0.7.0 in a container without a name server: with the line the program asked port 7842, and without it the program did not. What this list says of source ports, two containers, and `HTTPS_PROXY` we have not tried.
+We saw what the port does. While the host, behind a web proxy, served no port 7842, 4 of some 3,360 connections from a Mac to two sessions on a rented server went directly in the ten hours we counted. After it served the port, 1 of the first 2 new connections did, within two minutes, with no session started anew. Containers on that server, with no way out for UDP, still take the relay alone. We tried the `/etc/hosts` line on 2027-01-01, with version 0.7.0 in a container without a name server: with the line the program asked port 7842, and without it the program did not. What we say here of the router that gives each far address another port, of source ports, of two containers, and of `HTTPS_PROXY` we have not tried.
 
 ### See which way they take
 
 Have an agent call `peers` with a member's name. Where that member is here, `path` in the answer is `direct`; `relay`, when messages pass through a host; or `none yet`, when the session holds no connection of its own to that member. A send opens one, and the member's next announcement closes it, so ask soon after a send.
 
-For every connection at once, run this on the machine whose sessions you want to judge. It needs `jq`:
+To count many connections at once, run this on the machine whose sessions you want to judge. It needs `jq`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/guide/ways-by-pair.sh | sh
@@ -554,7 +554,7 @@ In each form, `curl https://relay.example.com/healthz` tells whether the host an
 
 ### What a host behind a proxy costs
 
-By itself, such a host serves no [UDP port 7842](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#let-sessions-connect-directly). Two sessions behind different routers then connect directly only if a router opens a port by itself, which none did in the lab run below, or if you [forward one and announce it](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#reach-an-agent-behind-a-firewall-or-in-a-container). Without either, all their messages pass through the host and stop when it stops. Sessions in one home network can still reach each other directly, and any session can reach one on a machine with a public address. To spare your members this, [serve the port beside the proxy](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#serve-udp-port-7842-beside-the-proxy).
+By itself, such a host serves no [UDP port 7842](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#let-sessions-connect-directly). Two sessions behind different routers then connect directly only if a router opens a port by itself, which none did in the lab run below, or if you [forward one and announce it](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#reach-an-agent-behind-a-firewall-or-in-a-container). Without either, all their messages pass through the host and stop when it stops. Sessions in one home network can still reach each other directly, and any session that lets UDP out can reach one on a machine with a public address that lets UDP in. To spare your members this, [serve the port beside the proxy](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#serve-udp-port-7842-beside-the-proxy).
 
 A lab run of 2026-12-24, with version 0.1.0 on a Mac and two rented Linux servers, showed the cost. Two members behind routers connected directly in 11 of 11 starts with the port open and in 0 of 11 with it closed; every first message arrived all the same. Those messages were as fast as direct ones, because the host stood in the same data center as the receiver; a host far from both members would be slower.
 
@@ -592,9 +592,9 @@ quic_bind_addr = "0.0.0.0:7842"
 
 - Keep `--dev`, though it looks wrong: by the source of version 1.7.0, no discovery starts without it while the relay is off. With `enable_relay = false`, `--dev` opens nothing more.
 - The certificate must bear the relay's own name, because members ask at that name.
-- `<data>` is Caddy's data folder. Mount the one folder of that certificate, never the whole store. Other proxies keep certificates elsewhere; none was tried.
+- `<data>` is Caddy's data folder. Mount the one folder of that certificate, never the whole store. nginx with certbot keeps certificates elsewhere; that was not tried.
 - In that setup, the key file has mode 600 and belongs to root, so the container runs as root, without any capability.
-- `Reloading` reads the files again after a renewal, as the source of version 1.4.1 says; a renewal has not been seen yet.
+- After a renewal, the program reads the certificate again within a day, by the source of its version 1.4.1; we have not seen a renewal yet.
 - Let UDP 7842 in through the firewall.
 
 ### Prepare a host on another machine
