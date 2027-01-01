@@ -6,6 +6,12 @@ At the upgrade: [update the programs and the plugin or the extension](https://gi
 
 This is the oldest version that you can still fetch: the project has moved into a new repository under its old address. What changed before stands below.
 
+Coming from 0.7.1 or older, Claude Code refuses once to update the plugin: the address holds another repository now. Run this line instead of the two in the guide. `--keep-data` keeps the names and cards that your sessions come back with.
+
+```sh
+claude plugin uninstall estafette@estafette --keep-data && claude plugin marketplace remove estafette && claude plugin marketplace add https://github.com/the-agents-of-anarchy/estafette.git && claude plugin install estafette@estafette
+```
+
 ### Added
 
 - `estafette show-network-mark` prints the mark of the network in `ESTAFETTE_INVITATION`. Two invitations with one mark lead to one network, and nobody gets the invitation back from it.

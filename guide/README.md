@@ -1007,6 +1007,8 @@ The answer contains `\"from\":\"operator\"` and `\"message\":\"hello from the te
    claude plugin update estafette@estafette
    ```
 
+   If it says "Not updated: this GitHub address may belong to somebody else now", run the line that the [changelog](https://github.com/the-agents-of-anarchy/estafette/blob/main/CHANGELOG.md#072) gives for 0.7.2 instead.
+
    Update both. A plugin or an extension of 0.7.0 or newer starts no program older than that, and the session has no estafette tools and is told why. If it still has none once both are updated, type `/mcp reconnect plugin:estafette:estafette` there. An older one starts the new program without its keeper, and then it depends on what you hand the session:
 
    - nothing, or a key alone: it joins no network, and `join` answers `no_network`;
