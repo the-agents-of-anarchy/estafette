@@ -42,6 +42,9 @@ use telling_ps::{CORE_LIMIT_TOLD_FILE, search_path_to_a_telling_ps};
 use variables_with_another_rule::VARIABLES_WITH_ANOTHER_RULE;
 
 #[cfg(test)]
+#[path = "common/a_new_line_to_the_same_network.rs"]
+mod a_new_line_to_the_same_network;
+#[cfg(test)]
 #[path = "common/as_whom_at_each_moment.rs"]
 mod as_whom_at_each_moment;
 #[path = "../../../core/tests/common/bounded_command.rs"]
@@ -3298,8 +3301,9 @@ fn harness_a_stand_in_session_is_over_only_once_a_hook_that_it_does_not_wait_for
 }
 
 const ESTAFETTE_ARGUMENTS_FILE: &str = "estafette-arguments";
-/// Names `--keeper`, `--name` and `--card` when asked for `help mcp`, and writes the arguments of each start as a line of a file in the home directory.
+/// Names `--keeper`, `--name` and `--card` when asked for `help mcp`, knows no `show-network-mark`, as 0.7.1 does not, and writes the arguments of each other start as a line of a file in the home directory.
 const ESTAFETTE_THAT_TELLS_ITS_ARGUMENTS: &str = r#"#!/bin/sh
+[ "$*" != show-network-mark ] || exit 2
 printf '%s\n' "$*" >>"$HOME/estafette-arguments"
 [ "$*" != "help mcp" ] || printf '      --keeper <PATH>\n      --name <NAME>\n          unless `ESTAFETTE_KEY` hands the key\n      --card <PATH>\n'
 "#;
@@ -6211,8 +6215,9 @@ fn one_plugin_a_harness_18_what_is_kept_of_a_claude_code_is_forgotten_once_that_
     assert_eq!(machine.files_of_claude_codes().unwrap(), remaining);
 }
 
-/// Names `--keeper`, `--name` and `--card` when asked for `help mcp`, and writes each argument of a start, ended by a zero byte, into a file in the home directory.
+/// Names `--keeper`, `--name` and `--card` when asked for `help mcp`, knows no `show-network-mark`, as 0.7.1 does not, and writes each argument of any other start, ended by a zero byte, into a file in the home directory.
 const ESTAFETTE_THAT_TAKES_A_CARD: &str = r#"#!/bin/sh
+[ "$*" != show-network-mark ] || exit 2
 [ "$*" != "help mcp" ] || exec printf '      --keeper <PATH>\n      --name <NAME>\n          unless `ESTAFETTE_KEY` hands the key\n      --card <PATH>\n'
 printf '%s\0' "$@" >"$HOME/estafette-arguments"
 "#;
@@ -7978,10 +7983,10 @@ const ANOTHER_MEMBER_NEXT_TIME: &str = "You will be another member after a resta
 /// How the program words a join at a server's start that was refused.
 const REFUSED_AT_THE_START: &str = "was started to join as";
 
-/// Writes the words a start of the program was given, a look at its help aside, and then runs the program.
+/// Writes the words a start of the program was given, a look at its help or at a network's mark aside, and then runs the program.
 fn program_that_tells_its_words(program: &Path) -> String {
     format!(
-        "#!/bin/sh\n[ \"$*\" = \"help mcp\" ] || printf '%s\\0' \"$@\" >\"$HOME/{ESTAFETTE_ARGUMENTS_FILE}\"\nexec '{}' \"$@\"\n",
+        "#!/bin/sh\ncase \"$*\" in 'help mcp' | show-network-mark) ;; *) printf '%s\\0' \"$@\" >\"$HOME/{ESTAFETTE_ARGUMENTS_FILE}\" ;; esac\nexec '{}' \"$@\"\n",
         program.display()
     )
 }
@@ -9457,17 +9462,21 @@ fn the_server_says_as_whom_4a_the_network_joined_in_goes_with_the_name_unless_th
     }
 }
 
-/// The file in the home directory that holds which network each invitation leads to, a line for each.
+/// The file in the home directory that holds which network each invitation leads to, a line for each, with the mark of that network where the program tells one.
 const NETWORKS_OF_INVITATIONS_FILE: &str = "networks-of-invitations";
 /// What stands in the place of the network of a server that is told of two.
 const REFUSED_SINCE_TWO_ARE_NAMED: &str = "no network, since two are named";
-/// Adds its arguments to a file in the home directory, a line a start, and says there which network it is in: beside a keeper the one that the environment names, by an invitation where it knows its network, or none where it names two, as the program refuses them, and without a keeper that of the invitation alone.
+/// Tells the mark of the network in the invitation at hand, or fails where it knows none, and adds the arguments of every other start to a file in the home directory, a line a start, and says there which network it is in: beside a keeper the one that the environment names, by an invitation where it knows its network, or none where it names two, as the program refuses them, and without a keeper that of the invitation alone.
 const ESTAFETTE_THAT_TELLS_ITS_NETWORK: &str = r#"#!/bin/sh
 [ "$*" != "help mcp" ] || exec printf '      --keeper <PATH>\n          unless `ESTAFETTE_KEY` hands the key\n'
-invited=
-[ ! -f "$HOME/networks-of-invitations" ] || while read -r invitation network; do
-  [ "$invitation" != "${ESTAFETTE_INVITATION:-}" ] || invited=$network
+invited= mark=
+[ ! -f "$HOME/networks-of-invitations" ] || while read -r invitation network network_mark; do
+  [ "$invitation" != "${ESTAFETTE_INVITATION:-}" ] || invited=$network mark=$network_mark
 done <"$HOME/networks-of-invitations"
+if [ "$*" = show-network-mark ]; then
+  [ -n "$mark" ] && exec printf '%s\n' "$mark"
+  exit 2
+fi
 named=
 case " $* " in *' --keeper '*) named=${ESTAFETTE_NETWORK:-} ;; esac
 network=${named:-${invited:-none}}

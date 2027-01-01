@@ -5,9 +5,10 @@ use std::iter::Peekable;
 use std::str::Chars;
 
 /// The words the scripts begin a command with that the shell itself carries out.
-const CARRIED_OUT_BY_THE_SHELL: [&str; 21] = [
-    ":", "[", "cd", "command", "continue", "echo", "exec", "exit", "export", "kill", "local",
-    "printf", "pwd", "read", "readonly", "return", "set", "shift", "trap", "umask", "unset",
+const CARRIED_OUT_BY_THE_SHELL: [&str; 22] = [
+    ":", "[", "break", "cd", "command", "continue", "echo", "exec", "exit", "export", "kill",
+    "local", "printf", "pwd", "read", "readonly", "return", "set", "shift", "trap", "umask",
+    "unset",
 ];
 /// The words after which a command begins still.
 const OPENS_A_COMMAND: [&str; 9] = [

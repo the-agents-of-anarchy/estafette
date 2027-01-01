@@ -7,8 +7,9 @@ use std::sync::LazyLock;
 
 use serde_json::{Value, json};
 
+use super::a_new_line_to_the_same_network::{InvitationLine, X, X_ANEW, Y};
 use super::{
-    AN_INVITATION, ANOTHERS_NAME, BRIDGE_PROGRAM, Beside, CLEARED_SESSION, DIGEST_OF_AN_INVITATION,
+    AN_INVITATION, ANOTHERS_NAME, BRIDGE_PROGRAM, Beside, CLEARED_SESSION,
     DIGEST_OF_THE_MEMBER_KEY, ESTAFETTE_PROGRAM, ESTAFETTE_THAT_TELLS_ITS_NETWORK,
     INVITATION_VARIABLE, JOIN_TOOL, KEEPER_PROGRAM, KEEPER_THAT_TELLS_IT_WAS_ASKED,
     NETWORKS_OF_INVITATIONS_FILE, NEW_SESSION, OTHER_SESSION, OWN_NAME, PluginMachine,
@@ -34,10 +35,6 @@ const TEAM: &str = "team";
 const WORK: &str = "work";
 /// The network of the invitation X where the page knows it by no name.
 const INVITED: &str = "invited";
-const ANOTHER_INVITATION: &str = "estafette-invitation-1:pxgyqmzkvj";
-/// The SHA-256 of `ANOTHER_INVITATION`, as another program than the plugin's made it.
-const DIGEST_OF_ANOTHER_INVITATION: &str =
-    "9bd4b9fd7259358d81bf027c360fbf7d9349bf2fa5e5a36ba3e3f94d20376ef0";
 /// What a server says that left its network to a later session of its key.
 const LEFT_TO_A_LATER_SESSION: &str = "This key is in use by a session that joined after this one, so this one has left the network. If that session is not you, tell your user. Once it has ended, this session can join again when its estafette server is started anew.";
 /// What a server says that was given no name and is kept out of every network.
@@ -103,10 +100,13 @@ column! {
         NamesTeam = "team",
         NamesWork = "work",
         Invites = "X",
+        InvitesAnew = "X anew",
         InvitesElsewhere = "Y",
         NamesTeamAndInvites = "team by X",
+        NamesTeamAndInvitesAnew = "team by X anew",
         NamesTeamAndInvitesElsewhere = "team by Y",
         NamesWorkAndInvites = "work by X",
+        NamesWorkAndInvitesAnew = "work by X anew",
         NamesWorkAndInvitesElsewhere = "work by Y",
     }
 }
@@ -183,13 +183,13 @@ impl Kept {
             KeptBy::TheKeyAtHand => Some(DIGEST_OF_THE_MEMBER_KEY),
             KeptBy::AnotherKey => Some("of-another"),
         };
-        let (network, invitation_digest) = match held {
+        let (network, invitation) = match held {
             Held::Name => (None, None),
             Held::NameInTeam => (Some(TEAM), None),
-            Held::NameByAnInvitation => (None, Some(DIGEST_OF_AN_INVITATION)),
-            Held::NameInTeamByAnInvitation => (Some(TEAM), Some(DIGEST_OF_AN_INVITATION)),
+            Held::NameByAnInvitation => (None, Some(X)),
+            Held::NameInTeamByAnInvitation => (Some(TEAM), Some(X)),
         };
-        Some(record_of(OWN_NAME, key_mark, network, invitation_digest))
+        Some(record_of(OWN_NAME, key_mark, network, invitation))
     }
 
     /// The digest of the key that was handed to this Claude Code.
@@ -207,7 +207,7 @@ impl Kept {
         }
     }
 
-    /// Where the invitation X leads: to the network of the name that is kept by it, else to the one that the person names beside it, else to one that no other text names.
+    /// Where the invitation X leads, and X anew with it: to the network of the name that is kept by it, else to the one that the person names beside it, else to one that no other text names.
     const fn network_of_the_invitation_x(self, person: Person) -> &'static str {
         match self {
             Self::AName {
@@ -219,12 +219,13 @@ impl Kept {
                 held: Held::Name | Held::NameInTeam | Held::NameByAnInvitation,
                 ..
             } => match person {
-                Person::NamesTeamAndInvites => TEAM,
-                Person::NamesWorkAndInvites => WORK,
+                Person::NamesTeamAndInvites | Person::NamesTeamAndInvitesAnew => TEAM,
+                Person::NamesWorkAndInvites | Person::NamesWorkAndInvitesAnew => WORK,
                 Person::SaysNothing
                 | Person::NamesTeam
                 | Person::NamesWork
                 | Person::Invites
+                | Person::InvitesAnew
                 | Person::InvitesElsewhere
                 | Person::NamesTeamAndInvitesElsewhere
                 | Person::NamesWorkAndInvitesElsewhere => INVITED,
@@ -273,13 +274,15 @@ impl Kept {
 impl Person {
     const fn network_named(self) -> Option<&'static str> {
         match self {
-            Self::NamesTeam | Self::NamesTeamAndInvites | Self::NamesTeamAndInvitesElsewhere => {
-                Some(TEAM)
-            }
-            Self::NamesWork | Self::NamesWorkAndInvites | Self::NamesWorkAndInvitesElsewhere => {
-                Some(WORK)
-            }
-            Self::SaysNothing | Self::Invites | Self::InvitesElsewhere => None,
+            Self::NamesTeam
+            | Self::NamesTeamAndInvites
+            | Self::NamesTeamAndInvitesAnew
+            | Self::NamesTeamAndInvitesElsewhere => Some(TEAM),
+            Self::NamesWork
+            | Self::NamesWorkAndInvites
+            | Self::NamesWorkAndInvitesAnew
+            | Self::NamesWorkAndInvitesElsewhere => Some(WORK),
+            Self::SaysNothing | Self::Invites | Self::InvitesAnew | Self::InvitesElsewhere => None,
         }
     }
 
@@ -296,9 +299,12 @@ impl Person {
     /// The network of the invitation that the person's environment holds.
     fn network_of_the_invitation(self, kept: Kept) -> Option<&'static str> {
         match self {
-            Self::Invites | Self::NamesTeamAndInvites | Self::NamesWorkAndInvites => {
-                Some(kept.network_of_the_invitation_x(self))
-            }
+            Self::Invites
+            | Self::InvitesAnew
+            | Self::NamesTeamAndInvites
+            | Self::NamesTeamAndInvitesAnew
+            | Self::NamesWorkAndInvites
+            | Self::NamesWorkAndInvitesAnew => Some(kept.network_of_the_invitation_x(self)),
             Self::InvitesElsewhere
             | Self::NamesTeamAndInvitesElsewhere
             | Self::NamesWorkAndInvitesElsewhere => Some(self.network_of_the_invitation_y()),
@@ -314,23 +320,18 @@ impl Person {
         }
     }
 
-    /// The invitation that the person's environment holds, with its digest.
-    const fn invitation(self) -> Option<(&'static str, &'static str)> {
+    /// The invitation that the person's environment holds.
+    const fn invitation(self) -> Option<InvitationLine> {
         match self {
-            Self::Invites | Self::NamesTeamAndInvites | Self::NamesWorkAndInvites => {
-                Some((AN_INVITATION, DIGEST_OF_AN_INVITATION))
+            Self::Invites | Self::NamesTeamAndInvites | Self::NamesWorkAndInvites => Some(X),
+            Self::InvitesAnew | Self::NamesTeamAndInvitesAnew | Self::NamesWorkAndInvitesAnew => {
+                Some(X_ANEW)
             }
             Self::InvitesElsewhere
             | Self::NamesTeamAndInvitesElsewhere
-            | Self::NamesWorkAndInvitesElsewhere => {
-                Some((ANOTHER_INVITATION, DIGEST_OF_ANOTHER_INVITATION))
-            }
+            | Self::NamesWorkAndInvitesElsewhere => Some(Y),
             Self::SaysNothing | Self::NamesTeam | Self::NamesWork => None,
         }
-    }
-
-    fn digest_of_the_invitation(self) -> Option<&'static str> {
-        self.invitation().map(|(_, digest)| digest)
     }
 
     fn variables(self) -> impl Iterator<Item = (&'static str, &'static str)> {
@@ -339,7 +340,7 @@ impl Person {
             .map(|network| (Variable::Network.name(), network));
         let invitation = self
             .invitation()
-            .map(|(invitation, _)| (INVITATION_VARIABLE, invitation));
+            .map(|invitation| (INVITATION_VARIABLE, invitation.text));
         network.into_iter().chain(invitation)
     }
 }
@@ -356,12 +357,12 @@ impl Server {
     }
 }
 
-/// What the plugin keeps of a member, a line for each thing.
+/// What the plugin keeps of a member, a line for each thing, beside a program that tells the mark of a network.
 fn record_of(
     name: &str,
     key_mark: Option<&str>,
     network: Option<&str>,
-    invitation_digest: Option<&str>,
+    invitation: Option<InvitationLine>,
 ) -> String {
     let line = |beginning: &str, held: Option<&str>| {
         held.map_or_else(String::new, |held| format!("{beginning}{held}\n"))
@@ -369,7 +370,8 @@ fn record_of(
     format!("{name}\n")
         + &line("key-", key_mark)
         + &line("network-", network)
-        + &line("invitation-", invitation_digest)
+        + &line("invitation-", invitation.map(|line| line.digest))
+        + &line("mark-", invitation.map(|line| line.mark_of_its_network))
 }
 
 /// The rows of every table of the page whose first column has that heading.
@@ -798,7 +800,7 @@ impl Cell {
             name,
             self.kept.digest_of_the_key_at_hand(),
             self.network_said().or(unsaid),
-            self.person.digest_of_the_invitation(),
+            self.person.invitation(),
         )
     }
 
@@ -898,8 +900,9 @@ impl PluginMachine {
             BRIDGE_THAT_TELLS_WHAT_THE_SERVER_SAYS,
         )?;
         machine.knows_the_networks_of(&[
-            (AN_INVITATION, kept.network_of_the_invitation_x(person)),
-            (ANOTHER_INVITATION, person.network_of_the_invitation_y()),
+            (X, kept.network_of_the_invitation_x(person)),
+            (X_ANEW, kept.network_of_the_invitation_x(person)),
+            (Y, person.network_of_the_invitation_y()),
         ])?;
         machine.persons_variables = person
             .variables()
@@ -925,11 +928,16 @@ impl PluginMachine {
         Ok(machine)
     }
 
-    /// Has the server of this machine know which network each invitation leads to.
-    fn knows_the_networks_of(&self, invitations: &[(&str, &str)]) -> io::Result<()> {
+    /// Has the program of this machine know which network each invitation leads to, and its mark.
+    pub(super) fn knows_the_networks_of(
+        &self,
+        invitations: &[(InvitationLine, &str)],
+    ) -> io::Result<()> {
         let lines: Vec<String> = invitations
             .iter()
-            .map(|(invitation, network)| format!("{invitation} {network}\n"))
+            .map(|(line, network)| {
+                format!("{} {network} {}\n", line.text, line.mark_of_its_network)
+            })
             .collect();
         fs::write(
             self.home().join(NETWORKS_OF_INVITATIONS_FILE),
@@ -1232,7 +1240,12 @@ fn crossings_with_a_key_and_an_invitation(held: Held) -> impl Iterator<Item = (K
         .map(move |&by| Kept::AName { held, by })
         .filter(|kept| kept.digest_of_the_key_at_hand().is_some())
         .flat_map(|kept| {
-            [Person::Invites, Person::InvitesElsewhere].map(move |invited| (kept, invited))
+            [
+                Person::Invites,
+                Person::InvitesAnew,
+                Person::InvitesElsewhere,
+            ]
+            .map(move |invited| (kept, invited))
         })
 }
 
@@ -1801,13 +1814,16 @@ const SAYS_ONE_TEXT_OR_NONE: &[Person] = &[
     Person::NamesTeam,
     Person::NamesWork,
     Person::Invites,
+    Person::InvitesAnew,
     Person::InvitesElsewhere,
 ];
 /// What the person can say with a network named beside an invitation.
 const SAYS_TWO_TEXTS: &[Person] = &[
     Person::NamesTeamAndInvites,
+    Person::NamesTeamAndInvitesAnew,
     Person::NamesTeamAndInvitesElsewhere,
     Person::NamesWorkAndInvites,
+    Person::NamesWorkAndInvitesAnew,
     Person::NamesWorkAndInvitesElsewhere,
 ];
 

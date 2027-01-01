@@ -2,32 +2,32 @@
 
 The cells that `as_whom_at_each_moment.rs` walks through the plugin's script. Each cell lies in one row; a test names those that lie in none or in several, and each row that holds none. `any` stands for every value of its column. The crossings that make one standing take turns over its cells, so that each crossing is walked at each moment.
 
-Each session has a messaging socket, and its server's messages are taken up. The session was `anna`, in the network `team` where one was kept; `another` network is `work`, or the one that the person names. X and Y are two invitations.
+Each session has a messaging socket, and its server's messages are taken up. The session was `anna`, in the network `team` where one was kept; `another` network is `work`, or the one that the person names. X and Y are two invitations, each to a network of its own, and `X anew` is X as it is printed anew once a host of its network has changed: another line to the same network.
 
 ## What the server of a session is given
 
-What is kept and what the person's environment says make the session's standing. What is kept is nothing or a name, alone, with its network, with the invitation it joined by, or with both; and it was kept without a key and none is at hand, by the key at hand, by another key, or before a key came to hand. The person says nothing, a network, an invitation, or both. A `join` beside a server that says no network is kept with the one under `network unsaid`: the network that the person names where no invitation stands beside it, else the kept one of a session that goes on as its member, so never the kept one for ben. The last two columns hold what the session's own server and another session's can say of their network once they have it, `unsaid` where this machine keeps no file of it. Beside a network an invitation leads to that network, or a server that has a keeper refuses both: it `waits`, or is `refused` and `unsaid`. X leads to `team` where a name in `team` is kept by it, so beside `work` a server that has a keeper is in no network, for which `none` stands. An `ESTAFETTE_NETWORK` that holds no network's name counts as a name, another than the kept one. A server that was started without a keeper passes that variable over for as long as it runs, so its session stands as with the invitation alone, even once a keeper came.
+What is kept and what the person's environment says make the session's standing. What is kept is nothing or a name, alone, with its network, with the invitation it joined by, or with both; and it was kept without a key and none is at hand, by the key at hand, by another key, or before a key came to hand. The person says nothing, a network, an invitation, or both. A `join` beside a server that says no network is kept with the one under `network unsaid`: the network that the person names where no invitation stands beside it, else the kept one of a session that goes on as its member, so never the kept one for ben. The last two columns hold what the session's own server and another session's can say of their network once they have it, `unsaid` where this machine keeps no file of it. Beside a network an invitation leads to that network, or a server that has a keeper refuses both: it `waits`, or is `refused` and `unsaid`. X leads to `team` where a name in `team` is kept by it, as X anew does, so beside `work` a server that has a keeper is in no network, for which `none` stands. An `ESTAFETTE_NETWORK` that holds no network's name counts as a name, another than the kept one. A server that was started without a keeper passes that variable over for as long as it runs, so its session stands as with the invitation alone, even once a keeper came.
 
 | kept | the person says | standing | given | network unsaid | its own is in | another's is in |
 |---|---|---|---|---|---|---|
 | nothing | nothing | nobody | nobody | none | another | another |
 | nothing | team | nobody | nobody | team | another | another |
 | nothing | work | nobody | nobody | work | another | another |
-| nothing | X, Y, team by X, team by Y, work by X, work by Y | nobody | nobody | none | another, unsaid | another, unsaid |
+| nothing | X, X anew, Y, team by X, team by X anew, team by Y, work by X, work by X anew, work by Y | nobody | nobody | none | another, unsaid | another, unsaid |
 | a name without a key, a name by the key at hand | nothing | at home by name | anna | none | another | another |
 | a name without a key, a name by the key at hand | team | at home by name | anna | team | another | another |
 | a name without a key, a name by the key at hand | work | at home by name | anna | work | another | another |
-| a name without a key, a name by the key at hand | X, Y, team by X, team by Y, work by X, work by Y | at home by name | anna | none | another, unsaid | another, unsaid |
-| a name by X without a key, a name by X by the key at hand | X, team by X, work by X | at home by name | anna | none | another, unsaid | another, unsaid |
+| a name without a key, a name by the key at hand | X, X anew, Y, team by X, team by X anew, team by Y, work by X, work by X anew, work by Y | at home by name | anna | none | another, unsaid | another, unsaid |
+| a name by X without a key, a name by X by the key at hand | X, X anew, team by X, team by X anew, work by X, work by X anew | at home by name | anna | none | another, unsaid | another, unsaid |
 | a name in team without a key, a name in team by the key at hand, a name in team by X without a key, a name in team by X by the key at hand | nothing | at home | anna in team | team | kept | kept, another |
 | a name in team without a key, a name in team by the key at hand, a name in team by X without a key, a name in team by X by the key at hand | team | at home by the person | anna | team | kept | kept |
-| a name in team without a key, a name in team by the key at hand, a name in team by X without a key, a name in team by X by the key at hand | team by X, team by Y | at home by the person | anna | team | kept, unsaid | kept, unsaid |
-| a name in team by X without a key, a name in team by X by the key at hand | X | at home by the person | anna | team | kept, unsaid | kept, unsaid |
+| a name in team without a key, a name in team by the key at hand, a name in team by X without a key, a name in team by X by the key at hand | team by X, team by X anew, team by Y | at home by the person | anna | team | kept, unsaid | kept, unsaid |
+| a name in team by X without a key, a name in team by X by the key at hand | X, X anew | at home by the person | anna | team | kept, unsaid | kept, unsaid |
 | a name in team without a key, a name in team by the key at hand, a name in team by X without a key, a name in team by X by the key at hand | work | led elsewhere | nobody | work | another | another |
 | a name in team without a key, a name in team by the key at hand, a name in team by X without a key, a name in team by X by the key at hand | work by Y | led elsewhere | nobody | none | another, unsaid | another, unsaid |
-| a name in team without a key, a name in team by the key at hand | work by X | led elsewhere | nobody | none | another, unsaid | another, unsaid |
-| a name in team by X without a key, a name in team by X by the key at hand | work by X | led elsewhere | nobody | none | none | none |
-| a name in team without a key, a name in team by the key at hand | X, Y | led elsewhere | nobody | none | kept, another, unsaid | kept, another, unsaid |
+| a name in team without a key, a name in team by the key at hand | work by X, work by X anew | led elsewhere | nobody | none | another, unsaid | another, unsaid |
+| a name in team by X without a key, a name in team by X by the key at hand | work by X, work by X anew | led elsewhere | nobody | none | none | none |
+| a name in team without a key, a name in team by the key at hand | X, X anew, Y | led elsewhere | nobody | none | kept, another, unsaid | kept, another, unsaid |
 | a name in team by X without a key, a name in team by X by the key at hand | Y | led elsewhere | nobody | none | kept, another, unsaid | kept, another, unsaid |
 | a name by X without a key, a name by X by the key at hand | nothing | led elsewhere | nobody | none | another | another |
 | a name by X without a key, a name by X by the key at hand | team | led elsewhere | nobody | team | another | another |
@@ -36,17 +36,17 @@ What is kept and what the person's environment says make the session's standing.
 | a name by another key | nothing | of another key | nobody | none | another | another |
 | a name by another key | team | of another key | nobody | team | another | another |
 | a name by another key | work | of another key | nobody | work | another | another |
-| a name by another key | X, Y, team by X, team by Y, work by X, work by Y | of another key | nobody | none | another, unsaid | another, unsaid |
-| a name by X by another key | X, team by X, work by X | of another key | nobody | none | another, unsaid | another, unsaid |
+| a name by another key | X, X anew, Y, team by X, team by X anew, team by Y, work by X, work by X anew, work by Y | of another key | nobody | none | another, unsaid | another, unsaid |
+| a name by X by another key | X, X anew, team by X, team by X anew, work by X, work by X anew | of another key | nobody | none | another, unsaid | another, unsaid |
 | a name in team by another key, a name in team by X by another key | nothing | of another key | nobody | none | kept, another | kept, another |
 | a name in team by another key, a name in team by X by another key | team | of another key | nobody | team | kept | kept |
-| a name in team by another key, a name in team by X by another key | team by X, team by Y | of another key | nobody | none | kept, unsaid | kept, unsaid |
-| a name in team by X by another key | X | of another key | nobody | none | kept, unsaid | kept, unsaid |
+| a name in team by another key, a name in team by X by another key | team by X, team by X anew, team by Y | of another key | nobody | none | kept, unsaid | kept, unsaid |
+| a name in team by X by another key | X, X anew | of another key | nobody | none | kept, unsaid | kept, unsaid |
 | a name in team by another key, a name in team by X by another key | work | of another key | nobody | work | another | another |
 | a name in team by another key, a name in team by X by another key | work by Y | of another key | nobody | none | another, unsaid | another, unsaid |
-| a name in team by another key | work by X | of another key | nobody | none | another, unsaid | another, unsaid |
-| a name in team by X by another key | work by X | of another key | nobody | none | none | none |
-| a name in team by another key | X, Y | of another key | nobody | none | kept, another, unsaid | kept, another, unsaid |
+| a name in team by another key | work by X, work by X anew | of another key | nobody | none | another, unsaid | another, unsaid |
+| a name in team by X by another key | work by X, work by X anew | of another key | nobody | none | none | none |
+| a name in team by another key | X, X anew, Y | of another key | nobody | none | kept, another, unsaid | kept, another, unsaid |
 | a name in team by X by another key | Y | of another key | nobody | none | kept, another, unsaid | kept, another, unsaid |
 | a name by X by another key | nothing | of another key | nobody | none | another | another |
 | a name by X by another key | team | of another key | nobody | team | another | another |
@@ -55,17 +55,17 @@ What is kept and what the person's environment says make the session's standing.
 | a name before a key came | nothing | of a new key | nobody | none | another | another |
 | a name before a key came | team | of a new key | nobody | team | another | another |
 | a name before a key came | work | of a new key | nobody | work | another | another |
-| a name before a key came | X, Y, team by X, team by Y, work by X, work by Y | of a new key | nobody | none | another, unsaid | another, unsaid |
-| a name by X before a key came | X, team by X, work by X | of a new key | nobody | none | another, unsaid | another, unsaid |
+| a name before a key came | X, X anew, Y, team by X, team by X anew, team by Y, work by X, work by X anew, work by Y | of a new key | nobody | none | another, unsaid | another, unsaid |
+| a name by X before a key came | X, X anew, team by X, team by X anew, work by X, work by X anew | of a new key | nobody | none | another, unsaid | another, unsaid |
 | a name in team before a key came, a name in team by X before a key came | nothing | of a new key | nobody | none | kept, another | kept, another |
 | a name in team before a key came, a name in team by X before a key came | team | of a new key | nobody | team | kept | kept |
-| a name in team before a key came, a name in team by X before a key came | team by X, team by Y | of a new key | nobody | none | kept, unsaid | kept, unsaid |
-| a name in team by X before a key came | X | of a new key | nobody | none | kept, unsaid | kept, unsaid |
+| a name in team before a key came, a name in team by X before a key came | team by X, team by X anew, team by Y | of a new key | nobody | none | kept, unsaid | kept, unsaid |
+| a name in team by X before a key came | X, X anew | of a new key | nobody | none | kept, unsaid | kept, unsaid |
 | a name in team before a key came, a name in team by X before a key came | work | of a new key and led | nobody | work | another | another |
 | a name in team before a key came, a name in team by X before a key came | work by Y | of a new key and led | nobody | none | another, unsaid | another, unsaid |
-| a name in team before a key came | work by X | of a new key and led | nobody | none | another, unsaid | another, unsaid |
-| a name in team by X before a key came | work by X | of a new key and led | nobody | none | none | none |
-| a name in team before a key came | X, Y | of a new key and led | nobody | none | kept, another, unsaid | kept, another, unsaid |
+| a name in team before a key came | work by X, work by X anew | of a new key and led | nobody | none | another, unsaid | another, unsaid |
+| a name in team by X before a key came | work by X, work by X anew | of a new key and led | nobody | none | none | none |
+| a name in team before a key came | X, X anew, Y | of a new key and led | nobody | none | kept, another, unsaid | kept, another, unsaid |
 | a name in team by X before a key came | Y | of a new key and led | nobody | none | kept, another, unsaid | kept, another, unsaid |
 | a name by X before a key came | nothing | of a new key and led | nobody | none | another | another |
 | a name by X before a key came | team | of a new key and led | nobody | team | another | another |

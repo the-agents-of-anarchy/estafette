@@ -20,6 +20,7 @@ note_that_no_server_runs='(no server runs)'
 beginning_of_a_key_mark=key-
 beginning_of_a_kept_network=network-
 beginning_of_an_invitation_mark=invitation-
+beginning_of_a_network_mark=mark-
 beginning_of_the_session_a_server_runs_for=session-
 beginning_of_an_outcome=outcome-
 beginning_of_a_given_card=card-
@@ -124,7 +125,7 @@ holds_more_than_blanks() {
 }
 
 the_session_was_handed_all_it_cannot_start_without() {
-  a_key_was_handed && holds_more_than_blanks "${ESTAFETTE_INVITATION:-}"
+  a_key_was_handed && an_invitation_is_at_hand
 }
 
 why_no_server_starts() {
@@ -196,8 +197,24 @@ mark_of_a_secret() {
   [ -n "$digest" ] && printf '%s' "$1$digest"
 }
 
+an_invitation_is_at_hand() {
+  holds_more_than_blanks "${ESTAFETTE_INVITATION:-}"
+}
+
+record_lines_on_the_invitation_at_hand() {
+  an_invitation_is_at_hand || return 0
+  invitation_mark=$(mark_of_a_secret "$beginning_of_an_invitation_mark" "$ESTAFETTE_INVITATION") || return 0
+  network_mark=$(estafette show-network-mark 2>/dev/null </dev/null) || network_mark=
+  printf '%s' "$end_of_line$invitation_mark${network_mark:+$end_of_line$beginning_of_a_network_mark$network_mark}"
+}
+
 mark_of_the_invitation_at_hand() {
-  mark_of_a_secret "$beginning_of_an_invitation_mark" "${ESTAFETTE_INVITATION:-}"
+  ! an_invitation_is_at_hand || [ -n "$known_of_the_invitation_at_hand" ] || return 1
+  mark_in_record "$beginning_of_an_invitation_mark" "$known_of_the_invitation_at_hand"
+}
+
+mark_of_the_network_at_hand() {
+  mark_in_record "$beginning_of_a_network_mark" "$known_of_the_invitation_at_hand"
 }
 
 mark_of_the_key_at_hand() {
@@ -205,8 +222,8 @@ mark_of_the_key_at_hand() {
 }
 
 record_by_the_key_and_the_invitation_at_hand() {
-  key_mark=$(mark_of_the_key_at_hand) && invitation_mark=$(mark_of_the_invitation_at_hand) &&
-    printf '%s' "$1${key_mark:+$end_of_line$key_mark}${2:+$end_of_line$beginning_of_a_kept_network$2}${invitation_mark:+$end_of_line$invitation_mark}"
+  key_mark=$(mark_of_the_key_at_hand) && mark_of_the_invitation_at_hand >/dev/null &&
+    printf '%s' "$1${key_mark:+$end_of_line$key_mark}${2:+$end_of_line$beginning_of_a_kept_network$2}$known_of_the_invitation_at_hand"
 }
 
 the_record_is_of_the_key_at_hand() {
@@ -214,7 +231,23 @@ the_record_is_of_the_key_at_hand() {
 }
 
 the_person_says_which_network_to_serve() {
-  [ -n "$1" ] || holds_more_than_blanks "${ESTAFETTE_INVITATION:-}"
+  [ -n "$1" ] || an_invitation_is_at_hand
+}
+
+the_invitation_at_hand_leads_to_the_network_in_record() {
+  kept_network_mark=$(mark_in_record "$beginning_of_a_network_mark" "$1") network_mark=$(mark_of_the_network_at_hand)
+  if [ -n "$kept_network_mark" ] && [ -n "$network_mark" ]; then
+    [ "$kept_network_mark" = "$network_mark" ]
+  else
+    invitation_mark=$(mark_of_the_invitation_at_hand) && [ "$(mark_in_record "$beginning_of_an_invitation_mark" "$1")" = "$invitation_mark" ]
+  fi
+}
+
+give_the_record_of_this_session_the_network_mark_it_lacks() {
+  record=$(kept_record_of "$CLAUDE_CODE_SESSION_ID") network_mark=$(mark_of_the_network_at_hand)
+  [ -n "$network_mark" ] && [ -z "$(mark_in_record "$beginning_of_a_network_mark" "$record")" ] &&
+    the_record_is_of_the_key_at_hand "$record" && the_invitation_at_hand_leads_to_the_network_in_record "$record" || return 0
+  keep_record_of_this_session "$record$end_of_line$network_mark"
 }
 
 the_person_leaves_the_member_in_its_network() {
@@ -224,7 +257,7 @@ the_person_leaves_the_member_in_its_network() {
   elif [ -n "$kept_network" ] && [ -n "$2" ]; then
     [ "$kept_network" = "$2" ]
   else
-    invitation_mark=$(mark_of_the_invitation_at_hand) && [ "$kept_invitation_mark" = "$invitation_mark" ]
+    the_invitation_at_hand_leads_to_the_network_in_record "$1"
   fi
 }
 
@@ -240,22 +273,30 @@ outcome_for_the_kept_member() {
   fi
 }
 
-file_of_the_card_path_of_member() {
+files_of_the_card_path_of_member_best_first() {
   key_mark=$(mark_of_the_key_at_hand) && invitation_mark=$(mark_of_the_invitation_at_hand) || return 1
-  network_mark=${2:+$beginning_of_a_kept_network$2}
-  network_mark=${network_mark:-${invitation_mark:-no-invitation}}
-  printf '%s' "$card_paths_in_json_of_members_of_networks_directory/$network_mark${key_mark:+-$key_mark}/$1"
+  for network_known_by in "${2:+$beginning_of_a_kept_network$2}" "$(mark_of_the_network_at_hand)" "${invitation_mark:-no-invitation}"; do
+    [ -z "$network_known_by" ] || printf '%s\n' "$card_paths_in_json_of_members_of_networks_directory/$network_known_by${key_mark:+-$key_mark}/$1"
+  done
 }
 
 kept_card_path_in_json_of_member() {
-  for network_or_none in "$2" ''; do
-    file=$(file_of_the_card_path_of_member "$1" "$network_or_none") && cat "$file" 2>/dev/null && return
+  files_of_the_card_path_of_member_best_first "$1" "$2" | while read -r file; do
+    cat "$file" 2>/dev/null && break
   done
 }
 
 keep_card_path_in_json_of_member() {
-  file=$(file_of_the_card_path_of_member "$1" "$2") && keep_whole_or_not_at_all "$file" "$3"
-  [ -z "$2" ] || [ ! -e "$file" ] || rm -f "$(file_of_the_card_path_of_member "$1" '')"
+  files=$(files_of_the_card_path_of_member_best_first "$1" "$2") || return 0
+  best_file=$(first_line_of "$files")
+  keep_whole_or_not_at_all "$best_file" "$3"
+  [ ! -e "$best_file" ] || printf '%s\n' "$files" | while read -r file; do
+    [ "$file" = "$best_file" ] || rm -f "$file"
+  done
+}
+
+move_card_path_in_json_of_member_to_its_best_file() {
+  [ -z "$3" ] || [ -e "$(first_line_of "$(files_of_the_card_path_of_member_best_first "$1" "$2")")" ] || keep_card_path_in_json_of_member "$1" "$2" "$3"
 }
 
 input_of_the_call() {
@@ -410,7 +451,7 @@ the_server_goes_on_with_this_session() {
 
 network_of_the_joined_member() {
   network=$(said_of network "$4")
-  [ -n "$network" ] || holds_more_than_blanks "${ESTAFETTE_INVITATION:-}" || network=$(network_named_to_the_server_in_note "$1")
+  [ -n "$network" ] || an_invitation_is_at_hand || network=$(network_named_to_the_server_in_note "$1")
   [ -n "$network" ] || [ "$(name_in "$2")" != "$3" ] || [ "$(outcome_for_this_session "$1" "$2")" != "$as_the_kept_member" ] || network=$(network_in_record "$2")
   printf '%s' "$network"
 }
@@ -799,6 +840,11 @@ if [ -z "${CLAUDE_PLUGIN_DATA:-}" ]; then
 fi
 
 case "$1" in
+bridge | tell-why-no-bridge-starts | tell-why-no-server-starts) ;;
+*) known_of_the_invitation_at_hand=$(record_lines_on_the_invitation_at_hand) ;;
+esac
+
+case "$1" in
 server)
   record=$(kept_record_of "$CLAUDE_CODE_SESSION_ID")
   keeper=$(keeper_for_a_server_that_starts_now) was_given_a_keeper=no
@@ -809,6 +855,7 @@ server)
   if [ "$outcome" = "$as_the_kept_member" ]; then
     name=$(name_in "$record") network=$(network_in_record "$record")
     card_path_in_json=$(kept_card_path_in_json_of_member "$name" "$network")
+    move_card_path_in_json_of_member_to_its_best_file "$name" "$network" "$card_path_in_json"
     ! the_person_says_which_network_to_serve "$network_named" || network=
   fi
   note_the_server_of_claude_code "$PPID" "$name" "$$" "$outcome" "$card_path_in_json" "$was_given_a_keeper"
@@ -847,6 +894,7 @@ enter-a-session)
     [ "$moment" != clear ] || tell_why_no_server_starts
     exit 0
   fi
+  give_the_record_of_this_session_the_network_mark_it_lacks
   record=$(kept_record_of "$CLAUDE_CODE_SESSION_ID") note=$(note_of_the_server_of_claude_code "$2")
   said=
   { [ "$moment" = start ] && nothing_the_server_says_is_told_at_a_start "$note" "$record"; } || said=$(what_the_server_says "$note")
