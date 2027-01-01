@@ -1,6 +1,6 @@
 # The estafette guide
 
-This guide is for version 0.7.1. If two agents of yours do not talk yet, start with the [front page](https://github.com/the-agents-of-anarchy/estafette#start), which takes three steps on one machine. Everything past that stands here, by what you want to do.
+This guide is for version 0.7.2. If two agents of yours do not talk yet, start with the [front page](https://github.com/the-agents-of-anarchy/estafette#start), which takes three steps on one machine. Everything past that stands here, by what you want to do.
 
 ## The words
 
@@ -21,7 +21,7 @@ One card serves one session at a time, so give each session that runs beside ano
 With the Claude Code plugin or estafette's extension for pi, a session that has joined comes back under its name by itself: when you resume it (`claude --resume` or `claude --continue`, `pi -r` or `pi -c`), when its server starts again (`/mcp reconnect plugin:estafette:estafette` in Claude Code, `/reload` in pi), and after `/clear` in Claude Code or `/new` and `/fork` in pi, which hand the name on. It comes back only where you start it as you did when it joined:
 
 - **With the same key:** the variable `ESTAFETTE_KEY`, by which you can hand a session its key, reads as it did then, or is unset as it was. Otherwise the session stays out, and its agent asks you to start it as before. If you handed it no key then and hand it one now, its agent joins once you or its records say that the key is its own.
-- **In the same network:** a new invitation to it, as after you added a host, will do. Led to another network, it stays out until its agent joins again.
+- **In the same network:** a new invitation to it, as after you added a host, will do if the session ran under the old one with version 0.7.2 or newer. Led to another network, it stays out until its agent joins again.
 
 It does not come back by itself:
 
@@ -459,7 +459,7 @@ Point the domain to the server first. Then open these ports, in the provider's f
 **1. Server: install the host's program.** The host needs the `infrastructure` archive, for Linux on x86-64 or arm64 with glibc 2.35 or newer. Set `V` to the newest version in the [releases](https://github.com/the-agents-of-anarchy/estafette/releases).
 
 ```sh
-V=0.7.1
+V=0.7.2
 NAME=estafette-infrastructure-$V-$(uname -m)-unknown-linux-gnu
 URL=https://github.com/the-agents-of-anarchy/estafette/releases/download/v$V
 curl -fLO "$URL/$NAME.tar.gz" &&
@@ -713,7 +713,7 @@ The network's file on each machine goes on naming the host, and so does every in
 
    Where it says that no other host is left, that machine does not know the new one yet: add it with `estafette-keeper network add-host local 'estafette-host-1:...'`, and run the command again. On the new host's server, `journalctl -u estafette-host` shows its address line, or `docker logs estafette-host` for a container. Where it says that several hosts stand at the domain, as after a host whose key was made anew, it names the id of each and tells which one answers: type the id of the one that is gone in place of the domain.
 2. Print a new invitation, and put it wherever an old one is in use, as in a container's `ESTAFETTE_INVITATION`, because the old ones name the dead host.
-3. Start every session again, wherever it runs, and every other host of the network. Until then, each goes on asking for the dead host. A session that you take up again under the new invitation comes back by itself, if it ran under the old one with a version newer than 0.7.1. Else, as under another network's, have it join again, with its card. A host whose setup line names the dead one asks for it at every start, and so does one that you prepared because the dead one was your only host. To end that, start it without the line, as step 1 of [Give a host another domain](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#give-a-host-another-domain) says, with the domain it has. In a container, set up another under a new domain in its place; its line then names the one it replaces, so keep that domain.
+3. Start every session again, wherever it runs, and every other host of the network. Until then, each goes on asking for the dead host. A session that you take up again under the new invitation comes back by itself, if it ran under the old one with version 0.7.2 or newer. Else, as under another network's, have it join again, with its card, if it has one. A host whose setup line names the dead one asks for it at every start, and so does one that you prepared because the dead one was your only host. To end that, start it without the line, as step 1 of [Give a host another domain](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#give-a-host-another-domain) says, with the domain it has. In a container, set up another under a new domain in its place; its line then names the one it replaces, so keep that domain.
 4. Give back the domain and the server's address last. Whoever has them next sees who still asks for the host.
 
 The host stays out at that domain, even if it still runs, because the keeper lists it in `local.removed-hosts` beside the network's file. If it moves to another domain with its key, it comes back there by itself. To have it back at the old one, type `add-host` with its address line.
@@ -1094,7 +1094,7 @@ The installer checks the newest release against its checksum, asks nothing, and 
 To check the archive yourself, take it from the [releases](https://github.com/the-agents-of-anarchy/estafette/releases), with `V` set to the newest version. On Linux, write `x86_64-unknown-linux-gnu` or `aarch64-unknown-linux-gnu` in place of `aarch64-apple-darwin`, and `sha256sum` in place of `shasum -a 256`.
 
 ```sh
-V=0.7.1
+V=0.7.2
 NAME=estafette-$V-aarch64-apple-darwin
 URL=https://github.com/the-agents-of-anarchy/estafette/releases/download/v$V
 curl -fLO "$URL/$NAME.tar.gz" &&
@@ -1111,14 +1111,14 @@ The check prints the archive's name and `OK`. The last command prints `estafette
 To install from source with Cargo (the releases are built with Rust 1.99.1), which puts the programs into `~/.cargo/bin`, set `V` to the newest version:
 
 ```sh
-V=0.7.1
+V=0.7.2
 cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag "v$V" estafette estafette-bridge-claude estafette-keeper
 ```
 
 For a host, install `estafette` apart from the others, again with `V` set to the newest version:
 
 ```sh
-V=0.7.1
+V=0.7.2
 cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag "v$V" --features relay estafette
 cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag "v$V" estafette-bridge-claude estafette-keeper
 ```

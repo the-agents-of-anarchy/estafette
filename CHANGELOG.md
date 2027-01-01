@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.2
+
+At the upgrade: [update the programs and the plugin or the extension](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) together, on every machine, then start each running session again; nothing that you type has changed. Hand out a new invitation only after that: a session has to have started once with this version beside its old one. Between members nothing has moved, so a session of 0.7.1 and one of 0.7.2 talk with each other while you update.
+
+This is the oldest version that you can still fetch: the project has moved into a new repository under its old address. What changed before stands below.
+
+### Added
+
+- `estafette show-network-mark` prints the mark of the network in `ESTAFETTE_INVITATION`. Two invitations with one mark lead to one network, and nobody gets the invitation back from it.
+- [The guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#let-sessions-connect-directly) says how to set up a machine so that its sessions reach others directly, and how to see whether they do.
+
+### Changed
+
+- A session that you take up again beside a new invitation to its own network comes back by itself, with its name and its card, in Claude Code and in pi. An invitation is new whenever a host comes or goes. Until now such a session was told that it might be in another network, and stayed out until somebody told it to join.
+
 ## 0.7.1
 
 At the upgrade: [update the programs and the plugin or the extension](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) together, on every machine, then start each running session again, all of it before you take a host out; nothing that you type has changed. Between members nothing has moved, so a session of 0.7.0 and one of 0.7.1 talk with each other while you update.
