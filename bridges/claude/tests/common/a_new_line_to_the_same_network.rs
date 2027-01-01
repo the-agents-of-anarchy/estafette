@@ -104,6 +104,7 @@ impl PluginMachine {
         self.knows_the_networks_of(&[
             (without_a_mark(X), INVITED),
             (without_a_mark(X_ANEW), INVITED),
+            (without_a_mark(Y), ELSEWHERE),
         ])
     }
 
@@ -371,6 +372,38 @@ fn a_new_line_point_9_a_session_kept_by_0_7_1_gets_a_mark_beside_its_own_line_th
         machine.record_of_the_session(SESSION),
         Some(record_with_the_mark(None, X))
     );
+}
+
+#[test]
+fn a_new_line_decision_4_a_start_by_another_key_leaves_the_record_of_a_session_kept_by_0_7_1_as_it_was()
+ {
+    let (mut machine, card) = PluginMachine::that_tells_marks().unwrap();
+    machine.kept_anna_by_0_7_1(None, X, &card).unwrap();
+    machine.is_invited_by(X);
+    machine
+        .persons_variables
+        .push((Variable::MemberKey.name(), SECRET_DIGITS.into()));
+
+    machine.told_at_the_start_of(SESSION, "resume").unwrap();
+
+    assert_eq!(
+        machine.record_of_the_session(SESSION),
+        Some(record_by_0_7_1(None, X))
+    );
+}
+
+#[test]
+fn a_new_line_decision_3_beside_a_line_of_another_network_a_session_gets_neither_its_name_nor_its_card_from_a_program_that_shows_no_mark_any_more()
+ {
+    let (mut machine, card) = PluginMachine::that_tells_marks().unwrap();
+    machine.is_invited_by(X);
+    machine.joined_with_card(SESSION, OWN_NAME, &card).unwrap();
+    machine.shows_no_mark_any_more().unwrap();
+    machine.is_invited_by(Y);
+
+    let given = machine.arguments_of_the_server_of(SESSION).unwrap();
+
+    assert_eq!(given, started_as(None, None, ELSEWHERE));
 }
 
 /// Notes each time it is asked for a mark, and whether a key was handed to it, and does as the program that tells each invitation's network.

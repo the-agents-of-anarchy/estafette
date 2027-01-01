@@ -169,6 +169,26 @@ test("a new line, point 9: a session that 0.7.1 kept gets a mark beside its own 
   assert.deepEqual(startedWith(scene), { member: AS_BEN, network: undefined });
 });
 
+test("a new line, decision 4: a start by another key leaves the record of a session that 0.7.1 kept as it was, without a mark", async (t) => {
+  const scene = await invitedBy(t, LINE, { ESTAFETTE_KEY: "another-key-handed-to-pi" });
+  keptBy071(scene, LINE);
+
+  await scene.startSession();
+
+  assert.equal(markKept(scene), undefined);
+});
+
+test("a new line, decision 3: beside a line of another network a session gets neither its name nor its card from a program that shows no mark any more", async (t) => {
+  const scene = await invitedBy(t, LINE);
+  await scene.startSession();
+  await scene.joins({ name: "ben", card: BENS_CARD });
+
+  scene.hands({ STAND_IN_SHOWS_A_MARK: "never" });
+  await takeUpBeside(LINE_TO_ANOTHER_NETWORK, scene);
+
+  assert.deepEqual(startedWith(scene), { member: [], network: undefined });
+});
+
 test("a new line, point 6: pi's file of a session holds no part of an invitation, and the mark stands in the record of the member alone", async (t) => {
   const scene = await invitedBy(t, LINE);
   await scene.startSession();
