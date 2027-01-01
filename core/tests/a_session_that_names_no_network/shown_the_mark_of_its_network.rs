@@ -73,7 +73,7 @@ fn is_one_for_two_lines_of_one_secret_with_unlike_hosts_and_another_for_another_
 }
 
 #[test]
-fn is_refused_without_a_line_and_with_a_damaged_one_as_show_peers_refuses_and_no_file_is_made_a_new_line_point_8()
+fn is_refused_without_a_line_and_with_a_damaged_one_as_show_peers_refuses_and_no_file_is_made_a_new_line_point_10()
  {
     let line = line_of(&invitation());
     let (cut_short, _rest) = line.split_at(line.len() / 2);

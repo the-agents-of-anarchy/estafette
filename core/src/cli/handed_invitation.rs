@@ -11,6 +11,7 @@ use super::guide::{GUIDE_ADDRESS, GUIDE_SECTION_ON_A_SECOND_MACHINE};
 use super::infra::NETWORK_PLACEHOLDER;
 use crate::config::{ConfigError, Host, NetworkConfig};
 use crate::crypto::NetworkMark;
+use crate::event::ExitStatus;
 use crate::handle::{Handle, HandleError};
 use crate::invite::{
     INVITATION_PREFIX, InviteError, USE_THE_VERSION_THAT_PRINTED_IT, parse_invitation,
@@ -74,6 +75,20 @@ impl HandedInvitation {
     /// # Errors
     /// `InvitationRefused` for a text that nobody can join by.
     pub fn network(&self) -> Result<InvitedNetwork, InvitationRefused> {
+        self.read().map(|(_, invited)| invited)
+    }
+
+    /// The mark of the network the text invites to.
+    ///
+    /// # Errors
+    /// `InvitationRefused` for a text that nobody can join by.
+    pub(crate) fn network_mark(&self) -> Result<NetworkMark, InvitationRefused> {
+        self.read()
+            .map(|(invitation, _)| NetworkMark::derive(&invitation.secret))
+    }
+
+    /// The invitation that the text holds, beside the network it invites to.
+    fn read(&self) -> Result<(Invitation, InvitedNetwork), InvitationRefused> {
         let invitation = parse_invitation(&self.text).map_err(InvitationRefused::from)?;
         let network = invited_network(&invitation).map_err(InvitationRefused::Unusable)?;
         let config =
@@ -81,19 +96,14 @@ impl HandedInvitation {
         config
             .validate(Path::new(INVITATION_VARIABLE.name()))
             .map_err(InvitationRefused::UnusableConfiguration)?;
-        Ok(InvitedNetwork {
-            network,
-            config,
-            mark: NetworkMark::derive(&invitation.secret),
-        })
+        Ok((invitation, InvitedNetwork { network, config }))
     }
 }
 
-/// The network an invitation names, the configuration it gives, and the mark of its secret.
+/// The network an invitation names and the configuration it gives.
 pub struct InvitedNetwork {
     pub network: Handle,
     pub config: NetworkConfig,
-    pub(crate) mark: NetworkMark,
 }
 
 /// Why the invitation handed over is not taken.
@@ -110,6 +120,14 @@ pub enum InvitationRefused {
         named: Option<Handle>,
         invited: Handle,
     },
+}
+
+impl InvitationRefused {
+    /// How a process ends that this stops: as a usage error.
+    #[must_use]
+    pub const fn exit_status(&self) -> ExitStatus {
+        ExitStatus::UsageError
+    }
 }
 
 impl From<InviteError> for InvitationRefused {

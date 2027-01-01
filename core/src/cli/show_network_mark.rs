@@ -16,11 +16,11 @@ pub fn print_network_mark(
     invitation: Option<&HandedInvitation>,
     result: &mut impl Write,
 ) -> Result<(), NetworkMarkNotShown> {
-    let invited = invitation
+    let mark = invitation
         .ok_or(NetworkMarkNotShown::NothingHandedOver)?
-        .network()
+        .network_mark()
         .map_err(NetworkMarkNotShown::Invitation)?;
-    writeln!(result, "{}", invited.mark.text())
+    writeln!(result, "{}", mark.text())
         .and_then(|()| result.flush())
         .map_err(NetworkMarkNotShown::Output)
 }
@@ -38,7 +38,7 @@ impl NetworkMarkNotShown {
     #[must_use]
     pub const fn exit_status(&self) -> ExitStatus {
         match self {
-            Self::Invitation(_) => ExitStatus::UsageError,
+            Self::Invitation(refusal) => refusal.exit_status(),
             Self::NothingHandedOver | Self::Output(_) => ExitStatus::Failure,
         }
     }

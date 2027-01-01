@@ -179,7 +179,7 @@ impl NoNetworkHandedOver {
     #[must_use]
     pub const fn exit_status(&self) -> ExitStatus {
         match self {
-            Self::Invitation(_) => ExitStatus::UsageError,
+            Self::Invitation(refusal) => refusal.exit_status(),
             Self::ByNobody(_) | Self::Keeper(_) => ExitStatus::Failure,
         }
     }
