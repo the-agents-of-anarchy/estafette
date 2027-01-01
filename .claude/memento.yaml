@@ -1,0 +1,234 @@
+load_levels:
+  self: loads through charter's autoload lines
+  start: read by pat-down at session start
+  need: reached by pointer when task touches it
+  latent: found by search only
+
+kinds:
+
+  charter:
+    home: CLAUDE.md
+    tier: charter
+    load: self
+    budget_tokens: 1500
+    verification: person-stated
+    sections: [Condition, Session start, Goals, Prime directives, Pointers]
+    goal_fields: [object, evidence, ground, constraints]
+    format: >
+      Autoload lines, then one `## ` section per name in sections, in order,
+      each heading starting with its name; Session start holds hard opening
+      sequence. Each goal: `### Goal <n> · <name> · <finite | standing> ·
+      <status>`, then one `- <field>:` bullet per goal field, evidence for
+      finite goals only. Each prime directive: one bullet ending in `Ground:` and
+      dated ruling or commit.
+    admission: >
+      What the project is for and what binds whoever changes it; no facts, no
+      history, nothing that one agent alone is charged with. Corrected in place
+      on the word of whoever decides for the project.
+
+  frame:
+    home: docs/ground-truth.md
+    tier: charter
+    load: self
+    budget_tokens: 3300
+    verification: person-stated
+    admission: >
+      The problem as given: terms, data, constraints, evaluation protocol.
+      Refuses goals, measurements of what was built, and history.
+
+  directive:
+    home: docs/conventions.md
+    tier: dossier
+    load: self
+    budget_tokens: 18000
+    verification: grounded
+    headings: [commit & merge, code, reviewing & tests]
+    labels: [when, do, never, why, ground, except]
+    required_labels: [when, do, ground]
+    label_width: 8
+    format: >
+      One block per rule under the headings, in their order: `### <id>` heading
+      of hyphen-joined lowercase words, unique in file, then one line per label
+      in labels' order, each padded to label_width; every block carries required
+      labels. except names known misapplication; ground names committed path,
+      commit SHA, record heading or dated ruling.
+    admission: >
+      Rules that bind everybody who changes this project. Refuses how one agent
+      works, which goes into its own private store, what the system is (fact),
+      incident stories, measurements (measurement), and this schema.
+
+  change:
+    home: docs/architecture_log.md
+    tier: journal
+    load: need
+    budget_tokens: 55000
+    verification: held-before-verified
+    fields: [KIND, FROM → TO, WHY, INVALIDATES, EVIDENCE, SUPERSEDED-BY]
+    required_fields: [KIND, FROM → TO, WHY, INVALIDATES]
+    kind_values: [computed, runnable]
+    one_line_fields: [EVIDENCE]
+    label_width: 15
+    word_cap: 300
+    aging: >
+      Over budget, oldest entries move whole and unedited into
+      docs/architecture_log/architecture_log-<first date>--<last date>.md.
+    format: >
+      `## YYYY-MM-DD — Title`, or `## YYYY-MM-DD → YYYY-MM-DD — Title` for
+      multi-day change, then fields in order: required always, others when
+      present. KIND takes one of kind_values; one_line_fields take one line.
+      Labels padded to label_width, continuations indented to it. At most
+      word_cap words per entry outside INVALIDATES, which is never compressed.
+      Oldest first. INVALIDATES is read before quoting any number.
+    admission: >
+      A change to the system's core (the wire protocol and its framing; the
+      network and member model; how a message is signed, routed and answered;
+      what the core crate exposes to a bridge; how a result is measured) that
+      moved what is computed or runnable, from a shape the system actually
+      held. Written only after merge into main. Tooling, CLI surface,
+      documentation, process, review outcomes and filing never qualify.
+
+  schema:
+    home: .claude/memento.yaml
+    tier: dossier
+    load: need
+    budget_tokens: 5000
+    verification: person-stated
+    admission: >
+      This file. Amended on the word of whoever decides for the project; git
+      keeps what an amendment replaced.
+
+  map:
+    home: .claude/memento-map.md
+    tier: dossier
+    load: start
+    budget_tokens: 1000
+    verification: reconciled
+    format: >
+      One table, columns path, kind, load, purpose. One row per non-latent
+      record; one pattern row per latent home.
+    admission: >
+      Edited in the same change that adds, removes or renames a non-latent
+      record; latent files never touch it. Full audit on demand.
+
+  fact:
+    home: docs/capabilities.md
+    tier: dossier
+    load: need
+    verification: measured
+    format: >
+      Present tense. Cites a measurement by id only where a sentence cannot
+      stand without it. A change-log pointer reads "decided YYYY-MM-DD, see
+      docs/architecture_log.md", only where that entry exists.
+    admission: >
+      What the system is and does. Refuses edit narration, decision history,
+      process, status snapshots, and measurements (measurement).
+
+  spec:
+    home: spec/
+    tier: dossier
+    load: need
+    verification: grounded
+    format: >
+      One Markdown file per scope, named for the scope. Each decision stated
+      once, with its reason and its closest alternative. The blueprint is
+      never edited.
+    admission: >
+      A design once it is decided. It stays when it is built, since tests and
+      the log name its decisions by number. Refuses plans, prompts and reviews.
+
+  measurement:
+    home: docs/measurements.yaml
+    tier: dossier
+    load: need
+    verification: measured
+    format: >
+      YAML stream, one block-form document per entry, written and read only
+      through `memento measurement`, which enforces entry shape. Memory in
+      bytes, time in nanoseconds, each with its resolution; no floats.
+    admission: >
+      Every performance reading (latency, throughput, memory, disk, wall time)
+      from a run that actually executed, with code sha and machine. Refuses
+      arithmetic estimates and readings without code sha and machine. Other
+      records hold no measurement; they cite an entry by id, rarely.
+
+  reference:
+    home: docs/reference/
+    tier: dossier
+    load: latent
+    verification: person-stated
+    admission: >
+      Standards the project holds itself to, and what a facility is for (lab).
+      Refuses the project's reading of them (fact or frame).
+
+  archived:
+    home: docs/architecture_log/
+    tier: archive
+    load: latent
+    verification: none
+    admission: Records out of force and kept. Moved in, never out.
+
+token_estimate:
+  tokens_per_word: 2.5
+  measured: >
+    Not measured on this project's files: the figure is the estimate memento's
+    own setup found (2.49 tokens per word over its self-loading files). Replace
+    it when this project counts its own. budget_tokens is words × tokens_per_word.
+
+baseline: >
+  No baseline record. The project keeps no journal: each agent's own lies in
+  its private store, and its pat-down measures found state against that.
+
+ratification: >
+  No record stood on 2026-10-22, the day before setup, so no date exempts any
+  file from the checks.
+
+filing:
+  - Living records (charter, frame, directive, fact, map, schema) hold only what is true now. Correct in place; never append corrections; never describe themselves; what a file is lives in map.
+  - A fact goes to fact, a behaviour it triggers to directive. One piece of knowledge may yield one entry in each; neither restates the other.
+  - Authored prose has no hard line wrapping; tables, fenced blocks and field-aligned entries keep their breaks.
+
+verification_depths:
+  none: Stands by being written.
+  witnessed: Written from the event, in its span, never reconstructed later.
+  person-stated: Stands on the word of whoever decides for the project, with its date.
+  measured: Checked against source or measurement; carries that date. An undated count fails.
+  grounded: States the fact, goal, frame or ruling it rests on, in the entry.
+  reconciled: Every row names an existing home; every non-latent record has a row.
+  held-before-verified: >
+    Both halves read from saved artifacts or source: prior shape actually held,
+    and change moved what is computed or runnable. Tooling, interface,
+    documentation, process and review outcomes never pass.
+
+kind_form:
+  by: The record's home. One home per kind, one kind per home; no record carries a kind field.
+  home_grammar: >
+    Paths from project root, matched whole. Trailing `/` covers every path
+    beneath; `{date}` is one ISO-date segment; `*` any run of characters
+    within one segment.
+  resolution: Exact path before wildcard, both before bare directory.
+  outside_any_home: No kind, not admitted, except products below.
+
+provenance_form:
+  written_as: Inline attribution in the record's text.
+  author_class: '"ruling" (whoever decides for the project), "measured" or "witnessed" (self), a tool name (substrate), "reported by <name>" (peer). No attributing word means unknown.'
+  example: '"— ruling, 2026-10-23, grounded on CLAUDE.md@<sha>"; "— measured, 2026-10-23".'
+  pointer_durability: Every path a mark names is committed, or commit SHA.
+
+products:
+  - path: README.md
+    purpose: what estafette is and how to install and use it, for a reader who has never met it
+  - path: CHANGELOG.md
+    purpose: what each released version changed, for a person who runs estafette
+
+retired: []
+
+project:
+  ratified_on: '2026-10-22'
+  main_branch: main
+  record_space: docs/
+  code_roots:
+  - core
+  history_start_file: .claude/memento.yaml
+  measured_cli: ''
+  commit_type: docs(records)
+  commit_subject_words: 9
