@@ -1,11 +1,11 @@
 # Every read and write of the project's records, through the shipped memento tool: just records <verb> ...
-# `just records` alone runs the check. The pin is the commit sha of the v0.19.1 tag; bump the sha to take a new version.
+# `just records` alone runs the check. The pin is the commit sha of the v0.20.2 tag; bump the sha to take a new version.
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 set working-directory := '..'
 set positional-arguments := true
 
-memento := "uvx --from git+https://github.com/ryzhakar/memento@ab79a25d0f89531c346079e64fe7ed3a754a3f56 memento"
+memento := "uvx --from git+https://github.com/the-agents-of-anarchy/memento@72a0b5ca4c535d6b858dabd799475f03324959e2 memento"
 
 [default]
 [doc("Check every record against .claude/memento.yaml: one line per finding, exit 1 on any FAIL")]
