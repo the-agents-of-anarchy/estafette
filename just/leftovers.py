@@ -58,7 +58,7 @@ FORMS = tuple(
         # core/tests/support/raw_iroh_lines_trace.rs:27
         ("estafette-raw-iroh-lines-*", f"estafette-raw-iroh-lines-{TAG}"),
         # core/src/trace/mod.rs:203, core/trace/tests/support/scratch_run.rs:41,
-        # core/trace/tests/bridge_run.rs:56, core/src/main.rs:1897
+        # core/trace/tests/runs_of_both_programs.rs:61, core/src/main.rs:1897
         ("estafette-trace-*", f"estafette-trace-{TAG}"),
         # core/src/node/rebind.rs:2081
         ("estafette-rebind-*", f"estafette-rebind-{TAG}"),
