@@ -85,11 +85,6 @@ mosh user="lab" *command: lab-context-exists
 ssh user="root" *command: lab-context-exists
     ssh {{ ssh_opts }} {{ user }}@$({{ lab_hcloud }} server ip {{ server }}) {{ command }}
 
-[doc("Install the lab session's marketplaces and plugins on the server, from the skill's plugins.sh")]
-[group('act')]
-plugins: lab-context-exists
-    ssh {{ ssh_opts }} lab@$({{ lab_hcloud }} server ip {{ server }}) 'bash -l -s' < .claude/skills/run-hetzner-lab/plugins.sh
-
 [doc("Forget the host key held for the server's current address, once a new server takes the address over")]
 [group('act')]
 forget-host: lab-context-exists
