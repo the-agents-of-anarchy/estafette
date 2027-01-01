@@ -110,7 +110,7 @@ impl PluginMachine {
 
     /// The program shows the mark of each network again.
     fn shows_marks_again(&self) -> io::Result<()> {
-        self.knows_the_networks_of(&[(X, INVITED), (X_ANEW, INVITED)])
+        self.knows_the_networks_of(&[(X, INVITED), (X_ANEW, INVITED), (Y, ELSEWHERE)])
     }
 
     /// Keeps anna with her card as the plugin of 0.7.1 left them, which she had joined with by the invitation, in the network where it knew one.

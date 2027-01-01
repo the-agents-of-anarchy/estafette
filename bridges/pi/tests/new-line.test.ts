@@ -35,10 +35,15 @@ async function toldOfTheName(scene: Scene): Promise<string | undefined> {
   return (await scene.pi.sectionsOfARun())["estafette"]?.split("\n").find((line) => line.startsWith("This conversation was"));
 }
 
+/** Every record of its member that the session keeps, the one written last at the end. */
+function recordsOfTheMember({ pi }: Scene) {
+  const entries = pi.kept as readonly { readonly customType?: string; readonly data?: { readonly networkMark?: unknown } }[];
+  return entries.filter(({ customType }) => customType === "estafette-name");
+}
+
 /** The mark that the session keeps of its member's network, as it was written last. */
-function markKept({ pi }: Scene): unknown {
-  const records = pi.kept as readonly { readonly customType?: string; readonly data?: { readonly networkMark?: unknown } }[];
-  return records.findLast(({ customType }) => customType === "estafette-name")?.data?.networkMark;
+function markKept(scene: Scene): unknown {
+  return recordsOfTheMember(scene).at(-1)?.data?.networkMark;
 }
 
 /** A machine in whose shell that invitation stands, with further variables. */
@@ -172,10 +177,11 @@ test("a new line, point 9: a session that 0.7.1 kept gets a mark beside its own 
 test("a new line, decision 4: a start by another key leaves the record of a session that 0.7.1 kept as it was, without a mark", async (t) => {
   const scene = await invitedBy(t, LINE, { ESTAFETTE_KEY: "another-key-handed-to-pi" });
   keptBy071(scene, LINE);
+  const asItWas = recordsOfTheMember(scene);
 
   await scene.startSession();
 
-  assert.equal(markKept(scene), undefined);
+  assert.deepEqual(recordsOfTheMember(scene), asItWas);
 });
 
 test("a new line, decision 3: beside a line of another network a session gets neither its name nor its card from a program that shows no mark any more", async (t) => {
