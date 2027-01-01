@@ -16,6 +16,11 @@ watch:
 run *args:
     cargo run -p estafette -- "$@"
 
+[doc("Count this machine's connections by pair of members and by the way each took, from its debug files")]
+[group('loop')]
+ways-by-pair:
+    sh guide/ways-by-pair.sh
+
 [doc("Refuse a commit message that is not exactly one line `type(scope): subject` of at most ten words, trailers included; the commit-msg hook passes the message file")]
 [group('verify')]
 check-message message_file:
