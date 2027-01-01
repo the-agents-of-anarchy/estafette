@@ -680,7 +680,8 @@ impl RemoteStateActor {
     /// Propagates a change of [`State::selected_path`] to noq.
     ///
     /// Iterates over all connections and applies the selected path as follows:
-    /// - Closes non-selected IP paths (but keeps one IP path open still)
+    /// - Closes non-selected IP paths once the selected path is open on the connection (but
+    ///   keeps one IP path open still)
     /// - Sets all non-selected paths to [`PathStatus::Backup`]
     /// - Opens the selected path if it does not exist on the connection
     /// - Sets the selected path to [`PathStatus::Available`]
@@ -701,6 +702,7 @@ impl RemoteStateActor {
             self.state
                 .open_path_on_conn(*conn_id, conn_state, &conn, &selected);
 
+            let is_selected_open = conn_state.paths.values().any(|path| path == &selected);
             for (path_id, path_fourtuple) in conn_state.paths.iter() {
                 let Some(path) = conn.path(*path_id) else {
                     continue;
@@ -714,6 +716,7 @@ impl RemoteStateActor {
                 if conn.side().is_client()
                     && path_fourtuple.is_ip()
                     && path_fourtuple != &selected
+                    && is_selected_open
                     && conn_state.paths.values().filter(|a| a.is_ip()).count() > 1
                 {
                     trace!(?path_fourtuple, %conn_id, %path_id, "closing direct path");
@@ -1571,6 +1574,8 @@ async fn maybe_next<S: Stream + Unpin>(maybe_stream: Option<&mut S>) -> Option<O
 
 #[cfg(all(test, not(wasm_browser)))]
 mod tests {
+    use iroh_base::EndpointAddr;
+
     use super::*;
     use crate::endpoint::{Connection, Endpoint, presets};
 
@@ -1679,5 +1684,105 @@ mod tests {
             [path_left.clone(), path_left],
             "the selected path of the connection left, then of the dial"
         );
+    }
+
+    /// Selects no path until it is told a remote address, then the path to that address.
+    #[derive(Debug, Default)]
+    struct SelectsTheAddressTold(std::sync::OnceLock<SocketAddr>);
+
+    impl PathSelector for SelectsTheAddressTold {
+        fn select(&self, ctx: &PathSelectionContext<'_>) -> PathSelection {
+            let told = self.0.get().copied().map(transports::Addr::Ip);
+            let mut selection = PathSelection::none();
+            if let Some(path) = ctx
+                .paths()
+                .find(|path| Some(path.network_path().remote()) == told)
+            {
+                selection.set(&path);
+            }
+            selection
+        }
+    }
+
+    #[tokio::test]
+    async fn connection_on_which_the_selected_path_is_not_open_keeps_a_path_and_brings_an_answer() {
+        const ALPN: &[u8] = b"test";
+        const QUESTION: &[u8] = b"question";
+        const WITHIN: Duration = Duration::from_secs(10);
+        let bind = async |key: u8, selector: Arc<SelectsTheAddressTold>| {
+            Endpoint::builder(presets::Minimal)
+                .secret_key(iroh_base::SecretKey::from_bytes(&[key; 32]))
+                .alpns(vec![ALPN.to_vec()])
+                .path_selector(selector)
+                .clear_ip_transports()
+                .bind_addr("127.0.0.1:0")
+                .unwrap()
+                .bind_addr("[::1]:0")
+                .unwrap()
+                .bind()
+                .await
+                .unwrap()
+        };
+        let selector = Arc::new(SelectsTheAddressTold::default());
+        let local = bind(1, selector.clone()).await;
+        let [asked, elsewhere] = [bind(2, Arc::default()).await, bind(2, Arc::default()).await];
+        let (conn, asked_conn) = tokio::join!(
+            async { local.connect(asked.addr(), ALPN).await.unwrap() },
+            async { asked.accept().await.unwrap().await.unwrap() }
+        );
+        let mut paths = conn.paths_stream();
+        time::timeout(WITHIN, async {
+            while paths.next().await.unwrap().iter().count() < 2 {}
+        })
+        .await
+        .expect("no second path was opened on the connection");
+
+        let address_elsewhere = elsewhere.addr().ip_addrs().next().copied().unwrap();
+        selector.0.set(address_elsewhere).unwrap();
+        let (_conn_from_elsewhere, conn_to_elsewhere) = tokio::join!(
+            async {
+                let local_there = EndpointAddr::from_parts(
+                    local.id(),
+                    local
+                        .addr()
+                        .ip_addrs()
+                        .filter(|addr| addr.is_ipv4() == address_elsewhere.is_ipv4())
+                        .map(|addr| TransportAddr::Ip(*addr)),
+                );
+                elsewhere.connect(local_there, ALPN).await.unwrap()
+            },
+            async { local.accept().await.unwrap().await.unwrap() }
+        );
+        let mut paths_elsewhere = conn_to_elsewhere.paths_stream();
+        time::timeout(WITHIN, async {
+            while !paths_elsewhere
+                .next()
+                .await
+                .unwrap()
+                .iter()
+                .any(|path| path.is_selected())
+            {}
+        })
+        .await
+        .expect("the path told was not selected");
+
+        let answer = time::timeout(WITHIN, async {
+            let asking = async {
+                let (mut send, mut recv) = conn.open_bi().await.unwrap();
+                send.write_all(QUESTION).await.unwrap();
+                send.finish().unwrap();
+                recv.read_to_end(QUESTION.len()).await.unwrap()
+            };
+            let answering = async {
+                let (mut send, mut recv) = asked_conn.accept_bi().await.unwrap();
+                let question = recv.read_to_end(QUESTION.len()).await.unwrap();
+                send.write_all(&question).await.unwrap();
+                send.finish().unwrap();
+            };
+            tokio::join!(asking, answering).0
+        })
+        .await
+        .expect("the connection was left without a path");
+        assert_eq!(answer, QUESTION);
     }
 }

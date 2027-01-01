@@ -845,7 +845,7 @@ impl Builder {
     /// </div>
     ///
     /// [`PathSelector`]: socket::remote_map::PathSelector
-    #[cfg(feature = "unstable-custom-transports")]
+    #[cfg(any(test, feature = "unstable-custom-transports"))]
     pub fn path_selector(mut self, selector: Arc<dyn PathSelector>) -> Self {
         self.path_selector = selector;
         self
