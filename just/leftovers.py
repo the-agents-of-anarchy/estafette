@@ -58,7 +58,8 @@ FORMS = tuple(
         # core/tests/support/raw_iroh_lines_trace.rs:27
         ("estafette-raw-iroh-lines-*", f"estafette-raw-iroh-lines-{TAG}"),
         # core/src/trace/mod.rs:203, core/trace/tests/support/scratch_run.rs:41,
-        # core/trace/tests/runs_of_both_programs.rs:61, core/src/main.rs:1897
+        # core/trace/tests/runs_of_both_programs.rs:61, and in core/src/main.rs the test
+        # observability_decision_12_every_event_a_command_records_is_in_the_trace_when_its_entry_function_returns
         ("estafette-trace-*", f"estafette-trace-{TAG}"),
         # core/src/node/rebind.rs:2081
         ("estafette-rebind-*", f"estafette-rebind-{TAG}"),
