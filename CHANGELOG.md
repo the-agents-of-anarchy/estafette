@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.3
+
+At the upgrade: [update the programs and the plugin or the extension](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) together, on every machine, then start each running session again; nothing that you type has changed. Between members nothing has moved, so a session of 0.7.2 and one of 0.7.3 talk with each other while you update.
+
+Coming from 0.7.1 or older, Claude Code needs [the line under 0.7.2](#072) in place of the two in the guide.
+
+### Fixed
+
+- A `send` could end with "The connection to that member ended before it answered", and a member could be listed as unreachable, although that member was there: a connection that had found a second way between the two could close altogether. That is over.
+
 ## 0.7.2
 
 At the upgrade: [update the programs and the plugin or the extension](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version) together, on every machine, then start each running session again; nothing that you type has changed. Hand out a new invitation only after that: a session has to have started once with this version beside its old one. Between members nothing has moved, so a session of 0.7.1 and one of 0.7.2 talk with each other while you update.
