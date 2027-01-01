@@ -23,7 +23,7 @@ const REBOUND_WITHIN: Duration = Duration::from_secs(30);
 /// The deaf timeout of spec 3.14 (15 s), then the close of the old endpoint (at most 5000 ms) and the look at the relays (3000 ms), with slack.
 const REBOUND_ONCE_DEAF_WITHIN: Duration = Duration::from_secs(30);
 /// The exit code of a usage error.
-const USAGE_ERROR_CODE: i32 = 2;
+pub const USAGE_ERROR_CODE: i32 = 2;
 
 /// Whether this machine has IPv6.
 fn machine_has_ipv6() -> bool {

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use estafette::dirs::{DirectoryFilesystem, OperatingSystemFilesystem};
 use estafette_trace_reader::{NO_EVENT_RECORDED, events_lines_in};
 
+use crate::chosen_port_of_a_member::USAGE_ERROR_CODE;
 use crate::local_network::LocalNetwork;
 use crate::mcp_server::SERVER_EXITS_WITHIN;
 use crate::member::{first_line_named, wait_for_first_line_named};
@@ -45,7 +46,6 @@ const FORCED_FAILURE_TEST: &str =
 const FORCED_FAILURE_MESSAGE: &str = "the failure the timeline print follows";
 /// An argument `mcp` does not take, so the program refuses its command line before it opens a trace.
 const REFUSED_ARGUMENT: &str = "--no-such-argument";
-const USAGE_ERROR_CODE: i32 = 2;
 const TIMELINE_PRINT_TEST: &str = "trace_events::observability_decision_15_a_failing_test_prints_the_timeline_of_each_member_it_started";
 /// How far a stand-in clock moves at each reading, longer than any notice takes to arrive.
 const TICK: Duration = Duration::from_secs(10);
