@@ -190,7 +190,7 @@ pub(crate) struct NetworkMark([u8; NETWORK_MARK_LEN]);
 
 impl NetworkMark {
     /// Derives the mark from the network secret.
-    fn derive(secret: &NetworkSecret) -> Self {
+    pub(crate) fn derive(secret: &NetworkSecret) -> Self {
         let mut mark = [0; NETWORK_MARK_LEN];
         blake3::Hasher::new_derive_key(NETWORK_MARK_CONTEXT)
             .update(&secret.0)

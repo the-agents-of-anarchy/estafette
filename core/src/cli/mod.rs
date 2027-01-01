@@ -13,3 +13,4 @@ pub mod make_network;
 pub mod observer;
 mod own_relay;
 pub mod placement;
+pub mod show_network_mark;

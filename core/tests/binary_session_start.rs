@@ -151,6 +151,7 @@ mod a_session_that_names_no_network {
     mod handed_its_key_and_its_card;
     mod handed_its_network_alone;
     mod on_a_disk_that_cannot_be_written;
+    mod shown_the_mark_of_its_network;
     mod telling_a_client_whose_it_is;
 
     /// What a session is told of a name that no member kept has and none is near to.

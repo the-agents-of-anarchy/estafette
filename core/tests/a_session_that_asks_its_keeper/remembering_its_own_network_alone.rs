@@ -219,3 +219,20 @@ fn tells_the_mark_of_its_network_to_its_keeper_and_in_no_answer_no_trace_and_not
         assert!(!text.contains(&mark), "the mark was told: {text}");
     }
 }
+
+#[test]
+fn is_in_the_network_of_the_mark_that_show_network_mark_prints_of_an_invitation_to_it_a_new_line_decision_1()
+ {
+    let home = Home::empty("met-mark-shown");
+    let mark = home.mark_of_its_network();
+    let invitation = line_of_an_invitation_to(&home.kept_network());
+
+    let shown = home
+        .with_variable(INVITATION_VARIABLE, &invitation)
+        .estafette(&["show-network-mark"]);
+
+    assert_eq!(
+        String::from_utf8(shown.stdout).unwrap(),
+        format!("{mark}\n")
+    );
+}

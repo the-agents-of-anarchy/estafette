@@ -39,6 +39,7 @@ use estafette::cli::observer::{
     self, Interruption, ObserverCommand, ObserverCommandError, ObserverEffects, OperatorEffects,
 };
 use estafette::cli::placement::{FlagsWithoutAHost, PlacementArgs, registry_reader_at};
+use estafette::cli::show_network_mark::{NetworkMarkNotShown, print_network_mark};
 use estafette::clock::{MonotonicClock, RuntimeClock};
 use estafette::crypto::GateKey;
 use estafette::dirs::{
@@ -152,6 +153,8 @@ enum Command {
     MakeKey,
     /// Print the text of a new network that names no host, for a program that keeps networks itself, and write it nowhere: it holds the network's secret, and whoever has it is in the network. The key of its owner is not kept, so nobody can ever certify a host for it
     MakeNetwork,
+    /// Print the mark of the network in `ESTAFETTE_INVITATION`, by which a program knows that two invitations lead to one network whatever hosts they name: 32 hexadecimal digits, from which nobody gets the network's secret, but whoever sees it on two machines knows that both are in one network. It joins nothing, asks no keeper and writes no file
+    ShowNetworkMark,
     #[command(flatten)]
     Observer(ObserverCommand),
     #[command(name = CommandOfAKeeper::Mcp.name(), about = mcp_about())]
@@ -196,7 +199,7 @@ impl Command {
             Self::Observer(command) => command.keeper(),
             #[cfg(feature = "relay")]
             Self::Infrastructure(command) => command.keeper(),
-            Self::MakeKey | Self::MakeNetwork => None,
+            Self::MakeKey | Self::MakeNetwork | Self::ShowNetworkMark => None,
             #[cfg(feature = "relay")]
             Self::PreparedHost(_) => None,
         }
@@ -207,7 +210,9 @@ impl Command {
         match self {
             Self::Mcp(_) => JudgeOfVariables::TheCommandItself,
             Self::Doctor { .. } => JudgeOfVariables::ThisProgramButForTheKey,
-            Self::MakeKey | Self::MakeNetwork | Self::Observer(_) => JudgeOfVariables::ThisProgram,
+            Self::MakeKey | Self::MakeNetwork | Self::ShowNetworkMark | Self::Observer(_) => {
+                JudgeOfVariables::ThisProgram
+            }
             #[cfg(feature = "relay")]
             Self::Infrastructure(_) | Self::PreparedHost(_) => JudgeOfVariables::ThisProgram,
         }
@@ -235,6 +240,7 @@ enum CommandLineFailure {
     Gone(Gone),
     KeyNotPrinted(io::Error),
     NetworkNotPrinted(NetworkNotPrinted),
+    NetworkMarkNotShown(NetworkMarkNotShown),
     #[cfg(feature = "relay")]
     HostNotPlaced(HostNotPlaced),
     NoNetworkHandedOver(NoNetworkHandedOver),
@@ -269,6 +275,7 @@ impl fmt::Display for CommandLineFailure {
             Self::Gone(source) => write!(formatter, "{source}"),
             Self::KeyNotPrinted(source) => write!(formatter, "cannot write the result: {source}"),
             Self::NetworkNotPrinted(source) => write!(formatter, "{source}"),
+            Self::NetworkMarkNotShown(source) => write!(formatter, "{source}"),
             #[cfg(feature = "relay")]
             Self::HostNotPlaced(source) => write!(formatter, "{source}"),
             Self::NoNetworkHandedOver(source) => write!(formatter, "{source}"),
@@ -306,6 +313,7 @@ impl CommandLineFailure {
     const fn exit_status(&self) -> ExitStatus {
         match self {
             Self::NoNetworkHandedOver(source) => source.exit_status(),
+            Self::NetworkMarkNotShown(source) => source.exit_status(),
             Self::Observer(source) => source.exit_status(),
             Self::Gone(_)
             | Self::MisplacedSecretLine(_)
@@ -358,6 +366,7 @@ impl CommandLineFailure {
             | Self::ClockBeforeUnixEpoch
             | Self::Gone(_)
             | Self::NetworkNotPrinted(_)
+            | Self::NetworkMarkNotShown(_)
             | Self::KeyNotPrinted(_)
             | Self::Runtime(_)
             | Self::InboxSocket(_)
@@ -535,6 +544,15 @@ fn run_command(
             print_new_network(fill_with_secure_random_bytes, &mut io::stdout())
                 .map(|()| ExitStatus::Success)
                 .map_err(CommandLineFailure::NetworkNotPrinted),
+            standard_error_record().as_ref(),
+        )),
+        Command::ShowNetworkMark => ProcessEnd::Exit(exit_status_after(
+            print_network_mark(
+                HandedInvitation::in_environment(&environment).as_ref(),
+                &mut io::stdout(),
+            )
+            .map(|()| ExitStatus::Success)
+            .map_err(CommandLineFailure::NetworkMarkNotShown),
             standard_error_record().as_ref(),
         )),
         Command::Observer(command) => run_traced(
@@ -2005,7 +2023,8 @@ mod tests {
         #[cfg(feature = "relay")]
         "run-prepared-host",
     ];
-    const COMMANDS_WITHOUT_AN_ENDPOINT: [&str; 2] = ["make-key", "make-network"];
+    const COMMANDS_WITHOUT_AN_ENDPOINT: [&str; 3] =
+        ["make-key", "make-network", "show-network-mark"];
     const DEBUG_FLAG: &str = "debug";
     const NO_DEBUG_FLAG: &str = "no-debug";
     const BYTES_PER_MEBIBYTE: u64 = 1_048_576;

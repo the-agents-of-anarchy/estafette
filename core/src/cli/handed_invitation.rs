@@ -10,6 +10,7 @@ use iroh::PublicKey;
 use super::guide::{GUIDE_ADDRESS, GUIDE_SECTION_ON_A_SECOND_MACHINE};
 use super::infra::NETWORK_PLACEHOLDER;
 use crate::config::{ConfigError, Host, NetworkConfig};
+use crate::crypto::NetworkMark;
 use crate::handle::{Handle, HandleError};
 use crate::invite::{
     INVITATION_PREFIX, InviteError, USE_THE_VERSION_THAT_PRINTED_IT, parse_invitation,
@@ -80,14 +81,19 @@ impl HandedInvitation {
         config
             .validate(Path::new(INVITATION_VARIABLE.name()))
             .map_err(InvitationRefused::UnusableConfiguration)?;
-        Ok(InvitedNetwork { network, config })
+        Ok(InvitedNetwork {
+            network,
+            config,
+            mark: NetworkMark::derive(&invitation.secret),
+        })
     }
 }
 
-/// The network an invitation names and the configuration it gives.
+/// The network an invitation names, the configuration it gives, and the mark of its secret.
 pub struct InvitedNetwork {
     pub network: Handle,
     pub config: NetworkConfig,
+    pub(crate) mark: NetworkMark,
 }
 
 /// Why the invitation handed over is not taken.
