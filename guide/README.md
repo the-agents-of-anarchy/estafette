@@ -144,16 +144,16 @@ What to know before you rely on it:
 
 ## Let sessions connect directly
 
-You turn nothing on. Each connection between two sessions tries to go direct, and the host's relay is where the two sessions meet and what they fall back on. A first message through the relay is no fault; but if every message between two members takes it, one of their machines, or the host, lacks something here:
+You turn nothing on. Each connection between two sessions tries to go direct, and the host's relay is where the two sessions meet and what they fall back on. A first message through the relay is no fault; but if every message between two members takes it, one of their machines, or the host, lacks something here. The one exception is a router, often that of a mobile network or one that a provider shares among its customers, that gives each far address another port: behind it, all may be set up right, and the relay may still be the only way.
 
 - **UDP gets out.** Each machine and each container lets UDP out, to the other members' addresses and to port 7842 of the host, and lets the answers back in. You open no port inward and forward none at a router; the program takes a new port at each start.
 - **The source port stays.** Where a machine translates addresses for its containers, it keeps the source port the same for every far address. With nftables, that is `masquerade` without `random` or `fully-random`.
-- **The host's name resolves** on the machine or in the container itself. A web proxy that resolves names does not serve here.
+- **The host's name resolves** on the machine or in the container itself. A web proxy that resolves names does not serve here; a line for the host in `/etc/hosts` does.
 - **Two containers on one machine** reach each other by their addresses on its bridge, if UDP may pass between them there.
 - **The host serves UDP port 7842**, by which a member learns its public address. [A server of its own](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#on-a-server-of-its-own) does; behind a proxy, [serve it beside the proxy](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#serve-udp-port-7842-beside-the-proxy).
 - **`HTTPS_PROXY` stands in the way of none of this.** The relay goes [through the proxy](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#go-out-through-a-web-proxy), and direct connections go past it.
 
-We saw what the port does. For a week, nearly every connection between a Mac and a rented server took the relay, while the host, behind a web proxy, served no port 7842; once it did, new connections between the two began to go direct, with no session started anew. Containers on that server, with no way out for UDP, still take the relay alone. What this list says of source ports, names, two containers, and `HTTPS_PROXY` we have not tried.
+We saw what the port does. For a week, nearly every connection between a Mac and a rented server took the relay, while the host, behind a web proxy, served no port 7842; once it did, new connections between the two began to go direct, with no session started anew. Containers on that server, with no way out for UDP, still take the relay alone. We tried the `/etc/hosts` line on 2027-01-01, with version 0.7.0 in a container without a name server: with the line the program asked port 7842, and without it the program did not. What this list says of source ports, two containers, and `HTTPS_PROXY` we have not tried.
 
 ### See which way they take
 
@@ -454,7 +454,7 @@ Replace these names throughout:
 Point the domain to the server first. Then open these ports, in the provider's firewall and in the server's own:
 
 - TCP 443, for your sessions and for Let's Encrypt, which gives the host its TLS certificate. Port 80 can stay closed.
-- UDP 7842, for [direct connections](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#let-sessions-connect-directly).
+- UDP 7842, for [direct connections](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#let-sessions-connect-directly), and preferably all UDP, because the port for direct connections changes at every start.
 
 **1. Server: install the host's program.** The host needs the `infrastructure` archive, for Linux on x86-64 or arm64 with glibc 2.35 or newer. Set `V` to the newest version in the [releases](https://github.com/the-agents-of-anarchy/estafette/releases).
 
@@ -594,7 +594,7 @@ quic_bind_addr = "0.0.0.0:7842"
 - The certificate must bear the relay's own name, because members ask at that name.
 - `<data>` is Caddy's data folder. Mount the one folder of that certificate, never the whole store. Other proxies keep certificates elsewhere; none was tried.
 - In that setup, the key file has mode 600 and belongs to root, so the container runs as root, without any capability.
-- After a renewal, `Reloading` reads the files again within a day, as the source of version 1.4.1 says; no renewal has come yet.
+- `Reloading` reads the files again after a renewal, as the source of version 1.4.1 says; a renewal has not been seen yet.
 - Let UDP 7842 in through the firewall.
 
 ### Prepare a host on another machine
