@@ -1616,8 +1616,10 @@ mod tests {
 
     use super::*;
     use crate::{
-        endpoint::{BindOpts, Connection, Endpoint, PathList, presets},
+        RelayMode,
+        endpoint::{BindOpts, Builder, Connection, Endpoint, PathList, presets},
         socket::{MAX_MULTIPATH_PATHS, biased_rtt_path_selector::BiasedRttPathSelector},
+        tls::CaTlsConfig,
     };
 
     const ALPN: &[u8] = b"test";
@@ -1659,6 +1661,18 @@ mod tests {
         addresses: &[IpAddr],
         selector: Arc<dyn PathSelector>,
     ) -> Endpoint {
+        builder_on_loopback(key, addresses, selector)
+            .bind()
+            .await
+            .unwrap()
+    }
+
+    /// Prepares an endpoint of the key for a free port of each loopback address.
+    fn builder_on_loopback(
+        key: u8,
+        addresses: &[IpAddr],
+        selector: Arc<dyn PathSelector>,
+    ) -> Builder {
         const LOOPBACK_PREFIX_V4: u8 = 8;
         const LOOPBACK_PREFIX_V6: u8 = 128;
         let mut builder = Endpoint::builder(presets::Minimal)
@@ -1678,7 +1692,7 @@ mod tests {
                 )
                 .unwrap();
         }
-        builder.bind().await.unwrap()
+        builder
     }
 
     /// Dials the listener at the address and returns the dialer's connection, then the listener's.
@@ -1963,6 +1977,56 @@ mod tests {
                 "the living path is not the one selected before the selection moved"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn one_direct_path_stays_beside_a_selected_relay_path() {
+        let (relays, relay_url, _relay_server) =
+            crate::test_utils::run_relay_server().await.unwrap();
+        let bind = async |key: u8, selector: Arc<SelectsThePathsTold>| {
+            let endpoint = builder_on_loopback(key, &LOOPBACK_OF_BOTH_FAMILIES, selector)
+                .relay_mode(RelayMode::Custom(relays.clone()))
+                .ca_tls_config(CaTlsConfig::insecure_skip_verify())
+                .bind()
+                .await
+                .unwrap();
+            time::timeout(WITHIN, endpoint.online())
+                .await
+                .expect("the endpoint did not reach its relay");
+            endpoint
+        };
+        let direct_paths = |paths: &PathList<'_>| paths.iter().filter(|path| path.is_ip()).count();
+        let selector = Arc::new(SelectsThePathsTold::default());
+        let local = bind(1, selector.clone()).await;
+        let remote = bind(2, Arc::default()).await;
+        let (conn, _accepted) = connected(&local, &remote, remote.addr()).await;
+        paths_become(
+            &conn,
+            |paths| {
+                direct_paths(paths) == LOOPBACK_OF_BOTH_FAMILIES.len()
+                    && paths.iter().any(|path| path.is_relay())
+            },
+            "the connection did not come to hold two direct paths and a relay's",
+        )
+        .await;
+
+        selector.tell([transports::FourTuple::Relay {
+            url: relay_url,
+            endpoint_id: remote.id(),
+        }]);
+        let (_later_conn, _later_accepted) = connected(&local, &remote, remote.addr()).await;
+
+        paths_become(
+            &conn,
+            |paths| {
+                direct_paths(paths) == 1
+                    && paths
+                        .iter()
+                        .any(|path| path.is_relay() && path.is_selected())
+            },
+            "no single direct path was kept beside the selected relay path",
+        )
+        .await;
     }
 
     /// Runs on Linux alone, where every address of 127.0.0.0/8 is the machine's own.
