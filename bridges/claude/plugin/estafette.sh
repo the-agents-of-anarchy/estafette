@@ -201,10 +201,19 @@ an_invitation_is_at_hand() {
   holds_more_than_blanks "${ESTAFETTE_INVITATION:-}"
 }
 
+network_mark_kept_beside_the_invitation_of_mark() {
+  awk -v invitation_mark="$1" -v beginning_of_a_network_mark="$beginning_of_a_network_mark" '
+    the_line_before_is_that_mark && FNR > 1 && index($0, beginning_of_a_network_mark) == 1 {
+      print substr($0, length(beginning_of_a_network_mark) + 1)
+      exit
+    }
+    { the_line_before_is_that_mark = FNR > 1 && $0 == invitation_mark }' "$names_directory"/* 2>/dev/null
+}
+
 record_lines_on_the_invitation_at_hand() {
   an_invitation_is_at_hand || return 0
   invitation_mark=$(mark_of_a_secret "$beginning_of_an_invitation_mark" "$ESTAFETTE_INVITATION") || return 0
-  network_mark=$(estafette show-network-mark 2>/dev/null </dev/null) || network_mark=
+  network_mark=$(estafette show-network-mark 2>/dev/null </dev/null) || network_mark=$(network_mark_kept_beside_the_invitation_of_mark "$invitation_mark")
   printf '%s' "$end_of_line$invitation_mark${network_mark:+$end_of_line$beginning_of_a_network_mark$network_mark}"
 }
 
@@ -890,11 +899,11 @@ enter-a-session)
     keep_record_of_this_session "$(kept_record_of "$left")"
     forget_sessions_claude_code_has_deleted "$input_of_the_hook" "$left"
   fi
+  give_the_record_of_this_session_the_network_mark_it_lacks
   if no_server_is_there_for_claude_code "$2"; then
     [ "$moment" != clear ] || tell_why_no_server_starts
     exit 0
   fi
-  give_the_record_of_this_session_the_network_mark_it_lacks
   record=$(kept_record_of "$CLAUDE_CODE_SESSION_ID") note=$(note_of_the_server_of_claude_code "$2")
   said=
   { [ "$moment" = start ] && nothing_the_server_says_is_told_at_a_start "$note" "$record"; } || said=$(what_the_server_says "$note")

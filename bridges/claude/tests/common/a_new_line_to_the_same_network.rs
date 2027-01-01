@@ -40,6 +40,8 @@ pub const Y: InvitationLine = InvitationLine {
     mark_of_its_network: "e1f7a2046c9b4d3e8f50b7c61a2d9384",
 };
 
+/// Where the card stands that anna is given later than her first.
+const ANNAS_LATER_CARD_PATH: &str = "/work/anna-later.card.md";
 const INVITED: &str = "invited";
 const ELSEWHERE: &str = "elsewhere";
 const TEAM: &str = "team";
@@ -91,6 +93,23 @@ impl PluginMachine {
     /// Claude Code is started from here on with that invitation in its environment.
     fn is_invited_by(&mut self, line: InvitationLine) {
         self.persons_variables = vec![(INVITATION_VARIABLE, line.text.into())];
+    }
+
+    /// The program fails from here on to show the mark of any network, and still tells where a server is.
+    fn shows_no_mark_any_more(&self) -> io::Result<()> {
+        let without_a_mark = |line| InvitationLine {
+            mark_of_its_network: "",
+            ..line
+        };
+        self.knows_the_networks_of(&[
+            (without_a_mark(X), INVITED),
+            (without_a_mark(X_ANEW), INVITED),
+        ])
+    }
+
+    /// The program shows the mark of each network again.
+    fn shows_marks_again(&self) -> io::Result<()> {
+        self.knows_the_networks_of(&[(X, INVITED), (X_ANEW, INVITED)])
     }
 
     /// Keeps anna with her card as the plugin of 0.7.1 left them, which she had joined with by the invitation, in the network where it knew one.
@@ -297,6 +316,60 @@ fn a_new_line_point_6_no_file_holds_a_part_of_an_invitation_and_the_mark_stands_
             format!("{folder}/{OWN_NAME}"),
             folder,
         ])
+    );
+}
+
+#[test]
+fn a_new_line_point_8_a_kept_mark_outlasts_a_program_that_shows_none_and_the_session_comes_back_with_its_later_card()
+ {
+    for is_cleared_meanwhile in [false, true] {
+        let (mut machine, card) = PluginMachine::that_tells_marks().unwrap();
+        let later_card = machine.standing_card(ANNAS_LATER_CARD_PATH).unwrap();
+        machine.is_invited_by(X);
+        machine.joined_with_card(SESSION, OWN_NAME, &card).unwrap();
+
+        machine.shows_no_mark_any_more().unwrap();
+        let beside_its_line = machine.arguments_of_the_server_of(SESSION).unwrap();
+        machine.told_at_the_start_of(SESSION, "resume").unwrap();
+        machine
+            .joined_with_card(SESSION, OWN_NAME, &later_card)
+            .unwrap();
+        let session = if is_cleared_meanwhile {
+            machine
+                .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
+                .unwrap();
+            CLEARED_SESSION
+        } else {
+            SESSION
+        };
+        let kept = machine.record_of_the_session(session);
+        machine.shows_marks_again().unwrap();
+        machine.is_invited_by(X_ANEW);
+        let beside_a_new_line = machine.arguments_of_the_server_of(session).unwrap();
+
+        let context = format!("cleared meanwhile: {is_cleared_meanwhile}");
+        let as_anna_with = |card: &str| started_as(Some(OWN_NAME), Some(card), INVITED);
+        assert_eq!(beside_its_line, as_anna_with(&card), "{context}");
+        assert_eq!(kept, Some(record_with_the_mark(None, X)), "{context}");
+        assert_eq!(beside_a_new_line, as_anna_with(&later_card), "{context}");
+    }
+}
+
+#[test]
+fn a_new_line_point_9_a_session_kept_by_0_7_1_gets_a_mark_beside_its_own_line_though_no_server_starts()
+ {
+    let (mut machine, card) = PluginMachine::that_tells_marks().unwrap();
+    machine.kept_anna_by_0_7_1(None, X, &card).unwrap();
+    machine.is_invited_by(X);
+    fs::remove_file(machine.keeper()).unwrap();
+
+    let why_none_starts = machine.why_no_server_starts_for(SESSION).unwrap();
+    machine.told_at_the_start_of(SESSION, "resume").unwrap();
+
+    assert!(why_none_starts.is_some());
+    assert_eq!(
+        machine.record_of_the_session(SESSION),
+        Some(record_with_the_mark(None, X))
     );
 }
 
