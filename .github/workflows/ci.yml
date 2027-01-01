@@ -9,8 +9,6 @@ on:
             - "**"
             - "!docs/**"
             - "!spec/**"
-            - "!research/**"
-            - "!.manifestos/**"
             - "!CLAUDE.md"
             - "!.claude/**"
             - ".claude/skills/**"
