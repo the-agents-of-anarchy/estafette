@@ -24,6 +24,8 @@ What estafette is, where its documents live, how it is judged. Paths are from th
 | two patched crates, each with what was changed and why | `vendor/` |
 | the shape of these records | `.claude/memento.yaml`, `.claude/memento-map.md` |
 
+Numbers of commits and of GitHub runs that the log, the facts and the measurements give for a version up to 0.7.1 come from the project's first repository, which is not public. The commits were given their present numbers; those of the runs, and the few of commits that changed records alone, lead nowhere.
+
 ## Evaluation protocol
 
 - Gate: `just check` runs the light gate, then the installer's test, then the heavy gate, on toolchain 1.99.1 (`rust-toolchain.toml`). Light (`just check-light`): `cargo fmt --all -- --check`, then the refusal of a sleep in test code, then that of a file in `core/` that says who somebody is (`gate::no-identity-files`), then `cargo clippy --all-targets -- -D warnings` without and with the `relay` feature, then clippy over the programs alone in both builds, refusing a read of the environment past the one list of `core/trace/src/environment.rs` (`gate::clippy-environment`). Heavy (`just check-heavy`): every test of the workspace with `estafette/relay` once by cargo-nextest, each in a process of its own (`gate::test`), then the audit (`gate::audit`, `cargo audit`, which reads each crate in `vendor/` as the registry's), under a lock that lets one whole run go at a time on the machine, leaving an evidence file.

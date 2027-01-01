@@ -1,6 +1,6 @@
 # Observability: what estafette records about itself
 
-Scope: what the binary in `core/` and the Claude Code bridge in `bridges/claude/` record about their own decisions and their transport, for a test, a lab run and a user after release. `spec/blueprint.md` names no log, trace or diagnostic beyond the `doctor` and `tail` commands, so this record adds a product surface beside Part 3; it changes no wire byte, error code, timing or standard-output byte that Part 3 states. Unbuilt at main acd7e3d.
+Scope: what the binary in `core/` and the Claude Code bridge in `bridges/claude/` record about their own decisions and their transport, for a test, a lab run and a user after release. `spec/blueprint.md` names no log, trace or diagnostic beyond the `doctor` and `tail` commands, so this record adds a product surface beside Part 3; it changes no wire byte, error code, timing or standard-output byte that Part 3 states. Unbuilt at main 1eba50f.
 
 Ground of the whole record: the source is to be debugged easily, now and after the first release, by one decision of structure and not by one mend after another; a flag switches it, and no variable that one has to remember; until v1.0.0 as much as can be observed is observed by default; no test sleeps. Evidence it answers: one defect family failed every lab run from 2026-11-09 to 2026-11-11 through three fixes that passed every local gate, each reasoned without a record of what the nodes did.
 
@@ -8,7 +8,7 @@ Ground of the whole record: the source is to be debugged easily, now and after t
 
 1. One flag pair, `--debug` and `--no-debug`, on every command that starts an iroh endpoint and on the bridge. No environment variable and no configuration field switches or steers any of this. Until v1.0.0 the default is `--debug`; what the default is from v1.0.0 on is decided at that release.
 2. `--debug` is the fullest level there is: both files of decision 4, every event of decisions 9 and 10. There are no levels, filters or sampling.
-3. `--no-debug` installs nothing and writes nothing; standard error is byte for byte what it is at acd7e3d. With `--debug`, standard error gains exactly one line, first, naming the two files; standard output is never touched (it is the MCP protocol). The help of every command that has the flag states what it writes, where, which file is safe to post, and the bounds of decision 13.
+3. `--no-debug` installs nothing and writes nothing; standard error is byte for byte what it is at 1eba50f. With `--debug`, standard error gains exactly one line, first, naming the two files; standard output is never touched (it is the MCP protocol). The help of every command that has the flag states what it writes, where, which file is safe to post, and the bounds of decision 13.
 
 ## The files
 
