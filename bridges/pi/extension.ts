@@ -6,7 +6,7 @@ import { KeptMember } from "./kept-member.ts";
 import type { Machine } from "./machine.ts";
 import type { Member } from "./member.ts";
 import { MESSAGE_TYPE } from "./message.ts";
-import { findProgram, type KeeperOrFault, keeperOrFault, NOT_INSTALLED } from "./program.ts";
+import { findProgram, type KeeperOrFault, keeperOrFault, markOfTheNetworkAtHand, NOT_INSTALLED } from "./program.ts";
 import { handedKey, runWithoutKey } from "./run-without-key.ts";
 import { drawMessage } from "./screen.ts";
 import { Session } from "./session.ts";
@@ -30,7 +30,11 @@ export async function estafetteInPi(pi: ExtensionAPI, machine: Machine): Promise
   const fault = faultOfPi(machine.piVersion);
   if (fault !== undefined) tellFault(pi, fault);
   else if (program === undefined) tellFault(pi, NOT_INSTALLED);
-  else serve(pi, machine, program, await keeperOrFault(program, machine.environment, machine.giveUpAfter(PROGRAM_ANSWERS_WITHIN_MS)));
+  else {
+    const patience = machine.giveUpAfter(PROGRAM_ANSWERS_WITHIN_MS);
+    const asked = [keeperOrFault(program, machine.environment, patience), markOfTheNetworkAtHand(program, machine.environment, patience)] as const;
+    serve(pi, machine, program, ...(await Promise.all(asked)));
+  }
 }
 
 /** Says what is wrong with a pi below the lowest one served, or nothing. */
@@ -54,11 +58,11 @@ function tellAtEachStart(pi: ExtensionAPI, fault: string): void {
   pi.on("session_start", (_, { ui }) => ui.notify(fault, "warning"));
 }
 
-/** Serves each session of this pi with the program that was found, whose server it registers unless a fault keeps it from that. */
-function serve(pi: ExtensionAPI, machine: Machine, program: string, found: KeeperOrFault): void {
+/** Serves each session of this pi with the program that was found, and by the mark that it showed of the network at hand, whose server it registers unless a fault keeps it from that. */
+function serve(pi: ExtensionAPI, machine: Machine, program: string, found: KeeperOrFault, networkMark: string | undefined): void {
   let session: Session | undefined;
   const instructions = new Instructions(pi, machine);
-  const keptMember = new KeptMember(pi, machine);
+  const keptMember = new KeptMember(pi, machine, networkMark);
   pi.registerMessageRenderer(MESSAGE_TYPE, drawMessage);
   if ("fault" in found) tellAtEachStart(pi, found.fault);
   pi.on("session_start", (_, context) => {

@@ -80,10 +80,10 @@ export class KeptMember {
   /** The member that pi could not write into its file of the session yet. */
   #notWritten: Member | undefined;
 
-  constructor(pi: Pick<ExtensionAPI, "appendEntry">, { leftBySessions, environment }: Pick<Machine, "leftBySessions" | "environment">) {
+  constructor(pi: Pick<ExtensionAPI, "appendEntry">, { leftBySessions, environment }: Pick<Machine, "leftBySessions" | "environment">, networkMark: string | undefined) {
     this.#pi = pi;
     this.#left = leftBySessions;
-    this.#handed = handedBy(environment);
+    this.#handed = handedBy(environment, networkMark);
     this.#serverStartedWith = variablesInto({}, this.#handed);
   }
 
@@ -247,8 +247,8 @@ function notHandedOn(messages: readonly PeerMessage[], session: SessionRecord): 
 }
 
 /** Gives what pi's file keeps of a member, each field named though it holds nothing. */
-function keptOf({ name, card, keyMark, network, invitationMark }: Member): Required<Member> {
-  return { name, card, keyMark, network, invitationMark };
+function keptOf({ name, card, keyMark, network, invitationMark, networkMark }: Member): Required<Member> {
+  return { name, card, keyMark, network, invitationMark, networkMark };
 }
 
 /** Tells what an answer of `join` says, or nothing where it is no answer of the server's, as of a call that was cut. */

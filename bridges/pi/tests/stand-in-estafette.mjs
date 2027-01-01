@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { accessSync, constants, mkdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { accessSync, appendFileSync, constants, mkdirSync } from "node:fs";
 import net from "node:net";
 import { isAbsolute } from "node:path";
 import readline from "node:readline";
@@ -13,6 +14,16 @@ if (process.argv[2] === "--version") {
 
 if (process.argv[2] === "help") {
   console.log(process.argv[3] === "mcp" ? "      --keeper <PATH>\n          unless `ESTAFETTE_KEY` hands the key\n      --name <NAME>" : "  mcp    Serve this session");
+  process.exit(0);
+}
+
+/** Notes that it was asked for a mark, and shows that of the network whose secret the invitation at hand holds before its hosts, refuses it as 0.7.1 does, or never ends. */
+if (process.argv[2] === "show-network-mark") {
+  appendFileSync(`${process.env.HOME}/marks-asked`, "ESTAFETTE_KEY" in process.env ? "asked with a key\n" : "asked\n");
+  if (process.env.STAND_IN_SHOWS_A_MARK === "never") process.exit(2);
+  if (process.env.STAND_IN_SHOWS_A_MARK === "late") await new Promise(() => net.createServer().listen(0, "127.0.0.1"));
+  const [secret] = (process.env.ESTAFETTE_INVITATION ?? "").trim().split("@");
+  console.log(createHash("sha256").update(secret).digest("hex").slice(0, 32));
   process.exit(0);
 }
 

@@ -64,6 +64,12 @@ function helpOfMcp(program: string, environment: Machine["environment"], patienc
   return runWithoutKey(program, ["help", "mcp"], environment, patience).catch(() => undefined);
 }
 
+/** Gives the mark that the program shows of the network of the invitation at hand, or nothing where there is no invitation, or where the program fails, as an older one does, or does not end in time. */
+export async function markOfTheNetworkAtHand(program: string, environment: Machine["environment"], patience: AbortSignal): Promise<string | undefined> {
+  if (handedInvitation(environment) === undefined) return undefined;
+  return runWithoutKey(program, ["show-network-mark"], environment, patience).then((printed) => printed.trim(), () => undefined);
+}
+
 /** Gives where the installer puts the keeper, which is beside the program. */
 export function keeperBeside(program: string): string {
   return join(dirname(program), KEEPER_NAME);
