@@ -1,7 +1,7 @@
 /target
 just/__pycache__/
 node_modules/
-/docs/orchestration_log/recon/
+/docs/orchestration_log/recon
 /.claude/work-silently
 
 # secrets and lab material (audit 2026-11-09)
@@ -11,3 +11,6 @@ node_modules/
 *.cert
 *.certs/
 docs/orchestration_log/recon/*/lab/
+.memento-store
+/CLAUDE.local.md
+/.manifestos
