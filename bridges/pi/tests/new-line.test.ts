@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { copyFile, readFile } from "node:fs/promises";
 import { test, type TestContext } from "node:test";
 
 import type { Machine } from "../machine.ts";
@@ -133,6 +133,41 @@ for (const [atHand, line, comesBack] of [
     });
   }
 }
+
+for (const [meanwhile, goesOn] of [
+  ["goes on", async () => {}],
+  ["is left for a new one", (scene: Scene) => scene.replaceSession("new")],
+] as const) {
+  test(`a new line, point 8: a kept mark outlasts a program that shows none beside its line, and the session that ${meanwhile} comes back beside a new line with its later card`, async (t) => {
+    const scene = await invitedBy(t, LINE);
+    const laterCard = `${scene.home}/ben-later.card.md`;
+    await copyFile(BENS_CARD, laterCard);
+    await scene.startSession();
+    await scene.joins({ name: "ben", card: BENS_CARD });
+
+    scene.hands({ STAND_IN_SHOWS_A_MARK: "never" });
+    await takeUpBeside(LINE, scene);
+    assert.deepEqual(startedWith(scene), { member: AS_BEN, network: undefined });
+    await scene.joins({ name: "ben", card: laterCard });
+    await goesOn(scene);
+    assert.equal(markKept(scene), MARK);
+    scene.hands({ STAND_IN_SHOWS_A_MARK: undefined });
+    await takeUpBeside(LINE_ANEW, scene);
+
+    assert.deepEqual(startedWith(scene), { member: ["--name", "ben", "--card", laterCard], network: undefined });
+  });
+}
+
+test("a new line, point 9: a session that 0.7.1 kept gets a mark beside its own line before its server has joined, and comes back with its card beside a new one", async (t) => {
+  const scene = await invitedBy(t, LINE);
+  keptBy071(scene, LINE);
+
+  await scene.startSession();
+  assert.equal(markKept(scene), MARK);
+  await takeUpBeside(LINE_ANEW, scene);
+
+  assert.deepEqual(startedWith(scene), { member: AS_BEN, network: undefined });
+});
 
 test("a new line, point 6: pi's file of a session holds no part of an invitation, and the mark stands in the record of the member alone", async (t) => {
   const scene = await invitedBy(t, LINE);

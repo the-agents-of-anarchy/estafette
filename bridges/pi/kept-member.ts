@@ -67,7 +67,8 @@ export type LeftBySessions = Map<string | undefined, Left | Member>;
 export class KeptMember {
   readonly #pi: Pick<ExtensionAPI, "appendEntry">;
   readonly #left: LeftBySessions;
-  readonly #handed: Handed;
+  /** What the person's environment says, with the mark of its network where the program shows it or the session has kept it beside the invitation at hand. */
+  #handed: Handed;
   #cardAsked: CardAsked | undefined;
   /** The member that the session could not go on as at its start, since the person's environment leads to another network. */
   #ledAway: Member | undefined;
@@ -92,6 +93,7 @@ export class KeptMember {
     const left = this.#leftTo(session);
     if (memberOf(session) === undefined && left?.member !== undefined) this.#write(left.member, session);
     this.#left.delete(session.getSessionFile());
+    this.#shareTheMarkOfTheInvitationAtHand(session);
     const kept = this.#memberOf(session);
     const member = kept !== undefined && goesOnUnder(this.#handed, kept) ? kept : undefined;
     this.#ledAway = member === undefined && kept?.keyMark === this.#handed.keyMark ? kept : undefined;
@@ -181,6 +183,15 @@ export class KeptMember {
   /** Writes the member once more that pi could not write into its file of the session. */
   writeAgain(session: SessionRecord): void {
     if (this.#notWritten !== undefined) this.#write(this.#notWritten, session);
+  }
+
+  /** Gives the mark of the network that the invitation at hand leads to, which is one as long as the invitation is, to whichever lacks it: what was handed over, or the member kept beside that invitation. */
+  #shareTheMarkOfTheInvitationAtHand(session: SessionRecord): void {
+    const kept = this.#memberOf(session);
+    if (kept?.invitationMark === undefined || kept.invitationMark !== this.#handed.invitationMark) return;
+    const networkMark = this.#handed.networkMark ?? kept.networkMark;
+    this.#handed = { ...this.#handed, networkMark };
+    if (kept.networkMark === undefined && networkMark !== undefined && kept.keyMark === this.#handed.keyMark) this.#write({ ...kept, networkMark }, session);
   }
 
   /** Keeps a member with the card that was asked for last, which is asked for no more. */
