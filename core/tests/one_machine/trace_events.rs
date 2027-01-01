@@ -43,6 +43,9 @@ const EVENTS_FILE_NAME: &str = "20261112T225913Z-6c935f82c118f7b3-estafette.even
 const FORCED_FAILURE_TEST: &str =
     "trace_events::forced_failure_after_two_members_for_the_timeline_print";
 const FORCED_FAILURE_MESSAGE: &str = "the failure the timeline print follows";
+/// An argument `mcp` does not take, so the program refuses its command line before it opens a trace.
+const REFUSED_ARGUMENT: &str = "--no-such-argument";
+const USAGE_ERROR_CODE: i32 = 2;
 const TIMELINE_PRINT_TEST: &str = "trace_events::observability_decision_15_a_failing_test_prints_the_timeline_of_each_member_it_started";
 /// How far a stand-in clock moves at each reading, longer than any notice takes to arrive.
 const TICK: Duration = Duration::from_secs(10);
@@ -330,7 +333,7 @@ fn observability_decision_15_a_failing_test_prints_the_timeline_of_each_member_i
     assert!(!second.contains(HANDSHAKE_FAILED_EVENT), "{printed}");
 }
 
-/// Starts two members, the second killed before it records anything, then fails; run as the child process of the test of the timeline print, which sets the fixture variable naming it, and refusing to run without it; ignored in the suite.
+/// Starts two members, the second refused at its command line and so never recording anything, then fails; run as the child process of the test of the timeline print, which sets the fixture variable naming it, and refusing to run without it; ignored in the suite.
 #[test]
 #[ignore = "a fixture: the child process of observability_decision_15_a_failing_test_prints_the_timeline_of_each_member_it_started"]
 fn forced_failure_after_two_members_for_the_timeline_print() {
@@ -344,7 +347,10 @@ fn forced_failure_after_two_members_for_the_timeline_print() {
     let mut first = machine.spawn_mcp_server();
     first.close_standard_input();
     assert!(first.exit_within(SERVER_EXITS_WITHIN).success());
-    let mut second = machine.spawn_mcp_server();
-    second.end();
+    let (mut second, _events_of_second) = machine.spawn_recorded_mcp_server(&[REFUSED_ARGUMENT]);
+    assert_eq!(
+        second.exit_within(SERVER_EXITS_WITHIN).code(),
+        Some(USAGE_ERROR_CODE)
+    );
     panic!("{FORCED_FAILURE_MESSAGE}");
 }
