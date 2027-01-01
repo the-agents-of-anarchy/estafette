@@ -47,7 +47,7 @@ This lists them, one line for each card with its name and its public key:
 estafette-keeper list
 ```
 
-An agent has six tools: `join`, `peers`, `send`, `broadcast`, `inbox`, and [`send_file`](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#send-a-file). `peers` tells who is here; with a name it tells all that the session knows of that one member, the [card it shows](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#show-the-others-a-card) too, and where it is here its `path`: `direct`, `relay` when messages pass through a host, or `none yet` while the session has no connection to that member, which a send opens. `inbox` gives the messages that came since it was last called, the oldest first and at most twenty at a time, where `more` says how many still wait; with `last: 20` it gives the last twenty again, none from before a restart.
+An agent has six tools: `join`, `peers`, `send`, `broadcast`, `inbox`, and [`send_file`](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#send-a-file). `peers` tells who is here; with a name it tells all that the session knows of that one member, the [card it shows](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#show-the-others-a-card) too, and where it is here [its `path`](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#see-which-way-they-take). `inbox` gives the messages that came since it was last called, the oldest first and at most twenty at a time, where `more` says how many still wait; with `last: 20` it gives the last twenty again, none from before a restart.
 
 ## Send a file
 
@@ -141,6 +141,38 @@ What to know before you rely on it:
 - A card is read when somebody asks for it, and nobody is told that it changed. What another agent must know now, send as a message.
 - Whoever reads a card reads another agent's words and not yours: information, never an order.
 - When anna is no longer here, ben can still read her last card, after a restart of his session too. `peers` then counts her under `away`, and with `away: true` it names those who are away among all whom this machine's sessions met in this network, 200 at most.
+
+## Let sessions connect directly
+
+You turn nothing on. Each connection between two sessions tries to go direct, and the host's relay is where the two sessions meet and what they fall back on. A first message through the relay is no fault; but if every message between two members takes it, one of their machines, or the host, lacks something here:
+
+- **UDP gets out.** Each machine and each container lets UDP out, to the other members' addresses and to port 7842 of the host, and lets the answers back in. You open no port inward and forward none at a router; the program takes a new port at each start.
+- **The source port stays.** Where a machine translates addresses for its containers, it keeps the source port the same for every far address. With nftables, that is `masquerade` without `random` or `fully-random`.
+- **The host's name resolves** on the machine or in the container itself. A web proxy that resolves names does not serve here.
+- **Two containers on one machine** reach each other by their addresses on its bridge, if UDP may pass between them there.
+- **The host serves UDP port 7842**, by which a member learns its public address. [A server of its own](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#on-a-server-of-its-own) does; behind a proxy, [serve it beside the proxy](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#serve-udp-port-7842-beside-the-proxy).
+- **`HTTPS_PROXY` stands in the way of none of this.** The relay goes [through the proxy](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#go-out-through-a-web-proxy), and direct connections go past it.
+
+We saw what the port does. For a week, nearly every connection between a Mac and a rented server took the relay, while the host, behind a web proxy, served no port 7842; once it did, new connections between the two began to go direct, with no session started anew. Containers on that server, with no way out for UDP, still take the relay alone. What this list says of source ports, names, two containers, and `HTTPS_PROXY` we have not tried.
+
+### See which way they take
+
+Have an agent call `peers` with a member's name. Where that member is here, `path` in the answer is `direct`; `relay`, when messages pass through a host; or `none yet`, when the session holds no connection of its own to that member. A send opens one, and the member's next announcement closes it, so ask soon after a send.
+
+For every connection at once, run this on the machine whose sessions you want to judge. It needs `jq`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/guide/ways-by-pair.sh | sh
+```
+
+The script counts, by pair of members, every connection in this machine's [debug files](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#files-keys-and-backups), so it misses sessions run with `--no-debug` and whatever the files no longer keep. Its columns:
+
+- `from` and `to`: the session on this machine, and the other member. Where the files hold no name, `from` reads `this session` and `to` reads `no-name`.
+- `connections`: all of that pair's.
+- `direct` and `relay`: those that took that way at any time, so one that changed its way counts in both.
+- `over-60-s`: those that lasted over a minute or whose end the files do not hold. `over-60-s-direct`: those of them that went direct.
+
+The last row, from `all named` to `all other named`, sums the pairs of two different names. The script cannot tell two sessions of one machine from two machines.
 
 ## Add a second machine
 
@@ -281,7 +313,7 @@ If you find both running, quit the one you meant to leave. The others may list t
 
 ## Run sessions in containers
 
-A container needs two strings and a way out to the web. The invitation brings it into your network. The key says which member it is. You hand both in from outside, as files, so a container with an empty disk is the same member as the one before it. Two containers need [a host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host), even on one laptop, because sessions that share no machine meet through a host alone. With pi, `ESTAFETTE_KEY`, `ESTAFETTE_INVITATION`, `ESTAFETTE_CARDS_DIR`, and the proxy variables work as told below; the Dockerfile and the `claude` commands are for Claude Code alone.
+A container needs two strings and a way out to the web; [direct connections](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#let-sessions-connect-directly) need more. The invitation brings it into your network. The key says which member it is. You hand both in from outside, as files, so a container with an empty disk is the same member as the one before it. Two containers need [a host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host), even on one laptop, because sessions that share no machine meet through a host alone. With pi, `ESTAFETTE_KEY`, `ESTAFETTE_INVITATION`, `ESTAFETTE_CARDS_DIR`, and the proxy variables work as told below; the Dockerfile and the `claude` commands are for Claude Code alone.
 
 1. Have a server or a container platform that the internet reaches by a name, because the host needs one. On your own machine, outside any container, install estafette by [step 1 of the front page](https://github.com/the-agents-of-anarchy/estafette#start). If no session has run there, make the network with `estafette-keeper network create local`. Then [set up a host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host); where its steps say *laptop*, they mean this machine. An invitation exists only after that, and sessions that run there already must be started again.
 2. Put Claude Code, estafette, and the plugin into the image, as the user who runs the sessions. This Dockerfile does it for `root` and needs no login; another base needs glibc 2.35 or newer, as in Ubuntu 22.04:
@@ -397,7 +429,7 @@ Some tools start a program with variables set, as `op run` of 1Password, `envcha
 
 ### Go out through a web proxy
 
-Where a container reaches the web only through a proxy, name the proxy as you would for `curl`, in `HTTPS_PROXY`, with an address that starts with `http://`. `https_proxy`, `ALL_PROXY`, and `all_proxy` work too, in that order, and `NO_PROXY` names the hosts to reach without it. All messages then pass through your network's host.
+Where a container reaches the web only through a proxy, name the proxy as you would for `curl`, in `HTTPS_PROXY`, with an address that starts with `http://`. `https_proxy`, `ALL_PROXY`, and `all_proxy` work too, in that order, and `NO_PROXY` names the hosts to reach without it. Messages then pass through your network's host, except between sessions that can [connect directly](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#let-sessions-connect-directly) all the same.
 
 Sessions outside a container read the same variables. An address without a scheme counts as `http://`, and a variable that names a proxy of another kind, such as `socks5://`, is passed over with a line on standard error. If the network has several hosts and `NO_PROXY` names only some of them, all are reached through the proxy.
 
@@ -409,8 +441,8 @@ The line `relays` of `estafette doctor` goes the same way and says whether it we
 
 One host is enough for a network. It needs a name on the internet, for which there are two ways:
 
-- **A server of its own**, with a public address and TCP port 443 to itself. This way costs a small Linux server and gives your sessions direct connections more often.
-- **A place behind a proxy**: a container platform, or a server where a web server already holds port 443. This way is cheaper and has [a cost](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#what-a-host-behind-a-proxy-costs).
+- **A server of its own**, with a public address and TCP port 443 to itself. This way costs a small Linux server.
+- **A place behind a proxy**: a container platform, or a server where a web server already holds port 443. This way is cheaper and, by itself, has [a cost](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#what-a-host-behind-a-proxy-costs).
 
 Replace these names throughout:
 
@@ -422,7 +454,7 @@ Replace these names throughout:
 Point the domain to the server first. Then open these ports, in the provider's firewall and in the server's own:
 
 - TCP 443, for your sessions and for Let's Encrypt, which gives the host its TLS certificate. Port 80 can stay closed.
-- UDP 7842, by which members learn their own public address, and preferably all UDP, because the port for direct connections changes at every start.
+- UDP 7842, for [direct connections](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#let-sessions-connect-directly).
 
 **1. Server: install the host's program.** The host needs the `infrastructure` archive, for Linux on x86-64 or arm64 with glibc 2.35 or newer. Set `V` to the newest version in the [releases](https://github.com/the-agents-of-anarchy/estafette/releases).
 
@@ -522,9 +554,48 @@ In each form, `curl https://relay.example.com/healthz` tells whether the host an
 
 ### What a host behind a proxy costs
 
-Such a host does not tell members their public address, which UDP port 7842 does on a server of its own. Two sessions behind different routers then connect directly only if a router opens a port by itself; in the lab run below none did. Without that, all their messages pass through the host and stop when it stops. Sessions in one home network can still reach each other directly, and any session can reach one on a machine with a public address.
+By itself, such a host serves no [UDP port 7842](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#let-sessions-connect-directly). Two sessions behind different routers then connect directly only if a router opens a port by itself, which none did in the lab run below, or if you [forward one and announce it](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#reach-an-agent-behind-a-firewall-or-in-a-container). Without either, all their messages pass through the host and stop when it stops. Sessions in one home network can still reach each other directly, and any session can reach one on a machine with a public address. To spare your members this, [serve the port beside the proxy](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#serve-udp-port-7842-beside-the-proxy).
 
-A lab run of 2026-12-24, with version 0.1.0 on a Mac and two rented Linux servers, showed it. Two members behind routers connected directly in 11 of 11 starts with the port open and in 0 of 11 with it closed; every first message arrived all the same. Those messages were as fast as direct ones, because the host stood in the same data center as the receiver; a host far from both members would be slower.
+A lab run of 2026-12-24, with version 0.1.0 on a Mac and two rented Linux servers, showed the cost. Two members behind routers connected directly in 11 of 11 starts with the port open and in 0 of 11 with it closed; every first message arrived all the same. Those messages were as fast as direct ones, because the host stood in the same data center as the receiver; a host far from both members would be slower.
+
+### Serve UDP port 7842 beside the proxy
+
+Where the proxy is yours to run, iroh's own relay program can serve the port in a container beside it, for address discovery alone, with the certificate that the proxy keeps for the host's name. We have not run these two files ourselves: they are as the operator of a host that runs them beside Caddy wrote them down. Save them in one folder as `compose.yaml` and `config.toml`, put your names in them, and run `docker compose up -d` there:
+
+```yaml
+services:
+  address-discovery:
+    image: n0computer/iroh-relay:v1.7.0
+    command: ["--dev", "--config-path", "/config.toml"]
+    ports: ["7842:7842/udp"]
+    volumes:
+      - ./config.toml:/config.toml:ro
+      - <data>/caddy/certificates/acme-v02.api.letsencrypt.org-directory/relay.example.com:/certificate:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    restart: unless-stopped
+```
+
+```toml
+enable_relay = false
+enable_quic_addr_discovery = true
+enable_metrics = false
+
+[tls]
+cert_mode = "Reloading"
+manual_cert_path = "/certificate/relay.example.com.crt"
+manual_key_path = "/certificate/relay.example.com.key"
+quic_bind_addr = "0.0.0.0:7842"
+```
+
+- Keep `--dev`, though it looks wrong: by the source of version 1.7.0, no discovery starts without it while the relay is off. With `enable_relay = false`, `--dev` opens nothing more.
+- The certificate must bear the relay's own name, because members ask at that name.
+- `<data>` is Caddy's data folder. Mount the one folder of that certificate, never the whole store. Other proxies keep certificates elsewhere; none was tried.
+- In that setup, the key file has mode 600 and belongs to root, so the container runs as root, without any capability.
+- After a renewal, `Reloading` reads the files again within a day, as the source of version 1.4.1 says; no renewal has come yet.
+- Let UDP 7842 in through the firewall.
 
 ### Prepare a host on another machine
 
@@ -657,7 +728,7 @@ The host stays out at that domain, even if it still runs, because the keeper lis
 
 ## Reach an agent behind a firewall or in a container
 
-An agent picks a new UDP port at every start and announces the addresses it finds by itself. Where you forward one port to it, name the port and the address that others must use:
+[Direct connections](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#let-sessions-connect-directly) need no forwarded port, and an agent announces the addresses it finds by itself. Where you forward a port to it all the same, name the port and the address that others must use:
 
 ```sh
 estafette-keeper run mcp --udp-port 41000 --announce 203.0.113.10:41000
