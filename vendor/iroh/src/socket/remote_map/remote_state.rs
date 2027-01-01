@@ -1353,11 +1353,11 @@ impl ConnectionState {
             .map(|(path_id, _)| *path_id)
     }
 
-    /// Returns the one direct path to keep: the selected one once it is open here, until then the open one with the lowest id.
+    /// Returns the one direct path to keep: the selected one once it is open here, until then the one opened last, which answered last.
     fn direct_path_to_keep(&self, selected: &transports::FourTuple) -> Option<PathId> {
         self.open_path_id(selected)
             .filter(|_| selected.is_ip())
-            .or_else(|| self.direct_path_ids().min())
+            .or_else(|| self.direct_path_ids().max())
     }
 }
 
@@ -1866,6 +1866,7 @@ mod tests {
         )
         .await;
 
+        let opened_last = direct_paths_as_opened(&conn).pop();
         let address_elsewhere = elsewhere.addr().ip_addrs().next().copied().unwrap();
         selector.tell([direct_path(address_elsewhere.ip(), address_elsewhere)]);
         let local_there = EndpointAddr::from_parts(
@@ -1892,6 +1893,11 @@ mod tests {
             "a second direct path was kept while the selected one was not open",
         )
         .await;
+        assert_eq!(
+            direct_paths_as_opened(&conn),
+            Vec::from_iter(opened_last),
+            "the direct path kept is not the one opened last"
+        );
     }
 
     #[tokio::test]
