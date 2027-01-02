@@ -1365,7 +1365,7 @@ impl ConnectionState {
             .map(|(path_id, _)| *path_id)
     }
 
-    /// Returns the one direct path to keep: the selected one once it is open here, until then the one opened last, which answered last.
+    /// Returns the one direct path to keep: the selected one once it is open here, until then the one opened last.
     fn direct_path_to_keep(&self, selected: &transports::FourTuple) -> Option<PathId> {
         self.open_path_id(selected)
             .filter(|_| selected.is_ip())
