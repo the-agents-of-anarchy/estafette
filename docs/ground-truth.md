@@ -21,7 +21,7 @@ What estafette is, where its documents live, how it is judged. Paths are from th
 | the lab for tests between machines | `docs/reference/lab.md`, `.claude/skills/run-hetzner-lab/SKILL.md`, `just/remote.just` |
 | every task | `justfile` and its modules under `just/` (`just --list --list-submodules`) |
 | what a person reads | `README.md`, `guide/README.md`, `CHANGELOG.md` |
-| two patched crates, each with what was changed and why | `vendor/` |
+| two patched crates; what was changed in each, and why, stands in the log | `vendor/` |
 | the shape of these records | `.claude/memento.yaml`, `.claude/memento-map.md` |
 
 Numbers of commits and of GitHub runs that the log, the facts and the measurements give for a version up to 0.7.1 come from the project's first repository, which is not public. The commits were given their present numbers; those of the runs, and the few of commits that changed records alone, lead nowhere.
