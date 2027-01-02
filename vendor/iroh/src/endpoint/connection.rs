@@ -1103,6 +1103,12 @@ impl<T: ConnectionState> Connection<T> {
         self.inner.stable_id()
     }
 
+    /// Returns the QUIC crate's own connection, for iroh's tests alone.
+    #[cfg(all(test, with_crypto_provider))]
+    pub(crate) fn inner(&self) -> &noq::Connection {
+        &self.inner
+    }
+
     /// Derives keying material from this connection's TLS session secrets.
     ///
     /// When both peers call this method with the same `label` and `context`

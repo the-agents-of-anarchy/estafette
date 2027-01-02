@@ -2089,6 +2089,41 @@ mod tests {
     }
 
     #[tokio::test]
+    #[traced_test]
+    async fn a_path_that_the_quic_crate_closed_is_open_nowhere_once_a_close_finds_it_closed() {
+        let both = ConnectionOfTwoDirectPaths::opened().await;
+        let [living, closed] = both.paths();
+        let (later, _later_accepted) = both.dial_again().await;
+        let silent = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let [selected_first, selected_next] = [living.1, silent.local_addr().unwrap()];
+        both.selector.tell(
+            [selected_first, selected_next].map(|address| direct_path(address.ip(), address)),
+        );
+
+        for _ in [selected_first, selected_next] {
+            let (tx, _rx) = oneshot::channel();
+            let selects_anew = RemoteStateMessage::AddConnection(later.inner().clone(), tx);
+            both.local
+                .inner()
+                .unwrap()
+                .try_send_remote_state_msg(both.remote.id(), selects_anew)
+                .unwrap();
+        }
+        let closed_by_the_quic_crate = both.dialed.inner().path(closed.0).unwrap();
+        closed_by_the_quic_crate.close().unwrap();
+
+        a_question_is_answered(&both.dialed, &both.accepted).await;
+        assert_eq!(
+            direct_paths_as_opened(&both.dialed),
+            [living],
+            "the living path was not the one kept"
+        );
+        logs_assert(|lines| end_of_path_is_told(lines, closed.1, FOUND_CLOSED));
+    }
+
+    #[tokio::test]
     async fn one_path_lives_on_when_the_selection_moves_before_a_close_is_heard() {
         for nth_selected in 0..LOOPBACK_OF_BOTH_FAMILIES.len() {
             let both = ConnectionOfTwoDirectPaths::opened().await;
