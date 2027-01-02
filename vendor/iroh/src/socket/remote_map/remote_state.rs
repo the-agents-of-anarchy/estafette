@@ -77,6 +77,12 @@ const ACTOR_MAX_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const DATAGRAM_SEND_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_DATAGRAM_SEND_TASKS: usize = 16;
 
+/// The reason told for the end of a path that is closed here.
+const CLOSED_BY_THIS_SIDE: &str = "closed by this side";
+
+/// The reason told for the end of a path that the QUIC crate had closed before it was to be closed here.
+const FOUND_CLOSED: &str = "found closed already";
+
 /// A stream of events from all paths for all connections.
 ///
 /// The connection is identified using [`ConnId`].  The event `Err` variant happens when the
@@ -600,20 +606,13 @@ impl RemoteStateActor {
                 self.select_path();
             }
             NoqPathEvent::Abandoned { id, reason, .. } => {
-                let Some(network_path) = self.state.forget_open_path(conn_state, id, &conn) else {
+                let was_open = self
+                    .state
+                    .forget_open_path(conn_id, conn_state, id, &conn, &reason);
+                if !was_open {
                     debug!(%id, ?reason, "abandoned path was not open anymore");
                     return;
-                };
-
-                event!(
-                    target: "iroh::_events::path::abandoned",
-                    Level::DEBUG,
-                    remote = %self.state.endpoint_id.fmt_short(),
-                    %conn_id,
-                    path_id = %id,
-                    %network_path,
-                    ?reason
-                );
+                }
 
                 // If the remote closed our selected path, select a new one.
                 self.select_path();
@@ -1031,29 +1030,43 @@ impl State {
             let Some(path) = conn.path(path_id) else {
                 continue;
             };
-            debug!(%conn_id, %path_id, "closing direct path");
-            match path.close() {
-                Ok(()) | Err(noq_proto::ClosePathError::ClosedPath) => {
-                    self.forget_open_path(conn_state, path_id, conn);
-                }
+            let reason = match path.close() {
+                Ok(()) => CLOSED_BY_THIS_SIDE,
+                Err(noq_proto::ClosePathError::ClosedPath) => FOUND_CLOSED,
                 Err(noq_proto::ClosePathError::MultipathNotNegotiated) => {
                     error!("multipath not negotiated");
+                    continue;
                 }
                 Err(noq_proto::ClosePathError::LastOpenPath) => {
                     error!("could not close last open path");
+                    continue;
                 }
-            }
+            };
+            self.forget_open_path(conn_id, conn_state, path_id, conn, &reason);
         }
     }
 
-    /// Removes the path from the connection's open ones, and marks its remote address as abandoned once no open path of the connection leads there.
+    /// Removes the path from the connection's open ones, tells its end with the reason, marks its remote address as abandoned once no open path of the connection leads there, and returns whether the path was open.
     fn forget_open_path(
         &mut self,
+        conn_id: ConnId,
         conn_state: &mut ConnectionState,
         path_id: PathId,
         conn: &noq::Connection,
-    ) -> Option<transports::FourTuple> {
-        let network_path = conn_state.remove_path(&path_id, conn)?;
+        reason: &dyn std::fmt::Debug,
+    ) -> bool {
+        let Some(network_path) = conn_state.remove_path(&path_id, conn) else {
+            return false;
+        };
+        event!(
+            target: "iroh::_events::path::abandoned",
+            Level::DEBUG,
+            remote = %self.endpoint_id.fmt_short(),
+            %conn_id,
+            %path_id,
+            %network_path,
+            ?reason
+        );
         let remote = network_path.remote();
         if !conn_state
             .paths
@@ -1062,7 +1075,7 @@ impl State {
         {
             self.paths.abandoned_path(&remote);
         }
-        Some(network_path)
+        true
     }
 
     fn open_path_on_conn(
@@ -1612,6 +1625,7 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     use iroh_base::EndpointAddr;
+    use n0_tracing_test::traced_test;
 
     use super::*;
     use crate::{
@@ -1789,6 +1803,24 @@ mod tests {
             self.selector.tell([direct_path(address.ip(), address)]);
             self.dial_again().await
         }
+    }
+
+    /// Checks that iroh's event for the end of a path stands in the lines with the address and the reason.
+    fn end_of_path_is_told(
+        lines: &[&str],
+        address: SocketAddr,
+        reason: &str,
+    ) -> Result<(), String> {
+        let wanted = [
+            "iroh::_events::path::abandoned".to_string(),
+            format!("->{address})"),
+            format!("reason={reason:?}"),
+        ];
+        lines
+            .iter()
+            .any(|line| wanted.iter().all(|part| line.contains(part)))
+            .then_some(())
+            .ok_or_else(|| format!("no event tells the end of the path as {reason}"))
     }
 
     /// Sends a question over the dialer's connection and expects the listener's echo of it.
@@ -2005,6 +2037,23 @@ mod tests {
             [("selected", replacing), ("closed", replaced)],
             "the selected path was not told before the closed one"
         );
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn the_end_of_a_path_that_this_side_closes_is_told_with_address_and_reason() {
+        let both = ConnectionOfTwoDirectPaths::opened().await;
+        let [(_, selected), (_, closed)] = both.paths();
+
+        let _later = both.select(selected).await;
+
+        paths_become(
+            &both.dialed,
+            selected_path_is_alone,
+            "a direct path beside the selected one was left open",
+        )
+        .await;
+        logs_assert(|lines| end_of_path_is_told(lines, closed, CLOSED_BY_THIS_SIDE));
     }
 
     #[tokio::test]
