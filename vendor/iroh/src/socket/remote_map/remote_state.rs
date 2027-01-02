@@ -667,6 +667,7 @@ impl RemoteStateActor {
     /// Propagates a change of [`State::selected_path`] to noq.
     ///
     /// Iterates over all connections and applies the selected path as follows:
+    /// - Tells the readers of the connection's paths of the selected path before it closes the one replaced
     /// - Closes all IP paths but the one that [`ConnectionState::direct_path_to_keep`] names
     /// - Sets all non-selected paths to [`PathStatus::Backup`]
     /// - Opens the selected path if it does not exist on the connection
@@ -687,6 +688,7 @@ impl RemoteStateActor {
             // Open path if it doesn't exist yet.
             self.state
                 .open_path_on_conn(*conn_id, conn_state, &conn, &selected);
+            conn_state.path_state.record_selected(&selected);
             self.state
                 .close_redundant_direct_paths(*conn_id, conn_state, &conn, &selected);
 
@@ -698,9 +700,6 @@ impl RemoteStateActor {
                 // become Backup.
                 self.state.set_path_status(*conn_id, &path, path_fourtuple);
             }
-
-            // Record the new selected path in the path watcher.
-            conn_state.path_state.record_selected(&selected);
         }
     }
 
@@ -1743,6 +1742,55 @@ mod tests {
         direct_paths
     }
 
+    /// A connection of two endpoints with a direct path of each loopback family, whose dialer selects the paths told.
+    struct ConnectionOfTwoDirectPaths {
+        selector: Arc<SelectsThePathsTold>,
+        local: Endpoint,
+        remote: Endpoint,
+        dialed: Connection,
+        accepted: Connection,
+    }
+
+    impl ConnectionOfTwoDirectPaths {
+        /// Dials the one endpoint from the other and waits until both paths are open.
+        async fn opened() -> Self {
+            let selector = Arc::new(SelectsThePathsTold::default());
+            let local = endpoint_on_loopback(1, &LOOPBACK_OF_BOTH_FAMILIES, selector.clone()).await;
+            let never_told = Arc::<SelectsThePathsTold>::default();
+            let remote = endpoint_on_loopback(2, &LOOPBACK_OF_BOTH_FAMILIES, never_told).await;
+            let (dialed, accepted) = connected(&local, &remote, remote.addr()).await;
+            paths_become(
+                &dialed,
+                |paths| paths.len() == LOOPBACK_OF_BOTH_FAMILIES.len(),
+                "no second path was opened on the connection",
+            )
+            .await;
+            Self {
+                selector,
+                local,
+                remote,
+                dialed,
+                accepted,
+            }
+        }
+
+        /// Returns the two paths in the order in which they were opened.
+        fn paths(&self) -> [(PathId, SocketAddr); 2] {
+            direct_paths_as_opened(&self.dialed).try_into().unwrap()
+        }
+
+        /// Dials once more and returns that connection at the dialer, then at the listener.
+        async fn dial_again(&self) -> (Connection, Connection) {
+            connected(&self.local, &self.remote, self.remote.addr()).await
+        }
+
+        /// Has the dialer select the path to the address as it dials once more, and returns that connection at each end.
+        async fn select(&self, address: SocketAddr) -> (Connection, Connection) {
+            self.selector.tell([direct_path(address.ip(), address)]);
+            self.dial_again().await
+        }
+    }
+
     /// Sends a question over the dialer's connection and expects the listener's echo of it.
     async fn a_question_is_answered(dialed: &Connection, accepted: &Connection) {
         const QUESTION: &[u8] = b"question";
@@ -1916,24 +1964,13 @@ mod tests {
 
     #[tokio::test]
     async fn the_selected_path_is_the_only_direct_one_left_once_it_is_open() {
-        let selector = Arc::new(SelectsThePathsTold::default());
-        let local = endpoint_on_loopback(1, &LOOPBACK_OF_BOTH_FAMILIES, selector.clone()).await;
-        let never_told = Arc::<SelectsThePathsTold>::default();
-        let remote = endpoint_on_loopback(2, &LOOPBACK_OF_BOTH_FAMILIES, never_told).await;
-        let (conn, _accepted) = connected(&local, &remote, remote.addr()).await;
-        paths_become(
-            &conn,
-            |paths| paths.len() == LOOPBACK_OF_BOTH_FAMILIES.len(),
-            "no second path was opened on the connection",
-        )
-        .await;
+        let both = ConnectionOfTwoDirectPaths::opened().await;
+        let [(_, opened_first), _] = both.paths();
 
-        let (_, opened_first) = direct_paths_as_opened(&conn)[0];
-        selector.tell([direct_path(opened_first.ip(), opened_first)]);
-        let (_later_conn, _later_accepted) = connected(&local, &remote, remote.addr()).await;
+        let _later = both.select(opened_first).await;
 
         paths_become(
-            &conn,
+            &both.dialed,
             selected_path_is_alone,
             "a direct path beside the selected one was left open",
         )
@@ -1941,38 +1978,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_path_is_told_as_selected_before_the_one_it_replaces_is_told_as_closed() {
+        let both = ConnectionOfTwoDirectPaths::opened().await;
+        let [(replacing, address), (replaced, _)] = both.paths();
+        let mut events = both.dialed.path_events();
+
+        let _later = both.select(address).await;
+
+        let told = time::timeout(WITHIN, async {
+            let mut told = Vec::new();
+            loop {
+                match events.next().await.expect("the connection closed") {
+                    PathEvent::Selected { id, .. } => told.push(("selected", id)),
+                    PathEvent::Closed { id, .. } => {
+                        told.push(("closed", id));
+                        return told;
+                    }
+                    PathEvent::Opened { .. } | PathEvent::Lagged { .. } => {}
+                }
+            }
+        })
+        .await
+        .expect("no path was told as closed");
+        assert_eq!(
+            told,
+            [("selected", replacing), ("closed", replaced)],
+            "the selected path was not told before the closed one"
+        );
+    }
+
+    #[tokio::test]
     async fn one_path_lives_on_when_the_selection_moves_before_a_close_is_heard() {
         for nth_selected in 0..LOOPBACK_OF_BOTH_FAMILIES.len() {
-            let selector = Arc::new(SelectsThePathsTold::default());
-            let local = endpoint_on_loopback(1, &LOOPBACK_OF_BOTH_FAMILIES, selector.clone()).await;
-            let never_told = Arc::<SelectsThePathsTold>::default();
-            let remote = endpoint_on_loopback(2, &LOOPBACK_OF_BOTH_FAMILIES, never_told).await;
-            let (conn, accepted) = connected(&local, &remote, remote.addr()).await;
-            paths_become(
-                &conn,
-                |paths| paths.len() == LOOPBACK_OF_BOTH_FAMILIES.len(),
-                "no second path was opened on the connection",
-            )
-            .await;
-            let (ended_first, _accepted_first) = connected(&local, &remote, remote.addr()).await;
-            let (ended_second, _accepted_second) = connected(&local, &remote, remote.addr()).await;
+            let both = ConnectionOfTwoDirectPaths::opened().await;
+            let (ended_first, _accepted_first) = both.dial_again().await;
+            let (ended_second, _accepted_second) = both.dial_again().await;
             let silent = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
                 .await
                 .unwrap();
             let silent_address = silent.local_addr().unwrap();
-            let selected = direct_paths_as_opened(&conn)[nth_selected];
+            let selected = both.paths()[nth_selected];
             let (_, selected_address) = selected;
 
-            selector.tell([
+            both.selector.tell([
                 direct_path(selected_address.ip(), selected_address),
                 direct_path(silent_address.ip(), silent_address),
             ]);
             ended_first.close(0u32.into(), b"");
             ended_second.close(0u32.into(), b"");
 
-            a_question_is_answered(&conn, &accepted).await;
+            a_question_is_answered(&both.dialed, &both.accepted).await;
             assert_eq!(
-                direct_paths_as_opened(&conn),
+                direct_paths_as_opened(&both.dialed),
                 [selected],
                 "the living path is not the one selected before the selection moved"
             );
