@@ -1803,6 +1803,15 @@ mod tests {
             self.selector.tell([direct_path(address.ip(), address)]);
             self.dial_again().await
         }
+
+        /// Says whether the dialer tells the listener's address as inactive.
+        async fn tells_as_inactive(&self, address: SocketAddr) -> bool {
+            let told = self.local.remote_info(self.remote.id()).await.unwrap();
+            told.addrs().any(|told| {
+                *told.addr() == TransportAddr::Ip(address)
+                    && matches!(told.usage(), TransportAddrUsage::Inactive)
+            })
+        }
     }
 
     /// Checks that iroh's event for the end of a path stands in the lines with the address and the reason.
@@ -2054,6 +2063,29 @@ mod tests {
         )
         .await;
         logs_assert(|lines| end_of_path_is_told(lines, closed, CLOSED_BY_THIS_SIDE));
+    }
+
+    #[tokio::test]
+    async fn the_address_of_a_path_that_this_side_closes_is_told_inactive_and_counted() {
+        let both = ConnectionOfTwoDirectPaths::opened().await;
+        let [(_, selected), (_, closed)] = both.paths();
+        let ends_counted = || {
+            let metrics = both.local.metrics();
+            metrics.socket.transport_ip_paths_removed.get()
+        };
+        let counted_before = ends_counted();
+
+        let _later = both.select(selected).await;
+
+        time::timeout(WITHIN, async {
+            while !both.tells_as_inactive(closed).await {}
+        })
+        .await
+        .expect("the address of a path that this side closed is still told as active");
+        assert!(
+            ends_counted() > counted_before,
+            "the end of a path that this side closed was not counted"
+        );
     }
 
     #[tokio::test]
